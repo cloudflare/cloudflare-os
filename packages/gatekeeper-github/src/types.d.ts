@@ -7,8 +7,8 @@ import type { RpcStub } from "cloudflare:workers";
  *
  * Git-level access works in terms of commit ids: use `listBranches()`, `listTags()`,
  * `listCommits()`, `resolveRef()`, or `getCommit()` to discover commit ids, then mount a commit
- * as a worktree (see the `createWorktree` tool) to read or edit the files it contains. The
- * repository's file *content* is not readable through this interface directly.
+ * as a worktree (see the `createWorktree` tool) to read or edit the files it contains.
+ * Use `readReadme()` for the default-branch README without mounting a worktree.
  */
 export interface GitHubRepo {
   /** Returns basic metadata about the repository. */
@@ -78,6 +78,13 @@ export interface GitHubRepo {
    * reflect the pushed commits.
    */
   push(branch: string, commitId: string, options?: { force?: boolean }): Promise<void>;
+
+  /**
+   * Reads this repository's preferred README from its default branch as original UTF-8 text,
+   * not rendered HTML. Throws if unavailable, access is denied, the text is not valid UTF-8,
+   * or the content exceeds 256 KiB. No branch or file path is required.
+   */
+  readReadme(): Promise<string>;
 
   /**
    * Creates a new issue in this repository.
