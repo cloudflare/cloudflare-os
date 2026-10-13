@@ -35,13 +35,16 @@ describe("GitHubApi.readReadme", () => {
       "https://api.github.com/repos/owner%2Fother/repo%3Fref%3Dother/readme");
   });
 
-  it("does not follow a redirect to GitHub's content host, so the token is never sent there", async () => {
+  it.each([301, 302, 307, 308])("rejects HTTP %s without following it or exposing its target", async status => {
     const { api, fetch } = apiReturning(new Response(null, {
-      status: 302,
-      headers: { location: "https://raw.githubusercontent.com/owner/repo/main/README.md" },
+      status, headers: { Location: "https://raw.githubusercontent.com/owner/repo/main/README.md" },
     }));
-    await expect(api.readReadme("owner", "repo")).rejects.toThrow("was not followed");
+    await expect(api.readReadme("owner", "repo")).rejects.toMatchObject({
+      name: "GitHubApiError", status,
+      message: "GitHub moved /repos/owner/repo/readme out of the bound repository; it was not followed.",
+    });
     expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0]?.[1]?.redirect).toBe("manual");
   });
 
   it.each([401, 403, 404, 429, 500])("propagates HTTP %s without exposing the response body", async status => {
