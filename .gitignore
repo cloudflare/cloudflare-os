@@ -1,6 +1,9 @@
 # Dependencies
 node_modules/
 
+# Local Git worktrees
+.worktrees/
+
 # Build outputs
 dist/
 # workshop-frontend-experimental's build beside workshop-frontend's (`build:workshop-assets`)

@@ -50,12 +50,12 @@ jobs:
   deploy:
     name: Deploy preview
     if: >-
+      github.repository == 'cloudflare/cloudflare-os' &&
       github.event_name == 'pull_request' &&
       github.event.action != 'closed' &&
       github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id &&
       github.event.pull_request.user.type != 'Bot' &&
-      github.head_ref != 'main' &&
-      github.repository_owner == 'cloudflare'
+      github.head_ref != 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:
@@ -189,12 +189,12 @@ jobs:
   cleanup:
     name: Delete preview
     if: >-
+      github.repository == 'cloudflare/cloudflare-os' &&
       github.event_name == 'pull_request' &&
       github.event.action == 'closed' &&
       github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id &&
       github.event.pull_request.user.type != 'Bot' &&
-      github.head_ref != 'main' &&
-      github.repository_owner == 'cloudflare'
+      github.head_ref != 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -253,8 +253,8 @@ jobs:
   sweep:
     name: Sweep abandoned previews
     if: >-
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      github.repository_owner == 'cloudflare'
+      github.repository == 'cloudflare/cloudflare-os' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     concurrency:

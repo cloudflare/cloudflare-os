@@ -61,6 +61,7 @@
   },
   "devDependencies": {
     "@types/node": "26.1.0",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "yaml": "2.9.1"
   }
 }
