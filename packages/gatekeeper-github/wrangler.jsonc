@@ -44,6 +44,12 @@
       "new_sqlite_classes": [
         "GitHubHookDriver"
       ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "GitHubProjectGatekeeper"
+      ]
     }
   ]
 }

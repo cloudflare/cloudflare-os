@@ -107,6 +107,11 @@ import {
 } from "./github-hooks";
 import type { GitHubWebhookEvent } from "./github-webhook-events";
 import { assertIssueSearchResultsInRepo, buildIssueSearchQuery } from "./github-search";
+import { normalizeMilestone } from "./github-planning";
+import { projectFields } from "./github-project-api";
+import { issueProjectField, issueProjectValues, projectFieldValue, projectInput, sameProjectInput, validateProjectInput, writeProjectField } from "./github-project-edit";
+import type { GitHubIssueProjectField, GitHubProjectFieldInput } from "./types";
+import { PlanningCursor } from "./github-planning-cursor";
 import { parseRepoSubresource, repoSubresourceId } from "./repo-subresources";
 import {
   MAX_DIFF_BLOB_BYTES,
@@ -180,6 +185,10 @@ import type {
   GitHubIssueState,
   GitHubIssueSummary,
   GitHubLabel,
+  GitHubMilestone,
+  GitHubMilestoneFilter,
+  GitHubProjectItem,
+  GitHubProjectFieldValue,
   GitHubLogOptions,
   GitHubLogPage,
   GitHubPageOptions,
@@ -209,6 +218,13 @@ import type {
   GitHubWorkflowRunSummary,
 } from "./types";
 import TYPES_CODE from "./types.txt";
+import PROJECT_TYPES_CODE from "./project-types.txt";
+import { GitHubProjectGatekeeper } from "./github-project";
+import { parseProjectUrl } from "./github-project-api";
+import { GitHubProjectConfiguratorUI } from "./github-project-configurator";
+import GITHUB_PROJECT_CONFIGURATOR_HTML from "./generated/github-project-configurator-ui.txt";
+export { GitHubProjectGatekeeper };
+
 import {
   GitHubIssueConfiguratorUI,
   GitHubPullRequestConfiguratorUI,
@@ -302,7 +318,13 @@ type StoredGraphqlCooldowns = Record<string, { retryAt: number; strikes: number 
 
 type StoredActionState = "staged" | "pending" | "approved" | "rejected";
 
+type AssignmentRevertInfo =
+  | { type: "milestoneAssignment"; before: number | null; after: number | null; reverted?: boolean }
+  | { type: "assigneeAssignment"; before: string[]; after: string[]; reverted?: boolean };
+
 type GitHubRevertInfo =
+  | { type: "projectFieldAssignment"; before: GitHubProjectFieldInput | null; after: GitHubProjectFieldInput | null; reverted?: boolean }
+  | AssignmentRevertInfo
   | {
       type: "issueComment";
       commentId: number;
@@ -358,6 +380,27 @@ type RemoveLabelsAction = BaseEntityAction & {
   type: "removeLabels";
   labels: string[];
   previousLabels: string[];
+};
+
+type SetMilestoneAction = BaseEntityAction & {
+  type: "setMilestone";
+  milestone: GitHubMilestone | null;
+  previousMilestone: number | null;
+};
+
+type SetProjectFieldAction = BaseEntityAction & {
+  type: "setProjectField";
+  projectId: string;
+  itemId: string;
+  field: GitHubIssueProjectField;
+  value: GitHubProjectFieldInput | null;
+  previousValue: GitHubProjectFieldInput | null;
+};
+
+type SetAssigneesAction = BaseEntityAction & {
+  type: "setAssignees";
+  assignees: string[];
+  previousAssignees: string[];
 };
 
 type ChangeStateAction = BaseEntityAction & {
@@ -438,6 +481,9 @@ type GitHubAction =
   | AddLabelsAction
   | RemoveLabelsAction
   | ChangeStateAction
+  | SetMilestoneAction
+  | SetProjectFieldAction
+  | SetAssigneesAction
   | PostCommentAction
   | PostReviewAction
   | ReplyToDiffCommentAction
@@ -505,6 +551,25 @@ function describeGitHubAction(action: GitHubAction): RenderedDescription {
       return noteReferenceRewrite(
         buildDescription(`Replace the Markdown body of #${action.targetId}.`)
           .verbatim("New body", action.bodyMarkdown, "markdown"), action.bodyMarkdown)
+        .finish();
+    case "setProjectField":
+      return buildDescription(`Change a project field of #${action.targetId}.`)
+        .inline("Project ID", action.projectId)
+        .inline("Item ID", action.itemId)
+        .inline("Field", `${action.field.name} (${action.field.id})`)
+        .verbatim("Previous value", JSON.stringify(action.previousValue))
+        .verbatim("New value (null clears)", JSON.stringify(action.value))
+        .verbatim("Field options / iterations", JSON.stringify(action.field))
+        .finish();
+    case "setMilestone":
+      return buildDescription(`Replace the milestone of #${action.targetId}.`)
+        .inline("Previous milestone", action.previousMilestone === null ? "None" : String(action.previousMilestone))
+        .inline("New milestone", action.milestone ? `#${action.milestone.number}: ${action.milestone.title}` : "None")
+        .finish();
+    case "setAssignees":
+      return buildDescription(`Replace all assignees of #${action.targetId} with the following set.`)
+        .list("Previous assignees", action.previousAssignees)
+        .list("New assignees (empty clears all)", action.assignees)
         .finish();
     case "addLabels":
       return buildDescription(`Add labels to #${action.targetId}.`)
@@ -598,6 +663,9 @@ const ACTION_KINDS = {
   createPullRequest: { tag: "github.createPullRequest", label: "Create pull requests" },
   setTitle: { tag: "github.setTitle", label: "Rename issues and pull requests" },
   setBody: { tag: "github.setBody", label: "Edit issue and pull request bodies" },
+  setProjectField: { tag: "github.setProjectField", label: "Edit issue project fields" },
+  setMilestone: { tag: "github.setMilestone", label: "Assign or remove milestones" },
+  setAssignees: { tag: "github.setAssignees", label: "Replace assignees" },
   addLabels: { tag: "github.addLabels", label: "Add labels" },
   removeLabels: { tag: "github.removeLabels", label: "Remove labels" },
   changeState: { tag: "github.changeState", label: "Close and reopen issues and pull requests" },
@@ -612,10 +680,11 @@ const ACTION_KINDS = {
 type AutoApprovalKind = keyof typeof ACTION_KINDS;
 
 // The auto-approvable kinds each binding's session can submit, so a pre-approval UI lists only
-// those its actions can carry. Merges never appear: they are never auto-approvable. Pushes do,
+// those its actions can carry. Merges and project-field edits never appear: they are never
+// auto-approvable. Pushes do,
 // though one to the default or a protected branch always waits for a person.
 const ISSUE_ACTIONS: AutoApprovalKind[] =
-  ["setTitle", "setBody", "addLabels", "removeLabels", "changeState", "postComment"];
+  ["setTitle", "setBody", "setMilestone", "setAssignees", "addLabels", "removeLabels", "changeState", "postComment"];
 const PULL_ACTIONS: AutoApprovalKind[] = [...ISSUE_ACTIONS, "postReview", "replyToDiffComment"];
 const BINDING_ACTIONS: Record<ResourceKind, AutoApprovalKind[]> = {
   repo: ["createIssue", "createPullRequest", ...PULL_ACTIONS, "push", "forcePush"],
@@ -629,6 +698,7 @@ const BINDING_ACTIONS: Record<ResourceKind, AutoApprovalKind[]> = {
  * person: a merge, an approving review, and a push or force push to the default or a protected
  * branch. An approval shares its kind with the other reviews, and a gated push with the other
  * pushes, so enabling those kinds never covers them. So does an issue assigned to an app.
+ * Project-field edits also always require explicit approval across the project ACL boundary.
  */
 function autoApprovalOf(action: GitHubAction): Pick<ActionDescription, "actionKind" | "autoApprovable"> {
   const kind: AutoApprovalKind = action.type === "push" && action.force ? "forcePush" : action.type;
@@ -637,6 +707,7 @@ function autoApprovalOf(action: GitHubAction): Pick<ActionDescription, "actionKi
 
 function autoApprovable(action: GitHubAction): boolean {
   switch (action.type) {
+    case "setProjectField": return false;
     case "mergePullRequest": return false;
     case "postReview": return action.review.decision !== "approve";
     case "push": return action.gatedBranch === false;
@@ -714,7 +785,7 @@ const MAX_PENDING_CHAIN_COMMITS = 250;
 const GITHUB_LOGO_URL = `data:image/svg+xml,${encodeURIComponent(GITHUB_LOGO_SVG)}`;
 
 // `user:email` lets us read the account's primary verified email for sign-in (getAuthenticatedEmail).
-const OAUTH_SCOPES = ["repo", "read:user", "user:email"];
+const OAUTH_SCOPES = ["repo", "read:user", "user:email", "project"];
 
 // Minimal scopes for sign-in only (verify the user's email). Used when connecting in "auth" mode;
 // the resulting grant is transient.
@@ -741,7 +812,21 @@ const PULL_REQUEST_RESOURCE: SupportedResource = {
   description: "Read and manage a specific GitHub pull request and its review threads.",
 };
 
+const ORG_PROJECT_RESOURCE: SupportedResource = {
+  urlPattern: "https://github.com/orgs/:owner/projects/:number",
+  title: "GitHub Project",
+  description: "Read one GitHub Project, its fields, draft items, and linked issues and pull requests.",
+};
+const USER_PROJECT_RESOURCE: SupportedResource = {
+  urlPattern: "https://github.com/users/:owner/projects/:number",
+  title: "GitHub User Project",
+  description: "Read one user-owned GitHub Project.",
+  groupedWith: ORG_PROJECT_RESOURCE.urlPattern,
+};
+
 const SUPPORTED_RESOURCES: SupportedResource[] = [
+  ORG_PROJECT_RESOURCE,
+  USER_PROJECT_RESOURCE,
   REPO_RESOURCE,
   ISSUE_RESOURCE,
   PULL_REQUEST_RESOURCE,
@@ -946,6 +1031,7 @@ function normalizeIssueSummary(response: GitHubIssueResponse): GitHubIssueSummar
     updatedAt: new Date(response.updated_at),
     closedAt: parseDate(response.closed_at),
     commentCount: response.comments,
+    milestone: response.milestone ? normalizeMilestone(response.milestone) : null,
   };
 }
 
@@ -1046,6 +1132,19 @@ function matchesAllLabels(item: { labels: GitHubLabel[] }, labels?: string[]): b
 }
 
 /** GitHub matches logins case-insensitively. */
+function validateMilestoneFilter(filter?: GitHubIssueFilter): void {
+  if (typeof filter?.milestone === "number" &&
+      (!Number.isSafeInteger(filter.milestone) || filter.milestone < 1)) {
+    throw new Error("Milestone number must be a positive integer.");
+  }
+}
+
+function sameAssignees(left: string[], right: string[]): boolean {
+  const leftSet = new Set(left.map(login => login.toLowerCase()));
+  const rightSet = new Set(right.map(login => login.toLowerCase()));
+  return leftSet.size === rightSet.size && [...leftSet].every(login => rightSet.has(login));
+}
+
 function sameLogin(login: string | undefined, wanted: string): boolean {
   return login?.toLowerCase() === wanted.toLowerCase();
 }
@@ -1053,10 +1152,13 @@ function sameLogin(login: string | undefined, wanted: string): boolean {
 /** The structured predicates issue and pull request searches share with the issue listing. */
 function issueMatchesFilter(
   item: GitHubIssueSummary | GitHubPullRequestSummary,
-  filter?: Pick<GitHubIssueFilter, "state" | "labels" | "author" | "assignee">,
+  filter?: Pick<GitHubIssueFilter, "state" | "labels" | "author" | "assignee" | "milestone">,
 ): boolean {
   if (!filter) return true;
-  const { state, labels, author, assignee } = filter;
+  const { state, labels, author, assignee, milestone } = filter;
+  if (milestone === "none" && item.milestone) return false;
+  if (milestone === "*" && !item.milestone) return false;
+  if (typeof milestone === "number" && item.milestone?.number !== milestone) return false;
   if (state && state !== "all" && item.state !== state) return false;
   if (!matchesAllLabels(item, labels)) return false;
   if (author && !sameLogin(item.author?.login, author)) return false;
@@ -1665,7 +1767,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
   }
 
   async getTypeScriptTypes(): Promise<string> {
-    return TYPES_CODE;
+    return TYPES_CODE + "\n" + PROJECT_TYPES_CODE;
   }
 }
 
@@ -2007,6 +2109,17 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       throw new Error(`Unsupported GitHub URL: ${url}`);
     }
 
+    const project = parseProjectUrl(url);
+    if (project) {
+      return {
+        class: this.ctx.exports.GitHubProjectGatekeeper({ props: { ...project, userObjectId: this.ctx.props.userObjectId } }),
+        resource: project.ownerType === "organization" ? ORG_PROJECT_RESOURCE : USER_PROJECT_RESOURCE,
+      };
+    }
+    if (segments[2] === "projects") {
+      throw new Error(`Unsupported GitHub project URL: ${url}`);
+    }
+
     const [owner, repo, kind, number] = segments;
     const props: GitHubGatekeeperImplProps = {
       userObjectId: this.ctx.props.userObjectId,
@@ -2037,6 +2150,10 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   ): Promise<ResourceConfiguratorFrame> {
     resourceUrlPattern = resourceTypeUrlPattern(await this.getSupportedResources(), resourceUrlPattern);
     const read = accountReader(this.ctx.exports, this.ctx.props.userObjectId);
+
+    if (resourceUrlPattern === ORG_PROJECT_RESOURCE.urlPattern || resourceUrlPattern === USER_PROJECT_RESOURCE.urlPattern) {
+      return { iframeHtml: GITHUB_PROJECT_CONFIGURATOR_HTML, ui: new RpcStub(new GitHubProjectConfiguratorUI(read)) };
+    }
 
     if (resourceUrlPattern === REPO_RESOURCE.urlPattern) {
       return {
@@ -2185,6 +2302,8 @@ async function hasRepoNameAccess(api: GitHubApi, owner: string, repo: string): P
  * verifyObserverAccess). Not part of the generic GatekeeperUserVerifier contract.
  */
 export interface GitHubVerifierApi extends GatekeeperUserVerifier {
+  /** Whether the observer can read the GitHub project with node id `id`. */
+  hasProjectAccess(id: string): Promise<boolean>;
   /** Whether the observer's account can read the repository with GitHub id `repoId`, asked now. */
   hasRepoAccess(repoId: number): Promise<boolean>;
   /**
@@ -2203,6 +2322,10 @@ export interface GitHubVerifierApi extends GatekeeperUserVerifier {
 @validateRpc()
 export class GitHubVerifier extends WorkerEntrypoint<Env, GitHubVerifierProps>
     implements GitHubVerifierApi {
+  async hasProjectAccess(id: string): Promise<boolean> {
+    return accountReader(this.ctx.exports, this.ctx.props.userObjectId)(api => api.hasProjectAccess(id));
+  }
+
   async hasRepoAccess(repoId: number): Promise<boolean> {
     return await accountReader(this.ctx.exports, this.ctx.props.userObjectId)(api => hasRepoIdAccess(api, repoId));
   }
@@ -2243,6 +2366,7 @@ function assertSearchScope(
 @validateRpc()
 export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImplProps>
   implements Gatekeeper<GitHubRepoSession | GitHubIssue | GitHubPullRequest> {
+  readonly #assignmentWrites = new SerialTaskQueue();
 
   #pendingActionsCache?: GitHubAction[];
 
@@ -2987,6 +3111,9 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         return action.provisionalId === provisionalId;
       case "setTitle":
       case "setBody":
+      case "setProjectField":
+      case "setMilestone":
+      case "setAssignees":
       case "addLabels":
       case "removeLabels":
       case "changeState":
@@ -3171,6 +3298,9 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       switch (action.type) {
         case "setTitle":
         case "setBody":
+        case "setProjectField":
+        case "setMilestone":
+        case "setAssignees":
         case "addLabels":
         case "removeLabels":
         case "changeState":
@@ -3384,7 +3514,8 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   }
 
   async #getRemoteIssueDetails(realId: string): Promise<GitHubIssueDetails> {
-    const key = this.#cacheKey("issue", realId);
+    // v2: milestone joined the details; old ETags cannot migrate normalized cache entries.
+    const key = this.#cacheKey("issue-v2", realId);
     const details = await this.#loadCachedWithEtag<GitHubIssueDetails>(key, ENTITY_CACHE_TTL_MS, async etag => {
       const result = await this.#withApi(api =>
         api.getIssueConditional(this.ctx.props.owner, this.ctx.props.repo, Number(realId), { ifNoneMatch: etag })
@@ -3407,8 +3538,8 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   }
 
   async #getRemotePullRequestDetails(realId: string, ttlMs = ENTITY_CACHE_TTL_MS): Promise<GitHubPullRequestDetails> {
-    // v2: the details gained `mergeState`, and etag revalidation can keep an old-shaped entry alive.
-    const key = this.#cacheKey("pull-v2", realId);
+    // v3: milestone joined the details; a 304 must not preserve the older normalized shape.
+    const key = this.#cacheKey("pull-v3", realId);
     const details = await this.#loadCachedWithEtag<GitHubPullRequestDetails>(
       key,
       ttlMs,
@@ -3460,6 +3591,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       createdAt: new Date(action.submittedAt),
       updatedAt: new Date(action.submittedAt),
       commentCount: 0,
+      milestone: null,
       bodyMarkdown: action.options.bodyMarkdown ?? "",
     };
   }
@@ -3523,6 +3655,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       createdAt: new Date(action.submittedAt),
       updatedAt: new Date(action.submittedAt),
       commentCount: 0,
+      milestone: null,
       bodyMarkdown: action.options.bodyMarkdown ?? "",
       draft: action.options.draft ?? false,
       merged: false,
@@ -3565,6 +3698,14 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
             result.bodyMarkdown = this.#rewriteKnownReferences(action.bodyMarkdown, false);
             result.updatedAt = new Date(action.submittedAt);
           }
+          break;
+        case "setMilestone":
+          result.milestone = action.milestone;
+          result.updatedAt = new Date(action.submittedAt);
+          break;
+        case "setAssignees":
+          result.assignees = action.assignees.map(actorFromLogin);
+          result.updatedAt = new Date(action.submittedAt);
           break;
         case "addLabels": {
           const existing = new Set(result.labels.map(label => label.name.toLowerCase()));
@@ -3639,6 +3780,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   }
 
   async #listIssueSummaries(filter: GitHubIssueFilter | undefined, pageSize: number): Promise<Cursor<GitHubIssueSummary>> {
+    validateMilestoneFilter(filter);
     const compare = issueComparator(filter?.sort, filter?.direction);
     const touched = await this.#buildTouchedIssueSummaries(item => issueMatchesFilter(item, filter), compare);
 
@@ -3652,15 +3794,16 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     const owner = this.ctx.props.owner;
     const repo = this.ctx.props.repo;
     // Pull request rows stay as null placeholders so a page keeps its upstream length, which is
-    // what ends the walk. "-v2": the previous entries held filtered (short) pages.
+    // what ends the walk. v3 also invalidates normalized pages that predate milestone fields.
     return new StreamingCursor<GitHubIssueSummary, GitHubIssueSummary | null>({
       fetchPage: async (page, perPage) => {
-        const cacheKey = this.#cacheKey("list-issues-v2", stableKey(filter ?? {}), `p${page}`);
+        const cacheKey = this.#cacheKey("list-issues-v3", stableKey(filter ?? {}), `p${page}`);
         return await this.#loadCachedWithEtag<(GitHubIssueSummary | null)[]>(cacheKey, LIST_CACHE_TTL_MS, async etag => {
           const raw = await this.#withApi(api => api.listIssuesConditional(owner, repo, {
             state: filter?.state,
             labels: filter?.labels?.join(","),
             creator: filter?.author,
+            milestone: filter?.milestone,
             assignee: filter?.assignee,
             sort: filter?.sort,
             direction: filter?.direction,
@@ -3690,9 +3833,15 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   }
 
   async #searchIssueSummaries(query: GitHubIssueSearch, pageSize: number): Promise<Cursor<GitHubIssueSummary>> {
+    validateMilestoneFilter(query);
     const remoteSort = query.sort ?? "created";
     const remoteDirection = query.direction ?? "desc";
     const compare = issueComparator(remoteSort, remoteDirection);
+    // GitHub cannot see pending assignee edits. Keep its text/comment matching, but broaden the
+    // provider query while such edits exist, then apply the requested assignee to overlaid rows.
+    const pendingAssignees = this.#listPendingActions().some(action =>
+      action.type === "setAssignees" && action.targetKind === "issue");
+    const remoteQuery = pendingAssignees ? { ...query, assignee: undefined } : query;
 
     const provisionals = (await Promise.all(this.#listPendingActions()
       .filter((action): action is CreateIssueAction => action.type === "createIssue")
@@ -3707,10 +3856,10 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         // passed to another repository, and GitHub refuses a search by a renamed one's old name.
         const current = await this.#currentRepoName();
         const cacheKey = this.#cacheKey(
-          "search-issues-scoped-v1", current.owner, current.repo, stableKey(query), `p${page}`);
+          "search-issues-scoped-v2", current.owner, current.repo, stableKey(remoteQuery), `p${page}`);
         const results = await this.#loadCachedWithEtag<CachedIssueSearchResult[]>(cacheKey, LIST_CACHE_TTL_MS, async etag => {
           const raw = await this.#withApi(api => api.searchIssuesConditional(
-            buildIssueSearchQuery(current.owner, current.repo, query), page, perPage, remoteSort,
+            buildIssueSearchQuery(current.owner, current.repo, remoteQuery), page, perPage, remoteSort,
             remoteDirection, { ifNoneMatch: etag }));
           if (raw.status === 304) {
             return raw;
@@ -3768,8 +3917,8 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     const repo = this.ctx.props.repo;
     return new StreamingCursor<GitHubPullRequestSummary>({
       fetchPage: async (page, perPage) => {
-        // "-v2": the previous entries held pages with touched rows filtered out.
-        const cacheKey = this.#cacheKey("list-pulls-v2", stableKey(filter ?? {}), `p${page}`);
+        // v3 invalidates normalized pages that predate milestone fields.
+        const cacheKey = this.#cacheKey("list-pulls-v3", stableKey(filter ?? {}), `p${page}`);
         return await this.#loadCachedWithEtag<GitHubPullRequestSummary[]>(cacheKey, LIST_CACHE_TTL_MS, async etag => {
           const raw = await this.#withApi(api => api.listPullRequestsConditional(owner, repo, {
             state: filter?.state,
@@ -3824,7 +3973,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     // their body for the text match; keyed by state alone, so every search shares the pages.
     return new StreamingCursor<GitHubPullRequestSummary, PullSearchRow>({
       fetchPage: async (page, perPage) => {
-        const cacheKey = this.#cacheKey("search-pulls-v2", state, `p${page}`);
+        const cacheKey = this.#cacheKey("search-pulls-v3", state, `p${page}`);
         return await this.#loadCachedWithEtag<PullSearchRow[]>(cacheKey, LIST_CACHE_TTL_MS, async etag => {
           const raw = await this.#withApi(api => api.listPullRequestsConditional(owner, repo, {
             state,
@@ -4897,6 +5046,16 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         this.#clearCaches();
         return;
       }
+      case "setProjectField":
+        await this.#writeProjectField(action, false);
+        return;
+      case "setMilestone":
+      case "setAssignees": {
+        const realId = action.targetId.startsWith("~") ? this.#resolveProvisionalId(action.targetId) : action.targetId;
+        if (!realId) throw new Error(`Target ${action.targetId} has not been created on GitHub yet.`);
+        await this.#writeAssignment(action, Number(realId), false);
+        return;
+      }
       case "addLabels": {
         const realId = action.targetId.startsWith("~") ? this.#resolveProvisionalId(action.targetId) : action.targetId;
         if (!realId) throw new Error(`Target ${action.targetId} has not been created on GitHub yet.`);
@@ -5314,6 +5473,16 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         this.#clearCaches();
         return;
       }
+      case "setProjectField":
+        await this.#writeProjectField(action, true);
+        return;
+      case "setMilestone":
+      case "setAssignees": {
+        const realId = action.targetId.startsWith("~") ? this.#resolveProvisionalId(action.targetId) : action.targetId;
+        if (!realId) return { message: "The target resource no longer exists on GitHub.", canRetry: false };
+        await this.#writeAssignment(action, Number(realId), true);
+        return;
+      }
       case "addLabels":
       case "removeLabels": {
         const realId = action.targetId.startsWith("~") ? this.#resolveProvisionalId(action.targetId) : action.targetId;
@@ -5388,6 +5557,220 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           canRetry: false,
         };
     }
+  }
+
+  /** Serialize writes, persist undo before mutation, and recover from lost replies/restarts.
+   * GitHub has no CAS for project fields: a provider edit between the fresh read and mutation
+   * is still possible. Never knowingly overwrite a newer value during retry or undo.
+   */
+  async #writeProjectField(action: SetProjectFieldAction, revert: boolean): Promise<void> {
+    await this.#assignmentWrites.run(async () => {
+      const record = this.#requireActionRecord(action.approvalId);
+      if (!revert && record.state === "approved") return;
+      if (record.state === "rejected") throw new Error("This project field action was discarded.");
+      let info = record.revertInfo;
+      if (revert && info?.type !== "projectFieldAssignment") throw new Error("Missing project field undo state.");
+      if (info?.type === "projectFieldAssignment" && info.reverted) return;
+      const number = this.#planningNumber(action.targetKind, action.targetId);
+      if (number === undefined) throw new Error("The target has not been created on GitHub yet.");
+      const snapshot = await this.#readApi(api => issueProjectValues(api, number, action.targetKind, action.itemId));
+      if (snapshot.projectId !== action.projectId) throw new Error("The item no longer belongs to the approved project.");
+      const field = await this.#readApi(api => issueProjectField(api, action.projectId, action.field.id));
+      if (field.dataType !== action.field.dataType) throw new Error("Project field type changed; submit a new change.");
+      const current = projectInput(snapshot.values.find(value => value.field?.id === action.field.id)?.value);
+      if (!info) {
+        info = { type: "projectFieldAssignment", before: current, after: action.value };
+        record.revertInfo = info;
+        this.#putActionRecord(action.approvalId, record);
+      }
+      if (info.type !== "projectFieldAssignment") throw new Error("Invalid project field undo state.");
+      const desired = validateProjectInput(field, revert ? info.before : info.after);
+      if (!sameProjectInput(current, desired)) {
+        if (!sameProjectInput(current, revert ? info.after : info.before)) {
+          throw new Error("The project field changed on GitHub. Refusing to overwrite a newer value; review it and submit a new change.");
+        }
+        // Revalidate item ownership immediately before writing, not just when staged.
+        const membership = await this.#readApi(api => api.listIssueProjectFields(number, action.targetKind, action.itemId, 1));
+        if (membership.projectId !== action.projectId) throw new Error("Project membership changed before writing.");
+        try {
+          await this.#withApi(api => writeProjectField(api, action.projectId, action.itemId, action.field.id, desired));
+        } finally {
+          this.#clearCaches();
+        }
+        const result = await this.#readApi(api => issueProjectValues(api, number, action.targetKind, action.itemId));
+        if (result.projectId !== action.projectId || !sameProjectInput(
+          projectInput(result.values.find(value => value.field?.id === action.field.id)?.value), desired)) {
+          throw new Error("GitHub did not apply the requested project field value. Check project write access.");
+        }
+      }
+      if (revert) {
+        info.reverted = true;
+        record.revertInfo = info;
+        this.#putRetiredActionRecord(action.approvalId, record);
+      } else {
+        this.#markActionApproved(action, info);
+      }
+      this.#clearCaches();
+    });
+  }
+
+  /** Persist apply-time undo state before PATCH, retaining it across failures and lost replies. */
+  async #writeAssignment(action: SetMilestoneAction | SetAssigneesAction, realId: number, revert: boolean): Promise<void> {
+    await this.#assignmentWrites.run(async () => {
+      const record = this.#requireActionRecord(action.approvalId);
+      if (!revert && record.state === "approved") return;
+      if (record.state === "rejected") throw new Error("This assignment action was discarded.");
+      let info = record.revertInfo;
+      if (revert && (!info || (info.type !== "milestoneAssignment" && info.type !== "assigneeAssignment"))) {
+        throw new Error("This assignment has no apply-time undo state.");
+      }
+      if ((info?.type === "milestoneAssignment" || info?.type === "assigneeAssignment") && info.reverted) return;
+      const current = await this.#readApi(api => api.getIssue(action.owner, action.repo, realId));
+      if (!info) {
+        info = action.type === "setMilestone"
+          ? { type: "milestoneAssignment", before: current.milestone?.number ?? null, after: action.milestone?.number ?? null }
+          : { type: "assigneeAssignment", before: (current.assignees ?? []).map(user => user.login), after: [...action.assignees] };
+        record.revertInfo = info;
+        this.#putActionRecord(action.approvalId, record);
+      }
+      if (info.type !== "milestoneAssignment" && info.type !== "assigneeAssignment") {
+        throw new Error("Invalid assignment undo state.");
+      }
+      const matches = (result: GitHubIssueResponse, target: "before" | "after") => info.type === "milestoneAssignment"
+        ? (result.milestone?.number ?? null) === info[target]
+        : sameAssignees((result.assignees ?? []).map(user => user.login), info[target]);
+      const target = revert ? "before" : "after";
+      if (!matches(current, target)) {
+        if (!matches(current, revert ? "after" : "before")) {
+          throw new Error("The assignment changed on GitHub. Refusing to overwrite the newer assignment; review it and submit a new change.");
+        }
+        let result: GitHubIssueResponse;
+        try {
+          result = await this.#withApi(api => api.updateIssue(action.owner, action.repo, realId,
+            info.type === "milestoneAssignment" ? { milestone: info[target] } : { assignees: info[target] }));
+        } finally {
+          this.#clearCaches();
+        }
+        if (!matches(result, target)) throw new Error("GitHub did not apply the requested assignment. Check repository write access and assignee eligibility.");
+      }
+      if (revert) {
+        info.reverted = true;
+        record.revertInfo = info;
+        this.#putRetiredActionRecord(action.approvalId, record);
+      } else {
+        this.#markActionApproved(action, info);
+      }
+      this.#clearCaches();
+    });
+  }
+
+  async listAssignees(pageSize: number, queue: RpcStub<ApprovalQueue>): Promise<Cursor<GitHubActor>> {
+    const ownedQueue = queue.dup();
+    return new PlanningCursor(async after => {
+      const page = Number(after ?? "1");
+      const users = await this.#readApi(api => api.listAssignees(this.ctx.props.owner, this.ctx.props.repo, page, pageSize));
+      await this.authorizeRead(ownedQueue, { title: "List GitHub assignees", description: "Read assignable users in the connected repository." });
+      return { items: actorsFromUsers(users), next: users.length === pageSize ? String(page + 1) : undefined };
+    }, () => ownedQueue[Symbol.dispose]());
+  }
+
+  async getMilestone(number: number): Promise<GitHubMilestone> {
+    if (!Number.isSafeInteger(number) || number < 1) throw new Error("Milestone number must be a positive integer.");
+    return this.#readApi(api => api.getMilestone(this.ctx.props.owner, this.ctx.props.repo, number));
+  }
+
+  async listMilestones(options: GitHubMilestoneFilter, pageSize: number,
+    queue: RpcStub<ApprovalQueue>): Promise<Cursor<GitHubMilestone>> {
+    const ownedQueue = queue.dup();
+    return new PlanningCursor(async after => {
+      const page = Number(after ?? "1");
+      const items = await this.#readApi(api =>
+        api.listMilestones(this.ctx.props.owner, this.ctx.props.repo, options, page, pageSize));
+      await this.authorizeRead(ownedQueue, { title: "List GitHub milestones", description: "Read a page of milestones in the connected repository." });
+      return { items, next: items.length === pageSize ? String(page + 1) : undefined };
+    }, () => ownedQueue[Symbol.dispose]());
+  }
+
+  /** Resolve provisional IDs at each page read, so a newly applied create becomes visible. */
+  #planningNumber(kind: EntityKind, id: string): number | undefined {
+    if (id.startsWith("~")) {
+      const provisional = this.#getProvisionalResource(id);
+      if (!provisional || provisional.kind !== kind ||
+          (!provisional.realId && !this.#findCreateAction(id, kind))) {
+        throw new Error(`Provisional ${kind} ${id} is no longer available.`);
+      }
+      return provisional.realId ? Number(provisional.realId) : undefined;
+    }
+    const number = Number(id);
+    if (!Number.isSafeInteger(number) || number < 1) throw new Error("Invalid GitHub issue or pull request number.");
+    return number;
+  }
+
+  async listIssueProjects(kind: EntityKind, id: string, pageSize: number,
+    queue: RpcStub<ApprovalQueue>): Promise<Cursor<GitHubProjectItem>> {
+    const ownedQueue = queue.dup();
+    return new PlanningCursor(async after => {
+      const number = this.#planningNumber(kind, id);
+      const page = number === undefined ? { items: [] } : await this.#readApi(api =>
+        api.listIssueProjects(number, kind, pageSize, after));
+      await this.authorizeProjectObservation(ownedQueue, page.items.map(item => item.project.id),
+        { title: `Read GitHub projects for #${id}`, description: "Read a page of project memberships for the connected issue or pull request." });
+      return page;
+    }, () => ownedQueue[Symbol.dispose]());
+  }
+
+  async listIssueProjectFields(kind: EntityKind, id: string, itemId: string, pageSize: number,
+    queue: RpcStub<ApprovalQueue>): Promise<Cursor<GitHubProjectFieldValue>> {
+    const ownedQueue = queue.dup();
+    // Pin cursor mode: an edit queued halfway through a remote cursor must not reinterpret
+    // GitHub's opaque pagination token as a simulated offset and repeat the first page.
+    const simulate = this.#pendingActionsForEntity(kind, id).some(action =>
+      action.type === "setProjectField" && action.itemId === itemId);
+    return new PlanningCursor(async after => {
+      const number = this.#planningNumber(kind, id);
+      if (number === undefined) throw new Error("This issue or pull request has no project items yet.");
+      const pending = this.#pendingActionsForEntity(kind, id).filter((action): action is SetProjectFieldAction =>
+        action.type === "setProjectField" && action.itemId === itemId);
+      let page: { items: GitHubProjectFieldValue[]; next?: string; projectId: string };
+      if (simulate) {
+        const snapshot = await this.#readApi(api => issueProjectValues(api, number, kind, itemId));
+        const values = new Map(snapshot.values.map(value => [value.field?.id, value]));
+        for (const action of pending) {
+          if (action.projectId !== snapshot.projectId) continue;
+          if (action.value === null) values.delete(action.field.id);
+          else values.set(action.field.id, projectFieldValue(action.field, action.value));
+        }
+        // A pending mutation may introduce a previously unset field. Overlay the complete
+        // listing before slicing, rather than duplicating it on every upstream page.
+        const offset = after?.startsWith("sim:") ? Number(after.slice(4)) : 0;
+        const items = [...values.values()];
+        page = { projectId: snapshot.projectId, items: items.slice(offset, offset + pageSize),
+          next: offset + pageSize < items.length ? `sim:${offset + pageSize}` : undefined };
+      } else {
+        page = await this.#readApi(api => api.listIssueProjectFields(number, kind, itemId, pageSize, after));
+      }
+      await this.authorizeProjectObservation(ownedQueue, [page.projectId],
+        { title: `Read GitHub project fields for #${id}`, description: "Read a page of populated fields for this issue or pull request in a project." });
+      return page;
+    }, () => ownedQueue[Symbol.dispose]());
+  }
+
+  async listIssueProjectFieldDefinitions(kind: EntityKind, id: string, itemId: string, pageSize: number,
+    queue: RpcStub<ApprovalQueue>): Promise<Cursor<GitHubIssueProjectField>> {
+    const ownedQueue = queue.dup();
+    let projectId: string | undefined;
+    return new PlanningCursor(async after => {
+      const number = this.#planningNumber(kind, id);
+      if (number === undefined) throw new Error("This issue or pull request has no project items yet.");
+      const membership = await this.#readApi(api => api.listIssueProjectFields(number, kind, itemId, 1));
+      if (projectId && membership.projectId !== projectId) throw new Error("Project membership changed while paging field definitions.");
+      const page = await this.#readApi(api => projectFields(api, membership.projectId, pageSize, after));
+      await this.authorizeProjectObservation(ownedQueue, [membership.projectId], {
+        title: `Read project field definitions for #${id}`, description: "Read field definitions, options and iteration schedules for this issue's project item.",
+      });
+      projectId = membership.projectId;
+      return page;
+    }, () => ownedQueue[Symbol.dispose]());
   }
 
   async repoMetadata(): Promise<GitHubRepoMetadata> {
@@ -6809,6 +7192,49 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     };
   }
 
+  async prepareSetProjectField(targetKind: EntityKind, targetId: string, itemId: string,
+    fieldId: string, value: GitHubProjectFieldInput | null, queue: RpcStub<ApprovalQueue>): Promise<SetProjectFieldAction> {
+    const number = this.#planningNumber(targetKind, targetId);
+    if (number === undefined) throw new Error("This issue or pull request has no project items yet.");
+    const snapshot = await this.#readApi(api => issueProjectValues(api, number, targetKind, itemId));
+    await this.authorizeProjectObservation(queue, [snapshot.projectId], {
+      title: `Read project field for #${targetId}`, description: "Read the project field and its previous value before staging a change.",
+    });
+    const field = await this.#readApi(api => issueProjectField(api, snapshot.projectId, fieldId));
+    const input = validateProjectInput(field, value);
+    let previousValue = projectInput(snapshot.values.find(value => value.field?.id === fieldId)?.value);
+    for (const pending of this.#pendingActionsForEntity(targetKind, targetId)) {
+      if (pending.type === "setProjectField" && pending.itemId === itemId && pending.field.id === fieldId && pending.projectId === snapshot.projectId) {
+        previousValue = pending.value;
+      }
+    }
+    return { type: "setProjectField", approvalId: this.#nextActionId(), submittedAt: Date.now(),
+      owner: this.ctx.props.owner, repo: this.ctx.props.repo, targetKind, targetId,
+      projectId: snapshot.projectId, itemId, field, value: input, previousValue };
+  }
+
+  async prepareSetMilestone(targetKind: EntityKind, targetId: string, number: number | null): Promise<SetMilestoneAction> {
+    if (number !== null && (!Number.isSafeInteger(number) || number < 1)) throw new Error("Milestone number must be a positive integer.");
+    const details = targetKind === "issue" ? await this.#getIssueDetails(targetId) : await this.#getPullRequestDetails(targetId);
+    const milestone = number === null ? null : await this.getMilestone(number);
+    return { type: "setMilestone", approvalId: this.#nextActionId(), submittedAt: Date.now(),
+      owner: this.ctx.props.owner, repo: this.ctx.props.repo, targetKind, targetId,
+      milestone, previousMilestone: details.milestone?.number ?? null };
+  }
+
+  async prepareSetAssignees(targetKind: EntityKind, targetId: string, logins: string[]): Promise<SetAssigneesAction> {
+    if (logins.some(login => !/^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(login))) {
+      throw new Error("Assignees must be GitHub logins, without @ prefixes or whitespace.");
+    }
+    const assignees = [...new Map(logins.map(login => [login.toLowerCase(), login])).values()];
+    if (assignees.length > 10) throw new Error("At most 10 assignees can be assigned.");
+    const details = targetKind === "issue" ? await this.#getIssueDetails(targetId) : await this.#getPullRequestDetails(targetId);
+    for (const login of assignees) await this.#readApi(api => api.checkAssignee(this.ctx.props.owner, this.ctx.props.repo, login));
+    return { type: "setAssignees", approvalId: this.#nextActionId(), submittedAt: Date.now(),
+      owner: this.ctx.props.owner, repo: this.ctx.props.repo, targetKind, targetId,
+      assignees, previousAssignees: details.assignees.map(actor => actor.login) };
+  }
+
   async prepareAddLabels(targetKind: EntityKind, targetId: string, labels: string[]): Promise<AddLabelsAction> {
     const details = targetKind === "issue" ? await this.#getIssueDetails(targetId) : await this.#getPullRequestDetails(targetId);
     return {
@@ -7041,39 +7467,64 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   }
 
   /**
-   * Observer tracking: GitHub uses the "ACL check (single unit)" strategy. Every binding — repo,
-   * issue, or pull request — is scoped to one repository, and issues/PRs inherit the repo's
-   * permissions, so the repository is the atomic ACL unit, and an observer must be able to read it
-   * (see the Verifier notes for what that does and doesn't cover).
-   *
-   * Every read reports that repository by its id (see authorizeRead), which the Workshop checks
-   * through verifyObserverAccess. This check stays for the reads made before they did, asking
-   * GitHub with the observer's own token, now, whether they can read the repository the binding's
-   * name names, as releases that addressed it by name asked, and the one it is pinned to, by its
-   * stored id, when it has one: those releases followed the name, so what they read may have come
-   * from a repository that took it, and nothing stored can tell which bindings read that way.
-   * Admission never pins the repository, which would ask with the binding owner's token, so a
-   * binding whose owner's grant has lapsed still admits observers on their own; a binding with no
-   * stored id has read nothing by id (every read pins it first), so the name is all its reads
-   * followed. Nothing else is tracked: no excludeObservers is set, no observer is remembered, and
-   * removeObserver is an idempotent no-op. The overseer re-runs addObserver on every open, so loss
-   * of the observer's repo access is caught promptly.
+   * Repository access covers issues and milestones. Projects have independent ACLs: retain
+   * both pending and observed project IDs so failed reads and concurrent admissions fail closed.
    */
-  async addObserver(_id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
-    const verifier = user as unknown as Fetcher<GitHubVerifierApi>;
+  async authorizeProjectObservation(queue: RpcStub<ApprovalQueue>, projectIds: string[],
+    description: ObservationDescription): Promise<void> {
+    const pending = [...new Set(projectIds)].filter(id =>
+      this.ctx.storage.kv.get<string>(`projectObservation:${id}`) !== "observed");
+    for (const id of pending) this.ctx.storage.kv.put(`projectObservation:${id}`, "pending");
+    const excluded: string[] = [];
+    for (const [key, verifier] of this.ctx.storage.kv.list<Fetcher<GitHubVerifierApi>>({ prefix: "projectObserver:" })) {
+      for (const id of pending) {
+        if (!(await verifier.hasProjectAccess(id))) {
+          excluded.push(key.slice("projectObserver:".length));
+          break;
+        }
+      }
+    }
+    await this.authorizeRead(queue, { ...description, excludeObservers: excluded.length ? excluded : undefined });
+    for (const id of pending) this.ctx.storage.kv.put(`projectObservation:${id}`, "observed");
+  }
+
+  /**
+   * Checks legacy repository reads by name and, once pinned, by id, using only the observer's
+   * account so admission still works when the owner's grant has lapsed. Project reads have
+   * independent ACLs: check every pending or observed project before retaining the verifier
+   * for future project observations.
+   */
+  async addObserver(id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
+    const verifier = user as Fetcher<GitHubVerifierApi>;
     const { owner, repo } = this.ctx.props;
-    const id = this.ctx.storage.kv.get<number>("repoId");
+    const repoId = this.ctx.storage.kv.get<number>("repoId");
     const [byId, byName] = await Promise.all([
-      id === undefined || verifier.hasRepoAccess(id), verifier.hasRepoNameAccess(owner, repo),
+      repoId === undefined || verifier.hasRepoAccess(repoId), verifier.hasRepoNameAccess(owner, repo),
     ]);
     if (!byId || !byName) {
       throw new Error(
         `This collaborator does not have read access to the GitHub repository ${owner}/${repo}, ` +
         `so they cannot be allowed to observe data this workspace read from it.`);
     }
+    const checked = new Set<string>();
+    for (;;) {
+      const pending = [...this.ctx.storage.kv.list<string>({ prefix: "projectObservation:" })]
+        .map(([key]) => key.slice("projectObservation:".length)).filter(projectId => !checked.has(projectId));
+      if (!pending.length) break;
+      for (const projectId of pending) {
+        if (!(await verifier.hasProjectAccess(projectId))) {
+          throw new Error("This collaborator cannot read a GitHub project observed by this workspace.");
+        }
+        checked.add(projectId);
+      }
+    }
+    // No await between the last scan and admission: a new project's read will check this verifier.
+    this.ctx.storage.kv.put(`projectObserver:${id}`, verifier);
   }
 
-  async removeObserver(_id: string): Promise<void> {}
+  async removeObserver(id: string): Promise<void> {
+    this.ctx.storage.kv.delete(`projectObserver:${id}`);
+  }
 
   /**
    * Checks the repository subresources this binding's reads report (see authorizeRead), failing
@@ -7252,6 +7703,20 @@ export class GitHubRepoSessionImpl extends RpcTarget implements GitHubRepoSessio
   [Symbol.dispose](): void {
     this.#gitCache.dispose();
     (this.#approvalQueue as RpcStub<ApprovalQueue> & { [Symbol.dispose](): void })[Symbol.dispose]();
+  }
+
+  async listMilestones(options?: GitHubMilestoneFilter): Promise<Cursor<GitHubMilestone>> {
+    return this.#gatekeeper.listMilestones(options ?? {}, pageSizeOf(options), this.#approvalQueue);
+  }
+
+  async listAssignees(options?: GitHubPageOptions): Promise<Cursor<GitHubActor>> {
+    return this.#gatekeeper.listAssignees(pageSizeOf(options), this.#approvalQueue);
+  }
+
+  async getMilestone(number: number): Promise<GitHubMilestone> {
+    const milestone = await this.#gatekeeper.getMilestone(number);
+    await this.#gatekeeper.authorizeRead(this.#approvalQueue, { title: `Read GitHub milestone #${number}`, description: "Read a milestone in the connected repository." });
+    return milestone;
   }
 
   async getMetadata(): Promise<GitHubRepoMetadata> {
@@ -7486,6 +7951,25 @@ class GitHubIssueImpl extends RpcTarget implements GitHubIssue {
     (this.approvalQueue as RpcStub<ApprovalQueue> & { [Symbol.dispose](): void })[Symbol.dispose]();
   }
 
+  async listProjects(options?: GitHubPageOptions): Promise<Cursor<GitHubProjectItem>> {
+    return this.gatekeeper.listIssueProjects(this.kind, this.logicalId, pageSizeOf(options), this.approvalQueue);
+  }
+
+  async listProjectFields(itemId: string, options?: GitHubPageOptions): Promise<Cursor<GitHubProjectFieldValue>> {
+    return this.gatekeeper.listIssueProjectFields(this.kind, this.logicalId, itemId, pageSizeOf(options), this.approvalQueue);
+  }
+
+  async listProjectFieldDefinitions(itemId: string, options?: GitHubPageOptions): Promise<Cursor<GitHubIssueProjectField>> {
+    return this.gatekeeper.listIssueProjectFieldDefinitions(this.kind, this.logicalId, itemId, pageSizeOf(options), this.approvalQueue);
+  }
+
+  async setProjectField(itemId: string, fieldId: string, value: GitHubProjectFieldInput | null): Promise<void> {
+    const action = await this.gatekeeper.prepareSetProjectField(this.kind, this.logicalId, itemId, fieldId, value, this.approvalQueue);
+    await this.gatekeeper.submitActionForApproval(this.approvalQueue, action, {
+      title: `Edit project field for #${this.logicalId}`, implementsRevert: true,
+    });
+  }
+
   async getDetails(): Promise<GitHubIssueDetails> {
     const details = await this.gatekeeper.openIssue(this.logicalId);
     await this.gatekeeper.authorizeRead(this.approvalQueue, {
@@ -7508,6 +7992,20 @@ class GitHubIssueImpl extends RpcTarget implements GitHubIssue {
     await this.gatekeeper.submitActionForApproval(this.approvalQueue, action, {
       title: `Edit body of #${this.logicalId}`,
       implementsRevert: true,
+    });
+  }
+
+  async setMilestone(number: number | null): Promise<void> {
+    const action = await this.gatekeeper.prepareSetMilestone(this.kind, this.logicalId, number);
+    await this.gatekeeper.submitActionForApproval(this.approvalQueue, action, {
+      title: `Set milestone for #${this.logicalId}`, implementsRevert: true,
+    });
+  }
+
+  async setAssignees(logins: string[]): Promise<void> {
+    const action = await this.gatekeeper.prepareSetAssignees(this.kind, this.logicalId, logins);
+    await this.gatekeeper.submitActionForApproval(this.approvalQueue, action, {
+      title: `Set assignees for #${this.logicalId}`, implementsRevert: true,
     });
   }
 
