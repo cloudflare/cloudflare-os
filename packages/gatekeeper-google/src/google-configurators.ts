@@ -40,8 +40,8 @@ import type {
 } from "./configurator/drive-configurator-types";
 import type { CreationLocationConfiguratorRpc, CreationPurpose } from "./configurator/creation-location-configurator-types";
 import {
-  BIGQUERY_HOST, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GROUP_MAIL_GRANT, OFFICE_IMPORT_GRANT,
-  parseResourceUrl, SHARED_DRIVES_GRANT, type ResourceTarget,
+  BIGQUERY_HOST, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GOOGLE_CHAT_RESOURCE, GROUP_MAIL_GRANT,
+  OFFICE_IMPORT_GRANT, parseResourceUrl, SHARED_DRIVES_GRANT, type ResourceTarget,
 } from "./resources";
 
 /**
@@ -556,7 +556,17 @@ export class BigQueryConfiguratorUI extends RpcTarget implements BigQueryConfigu
 
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
-export class ChatAccountConfiguratorUI extends RpcTarget implements ChatAccountConfiguratorRpc {}
+export class ChatAccountConfiguratorUI extends RpcTarget implements ChatAccountConfiguratorRpc {
+  /** `holds` says whether the account holds a grant, asked afresh: one can arrive while the dialog is open. */
+  constructor(holds: (grant: string) => Promise<boolean>) {
+    super();
+    grantChecks.set(this, holds);
+  }
+
+  async canStartConversations(): Promise<boolean> {
+    return grantChecks.get(this)!(GOOGLE_CHAT_RESOURCE.urlPattern);
+  }
+}
 
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
