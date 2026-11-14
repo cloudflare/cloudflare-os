@@ -841,7 +841,11 @@ describe("search", () => {
 
     await userEvent.fill(page.getByRole("searchbox", { name: "Search Drive" }), "reports");
     await expect.element(list()).toHaveAccessibleName("Search results");
-    expect(page.getByRole("option").elements().map(row => row.textContent)).toEqual(["Reports"]);
+    // Polled, not read once: the list is named for the search before the results it awaits
+    // arrive, and "Reports" alone cannot be awaited as a row -- it also matches the
+    // "Everything in Reports" row still shown from the open container.
+    await expect.poll(() => page.getByRole("option").elements().map(row => row.textContent))
+      .toEqual(["Reports"]);
   });
 
   it("tells same-named results apart by where they live and what they say of themselves", async () => {
