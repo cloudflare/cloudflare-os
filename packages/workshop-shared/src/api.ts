@@ -1701,6 +1701,74 @@ export interface AuthenticatedApi extends RpcTarget {
       vendorId: string, selectedUserId: string,
   ): Promise<GatekeeperUserSelection | null>;
 
+  // --- Feedback reports ---
+
+  /**
+   * File a feedback report for the deployment's admins: what went wrong and where the caller
+   * was. The server stamps who files it and when; its status is "new" and it has no priority. A
+   * workspace it names must be one the caller owns or is a collaborator on, and a chat or gadget
+   * one they can open there (refused `contextNotFound`), so a report cannot point admins at
+   * somebody else's workspace. Images are added afterwards with addFeedbackReportImage(), and a
+   * grant, if the caller gives one, with Overseer.grantAdminAccess() or
+   * grantAccountAdminAccess() naming the report. Filing gives admins nothing but the report.
+   * Refused `tooManyReports` past MAX_FEEDBACK_REPORTS_PER_DAY. Reports are kept for the
+   * deployment's retention (DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS unless an admin set another),
+   * then deleted with their thread and images.
+   */
+  submitFeedbackReport(report: FeedbackReportInput): Promise<OwnFeedbackReport>;
+
+  /**
+   * Add an image to a feedback report the caller filed, as a stream of its bytes and their number.
+   * `byteLength` is how many bytes `image` holds: a whole number, checked before a byte is read.
+   * The server reads the format from the first bytes (see FEEDBACK_REPORT_IMAGE_TYPES) and stores
+   * the rest as it arrives: nothing is held whole. Refused `notFound` (also for a report that is
+   * already past the deployment's retention and about to be deleted), `closed`,
+   * `tooManyImages`, `imageNotRecognised`, `imageTooLarge` when `byteLength` is over
+   * MAX_FEEDBACK_REPORT_IMAGE_BYTES, `tooManyUploads` while the caller has
+   * MAX_FEEDBACK_REPORT_IMAGE_UPLOADS_PER_USER uploads in progress, and `imageQuotaReached` past
+   * MAX_FEEDBACK_REPORT_IMAGE_BYTES_PER_USER: the report stays filed either way, and a refused or
+   * interrupted upload leaves nothing stored. Throws for a `byteLength` that is not a whole
+   * number, for a stream that holds more or fewer bytes than it, and for an upload the server
+   * cut off because it took too long. An upload in progress holds `byteLength` of the caller's
+   * MAX_FEEDBACK_REPORT_IMAGE_BYTES_PER_USER until it ends.
+   */
+  addFeedbackReportImage(reportId: string, image: ReadableStream<Uint8Array>, byteLength: number)
+      : Promise<FeedbackReportImage>;
+
+  /** The feedback reports the caller filed that are still kept, newest first, a page of at most
+   * FEEDBACK_REPORT_PAGE_SIZE at a time: a user can keep more reports than one answer holds.
+   * `cursor` is the previous page's `nextCursor`; absent for the first page. Throws for a cursor
+   * that is not one this method returned. */
+  listFeedbackReports(cursor?: string): Promise<OwnFeedbackReportPage>;
+
+  /** One feedback report the caller filed, with its public thread, oldest entry first. An admin's
+   * entry names the admin without their id (see FeedbackReportAuthor). Refused `notFound` for any
+   * other report. */
+  getFeedbackReport(reportId: string): Promise<OwnFeedbackReport & { entries: FeedbackReportEntry[] }>;
+
+  /** The bytes of one image of a feedback report the caller filed, as a stream. Render them only
+   * as an image of the type its FeedbackReportImage names. Refused `notFound`. */
+  readFeedbackReportImage(reportId: string, imageId: string): Promise<ReadableStream<Uint8Array>>;
+
+  /**
+   * Reply in the public thread of a feedback report the caller filed: non-blank text of at most
+   * MAX_FEEDBACK_REPORT_TEXT_LENGTH characters. A reply to a report that is "answered" or
+   * "waitingOnReporter" moves it to "withAdmin". Refused `notFound`, `closed` for a closed
+   * report, `threadFull` once the report holds MAX_FEEDBACK_REPORT_THREAD_ENTRIES replies of the
+   * caller's (the admins' entries do not count), and `tooManyReplies` past
+   * MAX_FEEDBACK_REPORT_REPLIES_PER_DAY.
+   */
+  replyToFeedbackReport(reportId: string, text: string): Promise<FeedbackReportEntry>;
+
+  /** How many of the caller's feedback reports hold a public entry an admin wrote that they have
+   * not marked seen (see OwnFeedbackReport.unseen). Read, not pushed: ask again to refresh it. */
+  getUnseenFeedbackReportCount(): Promise<number>;
+
+  /** Mark every public entry now in a feedback report the caller filed as seen: what the report
+   * holds when the call arrives, which can be more than the caller last read, so read the
+   * report again afterwards. Refused `notFound`. */
+  markFeedbackReportSeen(reportId: string): Promise<void>;
+
   // --- Admin access grants ---
 
   /**
@@ -1713,14 +1781,18 @@ export interface AuthenticatedApi extends RpcTarget {
   /**
    * Let deployment admins read the content of every workspace the caller owns, those made later
    * included, for ADMIN_GRANT_LIFETIME_SECONDS: gives the account-wide grant, or moves the live
-   * one's end to that long from now, any number of times. A workspace learns of the grant when an
-   * admin next asks it for content. Refused `contentOff` (ADMIN_ACCESS_ERROR_CODES) as
-   * Overseer.grantAdminAccess() is.
+   * one's end to that long from now, any number of times. `reportId` links a feedback report the
+   * caller filed, as for Overseer.grantAdminAccess(); one grant can be linked to several
+   * reports. A report that names a workspace the caller does not own is refused
+   * (FEEDBACK_REPORT_ERROR_CODES.notFound): the grant would not cover it. A workspace learns of the
+   * grant when an admin next asks it for content. Refused `contentOff`
+   * (ADMIN_ACCESS_ERROR_CODES) as that method is.
    */
-  grantAccountAdminAccess(): Promise<AdminAccessGrant>;
+  grantAccountAdminAccess(options?: { reportId?: string }): Promise<AdminAccessGrant>;
 
   /** End the account-wide grant now. A workspace stops answering content calls under it within
-   * ADMIN_GRANT_ACCOUNT_CACHE_SECONDS. Changes nothing when there is no live one. */
+   * ADMIN_GRANT_ACCOUNT_CACHE_SECONDS. With no live one it stores nothing, and tells the feedback
+   * reports the last one was given with of its end again. */
   revokeAccountAdminAccess(): Promise<void>;
 
   // --- Deployment admin ---
@@ -2367,8 +2439,11 @@ export type AdminUserMethod = typeof ADMIN_USER_METHODS[number];
  * requestContentAccess(), approveContentAccess(), denyContentAccess() and endWorkspaceGrant() as
  * AdminGrantRecords. The rest change no setting and are not recorded: the reads (getSettings,
  * isBlueprintFeatured, getUpdateStatus, listUsers, listWorkspaces, listAdminAudit,
- * getAdminAuditStats, listContentAccessRequests, getContentAccessRequest), the gateway tests, and
- * checkForUpdates.
+ * getAdminAuditStats, listContentAccessRequests, getContentAccessRequest), the gateway tests,
+ * checkForUpdates, and the feedback report methods (listFeedbackReports, getFeedbackReport,
+ * addFeedbackReportEntry, setFeedbackReportStatus, setFeedbackReportLinks,
+ * setFeedbackReportPriority, readFeedbackReportImage): a report is written to admins, and its
+ * thread is its own record of who did what, when and how.
  */
 export const ADMIN_SETTING_METHODS = [
   "setSignupsEnabled", "setUserSearchEnabled", "setSiteName", "setSiteLogo",
@@ -3033,7 +3108,7 @@ export type FeedbackReportContext = {
   appVersion?: string;
 };
 
-/** What a user files as a feedback report. */
+/** What a user files with AuthenticatedApi.submitFeedbackReport(). */
 export type FeedbackReportInput = {
   /** What went wrong, in the reporter's words: non-blank, at most MAX_FEEDBACK_REPORT_TEXT_LENGTH
    * characters once trimmed. */
@@ -3151,10 +3226,10 @@ export type AdminFeedbackReport = FeedbackReport & {
   priority?: FeedbackReportPriority;
 };
 
-/** The most feedback reports one page of a reporter's own reports holds. */
+/** The most feedback reports one page of AuthenticatedApi.listFeedbackReports() holds. */
 export const FEEDBACK_REPORT_PAGE_SIZE = 50;
 
-/** One page of a reporter's own feedback reports. */
+/** One page of AuthenticatedApi.listFeedbackReports(). */
 export type OwnFeedbackReportPage = {
   /** The page's reports, newest first. */
   reports: OwnFeedbackReport[];
@@ -3162,7 +3237,7 @@ export type OwnFeedbackReportPage = {
   nextCursor?: string;
 };
 
-/** How admins filter and page the deployment's feedback reports. The filters combine. */
+/** Options for AdminApi.listFeedbackReports(). The filters combine. */
 export type AdminFeedbackReportQuery = {
   /** Only reports with this status. */
   status?: FeedbackReportStatus;
@@ -3183,7 +3258,7 @@ export type AdminFeedbackReportQuery = {
   limit?: number;
 };
 
-/** One page of the deployment's feedback reports, as admins list them. */
+/** One page of AdminApi.listFeedbackReports(). */
 export type AdminFeedbackReportPage = {
   /** The page's reports, newest first. */
   reports: AdminFeedbackReport[];
@@ -3738,6 +3813,49 @@ export interface AdminApi {
    * workspace.
    */
   endWorkspaceGrant(workspaceId: string, grantId: string, reason: string): Promise<void>;
+
+  // --- Feedback reports ---
+  //
+  // Each re-checks that the caller is still a deployment admin (refused `notAdmin`). None is
+  // recorded in the admin audit log: a report is written to admins, and its thread is its own
+  // record of who did what, when and how.
+
+  /** One page of the deployment's feedback reports, newest first, filtered as `options` says.
+   * Rejects what listAdminAudit() rejects. */
+  listFeedbackReports(options?: AdminFeedbackReportQuery): Promise<AdminFeedbackReportPage>;
+
+  /** One feedback report with its whole thread, admins-only entries included, oldest entry first.
+   * Refused `notFound` (FEEDBACK_REPORT_ERROR_CODES). */
+  getFeedbackReport(reportId: string): Promise<AdminFeedbackReport & { entries: FeedbackReportEntry[] }>;
+
+  /** Write in a feedback report's thread: a reply the reporter reads ("public") or a note for
+   * admins alone ("admins"). Non-blank text of at most MAX_FEEDBACK_REPORT_TEXT_LENGTH characters.
+   * It changes no status. Refused `notFound`, and `threadFull` once the admins have written
+   * MAX_FEEDBACK_REPORT_THREAD_ENTRIES entries of that visibility (the reporter's replies do not
+   * count). */
+  addFeedbackReportEntry(reportId: string, text: string, visibility: FeedbackReportEntry["visibility"])
+      : Promise<FeedbackReportEntry>;
+
+  /** Set a feedback report's status, entered in its thread as a public line that names the caller
+   * (see FeedbackReportEntry). It does not raise the reporter's count of unseen reports, and a full
+   * thread does not refuse it. Setting the status it already has changes nothing. Refused
+   * `notFound`. */
+  setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void>;
+
+  /** Replace the links attached to a feedback report: at most MAX_FEEDBACK_REPORT_LINKS, each an
+   * http or https URL of at most MAX_FEEDBACK_REPORT_LINK_LENGTH characters. Each is kept as the
+   * URL the server parsed (its normalised form), so what a report returns is what was checked.
+   * Throws for anything else. Refused `notFound`. */
+  setFeedbackReportLinks(reportId: string, links: string[]): Promise<void>;
+
+  /** Set a feedback report's priority, or clear it with null. Not entered in its thread: nothing
+   * the reporter reads changes, and the report keeps no record of who set it. Refused
+   * `notFound`. */
+  setFeedbackReportPriority(reportId: string, priority: FeedbackReportPriority | null)
+      : Promise<void>;
+
+  /** The bytes of one image of a feedback report, as a stream. Refused `notFound`. */
+  readFeedbackReportImage(reportId: string, imageId: string): Promise<ReadableStream<Uint8Array>>;
 }
 
 /**
@@ -5906,14 +6024,22 @@ export interface Overseer extends RpcTarget {
    * they open for it, and every call they make under the grant is recorded with the grant's id
    * in the deployment's admin audit log.
    *
+   * `reportId` names a feedback report the caller filed about this workspace
+   * (AuthenticatedApi.submitFeedbackReport()): the server links the two, so the report shows the
+   * grant, and the grant keeps it as its last report. A report that is not the caller's, names
+   * another workspace or shows a live grant other than this one is refused
+   * (FEEDBACK_REPORT_ERROR_CODES.notFound), and no grant is given or renewed; a report whose grant
+   * has ended can be given another.
+   *
    * Refused `contentOff` (ADMIN_ACCESS_ERROR_CODES) while the deployment does not allow content
    * to be read (see ServerConfig.adminContentGrants).
    */
-  grantAdminAccess(): Promise<AdminAccessGrant>;
+  grantAdminAccess(options?: { reportId?: string }): Promise<AdminAccessGrant>;
 
   /**
    * End the owner's grant now: the next content call finds it ended. Only the workspace's owner
-   * may. Works whatever the deployment's level. Changes nothing when there is no live one.
+   * may. Works whatever the deployment's level. With no live one it stores nothing, and tells the
+   * feedback reports the last one was given with of its end again.
    */
   revokeAdminAccess(): Promise<void>;
 

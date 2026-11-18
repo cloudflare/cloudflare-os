@@ -64,6 +64,7 @@ function deployment(options: {
     UserDirectoryDurableObject: namespace("directory"),
     AdminAuditDurableObject: namespace("audit"),
     UserDurableObject: namespace("user"),
+    FeedbackReportsDurableObject: namespace("report"),
     OverseerDurableObject: {
       idFromString: (id: string) => {
         calls.push({ target: "overseers", method: "idFromString", args: [id] });
@@ -1110,5 +1111,108 @@ describe("AdminApiImpl.endWorkspaceGrant", () => {
     if (!dropped) {
       expect(getAdminGrantErrorCode(refusal)).toBe(ADMIN_GRANT_ERROR_CODES.notFound);
     }
+  });
+});
+
+describe("AdminApiImpl feedback reports", () => {
+  const PROFILE = { type: "user", id: ADMIN, name: "Ada Admin", commitEmail: "ada@example.test" };
+  const IMAGE = new ReadableStream<Uint8Array>();
+
+  // What the feedback report store answers each method with.
+  const answers = {
+    list: { reports: [{ id: "report" }], nextCursor: "next" },
+    get: { id: "report", entries: [] },
+    addEntry: { id: "entry" },
+    setStatus: undefined,
+    setLinks: undefined,
+    setPriority: undefined,
+    readImage: IMAGE,
+  };
+  const reportDeployment = (whoamiIfExists: () => unknown = () => PROFILE) => deployment({
+    handlers: {
+      user: { whoamiIfExists },
+      report: Object.fromEntries(
+          Object.entries(answers).map(([method, answer]) => [method, () => answer])),
+    },
+  });
+
+  // Each AdminApi method, the store method it reaches, and what it hands it.
+  const methods: [string, (api: AdminApiImpl) => Promise<unknown>, keyof typeof answers,
+      unknown[]][] = [
+    ["listFeedbackReports", api => api.listFeedbackReports({ status: "new", limit: 3 }), "list",
+      [{ status: "new", priority: undefined, reporter: undefined, workspace: undefined,
+         cursor: undefined, limit: 3 }]],
+    ["getFeedbackReport", api => api.getFeedbackReport("report"), "get", ["report"]],
+    ["addFeedbackReportEntry", api => api.addFeedbackReportEntry("report", "Which chart?", "public"),
+      "addEntry", [PROFILE, "cli", "report", "Which chart?", "public"]],
+    ["setFeedbackReportStatus", api => api.setFeedbackReportStatus("report", "closed"), "setStatus",
+      [PROFILE, "cli", "report", "closed"]],
+    ["setFeedbackReportLinks", api => api.setFeedbackReportLinks("report", ["https://example.com/1"]),
+      "setLinks", ["report", ["https://example.com/1"]]],
+    ["setFeedbackReportPriority", api => api.setFeedbackReportPriority("report", "high"),
+      "setPriority", ["report", "high"]],
+    ["readFeedbackReportImage", api => api.readFeedbackReportImage("report", "image"), "readImage",
+      ["report", "image"]],
+  ];
+
+  it("forwards each method to the store, and appends nothing to the audit log", async () => {
+    const { mint, calls, callsTo } = reportDeployment();
+    const api = mint();
+    for (let [name, invoke, method, args] of methods) {
+      calls.length = 0;
+      expect(await invoke(api), name).toBe(answers[method]);
+      expect(callsTo("report", method), name).toStrictEqual([{ target: "report", method, args }]);
+      // The deployment-wide store, and nothing but the caller's own profile beside it.
+      expect(callsTo("reports", "getByName"), name)
+          .toStrictEqual([{ target: "reports", method: "getByName", args: [""] }]);
+      expect(calls.filter(call => !["report", "reports", "user", "users"].includes(call.target)),
+          name).toStrictEqual([]);
+    }
+  });
+
+  it("writes in a thread as the caller's own account names them, with how they reached it",
+      async () => {
+    const { mint, callsTo } = reportDeployment(() => null);
+    const api = mint(ADMIN, "api");
+    await api.addFeedbackReportEntry("report", "A note", "admins");
+    await api.setFeedbackReportStatus("report", "investigating");
+    // An admin whose account has no profile keeps their id, under a name that is not it: a
+    // reporter reads the name.
+    const byId = { type: "user", id: ADMIN, name: "Deployment admin" };
+    expect(callsTo("users", "getByName").map(call => call.args)).toStrictEqual([[ADMIN], [ADMIN]]);
+    expect(callsTo("report", "addEntry")[0].args)
+        .toStrictEqual([byId, "api", "report", "A note", "admins"]);
+    expect(callsTo("report", "setStatus")[0].args)
+        .toStrictEqual([byId, "api", "report", "investigating"]);
+  });
+
+  it("lists with the default page size, the query passed field by field",
+      async () => {
+    const { mint, callsTo } = reportDeployment();
+    const api = mint();
+    await api.listFeedbackReports();
+    await api.listFeedbackReports({
+      status: "closed", priority: "low", reporter: "ada", workspace: "w1", cursor: "c",
+    });
+    expect(callsTo("report", "list").map(call => call.args[0])).toStrictEqual([
+      { status: undefined, priority: undefined, reporter: undefined, workspace: undefined,
+        cursor: undefined, limit: 50 },
+      { status: "closed", priority: "low", reporter: "ada", workspace: "w1", cursor: "c",
+        limit: 50 },
+    ]);
+    for (let limit of [0, 1.5, 201]) {
+      expect(await rejection(api.listFeedbackReports({ limit }))).toBeInstanceOf(TypeError);
+    }
+    expect(callsTo("report", "list")).toHaveLength(2);
+  });
+
+  it("refuses each method to a caller who is no longer a deployment admin", async () => {
+    const { mint, calls } = reportDeployment();
+    const api = mint("former-admin@example.test");
+    for (let [name, invoke] of methods) {
+      expect(getAdminAccessErrorCode(await rejection(invoke(api))), name)
+          .toBe(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+    expect(calls).toStrictEqual([]);
   });
 });

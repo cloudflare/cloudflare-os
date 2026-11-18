@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -20,6 +20,7 @@ import { UserDurableObject } from './user.js';
 import type { UserDirectoryDurableObject } from './user-directory.js';
 import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
+import type { FeedbackReportsDurableObject } from './feedback-reports.js';
 import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays } from './admin-access.js';
 import { isDeploymentAdmin, sameDeploymentAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
@@ -1549,19 +1550,21 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
 
 // Capability for managing and investigating the deployment, obtained via
 // AuthenticatedApi.getAdminApi() (which is null for non-admins). The admin access check happens
-// once, when the capability is minted in server.ts, so its methods don't re-check, with two
+// once, when the capability is minted in server.ts, so its methods don't re-check, with three
 // exceptions. inspectWorkspace() and inspectUser() re-check, as openForAdmin() and every call on
 // the view either mints do, since a view is what an admin holds that reads users' data.
 // writeWorkspace() re-checks admin status and the environment's switch (ADMIN_WORKSPACE_WRITES),
-// and the workspace checks both again in its own environment. The content access methods
-// re-check admin status on every call: a request opens a user's workspace. Setting by setting,
-// this is a thin validation+forwarding facade over the AdminSettings DO — fully user-independent —
-// so a disabled gatekeeper/resource can't be re-enabled via a crafted request, and the client
-// never receives a stub to the DO's internal methods. Every setter's change is recorded in the
-// deployment's audit log before it takes effect (see #mutateAdminConfig()). Covers branding, agent
-// instructions, signups, gatekeeper connector/resource availability, AI Gateway models, whether an
-// update is available, the user and workspace directory, admin access to workspaces and to users'
-// accounts, and admin writes to workspaces; authentication config stays env-var driven.
+// and the workspace checks both again in its own environment. The content access methods and the
+// feedback report methods re-check admin status on every call: a request opens a user's workspace,
+// and a report is what a user wrote to admins. Setting by setting, this is a thin
+// validation+forwarding facade over the AdminSettings DO — fully user-independent — so a disabled
+// gatekeeper/resource can't be re-enabled via a crafted request, and the client never receives a
+// stub to the DO's internal methods. Every setting's change is recorded in the deployment's audit
+// log before it takes effect (see #mutateAdminConfig()); what admins read and write of feedback
+// reports is not (see the feedback report methods). Covers branding, agent instructions, signups,
+// gatekeeper connector/resource availability, AI Gateway models, whether an update is available,
+// the user and workspace directory, admin access to workspaces and to users' accounts, admin
+// writes to workspaces, and feedback reports; authentication config stays env-var driven.
 @validateRpc()
 export class AdminApiImpl extends RpcTarget implements AdminApi {
   private admin: DurableObjectStub<AdminSettings>;
@@ -1569,15 +1572,16 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   private audits: DurableObjectNamespace<AdminAuditDurableObject>;
   private overseers: DurableObjectNamespace<OverseerDurableObject>;
   private users: DurableObjectNamespace<UserDurableObject>;
+  private feedbackReports: DurableObjectNamespace<FeedbackReportsDurableObject>;
   #sessionId = crypto.randomUUID();
 
   /**
    * `adminUserId` is the requesting admin's canonical id and `via` the label derived from their
    * client's User-Agent (AdminVia). The capability's audit `sessionId` is minted here, so there is
    * one per AuthenticatedApi.getAdminApi() call. Reaches the AdminSettings, UserDirectory,
-   * AdminAudit, Overseer and User namespaces through `ctx.exports`, and reads ADMINS and the admin
-   * access bounds from `env`. `ctx` is kept for its waitUntil(), under which an approved content
-   * access request is granted and settled even if its client hangs up (see
+   * AdminAudit, Overseer, User and FeedbackReports namespaces through `ctx.exports`, and reads
+   * ADMINS and the admin access bounds from `env`. `ctx` is kept for its waitUntil(), under which
+   * an approved content access request is granted and settled even if its client hangs up (see
    * approveContentAccess()).
    */
   constructor(private ctx: Pick<ExecutionContext, "exports" | "waitUntil">, private env: Cloudflare.Env,
@@ -1588,6 +1592,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     this.audits = ctx.exports.AdminAuditDurableObject;
     this.overseers = ctx.exports.OverseerDurableObject;
     this.users = ctx.exports.UserDurableObject;
+    this.feedbackReports = ctx.exports.FeedbackReportsDurableObject;
   }
 
   // Who makes a change through `method` of this capability, as its audit record says.
@@ -2134,4 +2139,63 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     }
   }
 
+  // --- Feedback reports ---
+  //
+  // Each asks only for an admin, on every call. None appends to the audit log: a report is
+  // written to admins, and its thread is its own record of who did what, when and how. The store
+  // holds the images, and its stream is returned as it is.
+
+  // The caller as a thread names them: their account's profile, with a neutral name in place of
+  // one that is their id (no profile, or a password account's name left as its username). A
+  // reporter reads the name and never the id, and an admin's id can be their email address.
+  async #profile(): Promise<AiChatAuthorInfo> {
+    let profile = await this.users.getByName(this.adminUserId).whoamiIfExists();
+    if (profile === null) return { type: "user", id: this.adminUserId, name: "Deployment admin" };
+    return profile.name.trim().toLowerCase() === this.adminUserId.toLowerCase()
+        ? { ...profile, name: "Deployment admin" } : profile;
+  }
+
+  async listFeedbackReports(options: AdminFeedbackReportQuery = {}): Promise<AdminFeedbackReportPage> {
+    this.#requireAdmin();
+    let limit = adminListLimit(options.limit);
+    let { status, priority, unprioritized, reporter, workspace, cursor } = options;
+    return await this.feedbackReports.getByName("").list(
+        { status, priority, unprioritized, reporter, workspace, cursor, limit });
+  }
+
+  async getFeedbackReport(reportId: string)
+      : Promise<AdminFeedbackReport & { entries: FeedbackReportEntry[] }> {
+    this.#requireAdmin();
+    return await this.feedbackReports.getByName("").get(reportId);
+  }
+
+  async addFeedbackReportEntry(reportId: string, text: string,
+      visibility: FeedbackReportEntry["visibility"]): Promise<FeedbackReportEntry> {
+    this.#requireAdmin();
+    return await this.feedbackReports.getByName("").addEntry(
+        await this.#profile(), this.via, reportId, text, visibility);
+  }
+
+  async setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void> {
+    this.#requireAdmin();
+    await this.feedbackReports.getByName("").setStatus(
+        await this.#profile(), this.via, reportId, status);
+  }
+
+  async setFeedbackReportLinks(reportId: string, links: string[]): Promise<void> {
+    this.#requireAdmin();
+    await this.feedbackReports.getByName("").setLinks(reportId, links);
+  }
+
+  async setFeedbackReportPriority(reportId: string, priority: FeedbackReportPriority | null)
+      : Promise<void> {
+    this.#requireAdmin();
+    await this.feedbackReports.getByName("").setPriority(reportId, priority);
+  }
+
+  async readFeedbackReportImage(reportId: string, imageId: string)
+      : Promise<ReadableStream<Uint8Array>> {
+    this.#requireAdmin();
+    return await this.feedbackReports.getByName("").readImage(reportId, imageId);
+  }
 }

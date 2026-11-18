@@ -1,7 +1,7 @@
 import { RpcStub, RpcTarget, newHttpBatchRpcResponse, newWebSocketRpcSession, RpcSessionOptions } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import type { JWTPayload } from "jose";
-import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia, type AdminAccessGrant } from '@gadgets/workshop-shared/api';
+import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia, type AdminAccessGrant, type FeedbackReportEntry, type FeedbackReportImage, type FeedbackReportInput, type OwnFeedbackReport, type OwnFeedbackReportPage, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import type { UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
 import type { OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UserPreferencesUpdate, UserPreferencesSubscriber, WorkspaceHooksSubscriber, WorkspaceSummarySubscriber, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import { backendVersion, getServerConfig } from "./deployment-config.js";
@@ -151,6 +151,11 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   // have to worry about detecting when a stub has become broken.
   get #user(): DurableObjectStub<UserDurableObject> {
     return wrapDoStubForTelemetry(this.users.get(this.#userId));
+  }
+
+  // The deployment's feedback reports. A new stub for every request, as for the user DO.
+  get #feedbackReports(): DurableObjectStub<FeedbackReportsDurableObject> {
+    return this.ctx.exports.FeedbackReportsDurableObject.getByName("");
   }
 
   #isAdmin(): boolean {
@@ -744,6 +749,69 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return selector.createGatekeeperUserSelection(app.accountId, selectedUserId);
   }
 
+  // --- Feedback reports ---
+  //
+  // The reporter is always the session's user, by the profile their account gives (whoami()),
+  // never an argument: its id is what the store keeps a report under. The store decides who
+  // reads what, and holds the images: this Worker reads no byte of an image either way.
+
+  async submitFeedbackReport(report: FeedbackReportInput): Promise<OwnFeedbackReport> {
+    let owner = false;
+    let { workspaceId, chatId, gadgetId } = report.context ?? {};
+    if (workspaceId !== undefined) {
+      let id: DurableObjectId;
+      try {
+        id = this.overseers.idFromString(workspaceId);
+      } catch {
+        throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.contextNotFound);
+      }
+      // The workspace says whether the reporter can open what the report names, and whether
+      // they own it: neither is taken on the client's word.
+      ({ owner } = await this.overseers.get(id).feedbackReportContext(
+          this.#userId.toString(), { chatId, gadgetId }));
+      // Kept as the workspace names itself, which is what a grant given with the report names.
+      report = { ...report, context: { ...report.context, workspaceId: id.toString() } };
+    }
+    return await this.#feedbackReports.submit(await this.whoami(), report, owner);
+  }
+
+  async addFeedbackReportImage(reportId: string, image: ReadableStream<Uint8Array>,
+      byteLength: number): Promise<FeedbackReportImage> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.addImage(id, reportId, image, byteLength);
+  }
+
+  async listFeedbackReports(cursor?: string): Promise<OwnFeedbackReportPage> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.listOwn(id, cursor);
+  }
+
+  async getFeedbackReport(reportId: string)
+      : Promise<OwnFeedbackReport & { entries: FeedbackReportEntry[] }> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.getOwn(id, reportId);
+  }
+
+  async readFeedbackReportImage(reportId: string, imageId: string)
+      : Promise<ReadableStream<Uint8Array>> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.readOwnImage(id, reportId, imageId);
+  }
+
+  async replyToFeedbackReport(reportId: string, text: string): Promise<FeedbackReportEntry> {
+    return await this.#feedbackReports.reply(await this.whoami(), reportId, text);
+  }
+
+  async getUnseenFeedbackReportCount(): Promise<number> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.unseenCount(id);
+  }
+
+  async markFeedbackReportSeen(reportId: string): Promise<void> {
+    let { id } = await this.whoami();
+    await this.#feedbackReports.markSeen(id, reportId);
+  }
+
   // --- Admin access grants ---
   //
   // The caller's own account-wide grant, kept by their user object. Any user may give one: these
@@ -753,8 +821,8 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return retryOnDoReset(() => this.#user.getAccountAdminGrant());
   }
 
-  grantAccountAdminAccess(): Promise<AdminAccessGrant> {
-    return this.#user.grantAccountAdminAccess();
+  grantAccountAdminAccess(options?: { reportId?: string }): Promise<AdminAccessGrant> {
+    return this.#user.grantAccountAdminAccess(options?.reportId);
   }
 
   revokeAccountAdminAccess(): Promise<void> {
