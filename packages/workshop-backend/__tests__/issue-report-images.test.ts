@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ISSUE_REPORT_ERROR_CODES, MAX_ISSUE_REPORT_IMAGES, MAX_ISSUE_REPORT_IMAGE_BYTES,
   MAX_ISSUE_REPORT_IMAGE_BYTES_PER_USER, MAX_ISSUE_REPORT_IMAGE_UPLOADS_PER_USER,
-  createIssueReportError, getIssueReportErrorCode,
+  MAX_ISSUE_REPORTS_PER_DAY, createIssueReportError, getIssueReportErrorCode,
   type AiChatAuthorInfo, type IssueReportErrorCode, type IssueReportImage,
 } from "@gadgets/workshop-shared/api";
 import { IssueReportsDurableObject } from "../src/issue-reports.js";
@@ -1349,6 +1349,221 @@ describe("deleting a report with its images", () => {
     expect(await reports.count("reports")).toBe(0);
     expect(await reports.count("images")).toBe(0);
     expect(await objectsOf(withImages.id)).toStrictEqual([]);
+  });
+
+  it("deletes the due reports with no image before it waits on the bucket", async () => {
+    let clock = fakeClock();
+    let storage: DurableObjectStorage | undefined;
+    let reportsAtDelete: number[] = [];
+    let bucket = wrappedBucket({
+      delete: (real, keys) => {
+        reportsAtDelete.push(storage!.sql.exec<{ rows: number }>(
+            "SELECT COUNT(*) AS rows FROM reports").one().rows);
+        return real.delete(keys);
+      },
+    });
+    let reports = newStore(bucket.bucket);
+    await reports.run((_store, state) => { storage = state.storage; });
+    let withImage = await reports.file();
+    await add(reports, ADA, withImage.id, imageBytes(300));
+    await reports.file();
+    clock.advance(91 * DAY_MS);
+
+    // The retention could be lengthened while the bucket deletes, and a report that needs
+    // nothing of it is gone by then, by the cutoff the run began with.
+    await reports.run(store => store.alarm());
+    expect(reportsAtDelete).toStrictEqual([1]);
+    expect(await reports.count("reports")).toBe(0);
+  });
+
+  it("deletes the due reports with no image before it sweeps the uploads that never finished",
+      async () => {
+    let clock = fakeClock();
+    let storage: DurableObjectStorage | undefined;
+    let reportsAtDelete: number[] = [];
+    let bucket = wrappedBucket({
+      delete: (real, keys) => {
+        reportsAtDelete.push(storage!.sql.exec<{ rows: number }>(
+            "SELECT COUNT(*) AS rows FROM reports").one().rows);
+        return real.delete(keys);
+      },
+    });
+    let reports = newStore(bucket.bucket);
+    await reports.run((_store, state) => { storage = state.storage; });
+    // Due, with no image.
+    await reports.file();
+    clock.advance(91 * DAY_MS);
+    // Not due, with an upload that never finished.
+    let kept = await reports.file();
+    await reports.insertImage(kept.id, { startedAt: Date.now() - 11 * MINUTE_MS });
+
+    await reports.run(store => store.alarm());
+    // The sweep's call of the bucket came after the due report with no image was deleted.
+    expect(reportsAtDelete[0]).toBe(1);
+    expect((await reports.sql<{ id: string }>("SELECT id FROM reports")).map(row => row.id))
+        .toStrictEqual([kept.id]);
+  });
+
+  it("chooses the reports with images by the retention read again after the sweep called the bucket",
+      async () => {
+    let clock = fakeClock();
+    let days = 90;
+    let bucket = wrappedBucket({
+      delete: async (real, keys) => {
+        // An admin lengthens the retention while the sweep calls the bucket.
+        days = 180;
+        return real.delete(keys);
+      },
+    });
+    let reports = newStore(bucket.bucket);
+    await reports.run((_store, state) => answerRetention(state,
+        async () => ({ ...DEFAULT_ADMIN_CONFIG, issueReportRetentionDays: days })));
+    let due = await reports.file();
+    let image = await add(reports, ADA, due.id, imageBytes(300));
+    clock.advance(91 * DAY_MS);
+    let other = await reports.file();
+    await reports.insertImage(other.id, { startedAt: Date.now() - 11 * MINUTE_MS });
+
+    await reports.run(store => store.alarm());
+    // The sweep's call alone: the report it would have chosen at 90 days keeps its image.
+    expect(bucket.calls.delete).toBe(1);
+    expect((await reports.run(store => store.get(due.id))).images).toStrictEqual([image]);
+    expect(await objectsOf(due.id)).toHaveLength(1);
+  });
+
+  it("leaves the next run set while the bucket is called, should the run never end", async () => {
+    let clock = fakeClock();
+    let storage: DurableObjectStorage | undefined;
+    let alarmsAtDelete: (number | null)[] = [];
+    let bucket = wrappedBucket({
+      delete: async (real, keys) => {
+        alarmsAtDelete.push(await storage!.getAlarm());
+        return real.delete(keys);
+      },
+    });
+    let reports = newStore(bucket.bucket);
+    await reports.run((_store, state) => { storage = state.storage; });
+    let report = await reports.file();
+    await add(reports, ADA, report.id, imageBytes(300));
+    clock.advance(91 * DAY_MS);
+
+    await reports.run(store => store.alarm());
+    expect(alarmsAtDelete).toStrictEqual([Date.now() + HOUR_MS]);
+    // The run ended, and with nothing left the store sets none.
+    expect(await reports.count("reports")).toBe(0);
+    expect(await alarmAt(reports)).toBeNull();
+  });
+
+  it("sweeps uploads that never finished a minute apart while more are left than one run takes",
+      async () => {
+    fakeClock();
+    let reports = newStore();
+    let started = Date.now() - 11 * MINUTE_MS;
+    for (let i = 0; i < 101; i++) {
+      let report = await reports.file({ id: `user-${Math.floor(i / MAX_ISSUE_REPORTS_PER_DAY)}`, name: "User" });
+      await reports.insertImage(report.id, { startedAt: started });
+    }
+
+    await reports.run(store => store.alarm());
+    expect(await reports.pending()).toBe(1);
+    expect(await alarmAt(reports)).toBe(Date.now() + MINUTE_MS);
+    await reports.run(store => store.alarm());
+    expect(await reports.pending()).toBe(0);
+    expect(await alarmAt(reports)).toBe(Date.now() + DAY_MS);
+  });
+
+  it("keeps deleting due reports with no image a minute apart while the bucket is down", async () => {
+    let clock = fakeClock();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let bucket = wrappedBucket({ delete: unreachable });
+    let reports = newStore(bucket.bucket);
+    // More due reports with no image than one run deletes.
+    for (let i = 0; i < 120; i++) {
+      await reports.file({ id: `user-${Math.floor(i / MAX_ISSUE_REPORTS_PER_DAY)}`, name: "User" });
+    }
+    clock.advance(91 * DAY_MS);
+    // And an upload that never finished, on a report not due, whose object cannot be deleted.
+    let young = await reports.file();
+    await reports.insertImage(young.id, { startedAt: Date.now() - 11 * MINUTE_MS });
+
+    await reports.run(store => store.alarm());
+    expect(bucket.calls.delete).toBe(1);
+    expect(await reports.count("reports")).toBe(21);
+    // The bucket's failure holds up only the sweep: the rest come due again in a minute.
+    expect(await alarmAt(reports)).toBe(Date.now() + MINUTE_MS);
+  });
+
+  it("keeps a report with images whose retention was lengthened while the bucket deleted them",
+      async () => {
+    let clock = fakeClock();
+    let days = 90;
+    let bucket = wrappedBucket({
+      delete: async (real, keys) => {
+        // An admin lengthens the retention while the bucket is called.
+        days = 180;
+        return real.delete(keys);
+      },
+    });
+    let reports = newStore(bucket.bucket);
+    await reports.run((_store, state) => answerRetention(state,
+        async () => ({ ...DEFAULT_ADMIN_CONFIG, issueReportRetentionDays: days })));
+    let report = await reports.file();
+    await add(reports, ADA, report.id, imageBytes(300));
+    clock.advance(91 * DAY_MS);
+
+    await reports.run(store => store.alarm());
+    expect(bucket.calls.delete).toBe(1);
+    // The thread stays; the images the bucket deleted are gone, their rows with them.
+    expect((await reports.run(store => store.get(report.id))).images).toStrictEqual([]);
+    expect(await reports.count("images")).toBe(0);
+    expect(await objectsOf(report.id)).toStrictEqual([]);
+    expect(await alarmAt(reports)).toBe(Date.now() + DAY_MS);
+  });
+
+  it("deletes the due reports with no image though a run's worth of older ones cannot go",
+      async () => {
+    let clock = fakeClock();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let down = true;
+    let bucket = wrappedBucket({
+      delete: (real, keys) => down ? unreachable() : real.delete(keys),
+    });
+    let reports = newStore(bucket.bucket);
+    // As many reports with an image as one run deletes, then two with none, filed after them.
+    let withImages: string[] = [];
+    let keys: string[] = [];
+    for (let i = 0; i < 102; i++) {
+      let report = await reports.file(
+          { id: `user-${Math.floor(i / MAX_ISSUE_REPORTS_PER_DAY)}`, name: "User" });
+      if (i >= 100) continue;
+      let image = await reports.insertImage(report.id, { state: "stored" });
+      await env.ISSUE_IMAGES.put(image.key, imageBytes(100));
+      withImages.push(report.id);
+      keys.push(image.key);
+    }
+    let kept = async () => (await reports.sql<{ id: string }>(
+        "SELECT id FROM reports ORDER BY seq")).map(row => row.id);
+    let objects = async () => (await Promise.all(withImages.map(objectsOf))).flat();
+    clock.advance(91 * DAY_MS);
+
+    await reports.run(store => store.alarm());
+    expect(await kept()).toStrictEqual(withImages);
+    expect(await reports.count("images")).toBe(100);
+    expect(await objects()).toStrictEqual(keys);
+    expect(await alarmAt(reports)).toBe(Date.now() + HOUR_MS);
+
+    // Nor do they hold up one that comes due while the bucket is still down.
+    await reports.file();
+    clock.advance(91 * DAY_MS);
+    await reports.run(store => store.alarm());
+    expect(await kept()).toStrictEqual(withImages);
+    expect(await objects()).toStrictEqual(keys);
+
+    down = false;
+    await reports.run(store => store.alarm());
+    expect(await reports.count("reports")).toBe(0);
+    expect(await reports.count("images")).toBe(0);
+    expect(await objects()).toStrictEqual([]);
   });
 
   it("keeps a stale upload whose object cannot be deleted, and comes back in an hour",

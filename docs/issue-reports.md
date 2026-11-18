@@ -351,7 +351,11 @@ grant.
 - **The daily run is the one place reports are deleted** (the store's `alarm()`). It asks
   `AdminSettings` for the committed retention each time, never a mirror and never a value it
   kept, and deletes the reports filed before it, 100 a run, a minute apart while more are due.
-  If the retention cannot be asked, it deletes nothing and comes back in an hour.
+  If the retention cannot be asked, it deletes nothing and comes back in an hour. The reports
+  with no image go in the step that read it, before the bucket is called for anything, the sweep
+  of uploads that never finished included; one with images goes only if the retention, asked
+  again once the bucket has deleted its images, still has it due, so a retention lengthened
+  meanwhile keeps the report and its thread, without the images already deleted.
 - **A report therefore outlives its retention by about a day**, and by longer only while its
   images cannot be deleted from their bucket. No read filters by age: until the run deletes it, a
   report past its retention is still listed and read.
