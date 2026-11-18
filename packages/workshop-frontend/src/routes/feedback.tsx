@@ -1,4 +1,5 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { useState } from 'react'
+import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { MyFeedback } from '../features/feedback-reports/MyFeedback'
 import { useDocumentTitle } from '../useDocumentTitle'
 
@@ -9,8 +10,11 @@ type FeedbackSearch = {
 
 const MyFeedbackPage = () => {
   const { report } = Route.useSearch()
+  const router = useRouter()
+  // Taken as the page opens: opening a report moves the page to another history entry.
+  const [reportFrom] = useState(() => router.state.location.state.reportFrom ?? {})
   useDocumentTitle('Feedback')
-  return <MyFeedback reportId={report} />
+  return <MyFeedback reportId={report} reportFrom={reportFrom} />
 }
 
 export const Route = createFileRoute('/feedback')({

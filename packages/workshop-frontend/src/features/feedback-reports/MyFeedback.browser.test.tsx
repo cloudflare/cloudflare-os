@@ -284,7 +284,9 @@ it('moves focus to the page’s heading when End access takes the account-wide g
 
   await expect.element(endAccess).not.toBeInTheDocument()
   await expect.element(page.getByRole('heading', { name: 'Feedback' })).toHaveFocus()
-  // The list is what follows the heading.
+  // Report feedback follows the heading, and then the list.
+  await input(() => userEvent.tab())
+  await expect.element(page.getByRole('button', { name: 'Report feedback' })).toHaveFocus()
   await input(() => userEvent.tab())
   await expect.element(rowLink('r-1')).toHaveFocus()
 })

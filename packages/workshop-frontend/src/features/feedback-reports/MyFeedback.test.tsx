@@ -29,6 +29,7 @@ import {
 const mocks = vi.hoisted(() => ({
   authenticatedApi: {} as unknown,
   serverConfig: {} as unknown,
+  openReport: vi.fn<(context: unknown, opener: HTMLElement | null) => void>(),
 }))
 
 vi.mock('../../AuthContext', () => ({
@@ -37,9 +38,14 @@ vi.mock('../../AuthContext', () => ({
 vi.mock('../../ServerConfigContext', () => ({
   useServerConfig: () => mocks.serverConfig,
 }))
+vi.mock('./ReportFeedbackHost', async (original) => ({
+  ...(await original<typeof import('./ReportFeedbackHost')>()),
+  useReportFeedback: () => mocks.openReport,
+}))
 
 import { formatFullTimestamp } from '../../utils/formatTimestamp'
 import { MyFeedback } from './MyFeedback'
+import type { ReportFeedbackContext } from './ReportFeedbackHost'
 import { useFeedbackReportCount } from './useFeedbackReportCount'
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -264,7 +270,7 @@ const CountReader = () => {
 }
 
 // The page at /feedback, under a router that reads `report` from the URL as the route does.
-const renderPage = async (api: FakeApi, url = '/feedback') => {
+const renderPage = async (api: FakeApi, url = '/feedback', reportFrom?: ReportFeedbackContext) => {
   mocks.authenticatedApi = api
   const rootRoute = createRootRoute({ component: () => <><CountReader /><Outlet /></> })
   const feedback = createRoute({
@@ -274,7 +280,7 @@ const renderPage = async (api: FakeApi, url = '/feedback') => {
       report: typeof search.report === 'string' ? search.report : undefined,
     }),
     component: function Feedback() {
-      return <MyFeedback reportId={feedback.useSearch().report} />
+      return <MyFeedback reportId={feedback.useSearch().report} reportFrom={reportFrom} />
     },
   })
   const workspace = createRoute({ getParentRoute: () => rootRoute, path: '/workspace/$id', component: () => null })
@@ -444,7 +450,18 @@ describe('the list', () => {
 
     expect(rows()).toHaveLength(0)
     expect(text()).toContain('You have sent no feedback')
-    expect(text()).toContain('choose Report feedback in your account menu or in a workspace’s menu')
+    expect(text()).toContain('choose Report feedback here or in a workspace’s menu')
+  })
+
+  it.each([
+    ['where the account menu was opened', { workspace: { id: 'w1', owned: true, title: 'Plans' }, chatId: 7 }],
+    ['the home page, when the page was reached another way', undefined],
+  ])('files a report from %s with its Report feedback', async (_where, reportFrom) => {
+    mocks.openReport.mockReset()
+    await renderPage(fakeApi(), '/feedback', reportFrom)
+    await click(button('Report feedback'))
+
+    expect(mocks.openReport.mock.calls).toEqual([[reportFrom ?? {}, button('Report feedback')]])
   })
 
   it('says that the reports could not be loaded, and loads them on another try', async () => {

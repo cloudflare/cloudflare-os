@@ -1,6 +1,7 @@
 import { useNavigate } from '@tanstack/react-router'
 import { Badge, DropdownMenu } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from '../AuthContext'
+import type { ReportFeedbackContext } from '../features/feedback-reports/ReportFeedbackHost'
 import { useFeedbackReportCountRefresh } from '../features/feedback-reports/useFeedbackReportCount'
 import { useAvatar } from '../useAvatar'
 import { useUiFeatureFlag } from '../FeatureFlagsContext'
@@ -8,7 +9,11 @@ import { switchToNextUi } from '../features/ui-variant/switchToNextUi'
 import { inNativeApp } from '../features/native-app/nativeApp'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from './menuStyles'
 
-export default function UserMenu() {
+export default function UserMenu({ report }: {
+  /** Where the menu is, which a report filed from the Feedback page it opens is about. Absent
+   * outside a workspace. */
+  report?: ReportFeedbackContext
+}) {
   const { authenticatedApi, logout, currentUser, isAdmin } = useAuthenticatedApi()
   const navigate = useNavigate()
   // Users the `workshop-frontend-experimental` flag is on for stay in this UI until they choose the new one here.
@@ -79,7 +84,11 @@ export default function UserMenu() {
             Try the new design
           </DropdownMenu.Item>
         )}
-        <DropdownMenu.Item onClick={() => navigate({ to: '/feedback' })} className={MENU_ITEM}>
+        <DropdownMenu.Item
+          // The page's Report feedback files from where the menu was opened.
+          onClick={() => navigate({ to: '/feedback', state: { reportFrom: report ?? {} } })}
+          className={MENU_ITEM}
+        >
           Feedback
           {unseen > 0 && (
             <span

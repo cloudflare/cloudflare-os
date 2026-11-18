@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Badge, Button, Empty, Loader } from '@cloudflare/kumo'
-import { ArrowLeft, Lifebuoy } from '@phosphor-icons/react'
+import { ArrowLeft, Lifebuoy, Plus } from '@phosphor-icons/react'
 import type { FeedbackReportStatus, OwnFeedbackReport } from '@gadgets/workshop-shared/api'
 import { useAuthenticatedApi } from '../../AuthContext'
 import { GrantControls } from './GrantControls'
 import { FeedbackReplyBox } from './FeedbackReplyBox'
 import { FeedbackThread } from './FeedbackThread'
 import { FEEDBACK_PRIORITY_NAMES, FEEDBACK_STATUS_NAMES } from './feedbackLabels'
+import { useReportFeedback, type ReportFeedbackContext } from './ReportFeedbackHost'
 import { useMyFeedback } from './useMyFeedback'
 
 // "Waiting on you" is the one status that asks its reader to do something.
@@ -38,11 +39,16 @@ const Standing = ({ report }: { report: OwnFeedbackReport }) => (
  * End access. `reportId` is the open report: one that is on no loaded page is read by its id and
  * shown all the same. Opening a report marks it seen.
  */
-export const MyFeedback = ({ reportId }: {
+export const MyFeedback = ({ reportId, reportFrom = {} }: {
   /** The report that is open, from the URL. */
   reportId?: string
+  /** Where the user was when they opened the page from their account menu, which a report filed
+   * from here is about. */
+  reportFrom?: ReportFeedbackContext
 }) => {
   const { authenticatedApi } = useAuthenticatedApi()
+  const reportFeedback = useReportFeedback()
+  const reportButton = useRef<HTMLButtonElement>(null)
   const feedback = useMyFeedback(reportId)
   const { list, open, accountGrant } = feedback
   const heading = useRef<HTMLHeadingElement>(null)
@@ -109,17 +115,23 @@ export const MyFeedback = ({ reportId }: {
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pb-10 pt-6 sm:px-10 sm:pt-10">
-      <header>
-        <h1
-          ref={heading}
-          tabIndex={-1}
-          className="text-2xl font-semibold tracking-tight text-kumo-default focus:outline-none"
-        >
-          Feedback
-        </h1>
-        <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
-          The reports you sent to the admins, and their replies.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1
+            ref={heading}
+            tabIndex={-1}
+            className="text-2xl font-semibold tracking-tight text-kumo-default focus:outline-none"
+          >
+            Feedback
+          </h1>
+          <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
+            The reports you sent to the admins, and their replies.
+          </p>
+        </div>
+        <Button ref={reportButton} variant="primary" icon={<Plus size={16} />}
+          onClick={() => reportFeedback(reportFrom, reportButton.current)}>
+          Report feedback
+        </Button>
       </header>
 
       {accountGrantLive && (
@@ -165,7 +177,7 @@ export const MyFeedback = ({ reportId }: {
               size="sm"
               icon={<Lifebuoy size={28} />}
               title="You have sent no feedback"
-              description="When something goes wrong, choose Report feedback in your account menu or in a workspace’s menu. Your report and the admins’ replies are then shown here."
+              description="When something goes wrong or could be better, choose Report feedback here or in a workspace’s menu. Your feedback and the admins’ replies are then shown here."
             />
           ) : (
             <>
