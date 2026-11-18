@@ -80,6 +80,8 @@ import { UpdateFromBlueprintDialog } from './features/blueprint-updates/UpdateFr
 import { useBlueprintUpdateAvailable } from './features/blueprint-updates/useBlueprintUpdateAvailable'
 import { reportVisibleChat } from './features/notifications/visibleChat'
 import { WorkspaceNotificationsMenu } from './features/notifications/WorkspaceNotificationsMenu'
+import { ReportIssueItem } from './features/issue-reports/ReportIssueItem'
+import type { ReportIssueContext } from './features/issue-reports/ReportIssueHost'
 import { logRpcFailure } from './rpcErrors'
 import TopBarNotice from './TopBarNotice'
 import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
@@ -1446,11 +1448,13 @@ export default function GadgetEditor() {
   // A gadget may navigate the user only while it is what the user sees: the pane is open on the
   // app tab, or the gadget is full screen. The gadget stays mounted behind the chat list, Activity
   // and the other tabs, and there `isVisible` alone would still let it.
+  // Whether the selected gadget's pane is shown at all, whichever of its tabs is open: a gadget
+  // closed back to the chat keeps its id, so the editor can reopen it.
+  const gadgetPaneShown = isGadgetFullscreen || (showFullEditor && !paneShowsActivity)
   const shownGadget = {
     workspaceId: id,
     gadgetId: selectedGadgetId,
-    onScreen: activeTab === 'app' &&
-      (isGadgetFullscreen || (showFullEditor && !paneShowsActivity)),
+    onScreen: activeTab === 'app' && gadgetPaneShown,
   }
   const shownGadgetRef = useRef(shownGadget)
   shownGadgetRef.current = shownGadget
@@ -1931,6 +1935,19 @@ export default function GadgetEditor() {
   // Gone if it was deleted while shared, which closes its dialog.
   const sharedGadget = sharedGadgetId === null ? undefined : allGadgets.find(g => g.id === sharedGadgetId)
 
+  // Where a report filed from this editor says its reporter was: one value, which the user menu
+  // in the top bar and the phone menu's item both hand on. The chat is the one shown, a spawned
+  // agent's when one is open over the working chat. A worktree is not a gadget, so with one open
+  // the report names none.
+  const ownsWorkspace = metadata !== null && !metadata.owner
+  const reportContext = useMemo<ReportIssueContext>(() => ({
+    ...(id !== undefined && { workspace: { id, owned: ownsWorkspace, title: metadata?.title } }),
+    ...(shownChatId !== null && { chatId: shownChatId }),
+    // Only a gadget that is open beside the chat: one closed back to it is no longer what the
+    // reporter is looking at.
+    ...(selectedGadgetId !== null && gadgetPaneShown && { gadgetId: selectedGadgetId }),
+  }), [id, ownsWorkspace, metadata?.title, shownChatId, selectedGadgetId, gadgetPaneShown])
+
   // ── error / loading states ────────────────────────────────────────────────────
   if (error?.kind === 'open') {
     return (
@@ -2184,7 +2201,7 @@ export default function GadgetEditor() {
             />
           </span>
           <ExpiredGatekeepersButton />
-          <UserMenu />
+          <UserMenu report={reportContext} />
         </div>
       </div>
 
@@ -2292,6 +2309,7 @@ export default function GadgetEditor() {
                   prev?.workspaceId === workspaceMute.workspaceId ? { ...prev, mute } : prev)}
               />
             )}
+            <ReportIssueItem context={reportContext} opener={mobileMenuButtonRef} />
             {/* App-only actions are left out for a worktree rather than shown disabled, as the
                 desktop header leaves out its full-screen button. */}
             {selectedWorkpieceSummary?.type !== 'worktree' && (

@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-  navigate: vi.fn<(options: { to: string }) => void>(),
+  navigate: vi.fn<(options: { to: string; state?: unknown }) => void>(),
   // Replaced before each test: the count is kept with the session that read it, so a fresh
   // session starts each test without the last one's count.
   authenticatedApi: { getUnseenIssueReportCount: (): Promise<number> => Promise.resolve(0) },
@@ -70,6 +70,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+const items = () => [...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)
 const item = (name: string) => {
   const found = [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
     .find((candidate) => candidate.textContent?.startsWith(name))
@@ -82,6 +83,28 @@ const trigger = () => container.querySelector<HTMLButtonElement>('button[aria-la
 const dot = () => trigger().querySelector('span[aria-hidden="true"]')
 
 describe('UserMenu, Issues', () => {
+  it('offers one Issues item above signing out, and no Report issue of its own', async () => {
+    await act(async () => { root!.render(<UserMenu />) })
+    expect(items()).toEqual(['Profile', 'Providers', 'Issues', 'Sign out'])
+  })
+
+  it('opens Issues carrying where its host says it is, for a report filed from there', async () => {
+    const report = { workspace: { id: 'w1', owned: true, title: 'Plans' }, chatId: 7, gadgetId: 3 }
+    await act(async () => { root!.render(<UserMenu report={report} />) })
+    await act(async () => { issuesItem().click() })
+
+    expect(mocks.navigate.mock.calls).toEqual([[{ to: '/issues', state: { reportFrom: report } }]])
+  })
+
+  it('carries the home page, naming no workspace, when its host names none', async () => {
+    await act(async () => { root!.render(<UserMenu />) })
+    await act(async () => { issuesItem().click() })
+
+    expect(mocks.navigate.mock.calls).toEqual([[{ to: '/issues', state: { reportFrom: {} } }]])
+  })
+})
+
+describe('UserMenu, the count of new replies', () => {
   // Something else on the page that changes the count, as filing a report does.
   const Filer = () => {
     const { refresh } = useIssueReportCount()
@@ -92,13 +115,6 @@ describe('UserMenu, Issues', () => {
     root ??= createRoot(container)
     await act(async () => { root!.render(<><UserMenu /><Filer /></>) })
   }
-
-  it('opens Issues', async () => {
-    await render()
-    await act(async () => { issuesItem().click() })
-
-    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith({ to: '/issues' })
-  })
 
   it('carries the count of reports that hold a new reply, and marks the avatar', async () => {
     getCount.mockResolvedValue(2)

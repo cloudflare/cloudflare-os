@@ -24,6 +24,7 @@ import {
 } from '../features/native-app/DeviceSessionHandoff'
 import { NativeAppBridge } from '../features/native-app/NativeAppBridge'
 import { PageUpdateNotice } from '../features/stale-session/PageUpdateNotice'
+import { ReportIssueProvider } from '../features/issue-reports/ReportIssueHost'
 
 export const Route = createRootRoute({
   component: RootComponent,
@@ -138,10 +139,12 @@ function RootComponent() {
               <NativeAppBridge />
               <PageUpdateNotice />
               <ExpiredAccountsProvider authenticatedApi={authenticatedApi}>
-                <AuthenticatedShell
-                  authenticatedApi={authenticatedApi}
-                  isWorkspaceEditor={isWorkspaceEditor}
-                />
+                <ReportIssueProvider>
+                  <AuthenticatedShell
+                    authenticatedApi={authenticatedApi}
+                    isWorkspaceEditor={isWorkspaceEditor}
+                  />
+                </ReportIssueProvider>
               </ExpiredAccountsProvider>
             </UnreadStateBridge>
           </Toasty>

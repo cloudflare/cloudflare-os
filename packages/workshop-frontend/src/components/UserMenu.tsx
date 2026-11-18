@@ -1,13 +1,18 @@
 import { useNavigate } from '@tanstack/react-router'
 import { Badge, DropdownMenu } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from '../AuthContext'
+import type { ReportIssueContext } from '../features/issue-reports/ReportIssueHost'
 import { useIssueReportCountRefresh } from '../features/issue-reports/useIssueReportCount'
 import { useAvatar } from '../useAvatar'
 import { useUiFeatureFlag } from '../FeatureFlagsContext'
 import { switchToNextUi } from '../features/ui-variant/switchToNextUi'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from './menuStyles'
 
-export default function UserMenu() {
+export default function UserMenu({ report }: {
+  /** Where the menu is, which a report filed from the Issues page it opens is about. Absent
+   * outside a workspace. */
+  report?: ReportIssueContext
+}) {
   const { authenticatedApi, logout, currentUser, isAdmin } = useAuthenticatedApi()
   const navigate = useNavigate()
   // Users the `workshop-frontend-experimental` flag is on for stay in this UI until they choose the new one here.
@@ -75,7 +80,11 @@ export default function UserMenu() {
             Try the new design
           </DropdownMenu.Item>
         )}
-        <DropdownMenu.Item onClick={() => navigate({ to: '/issues' })} className={MENU_ITEM}>
+        <DropdownMenu.Item
+          // The page's Report issue files from where the menu was opened.
+          onClick={() => navigate({ to: '/issues', state: { reportFrom: report ?? {} } })}
+          className={MENU_ITEM}
+        >
           Issues
           {unseen > 0 && (
             <span

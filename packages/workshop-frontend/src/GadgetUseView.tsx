@@ -128,7 +128,8 @@ export default function GadgetUseView({
             />
           </span>
           <ExpiredGatekeepersButton />
-          <UserMenu />
+          {/* A "use" collaborator is never the workspace's owner. */}
+          <UserMenu report={{ workspace: { id: metadata.id, owned: false, title: metadata.title } }} />
         </div>
       </div>
 

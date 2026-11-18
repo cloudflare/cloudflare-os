@@ -29,6 +29,7 @@ import {
 const mocks = vi.hoisted(() => ({
   authenticatedApi: {} as unknown,
   serverConfig: {} as unknown,
+  openReport: vi.fn<(context: unknown, opener: HTMLElement | null) => void>(),
 }))
 
 vi.mock('../../AuthContext', () => ({
@@ -37,9 +38,14 @@ vi.mock('../../AuthContext', () => ({
 vi.mock('../../ServerConfigContext', () => ({
   useServerConfig: () => mocks.serverConfig,
 }))
+vi.mock('./ReportIssueHost', async (original) => ({
+  ...(await original<typeof import('./ReportIssueHost')>()),
+  useReportIssue: () => mocks.openReport,
+}))
 
 import { formatFullTimestamp } from '../../utils/formatTimestamp'
 import { MyIssues } from './MyIssues'
+import type { ReportIssueContext } from './ReportIssueHost'
 import { useIssueReportCount } from './useIssueReportCount'
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -265,7 +271,7 @@ const CountReader = () => {
 }
 
 // The page at /issues, under a router that reads `report` from the URL as the route does.
-const renderPage = async (api: FakeApi, url = '/issues') => {
+const renderPage = async (api: FakeApi, url = '/issues', reportFrom?: ReportIssueContext) => {
   mocks.authenticatedApi = api
   const rootRoute = createRootRoute({ component: () => <><CountReader /><Outlet /></> })
   const issues = createRoute({
@@ -275,7 +281,7 @@ const renderPage = async (api: FakeApi, url = '/issues') => {
       report: typeof search.report === 'string' ? search.report : undefined,
     }),
     component: function Issues() {
-      return <MyIssues reportId={issues.useSearch().report} />
+      return <MyIssues reportId={issues.useSearch().report} reportFrom={reportFrom} />
     },
   })
   const workspace = createRoute({ getParentRoute: () => rootRoute, path: '/workspace/$id', component: () => null })
@@ -447,7 +453,18 @@ describe('the list', () => {
 
     expect(rows()).toHaveLength(0)
     expect(text()).toContain('You have reported no issues')
-    expect(text()).toContain('choose Report issue in your account menu or in a workspace’s menu')
+    expect(text()).toContain('choose Report issue here or in a workspace’s menu')
+  })
+
+  it.each([
+    ['where the account menu was opened', { workspace: { id: 'w1', owned: true, title: 'Plans' }, chatId: 7 }],
+    ['the home page, when the page was reached another way', undefined],
+  ])('files a report from %s with its Report issue', async (_where, reportFrom) => {
+    mocks.openReport.mockReset()
+    await renderPage(fakeApi(), '/issues', reportFrom)
+    await click(button('Report issue'))
+
+    expect(mocks.openReport.mock.calls).toEqual([[reportFrom ?? {}, button('Report issue')]])
   })
 
   it('says that the reports could not be loaded, and loads them on another try', async () => {
