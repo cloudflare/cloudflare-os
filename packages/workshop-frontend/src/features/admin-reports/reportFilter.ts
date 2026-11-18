@@ -1,6 +1,7 @@
 import {
   FEEDBACK_REPORT_PRIORITIES,
   FEEDBACK_REPORT_STATUSES,
+  type AdminFeedbackReport,
   type FeedbackReportPriority,
   type FeedbackReportStatus,
 } from '@gadgets/workshop-shared/api'
@@ -63,5 +64,22 @@ export const reportSearchOf = (search: Record<string, unknown>): ReportSearch =>
 }
 
 /** Whether any filter is set. */
-export const isFiltered = ({ status, priority, reporter, workspace, assignee, unassigned }: ReportFilter) =>
-  [status, priority, reporter, workspace, assignee, unassigned].some((value) => value !== undefined)
+export const isFiltered = (
+  { status, priority, unprioritized, reporter, workspace, assignee, unassigned }: ReportFilter,
+) =>
+  [status, priority, unprioritized, reporter, workspace, assignee, unassigned].some((value) => value !== undefined)
+
+/**
+ * Whether `report` is among the reports `filter` keeps, by what a write to a report changes: its
+ * status, its priority and who holds it. Its reporter and its workspace stay as they were filed,
+ * so a report that was listed under those filters is listed under them still.
+ */
+export const matchesChangingFilters = (
+  report: Pick<AdminFeedbackReport, 'status' | 'priority' | 'assignee'>,
+  { status, priority, unprioritized, assignee, unassigned }: ReportFilter,
+) =>
+  (status === undefined || report.status === status)
+  && (priority === undefined || report.priority === priority)
+  && (unprioritized !== true || report.priority === undefined)
+  && (assignee === undefined || report.assignee?.id === assignee)
+  && (unassigned !== true || report.assignee === undefined)

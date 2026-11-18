@@ -9,7 +9,7 @@ import { DurationSetting } from '../../components/DurationSetting'
 import { logRpcFailure, rpcFailureDescription } from '../../rpcErrors'
 import { feedbackFailure } from '../feedback-reports/feedbackFailure'
 import { ReportDetail } from './ReportDetail'
-import type { ReportFilter } from './reportFilter'
+import { matchesChangingFilters, type ReportFilter } from './reportFilter'
 import { ReportFilters } from './ReportFilters'
 import { ReportList } from './ReportList'
 import type { ReportRetention } from './reportSettings'
@@ -40,8 +40,9 @@ const NUMBER = new Intl.NumberFormat('en')
 const IDLE = { loading: false, problem: null }
 
 // What one load of the list's first page gave, for the request it answered (see `request` below),
-// with the further pages loaded after it.
-type Listed = { request: string } & ({ reports: AdminFeedbackReport[]; nextCursor?: string } | { failed: true })
+// with the further pages loaded after it. `load` tells it apart from an earlier load of the same
+// request, whose further pages it must not take.
+type Listed = { request: string; load: number } & ({ reports: AdminFeedbackReport[]; nextCursor?: string } | { failed: true })
 
 /**
  * The admin Reports tab: the feedback reports users filed, newest first, filtered and a page at a
@@ -50,19 +51,21 @@ type Listed = { request: string } & ({ reports: AdminFeedbackReport[]; nextCurso
  *
  * An open report takes the list's place, and the list stays loaded behind it: a report read while
  * it is open replaces its row, so the list shows what the server last said of it once the admin
- * comes back.
+ * comes back. A change that moves the report out of the list's filters, or into them, loads the
+ * list again, so that the list is then the one the server gives for those filters.
  */
 export const AdminReportsPanel = ({
   admin, retention, onSettingsChanged, filter, onFilterChange, reportId,
 }: AdminReportsPanelProps) => {
   const toasts = useKumoToastManager()
-  const me = useAdminIdentity(admin)
   const [listed, setListed] = useState<Listed | null>(null)
   // Each press of Refresh or Retry is one value of this.
   const [reloads, setReloads] = useState(0)
-  // Where loading a further page stands, for the list it was asked after.
+  const me = useAdminIdentity(admin, reloads)
+  // Where loading a further page stands, for the load of the list it was asked after.
   const [furtherPage, setFurtherPage] =
-    useState<{ request: string; loading: boolean; problem: string | null } | null>(null)
+    useState<{ load: number; loading: boolean; problem: string | null } | null>(null)
+  const loads = useRef(0)
   const heading = useId()
   const detailHeading = useId()
   const listing = useRef<HTMLElement>(null)
@@ -78,14 +81,15 @@ export const AdminReportsPanel = ({
 
   useEffect(() => {
     let current = true
+    const load = ++loads.current
     admin.listFeedbackReports({
       status, priority, unprioritized, reporter, workspace, assignee, unassigned, limit: REPORT_PAGE_SIZE,
     }).then(
-      (page) => { if (current) setListed({ request, ...page }) },
+      (page) => { if (current) setListed({ request, load, ...page }) },
       (err: unknown) => {
         if (!current) return
         logRpcFailure('Failed to load the feedback reports:', err)
-        setListed({ request, failed: true })
+        setListed({ request, load, failed: true })
       },
     )
     return () => { current = false }
@@ -95,11 +99,30 @@ export const AdminReportsPanel = ({
   const list = listed !== null && 'reports' in listed ? listed : null
   const busy = listed?.request !== request
   const failed = listed !== null && 'failed' in listed && !busy
-  const more = furtherPage?.request === request ? furtherPage : IDLE
+  const more = !busy && furtherPage?.load === listed?.load ? furtherPage : IDLE
+
+  // Refresh and Retry are disabled or gone while the list loads, which leaves focus on nothing:
+  // once it answers, focus goes back to Refresh, from Retry to the list, or to Retry if the load
+  // failed, unless it was taken elsewhere meanwhile.
+  const reloadedFrom = useRef<'refresh' | 'retry'>(undefined)
+  const refreshButton = useRef<HTMLButtonElement>(null)
+  const retryButton = useRef<HTMLButtonElement>(null)
+  const reload = (from: 'refresh' | 'retry') => {
+    reloadedFrom.current = from
+    setReloads((n) => n + 1)
+  }
+  useEffect(() => {
+    const from = reloadedFrom.current
+    if (from === undefined || busy) return
+    reloadedFrom.current = undefined
+    if (document.activeElement !== null && document.activeElement !== document.body) return
+    ;(failed ? retryButton.current : from === 'refresh' ? refreshButton.current : listing.current)?.focus()
+  }, [busy, failed])
 
   const loadMore = async () => {
     if (list === null || busy || list.nextCursor === undefined || more.loading) return
-    setFurtherPage({ request, loading: true, problem: null })
+    const { load } = list
+    setFurtherPage({ load, loading: true, problem: null })
     let problem: string | null = null
     try {
       const page = await admin.listFeedbackReports({
@@ -107,8 +130,8 @@ export const AdminReportsPanel = ({
         cursor: list.nextCursor, limit: REPORT_PAGE_SIZE,
       })
       // A page belongs after the list it was asked for, and is dropped once another has replaced it.
-      setListed((previous) => previous?.request !== request || !('reports' in previous) ? previous : {
-        request,
+      setListed((previous) => previous?.load !== load || !('reports' in previous) ? previous : {
+        ...previous,
         reports: [
           ...previous.reports,
           ...page.reports.filter((added) => !previous.reports.some((other) => other.id === added.id)),
@@ -118,23 +141,38 @@ export const AdminReportsPanel = ({
     } catch (err) {
       problem = feedbackFailure(err, 'Couldn’t load more feedback reports.')
     }
-    setFurtherPage({ request, loading: false, problem })
+    setFurtherPage({ load, loading: false, problem })
   }
 
+  // The open report as it was last read, to tell a read that moved it across the list's filters
+  // once the list no longer holds its row. The row is what the list's filters last answered for,
+  // so it comes first; a read made while the report was open before says nothing of this list.
+  const lastRead = useRef<AdminFeedbackReport>(undefined)
   const noteRead = (report: AdminFeedbackReport) => {
+    const before = list?.reports.find((other) => other.id === report.id)
+      ?? (lastRead.current?.id === report.id ? lastRead.current : undefined)
+    lastRead.current = report
     setListed((previous) => previous === null || !('reports' in previous) ? previous : {
       ...previous,
       reports: previous.reports.map((other) => other.id === report.id ? report : other),
     })
+    // Replacing the row is not enough once the report left the filters, or came under them: its
+    // row would stay in a list it is no longer part of, or be missing from the one it joined.
+    if (before !== undefined && matchesChangingFilters(before, filter) !== matchesChangingFilters(report, filter)) {
+      setReloads((n) => n + 1)
+    }
   }
 
   // Opening a report replaces the list with it, and closing it brings the list back, so the press
   // that did either would leave focus on nothing. The report takes it when one opens. When the
   // list returns, the row of the report that was open takes it, or the list when it holds no such
-  // row.
+  // row, or holds one that the list being read again is about to drop: the report was last read
+  // outside the filters, and focus on that row would go with it.
   const moved = useRef(false)
   const lastOpen = useRef<string | undefined>(undefined)
   useEffect(() => {
+    const closed = lastRead.current
+    lastRead.current = undefined
     if (reportId !== undefined) lastOpen.current = reportId
     if (!moved.current) return
     moved.current = false
@@ -142,9 +180,11 @@ export const AdminReportsPanel = ({
       detail.current?.focus()
       return
     }
-    const row = [...listing.current?.querySelectorAll<HTMLElement>('a[data-report-id]') ?? []]
+    const left = closed !== undefined && closed.id === lastOpen.current && !matchesChangingFilters(closed, filter)
+    const row = left ? undefined : [...listing.current?.querySelectorAll<HTMLElement>('a[data-report-id]') ?? []]
       .find((link) => link.dataset.reportId === lastOpen.current)
     ;(row ?? listing.current)?.focus()
+    // oxlint-disable-next-line exhaustive-deps -- only a change of the open report moves focus.
   }, [reportId])
 
   // A row's reporter, workspace or holder button can go with the rows the filtered list replaces,
@@ -225,12 +265,13 @@ export const AdminReportsPanel = ({
               </p>
             </div>
             <Button
+              ref={refreshButton}
               variant="secondary"
               size="sm"
               icon={ArrowsClockwise}
               loading={busy && list !== null}
               disabled={busy}
-              onClick={() => setReloads((n) => n + 1)}
+              onClick={() => reload('refresh')}
             >
               Refresh
             </Button>
@@ -254,7 +295,7 @@ export const AdminReportsPanel = ({
           {failed && (
             <div className="py-8 text-center">
               <p role="alert" className="text-sm text-kumo-danger">Couldn’t load the feedback reports.</p>
-              <Button variant="secondary" size="sm" className="mt-3" onClick={() => setReloads((n) => n + 1)}>
+              <Button ref={retryButton} variant="secondary" size="sm" className="mt-3" onClick={() => reload('retry')}>
                 Retry
               </Button>
             </div>

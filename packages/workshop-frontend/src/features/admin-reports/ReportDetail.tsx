@@ -83,13 +83,22 @@ export const ReportDetail = ({ admin, reportId, me, onRead }: {
   const reads = useRef(0)
   const statusField = useRef<HTMLDivElement>(null)
 
-  const read = async () => {
+  // Resolves whether this read was the latest one when it answered: a read a later one overtook
+  // shows nothing, and neither its answer nor its failure says anything of the report.
+  const read = async (): Promise<boolean> => {
     const mine = ++reads.current
-    const report = await admin.getFeedbackReport(reportId)
-    if (mine !== reads.current) return
+    let report: Awaited<ReturnType<typeof admin.getFeedbackReport>>
+    try {
+      report = await admin.getFeedbackReport(reportId)
+    } catch (error) {
+      if (mine !== reads.current) return false
+      throw error
+    }
+    if (mine !== reads.current) return false
     setOpen({ report })
     const { entries: _entries, ...listed } = report
     onRead(listed)
+    return true
   }
 
   // Reads the report after a change the server took, and answers whether it could. A failure is
@@ -97,9 +106,9 @@ export const ReportDetail = ({ admin, reportId, me, onRead }: {
   // a second time.
   const readAfterChange = async () => {
     try {
-      await read()
-      setStaleProblem(null)
-      return true
+      const current = await read()
+      if (current) setStaleProblem(null)
+      return current
     } catch (err) {
       setStaleProblem(feedbackFailure(err, 'Couldn’t read the report again.'))
       return false

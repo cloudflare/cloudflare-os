@@ -301,6 +301,11 @@ const button = (name: string, within?: ParentNode) => {
   return element
 }
 const click = (element: HTMLElement) => act(async () => { element.click() })
+// The way back from the open report to the list.
+const backToList = async () => {
+  await click([...detail()!.querySelectorAll('a')].find((link) => link.textContent === 'All reports')!)
+  await settle()
+}
 
 const field = <T extends HTMLElement>(label: string, kind: new () => T): T => {
   const control = [...container!.querySelectorAll('label')]
@@ -635,6 +640,23 @@ describe('the list', () => {
     expect(findButton('Load more')).toBeUndefined()
   })
 
+  it('drops a further page asked for after a list that the same filters have loaded again since', async () => {
+    const admin = await renderPanel(fakeAdmin([report('r-1'), report('r-2')], { pageSize: 1 }))
+    // The second page is slow to answer, and meanwhile the admin filters by Closed and back.
+    const late = Promise.withResolvers<Awaited<ReturnType<AdminApi['listFeedbackReports']>>>()
+    admin.listFeedbackReports.mockReturnValueOnce(late.promise)
+    await click(button('Load more'))
+    await choose(filterSelect('status'), 'Closed')
+    await choose(filterSelect('status'), 'Any status')
+    expect(rowTitles()).toEqual(['Report r-1'])
+
+    await act(async () => late.resolve({ reports: [report('r-2')] }))
+    await settle()
+
+    expect(rowTitles()).toEqual(['Report r-1'])
+    expect(button('Load more').disabled).toBe(false)
+  })
+
   it('keeps the rows shown and says why when a further page cannot be loaded', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const admin = await renderPanel(fakeAdmin([report('r-1'), report('r-2')], { pageSize: 1 }))
@@ -662,11 +684,28 @@ describe('the list', () => {
     expect(alerts()).toEqual(['Couldn’t load the feedback reports.'])
     expect(listing()).toBeNull()
 
+    button('Retry').focus()
     await click(button('Retry'))
     await settle()
 
     expect(alerts()).toEqual([])
     expect(rowTitles()).toEqual(['Report r-1'])
+    // Retry went with the failure: the list takes focus in its place.
+    expect(document.activeElement).toBe(listing()!.closest('section'))
+  })
+
+  it('gives Retry focus again when the list fails to load once more', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const admin = fakeAdmin([report('r-1')])
+    admin.listFeedbackReports.mockRejectedValueOnce(new Error('unavailable')).mockRejectedValueOnce(new Error('unavailable'))
+    await renderPanel(admin)
+
+    button('Retry').focus()
+    await click(button('Retry'))
+    await settle()
+
+    expect(alerts()).toEqual(['Couldn’t load the feedback reports.'])
+    expect(document.activeElement).toBe(button('Retry'))
   })
 
   it('reads the list again on Refresh, which shows a report filed since', async () => {
@@ -758,6 +797,22 @@ describe('who holds a report, in the list', () => {
     expect(await optionsOf(filterSelect('assignee'))).toEqual(['Anyone', 'Nobody'])
   })
 
+  it('asks who the admin is again on Refresh after the server could not say, and only until it does', async () => {
+    const admin = fakeAdmin([report('r-1')])
+    admin.whoami.mockRejectedValueOnce(new Error('offline'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await renderPanel(admin)
+    expect(await optionsOf(filterSelect('assignee'))).toEqual(['Anyone', 'Nobody'])
+
+    await click(button('Refresh'))
+    await settle()
+
+    expect(await optionsOf(filterSelect('assignee'))).toEqual(['Anyone', 'Me', 'Nobody'])
+    await click(button('Refresh'))
+    await settle()
+    expect(admin.whoami).toHaveBeenCalledTimes(2)
+  })
+
   it('filters by the admin’s own reports and by reports nobody holds, each in place of the other', async () => {
     const admin = await renderPanel(fakeAdmin([
       report('r-1', { assignee: heldBy() }),
@@ -822,13 +877,13 @@ describe('who holds a report, in the list', () => {
 
   it('filters by the holder of a row still listed among the reports nobody holds, in place of that filter', async () => {
     const admin = await renderPanel(fakeAdmin([report('r-1'), report('r-2')]), '/admin?tab=reports&unassigned=true&report=r-1')
+    // Claimed while it is open, the report keeps its row until the list read again answers,
+    // which here it does not: the row then names a holder under the filter for reports with none.
+    admin.listFeedbackReports.mockReturnValueOnce(new Promise(() => {}))
 
-    // Claimed while it is open, the report keeps its row in the list behind it, which is not
-    // read again: the row then names a holder under the filter for reports with none.
     await click(button('Assign to me'))
     await settle()
-    await click([...detail()!.querySelectorAll('a')].find((link) => link.textContent === 'All reports')!)
-    await settle()
+    await backToList()
     expect(search()).toEqual({ tab: 'reports', unassigned: true })
     expect(rowHolder('r-1').textContent).toBe('Held byAda Admin')
 
@@ -856,6 +911,180 @@ describe('who holds a report, in the list', () => {
     expect(filterSelect('assignee').textContent).toBe('Me')
     expect(findButton('Show every assignee, not only Ada Admin')).toBeUndefined()
     expect(admin.listFeedbackReports).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Takes the open report over, confirming the dialog that asks.
+const takeOver = async () => {
+  await click(button('Take over…'))
+  await click(button('Take over', dialog()!))
+}
+
+describe('a report changed while it is open, behind a filtered list', () => {
+  it.each([
+    {
+      name: 'claimed, out of the reports nobody holds',
+      query: 'unassigned=true', sent: { unassigned: true }, held: undefined,
+      change: () => click(button('Assign to me')),
+    },
+    {
+      name: 'released, out of the admin’s own reports',
+      query: `assignee=${encodeURIComponent(ADA.id)}`, sent: { assignee: ADA.id }, held: heldBy(ADA),
+      change: () => click(button('Release')),
+    },
+    {
+      name: 'taken over, out of the reports of the admin who held it',
+      query: 'assignee=grace%40example.test', sent: { assignee: 'grace@example.test' }, held: heldBy(),
+      change: takeOver,
+    },
+  ])('takes a report $name, with no press of Refresh', async ({ query, sent, held, change }) => {
+    const admin = await renderPanel(
+      fakeAdmin([report('r-1', { assignee: held }), report('r-2', { assignee: held })]), `/admin?tab=reports&${query}`,
+    )
+    await click(rowLink('r-1'))
+    await settle()
+    expect(admin.listFeedbackReports).toHaveBeenCalledTimes(1)
+
+    await change()
+    await settle()
+
+    // The list is read again under the filters it has, behind the report.
+    expect(admin.listFeedbackReports).toHaveBeenCalledTimes(2)
+    expect(admin.listFeedbackReports).toHaveBeenLastCalledWith({ ...sent, limit: REPORT_PAGE_SIZE })
+
+    await backToList()
+
+    expect(search()).toEqual({ tab: 'reports', ...sent })
+    expect(rowTitles()).toEqual(['Report r-2'])
+    expect(listing()!.closest('[aria-busy]')!.getAttribute('aria-busy')).toBe('false')
+    // The row that was open is gone, so the list takes focus.
+    expect(document.activeElement).toBe(heading('Feedback reports')!.closest('section'))
+  })
+
+  it('takes a report out of the reports of a status once it has another', async () => {
+    const admin = await renderPanel(fakeAdmin([report('r-1'), report('r-2')]), '/admin?tab=reports&status=new')
+    await click(rowLink('r-1'))
+    await settle()
+
+    await choose(statusSelect(), 'Investigating')
+    await settle()
+
+    expect(admin.listFeedbackReports).toHaveBeenCalledTimes(2)
+    expect(admin.listFeedbackReports).toHaveBeenLastCalledWith({ status: 'new', limit: REPORT_PAGE_SIZE })
+
+    await backToList()
+
+    expect(rowTitles()).toEqual(['Report r-2'])
+  })
+
+  it.each([
+    {
+      name: 'of a priority once it has another',
+      query: 'priority=high', sent: { priority: 'high' }, priority: 'high', choice: 'Low',
+    },
+    {
+      name: 'of a priority once it has none',
+      query: 'priority=high', sent: { priority: 'high' }, priority: 'high', choice: 'No priority',
+    },
+    {
+      name: 'with no priority once it has one',
+      query: 'unprioritized=true', sent: { unprioritized: true }, priority: undefined, choice: 'Medium',
+    },
+  ] as const)('takes a report out of the reports $name', async ({ query, sent, priority, choice }) => {
+    const admin = await renderPanel(
+      fakeAdmin([report('r-1', { priority }), report('r-2', { priority })]), `/admin?tab=reports&${query}`,
+    )
+    await click(rowLink('r-1'))
+    await settle()
+
+    await choose(prioritySelect(), choice)
+    await settle()
+
+    expect(admin.listFeedbackReports).toHaveBeenCalledTimes(2)
+    expect(admin.listFeedbackReports).toHaveBeenLastCalledWith({ ...sent, limit: REPORT_PAGE_SIZE })
+
+    await backToList()
+
+    expect(rowTitles()).toEqual(['Report r-2'])
+  })
+
+  it('lists a report again once it is back under the filters', async () => {
+    const admin = await renderPanel(
+      fakeAdmin([report('r-1', { assignee: heldBy(ADA) }), report('r-2', { assignee: heldBy(ADA) })]),
+      `/admin?tab=reports&assignee=${encodeURIComponent(ADA.id)}&report=r-1`,
+    )
+
+    await click(button('Release'))
+    await settle()
+    await click(button('Assign to me'))
+    await settle()
+
+    // Once for the release, which took it out of the list, and once for the claim.
+    expect(admin.listFeedbackReports).toHaveBeenCalledTimes(3)
+
+    await backToList()
+
+    expect(rowTitles()).toEqual(['Report r-1', 'Report r-2'])
+    expect(document.activeElement).toBe(rowLink('r-1'))
+  })
+
+  it('reads the list again for a report another admin took since it was listed', async () => {
+    const admin = await renderPanel(fakeAdmin([report('r-1'), report('r-2')]), '/admin?tab=reports&unassigned=true')
+    admin.held.set('r-1', report('r-1', { assignee: heldBy() }))
+
+    await click(rowLink('r-1'))
+    await settle()
+
+    expect(admin.listFeedbackReports).toHaveBeenCalledTimes(2)
+
+    await backToList()
+
+    expect(rowTitles()).toEqual(['Report r-2'])
+  })
+
+  it('reads the list again for a report taken since a later list held it, though it was open before', async () => {
+    const admin = await renderPanel(fakeAdmin([report('r-1', { assignee: heldBy() }), report('r-2')]))
+    await click(rowLink('r-1'))
+    await settle()
+    await backToList()
+
+    // Its holder releases it, and the reports nobody holds are listed with it among them.
+    admin.held.set('r-1', report('r-1'))
+    await choose(filterSelect('assignee'), 'Nobody')
+    expect(rowTitles()).toEqual(['Report r-1', 'Report r-2'])
+    expect(admin.listFeedbackReports).toHaveBeenCalledTimes(2)
+
+    // Another admin takes it before it is opened again: the read matches the one made when it
+    // was open before, and differs from the row.
+    admin.held.set('r-1', report('r-1', { assignee: heldBy() }))
+    await click(rowLink('r-1'))
+    await settle()
+
+    expect(admin.listFeedbackReports).toHaveBeenCalledTimes(3)
+
+    await backToList()
+
+    expect(rowTitles()).toEqual(['Report r-2'])
+  })
+
+  it('keeps the list, and replaces the row, for a change that leaves the report under the filters', async () => {
+    const admin = await renderPanel(
+      fakeAdmin([report('r-1', { priority: 'medium' }), report('r-2', { priority: 'medium' })]),
+      '/admin?tab=reports&status=new&priority=medium',
+    )
+    await click(rowLink('r-1'))
+    await settle()
+
+    await click(button('Assign to me'))
+    await settle()
+    await type(composerField(), 'Looking into it.')
+    await submit(composerField())
+    await settle()
+    await backToList()
+
+    expect(admin.listFeedbackReports).toHaveBeenCalledTimes(1)
+    expect(rowTitles()).toEqual(['Report r-1', 'Report r-2'])
+    expect(rowHolder('r-1').textContent).toBe('Held byAda Admin')
   })
 })
 
@@ -1812,6 +2041,28 @@ describe('the links', () => {
     await settle()
     expect(admin.setFeedbackReportLinks.mock.calls.at(-1))
       .toEqual(['r-1', ['https://example.test/a', 'https://example.test/b']])
+  })
+
+  it('keeps links blocked when a read a later failed one overtook answers after it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const admin = await renderPanel(fakeAdmin([report('r-1')]), '/admin?tab=reports&report=r-1')
+    // The read after the link's save is held; the one after a status change then fails.
+    let answer!: () => void
+    const held = new Promise<void>((resolve) => { answer = resolve })
+    const real = admin.getFeedbackReport.getMockImplementation()!
+    admin.getFeedbackReport.mockImplementationOnce(async (id) => { await held; return real(id) })
+    await type(linkField(), 'https://example.test/a')
+    await submit(linkField())
+    await settle()
+    admin.getFeedbackReport.mockRejectedValueOnce(new Error('The store is unavailable.'))
+    await choose(statusSelect(), 'Closed')
+    await settle()
+    expect(card('Links').textContent).toContain('Read the report again to change its links.')
+
+    // The overtaken read answers last: it says nothing of whether the list is current.
+    await act(async () => { answer() })
+    await settle()
+    expect(card('Links').textContent).toContain('Read the report again to change its links.')
   })
 
   it('says why the server refused a link, and keeps what was typed', async () => {
