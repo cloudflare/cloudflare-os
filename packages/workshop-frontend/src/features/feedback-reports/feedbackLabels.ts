@@ -16,3 +16,9 @@ export const FEEDBACK_STATUS_NAMES: Record<FeedbackReportStatus, string> = {
   withAdmin: 'With the admins',
   closed: 'Closed',
 }
+
+/** What each status of a feedback report is called, as the admins read it. */
+export const ADMIN_FEEDBACK_STATUS_NAMES: Record<FeedbackReportStatus, string> = {
+  ...FEEDBACK_STATUS_NAMES,
+  waitingOnReporter: 'Waiting on the reporter',
+}
