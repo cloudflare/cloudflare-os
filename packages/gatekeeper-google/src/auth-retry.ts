@@ -212,6 +212,7 @@ export async function fetchWithAuthRetry(
       // and never once the caller's own signal has aborted it.
       if (replayable && idempotent && attempt < retries - 1 && !init.signal?.aborted) {
         await pause(backoffDelayMs(attempt, null), init.signal);
+        token = await untilAborted(getAccessToken(), init.signal);
         attempt++;
         continue;
       }
@@ -253,6 +254,9 @@ export async function fetchWithAuthRetry(
       let delay = backoffDelayMs(attempt, response.headers.get("Retry-After"));
       discard(response);
       await pause(delay, init.signal);
+      // Asked again, so that a provider that stops serving a connection disconnected meanwhile
+      // (see AccessTokenCache) stops its retries too.
+      token = await untilAborted(getAccessToken(), init.signal);
       attempt++;
       continue;
     }
