@@ -1252,8 +1252,8 @@ describe("feedback report retention", () => {
 
     await run(reports => reports.alarm());
     expect(await count("reports")).toBe(0);
-    // Nothing is left to prune, so the alarm is not set again: the next report sets it.
-    expect(await run((_reports, state) => state.storage.getAlarm())).toBe(Date.now() + 60_000);
+    // Nothing is left to prune, so no alarm is left set: the next report sets it.
+    expect(await run((_reports, state) => state.storage.getAlarm())).toBeNull();
   });
 
   it("deletes a report's grant row with it, unless another report names it", async () => {

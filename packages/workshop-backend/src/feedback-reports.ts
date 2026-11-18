@@ -937,19 +937,20 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
   // PENDING_IMAGE_SECONDS, oldest first, their objects in one call of the bucket and then, once
   // that resolved, the rows. It waits for no put: an upload whose row is that old is gone, or
   // is refused at its finish. Throws what the bucket threw, having deleted no row.
-  async #sweepPendingImages(): Promise<void> {
+  async #sweepPendingImages(): Promise<boolean> {
     let sql = this.ctx.storage.sql;
     let stale = sql.exec<ImageKey>(
       `SELECT r.id AS report_id, i.id FROM images i JOIN reports r ON r.seq = i.report_seq
        WHERE i.state = 'pending' AND i.started_at < ? ORDER BY i.started_at LIMIT ?`,
       Date.now() - PENDING_IMAGE_SECONDS * 1000, PRUNE_BATCH).toArray();
-    if (stale.length === 0) return;
+    if (stale.length === 0) return false;
     await this.env.FEEDBACK_IMAGES.delete(stale.map(imageKey));
     this.ctx.storage.transactionSync(() => {
       for (let { id } of stale) {
         sql.exec("DELETE FROM images WHERE id = ? AND state = 'pending'", id);
       }
     });
+    return true;
   }
 
   // The row of the 'stored' image `imageId` of `report`; `notFound` for an id that names none
@@ -986,12 +987,15 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
   }
 
   /**
-   * Deletes the uploads that never finished, then the reports filed before the retention in
-   * force, with their threads and images, PRUNE_BATCH a run. If the retention cannot be asked
+   * Deletes the reports filed before the retention in force, with their threads and images,
+   * PRUNE_BATCH a run, and the uploads that never finished. If the retention cannot be asked
    * no report is deleted, since a report must not go by a value that may be stale.
    *
-   * A report's images go first: their objects in one call of the bucket, then their rows, then
-   * each report of the batch that has no image row left. So a report whose objects could not
+   * A due report with no image goes at once, by the cutoff just read, before the bucket is
+   * called at all; the uploads that never finished are swept next. A report's images go
+   * first: their objects in one call of the bucket, then their rows, then each report of the
+   * batch that has no image row left and is still due by the retention read again after the
+   * bucket answered. So a report whose objects could not
    * be deleted keeps its rows and is retried, as is one that gained an image while the bucket
    * was called, and a report with no image goes whatever the bucket did. A due report with an
    * upload in flight is left for a later run: the upload finishes or is swept within
@@ -1005,22 +1009,56 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     let sql = this.ctx.storage.sql;
     let failed = false;
     let dueLeft = false;
+    // A failure of the bucket alone holds up only what needs it: due reports with no image left
+    // still go a minute apart.
+    let bucketFailed = false;
+    let bareDueLeft = false;
+    // Uploads that never finished, past one sweep's batch.
+    let staleLeft = false;
+    // A run that never ends (a bucket call that does not answer before the platform stops the
+    // handler) still leaves the next one set: the reschedule below replaces it.
     try {
-      await this.#sweepPendingImages();
+      await this.ctx.storage.setAlarm(Date.now() + HOUR_MS);
     } catch (error) {
-      failed = true;
-      logger.error("failed to delete the feedback report image uploads that never finished", {
-        event: "feedback.report.image.sweep.failed", error,
+      logger.error("failed to set the feedback reports' fallback alarm", {
+        event: "feedback-reports.alarm.failed", error,
       });
     }
     try {
       let dueBefore = await this.#dueBefore();
       // Chosen in `filed_at` order, which its index answers without reading the table.
-      let due = sql.exec<{ seq: number }>(
-        `SELECT seq FROM reports WHERE ${REPORT_DUE} AND NOT EXISTS
-           (SELECT 1 FROM images WHERE report_seq = reports.seq AND state = 'pending')
-         ORDER BY filed_at, seq LIMIT ?`, dueBefore, PRUNE_BATCH).toArray();
-      let seqs = JSON.stringify(due.map(({ seq }) => seq));
+      let image = "SELECT 1 FROM images WHERE report_seq = reports.seq";
+      let dueSeqs = (where: string, limit: number) => sql.exec<{ seq: number }>(
+        `SELECT seq FROM reports WHERE ${REPORT_DUE} AND ${where} ORDER BY filed_at, seq LIMIT ?`,
+        dueBefore, limit).toArray().map(({ seq }) => seq);
+      // The reports with no image fill the batch first, and those with images what is left of
+      // it: reports whose objects cannot be deleted stay due, and chosen by age alone they
+      // would fill every batch ahead of the reports that need nothing of the bucket.
+      let bare = dueSeqs(`NOT EXISTS (${image})`, PRUNE_BATCH);
+      // Those with no image go in this synchronous step, by the cutoff just read, ahead of every
+      // call of the bucket: a wait on it is time in which the retention can be lengthened, and a
+      // bucket that does not answer must hold up no report that needs nothing of it.
+      this.#deleteReports(bare);
+      // The uploads that never finished go next, so that a report they held is not left due.
+      // A sweep that called the bucket was time in which the retention can have changed: the
+      // reports with images are chosen by the cutoff read again after it.
+      let swept = false;
+      try {
+        swept = await this.#sweepPendingImages();
+      } catch (error) {
+        swept = true;
+        bucketFailed = true;
+        logger.error("failed to delete the feedback report image uploads that never finished", {
+          event: "feedback.report.image.sweep.failed", error,
+        });
+      }
+      staleLeft = sql.exec(
+        "SELECT 1 FROM images WHERE state = 'pending' AND started_at < ? LIMIT 1",
+        Date.now() - PENDING_IMAGE_SECONDS * 1000).toArray().length > 0;
+      if (swept) dueBefore = await this.#dueBefore();
+      let pictured = dueSeqs(`EXISTS (${image}) AND NOT EXISTS (${image} AND state = 'pending')`,
+          PRUNE_BATCH - bare.length);
+      let seqs = JSON.stringify(pictured);
       let within = "IN (SELECT value FROM json_each(?))";
       let images = sql.exec<ImageKey>(
         `SELECT r.id AS report_id, i.id FROM images i JOIN reports r ON r.seq = i.report_seq
@@ -1031,9 +1069,24 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
           await this.env.FEEDBACK_IMAGES.delete(images.map(imageKey));
         } catch (error) {
           deleted = false;
-          failed = true;
+          bucketFailed = true;
           logger.error("failed to delete the images of the feedback reports past their retention", {
             event: "feedback.report.image.delete.failed", error,
+          });
+        }
+      }
+      // The retention can have been lengthened while the bucket was called: a report is deleted
+      // only if the cutoff read after it still has it due. One that is not keeps its thread, and
+      // has lost the images the bucket deleted. If the cutoff cannot be read, none is deleted.
+      let stillDueBefore: number | undefined = dueBefore;
+      if (images.length > 0) {
+        try {
+          stillDueBefore = await this.#dueBefore();
+        } catch (error) {
+          stillDueBefore = undefined;
+          failed = true;
+          logger.error("failed to read the feedback report retention again", {
+            event: "feedback-reports.prune.failed", error,
           });
         }
       }
@@ -1042,13 +1095,17 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
           sql.exec(`DELETE FROM images WHERE id ${within}`,
               JSON.stringify(images.map(({ id }) => id)));
         }
+        if (stillDueBefore === undefined) return;
         let gone = sql.exec<{ seq: number }>(
-          `SELECT seq FROM reports WHERE seq ${within} AND NOT EXISTS
-             (SELECT 1 FROM images WHERE report_seq = reports.seq)`, seqs).toArray();
+          `SELECT seq FROM reports WHERE seq ${within} AND ${REPORT_DUE} AND NOT EXISTS
+             (SELECT 1 FROM images WHERE report_seq = reports.seq)`, seqs, stillDueBefore).toArray();
         this.#deleteReports(gone.map(({ seq }) => seq));
       });
-      dueLeft = sql.exec(`SELECT 1 FROM reports WHERE ${REPORT_DUE} LIMIT 1`, dueBefore)
+      dueLeft = sql.exec(`SELECT 1 FROM reports WHERE ${REPORT_DUE} LIMIT 1`, stillDueBefore ?? dueBefore)
           .toArray().length > 0;
+      bareDueLeft = dueLeft && sql.exec(
+        `SELECT 1 FROM reports WHERE ${REPORT_DUE} AND NOT EXISTS (${image}) LIMIT 1`,
+        stillDueBefore ?? dueBefore).toArray().length > 0;
     } catch (error) {
       failed = true;
       logger.error("failed to delete the feedback reports past their retention", {
@@ -1062,7 +1119,10 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
           .toArray();
       if (kept.length > 0) {
         await this.ctx.storage.setAlarm(
-            Date.now() + (failed ? HOUR_MS : dueLeft ? MINUTE_MS : DAY_MS));
+            Date.now() + (failed ? HOUR_MS : bareDueLeft ? MINUTE_MS : bucketFailed ? HOUR_MS
+                : dueLeft || staleLeft ? MINUTE_MS : DAY_MS));
+      } else {
+        await this.ctx.storage.deleteAlarm();
       }
     } catch (error) {
       logger.error("failed to set the feedback reports' next alarm", {
