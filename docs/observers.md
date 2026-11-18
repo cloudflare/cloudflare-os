@@ -185,7 +185,8 @@ The compensating controls are:
   returning nothing;
 - `ADMIN_AUDIT_RETENTION_MIN_DAYS` sets a floor on how long those records are kept. They include
   every content read, with its grant's id. An owner's grant itself is the owner's record and is
-  not among them.
+  not among them. Feedback reports have a floor of their own, `FEEDBACK_REPORT_RETENTION_MIN_DAYS`
+  (see [feedback-reports.md](feedback-reports.md#retention)).
 
 An admin write (`AdminApi.writeWorkspace()`, run by
 `OverseerDurableObject.applyAdminWrite()`) also runs without the admin being verified as an
