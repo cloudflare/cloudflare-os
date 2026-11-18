@@ -568,6 +568,50 @@ describe("AdminSettings admin access bounds", () => {
     expect((await config()).adminAuditRetentionDays).toBe(400);
   });
 
+  it("refuses a feedback report retention below FEEDBACK_REPORT_RETENTION_MIN_DAYS", async () => {
+    const { inDo, appended, config, records } = adminSettings();
+    for (let days of [0, 30, 89, 90.5, 3651]) {
+      await expect(inDo(admin => admin.setFeedbackReportRetentionDays(days, ACTOR)))
+          .rejects.toThrow("FEEDBACK_REPORT_RETENTION_MIN_DAYS");
+    }
+    expect(appended).toEqual([]);
+    expect((await config()).feedbackReportRetentionDays).toBe(90);
+
+    // The change is recorded before it is stored, as every setting's is.
+    await inDo(admin => admin.setFeedbackReportRetentionDays(120, ACTOR));
+    expect((await config()).feedbackReportRetentionDays).toBe(120);
+    expect(records().map(record => record.changes)).toEqual(
+        [[{ setting: "feedbackReportRetentionDays", before: "90", after: "120" }]]);
+
+    // The audit log's floor does not bound it, and its own does.
+    await inDo(admin => admin.setFeedbackReportRetentionDays(100, ACTOR),
+        { more: { ADMIN_AUDIT_RETENTION_MIN_DAYS: "365" } });
+    expect((await config()).feedbackReportRetentionDays).toBe(100);
+    const raised = { more: { FEEDBACK_REPORT_RETENTION_MIN_DAYS: "365" } };
+    await expect(inDo(admin => admin.setFeedbackReportRetentionDays(200, ACTOR), raised))
+        .rejects.toThrow("from 365");
+    await inDo(admin => admin.setFeedbackReportRetentionDays(400, ACTOR), raised);
+    expect((await config()).feedbackReportRetentionDays).toBe(400);
+    // Neither change touched the audit log's retention.
+    expect((await config()).adminAuditRetentionDays).toBe(90);
+  });
+
+  it("reports the feedback report retention enforced, chosen and bounded", async () => {
+    const { inDo } = adminSettings();
+    const settings = (more: object) => inDo(admin => admin.getSettings("admin"), { more });
+    expect((await settings({})).feedbackReportRetentionDays)
+        .toStrictEqual({ effective: 90, chosen: 90, min: 90 });
+    await inDo(admin => admin.setFeedbackReportRetentionDays(100, ACTOR));
+    expect((await settings({})).feedbackReportRetentionDays)
+        .toStrictEqual({ effective: 100, chosen: 100, min: 90 });
+    // Raising the floor keeps the admins' choice and enforces the floor; a lower floor lets the
+    // choice stand.
+    expect((await settings({ FEEDBACK_REPORT_RETENTION_MIN_DAYS: "180" })).feedbackReportRetentionDays)
+        .toStrictEqual({ effective: 180, chosen: 100, min: 180 });
+    expect((await settings({ FEEDBACK_REPORT_RETENTION_MIN_DAYS: "7" })).feedbackReportRetentionDays)
+        .toStrictEqual({ effective: 100, chosen: 100, min: 7 });
+  });
+
   it("reports the level and retention enforced, chosen and bounded", async () => {
     const { inDo, appended } = adminSettings();
     await inDo(admin => admin.setAdminAuditRetentionDays(100, ACTOR));

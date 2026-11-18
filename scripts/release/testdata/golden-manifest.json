@@ -1505,6 +1505,11 @@
           "type": "r2_bucket"
         },
         {
+          "bucket_name": "$R2_FEEDBACK_IMAGES_NAME",
+          "name": "FEEDBACK_IMAGES",
+          "type": "r2_bucket"
+        },
+        {
           "name": "BROWSER",
           "type": "browser"
         },
@@ -1569,6 +1574,12 @@
             "AdminAuditDurableObject"
           ],
           "tag": "v4"
+        },
+        {
+          "new_sqlite_classes": [
+            "FeedbackReportsDurableObject"
+          ],
+          "tag": "v5"
         }
       ],
       "modules": [
