@@ -486,6 +486,8 @@ the inspections open. The agent's declarations are generated from that type
 admin now, makes the call on an `AdminApiImpl` acting as the owner and labelled
 `via: "gatekeeper"`, records an observation with its own title and description, its arguments as
 fields, and asks again before it answers. No setter or write is wrapped, so none is reachable.
+The view's [content reads](#the-five-content-reads) are among them, and answer only under a live
+grant, as for any admin.
 
 **Who sees what it read.** Its reads set the restricted-data latch and report one subresource,
 `global`, so the workspace's actions wait for a person and its web fetches are restricted. A

@@ -53,9 +53,9 @@ const ROOT_READS = [
   "listAdminAudit", "getAdminAuditStats",
 ] as const;
 const WORKSPACE_READS = [
-  "describe", "listChats", "getChatState", "listChatAttachments", "listActions", "listFiles",
-  "getCommitLog", "listFilesAtCommit", "listChangedPaths", "listPendingChanges",
-  "listGatekeepers", "listObservers", "listObserverRequirements", "listShareLinks",
+  "describe", "listChats", "getChat", "getChatState", "listChatAttachments", "readChatAttachment",
+  "listActions", "listFiles", "readFile", "getCommitLog", "listFilesAtCommit", "readFileAtCommit",
+  "listChangedPaths", "listPendingChanges", "readPendingFile", "listGatekeepers", "listObservers", "listObserverRequirements", "listShareLinks",
   "listAutoApprovals", "listBlueprints", "getDiagnostics",
 ];
 const USER_READS = [
@@ -66,9 +66,11 @@ const USER_READS = [
 /** Arguments every read accepts: what its required parameters take. */
 const ARGUMENTS: Record<string, unknown[]> = {
   inspectWorkspace: ["workspace-1", "a check"], inspectUser: ["user-1", "a check"],
-  getChatState: [4], listChatAttachments: [4], listFiles: [100], getCommitLog: ["c".repeat(40)],
-  listFilesAtCommit: ["c".repeat(40)], listChangedPaths: ["c".repeat(40), "d".repeat(40)],
-  listPendingChanges: [4],
+  getChat: [4], getChatState: [4], listChatAttachments: [4], readChatAttachment: [4, "a-1"],
+  listFiles: [100], readFile: [100, "a.txt"], getCommitLog: ["c".repeat(40)],
+  listFilesAtCommit: ["c".repeat(40)], readFileAtCommit: ["c".repeat(40), "a.txt"],
+  listChangedPaths: ["c".repeat(40), "d".repeat(40)], listPendingChanges: [4],
+  readPendingFile: [4, 100, "a.txt"],
   listObserverRequirements: ["workspace"],
 };
 
@@ -80,9 +82,11 @@ const TITLES = {
     "Read admin audit statistics",
   ],
   workspace: [
-    "describe the workspace", "list chats", "read a chat's state", "list a chat's attachments",
-    "list actions", "list a gadget's files", "read a commit log", "list files at a commit",
-    "list changed paths", "list a chat's pending changes", "list connections", "list observers",
+    "describe the workspace", "list chats", "read a chat", "read a chat's state",
+    "list a chat's attachments", "read a chat attachment", "list actions",
+    "list a gadget's files", "read a gadget's file", "read a commit log", "list files at a commit",
+    "read a file at a commit", "list changed paths", "list a chat's pending changes",
+    "read a chat's pending file", "list connections", "list observers",
     "list observer requirements", "list share links", "list auto-approvals", "list blueprints",
     "read diagnostics",
   ].map(phrase => `Admin view: ${phrase}`),
@@ -234,7 +238,7 @@ describe("a session's reads", () => {
         .toEqual([...ROOT_READS, "inspectWorkspace", "inspectUser"]);
     expect(views.at(-2)!.calls.map(call => call.name)).toEqual(WORKSPACE_READS);
     expect(views.at(-1)!.calls.map(call => call.name)).toEqual(USER_READS);
-    expect(views.at(-2)!.calls[2]).toEqual({name: "getChatState", args: [4]});
+    expect(views.at(-2)!.calls[3]).toEqual({name: "getChatState", args: [4]});
   }));
 
   it("answer nothing when the observation is refused, and let go of a view one opened", () =>
