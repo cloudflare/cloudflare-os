@@ -1,6 +1,7 @@
 import { useNavigate } from '@tanstack/react-router'
-import { DropdownMenu } from '@cloudflare/kumo'
+import { Badge, DropdownMenu } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from '../AuthContext'
+import { useFeedbackReportCountRefresh } from '../features/feedback-reports/useFeedbackReportCount'
 import { useAvatar } from '../useAvatar'
 import { useUiFeatureFlag } from '../FeatureFlagsContext'
 import { switchToNextUi } from '../features/ui-variant/switchToNextUi'
@@ -17,6 +18,11 @@ export default function UserMenu() {
   const offerNextUi = nextUi.enabled && !inNativeApp()
 
   const avatarUrl = useAvatar(authenticatedApi, currentUser?.id)
+  // How many of the user's feedback reports hold a reply they have not seen.
+  const unseen = useFeedbackReportCountRefresh()
+  const label = unseen > 0
+    ? `Open profile menu, ${unseen} feedback ${unseen === 1 ? 'report' : 'reports'} with a new reply`
+    : 'Open profile menu'
 
   const initials = currentUser?.name
     ? currentUser.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()
@@ -27,14 +33,22 @@ export default function UserMenu() {
       <DropdownMenu.Trigger
         render={
           <button
-            className="flex h-11 w-11 cursor-pointer items-center justify-center overflow-hidden rounded-full bg-kumo-tint transition-colors hover:bg-kumo-fill md:h-7 md:w-7"
-            title="Open profile menu"
-            aria-label="Open profile menu"
+            className="relative flex h-11 w-11 cursor-pointer items-center justify-center rounded-full md:h-7 md:w-7"
+            title={label}
+            aria-label={label}
           >
-            {avatarUrl ? (
-              <img src={avatarUrl} alt="" className="w-full h-full object-cover" />
-            ) : (
-              <span className="text-xs font-medium text-kumo-strong">{initials}</span>
+            <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-kumo-tint transition-colors hover:bg-kumo-fill">
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="" className="w-full h-full object-cover" />
+              ) : (
+                <span className="text-xs font-medium text-kumo-strong">{initials}</span>
+              )}
+            </span>
+            {unseen > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-kumo-brand ring-2 ring-kumo-canvas"
+              />
             )}
           </button>
         }
@@ -65,6 +79,18 @@ export default function UserMenu() {
             Try the new design
           </DropdownMenu.Item>
         )}
+        <DropdownMenu.Item onClick={() => navigate({ to: '/feedback' })} className={MENU_ITEM}>
+          Feedback
+          {unseen > 0 && (
+            <span
+              role="img"
+              className="ml-auto inline-flex shrink-0"
+              aria-label={`${unseen} ${unseen === 1 ? 'report has' : 'reports have'} a new reply`}
+            >
+              <Badge variant="blue">{unseen}</Badge>
+            </span>
+          )}
+        </DropdownMenu.Item>
         <DropdownMenu.Separator />
         <DropdownMenu.Item
           variant="danger"
