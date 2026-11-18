@@ -2918,6 +2918,20 @@ export type FeedbackReportStatus = typeof FEEDBACK_REPORT_STATUSES[number];
  * string's `length`) of the text once trimmed. */
 export const MAX_FEEDBACK_REPORT_TEXT_LENGTH = 2000;
 
+/** The most images one feedback report holds. */
+export const MAX_FEEDBACK_REPORT_IMAGES = 5;
+
+/** The largest image a feedback report takes, in bytes: 5 MiB, which a PNG capture of a browser tab
+ * on a high-density display fits in. The Workshop re-encodes a larger capture before sending. */
+export const MAX_FEEDBACK_REPORT_IMAGE_BYTES = 5 * 1024 * 1024;
+
+/** The image formats a feedback report takes, as the server recognises them from an image's first
+ * bytes: never from a name or a type its sender gave. */
+export const FEEDBACK_REPORT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+
+/** One of FEEDBACK_REPORT_IMAGE_TYPES. */
+export type FeedbackReportImageType = typeof FEEDBACK_REPORT_IMAGE_TYPES[number];
+
 /** The most feedback reports one user may file in a UTC day. */
 export const MAX_FEEDBACK_REPORTS_PER_DAY = 20;
 
@@ -2930,6 +2944,15 @@ export const MAX_FEEDBACK_REPORT_THREAD_ENTRIES = 200;
 
 /** The most replies one user may write in the threads of their feedback reports in a UTC day. */
 export const MAX_FEEDBACK_REPORT_REPLIES_PER_DAY = 100;
+
+/** The most image bytes the feedback reports one user filed hold together while they are kept:
+ * 50 MiB, ten images of the largest size. The deployment's images have no bound as a whole, so
+ * this is what bounds how much they grow. */
+export const MAX_FEEDBACK_REPORT_IMAGE_BYTES_PER_USER = 50 * 1024 * 1024;
+
+/** The most images one user may be uploading to their feedback reports at one time. An upload that
+ * was interrupted counts until the server has cleared it away, some minutes later. */
+export const MAX_FEEDBACK_REPORT_IMAGE_UPLOADS_PER_USER = 2;
 
 /** The most links admins attach to one feedback report. */
 export const MAX_FEEDBACK_REPORT_LINKS = 10;
@@ -2956,6 +2979,11 @@ export const FEEDBACK_REPORT_ERROR_CODES = {
   tooManyReports: "FEEDBACK_REPORT_TOO_MANY",
   tooManyReplies: "FEEDBACK_REPORT_TOO_MANY_REPLIES",
   threadFull: "FEEDBACK_REPORT_THREAD_FULL",
+  tooManyImages: "FEEDBACK_REPORT_TOO_MANY_IMAGES",
+  imageTooLarge: "FEEDBACK_REPORT_IMAGE_TOO_LARGE",
+  imageNotRecognised: "FEEDBACK_REPORT_IMAGE_NOT_RECOGNISED",
+  imageQuotaReached: "FEEDBACK_REPORT_IMAGE_QUOTA_REACHED",
+  tooManyUploads: "FEEDBACK_REPORT_TOO_MANY_UPLOADS",
 } as const;
 
 /** An expected refusal code from FEEDBACK_REPORT_ERROR_CODES. */
@@ -2972,6 +3000,17 @@ const feedbackReportErrors = codedErrorFamily<FeedbackReportErrorCode>({
   [FEEDBACK_REPORT_ERROR_CODES.tooManyReplies]:
       "You have replied to feedback reports too many times today. Try again tomorrow.",
   [FEEDBACK_REPORT_ERROR_CODES.threadFull]: "This feedback report's thread is full.",
+  [FEEDBACK_REPORT_ERROR_CODES.tooManyImages]:
+      `A feedback report holds at most ${MAX_FEEDBACK_REPORT_IMAGES} images.`,
+  [FEEDBACK_REPORT_ERROR_CODES.imageTooLarge]:
+      `A feedback report's image can be at most ${MAX_FEEDBACK_REPORT_IMAGE_BYTES / (1024 * 1024)} MiB.`,
+  [FEEDBACK_REPORT_ERROR_CODES.imageNotRecognised]:
+      "Only PNG, JPEG and WebP images can be attached to a feedback report.",
+  [FEEDBACK_REPORT_ERROR_CODES.imageQuotaReached]:
+      "Your feedback reports already hold as many images as one user may keep. Your report was " +
+      "filed without this one.",
+  [FEEDBACK_REPORT_ERROR_CODES.tooManyUploads]:
+      "You are uploading too many images to feedback reports at once. Try again in a few minutes.",
 });
 
 /** Creates an expected feedback report refusal with a machine-readable code. */
@@ -3001,6 +3040,17 @@ export type FeedbackReportInput = {
   text: string;
   /** Where the reporter was. */
   context?: FeedbackReportContext;
+};
+
+/** One image of a feedback report. Its bytes are read with readFeedbackReportImage(). */
+export type FeedbackReportImage = {
+  /** Opaque, unique in its report. */
+  id: string;
+  /** The format the server recognised from the image's bytes. A client renders the bytes as an
+   * image of exactly this type, and as nothing else. */
+  type: FeedbackReportImageType;
+  /** Its size in bytes. */
+  byteLength: number;
 };
 
 /** Who wrote an entry of a feedback report's thread, kept as a NamedUser is. A reporter reads an
@@ -3077,6 +3127,8 @@ export type FeedbackReport = {
   context: FeedbackReportContext;
   /** Where it stands. */
   status: FeedbackReportStatus;
+  /** Its images, in the order they were added. */
+  images: FeedbackReportImage[];
   /** The grant given with it, if any. */
   grant?: FeedbackReportGrant;
 };
@@ -3587,7 +3639,8 @@ export interface AdminApi {
   /**
    * Set how many days a feedback report is kept from its filing,
    * DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS by default. The store deletes older reports, with their
-   * threads, once a day, by the retention then in force: a report outlives it by about a day.
+   * threads and images, once a day, by the retention then in force: a report outlives it by
+   * about a day, and by longer only while its images cannot be deleted from their bucket.
    * Throws unless `days` is a whole number from the deployment's minimum
    * (AdminSettingsView.feedbackReportRetentionDays.min, set by its
    * FEEDBACK_REPORT_RETENTION_MIN_DAYS environment variable) to MAX_FEEDBACK_REPORT_RETENTION_DAYS.
