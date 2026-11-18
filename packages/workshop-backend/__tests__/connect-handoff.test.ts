@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { GatekeeperUser } from "@gadgets/workshop-shared/gatekeeper";
@@ -55,7 +55,10 @@ function freshUser() {
 // gatekeeper's), viewed as the GatekeeperUser the kernel expects.
 function fakeAccount(user: UserInternals, name: string, failing?: Omit<FakeAccountProps, "name">) {
   const account = user.ctx.exports.FakeGatekeeperAccount({ props: { name, ...failing } });
-  return { account: account as unknown as Fetcher<GatekeeperUser>, calls: () => account.calls() };
+  return {
+    account: account as unknown as Fetcher<GatekeeperUser>, calls: () => account.calls(),
+    pauseDescriptions: (paused: boolean) => account.pauseDescriptions(paused),
+  };
 }
 
 const STAGE_ID = "5".repeat(64);
@@ -233,6 +236,24 @@ describe("connect handoff", () => {
         credentialsExpired: false, credentialExpiresAt: new Date("2027-06-01"),
         description: { displayName: "old" },
       });
+    });
+  });
+
+  it("does not put back an account disconnected while its restored description was read", async () => {
+    const { inDo } = freshUser();
+    await inDo(async user => {
+      const { account, calls, pauseDescriptions } = fakeAccount(user, "gone");
+      await pauseDescriptions(true);
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0, account, vendorId: "github", description: { displayName: "old" }, credentialsExpired: true,
+      });
+      const restoring = user.markCredentialsRestored(0, new Date("2027-06-01"));
+      await vi.waitFor(async () => expect(await calls()).toEqual(["describe"]));
+      await user.disconnectAccount(0);
+      await pauseDescriptions(false);
+      await restoring;
+      expect(user.storage.connectedAccounts.get(0)).toBeUndefined();
     });
   });
 
