@@ -3,17 +3,28 @@ import { Link } from '@tanstack/react-router'
 import { Button, Loader, Select } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import {
+  getFeedbackReportErrorCode,
+  FEEDBACK_REPORT_ERROR_CODES,
+  FEEDBACK_REPORT_PRIORITIES,
   FEEDBACK_REPORT_STATUSES,
   type AdminApi,
   type AdminFeedbackReport,
   type FeedbackReportEntry,
   type FeedbackReportPriority,
   type FeedbackReportStatus,
+  type NamedUser,
 } from '@gadgets/workshop-shared/api'
+import { logRpcFailure } from '../../rpcErrors'
 import { formatFullTimestamp } from '../../utils/formatTimestamp'
 import { feedbackFailure } from '../feedback-reports/feedbackFailure'
-import { ADMIN_FEEDBACK_STATUS_NAMES, FEEDBACK_PRIORITY_NAMES } from '../feedback-reports/feedbackLabels'
+import {
+  ADMIN_FEEDBACK_STATUS_NAMES,
+  NO_PRIORITY,
+  PRIORITY_CHOICE_NAMES,
+  reporterReads,
+} from '../feedback-reports/feedbackLabels'
 import { FeedbackThread } from '../feedback-reports/FeedbackThread'
+import { ReportAssignee } from './ReportAssignee'
 import { ReportComposer } from './ReportComposer'
 import { GRANT_SCOPE_NAMES, grantStanding } from './reportGrant'
 import { ReportLinks } from './ReportLinks'
@@ -37,14 +48,21 @@ const Mono = ({ children }: { children: ReactNode }) => (
 
 /**
  * One feedback report as the admins work it: its whole thread, admins-only entries included, where
- * an admin writes a note or a reply; its status; its links; its images, read through the admin
- * API; the grant given with it; where its reporter was; and the way into the admin page of the
- * workspace it names. The report is read again after each change, so what is shown is what the
- * server holds. Whoever renders it keys it by the report.
+ * an admin writes a note or a reply; its status, which says what the reporter reads where that
+ * is not what the admins read; its priority, which only admins set and read; who holds it, which
+ * the admin reading it can change; its links; its images, read through the admin API; the grant
+ * given with it; where its reporter was; and the way into the admin page of the workspace it
+ * names. The report is read again after each change, so what is shown is what the server holds.
+ * Whoever renders it keys it by the report.
+ *
+ * The thread and the composer are rendered whoever holds the report, so a change of assignee
+ * leaves what is being written as it is.
  */
-export const ReportDetail = ({ admin, reportId, onRead }: {
+export const ReportDetail = ({ admin, reportId, me, onRead }: {
   admin: RpcStub<AdminApi>
   reportId: string
+  /** The admin reading the report, once known. */
+  me: NamedUser | undefined
   /** Told what the server holds of the report, each time it is read. */
   onRead: (report: AdminFeedbackReport) => void
 }) => {
@@ -157,6 +175,39 @@ export const ReportDetail = ({ admin, reportId, onRead }: {
     setPendingStatus(null)
   }
 
+  const changePriority = async (priority: PriorityChoice) => {
+    if (priority === (report.priority ?? NO_PRIORITY) || pendingPriority !== null) return
+    setPendingPriority(priority)
+    setPriorityProblem(null)
+    try {
+      await admin.setFeedbackReportPriority(report.id, priority === NO_PRIORITY ? null : priority)
+    } catch (err) {
+      setPriorityProblem(feedbackFailure(err, 'Couldn’t set the priority.'))
+      setPendingPriority(null)
+      return
+    }
+    await readAfterChange()
+    setPendingPriority(null)
+  }
+
+  // A claim or a release refused because another admin holds the report is answered by reading
+  // the report again, so that the holder shown, and the one a take-over is next asked about, is
+  // the one the server has.
+  const changeAssignee = async (change: () => Promise<void>) => {
+    try {
+      await change()
+    } catch (err) {
+      if (getFeedbackReportErrorCode(err) === FEEDBACK_REPORT_ERROR_CODES.assigned) {
+        await read().catch((failure: unknown) => logRpcFailure('Failed to read the report again:', failure))
+      }
+      throw err
+    }
+    await readAfterChange()
+  }
+
+  const shownStatus = pendingStatus ?? report.status
+  const reporterStatus = reporterReads(shownStatus)
+
   return (
     <div className="space-y-6">
       {staleProblem !== null && (
@@ -167,23 +218,64 @@ export const ReportDetail = ({ admin, reportId, onRead }: {
           </Button>
         </div>
       )}
-      <div className="space-y-2">
-        <p className="text-sm text-kumo-subtle">{FEEDBACK_PRIORITY_NAMES[report.priority]} priority</p>
-        <div ref={statusField} className="w-56 max-w-full" aria-busy={pendingStatus !== null}>
-          <Select<FeedbackReportStatus>
-            label="Status"
-            className="w-full"
-            value={pendingStatus ?? report.status}
-            onValueChange={(status) => { if (status !== null) void changeStatus(status) }}
-            renderValue={(status) => ADMIN_FEEDBACK_STATUS_NAMES[status]}
-            description="The reporter sees each change, with your name."
-          >
-            {FEEDBACK_REPORT_STATUSES.map((status) => (
-              <Select.Option key={status} value={status}>{ADMIN_FEEDBACK_STATUS_NAMES[status]}</Select.Option>
-            ))}
-          </Select>
+      <div className="space-y-4">
+        <div className="space-y-2">
+          <div ref={statusField} className="max-w-md" aria-busy={pendingStatus !== null}>
+            <Select<FeedbackReportStatus>
+              label="Status"
+              className="w-56 max-w-full"
+              value={shownStatus}
+              onValueChange={(status) => { if (status !== null) void changeStatus(status) }}
+              renderValue={(status) => ADMIN_FEEDBACK_STATUS_NAMES[status]}
+              description={
+                'The reporter sees each change they can tell apart, with your name.'
+                + (reporterStatus === undefined ? '' : ` The reporter reads this as “${reporterStatus}”.`)
+              }
+            >
+              {FEEDBACK_REPORT_STATUSES.map((status) => {
+                const forReporter = reporterReads(status)
+                return (
+                  <Select.Option key={status} value={status}>
+                    {ADMIN_FEEDBACK_STATUS_NAMES[status]}
+                    {forReporter !== undefined && (
+                      <span className="text-kumo-subtle"> (the reporter reads “{forReporter}”)</span>
+                    )}
+                  </Select.Option>
+                )
+              })}
+            </Select>
+          </div>
+          {statusProblem !== null && <p role="alert" className="text-sm text-kumo-danger">{statusProblem}</p>}
         </div>
-        {statusProblem !== null && <p role="alert" className="text-sm text-kumo-danger">{statusProblem}</p>}
+        <div className="space-y-2">
+          <div className="max-w-md" aria-busy={pendingPriority !== null}>
+            <Select<PriorityChoice>
+              label="Priority"
+              className="w-56 max-w-full"
+              value={pendingPriority ?? report.priority ?? NO_PRIORITY}
+              onValueChange={(priority) => { if (priority !== null) void changePriority(priority) }}
+              renderValue={(priority) => PRIORITY_CHOICE_NAMES[priority]}
+              description="Only admins see it."
+            >
+              <Select.Option value={NO_PRIORITY}>{PRIORITY_CHOICE_NAMES[NO_PRIORITY]}</Select.Option>
+              {FEEDBACK_REPORT_PRIORITIES.map((priority) => (
+                <Select.Option key={priority} value={priority}>{PRIORITY_CHOICE_NAMES[priority]}</Select.Option>
+              ))}
+            </Select>
+          </div>
+          {priorityProblem !== null && <p role="alert" className="text-sm text-kumo-danger">{priorityProblem}</p>}
+        </div>
+        {/* Rendered whoever holds the report, as the thread and the composer below are: a change
+            of holder remounts none of them. */}
+        <ReportAssignee
+          assignee={report.assignee}
+          me={me}
+          onClaim={(takeOverFrom) => changeAssignee(async () => {
+            await (takeOverFrom === undefined
+              ? admin.claimFeedbackReport(report.id) : admin.claimFeedbackReport(report.id, { takeOverFrom }))
+          })}
+          onRelease={() => changeAssignee(async () => { await admin.releaseFeedbackReport(report.id) })}
+        />
       </div>
 
       <FeedbackThread
