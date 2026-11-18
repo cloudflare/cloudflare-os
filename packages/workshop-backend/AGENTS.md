@@ -108,7 +108,7 @@ them:
 - The admin connection (`src/admin-gatekeeper.ts`) wraps each read of `AdminBinding` and the two
   views by hand, so a method added to them needs its wrapper and observation there. It is turned
   off under `ADMIN_CONNECTION_ID` in `disabledGatekeepers` (`adminConnectionEnabled()`).
-- Every `AdminApi` setter, except the three that write to a feedback report, is recorded in the
+- Every `AdminApi` setter, except those that write to a feedback report, is recorded in the
   deployment-wide audit log before it takes effect: each
   `AdminSettings` mutator takes a trailing `AdminSettingActor` and writes through
   `#mutateAdminConfig()`, which records the diff before storing it (the site logo and featured

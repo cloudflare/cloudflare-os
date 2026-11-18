@@ -202,15 +202,16 @@ test("grants, content reads and feedback reports are commands where their method
     ["get-admin-grant", "grant-admin-access", "revoke-admin-access"]);
   assert.deepEqual(commands("AuthenticatedApi", /account-admin-/),
     ["get-account-admin-grant", "grant-account-admin-access", "revoke-account-admin-access"]);
-  // The reporter's eight commands, and the admins' six with the retention setting, the content access requests and the end of an approval's grant.
+  // The reporter's eight commands, and the admins' nine with the retention setting, the content access requests and the end of an approval's grant.
   assert.deepEqual(commands("AuthenticatedApi", /feedback-report/), [
     "add-feedback-report-image", "get-feedback-report", "get-unseen-feedback-report-count", "list-feedback-reports", "mark-feedback-report-seen",
     "read-feedback-report-image", "reply-to-feedback-report", "submit-feedback-report",
   ]);
   assert.deepEqual(commands("AdminApi", /feedback-report|grant|content-access/), [
-    "add-feedback-report-entry", "approve-content-access", "deny-content-access", "end-workspace-grant",
-    "get-content-access-request", "get-feedback-report", "list-content-access-requests", "list-feedback-reports",
-    "read-feedback-report-image", "request-content-access", "set-feedback-report-links", "set-feedback-report-retention-days",
+    "add-feedback-report-entry", "approve-content-access", "claim-feedback-report", "deny-content-access",
+    "end-workspace-grant", "get-content-access-request", "get-feedback-report", "list-content-access-requests",
+    "list-feedback-reports", "read-feedback-report-image", "release-feedback-report", "request-content-access",
+    "set-feedback-report-links", "set-feedback-report-priority", "set-feedback-report-retention-days",
     "set-feedback-report-status",
   ]);
   // The five content reads on an admin's view of a workspace.
