@@ -110,6 +110,69 @@ import {
 | `./git-objects` | Commit-id validation, raw commit-object parsing, and commit advertising (`advertiseCommits`, and `advertisePages` as a `PageHookCursor` hook). | A session returns commit ids (advertise them) or simulates reads of commits queued for push from their local bytes. |
 | `./git-diff` | Tree-to-tree diff over an injected `TreeDiffSource`, and `parseUnifiedPatch` for provider patches, both producing the unified-patch hunk shape agents see. | A pull/merge request's source branch has queued pushes and the provider cannot compute the diff yet, or a provider returns unified patches. |
 
+## Schema generation
+
+The `gatekeeper-openapi-schema` bin generates `./http` schemas from an OpenAPI 3.0, 3.1 or 3.2 document,
+JSON or YAML: Forge reads it, and [`forge/emit.ts`](forge/emit.ts) renders what Forge read. It writes one
+`index.d.ts`, with the models and an `Api` schema of the operations the client can call.
+Operations whose request body or 2xx response is not JSON,
+with an object-valued query parameter, or with a parameter declared with `content` or a
+style other than its location's default, cannot be in a schema: they are listed at the top of the
+file, and one that `--operations` names fails the run. A model with `readOnly` fields also gets an
+`<Model>Input` type without them, which request bodies use. A query parameter named `name[]`, the
+bracket convention for arrays, takes an array even where the document declares a single value.
+
+```sh
+gatekeeper-openapi-schema <spec file or https URL> --out src/openapi \
+  [--sha256 <hex>] [--group-by tag] [--operations openapi-operations.jsonl] [--omit-header Accept]... \
+  [--writable id]... [--overlay openapi-overlay.yaml]... [--scopes-extension x-scopes]...
+```
+
+`--sha256` is the document's SHA-256, which a URL needs: a run fails when the document is not the
+one the hash names, so regenerating changes only what its author changed. `--operations` keeps only
+the operations a JSON Lines file lists, each line an object as `--list` prints one. Only a line's
+`operationId` chooses; the run fails for one the document lacks or a schema cannot hold, for a line
+whose `method` or `path` is no longer the document's, and for a file that lists none. `--group-by
+tag` writes one `.d.ts` and one `<Tag>Api` schema per first tag instead, where one schema of every
+operation is too large; an operation the document groups for Forge, with `x-forge-group-name`, is in
+that group. `--omit-header` drops a header parameter, by name in any case, from every operation, for
+one the client sends itself through its `headers` or `fetch` option, such as a versioning `Accept`
+header. `--writable` clears `readOnly` from every property of a name, for a document that marks a
+field read-only although requests send it, such as an `id` that references must name.
+
+`--overlay` applies an [OpenAPI Overlay](https://spec.openapis.org/overlay/latest), in JSON or YAML,
+to the document first, with `forge openapi overlay`, to correct what it gets wrong; each action
+needs a `description` saying why, and several overlays apply in the order given. An overlay that
+changes nothing fails the run. One action whose target matches nothing does not: Forge passes over
+it, as the Overlay specification has it, so read the regenerated schema's diff after pinning a new
+document.
+
+Each operation's comment names the scopes its `security` declares, to read and not to act on: a
+description can list alternatives as if each were needed. `--scopes-extension` names an extension to
+read them from instead, for a document that keeps them in one; given more than once, the comment
+names each extension beside its scopes, for a document that keeps a kind in each, as Cloudflare's
+keeps OAuth scopes in `x-forge-oauth-scopes` and API token permissions in `x-api-token-group`. The
+comment also says what Forge's extensions do of the operation: that it asks for confirmation
+(`x-forge-require-confirmation`), is hidden from listings (`x-forge-hidden`) or is at a stage short
+of general availability (`x-forge-availability`); a field's comment says that it is a secret
+(`x-forge-sensitive`). These too are to read: an action's approval is its gatekeeper's to decide.
+
+The output directory holds only generated files and is replaced on each run, which fails where it
+holds anything else. Commit the output, so that a build needs neither the document nor Forge.
+
+To choose the operations, list the document's with `--list` in place of `--out`. It prints one JSON
+object per line, with an operation's `operationId`, `method`, `path`, first `tag` and `summary`, and
+writes no files. A line also has `hidden`, the `confirmation` the operation asks for and its
+`availability`, where Forge's extensions say so. The lines you keep are the `--operations` file, and
+the run fails for a hidden operation whose line no longer says `"hidden":true`, so that one is
+chosen knowingly. An operation the document marks `x-forge-skip`, or whose `x-forge-aliases` are all
+marked so or name no method, is neither listed nor generated, as Forge does not read it; an
+`--overlay` that removes the mark, or names an alias's method, brings it back:
+
+```sh
+gatekeeper-openapi-schema <spec file or https URL> --list [--sha256 <hex>] [--overlay <file>]... | grep -i incident
+```
+
 ## Internal modules
 
 The package does not export `kv`, `positive-int`, `per-storage`, `action-journal`, or

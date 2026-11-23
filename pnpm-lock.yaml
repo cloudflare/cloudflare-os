@@ -678,6 +678,9 @@ importers:
         specifier: ^6.2.18
         version: 6.2.18
     devDependencies:
+      '@cloudflare/forge':
+        specifier: 0.4.0
+        version: 0.4.0
       '@cloudflare/vitest-plugin':
         specifier: 'catalog:'
         version: 1.9.1(@types/node@26.1.0)(vitest@5.1.1)
@@ -699,6 +702,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.1(@opentelemetry/api@1.9.1)(@types/node@26.1.0)(@vitest/browser-playwright@5.1.1)(@vitest/browser-preview@5.1.1)(@vitest/ui@5.1.1)(jsdom@31.0.1(@napi-rs/canvas@1.1.0))(vite@7.3.6(@types/node@26.1.0)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)(yaml@2.9.1))
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
 
   packages/gatekeeper-linear:
     dependencies:
@@ -2009,6 +2015,46 @@ packages:
 
   '@cloudflare/config@0.32.1':
     resolution: {integrity: sha512-ksIV3OtDJi6CbCWzQjmutFpMGKeALkueX21TyyQOs8NxS2v+DlBYoiYEKVeZOJ4eTDsTLoWyXcyJzOySgImTtg==}
+
+  '@cloudflare/forge-darwin-arm64@0.4.0':
+    resolution: {integrity: sha512-hb7WUla91eZSVkHIJNkGHuGsNd1fd+LBD3eixIVD7/PpTlny0JzpAXyo3hjtJjMZziZIAkpNBgSns97b1NikvQ==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@cloudflare/forge-darwin-x64@0.4.0':
+    resolution: {integrity: sha512-TBA6N4KobNizhdLbC3sXuMdM1RMn43WW6mjX47z2BEkFFT6vPpkw9JBCavwKyv0Oo1e12M5pBl/XEBikpNY7Mg==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@cloudflare/forge-linux-arm64@0.4.0':
+    resolution: {integrity: sha512-AXNcgzjT/mrfiTJTAn97DD7Q+nUpAF/IM8B2FBuWafSDCWsFSFymfCo34luHy3EIxSHzacBsAIaKTtaz2Bx6XQ==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@cloudflare/forge-linux-x64@0.4.0':
+    resolution: {integrity: sha512-aDgwMELKS3ExGIirihzm6BIwCPis6RHghGyZqHE/vf2Ynm/FygNM3c871gednsynid2OsO1E3TNSfdyVnsE0wA==}
+    cpu: [x64]
+    os: [linux]
+
+  '@cloudflare/forge-win32-arm64@0.4.0':
+    resolution: {integrity: sha512-QEsSNg8jccGlLranE3Fx88NbsXHBRI6DeJjhH4bKUpAAXBp2XyrHWs+vuxy9AlK2HtnxVdl2MH+Z5n6h8fYzHg==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@cloudflare/forge-win32-x64@0.4.0':
+    resolution: {integrity: sha512-0RiULZRnSV1S+huux9CdnsjIYsYP1JnxyoCiZicOUVN7d2HUvYVVYiIrcEWDXSpOlRXECjySOJMAeBVlVd2RNw==}
+    cpu: [x64]
+    os: [win32]
+
+  '@cloudflare/forge@0.4.0':
+    resolution: {integrity: sha512-rqey4MQtGRP2UszSYoduoIA4EpROmorm/yJwuTUWt8r7SzPPz3YerUxdws7Y2nlpXSicumOKvEnGiTnv1nZ+WQ==}
+    engines: {node: '>=18'}
+    hasBin: true
+    peerDependencies:
+      '@bytecodealliance/jco': ^1.37.0
+    peerDependenciesMeta:
+      '@bytecodealliance/jco':
+        optional: true
 
   '@cloudflare/kumo@2.19.1':
     resolution: {integrity: sha512-8Adce7HiGQyYqommArAGdRQZ4ztYf8/VbxekjktHcAAJhQW8qW8zwuTRLZHlBzXUlVptdeKkRaBVhZ7PkXLfsQ==}
@@ -5983,6 +6029,33 @@ snapshots:
   '@cloudflare/config@0.32.1':
     dependencies:
       zod: 4.6.6
+
+  '@cloudflare/forge-darwin-arm64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-darwin-x64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-linux-arm64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-linux-x64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-win32-arm64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge-win32-x64@0.4.0':
+    optional: true
+
+  '@cloudflare/forge@0.4.0':
+    optionalDependencies:
+      '@cloudflare/forge-darwin-arm64': 0.4.0
+      '@cloudflare/forge-darwin-x64': 0.4.0
+      '@cloudflare/forge-linux-arm64': 0.4.0
+      '@cloudflare/forge-linux-x64': 0.4.0
+      '@cloudflare/forge-win32-arm64': 0.4.0
+      '@cloudflare/forge-win32-x64': 0.4.0
 
   '@cloudflare/kumo@2.19.1(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react@19.3.0)(date-fns@4.4.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)':
     dependencies:
