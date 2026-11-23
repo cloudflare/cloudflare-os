@@ -626,7 +626,7 @@ overseer does. `./testing` holds what is the same in each (alongside `branchHarn
   `unwrap()` or `failure()`: a rejection that crosses RPC is reported as unhandled even where the
   test expects it. `queueLog()` returns the log itself, and `refuseObservations()` nothing.
 
-No deployed Worker imports this module.
+`pnpm create-gatekeeper` writes a suite on these; no deployed Worker imports the module.
 
 ## Caching
 
