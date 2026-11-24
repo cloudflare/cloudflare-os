@@ -17,6 +17,7 @@
 // `Adapter` type is the root interface implemented by the service binding.
 
 import type { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
+import type { UiModule } from "./gadget-ui.js";
 
 /**
  * A pagination cursor.
@@ -325,6 +326,12 @@ export type ResourceDescription = {
 
   /** Indicates that getSlashCommandProvider() is available. */
   hasSlashCommands?: true;
+
+  /**
+   * Indicates that the connection can be drawn as a whole: getGadgetUi() is available, and its
+   * code draws this resource from a session of it.
+   */
+  hasGadgetUi?: true;
 
   /**
    * Some resources implement the ability for the client to subscribe to events. The application
@@ -1273,6 +1280,25 @@ export interface Gatekeeper<Session> extends DurableObject {
 
   /** Returns the provider for describe().hasSlashCommands, if supported. */
   getSlashCommandProvider?(): Promise<SlashCommandProvider>;
+
+  /**
+   * Returns client-side code that draws this connection for a person, as a gadget's UI draws a
+   * gadget: its modules as a gadget's file tree holds its UI, each as written. `client.js` is the
+   * entry, and the import rules of a gadget's UI apply. Its default export's `main()` starts it, as
+   * `UiBundle.modules` says: a `client.js` with no default export, a gadget's legacy form, is
+   * refused, and one whose default export has no `main()` never starts.
+   *
+   * The connection is drawn as a gadget: a session from `startSession()` stands where a gadget's
+   * server would, as `main()`'s first argument. The code therefore holds no more than a gadget
+   * bound to this resource would, and its reads and actions go through the approval queue like any
+   * other. The Workshop records those reads against the connection's own workpiece, not against
+   * any gadget that binds it.
+   *
+   * Returns code only. The Workshop calls this with no session, so nothing here is an observation.
+   * The code may therefore not depend on anything read from the provider: what the resource holds
+   * is read by the code, through its session.
+   */
+  getGadgetUi?(): Promise<UiModule[]>;
 
   /**
    * Stream a self-contained Git pack containing the requested objects and related objects

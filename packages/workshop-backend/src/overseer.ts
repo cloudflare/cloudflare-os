@@ -8302,7 +8302,8 @@ class OverseerImpl implements AgentHooks {
   // slash-command invoke in #prepareChatMessage, GadgetClientImpl.bindWithSuggestedName (the
   // latter two take a client-supplied gatekeeper id and reach the connection outside
   // openGatekeeperSession), startHook (the inbound delivery route, whose arming enable may itself
-  // be the widening that scheduled the restart), and ObserverLedger.authorizeObservation.
+  // be the widening that scheduled the restart), ObserverLedger.authorizeObservation, and
+  // GatekeeperClientImpl.getUiBundle (which asks a client minted before the block for its code).
   assertGatekeeperUsable(id: number): void {
     if (!this.gatekeeperUsable(id)) {
       throw createGatekeeperError(GATEKEEPER_ERROR_CODES.pendingRestart);
@@ -16720,6 +16721,30 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
         this.joinedAs);
   }
 
+  // The gatekeeper's code is the same in every chat.
+  async getUiBundle(_chatId?: number): Promise<UiBundle> {
+    // getGadgetUi is optional on Gatekeeper; a caller is offered the code first, by
+    // describe().hasGadgetUi.
+    this.impl.assertGatekeeperUsable(this.id);
+    let modules = await (this.facet as Fetcher<Gatekeeper<Session> &
+        Required<Pick<Gatekeeper<Session>, "getGadgetUi">>>).getGadgetUi();
+    let bundle = buildUiBundle(new Map(modules.map(({path, code}) => [path, code])));
+    // A gatekeeper's UI is new code, which nothing obliges to run as a legacy UI does.
+    if (!bundle || !("modules" in bundle)) {
+      throw new Error("This gatekeeper's UI code has no client.js with a default export.");
+    }
+    return bundle;
+  }
+
+  // The session stands where a gadget's server would, so it reads as a gadget whose ID is the
+  // connection's own. Workpiece IDs come from one counter, so that names no real gadget, and its
+  // reads reach "build" collaborators only (see OverseerImpl.gadgetsReaching). A connection's
+  // pending actions are one queue, so the session is the same whichever chat it is opened for.
+  async connectToGadget(_chatId?: number): Promise<RpcStub<Session>> {
+    return this.impl.openGatekeeperSession(this.id, this.facet,
+        {from: "gadget", gadgetId: this.id}, undefined, this.joinedAs);
+  }
+
   async getCreationSpec(): Promise<GatekeeperCreationSpec> {
     let record = this.#getRecord();
     if (!record.creationSpec) {
@@ -17082,7 +17107,10 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
 
     let chatId = this.impl.nextChatId();
     let timestamp = this.impl.getChatTimestamp();
+    // No gadget started a run the spawner's own session did, which reads as a gadget of the
+    // spawner's ID (see GatekeeperClientImpl.connectToGadget()).
     let spawnedByGadgetId = callerGadgetId(this.caller);
+    if (spawnedByGadgetId === this.gatekeeperId) spawnedByGadgetId = undefined;
     let meta: AiChatMetadata = {
       id: chatId,
       title,

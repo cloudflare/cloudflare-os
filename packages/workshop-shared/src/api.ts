@@ -28,6 +28,9 @@ import { AccountDescription, ActionKind, ActionDescription, AgentCatalog, Avatar
 import type { BytesRef, CodeChange } from "./code-change.js";
 import type { GitOid } from "./gatekeeper.js";
 import type { UiFeatureFlags } from "./feature-flags.js";
+import type { UiModule } from "./gadget-ui.js";
+
+export type { UiModule };
 
 export const SERVICE_SALT = new Uint8Array([
   0xd9, 0x4e, 0x54, 0x1d, 0x29, 0xc1, 0x03, 0x74, 0x73, 0x7e, 0xb3, 0xe3, 0x34, 0x6d, 0x8f, 0x21
@@ -4643,15 +4646,6 @@ export const MAX_FOCUS_LABEL_LENGTH = 120;
 /** The longest `GadgetFocus.context` a host accepts, in characters. */
 export const MAX_FOCUS_CONTEXT_LENGTH = 2000;
 
-/** One module of a Gadget UI. */
-export type UiModule = {
-  /** The module's path in the gadget's file tree, with no `.` or `..` segments. */
-  path: string;
-
-  /** The module's code, with its relative imports rewritten. */
-  code: string;
-};
-
 /**
  * A git author/committer identity, as recorded in commits in a workspace's git object store.
  * Derived from the committing user's profile: the display name becomes `name` and the profile ID
@@ -4767,8 +4761,9 @@ export type ActionLogEntry = {
 
   /**
    * The gadget whose code made the request (`from: "gadget"`) or that the firing hook wakes
-   * (`from: "hook"`). Absent when it isn't known, as on records written before workspaces held
-   * several gadgets.
+   * (`from: "hook"`); the connection itself, for a request its own UI made
+   * (`WorkpieceClient.connectToGadget()`). Absent when it isn't known, as on records written
+   * before workspaces held several gadgets.
    */
   gadgetId?: WorkpieceId;
 
@@ -8273,7 +8268,7 @@ export type BlueprintBindingAssignment = {
 /**
  * Common base interface for per-workpiece capabilities. Each workpiece type has its own
  * subinterface (GadgetClient, GatekeeperClient<T>) for type-specific operations; this base holds
- * the shared identity/lifecycle surface.
+ * the shared identity/lifecycle surface and the two calls that draw a workpiece in a UI frame.
  */
 export interface WorkpieceClient extends RpcTarget {
   /** Get the workpiece's ID, unique among all workpieces in the workspace (of any type). */
@@ -8303,6 +8298,45 @@ export interface WorkpieceClient extends RpcTarget {
    * one gadget (GadgetClient.unbind()).
    */
   remove(): Promise<void>;
+
+  /**
+   * Get the gadget's deployed UI code, or the code that draws a connection, to be run inside an
+   * iframe sandbox.
+   *
+   * Returns null if the gadget has no deployed UI code (e.g. if it's new, or if it's just an AI
+   * agent with no code). Throws, naming the file and line, when the UI's imports break the rules
+   * for UI code.
+   *
+   * For a gatekeeper, this is the code its gatekeeper supplies to draw the connection
+   * (`Gatekeeper.getGadgetUi()`), bundled under the same rules. It is the same in every chat, so
+   * `chatId` changes nothing. Throws where a gadget would return null: a caller is offered the
+   * code first, by `describe()` reporting `hasGadgetUi`.
+   */
+  getUiBundle(chatId?: number): Promise<UiBundle | null>;
+
+  /**
+   * Open an RPC connection to the gadget's server side, which holds its data, to call it, or to
+   * a connection's session.
+   * The server side is the gadget's Durable Object facet, and the calls are to its own methods.
+   * The frontend may pass this stub into the gadget's iframe sandbox, so that the gadget UI can
+   * communicate with its server side. It can also permit the coding agent to make direct calls.
+   *
+   * The methods are the gadget's own code, so this API does not list them: the gadget's README.md
+   * and server.js say what they are, readable through Overseer.listTree() and
+   * Overseer.readFilesAtCommit() at its head commit (GadgetSummary.commitId).
+   *
+   * If `chatId` is specified, then the gadget will include changes currently proposed in the given
+   * chat.
+   *
+   * For a gatekeeper, this is a session to the connection, which stands where a gadget's server
+   * would. Its UI code is handed that session. `chatId` changes nothing yet: a connection's
+   * pending actions are one queue, which a session opened for any chat reads. What the session
+   * reads is recorded against the connection's own workpiece ID, as a gadget's reads are against
+   * the gadget's. No gadget has that ID, so those reads are checked against "build" collaborators
+   * only.
+   */
+  // @ts-ignore - TODO: Fix type instantiation issue
+  connectToGadget(chatId?: number): Promise<RpcStub<any>>;
 }
 
 /** Describes a file export format supported by a Gadget. */
@@ -8332,31 +8366,6 @@ export type GadgetExportFormat = {
  * sharing, actions, blueprint listing) stay on Overseer; this covers the per-gadget surface.
  */
 export interface GadgetClient extends WorkpieceClient {
-  /**
-   * Get the gadget's deployed UI code, to be run inside an iframe sandbox.
-   *
-   * Returns null if the gadget has no deployed UI code (e.g. if it's new, or if it's just an AI
-   * agent with no code). Throws, naming the file and line, when the UI's imports break the rules
-   * for UI code.
-   */
-  getUiBundle(chatId?: number): Promise<UiBundle | null>;
-
-  /**
-   * Open an RPC connection to the gadget's server side, which holds its data, to call it.
-   * The server side is the gadget's Durable Object facet, and the calls are to its own methods.
-   * The frontend may pass this stub into the gadget's iframe sandbox, so that the gadget UI can
-   * communicate with its server side. It can also permit the coding agent to make direct calls.
-   *
-   * The methods are the gadget's own code, so this API does not list them: the gadget's README.md
-   * and server.js say what they are, readable through Overseer.listTree() and
-   * Overseer.readFilesAtCommit() at its head commit (GadgetSummary.commitId).
-   *
-   * If `chatId` is specified, then the gadget will include changes currently proposed in the given
-   * chat.
-   */
-  // @ts-ignore - TODO: Fix type instantiation issue
-  connectToGadget(chatId?: number): Promise<RpcStub<any>>;
-
   /**
    * Lists the Gadget's supported file export formats. If `chatId` is specified,
    * the formats are read from the code currently proposed in that chat.
