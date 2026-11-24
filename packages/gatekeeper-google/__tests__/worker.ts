@@ -3,7 +3,7 @@ import type {
   ActionDescription, ActionField, ActionKind, ApprovalQueue, Gatekeeper, GitCache, HookController,
   HookDescription, ObservationDescription, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
+import type { GadgetFocus, UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { tableCounts } from "./doc-store-scenarios";
 import { TestGitCache } from "./test-git-cache";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
@@ -328,6 +328,7 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
 export class TestHooks extends DurableObject<Env> {
   #lastActionTitle = "";
   #lastActionDescription = "";
+  #lastActionLocation: GadgetFocus | undefined;
   #lastActionFields: ActionField[] = [];
   #lastActionVerdict: { actionKind?: ActionKind; autoApprovable?: boolean } = {};
   #lastObservations: string[] = [];
@@ -349,6 +350,11 @@ export class TestHooks extends DurableObject<Env> {
   /** The structured fields of that approval description. */
   get lastActionFields(): ActionField[] {
     return this.#lastActionFields;
+  }
+
+  /** The item that edit's card names for a preview. */
+  get lastActionLocation(): GadgetFocus | undefined {
+    return this.#lastActionLocation;
   }
 
   /** That edit's action kind and auto-approval verdict. */
@@ -453,7 +459,9 @@ export class TestHooks extends DurableObject<Env> {
   }
 
   previewUi(facetName: string): Promise<UiModule[]> {
-    return this.#gatekeeper(facetName).getGadgetUi();
+    return throughDrive(facetName)
+      ? this.#drive(facetName, DRIVE_DOC).getGadgetUi()
+      : this.#gatekeeper(facetName).getGadgetUi();
   }
 
   async #withReadSession<Session, T>(
@@ -506,6 +514,7 @@ export class TestHooks extends DurableObject<Env> {
     } finally {
       this.#lastActionTitle = queue.action?.title ?? "";
       this.#lastActionDescription = queue.actionDescription ?? "";
+      this.#lastActionLocation = queue.action?.location;
       this.#lastActionFields = queue.actionFields;
       this.#lastActionVerdict = {
         actionKind: queue.action?.actionKind, autoApprovable: queue.action?.autoApprovable,
