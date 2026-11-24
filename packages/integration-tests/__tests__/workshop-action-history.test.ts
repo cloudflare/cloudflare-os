@@ -258,4 +258,10 @@ it("hands a client the UI code its connection's gatekeeper supplies, built from 
       `export default { main() { document.body.textContent = text; } };\n` },
     { path: "ui/text.js", code: `export const text = "test UI";\n` },
   ] });
+
+  // An action says where its change shows, for the client to send the connection's UI there.
+  using session = await gatekeeper.openSession() as RpcStub<TestSession>;
+  await session.writeValue(7, { location: "part" });
+  const { entries: [write] } = await ws.listActions({ filter: "pending" });
+  expect(write.description).toMatchObject({ location: { anchor: "part", label: "Item part" } });
 });

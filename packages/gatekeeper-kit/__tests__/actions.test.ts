@@ -716,6 +716,28 @@ describe("defineActions", () => {
     ]);
   });
 
+  it("submits where its describe hook says the change shows, fitted to a focus", async () => {
+    const submitted = async (location: { anchor: string; label: string }) => {
+      const { actions } = bind({ describe: () => ({ ...presentation, location }) });
+      const submitAction = submitSpy();
+      await actions.submit(fakeQueue(submitAction), "execute", { sql: "one" });
+      return submitAction.mock.lastCall![1].location;
+    };
+
+    expect(await submitted({ anchor: "part", label: "A part" })).toEqual({ anchor: "part", label: "A part" });
+    // A name is cut to the longest label, at no half of a character.
+    expect(await submitted({ anchor: "part", label: `${"a".repeat(119)}\u{1f4c4}b` }))
+      .toEqual({ anchor: "part", label: "a".repeat(119) });
+    expect(await submitted({ anchor: "part", label: "a".repeat(121) }))
+      .toEqual({ anchor: "part", label: "a".repeat(120) });
+    // An anchor that names nothing, one a focus cannot hold, or one a spot within the item could
+    // not be told from, has none.
+    expect(await submitted({ anchor: "", label: "A part" })).toBeUndefined();
+    expect(await submitted({ anchor: "a".repeat(256), label: "A part" })).toBeDefined();
+    expect(await submitted({ anchor: "a".repeat(257), label: "A part" })).toBeUndefined();
+    expect(await submitted({ anchor: "a part", label: "A part" })).toBeUndefined();
+  });
+
   it("journals the payload as submitted, not as the caller mutated it afterwards", async () => {
     // What the approver reads and what apply receives must be the same payload, so submit snapshots
     // it before its first await -- the caller's reference is live until the KV put otherwise.

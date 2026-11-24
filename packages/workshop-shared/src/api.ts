@@ -28,9 +28,10 @@ import { AccountDescription, ActionKind, ActionDescription, AgentCatalog, Avatar
 import type { BytesRef, CodeChange } from "./code-change.js";
 import type { GitOid } from "./gatekeeper.js";
 import type { UiFeatureFlags } from "./feature-flags.js";
-import type { UiModule } from "./gadget-ui.js";
+import type { GadgetFocus, UiModule } from "./gadget-ui.js";
 
-export type { UiModule };
+export { MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, MAX_FOCUS_LABEL_LENGTH } from "./gadget-ui.js";
+export type { GadgetFocus, UiModule };
 
 export const SERVICE_SALT = new Uint8Array([
   0xd9, 0x4e, 0x54, 0x1d, 0x29, 0xc1, 0x03, 0x74, 0x73, 0x7e, 0xb3, 0xe3, 0x34, 0x6d, 0x8f, 0x21
@@ -3222,8 +3223,8 @@ export interface AdminWorkspaceView extends RpcTarget {
   /**
    * One page of the workspace's action log, as Overseer.listActions() pages it. Admin access is
    * never in it (see AdminAccessRecord). Every action, observation and hook entry has an empty
-   * `description.description` and no `description.fields`: titles, states, resources and times
-   * remain.
+   * `description.description` and no `description.fields` or `description.location`: titles,
+   * states, resources and times remain.
    */
   listActions(options?: { beforeId?: number; filter?: ActionHistoryFilter })
       : Promise<ActionHistoryPage>;
@@ -4614,37 +4615,6 @@ export interface GadgetHost {
    */
   openAgentChat(chatToken: string): Promise<void>;
 }
-
-/** A spot in a gadget's UI that the user is focused on, as the UI reported it. */
-export type GadgetFocus = {
-  /**
-   * Identifies the spot, in a form only the gadget interprets. Built from stable ids rather than
-   * positions, so it still means the same thing after a reload, a code change or an edit to the
-   * data around it. At most MAX_FOCUS_ANCHOR_LENGTH characters.
-   */
-  anchor: string;
-
-  /**
-   * A short name for the spot, shown to people: "Q3 › cell B7". At most MAX_FOCUS_LABEL_LENGTH
-   * characters.
-   */
-  label: string;
-
-  /**
-   * What is at the spot, as text for the agent: the selected text, a row's values. At most
-   * MAX_FOCUS_CONTEXT_LENGTH characters.
-   */
-  context?: string;
-};
-
-/** The longest `GadgetFocus.anchor` a host accepts, in characters. */
-export const MAX_FOCUS_ANCHOR_LENGTH = 256;
-
-/** The longest `GadgetFocus.label` a host accepts, in characters. */
-export const MAX_FOCUS_LABEL_LENGTH = 120;
-
-/** The longest `GadgetFocus.context` a host accepts, in characters. */
-export const MAX_FOCUS_CONTEXT_LENGTH = 2000;
 
 /**
  * A git author/committer identity, as recorded in commits in a workspace's git object store.
@@ -8310,7 +8280,8 @@ export interface WorkpieceClient extends RpcTarget {
    * For a gatekeeper, this is the code its gatekeeper supplies to draw the connection
    * (`Gatekeeper.getGadgetUi()`), bundled under the same rules. It is the same in every chat, so
    * `chatId` changes nothing. Throws where a gadget would return null: a caller is offered the
-   * code first, by `describe()` reporting `hasGadgetUi`.
+   * code first, by `describe()` reporting `hasGadgetUi` or by an action's
+   * `description.location`.
    */
   getUiBundle(chatId?: number): Promise<UiBundle | null>;
 
@@ -8329,7 +8300,8 @@ export interface WorkpieceClient extends RpcTarget {
    * chat.
    *
    * For a gatekeeper, this is a session to the connection, which stands where a gadget's server
-   * would. Its UI code is handed that session. `chatId` changes nothing yet: a connection's
+   * would. Its UI code is handed that session, and draws an item an action names when its host
+   * sends it there (see `ActionDescription.location`). `chatId` changes nothing yet: a connection's
    * pending actions are one queue, which a session opened for any chat reads. What the session
    * reads is recorded against the connection's own workpiece ID, as a gadget's reads are against
    * the gadget's. No gadget has that ID, so those reads are checked against "build" collaborators
