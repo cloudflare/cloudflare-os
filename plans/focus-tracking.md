@@ -348,10 +348,19 @@ Frontend:
 - Dismissing the chip sends that message with no focus at all. It turns down that focus only: the
   chip returns for the next message, and before then for any new focus signal, which is the gadget
   reporting another spot (or going between no spot and one), a transcript chip being clicked (even
-  one naming the dismissed spot), or the gadget being selected again after another. A report
+  one naming the dismissed spot), or the gadget being selected again after another, as a
+  connection's preview going to another of its items is (a Drive file a pending edit opens). A report
   naming the same spot again, perhaps with a new label or context, is not one, and nor is a new
   frame restored to the spot, or the first report from a gadget a transcript chip opened, of the
-  spot it opened. `usePaneFocus` numbers the offers, since the composer remounts per
+  spot it opened. A connection's preview letting a pick go, or going from a spot to none, is not
+  one either: its reader picks things there, and a refresh that lets a pick go is no move of
+  theirs, wherever the preview then says they are (a sheet for a cell, a Drive file for a spot in
+  it), so a chip they dismissed stays dismissed rather than coming back wider; picking again, or
+  moving on from there, is a new offer. A pick is known let go by its context going, or by the
+  preview going back to its item or to no spot; a pick that held no text to tell, such as an empty
+  cell, let go to its sheet looks like a move, and brings the chip back. Another item's first
+  report, of that item, is no pick let go: nothing was picked in it yet. `usePaneFocus` numbers
+  the offers, since the composer remounts per
   chat and can't see these events. A gadget that reports on every small movement brings the chip
   back soon after a dismissal; that is accepted.
 - The transcript draws the same chip on a sent message. Clicking it sets `w` to that gadget and,

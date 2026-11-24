@@ -503,7 +503,14 @@ same `host`, so it does the same, and the pane keeps what it says:
   frame reports. The connection is the focus, not the item: the item is in the anchor. A
   preview's reader picks things at a spot, so its pane (`picks`) takes a report with another
   context under the same anchor as a new offer, which brings back a chip turned down; a pick let
-  go does not, nor does a gadget's context, which can change by itself.
+  go does not, whatever spot is told in its place (a sheet for a cell, a Drive file for a spot in
+  it), nor does a gadget's context, which can change by itself, nor a report of no spot or of the
+  item the pane shows (`item`), as a refresh makes when it lets the pick go: the chip turned down
+  stays down, and would otherwise come back offering more than the reader picked. A pick is
+  known let go by its context going, or by the frame going back to no spot or to its item, so an
+  empty cell let go to its sheet in a book of several brings the chip back. Until its frame
+  reports, and while a new one starts, the pane offers the item as the spot, under the
+  preview's title: a file can take a while to open, and a message sent meanwhile still names it.
 - **A sent message's chip opens its preview** at the spot (`previewAt()`): the one with changes
   waiting or already open if there is one, and otherwise as the connection offers. A connection
   with a preview of its own is drawn whole; one with none draws its items, and the item is the
