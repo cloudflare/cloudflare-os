@@ -353,17 +353,23 @@ same `host`, so it does the same, and the pane keeps what it says:
   `?tab=<id>#heading=<id>`, the form the document's own links have; Google Sheets, the sheet's
   ID; Google Slides, the slide's ID. A Doc's heading is named by the drawing's `headingId` and
   found again by it after each read, so the spot holds through a refresh and a change that moves
-  the heading.
+  the heading. A copy of the tab that leaves the heading out, as "With changes" leaves out one a
+  change removes, tells the heading still drawn over the reader, or the tab.
 - **A spot says only what Google has saved**, since a host shows the label and may tell an agent
   of it, and what a pending change writes is the agent's and not yet approved. A Doc's heading
-  goes by its saved words and a sheet by its saved title, whatever a change makes of them. What
+  goes by its saved words and a sheet by its saved title, whatever a change makes of them. A
+  heading's saved words leave out what a Google Docs suggestion in it would insert and keep what
+  one would delete, which is saved still, so that it does not read as another heading that says
+  what the two run together. What
   only a change makes (a tab, a heading, a sheet or a slide still to be added) is no spot: under
   an added heading the last saved one passed is told, and on an added tab, sheet or slide
   nothing is, as where there is one place to be. A slide's label is its number as the preview
   lists the deck, changes applied, which is no text of anyone's.
 - **What the reader picks is a finer spot**, wherever the agent can name it: a click on a slide's
   element gives `<slide>#<element>`, and the cell picked in a sheet `<sheet>!<A1>`, each with what
-  is in it as the spot's `context`. An element a pending change deletes is still Google's to ask
+  is in it as the spot's `context`. A shape's is its text as the drawing holds it, which is what
+  an edit finds: a line for each paragraph, and none of the bullets Slides draws before them or
+  the space it sets between them. An element a pending change deletes is still Google's to ask
   about, and its label ends ", being deleted". A press dragged across cells, which rings the range
   as it grows, or a click with Shift held, which grows it from the cell first clicked, picks the
   range between them, `<sheet>!<A1>:<B2>`, with all of each merged cell drawn that it reaches
@@ -372,7 +378,9 @@ same `host`, so it does the same, and the pane keeps what it says:
   range that reaches there may still cut one: the session then refuses to merge or unmerge it, and
   says why. Its `context` is its cells as lines of tab-separated text, each of its rows and
   columns, the empty ones too and with a space where a cell holds tabs or line breaks, when all
-  of them are drawn. Where one is hidden or lies outside the window drawn it is nothing: the
+  of them are drawn; among values a pending change enters, a cell one clears is empty, as the
+  changes leave it, though it is copied as drawn. Where one is hidden or lies outside the window
+  drawn it is nothing: the
   agent reads the range by its name, not the part of it that happened to be drawn. A cell of a
   document's table is named as the session's table methods name one, after the heading it is
   under or, under none, the tab:
@@ -410,11 +418,21 @@ same `host`, so it does the same, and the pane keeps what it says:
   the edits as they were, as when a change is queued on another tab, draws nothing anew; any other
   is another merge. Google names no saving to an account that may not edit, whose drawing is
   compared whole instead. A paragraph is told by the heading it is under and by its text, which is
-  what an edit matches on. A sheet's cells have names, which are of the same cells only on the
-  sheet as it was read: a refresh that finds its rows, its columns and its pending changes as many
-  and as they were keeps them, as when a change is queued on another sheet, and any other lets
-  them go. They are told with no context where what they hold cannot be read, a line of them being
-  hidden or outside the window, and while only the window moves they keep what was last drawn of
+  what an edit matches on: what a suggestion would insert or delete is set in it between the marks
+  `getContent()` uses, one pair for each stretch of it however its lines, pages and looks cut it,
+  as it would otherwise run together with the saved text beside it, and the label of such a
+  paragraph quotes none of its words. A footnote's mark is its number in brackets, as
+  `getContent()` writes it, and not a digit run into the words. Text selected in a document is
+  told so too: of a suggestion only what it takes in, marked, and a line for each paragraph,
+  however its pages cut it; Sheets and Slides tell it as the browser copies it. The label gives
+  the heading as whole as it fits, whether or not anything is picked,
+  before as much of the tab's title as is left room for, since the heading tells
+  apart two paragraphs that say the same. A sheet's cells have names, which are of the same cells
+  only on the sheet as it was read: a refresh that finds its rows, its columns and its pending
+  changes as many and as they were keeps them, as when a change is queued on another sheet, and
+  any other lets them go. They are told with no context where what they hold cannot be read, a
+  line of them being hidden or outside the window, and while only the window moves they keep
+  what was last drawn of
   them, so that scrolling away and back asks nothing anew. A refresh tells them as it draws them,
   and so by name alone while they are outside its window. A chip of an older message goes to the
   cell its anchor names, told as it reads now: that is what an anchor means, and is no pick found
@@ -424,11 +442,14 @@ same `host`, so it does the same, and the pane keeps what it says:
   back to a place its reader left; a scroll the preview makes (to a new change, to a spot it is
   sent to, to where the reading was once a refresh is laid out) is not its reader's and lets
   nothing go, nor does their own while the pick is out of view already. Sheets had
-  its cell already, ringed as Google Sheets rings one. In Slides the frame is one of the slide's
-  marks, placed as a change's ring is, round what the element draws rather than its box, which text
-  spills out of and a turn moves. What a slide takes from its layout or its master is not the
-  slide's to edit and is not picked, and nothing is picked on a tab, a sheet or a slide that only a
-  pending change adds: the agent has no such place to act on until it is approved.
+  its cell already, ringed as Google Sheets rings one. A step to a change there, by the toolbar or
+  by an arrow key that moves the keyboard to another changed cell, is to that change in place of
+  the cells picked, and lets them go; a key that moves nowhere leaves them. In Slides the frame
+  is one of the slide's marks, placed as a change's ring is, round what the element draws rather
+  than its box, which text spills out of and a turn moves. What a slide takes from its layout or
+  its master is not the slide's to edit and is not picked, and nothing is picked on a tab, a sheet
+  or a slide that only a pending change adds: the agent has no such place to act on until it is
+  approved.
 - **What a pending change wrote is told as such.** The agent is told what the reader saw, and a
   preview shows text that is not approved yet, so `reportSpot()` starts the `context` with the
   line `(shown with changes not yet approved)` wherever the pick, or the text selected, takes in
@@ -439,8 +460,10 @@ same `host`, so it does the same, and the pane keeps what it says:
   adds, and the words it adds to the notes. A pick and a selection are held to the one definition
   (`takesIn()`). What a change removes is still in the file, and is told plainly; in "Inline",
   where a paragraph shows the words that go beside the words that come, neither a pick nor a
-  selection takes the ones that go, so the two are never run together. Text selected counts only
-  where all of it is in the document as drawn: a Doc's sheets, a sheet's grid, a slide's stage
+  selection takes the ones that go, so the two are never run together, and a selection leaves out
+  a paragraph that goes where it takes in any other, though one of that paragraph alone tells it
+  as a pick of it does. Text selected counts only where all of it is in the document as drawn: a
+  Doc's sheets, a sheet's grid, a slide's stage
   and its notes. What a preview writes around that (a slide's title, an outline, the bar with a
   cell's value) shows what the changes make of it with no mark on it, so text selected there is
   none to tell. Text selected inside a pick is told as not yet approved wherever the pick is, and
@@ -472,7 +495,8 @@ same `host`, so it does the same, and the pane keeps what it says:
   is for the reader and gives a tab, a worksheet or a heading by its saved title, while a range
   names its worksheet by the title the pending changes leave it, which the agent finds by the
   anchor's ID (`getSpreadsheet()`). A Doc's heading is the exception: `getContent()` marks no
-  heading with its ID, so the agent finds it by the label's title, and goes by the body or asks
+  heading with its ID, so the agent finds it by the label's title, matched against the heading's
+  text without what a suggestion marked in it would insert, and goes by the body or asks
   where a pending edit has rewritten it or several share it.
 - **The pane offers its preview as a gadget is offered**: a second `usePaneFocus`, whose gadget
   is the preview's connection, gives the composer's chip and keeps the label and context the
@@ -817,7 +841,7 @@ opening on the first:
 - *With changes*: the tab as it will be once every change is applied, paged, with what changed
   tinted. What is removed is not drawn, and leaves a mark that takes no room: a caret under
   the line for words, a wedge in the margin for whole blocks. A click on one opens Inline at
-  that place.
+  that place, and picks nothing.
 - *Inline*: a redline on one endless sheet, removed text struck through beside what replaces
   it. It is not paged, because text that is both there and not has no true page.
 - *As saved*: the tab as Google Docs has it now, paged, with what the changes remove tinted
