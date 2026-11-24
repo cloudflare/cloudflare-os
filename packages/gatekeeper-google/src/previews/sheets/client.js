@@ -20,6 +20,8 @@ import { MAX_CELLS, inView, laidOut, learnt, lines, readOn, smaller, starts, win
 let gadget;
 // Tells the host where the reader is, once main() has one to tell.
 let saySpot = () => {};
+// What is drawn of a pending change's own, on the sheet: a value it enters, in its cell.
+const UNSAVED = '.c.new';
 
 // The headers' height and width.
 const HEAD_H = 24;
@@ -142,6 +144,8 @@ styleSheet.textContent = `
   .sift::after { content: ''; flex: none; width: 9px; height: 7px; margin: 0 0 4px auto;
     background: var(--dim); clip-path: polygon(0 0, 100% 0, 62% 55%, 62% 100%, 38% 100%, 38% 55%); }
   .picked { box-shadow: inset 0 0 0 2px var(--pick), var(--edge, 0 0 transparent); }
+  .ranging { user-select: none; }
+  .ranged:not(.picked) { box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--pick) 16%, transparent), var(--edge, 0 0 transparent); }
 
   /* What a pending change did. A changed cell is tinted and keeps its change at hand. */
   .c { --corner: linear-gradient(135deg, var(--mark-ink) 5px, transparent 5px); }
@@ -414,8 +418,15 @@ function stick(node, track, across) {
 // The window drawn: what readDrawing() returned, its visible rows and columns, and its cells'
 // elements by row and column number.
 let shown;
-// The cell picked, by name, and the pending changes of the sheet shown.
+// The cells picked, by name: one, or a range such as `B2:D5`. And the pending changes of the
+// sheet shown.
 let picked;
+// The cell a range grows from with Shift held: the one the pointer first picked, until the host
+// sends this elsewhere.
+let origin;
+// What a host is told of the cells picked: what they were last drawn as holding, and whether a
+// pending change wrote any of it. Nothing, of cells never drawn whole.
+let told;
 let info = { changes: [], areas: [], sheets: { saved: [], pending: [] } };
 
 // The header of a column or a row, which stays in view as the sheet scrolls.
@@ -524,7 +535,8 @@ function draw(drawing) {
         if (ticked) box.append(lineIcon('M4.5 10.5l3.5 3.5 7.5-8', 13));
       } else if (WEB.test(cell?.link ?? '') && !look) {
         const link = node.appendChild(make('a', 'link', text));
-        linkOut(link, cell.link);
+        // Not dragged, as a link is, by the press that starts a range from its cell.
+        linkOut(link, cell.link).draggable = false;
       } else if (cell?.runs && !look) {
         // One box for the cell to place, whose parts look as the cell does but where each says
         // otherwise. On a fill a part keeps its color as the spreadsheet has it, as the cell does.
@@ -566,7 +578,7 @@ function draw(drawing) {
       ].filter(Boolean);
       if (inset.length) node.style.setProperty('--edge', inset.join(', '));
 
-      node.at = { ...at, cell };
+      node.at = { ...at, cell, drawn: cellName(row.number - 1, column.number - 1) };
       nodes.set(cellName(node.at.row, node.at.column), node);
       const blank = !merge && !text && cell?.text !== '' && !cell?.holds?.includes('checkbox');
       // A tick box is no text to run on over the cells beside it.
@@ -615,7 +627,8 @@ function stopOn(node) {
 }
 
 // The arrow keys move among the changed cells: along their order, or to the nearest one in
-// another row.
+// another row. A move to another is a step to that change, in place of the cells picked, as a
+// step from the toolbar is.
 function moveAmong(event) {
   const cells = [...grid.querySelectorAll('.c[tabindex]')];
   const n = cells.indexOf(event.target);
@@ -629,7 +642,10 @@ function moveAmong(event) {
   }[event.key];
   if (!to) return;
   event.preventDefault();
+  if (to === event.target) return;
   to.focus();
+  getSelection().removeAllRanges();
+  pick();
 }
 
 // Lets text too long for its cell run on over the empty cells beside it, as Google Sheets does
@@ -861,7 +877,8 @@ function describe({ row, column, cell }) {
 function showPeek(node) {
   // It stays while the focus is in it, whatever is pointed at or drawn again under it.
   if (peek.contains(document.activeElement)) return;
-  const card = node?.at && describe(node.at);
+  // None while a cell is pressed: it would lie over the cells a range is dragged across.
+  const card = !pressed && node?.at && describe(node.at);
   peek.hidden = !card;
   if (!card) return;
   peek.replaceChildren(...card.childNodes);
@@ -888,19 +905,157 @@ function peekFocused() {
   else document.activeElement.blur();
 }
 
-// The cell picked is ringed as Google Sheets rings it, and said in the strip above the grid.
-function pick(name) {
-  picked = name;
-  for (const lit of grid.querySelectorAll('.picked, .h.on')) lit.classList.remove('picked', 'on');
-  const node = shown?.nodes.get(name);
+// Rings the cells named as Google Sheets rings them, and says them in the strip above the grid.
+// Of a range that is its first cell, and the rest are tinted.
+function showPick(name) {
+  for (const lit of grid.querySelectorAll('.picked, .ranged, .h.on')) lit.classList.remove('picked', 'ranged', 'on');
+  const [first] = name?.split(':') ?? [];
+  const node = shown?.nodes.get(first);
   stripAt.textContent = node ? name : '';
   stripText.textContent = '';
-  if (!node) return;
-  node.classList.add('picked');
-  const { row, column, cell } = node.at;
-  shown.head.row[trackOf(shown.rows, row)]?.classList.add('on');
-  shown.head.column[trackOf(shown.columns, column)]?.classList.add('on');
-  stripText.textContent = cell?.change !== undefined && cell.entered !== null ? String(cell.entered) : showing(cell).text;
+  if (name !== first) {
+    for (const other of shown?.nodes.values() ?? []) other.classList.toggle('ranged', holdsCell(name, other.at.row, other.at.column));
+  }
+  if (node) {
+    node.classList.add('picked');
+    const { row, column, cell } = node.at;
+    shown.head.row[trackOf(shown.rows, row)]?.classList.add('on');
+    shown.head.column[trackOf(shown.columns, column)]?.classList.add('on');
+    stripText.textContent = cell?.change !== undefined && cell.entered !== null ? String(cell.entered) : showing(cell).text;
+  }
+}
+
+// Picks the cells named, or none, and tells the host.
+function pick(name) {
+  if (name !== picked) told = undefined;
+  picked = name;
+  showPick(name);
+  // A cell a change clears is still what the spreadsheet holds, unless it is told among the
+  // values the changes enter, as they leave it.
+  const pending = !!grid.querySelector(':is(.picked, .ranged).new');
+  const text = pickedText(pending);
+  // Cells out of the window drawn are told as they were last drawn: scrolling tells nothing new.
+  if (text !== undefined) told = { text, pending };
+  saySpot();
+}
+
+// The cells picked, as far as they are drawn: lines of tab-separated cells, each as `write` has
+// what it shows (showing()), whether that is any of them, and whether it is every row and column
+// of them, none being hidden or outside the window. A cell a merge covers has no box, and holds
+// nothing: what the merge holds is where it is drawn, which is after any hidden rows and columns
+// it starts in.
+function pickedLines(write) {
+  const { r0, r1, c0, c1 } = rectOf(picked);
+  const [rows, columns] = [within(shown.rows, r0, r1), within(shown.columns, c0, c1)];
+  const drawn = new Map([...shown.nodes.values()].map(node => [node.at.drawn, node]));
+  const held = (row, column) => showing(drawn.get(cellName(row.number - 1, column.number - 1))?.at.cell);
+  return {
+    text: rows.map(row => columns.map(column => write(held(row, column))).join('\t')).join('\n'),
+    any: rows.length > 0 && columns.length > 0,
+    whole: rows.length === r1 - r0 && columns.length === c1 - c0,
+  };
+}
+
+// What the cells picked hold, as the agent is told it: a space where a cell holds tabs or line
+// breaks, and, among cells told as the `pending` changes leave them, nothing where one clears a
+// cell. Nothing where any line of a range is not drawn: it is then told by name alone, which is
+// what the agent reads it by. One cell is told as the strip over the grid says it, wherever it is
+// drawn, as a merge is that starts in a hidden row or column.
+function pickedText(pending) {
+  if (!picked || !shown) return undefined;
+  if (!picked.includes(':')) return shown.nodes.has(picked) ? stripText.textContent : undefined;
+  const { text, whole } = pickedLines(({ text, look }) => pending && look === 'cut' ? '' : text.replace(/[\t\r\n]+/g, ' '));
+  return whole ? text : undefined;
+}
+
+// What the cells picked hold, as a clipboard takes it: what is drawn of them, a cell that holds
+// a tab or a line break, or starts with a quote, in quotes, as a spreadsheet writes and reads one.
+// Cells drawn that hold nothing are copied as that: what was copied before is not left to be
+// pasted. Nothing where none of them is drawn. One cell is copied wherever it is drawn, as a
+// merge is that starts in a hidden row.
+function pickedCopy() {
+  if (!picked || !shown) return undefined;
+  const write = held => /[\t\r\n]|^"/.test(held) ? `"${held.replaceAll('"', '""')}"` : held;
+  const alone = shown.nodes.get(picked);
+  if (alone) return write(showing(alone.at.cell).text);
+  const { text, any } = pickedLines(held => write(held.text));
+  return any ? text : undefined;
+}
+
+// The name of the cells from one corner to the other: a cell, or a range, with all of each merged
+// cell drawn that it reaches into, as Google Sheets picks them: a part of one cannot be merged
+// or unmerged.
+function areaName(one, other) {
+  if (one.row === other.row && one.column === other.column) return cellName(one.row, one.column);
+  const rect = ({ row, column }) => ({ r0: row, r1: row + 1, c0: column, c1: column + 1 });
+  const span = (a, b) => ({ r0: Math.min(a.r0, b.r0), r1: Math.max(a.r1, b.r1), c0: Math.min(a.c0, b.c0), c1: Math.max(a.c1, b.c1) });
+  const cells = ({ r0, r1, c0, c1 }) => (r1 - r0) * (c1 - c0);
+  const merges = shown.drawing.merges.map(rectOf);
+  // A merge taken in may reach into another.
+  const whole = area => {
+    const more = merges.filter(merge => merge.r0 < area.r1 && area.r0 < merge.r1 && merge.c0 < area.c1 && area.c0 < merge.c1).reduce(span, area);
+    return cells(more) > cells(area) ? whole(more) : area;
+  };
+  const { r0, r1, c0, c1 } = whole(span(rect(one), rect(other)));
+  return `${cellName(r0, c0)}:${cellName(r1 - 1, c1 - 1)}`;
+}
+
+// A click picks a cell. A press dragged to another cell, or a click with Shift held, picks the
+// range from the first to it, in place of the text the browser would select: the range is ringed
+// as it is dragged out, and picked when the press is let go. A press let go anywhere else, or
+// taken from the pointer, is none, and nothing is picked on a sheet that is no spot to tell of
+// (here()).
+const cellAt = event => savedSheet() && event.target.closest?.('#grid .c')?.at;
+// The cell pressed. Cells are told apart by place: a window drawn anew makes them again.
+let pressed;
+function pickByPointer() {
+  const picks = (from, at) => pick(areaName(origin = from, at));
+  // Ends a press: the range to `at` is picked, and with none what was picked stands.
+  const letGo = at => {
+    const [from, dragged] = [pressed, grid.classList.contains('ranging')];
+    pressed = undefined;
+    grid.classList.remove('ranging');
+    if (dragged) getSelection().removeAllRanges();
+    if (from && at && areaName(from, at).includes(':')) picks(from, at);
+    else if (dragged) showPick(picked);
+    // The card the press put away is back for a cell that was only clicked.
+    if (from && !dragged) peekFocused();
+  };
+  addEventListener('pointerdown', event => {
+    pressed = event.button ? undefined : cellAt(event);
+    if (pressed) showPeek();
+  });
+  grid.addEventListener('pointerover', event => {
+    // A press whose end never came, as under a menu, is over once no button is down.
+    if (!(event.buttons & 1)) return letGo();
+    const at = pressed && cellAt(event);
+    const range = at && areaName(pressed, at);
+    // Text is the browser's to select until the press leaves its cell.
+    if (!at || !(range.includes(':') || grid.classList.contains('ranging'))) return;
+    grid.classList.add('ranging');
+    getSelection().removeAllRanges();
+    showPick(range);
+  });
+  addEventListener('pointerup', event => letGo(cellAt(event)));
+  addEventListener('pointercancel', () => letGo());
+  // The cells picked are copied, where no text is selected for the browser to copy.
+  addEventListener('copy', event => {
+    const text = getSelection().isCollapsed ? pickedCopy() : undefined;
+    if (text === undefined) return;
+    event.clipboardData.setData('text/plain', text);
+    event.preventDefault();
+  });
+  grid.addEventListener('click', event => {
+    const at = cellAt(event);
+    if (!at) return;
+    if (!event.shiftKey || !picked) return picks(at, at);
+    // A link reached to is not followed.
+    event.preventDefault();
+    const { r0, c0 } = rectOf(picked);
+    // Let go of before the range is told, which would be told as the text selected.
+    getSelection().removeAllRanges();
+    picks(origin ?? { row: r0, column: c0 }, at);
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1039,6 +1194,12 @@ let aim;
 // The sheet `of`, whose lines are `known`, as window.js takes it.
 const laid = (of = sheet, known = axes) => laidOut(known, { rows: of.frozenRowCount ?? 0, columns: of.frozenColumnCount ?? 0 }, pane());
 
+// Brings the cell at `r0` and `c0` into view, clear of the frozen lines, which lie over what
+// scrolls.
+const scrollToCell = ({ r0, c0 }) => scroller.scrollTo(
+  Math.max(0, starts(axes.columns)[c0] - stuck(shown.columns) - 120),
+  Math.max(0, starts(axes.rows)[r0] - stuck(shown.rows) - 90));
+
 // Reads the window around `view` of the sheet `of`, whose lines are `known`: which cells, the
 // axes whose frozen lines are `cut`, drawn as lines that scroll, and those the window is asked
 // for `without` (windowOf()). `lacks` names the ways the read before left the view short. One
@@ -1105,9 +1266,7 @@ function drawWindow({ drawing: read, r0, r1, c0, c1, cut, chain }, target) {
   scroller.style.scrollPadding = `${HEAD_H + stuck(shown.rows) + 8}px 8px calc(8px + var(--foot, 0px)) ${HEAD_W + stuck(shown.columns) + 8}px`;
   placeRings();
   if (target) {
-    // Clear of the frozen lines, which lie over what scrolls.
-    scroller.scrollTo(Math.max(0, starts(axes.columns)[target.c0] - stuck(shown.columns) - 120),
-      Math.max(0, starts(axes.rows)[target.r0] - stuck(shown.rows) - 90));
+    scrollToCell(target);
   } else if (Math.abs(held.rows - scroller.scrollTop) >= 1 || Math.abs(held.columns - scroller.scrollLeft) >= 1) {
     // Only where it is not there already: a step on its way to a change is not stopped for nothing.
     scroller.scrollTo(held.columns, held.rows);
@@ -1202,12 +1361,14 @@ async function follow(retry) {
   if (!behind) miss('More of this sheet could not be read', () => follow(true));
 }
 
-// What was kept of the sheet last shown, which the next one starts without.
+// What was kept of the sheet last shown, which the next one starts without. The reader is on no
+// spot of it from now on, though the next may be a while read, or never drawn.
 function forget() {
   loaded = false;
   ringed = new Set();
-  picked = reached = undefined;
+  picked = origin = reached = told = undefined;
   room = MAX_CELLS;
+  saySpot();
 }
 
 // Shows another sheet, from its top or from the first of its changes.
@@ -1302,13 +1463,19 @@ async function load() {
     if (current !== generation) return;
     if (!drawn || !drawnOf(drawn, found)) return relist();
 
+    // A name is of the same cells only on the sheet as it was read: one read with other rows,
+    // columns or changes may have others under it, so what was picked by name is let go. What is
+    // kept is told as this read draws it, and by name alone while it is out of the window.
+    told = undefined;
+    if (!same || JSON.stringify([read.changes, read.areas]) !== JSON.stringify([info.changes, info.areas])) picked = undefined;
     // What was read takes the place of what is drawn only now that its window is read: a read
     // that fails leaves the sheet drawn, with its own changes, rings and places to stop at.
     [info, sheet, axes, rings, ringed] = [read, found, known, made, keys];
     sent = undefined;
     if (!same) shown = undefined;
     if (!loaded) scroller.scrollTo(0, 0);
-    setStops(rings.map(ring => [ring]));
+    // A step to a change is to that change, in place of the cells picked.
+    setStops(rings.map(ring => [ring]), () => pick());
     const was = saved.find(listed => listed.id === sheet.id);
     stripTitle.textContent = sheet.title;
     stripTitle.title = !was ? 'Added by a pending change'
@@ -1368,10 +1535,7 @@ function build() {
   // A window that arrives as the sheet is scrolled takes its place without moving.
   sizer.addEventListener('animationend', () => sizer.classList.remove('arriving'));
   grid.addEventListener('keydown', moveAmong);
-  grid.addEventListener('click', event => {
-    const node = event.target.closest('.c');
-    if (node?.at) pick(cellName(node.at.row, node.at.column));
-  });
+  pickByPointer();
   grid.addEventListener('pointerover', event => showPeek(event.target.closest('.c')));
   // The card stays while the pointer is on it.
   grid.addEventListener('pointerleave', event => peek.contains(event.relatedTarget) || showPeek());
@@ -1412,36 +1576,59 @@ function build() {
 // ---------------------------------------------------------------------------------------------
 // Where the reader is
 
-// The sheet shown, in a spreadsheet of several as saved or as the changes leave it, by its ID and
-// under the title Google has saved for it, since a host shows it and tells an agent of it: a
-// title can be changed, and a sheet only a change adds is no spot yet.
+// The sheet shown as Google has it saved. One only a change adds is none, and no spot yet.
+const savedSheet = () => loaded ? info.sheets.saved.find(listed => listed.id === sheet.id) : undefined;
+
+// The sheet shown, by its ID and under the title Google has saved for it: a title can be changed.
+// One of several is labelled, saved or as the changes leave them. The cells picked are named
+// after it as the session names them, with what they hold, and always under its title.
 function here() {
+  const saved = savedSheet();
+  if (!saved) return undefined;
   const several = Math.max(info.sheets.saved.length, info.sheets.pending.length) > 1;
-  const saved = loaded && several ? info.sheets.saved.find(listed => listed.id === sheet.id) : undefined;
-  return saved && { anchor: String(sheet.id), label: saved.title };
+  return {
+    anchor: picked ? `${sheet.id}!${picked}` : String(sheet.id),
+    label: [(picked || several) && saved.title, picked].filter(Boolean).join(' › ') || undefined,
+    context: told?.text,
+    // The values the changes enter.
+    pending: told?.pending,
+  };
 }
 
-// Shows the sheet `anchor` names (GadgetHost.onNavigate()). It is one here() gave, but may come
-// from anywhere, so it only chooses what to show. False for a sheet no longer there, or one with
-// no cells to draw: the reader stays on the sheet they are on, or starts where readChanges() does.
+// Shows the sheet `anchor` names, at the cell named after it (GadgetHost.onNavigate()). It is one
+// here() gave, but may come from anywhere, so it only chooses what to show. False for a sheet no
+// longer there, or one with no cells to draw: the reader stays on the sheet they are on, or
+// starts where readChanges() does. Cells the sheet does not reach leave them on the sheet.
 async function goTo(anchor) {
+  const [id, cell] = anchor.split('!');
   if (!sheet) {
-    sent = anchor;
+    sent = id;
     await load();
     // Not read, as when Google could not be reached: the sheet may well still be there.
     if (!loaded) return true;
   } else {
-    const listed = info.sheets.pending.find(found => String(found.id) === anchor && found.rowCount);
+    const listed = info.sheets.pending.find(found => String(found.id) === id && found.rowCount);
     if (listed && listed.id !== sheet.id) await open(listed);
   }
-  return String(sheet?.id) === anchor;
+  if (String(sheet?.id) !== id) return false;
+  // Chosen over text the reader had selected, which is no longer where they are.
+  getSelection().removeAllRanges();
+  const { r0, r1, c0, c1 } = /^[A-Z]+[1-9]\d*(:[A-Z]+[1-9]\d*)?$/.test(cell) ? rectOf(cell) : {};
+  const there = shown && savedSheet() && r0 < r1 && r1 <= axes.rows.count && c0 < c1 && c1 <= axes.columns.count;
+  // What is picked is what the anchor names: nothing, for a sheet alone or cells it does not
+  // reach. It is the host's pick, not the pointer's.
+  origin = undefined;
+  if (there || picked) pick(there ? cell : undefined);
+  // The window read around where this lands rings it (follow()).
+  if (there) scrollToCell({ r0, c0 });
+  return true;
 }
 
 export default {
   async main(session, host) {
     gadget = session;
     build();
-    saySpot = reportSpot(host, here);
+    saySpot = reportSpot(host, here, UNSAVED, '#grid', '.picked, .ranged');
     loadOnRefresh(load);
     // The host sends this to the sheet the reader left, if there is one, before anything is read:
     // the first sheet read is then that one.
