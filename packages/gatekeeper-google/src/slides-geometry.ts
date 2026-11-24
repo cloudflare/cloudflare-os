@@ -7,7 +7,7 @@
  * centre: what the Slides editor shows. A sheared element is read as the nearest rotated box.
  */
 
-import type { RestDimension, RestPageElement, RestTransform } from "./slides-api";
+import type { RestBorderRow, RestDimension, RestPageElement, RestTableEdges, RestTransform } from "./slides-api";
 import type { SlideBounds, SlidePoint } from "./slides-read-types";
 
 /** EMU, Slides' unit of length, per point. */
@@ -92,6 +92,21 @@ export function tableLinesOf(
       ? { widths: widths.map(emu) } : {}),
     ...(heights && heights.length === table.rows && heights.every(height => height)
       ? { heights: heights.map(emu) } : {}),
+  };
+}
+
+/** A table's cell edges, each unknown where Google gave the table no borders. */
+export function tableEdgesOf(table: NonNullable<RestPageElement["table"]>): RestTableEdges {
+  let { rows = 0, columns = 0 } = table;
+  let lines = (given: RestBorderRow[] | undefined, count: number, length: number) =>
+    Array.from({ length: count }, (_, i) => {
+      let edges = new Map(given?.[i]?.tableBorderCells?.map(edge =>
+        [edge.location?.columnIndex ?? 0, edge.tableBorderProperties] as const));
+      return Array.from({ length }, (_edge, j) => given ? edges.get(j) ?? {} : null);
+    });
+  return table.edges ?? {
+    across: lines(table.horizontalBorderRows, rows + 1, columns),
+    down: lines(table.verticalBorderRows, rows, columns + 1),
   };
 }
 
