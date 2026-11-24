@@ -105,6 +105,7 @@ function renderChat(
     restricted?: boolean
     selectedChatId?: number
     paneFocus?: PaneFocus
+    latestFocusOffer?: number
     onNavigateToChat?: (chatId: number | null) => void
     connectionPreviews?: Parameters<typeof ChatInterface>[0]['connectionPreviews']
   } = {},
@@ -125,6 +126,7 @@ function renderChat(
       onOpenGadget={() => {}} onOpenFocus={() => {}}
       outputOfWorkpiece={() => undefined}
       paneFocus={props.paneFocus}
+      latestFocusOffer={props.latestFocusOffer}
     />,
   )
 }
@@ -929,5 +931,54 @@ describe('focus chip', () => {
 
     await show(1, { ...budget, offerId: 2 })
     expect(chip()).not.toBeNull()
+    await sendFromComposer('And next?')
+
+    // A preview closed since shows the gadget's earlier offer again.
+    await show(1, budget)
+    expect(chip()).toBeNull()
+  })
+
+  it('turns down with a message the offers either pane had made as it was sent, not those made while it went', async () => {
+    const server = makeOverseer()
+    withChatApi(server, undefined, [openChat])
+    const sent = Promise.withResolvers<void>()
+    const sendChatMessage = vi.fn<(chatId: number, message: string, model: string | null, options: { focus?: unknown }) => Promise<void>>(
+      () => sent.promise)
+    Object.assign(server.overseer as object, { sendChatMessage })
+    const show = (offerId: number, latestFocusOffer: number) =>
+      renderChat(server.overseer, { selectedChatId: 1, paneFocus: { ...budget, offerId }, latestFocusOffer })
+    // A preview's offer is shown, made before the last offer of the gadget the other pane shows.
+    await show(4, 5)
+    await sendFromComposer('Why is this so low?')
+    await show(4, 6)
+    await act(async () => sent.resolve())
+    expect(sendChatMessage.mock.lastCall![3].focus).toEqual({ gadgetId: 3 })
+
+    // The gadget's offer, shown once the preview closes, was turned down; one made since was not.
+    await show(5, 6)
+    expect(chip()).toBeNull()
+    await show(6, 6)
+    expect(chip()).not.toBeNull()
+  })
+
+  it('turns down the offers of a pane not shown with a message sent once the shown offer is spent', async () => {
+    const server = makeOverseer()
+    withChatApi(server, undefined, [openChat])
+    const sendChatMessage = vi.fn<(chatId: number, message: string, model: string | null, options: { focus?: unknown }) => Promise<void>>(
+      async () => {})
+    Object.assign(server.overseer as object, { sendChatMessage })
+    const show = (offerId: number, latestFocusOffer: number) =>
+      renderChat(server.overseer, { selectedChatId: 1, paneFocus: { ...budget, offerId }, latestFocusOffer })
+    await show(4, 4)
+    await sendFromComposer('Why is this so low?')
+
+    // The gadget the other pane shows makes an offer, and the preview's, spent, offers no chip.
+    await show(4, 5)
+    expect(chip()).toBeNull()
+    await sendFromComposer('And last quarter?')
+    expect(sendChatMessage.mock.lastCall![3].focus).toBeUndefined()
+    // The preview closed, the gadget's offer was turned down with that message.
+    await show(5, 5)
+    expect(chip()).toBeNull()
   })
 })
