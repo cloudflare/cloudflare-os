@@ -3,6 +3,7 @@ import type {
   ActionDescription, ActionField, ActionKind, ApprovalQueue, Gatekeeper, GitCache, HookController,
   HookDescription, ObservationDescription, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
+import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { tableCounts } from "./doc-store-scenarios";
 import { TestGitCache } from "./test-git-cache";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
@@ -448,6 +449,10 @@ export class TestHooks extends DurableObject<Env> {
     return throughDrive(facetName)
       ? this.#drive(facetName, DRIVE_DOC).describe()
       : this.#gatekeeper(facetName).describe();
+  }
+
+  previewUi(facetName: string): Promise<UiModule[]> {
+    return this.#gatekeeper(facetName).getGadgetUi();
   }
 
   async #withReadSession<Session, T>(
