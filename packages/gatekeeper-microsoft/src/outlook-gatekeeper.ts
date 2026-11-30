@@ -16,7 +16,7 @@ import TYPES_CODE from "./outlook-types.txt";
 import { DESCRIPTION_TTL_MS, RETAINED_ACTION_TTL_MS, housekeep, isProvisional, legacyHistory, PinnedUser, provisionalId, revertRefused } from "./binding";
 import { GraphApi } from "./graph-api";
 import { accountSource } from "./microsoft-credentials";
-import { effectiveOutlookAccess, fixedTenant, grantsSharedMailboxes, type Env, type OutlookGatekeeperProps } from "./microsoft-env";
+import { VENDOR_ID, effectiveOutlookAccess, fixedTenant, grantsSharedMailboxes, type Env, type OutlookGatekeeperProps } from "./microsoft-env";
 import {
   actions, dependedRefs, fileHandles, providedRefs, requiredAccess, revert,
   type DraftVersion, type OutlookAction, type OutlookActionHost, type RevertOutcome,
@@ -63,6 +63,10 @@ export class OutlookGatekeeper extends DurableObject<Env, OutlookGatekeeperProps
   readonly #cache = KvTtlCache.partitionedBy(this.ctx.storage.kv, this.#creds, { name: "outlook" });
   readonly #files = new ActionFileStore(this.ctx.storage, {
     filePrefix: "files:", allocationPrefix: "fileAllocations:", maxFileBytes: MAX_ATTACHMENT_BYTES, maxTotalBytes: PENDING_FILE_BYTES,
+    // An action gives its attachments up when it is applied, so a record retained for undo names none.
+    liveHandles: () => this.#journal.listUnsettled().flatMap(({ action }) => fileHandles(action)),
+    orphanGraceMs: FILE_GRACE_MS,
+    vendorId: VENDOR_ID,
   });
   readonly #observers = outlookObservers(this.ctx.storage.kv, () => this.#user.get());
 
@@ -103,10 +107,10 @@ export class OutlookGatekeeper extends DurableObject<Env, OutlookGatekeeperProps
       submit: async (queue, kind, payload) => {
         return await this.#actions.submit(queue, kind, payload, { fence: await this.#user.fence() });
       },
-      capture: async bytes => {
-        const referenced = new Set(this.#journal.listPending().flatMap(({ action }) => fileHandles(action)));
-        this.#files.pruneUnreferenced(referenced, Date.now() - FILE_GRACE_MS);
-        return await this.#files.capture(bytes);
+      ensureRoom: files => this.#files.ensureRoomFor(files),
+      capture: bytes => this.#files.capture(bytes),
+      discard: files => {
+        for (const file of files) this.#files.delete(file);
       },
       subscribe: (ctx, hook) => this.#subscribe(ctx, hook),
       ...(this.env.AI ? { ai: this.env.AI } : {}),

@@ -12,6 +12,7 @@ import type {
   ActionDescription, ConnectHandoff, GatekeeperConnectCallback, ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { CalendarGatekeeperProps, OutlookGatekeeperProps, SharePointAccess, SharePointGatekeeperProps } from "../../src/microsoft-env.js";
+import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { GraphApi } from "../../src/graph-api.js";
 import { accountSource } from "../../src/microsoft-credentials.js";
 import { SharePointConfiguratorUI } from "../../src/sharepoint-configurator.js";
@@ -80,10 +81,33 @@ function testPut(this: unknown, key: string, value: unknown): void {
   const binding = this as { ctx: DurableObjectState };
   binding.ctx.storage.kv.put(key, value);
 }
+/** Every entry of a binding's storage, with stored bytes given as their length. */
+function testList(this: unknown): [string, unknown][] {
+  const binding = this as { ctx: DurableObjectState };
+  return [...binding.ctx.storage.kv.list()].map(([key, value]) => [key, value instanceof Uint8Array ? value.byteLength : value]);
+}
+
+function testDelete(this: unknown, key: string): void {
+  (this as { ctx: DurableObjectState }).ctx.storage.kv.delete(key);
+}
+
+/** Fails the `nth` file capture from now, once. Patched where the binding runs; the failing capture puts the real one back. */
+function testFailCapture(this: unknown, nth: number): void {
+  const capture = ActionFileStore.prototype.capture;
+  let captures = 0;
+  ActionFileStore.prototype.capture = async function(bytes) {
+    if (++captures === nth) {
+      ActionFileStore.prototype.capture = capture;
+      throw new Error("test: file capture failed");
+    }
+    return await capture.call(this, bytes);
+  };
+}
+
+const testMethods = { testPut, testList, testDelete, testFailCapture };
 for (const binding of [SharePointGatekeeper, OutlookGatekeeper, CalendarGatekeeper]) {
-  // The production classes declare no testPut: this is where the test adds it.
-  const prototype = binding.prototype as unknown as { testPut: typeof testPut };
-  prototype.testPut = testPut;
+  // The production classes declare none of these: this is where the test adds them.
+  Object.assign(binding.prototype, testMethods);
 }
 
 /** What hooks were called with, by the key their subscription was made under. */
@@ -155,8 +179,10 @@ export class RecordingQueue extends RpcTarget {
   readonly submitted: Array<{ actionId: number; description: ActionDescription }> = [];
   readonly observations: ObservationDescription[] = [];
   refuseObservations = false;
+  refuseSubmissions = false;
 
   async submitAction(actionId: number, description: ActionDescription): Promise<void> {
+    if (this.refuseSubmissions) throw new Error("The approval queue refused this action.");
     this.submitted.push({ actionId, description });
   }
 
@@ -202,6 +228,9 @@ type GatekeeperFacet = {
   verifyObserverAccess(observers: { id: string; verifier: unknown }[], subresources: string[]): Promise<{ allowedObserverIds: string[] }>;
   getHistoricalSubresources(): Promise<string[]>;
   testPut(key: string, value: unknown): Promise<void>;
+  testList(): Promise<[string, unknown][]>;
+  testDelete(key: string): Promise<void>;
+  testFailCapture(nth: number): Promise<void>;
 };
 
 class NullGitCache extends RpcTarget {}
@@ -361,6 +390,26 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   /** Leaves `value` under `key` in a binding's storage, as an earlier release did. */
   async seed(facetName: string, props: AnyGatekeeperProps, key: string, value: unknown): Promise<void> {
     await this.#gatekeeper(facetName, props).testPut(key, value);
+  }
+
+  /** Every entry of a binding's storage, with stored bytes given as their length. */
+  async storage(facetName: string, props: AnyGatekeeperProps): Promise<[string, unknown][]> {
+    return await this.#gatekeeper(facetName, props).testList();
+  }
+
+  /** Deletes `key` from a binding's storage, as an activation cut short could leave it. */
+  async deleteStorage(facetName: string, props: AnyGatekeeperProps, key: string): Promise<void> {
+    await this.#gatekeeper(facetName, props).testDelete(key);
+  }
+
+  /** Has the facet's approval queue refuse the actions submitted to it, or take them again. */
+  refuseSubmissions(facetName: string, refuse: boolean): void {
+    this.#queue(facetName).refuseSubmissions = refuse;
+  }
+
+  /** Fails a binding's `nth` file capture from now, once. */
+  async failCapture(facetName: string, props: AnyGatekeeperProps, nth: number): Promise<void> {
+    await this.#gatekeeper(facetName, props).testFailCapture(nth);
   }
 
   /** Restarts the gatekeeper, as an eviction would: its storage stays, its memory does not. */
