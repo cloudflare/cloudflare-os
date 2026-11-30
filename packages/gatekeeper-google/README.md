@@ -202,7 +202,7 @@ and contain no path separators or control characters; `.` and `..` are refused.
 The upload's `filename` is authoritative: redundant MIME `name`/`name*` parameters are
 discarded, while other media-type parameters such as `charset` are preserved.
 Outgoing MIME is limited to **25 MiB**, including transfer encoding and message headers.
-The binding retains at most **50 MiB** of files at once, shared by uploads and forward
+The binding retains at most **256 MiB** of files at once, shared by uploads and forward
 source snapshots. A file counts while an action awaiting approval carries it and is
 released when that action is approved or rejected: Gmail then holds the draft's bytes,
 and later edits and sends read them back from it. An inline forward draft is the

@@ -10,8 +10,14 @@ import type {GmailLabelRaw, GmailNormalizedRecipients, GmailParsedDraft} from ".
 /** Bytes per stored forward-source chunk, leaving ample headroom below the 2 MiB value limit. */
 export const GMAIL_FORWARD_SNAPSHOT_CHUNK_BYTES = ACTION_FILE_CHUNK_BYTES;
 
-/** Maximum aggregate bytes (forward sources and uploaded attachments) retained by one Gmail binding. */
-export const MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES = 50 * 1024 * 1024;
+/**
+ * Maximum aggregate bytes (forward sources and uploaded attachments) retained by one Gmail binding.
+ * A pending action holds its files until it is approved or rejected, so the limit bounds how much
+ * mail can wait at once: ten sends at Gmail's 25 MiB message limit, or a mail merge of two hundred
+ * drafts with a megabyte attached to each. It stays a small fraction of the 10 GB a Durable Object
+ * can store.
+ */
+export const MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES = 256 * 1024 * 1024;
 
 /** Integrity metadata persisted in an action instead of the retained file bytes themselves. */
 export type GmailForwardSnapshotReference = ActionFileReference;
