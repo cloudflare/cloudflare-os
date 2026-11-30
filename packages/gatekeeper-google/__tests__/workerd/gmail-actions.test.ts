@@ -5975,23 +5975,23 @@ describe("Gmail pending sends", () => {
     expect(await snapshotKeys(values)).toEqual([]);
   });
 
-  it("creates and applies 45 drafts of one 1.3 MB attachment, each sent from Gmail", async () => {
+  it("holds nothing across 45 drafts of one attachment, each applied and then sent from Gmail", async () => {
     const {gatekeeper, drafts, mailbox, calls, values} = mailHarness();
     const session = await gatekeeper.startSession(approvalQueue());
-    const bytes = new Uint8Array(1_300_000).map((_, index) => index % 251);
+    const bytes = new Uint8Array(64 * 1024).map((_, index) => index % 251);
     for (let round = 1; round <= 45; round++) {
       await session.createDraft({to: [`to${round}@example.com`], subject: `Merge ${round}`, text: "Body",
         attachments: [upload("brochure.pdf", bytes)]});
       await gatekeeper.applyAction(round);
       expect(drafts.size).toBe(1);
+      expect(await retainedBytes(values)).toBe(0);
       // Sent in Gmail's own interface, which this binding never hears of.
       drafts.clear();
       mailbox.length = 0;
       calls.length = 0;
     }
     expect(await snapshotKeys(values)).toEqual([]);
-    expect(await retainedBytes(values)).toBe(0);
-  }, 120_000);
+  }, 60_000);
 
   it("retains captured bytes until a rejected attachment's dependent edit is also rejected", async () => {
     const {gatekeeper, drafts, values, calls} = mailHarness();

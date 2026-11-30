@@ -97,6 +97,8 @@ function installGmail(parts: Part[] = [], raw?: string) {
     stallDraft: false,
     /** Whether Gmail no longer has the message whose attachments are asked for. */
     partsGone: false,
+    /** Whether another mail client gave the draft a header this binding does not write. */
+    foreignHeader: false,
   };
   const encoder = new TextEncoder();
   let draftRaw: string | undefined;
@@ -125,7 +127,11 @@ function installGmail(parts: Part[] = [], raw?: string) {
               "abort", () => controller.error(init.signal!.reason)),
           }), {headers: {"Content-Type": "application/json"}});
         }
-        return wrap({id: MESSAGE_ID, threadId: "def456", internalDate: "1", raw: draft ? draftRaw : raw});
+        const mime = draft && gmail.foreignHeader
+          ? base64Url(new TextEncoder().encode(`Importance: high\r\n${atob(
+            draftRaw!.replaceAll("-", "+").replaceAll("_", "/"))}`))
+          : draft ? draftRaw : raw;
+        return wrap({id: MESSAGE_ID, threadId: "def456", internalDate: "1", raw: mime});
       }
       return wrap({
         id: MESSAGE_ID, threadId: "def456", internalDate: "1", labelIds: ["INBOX"],
@@ -335,10 +341,15 @@ describe("a PDF attachment read through a Gmail binding", () => {
       .toBe("### Page 1\nCover sheet of the ledger\n");
     expect(gmail.opened).toMatchObject([{ended: true, cancelled: false}]);
 
-    // A listed part of the same size that is not the upload is passed over for the draft's MIME.
+    // A listed part of the same size that is not the upload is passed over for the draft's MIME,
+    // which is read for it even when another mail client's header keeps it from being rewritten.
     part.bytes = new Uint8Array(TEXT_PDF.byteLength);
-    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
-      .toBe("### Page 1\nCover sheet of the ledger\n");
+    for (const foreignHeader of [false, true]) {
+      gmail.foreignHeader = foreignHeader;
+      expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+        .toBe("### Page 1\nCover sheet of the ledger\n");
+    }
+    gmail.foreignHeader = false;
     part.bytes = TEXT_PDF;
 
     gmail.stallAt = 1024;
