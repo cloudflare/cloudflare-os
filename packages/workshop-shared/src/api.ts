@@ -4524,6 +4524,13 @@ export type AgentSpawnerConfig = {
 export const AGENT_SPAWNER_CONNECTION_ID = "agent-spawner";
 
 /**
+ * The `vendorId` with which the agent's requestConnection asks the user to add the admin
+ * connection (see Overseer.newAdminGatekeeper()), offered while the workspace's owner is a
+ * deployment admin. Like AGENT_SPAWNER_CONNECTION_ID, no vendor can have it.
+ */
+export const ADMIN_CONNECTION_ID = "deployment-admin";
+
+/**
  * Interface to a workspace's Overseer, used to display the Gadget Workshop shell UI around that
  * workspace. Workspace-level concerns live here: the gadget registry, committed code (git
  * commits in the workspace's shared object store, each gadget's head recorded in

@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind } from '@gadgets/workshop-shared/api'
 import {
   ADMIN_ACCESS_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH, SNAPSHOT_SHARING_ERROR_CODES,
   createAdminAccessError, createSnapshotSharingError,
@@ -10611,10 +10611,35 @@ class OverseerImpl implements AgentHooks {
     return salt;
   }
 
+  // Whether the agent is offered the admin connection: while the workspace's owner is a deployment
+  // admin. Advisory only, so a failure to tell offers nothing: newAdminGatekeeper() decides who
+  // may add it.
+  async #adminConnectionOffered(): Promise<boolean> {
+    try {
+      return isDeploymentAdmin(this.env, await this.getOwnerProfileId());
+    } catch (err) {
+      this.logger.warn("failed to tell whether the owner is a deployment admin", {
+        event: "connectable.admin.check.failed", error: err,
+      });
+      return false;
+    }
+  }
+
+  // The vendor ids the agent may request, the platform's own connections among them.
+  async #requestableIds(vendors: {id: string}[]): Promise<string> {
+    let ids = [...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID];
+    if (await this.#adminConnectionOffered()) ids.push(ADMIN_CONNECTION_ID);
+    return ids.join(", ");
+  }
+
   async listConnectableVendors(): Promise<{id: string, displayName: string}[]> {
     try {
       let vendors = await this.#listGatekeeperVendorsCached();
-      return vendors.map(v => ({id: v.id, displayName: v.description.displayName}));
+      let listed = vendors.map(v => ({id: v.id, displayName: v.description.displayName}));
+      if (await this.#adminConnectionOffered()) {
+        listed.push({id: ADMIN_CONNECTION_ID, displayName: "Deployment admin (read-only Admin API)"});
+      }
+      return listed;
     } catch (err) {
       this.logger.warn("failed to list connectable vendors", {
         event: "connectable.vendors.list.failed", error: err,
@@ -10628,11 +10653,16 @@ class OverseerImpl implements AgentHooks {
       return `"${vendorId}" is an agent spawner, which offers no resources: request one with ` +
           `requestConnection, passing vendorId="${vendorId}" and no resourceUrl.`;
     }
+    if (vendorId === ADMIN_CONNECTION_ID && await this.#adminConnectionOffered()) {
+      return `"${vendorId}" is this deployment's Admin API, read-only, as the workspace's owner. ` +
+          `It offers no resources: request it with requestConnection, passing ` +
+          `vendorId="${vendorId}" and no resourceUrl.`;
+    }
     let vendors = await this.#listGatekeeperVendorsCached();
     let vendor = vendors.find(v => v.id === vendorId);
     if (!vendor) {
       return `Unknown vendor "${vendorId}". Available vendors: ` +
-          `${[...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID].join(", ")}.`;
+          `${await this.#requestableIds(vendors)}.`;
     }
     let lines = [`Resource types offered by "${vendorId}" (${vendor.description.displayName}):`];
     let existing = vendor.supportedResources.filter(resource => resource.connectable !== false);
@@ -10671,31 +10701,37 @@ class OverseerImpl implements AgentHooks {
     // its shape here defensively (this is the boundary that persists it).
     validateBindingName(input.bindingName);
 
-    if (input.vendorId === AGENT_SPAWNER_CONNECTION_ID) {
+    // A connection the platform provides: no vendor, and no resource to choose.
+    let platform = input.vendorId === AGENT_SPAWNER_CONNECTION_ID
+        ? {name: "Agent spawner", one: "an agent spawner", held: "the spawner"}
+        : input.vendorId === ADMIN_CONNECTION_ID && await this.#adminConnectionOffered()
+        ? {name: "Deployment admin", one: "the admin connection", held: "the Admin API"}
+        : undefined;
+    if (platform) {
       if (input.resourceUrl !== undefined || input.resourceTypeId !== undefined) {
         return { requested: false, message:
-            `Cannot request an agent spawner with a resourceUrl; omit it.` };
+            `Cannot request ${platform.one} with a resourceUrl; omit it.` };
       }
       this.#captureDecisionRequest(chatId, {
         type: "connectionRequest",
         requestId: `${chatId}:${crypto.randomUUID()}`,
         vendorId: input.vendorId,
-        vendorName: "Agent spawner",
+        vendorName: platform.name,
         reason: input.reason,
         state: "pending",
         bindingName: input.bindingName,
       });
       return { requested: true, message:
-          `Agent spawner request sent to the user. Awaiting their decision; your turn will end ` +
-          `now. If they accept, you'll be resumed with the spawner in your env; if they deny, ` +
-          `your turn stays ended until the user messages you.` };
+          `${platform.name} request sent to the user. Awaiting their decision; your turn will ` +
+          `end now. If they accept, you'll be resumed with ${platform.held} in your env; if they ` +
+          `deny, your turn stays ended until the user messages you.` };
     }
 
     // Resolve the vendor's display name (and validate it exists).
     let vendors = await this.#listGatekeeperVendorsCached();
     let vendor = vendors.find(v => v.id === input.vendorId);
     if (!vendor) {
-      let available = [...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID].join(", ");
+      let available = await this.#requestableIds(vendors);
       return { requested: false, message:
           `Cannot request a connection: unknown vendor "${input.vendorId}". ` +
           `Available vendors: ${available}.` };

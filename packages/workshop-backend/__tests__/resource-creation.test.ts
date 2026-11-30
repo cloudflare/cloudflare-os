@@ -273,6 +273,46 @@ describe("agent resource discovery", () => {
     });
   });
 
+  // The pool's ADMINS names deployment-admin@example.test.
+  it("offers the admin connection while the owner is a deployment admin", async () => {
+    await withDiscovery([EXISTING], async impl => {
+      impl.ownerProfileId = "deployment-admin@example.test";
+      expect(await impl.listConnectableVendors()).toEqual([
+        { id: "example", displayName: "Example" },
+        { id: "deployment-admin", displayName: "Deployment admin (read-only Admin API)" },
+      ]);
+      expect(await impl.listConnectableResources("deployment-admin"))
+        .toContain("this deployment's Admin API, read-only");
+      expect(await impl.listConnectableResources("other"))
+        .toContain("Available vendors: example, agent-spawner, deployment-admin.");
+
+      expect(await impl.requestConnection(1, { vendorId: "deployment-admin", bindingName: "ADMIN",
+        reason: "Audit", resourceUrl: "https://example.com" })).toMatchObject({
+        requested: false, message: "Cannot request the admin connection with a resourceUrl; omit it.",
+      });
+      expect(await impl.requestConnection(1, { vendorId: "deployment-admin", bindingName: "ADMIN",
+        reason: "Audit" })).toMatchObject({ requested: true });
+      expect(impl.consumeCapturedDecisionRequests(1)).toMatchObject([{
+        type: "connectionRequest", vendorId: "deployment-admin", vendorName: "Deployment admin",
+        bindingName: "ADMIN", state: "pending",
+      }]);
+    });
+  });
+
+  it("offers no admin connection while the owner is no deployment admin", async () => {
+    await withDiscovery([EXISTING], async impl => {
+      impl.ownerProfileId = "owner@example.test";
+      expect(await impl.listConnectableVendors()).toEqual([{ id: "example", displayName: "Example" }]);
+      expect(await impl.listConnectableResources("deployment-admin"))
+        .toBe('Unknown vendor "deployment-admin". Available vendors: example, agent-spawner.');
+      expect(await impl.requestConnection(1, { vendorId: "deployment-admin", bindingName: "ADMIN",
+        reason: "Audit" })).toMatchObject({
+        requested: false, message: expect.stringContaining('unknown vendor "deployment-admin"'),
+      });
+      expect(impl.consumeCapturedDecisionRequests(1)).toEqual([]);
+    });
+  });
+
   it("accepts an insecure MCP server URL with a path", async () => {
     await withDiscovery([{ ...EXISTING, id: "http-server", urlPattern: "http://*" }], async impl => {
       expect(await impl.requestConnection(1, { vendorId: "example", bindingName: "MCP",
