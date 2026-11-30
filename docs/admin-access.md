@@ -740,8 +740,10 @@ Ending a grant in the workspace's own storage is seen by the very next call: an 
 their workspace's grant, and an admin's `endWorkspaceGrant()`. The end of an account-wide grant
 is seen within `ADMIN_GRANT_ACCOUNT_CACHE_SECONDS`.
 
-**The owner is not told.** The workspace shows nobody a request, its approval or the grant it
-gives:
+**The owner is not told.** The deployment's admins are trusted with the deployment, a read
+changes nothing in the workspace, and every read is recorded in the admin audit log with the
+admin, the reason and the grant it ran under. So the workspace keeps no second record: it shows
+nobody a request, its approval or the grant it gives:
 
 - nothing is entered in the action log, and no event is raised to the workspace's sessions, no
   notification and no unread count, by the approval or by an admin's ending of its grant;
