@@ -1,7 +1,8 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ACTION_FILE_CHUNK_BYTES,
+  ActionFileLimitError,
   ActionFileStore,
   type ActionFileReference,
   type ActionFileStoreOptions,
@@ -11,6 +12,7 @@ import {
 // storage rolling back a throwing `transactionSync`, which the Node fake does not model.
 
 const CHUNK = ACTION_FILE_CHUNK_BYTES;
+const GRACE = 60_000;
 const TOTAL_KEY = "test:allocation:totalBytes";
 
 const OPTIONS: ActionFileStoreOptions = {
@@ -96,6 +98,10 @@ function fileKeys(storage: DurableObjectStorage): string[] {
 function chunkKey(file: ActionFileReference, index: number): string {
   return `test:file:${file.handle}:chunk:${String(index).padStart(4, "0")}`;
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("ActionFileStore streams", () => {
   it.each([
@@ -209,14 +215,75 @@ describe("ActionFileStore streams", () => {
     await withStore(async (store, storage) => {
       const kept = await store.capture(bytes(CHUNK));
       const keptKeys = fileKeys(storage);
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-      await expect(store.captureStream(source(bytes(2 * CHUNK), CHUNK)))
-        .rejects.toThrow(/aggregate storage limit/);
+      const refusal = await store.captureStream(source(bytes(2 * CHUNK), CHUNK))
+        .catch((error: unknown) => error);
 
+      expect(refusal).toBeInstanceOf(ActionFileLimitError);
+      expect(refusal).toMatchObject({
+        reason: "pending-actions", heldBytes: 2 * CHUNK, liveBytes: 2 * CHUNK,
+        requestedBytes: CHUNK, limitBytes: 2 * CHUNK,
+      });
+      expect(warned).toHaveBeenCalledTimes(1);
       expect(fileKeys(storage)).toEqual(keptKeys);
       expect(storage.kv.get(TOTAL_KEY)).toBe(CHUNK);
       expect(bytesEqual(await store.read(kept), bytes(CHUNK))).toBe(true);
-    }, { maxTotalBytes: 2 * CHUNK });
+    }, { maxFileBytes: 2 * CHUNK, maxTotalBytes: 2 * CHUNK });
+  });
+
+  it("spares, in its sweep, a capture it is still streaming, however old", async () => {
+    await withStore(async (store, storage) => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+      const input = bytes(2 * CHUNK);
+      // The first chunk is stored before the second piece is asked for, long past the grace.
+      const slow = source(input, CHUNK, {
+        onPull: piece => {
+          if (piece !== 1) return;
+          now.mockReturnValue(1_000 + 10 * GRACE);
+          store.ensureRoom(0);
+        },
+      });
+
+      const file = await store.captureStream(slow);
+
+      expect(bytesEqual(await store.read(file), input)).toBe(true);
+      // Once whole and still unnamed, it is an orphan like any other.
+      store.ensureRoom(0);
+      expect(fileKeys(storage)).toEqual([]);
+      expect(storage.kv.get(TOTAL_KEY)).toBe(0);
+    }, { liveHandles: () => [], orphanGraceMs: GRACE });
+  });
+
+  it("deletes, once past the grace, what a capture cut off by its isolate left", async () => {
+    const host = env.STORAGE_HOST.getByName(`action-files-${stores++}`);
+    await runInDurableObject(host, async (_instance, state) => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+      const options = { ...OPTIONS, liveHandles: () => [], orphanGraceMs: GRACE };
+      const stalling = Promise.withResolvers<void>();
+      let given = 0;
+      // Gives one chunk and never another: the capture is still waiting when its store goes away.
+      const stalled = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (given++ === 0) return controller.enqueue(bytes(CHUNK));
+          stalling.resolve();
+          return new Promise<void>(() => {});
+        },
+      }, { highWaterMark: 0 });
+      void new ActionFileStore(state.storage, options).captureStream(stalled).catch(() => {});
+      await stalling.promise;
+      expect(state.storage.kv.get(TOTAL_KEY)).toBe(CHUNK);
+
+      // A store of the next activation knows nothing of the capture but its records.
+      const next = new ActionFileStore(state.storage, options);
+      next.ensureRoom(0);
+      expect(state.storage.kv.get(TOTAL_KEY)).toBe(CHUNK);
+      now.mockReturnValue(1_000 + GRACE);
+      next.ensureRoom(0);
+
+      expect(fileKeys(state.storage)).toEqual([]);
+      expect(state.storage.kv.get(TOTAL_KEY)).toBe(0);
+    });
   });
 
   it("fails with the source's own error, keeping nothing", async () => {

@@ -1,3 +1,4 @@
+import { createLogger } from "@gadgets/observability/logger";
 import type { KvScannable } from "./kv";
 import { requirePositiveInt } from "./positive-int";
 
@@ -22,9 +23,76 @@ export type ActionFileStoreOptions = {
   readonly allocationPrefix: string;
   /** Maximum bytes in one file. */
   readonly maxFileBytes: number;
-  /** Maximum aggregate file bytes retained by this store. */
+  /** Maximum aggregate file bytes retained by this store, at least `maxFileBytes`. */
   readonly maxTotalBytes: number;
+  /**
+   * Every handle named by a record the user can still resolve: an action awaiting a decision, a
+   * failed one awaiting its rejection, an applied one retained for revert. Given this, a capture
+   * first deletes the files none of them names once they are older than `orphanGraceMs`, and a
+   * refusal tells space the user can free from space that frees itself. Without it the store
+   * deletes nothing unasked and takes every file for a live one.
+   */
+  readonly liveHandles?: () => Iterable<string>;
+  /**
+   * How long a file no live record names is kept. It must outlast the longest wait between a
+   * capture beginning and its action's record landing. Defaults to one hour.
+   */
+  readonly orphanGraceMs?: number;
+  /** Vendor id for log attribution. */
+  readonly vendorId?: string;
 };
+
+/**
+ * Why a store refused bytes:
+ *
+ * - `"pending-actions"`: files of records the user can resolve leave no room, so resolving some
+ *   makes it.
+ * - `"too-large"`: the file is over `maxFileBytes`, or the bytes asked of `ensureRoom()` are over
+ *   `maxTotalBytes`, so they fit under no circumstances.
+ * - `"unfinished-submissions"`: files no live record names hold the room, and the sweep frees it
+ *   once they are older than `orphanGraceMs`.
+ */
+export type ActionFileLimitReason = "pending-actions" | "too-large" | "unfinished-submissions";
+
+/** What a refusal measured, in bytes. */
+export type ActionFileLimitDetails = {
+  /** Why the bytes were refused. */
+  readonly reason: ActionFileLimitReason;
+  /** Bytes the store held. */
+  readonly heldBytes: number;
+  /** The held bytes that live records name: all of them for a store without `liveHandles`. */
+  readonly liveBytes: number;
+  /** Bytes the refused capture or `ensureRoom()` call needed. */
+  readonly requestedBytes: number;
+  /** The limit they would have passed: `maxFileBytes` for a single file, else `maxTotalBytes`. */
+  readonly limitBytes: number;
+};
+
+/**
+ * A capture or `ensureRoom()` call refused for a byte limit. Its message says which limit, what
+ * holds the space, and what frees it, and is safe to show the agent.
+ */
+export class ActionFileLimitError extends Error implements ActionFileLimitDetails {
+  readonly reason: ActionFileLimitReason;
+  readonly heldBytes: number;
+  readonly liveBytes: number;
+  readonly requestedBytes: number;
+  readonly limitBytes: number;
+
+  /**
+   * @param message Display-safe refusal.
+   * @param details What the refusal measured.
+   */
+  constructor(message: string, details: ActionFileLimitDetails) {
+    super(message);
+    this.name = "ActionFileLimitError";
+    this.reason = details.reason;
+    this.heldBytes = details.heldBytes;
+    this.liveBytes = details.liveBytes;
+    this.requestedBytes = details.requestedBytes;
+    this.limitBytes = details.limitBytes;
+  }
+}
 
 /** Transactional Durable Object storage used by an action-file store. */
 export type ActionFileStorage = {
@@ -54,6 +122,12 @@ const CORRUPTED = "The stored queued-action file is incomplete or corrupted.";
 /** Chunk keys carry four-digit indices, which sort in index order only up to this many chunks. */
 const MAX_CHUNKS = 10_000;
 
+const DEFAULT_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+
+const logger = createLogger<{ vendorId: string } & Omit<ActionFileLimitDetails, "reason"> & {
+  reason: string;
+}>({ component: "gatekeeper.action-files" });
+
 /**
  * Stores queued-action files as bounded, integrity-checked Durable Object KV chunks.
  *
@@ -63,6 +137,11 @@ const MAX_CHUNKS = 10_000;
  * and the manifest last, so a file is read only once it is whole. A delete removes them in one
  * transaction, so the store's own records are trusted as consistent; storage that has been edited
  * behind its back is outside its guarantees.
+ *
+ * Only a record the user can resolve may keep a file. A store given `liveHandles` enforces that:
+ * each capture first deletes the files no such record names, once they are too old to belong to a
+ * submission still in flight. Every capture also recounts `totalBytes` from the allocations, so
+ * the counter cannot drift, and a refusal is an `ActionFileLimitError`, logged once.
  */
 export class ActionFileStore {
   readonly #storage: ActionFileStorage;
@@ -71,6 +150,11 @@ export class ActionFileStore {
   readonly #totalKey: string;
   readonly #maxFileBytes: number;
   readonly #maxTotalBytes: number;
+  readonly #liveHandles: (() => Iterable<string>) | undefined;
+  readonly #orphanGraceMs: number;
+  readonly #logger: typeof logger;
+  /** Streamed captures this store is still writing, which its own sweep spares whatever their age. */
+  readonly #streaming = new Set<string>();
 
   /**
    * Creates an action-file store.
@@ -87,16 +171,29 @@ export class ActionFileStore {
       throw new Error(`maxFileBytes must be at most ${MAX_CHUNKS * ACTION_FILE_CHUNK_BYTES}.`);
     }
     this.#maxTotalBytes = requirePositiveInt("maxTotalBytes", options.maxTotalBytes);
+    // A file the per-file limit admits must be able to fit, or its refusal could name no remedy.
+    if (this.#maxFileBytes > this.#maxTotalBytes) {
+      throw new Error(
+        `maxFileBytes must be at most maxTotalBytes, got ${this.#maxFileBytes} and ` +
+        `${this.#maxTotalBytes}.`);
+    }
+    this.#liveHandles = options.liveHandles;
+    this.#orphanGraceMs = requirePositiveInt(
+      "orphanGraceMs", options.orphanGraceMs ?? DEFAULT_ORPHAN_GRACE_MS);
+    this.#logger = options.vendorId ? logger.with({ vendorId: options.vendorId }) : logger;
   }
 
   /**
-   * Captures exact file bytes and returns bounded integrity metadata.
+   * Captures exact file bytes and returns bounded integrity metadata, after the sweep
+   * `liveHandles` describes.
    * @param bytes File bytes to retain.
    * @returns A reference suitable for a queued-action payload.
+   * @throws ActionFileLimitError When the file passes a byte limit.
    */
   async capture(bytes: Uint8Array): Promise<ActionFileReference> {
     const size = bytes.byteLength;
     this.#refuseOver(size);
+    this.#sweep();
 
     // WebCrypto snapshots its input synchronously, and each chunk is copied (`slice()` on a Node
     // Buffer would alias) before the await, so caller mutation afterwards cannot skew either.
@@ -128,21 +225,25 @@ export class ActionFileStore {
    * not when it is enqueued, so a producer must leave an enqueued piece unchanged until then or
    * enqueue a copy; with `highWaterMark: 0`, reusing a buffer in the next `pull()` is safe.
    * Until it resolves, the chunks stored so far count toward `maxTotalBytes` under an allocation
-   * dated when the capture began, which `pruneUnreferenced()` may delete, failing the capture.
+   * dated when the capture began, which `pruneUnreferenced()` may delete, failing the capture; the
+   * sweep `liveHandles` describes runs first and spares a capture this store is still writing.
    * If the stream errors, gives more than `maxFileBytes` or anything but `Uint8Array` chunks, or
    * would take the store past `maxTotalBytes`, the capture fails and keeps nothing, and the stream
    * is cancelled without the failure waiting for the cancel to settle. Needs workerd's
    * `crypto.DigestStream`; without it, the capture rejects and leaves `content` unlocked.
    * @param content File bytes to retain.
    * @returns A reference suitable for a queued-action payload.
+   * @throws ActionFileLimitError When the file passes a byte limit.
    */
   async captureStream(content: ReadableStream<Uint8Array>): Promise<ActionFileReference> {
+    this.#sweep();
     const handle = crypto.randomUUID();
     const startedAt = Date.now();
     const digest = new crypto.DigestStream("SHA-256");
     const hashing = digest.getWriter();
-    // Locked last, so a digest that cannot be set up leaves the source as it was given.
+    // Locked last, so a sweep or digest that cannot be set up leaves the source as it was given.
     const reader = content.getReader();
+    this.#streaming.add(handle);
     let size = 0;
     let chunks = 0;
     let chunk = new Uint8Array(ACTION_FILE_CHUNK_BYTES);
@@ -196,6 +297,7 @@ export class ActionFileStore {
       }
       throw error;
     } finally {
+      this.#streaming.delete(handle);
       reader.releaseLock();
     }
   }
@@ -289,20 +391,129 @@ export class ActionFileStore {
   }
 
   /**
-   * Deletes old allocations not referenced by a live action or another consumer-owned resource.
+   * Refuses, as a capture would and after the same sweep, unless `bytes` more fit now. An action of
+   * several files calls it with their total before capturing the first, so one that cannot fit
+   * whole captures nothing. It reserves nothing: a capture that follows can still be refused.
+   * @param bytes Bytes the captures to come need in all.
+   * @throws ActionFileLimitError When they do not fit.
+   */
+  ensureRoom(bytes: number): void {
+    if (!Number.isSafeInteger(bytes) || bytes < 0) {
+      throw new RangeError(`bytes must be a non-negative safe integer, got ${bytes}.`);
+    }
+    this.#sweep();
+    this.#totalWith(bytes);
+  }
+
+  /**
+   * Deletes old allocations not referenced by a live action or another consumer-owned resource,
+   * a streamed capture still being written included. A store given `liveHandles` does this
+   * before each capture and needs no call.
    * @param referencedHandles Handles that remain live.
    * @param createdBefore Delete unreferenced allocations created at or before this timestamp.
    */
   pruneUnreferenced(referencedHandles: ReadonlySet<string>, createdBefore: number): void {
+    for (const handle of this.#unreferenced(referencedHandles, createdBefore)) this.#delete(handle);
+  }
+
+  /** The handles of allocations created at or before `createdBefore` that `referenced` lacks. */
+  #unreferenced(referenced: ReadonlySet<string>, createdBefore: number): string[] {
+    // Collected before any is deleted, so nothing is deleted under the live list iterator.
     const orphaned: string[] = [];
+    for (const [handle, allocation] of this.#allocations()) {
+      if (allocation.createdAt <= createdBefore && !referenced.has(handle)) orphaned.push(handle);
+    }
+    return orphaned;
+  }
+
+  /** Every well-formed allocation, by handle. */
+  *#allocations(): Iterable<[string, ActionFileAllocation]> {
     for (const [key, value] of this.#storage.kv.list<unknown>({ prefix: this.#allocationPrefix })) {
       const handle = key.slice(this.#allocationPrefix.length);
-      if (validAllocation(value) && value.createdAt <= createdBefore &&
-          HANDLE_PATTERN.test(handle) && !referencedHandles.has(handle)) {
-        orphaned.push(handle);
+      if (HANDLE_PATTERN.test(handle) && validAllocation(value)) yield [handle, value];
+    }
+  }
+
+  /**
+   * Deletes the files no live record names once they are past the grace, sparing the captures
+   * this store is still streaming, and recounts the aggregate counter from what remains.
+   */
+  #sweep(): void {
+    if (this.#liveHandles) {
+      const spared = new Set([...this.#liveHandles(), ...this.#streaming]);
+      const orphaned = this.#unreferenced(spared, Date.now() - this.#orphanGraceMs);
+      for (const handle of orphaned) this.#delete(handle);
+    }
+    this.#storage.kv.put(this.#totalKey, this.#recount());
+  }
+
+  /** The bytes the allocations count, which is what the aggregate counter should hold. */
+  #recount(): number {
+    let total = 0;
+    for (const [, allocation] of this.#allocations()) total += allocation.size;
+    return total;
+  }
+
+  /** The aggregate counter, recounted when what is stored cannot be one. */
+  #held(): number {
+    const total = this.#storage.kv.get<unknown>(this.#totalKey);
+    return Number.isSafeInteger(total) && (total as number) >= 0 ? total as number : this.#recount();
+  }
+
+  /**
+   * The refusal of `requestedBytes` that pass the `limit` on one file or on them all, which names
+   * what holds the space and what frees it.
+   */
+  #refusal(requestedBytes: number, limit: "file" | "total"): ActionFileLimitError {
+    const limitBytes = limit === "file" ? this.#maxFileBytes : this.#maxTotalBytes;
+    const live = this.#liveHandles && new Set(this.#liveHandles());
+    const now = Date.now();
+    let heldBytes = 0;
+    let liveBytes = 0;
+    let freedAt = now;
+    for (const [handle, allocation] of this.#allocations()) {
+      heldBytes += allocation.size;
+      if (!live || live.has(handle)) {
+        liveBytes += allocation.size;
+      } else {
+        // A capture still streaming is dated from now: the sweep spares it until it ends.
+        const createdAt = this.#streaming.has(handle) ? now : allocation.createdAt;
+        freedAt = Math.max(freedAt, createdAt + this.#orphanGraceMs);
       }
     }
-    for (const handle of orphaned) this.#delete(handle);
+    const allowed = describeBytes(limitBytes);
+    const requested = describeBytes(requestedBytes);
+    let reason: ActionFileLimitReason;
+    let message: string;
+    if (requestedBytes > limitBytes) {
+      reason = "too-large";
+      message = limit === "file"
+        ? `Cannot retain a queued-action file larger than ${limitBytes} bytes.`
+        : `This action's files total ${requested}, more than the ${allowed} that queued actions ` +
+          "may hold at once. Send fewer or smaller files in one action.";
+    } else if (liveBytes + requestedBytes > limitBytes) {
+      reason = "pending-actions";
+      message = `Files of pending actions hold ${describeBytes(liveBytes)} of the ${allowed} that ` +
+        `queued actions may hold, so ${requested} more does not fit. Approve or reject pending ` +
+        "actions that carry files, then try again.";
+    } else {
+      reason = "unfinished-submissions";
+      message = `Files of submissions that did not finish hold ` +
+        `${describeBytes(heldBytes - liveBytes)} of the ${allowed} that queued actions may hold, ` +
+        `so ${requested} more does not fit. That space is released by ` +
+        `${new Date(freedAt).toISOString()}; try again then.`;
+    }
+    const details = { reason, heldBytes, liveBytes, requestedBytes, limitBytes };
+    // Space only the sweep can free should never be what refuses a file: something captured and
+    // let go without deleting. The other two are the user's to resolve.
+    if (reason === "unfinished-submissions") {
+      this.#logger.error("unfinished submissions hold the room a queued-action file needed", {
+        event: "action-files.refused", ...details,
+      });
+    } else {
+      this.#logger.warn("refused a queued-action file", { event: "action-files.refused", ...details });
+    }
+    return new ActionFileLimitError(message, details);
   }
 
   #manifestKey(handle: string): string {
@@ -322,24 +533,14 @@ export class ActionFileStore {
   }
 
   #refuseOver(size: number): void {
-    if (size > this.#maxFileBytes) {
-      throw new Error(
-        `Cannot retain a queued-action file larger than ${this.#maxFileBytes} bytes.`);
-    }
+    if (size > this.#maxFileBytes) throw this.#refusal(size, "file");
   }
 
   /** The aggregate counter once `size` more bytes count, refusing what would pass the limit. */
   #totalWith(size: number): number {
-    const total = this.#storage.kv.get<unknown>(this.#totalKey) ?? 0;
-    if (!Number.isSafeInteger(total) || (total as number) < 0) {
-      throw new Error("Stored queued-action file accounting is invalid.");
-    }
-    if ((total as number) + size > this.#maxTotalBytes) {
-      throw new Error(
-        "Queued-action files exceed the safe aggregate storage limit. " +
-        "Resolve existing actions before adding another.");
-    }
-    return (total as number) + size;
+    const total = this.#held() + size;
+    if (total > this.#maxTotalBytes) throw this.#refusal(size, "total");
+    return total;
   }
 
   /** The manifest of a whole capture, which `file` must agree with. */
@@ -418,7 +619,7 @@ export class ActionFileStore {
       this.#storage.kv.delete(this.#allocationKey(handle));
 
       // The allocation record is the accounting unit: without one, nothing was ever counted. A
-      // counter that is already invalid is left as is, so a capture keeps failing closed on it.
+      // counter that is already invalid is left for the next capture to recount.
       const total = this.#storage.kv.get<unknown>(this.#totalKey);
       if (validAllocation(allocation) && Number.isSafeInteger(total) && (total as number) >= 0) {
         this.#storage.kv.put(this.#totalKey, Math.max(0, (total as number) - allocation.size));
@@ -451,6 +652,14 @@ function validAllocation(value: unknown): value is ActionFileAllocation {
   return allocation.version === 1 &&
     Number.isSafeInteger(allocation.size) && allocation.size >= 0 && validChunkCount(allocation) &&
     Number.isSafeInteger(allocation.createdAt) && allocation.createdAt >= 0;
+}
+
+/** A byte count in the largest binary unit that keeps it at least one. */
+function describeBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+  return bytes < 1024 * 1024
+    ? `${(bytes / 1024).toFixed(1)} KiB`
+    : `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 function hex(digest: ArrayBuffer): string {
