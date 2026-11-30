@@ -18,7 +18,7 @@ import {
   gmailAttachmentInputToOutbound, normalizeGmailAttachmentInput,
   normalizeContentId, normalizeEmailRecipients, normalizeMessageIdHeader, normalizeReferencesHeader,
   normalizeTextBody, parseGmailDraft, parseGmailDraftAttachments, parseLegacyGmailDraft,
-  parseGmailMessageMetadata, GmailThreadMetadataRaw,
+  parseGmailMessageMetadata, parseMimeMessage, GmailThreadMetadataRaw,
   shouldIncludeSpamTrash, summarizeGmailThread,
 } from "./google-api";
 import type {
@@ -4762,9 +4762,14 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     const {message} = await answered(signal => api.getDraft(providerId, signal));
     assertSafeDraftSize(message);
     // Parsed for its parts alone: a header another mail client added keeps the draft from being
-    // rewritten, not from being read. A part is the upload only with the upload's digest.
-    for (const part of await parseGmailDraftAttachments(message)) {
-      const bytes = Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0));
+    // rewritten, not from being read. A part is the upload only with the upload's digest, so where
+    // the exact parse cannot take the draft's parts apart, a lenient one's parts are tried.
+    const parts = await parseGmailDraftAttachments(message).then(
+      exact => exact.map(part =>
+        Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0))),
+      async () => (await parseMimeMessage(message.raw)).attachments.map(({content}) =>
+        typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)));
+    for (const bytes of parts) {
       if (await digestBytes(bytes) === attachment.contentDigest) return bytes.buffer as ArrayBuffer;
     }
     throw new Error("This draft attachment is no longer available.");
