@@ -1,10 +1,12 @@
 name: Bonk PR Review
 
+# Serspace fork: trigger removed. Job-level repository guards keep the upstream jobs from
+# doing work here, but a trigger still CREATES a run on the fork, and unprompted runs are what
+# makes GitHub disable Actions fork-wide. Keep `workflow_dispatch` only. See
+# docs/fork-automation.md.
+# Upstream: `pull_request` [opened, synchronize, unlabeled] and `issue_comment` [created].
 on:
-  pull_request:
-    types: [opened, synchronize, unlabeled]
-  issue_comment:
-    types: [created]
+  workflow_dispatch:
 
 jobs:
   # Break-glass invariants:

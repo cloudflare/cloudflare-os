@@ -1,19 +1,30 @@
 # Serspace fork automation
 
-The fork keeps upstream workflows for easier syncing, but Cloudflare-specific jobs run only
-when `github.repository == 'cloudflare/cloudflare-os'`. Skipped jobs are intentional, not
-passing substitutes for checks that actually ran.
+The fork keeps upstream workflows for easier syncing, but holds them back in two layers, because
+they stop different things:
 
-| Workflows | Fork policy |
-| --- | --- |
-| `ci.yml` | Keep lint, build, types and tests on pull requests and pushes to `serspace` and `main`. |
-| `label-pr.yml` | Keep generic changed-area labels. |
-| `github-contract.yml` | Keep optional contract tests; actual tests require an explicitly configured disposable repository and token. |
-| `contribution-policy.yml` | Upstream-only contributor administration. |
-| `bonk.yml`, `bonk-pr.yml` | Upstream-only review service and gateway configuration. |
-| `preview.yml` | Upstream-only deployment infrastructure. |
-| `workshop-evals.yml`, `workshop-evals-pr.yml` | Upstream-only paid inference and reporting. |
-| `sync-upstream.yml` | Fork-only triggered rebase of the serspace patch stack onto upstream main. |
+1. **Triggers (`on:`) decide whether a run is created.** The fork's copy of an upstream-only
+   workflow is narrowed to `workflow_dispatch`, so nothing on this fork can start one. No workflow
+   in the fork is scheduled at all. This is the layer GitHub's fork heuristic reads — see
+   [When GitHub disables the fork's Actions](#when-github-disables-the-forks-actions).
+2. **Job guards (`if:`) decide whether a created run does any work.** Cloudflare-specific jobs run
+   only when `github.repository == 'cloudflare/cloudflare-os'`. Skipped jobs are intentional, not
+   passing substitutes for checks that actually ran.
+
+Both are committed files, so both survive a sync and a re-fork. `scripts/fork-workflows.test.ts`
+enforces both.
+
+| Workflows | Fork policy | Fork triggers |
+| --- | --- | --- |
+| `ci.yml` | Keep lint, build, types and tests on pull requests and pushes to `serspace` and `main`. | As upstream, plus `serspace`, `sync/cloudflare-*` and `workflow_dispatch`. |
+| `label-pr.yml` | Keep generic changed-area labels. | As upstream (`pull_request_target`). |
+| `github-contract.yml` | Keep optional contract tests; actual tests require an explicitly configured disposable repository and token. | `workflow_dispatch` only — upstream's weekly cron is dropped. |
+| `contribution-policy.yml` | Upstream-only contributor administration. | `workflow_dispatch` only. |
+| `bonk.yml`, `bonk-pr.yml` | Upstream-only review service and gateway configuration. | `workflow_dispatch` only. |
+| `preview.yml` | Upstream-only deployment infrastructure. | `workflow_dispatch` only — upstream's nightly sweep cron is dropped. |
+| `workshop-evals.yml` | Upstream-only paid inference and reporting. | `workflow_dispatch` only (as upstream). |
+| `workshop-evals-pr.yml` | Upstream-only paid inference and reporting. | **As upstream.** Reviewed exception: its two duplicated `paths:` lists move whenever upstream adds an eval-relevant source path, and rewriting them here would conflict on every sync for a list the fork does not care about. Reachable only by a fork pull request touching those paths; every job carries the guard. |
+| `sync-upstream.yml` | Fork-only triggered rebase of the serspace patch stack onto upstream main. | `workflow_dispatch` only, guarded to `serspace-org/cloudflare-os`. |
 
 ## The patch-stack invariant
 
@@ -198,24 +209,81 @@ node --test scripts/sync-upstream.test.ts
 1. Start from the current remote `serspace` and rebase it onto upstream `main`. The result must
    have `upstream/main` as an ancestor and contain no merge commits.
 2. Preserve every upstream-only job's repository guard, including cleanup and bypass jobs.
-3. Classify new workflows in `scripts/fork-workflows.test.ts`. New deployment, review or paid
-   evaluation automation must not run in the fork without an explicit configuration decision.
+3. Classify new workflows in `scripts/fork-workflows.test.ts`, and narrow their `on:` triggers in
+   the fork's copy. New deployment, review or paid evaluation automation must not run in the fork
+   without an explicit configuration decision. A new cron is never acceptable in the fork's copy.
+   An upstream change that re-adds a dropped trigger arrives as a rebase conflict in the `on:`
+   block; resolve it by keeping the fork's narrowed version, not upstream's.
 4. Run `node --test scripts/fork-workflows.test.ts`, `pnpm lint`, and workspace tests. Do not
    disable quality checks or weaken assertions to obtain a green sync.
 5. Review GitHub CI results and keep validation failures visible in the PR.
 
-The regression test runs in the normal scripts test task and therefore in GitHub's quality CI.
-It detects unclassified workflows, missing job guards and top-level ORs that bypass the guards.
-It reads job-level `if:` conditions only — not `on:` triggers or step conditions — so a guarded
-job that gains a side effect in a step is the reviewer's problem, not the test's. This prevents
-accidental reintroduction from passing CI; it cannot prevent an administrator from deliberately
-bypassing CI or changing workflow settings.
+The regression test runs in the normal scripts test task (the `other packages` CI leg) and
+therefore in GitHub's quality CI. It detects unclassified workflows, missing job guards, top-level
+ORs that bypass the guards, any `schedule:` trigger anywhere in the fork, and any upstream-only
+workflow that has gained a trigger the fork can reach. It does not read step conditions, so a
+guarded job that gains a side effect in a step is the reviewer's problem, not the test's. This
+prevents accidental reintroduction from passing CI; it cannot prevent an administrator from
+deliberately bypassing CI or changing workflow settings.
+
+## When GitHub disables the fork's Actions
+
+GitHub has disabled Actions on this fork twice, showing *"Workflows on this fork have been
+disabled — GitHub disabled workflows on this forked repository to reduce the amount of compute
+that is wasted."* The second time stopped every run from 2026-11-25 to 2026-11-30, `sync-upstream`
+included.
+
+The cause was inherited crons, which are the only triggers that fire with nobody asking:
+
+| Workflow | Cron | Runs on this fork |
+| --- | --- | --- |
+| `preview.yml` | `37 4 * * *` (nightly) | Six runs, 2026-10-22 to 2026-10-28, each `skipped`, until it was disabled by hand. |
+| `github-contract.yml` | `23 5 * * 1` (weekly) | `success` on 2026-10-26, 11-09, 11-16 and 11-23 — still armed when Actions were disabled. |
+
+A job guard does not help here: `skipped` is what those `Preview` runs reported, and the run was
+still created. GitHub counts runs, not minutes. Per [GitHub's
+documentation](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows),
+scheduled workflows are disabled by default when a public repository is forked, and are disabled
+again after 60 days without repository activity.
+
+Both crons are now dropped from the fork's copies and the test forbids reintroducing one, so there
+is nothing left on this fork that can start a run unprompted. Re-enabling the repository switch
+does not re-arm schedules — which is the wanted behaviour here, since the fork has none.
+
+### Recovery
+
+Re-enabling is a one-time action once the trigger narrowing is on `serspace`:
+
+1. Actions tab → **I understand my workflows, go ahead and re-enable them**.
+2. Confirm the per-workflow states, which the fork-wide switch does not restore:
+
+   ```sh
+   gh api repos/serspace-org/cloudflare-os/actions/workflows \
+     --jq '.workflows[] | "\(.state)\t\(.path)"'
+   ```
+
+   `ci.yml`, `label-pr.yml`, `github-contract.yml` and `sync-upstream.yml` should be `active`;
+   the upstream-only workflows stay `disabled_manually` (`gh workflow disable <file> --repo
+   serspace-org/cloudflare-os`). Note that bare `gh` targets `cloudflare/cloudflare-os` — always
+   pass `--repo`.
+3. Check what the blackout hid: no commit can have reached `serspace` with a green CI run it never
+   got.
+
+   ```sh
+   gh api "repos/serspace-org/cloudflare-os/actions/runs?event=schedule&per_page=100" \
+     --jq '.total_count'
+   ```
+
+   That count must stop increasing. If it grows, a cron came back in a sync — find it with
+   `node --test scripts/fork-workflows.test.ts`.
 
 ## Repository settings
 
-A guard in a committed file is the first layer. Disabling the upstream-only workflows in the
-Actions UI is the second, and it is not controlled by these files — it also holds when an
-upstream change rewrites a guard. Keep both.
+Narrowed triggers and job guards are committed files and survive everything. Disabling the
+upstream-only workflows in the Actions UI is a further layer that holds even when an upstream
+change rewrites a guard — but it is repository state, not a file, so it does **not** survive a
+re-fork and did not stop GitHub from disabling Actions fork-wide. Keep it as belt-and-braces; do
+not treat it as the fix.
 
 A `pull_request_target` job runs the trusted base-branch revision, so a guard added in a pull
 request does not govern that pull request's own run; it takes effect once it reaches the base

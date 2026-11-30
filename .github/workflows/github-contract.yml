@@ -10,9 +10,14 @@
 # run. Each run leaves closed issues and pull requests behind.
 name: GitHub contract
 
+# Serspace fork: trigger removed. Job-level repository guards keep the upstream jobs from
+# doing work here, but a trigger still CREATES a run on the fork, and unprompted runs are what
+# makes GitHub disable Actions fork-wide. Keep `workflow_dispatch` only. See
+# docs/fork-automation.md.
+# Upstream runs this weekly (`cron: "23 5 * * 1"`). The fork keeps the workflow dispatchable --
+# it is a shared check -- but not scheduled: it has no contract repository configured, so the
+# weekly run did nothing here beyond counting against the fork.
 on:
-  schedule:
-    - cron: "23 5 * * 1"
   workflow_dispatch:
 
 permissions:

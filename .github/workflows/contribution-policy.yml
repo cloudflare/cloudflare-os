@@ -1,8 +1,13 @@
 name: Contribution policy
 
+# Serspace fork: trigger removed. Job-level repository guards keep the upstream jobs from
+# doing work here, but a trigger still CREATES a run on the fork, and unprompted runs are what
+# makes GitHub disable Actions fork-wide. Keep `workflow_dispatch` only. See
+# docs/fork-automation.md.
+# Upstream: `pull_request_target` on the pull request lifecycle. Contributor administration is
+# upstream's; on the fork it only started runs that immediately skipped.
 on:
-  pull_request_target:
-    types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft, labeled, unlabeled]
+  workflow_dispatch:
 
 permissions: {}
 

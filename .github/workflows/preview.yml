@@ -31,13 +31,14 @@ name: Preview
 # The setup-vp `cache: true` below is deliberate and is not a poisoning path: a fork PR's Actions
 # cache is scoped to `refs/pull/<n>/merge` and cannot be read from another PR or from `main`.
 
+# Serspace fork: trigger removed. Job-level repository guards keep the upstream jobs from
+# doing work here, but a trigger still CREATES a run on the fork, and unprompted runs are what
+# makes GitHub disable Actions fork-wide. Keep `workflow_dispatch` only. See
+# docs/fork-automation.md.
+# Upstream also carries `pull_request` and a nightly `schedule` (the sweep that stops abandoned
+# previews from leaking a KV pair and an R2 bucket each). Neither belongs on a fork that deploys
+# nothing: the nightly cron ran here six times in October before it was switched off by hand.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, closed]
-  schedule:
-    # Nightly, off the hour. GitHub has no equivalent of GitLab's `environment.auto_stop_in`, so
-    # this is what stops abandoned previews from leaking a KV pair and an R2 bucket each.
-    - cron: "37 4 * * *"
   workflow_dispatch:
 
 # Escalated per job. The preview jobs need no write scope at all beyond the sticky comment.
