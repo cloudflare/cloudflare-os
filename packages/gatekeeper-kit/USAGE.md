@@ -694,7 +694,10 @@ needs the bytes after the action is gone reads them back from the provider.
 
 Pass the store `liveHandles`, which returns every handle those records name: the files of
 `journal.listUnsettled()`, not of `listPending()`, which leaves out staged and failed records
-whose files are still theirs, plus those of the records `retainApplied: true` keeps. Each capture
+whose files are still theirs, plus those of the records `retainApplied: true` keeps. A record an
+earlier activation left staged is not unsettled: nothing is carrying its submission, the journal
+cannot learn whether the overseer received it, and its files are let go as a failed submission's
+are, so an action approved after that fails and is rejected. Each capture
 then first deletes the files none of them names once they are older than `orphanGraceMs`, one
 hour unless set, sparing the captures the store is still streaming; the grace is what protects a
 capture whose `submit` has not landed yet, so it must outlast the slowest one. The capture also
@@ -719,10 +722,12 @@ unchanged: it says which of three things happened, and each asks for something d
 | --- | --- | --- |
 | `"pending-actions"` | Files of records the user can resolve. | The user approves or rejects some. |
 | `"too-large"` | Nothing: the file passes `maxFileBytes`, or the bytes asked of `ensureRoom()` pass `maxTotalBytes`. | A smaller file, or fewer files in one action. |
-| `"unfinished-submissions"` | Files no live record names, younger than the grace. | The sweep, by the time the message states. It is logged as an error: a store gets there through captures abandoned without a `delete`. |
+| `"unfinished-submissions"` | Files no live record names: those of captures still streaming, or older ones younger than the grace. | The captures ending, or the sweep by the time the message states. The second is logged as an error: a store gets there through captures abandoned without a `delete`. |
 
 For an action of several files, call `ensureRoom(total)` before the first capture, so one that
-cannot fit whole is refused before it stores anything. It reserves nothing.
+cannot fit whole is refused before it stores anything. It reserves nothing, and it counts every
+byte as new: files whose bytes the store already holds would need no room, so a total that
+includes them can be refused where the captures themselves would fit.
 
 A store without `liveHandles` takes every file for a live one and deletes nothing unasked. Its
 consumer sweeps with `pruneUnreferenced(referenced, createdBefore)` before a new capture, passing

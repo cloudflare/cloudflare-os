@@ -222,15 +222,71 @@ describe("ActionFileStore streams", () => {
         .catch((error: unknown) => error);
 
       expect(refusal).toBeInstanceOf(ActionFileLimitError);
+      // The stream is refused as all it had read; the chunk it had stored is not among the held.
       expect(refusal).toMatchObject({
-        reason: "pending-actions", heldBytes: 2 * CHUNK, liveBytes: 2 * CHUNK,
-        requestedBytes: CHUNK, limitBytes: 2 * CHUNK,
+        reason: "pending-actions", heldBytes: CHUNK, liveBytes: CHUNK,
+        requestedBytes: 2 * CHUNK, limitBytes: 2 * CHUNK,
       });
       expect(warned).toHaveBeenCalledTimes(1);
       expect(fileKeys(storage)).toEqual(keptKeys);
       expect(storage.kv.get(TOTAL_KEY)).toBe(CHUNK);
       expect(bytesEqual(await store.read(kept), bytes(CHUNK))).toBe(true);
     }, { maxFileBytes: 2 * CHUNK, maxTotalBytes: 2 * CHUNK });
+  });
+
+  it("blames pending actions, not its own stored chunks, for a stream a live file leaves no room for", async () => {
+    await withStore(async (store, storage) => {
+      const live = new Set<string>();
+      const tracked = new ActionFileStore(storage, {
+        ...OPTIONS, maxFileBytes: 2 * CHUNK, maxTotalBytes: 2 * CHUNK, liveHandles: () => live,
+      });
+      live.add((await tracked.capture(bytes(CHUNK))).handle);
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const errored = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const refusal = await tracked.captureStream(source(bytes(2 * CHUNK), CHUNK))
+        .catch((error: unknown) => error);
+
+      expect(refusal).toMatchObject({
+        reason: "pending-actions", heldBytes: CHUNK, liveBytes: CHUNK, requestedBytes: 2 * CHUNK,
+      });
+      expect((refusal as Error).message).toMatch(/Approve or reject pending actions/);
+      expect(warned).toHaveBeenCalledTimes(1);
+      expect(errored).not.toHaveBeenCalled();
+      void store;
+    });
+  });
+
+  it("says a capture still streaming holds the room, with no time by which it is released", async () => {
+    await withStore(async (store, storage) => {
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const errored = vi.spyOn(console, "error").mockImplementation(() => {});
+      let refusal: unknown;
+      // Asked for while the stream has stored its first chunk and not yet ended.
+      const slow = source(bytes(2 * CHUNK), CHUNK, {
+        onPull: piece => {
+          if (piece !== 1) return;
+          try {
+            store.ensureRoom(2 * CHUNK);
+          } catch (error) {
+            refusal = error;
+          }
+        },
+      });
+
+      await store.captureStream(slow);
+
+      expect(refusal).toBeInstanceOf(ActionFileLimitError);
+      expect(refusal).toMatchObject({
+        reason: "unfinished-submissions", heldBytes: CHUNK, liveBytes: 0, requestedBytes: 2 * CHUNK,
+      });
+      expect((refusal as Error).message).toBe(
+        "Files still being captured hold 1.0 MiB of the 2.0 MiB that queued actions may hold, so " +
+        "2.0 MiB more does not fit. Try again once those submissions have finished.");
+      expect(warned).toHaveBeenCalledTimes(1);
+      expect(errored).not.toHaveBeenCalled();
+      void storage;
+    }, { maxFileBytes: 2 * CHUNK, maxTotalBytes: 2 * CHUNK, liveHandles: () => [] });
   });
 
   it("spares, in its sweep, a capture it is still streaming, however old", async () => {

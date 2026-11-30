@@ -564,24 +564,61 @@ describe("ActionFileStore", () => {
   });
 
   describe("a version-1 file", () => {
-    it("is refused as obsolete, and loses its chunks to the first sweep", async () => {
+    it("is read as it was, by the reference its records were written with", async () => {
       const { store, kv } = actionFiles();
       const file = seedVersion1(kv);
 
-      await expect(store.read(file)).rejects.toThrow(/obsolete file reference. Reject and resubmit/);
+      expect(await store.read(file)).toEqual(Uint8Array.from([1, 2, 3]));
+
+      // Its records now name a content under its own handle, over the chunk where it was.
+      expect(kv.get(`test:file:${file.handle}:manifest`)).toEqual(
+        { ...file, version: 2, chunks: 1, content: file.handle });
+      expect(kv.get(`test:allocation:${file.handle}`)).toEqual(
+        { version: 2, content: file.handle, createdAt: 1 });
+      expect(chunkKeys(kv, file)).toEqual([`test:file:${file.handle}:chunk:0000`]);
+    });
+
+    it("stays counted, survives a sweep while a live record names it, and is what the same bytes hold", async () => {
+      const live = new Set<string>();
+      const { store, kv } = actionFiles({ liveHandles: () => live });
+      const file = seedVersion1(kv);
+      live.add(file.handle);
+      // Wrong before the first sweep, which recounts it from the file itself.
+      kv.put("test:allocation:totalBytes", 0);
+
       const current = await store.capture(Uint8Array.from([1, 2, 3]));
 
-      expect(kv.keys().filter(key => key.includes(file.handle))).toEqual([
-        `test:allocation:${file.handle}`, `test:file:${file.handle}:manifest`,
-      ]);
-      await expect(store.read(file)).rejects.toThrow(/obsolete file reference. Reject and resubmit/);
-      // The same bytes, stored under the current layout, are a file of their own.
-      expect(current.digest).toBe(file.digest);
-      expect(await store.read(current)).toEqual(Uint8Array.from([1, 2, 3]));
       expect(kv.get("test:allocation:totalBytes")).toBe(3);
-
+      expect(await store.read(file)).toEqual(Uint8Array.from([1, 2, 3]));
+      expect(chunkKeys(kv, current)).toEqual([]);
       store.delete(file);
+      // The bytes go with the last handle that holds them.
+      expect(await store.read(current)).toEqual(Uint8Array.from([1, 2, 3]));
       store.delete(current);
+      expectActionFilesQuiescent(kv.list({ prefix: "" }), OPTIONS);
+    });
+
+    it("is deleted by the sweep once nothing live names it, as any file is", async () => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(1 + HOUR);
+      const { store, kv } = actionFiles({ liveHandles: () => [] });
+      seedVersion1(kv);
+
+      store.ensureRoom(0);
+
+      expectActionFilesQuiescent(kv.list({ prefix: "" }), OPTIONS);
+      now.mockRestore();
+    });
+
+    it("that a capture cut short left is counted, never read, and deleted whole", async () => {
+      const { store, kv } = actionFiles();
+      const file = seedVersion1(kv);
+      kv.delete(`test:file:${file.handle}:manifest`);
+
+      store.ensureRoom(0);
+
+      expect(kv.get("test:allocation:totalBytes")).toBe(3);
+      await expect(store.read(file)).rejects.toThrow(/incomplete or corrupted/);
+      store.delete(file);
       expectActionFilesQuiescent(kv.list({ prefix: "" }), OPTIONS);
     });
 

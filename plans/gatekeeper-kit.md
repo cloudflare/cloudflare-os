@@ -1004,8 +1004,9 @@ export class ActionJournal<A> {
   isRetained(id: number): boolean;          // tier membership — trustworthy where open consumer states are not
   listPending(): JournalEntry<A>[];         // "pending" + "claimed", ascending id; feeds createSimulationView
   listUndecided(): JournalEntry<A>[];       // "pending" only — what a decision may still retire
-  listUnsettled(): JournalEntry<A>[];       // every state short of applied — whose staging artifacts
-                                            // are still theirs; feeds `liveHandles` (§4.17)
+  listUnsettled(): JournalEntry<A>[];       // every state short of applied, less the records an earlier
+                                            // activation left staged — whose staging artifacts are
+                                            // still theirs; feeds `liveHandles` (§4.17)
 }
 export type ActionSubmitter =                           // the surface staging needs; `gate.actions`
   Pick<RpcStub<ApprovalQueue>, "submitAction">;         // (§4.7) and a full stub both satisfy it
@@ -2241,8 +2242,9 @@ digest up first; a stream learns its digest at its end, joins the index then, an
 chunks if the bytes are already there. A content is named by the handle whose capture stored it,
 so a file nothing else shares keeps the chunk keys it always had, and it outlives that handle
 while another holds it. A handle still has one owner and is deleted unconditionally. Records
-carry `version: 2`; a version-1 file is refused as obsolete and its chunks deleted by the first
-sweep, the decision being that a pending action caught by the change is rejected and resubmitted.
+carry `version: 2`. A version-1 file kept its chunks under its own handle, which is where a content
+named by that handle keeps them, so the store rewrites its three records in place the first time
+it sweeps or is asked for the file: the reference a pending action holds stays good.
 
 `maxTotalBytes` is sized from the records that may hold files, not from one file: it must admit
 the largest action the gatekeeper accepts, and above that the pending actions a user ordinarily
