@@ -18,6 +18,7 @@ import { EmptyState } from './components/EmptyState'
 import {
   BindingCardData,
   BlueprintBindingCard,
+  inBlueprints,
   loadBindingCardData,
 } from './components/BlueprintBindingCard'
 import { reportIssue } from './errorReporting'
@@ -611,6 +612,10 @@ function BlueprintAnnotationModal({
               <div className="text-[13px] text-kumo-subtle">{loadError}</div>
             ) : !data ? (
               <div className="py-2 text-center text-[13px] text-kumo-subtle">Loading...</div>
+            ) : !inBlueprints(data.creationSpec) ? (
+              <div className="text-[13px] text-kumo-subtle">
+                Blueprints leave this connection out, so it has no blueprint settings.
+              </div>
             ) : (
               <>
                 <BlueprintBindingCard
@@ -640,7 +645,7 @@ function BlueprintAnnotationModal({
               <WorkshopButton
                 tone="primary"
                 onClick={handleSave}
-                disabled={saving || !data}
+                disabled={saving || !data || !inBlueprints(data.creationSpec)}
               >
                 {saving ? 'Saving...' : 'Save'}
               </WorkshopButton>
