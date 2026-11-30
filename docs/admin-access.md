@@ -504,7 +504,9 @@ carry `via: "gatekeeper"`, the owner as the admin, and a reason the Workshop wri
 workspace that holds the connection (`auditReason()`). The agent's own reason, and anything else it
 writes, stays in that workspace's observations: the log is every admin's to read, and the
 agent's text could carry what the workspace has read. For the same reason a view's commit
-arguments must be commit ids. The records do not say which chat the call came from. Listings of users and workspaces, settings and the audit log itself leave no audit
+arguments must be commit ids, and an `inspectUser()` refused before it reached an account records
+`UNRESOLVED_GATEKEEPER_USER_ID` as its target rather than the id the agent gave. The agent's
+reason is still held to the Admin API's rules (`validateAdminAccessReason()`). The records do not say which chat the call came from. Listings of users and workspaces, settings and the audit log itself leave no audit
 record, as for any admin: their only trace is the observation in the activity of the workspace
 that called.
 

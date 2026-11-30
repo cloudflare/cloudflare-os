@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import {
-  ADMIN_ACCESS_ERROR_CODES, DEFAULT_ADMIN_VIEW_LIFETIME_SECONDS, createAdminAccessError,
-  getAdminAccessErrorCode,
+  ADMIN_ACCESS_ERROR_CODES, DEFAULT_ADMIN_VIEW_LIFETIME_SECONDS, UNRESOLVED_GATEKEEPER_USER_ID,
+  createAdminAccessError, getAdminAccessErrorCode,
   type AdminAccessRecord, type AdminUserAccessRecord, type AdminVia,
 } from "@gadgets/workshop-shared/api";
 import { AdminApiImpl } from "../src/admin-settings.js";
@@ -331,6 +331,17 @@ describe("AdminApiImpl.inspectUser", () => {
       await rejection(mint().inspectUser("No Such User", REASON));
       const [record] = callsTo("audit", "append")[0]!.args as [AdminUserAccessRecord];
       expect(record.userId).toBe("No Such User");
+    });
+
+    it("names no id an agent gave through the admin connection: it was never resolved", async () => {
+      const { mint, callsTo } = deployment(setup);
+      expect(getAdminAccessErrorCode(await rejection(
+          mint(ADMIN, "gatekeeper").inspectUser("Whatever an agent wrote", REASON))))
+          .toBe(ADMIN_ACCESS_ERROR_CODES.accessOff);
+      const [record] = callsTo("audit", "append")[0]!.args as [AdminUserAccessRecord];
+      expect(record).toMatchObject(
+          { userId: UNRESOLVED_GATEKEEPER_USER_ID, via: "gatekeeper",
+            refused: ADMIN_ACCESS_ERROR_CODES.accessOff });
     });
 
     it("fails with the audit log's own error when the refusal cannot be recorded", async () => {

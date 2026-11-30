@@ -1751,6 +1751,14 @@ export type DeploymentUpdateStatus = {
  */
 export type AdminVia = "api" | "cli" | "gatekeeper";
 
+/**
+ * The AdminUserAccessRecord.userId of an inspectUser() refused before it reached an account, when
+ * the open came through the admin connection: the id an agent gave was never resolved, and the
+ * audit log, which every admin reads, carries no text an agent wrote. No canonical user id has
+ * parentheses or spaces.
+ */
+export const UNRESOLVED_GATEKEEPER_USER_ID = "(unresolved, through the admin connection)";
+
 /** How many records one page of an admin listing (AdminApi.listUsers(), listWorkspaces(),
  * listAdminAudit()) holds when the caller gives no `limit`. */
 export const ADMIN_LIST_DEFAULT_LIMIT = 50;
@@ -2031,7 +2039,9 @@ export type AdminUserAccessRecord = Pick<AdminAccessRecord,
   /** The user whose account the call was made into, by canonical user id, kept as
    * AdminAccessRecord.workspaceOwner keeps an owner: whole while at most
    * MAX_ADMIN_AUDIT_ARG_LENGTH characters, else its start, "…#" and a digest of the whole id. For
-   * an open refused before it reached the account, the id the admin gave, kept the same way. */
+   * an open refused before it reached the account, the id the admin gave, kept the same way, or
+   * UNRESOLVED_GATEKEEPER_USER_ID when the open came through the admin connection (`via`
+   * "gatekeeper"), whose agent's text the log must not carry. */
   userId: string;
   /** "inspectUser" for the open, else the view method called. */
   method: AdminUserMethod;

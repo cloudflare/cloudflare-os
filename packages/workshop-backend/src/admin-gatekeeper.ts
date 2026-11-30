@@ -30,6 +30,7 @@ import {
 import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
+import { validateAdminAccessReason } from "./admin-access.js";
 import { AdminApiImpl } from "./admin-settings.js";
 import { isDeploymentAdmin } from "./auth/config.js";
 import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
@@ -260,8 +261,10 @@ class AdminReads extends RpcTarget implements AdminBinding {
         args: {Options: options}}, () => this.#api.listWorkspaces(options));
   }
 
+  // The agent's reason is held to the Admin API's rules, and recorded in the workspace only.
   async inspectWorkspace(workspaceId: string, reason: string, options?: AdminInspectOptions)
       : Promise<RpcStub<AdminWorkspaceView>> {
+    reason = validateAdminAccessReason(reason);
     let view = await this.#reads.read({title: "Open an admin view of a workspace",
         intro: "Open a read-only admin view of a workspace, recorded in the deployment's audit log.",
         args: {Workspace: workspaceId, Reason: reason, Options: options}},
@@ -273,6 +276,7 @@ class AdminReads extends RpcTarget implements AdminBinding {
 
   async inspectUser(userId: string, reason: string, options?: AdminInspectOptions)
       : Promise<RpcStub<AdminUserView>> {
+    reason = validateAdminAccessReason(reason);
     let view = await this.#reads.read({title: "Open an admin view of a user's account",
         intro: "Open a read-only admin view of a user's account, recorded in the deployment's " +
             "audit log.",

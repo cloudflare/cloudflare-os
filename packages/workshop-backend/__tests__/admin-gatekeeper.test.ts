@@ -291,6 +291,18 @@ describe("what a session hands the audit log", () => {
         .toEqual(["Whatever an agent writes here", "Or here"]);
   }));
 
+  it("holds the agent's reason to the Admin API's rules, and records it trimmed in the workspace",
+      () => withSession(async ({session, queue, api}) => {
+    for (let reason of ["", "   ", "x".repeat(501)]) {
+      expect(await rejection(session.inspectWorkspace("workspace-1", reason))).toBeInstanceOf(TypeError);
+      expect(await rejection(session.inspectUser("user-1", reason))).toBeInstanceOf(TypeError);
+    }
+    expect(api.calls).toEqual([]);
+    await session.inspectUser("user-1", "  Looking into a report  ");
+    expect(queue.observations[0]!.fields?.find(field => field.label === "Reason")?.value)
+        .toBe("Looking into a report");
+  }));
+
   it("is never a commit argument that is no commit id", () =>
       withSession(async ({session, queue, views}) => {
     using view = await session.inspectWorkspace("workspace-1", "a check") as Callable;
