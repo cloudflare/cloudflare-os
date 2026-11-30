@@ -163,6 +163,39 @@ describe("a connection made in a member's session", () => {
   }));
 });
 
+describe("the admin connection", () => {
+  // The pool's ADMINS names neither member, so each case says who is a deployment admin.
+  function admins(impl: any, ...profileIds: string[]): void {
+    impl.env = { ...impl.env, ADMINS: profileIds };
+  }
+  const ONLY_ADMIN_OWNER =
+      "Only a workspace owner who is a deployment admin can add the admin connection.";
+
+  it("is made in the owner's session while the owner is a deployment admin", () =>
+      withClient(OWNER_USER_ID, async (impl, client) => {
+    admins(impl, OWNER.id);
+    await client.newAdminGatekeeper();
+
+    expect(onlyRecord(impl)).toMatchObject({ creationSpec: { type: "admin" }, createdBy: OWNER });
+  }));
+
+  it("is refused to an owner who is no deployment admin", () =>
+      withClient(OWNER_USER_ID, async (impl, client) => {
+    admins(impl, COLLABORATOR.id);
+    await expect(client.newAdminGatekeeper()).rejects.toThrow(ONLY_ADMIN_OWNER);
+
+    expect([...impl.storage.gatekeepers.list()]).toEqual([]);
+  }));
+
+  it("is refused to a collaborator, though they are a deployment admin", () =>
+      withClient(COLLABORATOR_USER_ID, async (impl, client) => {
+    admins(impl, COLLABORATOR.id, OWNER.id);
+    await expect(client.newAdminGatekeeper()).rejects.toThrow(ONLY_ADMIN_OWNER);
+
+    expect([...impl.storage.gatekeepers.list()]).toEqual([]);
+  }));
+});
+
 describe("a member's session in the live-session counts", () => {
   it("does not count the owner's", () => withClient(OWNER_USER_ID, async impl => {
     expect(impl.liveSessionCounts()).toStrictEqual({ build: 0, use: 0 });

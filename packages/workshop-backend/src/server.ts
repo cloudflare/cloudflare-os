@@ -88,6 +88,9 @@ export { FetchLoopback };
 // Re-export the verifier the Workshop mints for its built-in connections' observers.
 export { KernelObserverVerifier } from "./observer-ledger";
 
+// Re-export the built-in admin connection's facet.
+export { AdminGatekeeper } from "./admin-gatekeeper";
+
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
 type Env = Cloudflare.Env & {
   // Set these if using Cloudflare Access for authentication, otherwise username/password is used.

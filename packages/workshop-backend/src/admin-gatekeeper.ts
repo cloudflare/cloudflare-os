@@ -1,0 +1,432 @@
+// The built-in admin connection: this deployment's Admin API, read-only, for the agents and gadgets
+// of a workspace whose owner is a deployment admin (Overseer.newAdminGatekeeper(), the one place
+// it is added). Its sessions are AdminReads: each wraps one AdminApiImpl acting as the owner,
+// labelled "gatekeeper" in the audit log, and implements the reads of AdminBinding and of the two
+// views, each observed as restricted data under its own description. Nothing else of the Admin API
+// is reachable: the setters and writes are never wrapped.
+//
+// Collaborators are verified as themselves (observerVerifierSource() is "kernel"): the ledger
+// hands verifyObserverAccess() a KernelObserverVerifier for each, and only a deployment admin may
+// see what the binding read.
+
+import { DurableObject, RpcStub as NativeRpcStub } from "cloudflare:workers";
+import { RpcTarget, type RpcStub } from "capnweb";
+import { validateRpc } from "capnweb-validate";
+import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
+import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
+import {
+  ADMIN_ACCESS_ERROR_CODES, createAdminAccessError,
+  type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
+  type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
+  type AdminChatAttachment, type AdminChatState, type AdminGatekeeperInfo, type AdminInspectOptions,
+  type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
+  type AdminUserConnectedAccount, type AdminUserDescription, type AdminUserDiagnostics,
+  type AdminUserModels, type AdminUserPage, type AdminUserQuery, type AdminUserSessions,
+  type AdminUserView, type AdminUserWorkspace, type AdminWorkspaceDescription,
+  type AdminWorkspaceDiagnostics, type AdminWorkspacePage, type AdminWorkspaceQuery,
+  type AdminWorkspaceView, type AiChatMetadata, type BlueprintGadgetSummary, type CollaboratorGrant,
+  type CommitInfo, type ObserverBindingNeed, type ShareLinkInfo, type TreeNode, type WorkpieceId,
+} from "@gadgets/workshop-shared/api";
+import type {
+  ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
+} from "@gadgets/workshop-shared/gatekeeper";
+import { AdminApiImpl } from "./admin-settings.js";
+import { isDeploymentAdmin } from "./auth/config.js";
+import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
+import type { KernelObserverVerifier } from "./observer-ledger.js";
+
+/** Props of an AdminGatekeeper facet. */
+export type AdminGatekeeperProps = {
+  /** The workspace owner's profile id: the deployment admin every read is made as. */
+  userId: string;
+};
+
+/** The binding's resource, as a workspace lists it. */
+const TITLE = "Deployment admin";
+
+/**
+ * The admin connection's facet. Not @validateRpc(), as the other built-in facets are not: only the
+ * Overseer calls it, and the sessions it opens validate every call an agent makes.
+ */
+export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeeperProps>
+    implements Gatekeeper<AdminBinding> {
+  async describe(): Promise<ResourceDescription> {
+    return {
+      url: "http://deployment-admin.local/",
+      title: TITLE,
+      snippet: "This deployment's Admin API, read-only, as the workspace's owner.",
+      suggestedBindingName: "ADMIN",
+      tsType: "AdminBinding",
+    };
+  }
+
+  /** The declarations generated from AdminBinding in api.ts (packages/api-schema). */
+  async getTypeScriptTypes(): Promise<string> {
+    return ADMIN_BINDING_TYPES;
+  }
+
+  async getAutoApprovableActions(): Promise<ActionKind[]> {
+    return [];
+  }
+
+  /** Opens the reads, as the owner, observed through `queue`. */
+  async startSession(queue: NativeRpcStub<ApprovalQueue>): Promise<AdminBinding> {
+    let {userId} = this.ctx.props;
+    return openAdminSession(queue.dup(), this.env, userId,
+        new AdminApiImpl(this.ctx, this.env, userId, "gatekeeper"));
+  }
+
+  /**
+   * Allows the observers who are deployment admins now, each named by the verifier the Workshop
+   * minted for them. Every observation of this binding reports GLOBAL_SUBRESOURCE_ID and nothing
+   * else, so any other ID is refused.
+   */
+  async verifyObserverAccess(
+      observers: {id: string, verifier: Fetcher<GatekeeperUserVerifier>}[],
+      subresources: string[]): Promise<{allowedObserverIds: string[]}> {
+    if (subresources.some(id => id !== GLOBAL_SUBRESOURCE_ID)) {
+      throw new Error("This connection was asked about a resource it never reported.");
+    }
+    let admins = await Promise.all(observers.map(async ({verifier}) => isDeploymentAdmin(
+        this.env, await (verifier as Fetcher<KernelObserverVerifier>).userId())));
+    return {allowedObserverIds: observers.filter((_, i) => admins[i]).map(({id}) => id)};
+  }
+
+  /** Reports no requirement recorded before observations carried their subresources. */
+  async getHistoricalSubresources(): Promise<string[]> {
+    return [];
+  }
+
+  /** Every access requirement is on the observations (see verifyObserverAccess()). */
+  async addObserver(_id: string, _verifier: Fetcher<GatekeeperUserVerifier>): Promise<void> {}
+
+  /** There is no observer state to remove. */
+  async removeObserver(_id: string): Promise<void> {}
+
+  applyAction(_action: number): Promise<void> {
+    throw new Error("This gatekeeper implements no actions.");
+  }
+  rejectAction(_action: number): Promise<void> {
+    throw new Error("This gatekeeper implements no actions.");
+  }
+  revertAction(_action: number): Promise<void> {
+    throw new Error("This gatekeeper implements no actions.");
+  }
+}
+
+/**
+ * The session AdminGatekeeper.startSession() opens: AdminBinding's reads, each made on `api` (an
+ * Admin API acting as `userId`) while ADMINS in `env` names `userId`, and observed through
+ * `queue`, which the session owns and releases when it is disposed.
+ */
+export function openAdminSession(queue: NativeRpcStub<ApprovalQueue>, env: Cloudflare.Env,
+                                 userId: string, api: AdminBinding): AdminBinding {
+  return new AdminReads(new ObservedReads(queue, env, userId), api);
+}
+
+/** What an observation of one read says: its title, its prose, and the arguments it was given. */
+type Read = {title: string, intro: string, args?: Record<string, unknown>};
+
+/**
+ * What every read of one session, and of the views it opened, shares: the owner it is made as, and
+ * the queue it is observed through, which it owns. Not an RpcTarget: only the reads below hold it.
+ */
+class ObservedReads {
+  #queue: NativeRpcStub<ApprovalQueue>;
+  #env: Cloudflare.Env;
+  #userId: string;
+
+  constructor(queue: NativeRpcStub<ApprovalQueue>, env: Cloudflare.Env, userId: string) {
+    this.#queue = queue;
+    this.#env = env;
+    this.#userId = userId;
+  }
+
+  /** The same, observing through a queue of its own, for a view to own. */
+  dup(): ObservedReads {
+    return new ObservedReads(this.#queue.dup(), this.#env, this.#userId);
+  }
+
+  /**
+   * Makes `call` and answers with what it returned once `read` is authorized. The owner must be a
+   * deployment admin before the call and again before the answer, since authorization can wait on
+   * collaborators' checks. The call comes first, so one the Admin API refuses observes nothing (a
+   * restricted observation marks the workspace for good); the observation before the answer, so a
+   * refused one hands the caller nothing, and a view the call opened is let go.
+   */
+  async read<T>(read: Read, call: () => Promise<T>): Promise<T> {
+    this.#requireAdmin();
+    let result = await call();
+    try {
+      let rendered = buildDescription(read.intro);
+      for (let [label, value] of Object.entries(read.args ?? {})) {
+        if (value === undefined) continue;
+        if (typeof value === "string") rendered.inline(label, value);
+        else rendered.json(label, value);
+      }
+      let {description, fields} = rendered.finish();
+      await this.#queue.authorizeObservation({
+        title: read.title, description, ...(fields ? {fields} : {}),
+        subresources: [GLOBAL_SUBRESOURCE_ID], containsRestrictedData: true,
+      });
+      this.#requireAdmin();
+    } catch (error) {
+      // A view, or the stubs an RPC result holds.
+      (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
+      throw error;
+    }
+    return result;
+  }
+
+  #requireAdmin(): void {
+    if (!isDeploymentAdmin(this.#env, this.#userId)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+  }
+
+  [Symbol.dispose](): void {
+    this.#queue[Symbol.dispose]();
+  }
+}
+
+/**
+ * A session of the admin connection (see openAdminSession()). State lives in real private fields:
+ * RPC exposes an RpcTarget's properties.
+ */
+@validateRpc()
+class AdminReads extends RpcTarget implements AdminBinding {
+  #reads: ObservedReads;
+  #api: AdminBinding;
+
+  constructor(reads: ObservedReads, api: AdminBinding) {
+    super();
+    this.#reads = reads;
+    this.#api = api;
+  }
+
+  getSettings(): Promise<AdminSettingsView> {
+    return this.#reads.read({title: "Read admin settings",
+        intro: "Read this deployment's admin settings."}, () => this.#api.getSettings());
+  }
+
+  listUsers(options?: AdminUserQuery): Promise<AdminUserPage> {
+    return this.#reads.read({title: "List users", intro: "List this deployment's users.",
+        args: {Options: options}}, () => this.#api.listUsers(options));
+  }
+
+  listWorkspaces(options?: AdminWorkspaceQuery): Promise<AdminWorkspacePage> {
+    return this.#reads.read({title: "List workspaces", intro: "List this deployment's workspaces.",
+        args: {Options: options}}, () => this.#api.listWorkspaces(options));
+  }
+
+  async inspectWorkspace(workspaceId: string, reason: string, options?: AdminInspectOptions)
+      : Promise<RpcStub<AdminWorkspaceView>> {
+    let view = await this.#reads.read({title: "Open an admin view of a workspace",
+        intro: "Open a read-only admin view of a workspace, recorded in the deployment's audit log.",
+        args: {Workspace: workspaceId, Reason: reason, Options: options}},
+        () => this.#api.inspectWorkspace(workspaceId, reason, options));
+    // @ts-expect-error Cap'n Web RPC stubs and native RPC stubs are compatible but the type
+    //     system doesn't know this.
+    return new NativeRpcStub(new AdminWorkspaceReads(this.#reads.dup(), view));
+  }
+
+  async inspectUser(userId: string, reason: string, options?: AdminInspectOptions)
+      : Promise<RpcStub<AdminUserView>> {
+    let view = await this.#reads.read({title: "Open an admin view of a user's account",
+        intro: "Open a read-only admin view of a user's account, recorded in the deployment's " +
+            "audit log.",
+        args: {User: userId, Reason: reason, Options: options}},
+        () => this.#api.inspectUser(userId, reason, options));
+    // @ts-expect-error As in inspectWorkspace().
+    return new NativeRpcStub(new AdminUserReads(this.#reads.dup(), view));
+  }
+
+  listAdminAudit(options?: AdminAuditQuery): Promise<AdminAuditPage> {
+    return this.#reads.read({title: "Read the admin audit log",
+        intro: "Read a page of this deployment's admin audit log.", args: {Options: options}},
+        () => this.#api.listAdminAudit(options));
+  }
+
+  getAdminAuditStats(options?: AdminAuditStatsQuery): Promise<AdminAuditStats> {
+    return this.#reads.read({title: "Read admin audit statistics",
+        intro: "Count recent entries of this deployment's admin audit log.",
+        args: {Options: options}}, () => this.#api.getAdminAuditStats(options));
+  }
+
+  [Symbol.dispose](): void {
+    this.#reads[Symbol.dispose]();
+  }
+}
+
+/** A view a session opened of a workspace: each of its reads, observed as the session's are. */
+@validateRpc()
+class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
+  #reads: ObservedReads;
+  #view: RpcStub<AdminWorkspaceView>;
+
+  constructor(reads: ObservedReads, view: RpcStub<AdminWorkspaceView>) {
+    super();
+    this.#reads = reads;
+    this.#view = view;
+  }
+
+  // One read of the view: `phrase` titles it, and `intro` says what it reads.
+  #read<T>(phrase: string, intro: string, args: Record<string, unknown>,
+           call: (view: RpcStub<AdminWorkspaceView>) => Promise<T>): Promise<T> {
+    return this.#reads.read({title: `Admin view: ${phrase}`,
+        intro: `${intro}, through an admin view of a workspace.`, args}, () => call(this.#view));
+  }
+
+  describe(): Promise<AdminWorkspaceDescription> {
+    return this.#read("describe the workspace",
+        "Read the workspace's metadata, owner, workpieces and collaborators", {},
+        view => view.describe());
+  }
+
+  listChats(): Promise<AiChatMetadata[]> {
+    return this.#read("list chats", "List the workspace's chats", {}, view => view.listChats());
+  }
+
+  getChatState(chatId: number): Promise<AdminChatState> {
+    return this.#read("read a chat's state", "Read a chat's agent turn and pending actions",
+        {Chat: chatId}, view => view.getChatState(chatId));
+  }
+
+  listChatAttachments(chatId: number): Promise<AdminChatAttachment[]> {
+    return this.#read("list a chat's attachments", "List a chat's attachments, without their bytes",
+        {Chat: chatId}, view => view.listChatAttachments(chatId));
+  }
+
+  listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter})
+      : Promise<ActionHistoryPage> {
+    return this.#read("list actions", "Read a page of the workspace's action log",
+        {Options: options}, view => view.listActions(options));
+  }
+
+  listFiles(gadgetId: WorkpieceId): Promise<TreeNode[]> {
+    return this.#read("list a gadget's files", "List the files at a gadget's committed head",
+        {Gadget: gadgetId}, view => view.listFiles(gadgetId));
+  }
+
+  getCommitLog(fromCommit: string, depth?: number): Promise<CommitInfo[]> {
+    return this.#read("read a commit log", "Read the history of a stored commit",
+        {Commit: fromCommit, Depth: depth}, view => view.getCommitLog(fromCommit, depth));
+  }
+
+  listFilesAtCommit(commitId: string): Promise<TreeNode[]> {
+    return this.#read("list files at a commit", "List the files at a stored commit",
+        {Commit: commitId}, view => view.listFilesAtCommit(commitId));
+  }
+
+  listChangedPaths(fromCommit: string, toCommit: string): Promise<string[]> {
+    return this.#read("list changed paths", "List the paths that differ between two commits",
+        {From: fromCommit, To: toCommit}, view => view.listChangedPaths(fromCommit, toCommit));
+  }
+
+  listPendingChanges(chatId: number): Promise<AdminPendingChange[]> {
+    return this.#read("list a chat's pending changes",
+        "List the paths a chat's unaccepted changes add, modify and remove", {Chat: chatId},
+        view => view.listPendingChanges(chatId));
+  }
+
+  listGatekeepers(): Promise<AdminGatekeeperInfo[]> {
+    return this.#read("list connections", "List the workspace's connections", {},
+        view => view.listGatekeepers());
+  }
+
+  listObservers(): Promise<AdminObserver[]> {
+    return this.#read("list observers", "List the collaborators verified as observers", {},
+        view => view.listObservers());
+  }
+
+  listObserverRequirements(grant: CollaboratorGrant): Promise<ObserverBindingNeed[]> {
+    return this.#read("list observer requirements",
+        "List what a recipient of a grant would have to be verified against", {Grant: grant},
+        view => view.listObserverRequirements(grant));
+  }
+
+  listShareLinks(): Promise<ShareLinkInfo[]> {
+    return this.#read("list share links", "List the workspace's active share links", {},
+        view => view.listShareLinks());
+  }
+
+  listAutoApprovals(): Promise<AdminAutoApproval[]> {
+    return this.#read("list auto-approvals", "List the workspace's auto-approval rules", {},
+        view => view.listAutoApprovals());
+  }
+
+  listBlueprints(): Promise<BlueprintGadgetSummary[]> {
+    return this.#read("list blueprints", "List the workspace's published blueprints", {},
+        view => view.listBlueprints());
+  }
+
+  getDiagnostics(): Promise<AdminWorkspaceDiagnostics> {
+    return this.#read("read diagnostics", "Read the workspace's operational state", {},
+        view => view.getDiagnostics());
+  }
+
+  [Symbol.dispose](): void {
+    this.#reads[Symbol.dispose]();
+    this.#view[Symbol.dispose]();
+  }
+}
+
+/** A view a session opened of a user's account: each of its reads, observed as the session's are. */
+@validateRpc()
+class AdminUserReads extends RpcTarget implements AdminUserView {
+  #reads: ObservedReads;
+  #view: RpcStub<AdminUserView>;
+
+  constructor(reads: ObservedReads, view: RpcStub<AdminUserView>) {
+    super();
+    this.#reads = reads;
+    this.#view = view;
+  }
+
+  // One read of the view, as AdminWorkspaceReads makes one.
+  #read<T>(phrase: string, intro: string, call: (view: RpcStub<AdminUserView>) => Promise<T>)
+      : Promise<T> {
+    return this.#reads.read({title: `Admin view: ${phrase}`,
+        intro: `${intro}, through an admin view of a user's account.`}, () => call(this.#view));
+  }
+
+  describe(): Promise<AdminUserDescription> {
+    return this.#read("describe the account", "Read the account's profile and what it holds",
+        view => view.describe());
+  }
+
+  listWorkspaces(): Promise<AdminUserWorkspace[]> {
+    return this.#read("list the account's workspaces", "List the workspaces the account lists",
+        view => view.listWorkspaces());
+  }
+
+  listConnectedAccounts(): Promise<AdminUserConnectedAccount[]> {
+    return this.#read("list connected accounts", "List the user's connected accounts",
+        view => view.listConnectedAccounts());
+  }
+
+  listModels(): Promise<AdminUserModels> {
+    return this.#read("list models", "List the models the user added and chose",
+        view => view.listModels());
+  }
+
+  listSessions(): Promise<AdminUserSessions> {
+    return this.#read("list sessions", "List the account's sign-in sessions",
+        view => view.listSessions());
+  }
+
+  listBlueprints(): Promise<AdminUserBlueprint[]> {
+    return this.#read("list the account's blueprints", "List the blueprints the account holds",
+        view => view.listBlueprints());
+  }
+
+  getDiagnostics(): Promise<AdminUserDiagnostics> {
+    return this.#read("read the account's diagnostics", "Read the account's operational state",
+        view => view.getDiagnostics());
+  }
+
+  [Symbol.dispose](): void {
+    this.#reads[Symbol.dispose]();
+    this.#view[Symbol.dispose]();
+  }
+}

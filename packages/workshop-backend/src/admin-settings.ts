@@ -1317,8 +1317,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
    * AdminAudit, Overseer and User namespaces through `ctx.exports`, and reads ADMINS and the admin
    * access bounds from `env`.
    */
-  constructor(ctx: ExecutionContext, private env: Cloudflare.Env, private adminUserId: string,
-              private via: AdminVia) {
+  constructor(ctx: Pick<ExecutionContext, "exports">, private env: Cloudflare.Env,
+              private adminUserId: string, private via: AdminVia) {
     super();
     this.admin = ctx.exports.AdminSettings.getByName("");
     this.directories = ctx.exports.UserDirectoryDurableObject;

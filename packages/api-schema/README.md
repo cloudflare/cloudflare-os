@@ -125,7 +125,10 @@ which `@gadgets/api-cli`'s `build` and `test` and the integration tests depend o
 interface or to its `src/app-api.ts` needs no step of its own, and nothing to commit.
 
 Each generation writes this directory and `packages/api-cli/generated/`, `pnpm cf-os api`'s command
-table and its copy of the agent declarations, removes the `gatekeeper-apps/` files of a gatekeeper
+table and its copy of the agent declarations, writes
+`packages/workshop-backend/src/generated/admin-binding.txt`, the declarations of `AdminBinding` (the
+Admin API's reads, which the backend's admin connection serves; its `build:worker` and `test:run`
+generate first), removes the `gatekeeper-apps/` files of a gatekeeper
 that no longer declares an app UI, and records in `generated/.inputs.json` a SHA-256 of every file
 it read and wrote. `--if-stale` generates only when one of those differs or is gone, or a gatekeeper
 package is new; checking costs a read of each file, and no TypeScript is loaded unless it

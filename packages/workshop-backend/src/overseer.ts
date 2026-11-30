@@ -83,6 +83,7 @@ import {
   chatChangeStatuses, foldCompactedCode, isCompactionTurn, isTurnPrompt,
 } from "./agent-compaction";
 import type { CachedRequest } from "./ai-models";
+import type { AdminGatekeeperProps } from "./admin-gatekeeper";
 import { ChatCacheWarmer } from "./chat-cache-warming";
 import { ambientGatekeeperMode } from "./provisioning-policy";
 import {
@@ -13283,6 +13284,22 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return result;
   }
 
+  // The one place the admin connection is added. Its reads are made as the owner, so only an
+  // owner who is a deployment admin may add it; the facet checks again at every read.
+  async newAdminGatekeeper(): Promise<GatekeeperClient<any>> {
+    if (!this.isOwner || !isDeploymentAdmin(this.impl.env, this.clientProfileId)) {
+      throw new Error("Only a workspace owner who is a deployment admin can add the admin " +
+          "connection.");
+    }
+    let props: AdminGatekeeperProps = {userId: this.clientProfileId};
+    let result = await this.impl.addGatekeeper(
+        this.impl.ctx.exports.AdminGatekeeper({props}), {type: "admin"},
+        this.clientUserId, this.#mintedCapabilityHolder(), undefined,
+        await this.#getClientProfile());
+    await this.recordConnectionCreated(result, "admin");
+    return result;
+  }
+
   async listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter})
       : Promise<ActionHistoryPage> {
     return actionHistoryPage(this.impl.storage, options);
@@ -14523,6 +14540,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async newAgentSpawnerGatekeeper(_config: AgentSpawnerConfig): Promise<GatekeeperClient<any>> {
     this.#deny();
   }
+  async newAdminGatekeeper(): Promise<GatekeeperClient<any>> { this.#deny(); }
   // Pending actions are queried eagerly for the badge; resolved history is demand-loaded. Return
   // an empty terminal page so this speculative read does not fail for "use" collaborators.
   async listActions(_options?: {beforeId?: number, filter?: ActionHistoryFilter})
