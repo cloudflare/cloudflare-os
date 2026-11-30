@@ -15,7 +15,7 @@ import { parse } from "yaml";
 // Step conditions remain the reviewer's call, and disabling a workflow in repository settings is a
 // third layer that does NOT survive a re-fork -- so it cannot be the fix. See
 // docs/fork-automation.md.
-const SHARED = ["ci.yml", "github-contract.yml", "label-pr.yml"];
+const SHARED = ["ci.yml", "github-contract.yml", "google-wider-tests.yml", "label-pr.yml"];
 const UPSTREAM_ONLY = [
   "bonk-pr.yml", "bonk.yml", "contribution-policy.yml",
   "preview.yml", "workshop-evals-pr.yml", "workshop-evals.yml",
@@ -24,8 +24,10 @@ const FORK_ONLY = ["sync-upstream.yml"];
 
 // A workflow is "fork-reachable" when it declares any trigger beyond `workflow_dispatch`, i.e.
 // something other than a person pressing Run workflow can start it. Allowed only where the fork
-// wants the run: its own CI and its own labels. sync-upstream.yml is dispatch-only by design.
-const TRIGGERS_WANTED_ON_FORK = ["ci.yml", "label-pr.yml"];
+// wants the run: its own CI, its own labels, and the wider Google Docs tests -- the same suite as
+// ci.yml's Google leg over more seeds, with no cron, no secrets and a path scope.
+// sync-upstream.yml is dispatch-only by design.
+const TRIGGERS_WANTED_ON_FORK = ["ci.yml", "google-wider-tests.yml", "label-pr.yml"];
 
 // workshop-evals-pr.yml keeps upstream's `on:` verbatim: its two duplicated `paths:` lists are
 // long and move whenever upstream adds an eval-relevant source path, and rewriting them here

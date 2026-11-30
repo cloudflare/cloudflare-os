@@ -18,6 +18,7 @@ enforces both.
 | --- | --- | --- |
 | `ci.yml` | Keep lint, build, types and tests on pull requests and pushes to `serspace` and `main`. | As upstream, plus `serspace`, `sync/cloudflare-*` and `workflow_dispatch`. |
 | `label-pr.yml` | Keep generic changed-area labels. | As upstream (`pull_request_target`). |
+| `google-wider-tests.yml` | Keep the wider Google Docs test run: the same generated tests as `ci.yml`'s Google leg, over more seeds and larger tables. | **As upstream** (`pull_request` on `packages/gatekeeper-google/**`, plus `workflow_dispatch`). Wanted on the fork: no cron, no secrets, path-scoped, and `cancel-in-progress`. Its `on:` is left verbatim, so it adds no sync conflict surface. |
 | `github-contract.yml` | Keep optional contract tests; actual tests require an explicitly configured disposable repository and token. | `workflow_dispatch` only — upstream's weekly cron is dropped. |
 | `contribution-policy.yml` | Upstream-only contributor administration. | `workflow_dispatch` only. |
 | `bonk.yml`, `bonk-pr.yml` | Upstream-only review service and gateway configuration. | `workflow_dispatch` only. |
