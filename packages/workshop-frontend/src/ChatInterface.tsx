@@ -147,6 +147,7 @@ import { formatFullTimestamp } from "./utils/formatTimestamp";
 import { copyToClipboard } from "./clipboard";
 import { isImeComposing } from "./keyboardEvent";
 import { ChatAttachmentGrid } from "./features/chat/attachments/ChatAttachmentGrid";
+import { readChatAttachment } from "./features/chat/attachments/readChatAttachment";
 import { ChatComposer } from "./features/chat/composer/ChatComposer";
 import { FocusChip } from "./features/gadget-focus/FocusChip";
 import { focusForChat, type PaneFocus, type TitledFocus } from "./features/gadget-focus/paneFocus";
@@ -2684,6 +2685,13 @@ function ChatInterface({
   paneFocus,
   onOpenFocus,
 }: ChatInterfaceProps) {
+  // The focus offer a sent message already had, with its chip or without. Kept here rather than in
+  // a composer, because a new chat's first message opens the chat, whose composer is another one.
+  const [usedFocusOffer, setUsedFocusOffer] = useState<number | null>(null);
+  const unusedPaneFocus = paneFocus?.offerId === usedFocusOffer ? undefined : paneFocus;
+  // Offers only count up, and sends in two chats can finish out of order.
+  const onFocusOfferUsed = (offerId: number) =>
+    setUsedFocusOffer((used) => used !== null && used > offerId ? used : offerId);
   // Persistent cache that survives reconnects
   const toasts = useKumoToastManager();
   const { authenticatedApi, currentUser, isCurrentUserConfirmed, isAdmin } = useAuthenticatedApi();
@@ -5866,7 +5874,8 @@ function ChatInterface({
             }
             getOverseer={getOverseer}
             onSend={handleNewChatSend}
-            focusOffer={focusForChat(paneFocus, null)}
+            focusOffer={focusForChat(unusedPaneFocus, null)}
+            onFocusOfferUsed={onFocusOfferUsed}
             isAgentActive={false}
             models={availableModels}
             selectedModel={selectedModel === null ? null : { id: selectedModel }}
@@ -6371,8 +6380,8 @@ function ChatInterface({
                               {msg.attachments && msg.attachments.length > 0 && (
                                 <ChatAttachmentGrid
                                   attachments={msg.attachments}
-                                  loadContent={(attachment) =>
-                                    overseer.getChatAttachmentContent(msg.chatId, attachment.id)}
+                                  loadContent={(attachment, signal, limit) =>
+                                    readChatAttachment(overseer, msg.chatId, attachment, signal, limit)}
                                 />
                               )}
                               {/* A message that is only attachments has no bubble. */}
@@ -6683,7 +6692,8 @@ function ChatInterface({
                                       </button>
                                     </Tooltip>
                                   )}
-                                  {isLast && msg.code !== "usage_limit" && (
+                                  {/* A retry can't run while the workspace's storage is full. */}
+                                  {isLast && msg.code !== "usage_limit" && msg.code !== "storage_full" && (
                                     <Tooltip content={msg.code === "stopped" ? "Continue where the agent stopped." : "Retry the last action."} asChild>
                                       <button
                                         type="button"
@@ -6962,7 +6972,8 @@ function ChatInterface({
                     }
                     getOverseer={getOverseer}
                     onSend={handleSend}
-                    focusOffer={focusForChat(paneFocus, selectedChatId)}
+                    focusOffer={focusForChat(unusedPaneFocus, selectedChatId)}
+                    onFocusOfferUsed={onFocusOfferUsed}
                     isAgentActive={isAgentActive}
                     models={availableModels}
                     selectedModel={selectedModel === null ? null : {

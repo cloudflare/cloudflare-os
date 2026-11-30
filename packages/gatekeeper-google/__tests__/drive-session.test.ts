@@ -83,9 +83,9 @@ const folder = (id: string, overrides: Partial<DriveFile> = {}): DriveFile =>
 const child = (id: string, parent: string, overrides: Partial<DriveFile> = {}): DriveFile =>
   file({ id, name: id, parents: [parent], trashed: false, ...overrides });
 
-/** What the connected account may do with a move's file or destination, by file ID. */
+/** What the connected account may do with a move's file or destination, or a rename's file, by ID. */
 type MoveAbilities =
-  Record<string, Pick<DriveScopeNode, "canAddChildren" | "canMoveItemWithinDrive">>;
+  Record<string, Pick<DriveScopeNode, "canAddChildren" | "canMoveItemWithinDrive" | "canRename">>;
 
 /** The account's own My Drive root: a folder with no parent, outside every shared drive. */
 const MY_ROOT = "my-root";
@@ -162,6 +162,9 @@ const SHARED_DRIVE_ROOT =
 const MY_DRIVE_ROOT_SHARING =
   "The top level of My Drive itself is neither listed nor shared here. Share a file or a folder " +
   "in it instead.";
+const SHARED_DRIVE_ROOT_RENAME =
+  "A shared drive's top level is the drive itself, which is renamed in Google Drive, not here.";
+const MY_DRIVE_ROOT_RENAME = "The top level of My Drive cannot be renamed.";
 const SINGLE_FILE =
   "A single-file Drive binding cannot move its file. Moving takes a folder binding that holds " +
   "both the folder the file is in and the folder it goes to, or an all-of-Drive binding, with " +
@@ -677,6 +680,10 @@ describe("positioned Drive folder session", () => {
         abilities?: MoveAbilities;
         /** Runs after each batched scope read is answered, with how many were answered so far. */
         afterScopeRead?: (reads: number, provider: ReturnType<typeof tree>) => void;
+        /** Told of each refused file, as `DriveFolderSessionCoreOptions.refused` is. */
+        refused?: (
+          fileId: string, file: DriveScopeNode | undefined, path: readonly DriveScopeNode[],
+        ) => Promise<void>;
       } = {},
   ) {
     const provider = tree(nodes, overrides.abilities);
@@ -717,6 +724,7 @@ describe("positioned Drive folder session", () => {
         authorizations.push(description);
         events.push("authorize");
       },
+      ...(overrides.refused ? { refused: overrides.refused } : {}),
     });
     return {
       session, provider, queries, authorizations, events, scopeBatches, getFile, findShortcut,
@@ -1321,6 +1329,71 @@ describe("positioned Drive folder session", () => {
       [["Open Google Drive sharing", ["drive/folder/drive-1", "drive/file/drive-1"]]]);
   });
 
+  // A rename changes no access, so its target is what a sharing change's is: the positioned folder
+  // or a live direct child, reported as reading it is.
+  it("takes the positioned folder as a rename target, and a direct child, and nothing else", async () => {
+    const inner = folder("B", { parents: ["A"] });
+    const below = positioned(
+      [root, nested, nestedDoc, inner, child("D2", "B")], { folderIds: ["R", "A"] }, undefined,
+      { abilities: { A: { canRename: true }, D1: { canRename: true } } });
+
+    await expect(below.session.renameTarget("A")).resolves.toEqual({
+      fileId: "A", name: "A", mimeType: FOLDER_MIME_TYPE, isFolder: true, folderIds: ["R", "A"],
+      self: true,
+    });
+    await expect(below.session.renameTarget("D1")).resolves.toEqual(
+      { fileId: "D1", name: "D1", mimeType: docMime, isFolder: false, folderIds: ["R", "A"] });
+    expect(below.authorizations).toEqual([
+      {
+        title: "Rename a Google Drive file",
+        description: "Check current metadata for Drive file A to work with its name.",
+        subresources: ["drive/folder/A", "drive/file/A"],
+      },
+      {
+        title: "Rename a Google Drive file",
+        description: "Check current metadata for Drive file D1 to work with its name.",
+        subresources: ["drive/folder/A", "drive/file/D1"],
+      },
+    ]);
+
+    // A nested file and an ancestor are outside what the session reaches.
+    await expect(below.session.renameTarget("D2")).rejects.toThrow(/outside this Drive binding/);
+    await expect(below.session.renameTarget("R")).rejects.toThrow(/outside this Drive binding/);
+    expect(below.authorizations).toHaveLength(2);
+
+    // A shared drive's top level is renamed as a drive, which Drive does through another call.
+    const shared = positioned([folder("drive-1", { driveId: "drive-1" })], { folderIds: ["drive-1"] });
+    await expect(shared.session.renameTarget("drive-1"))
+      .rejects.toThrow(new Error(SHARED_DRIVE_ROOT_RENAME));
+    expect(reports(shared.authorizations)).toEqual(
+      [["Rename a Google Drive file", ["drive/folder/drive-1", "drive/file/drive-1"]]]);
+
+    // Drive refuses to rename My Drive's top level, which no other account can see.
+    const mine = positioned([folder(MY_ROOT)], { folderIds: [MY_ROOT] });
+    await expect(mine.session.renameTarget(MY_ROOT))
+      .rejects.toThrow(new Error(MY_DRIVE_ROOT_RENAME));
+    expect(reports(mine.authorizations)).toEqual([["Rename a Google Drive file", []]]);
+  });
+
+  // What the account may do is its own answer, so the target is not reported before it: only
+  // the folder the refusal shows it to be in.
+  it("refuses a child the account cannot rename, reporting only the folder", async () => {
+    const { session, authorizations } = positioned(
+      [root, directDoc, child("D3", "R")], undefined, undefined,
+      { abilities: { D0: { canRename: false }, D3: { canRename: true } } });
+
+    await expect(session.renameTarget("D0"))
+      .rejects.toThrow(new Error("The connected account cannot rename Drive file D0."));
+    expect(authorizations).toEqual([{
+      title: "Check Google Drive file access",
+      description: "Check whether the connected account can rename Drive file D0.",
+      subresources: ["drive/folder/R"],
+    }]);
+    await expect(session.renameTarget("D3")).resolves.toMatchObject({ fileId: "D3" });
+    expect(reports(authorizations.slice(1)))
+      .toEqual([["Rename a Google Drive file", ["drive/folder/R", "drive/file/D3"]]]);
+  });
+
   // A folder binding can be connected to the top level of My Drive by that folder's own ID. No
   // other account can see that folder, so a requirement on it would be one nobody passes.
   it("refuses the positioned folder of a binding connected to the account's own My Drive root", async () => {
@@ -1439,13 +1512,159 @@ describe("positioned Drive folder session", () => {
       )).rejects.toThrow(/outside this Drive binding/);
     });
 
-    it("leaves comment, sharing and move targets to direct children", async () => {
+    it("leaves comment, sharing, move and rename targets to direct children", async () => {
       const { session } = positioned(
         [root, nested, foreignDoc, toDoc], undefined, undefined, { access: "write" });
 
       await expect(session.commentTarget("X")).rejects.toThrow(/outside this Drive binding/);
       await expect(session.sharingTarget("X")).rejects.toThrow(/outside this Drive binding/);
       await expect(session.moveTarget("X", "A")).rejects.toThrow(/outside this Drive binding/);
+      await expect(session.renameTarget("X")).rejects.toThrow(/outside this Drive binding/);
+    });
+  });
+
+  describe("what a refusal tells `refused`", () => {
+    const inner = folder("B", { parents: ["A"] });
+    const NODES = [root, nested, inner, directDoc, nestedDoc];
+    type Core = ReturnType<typeof positioned>["session"];
+    const native = (session: Core, id: string) => session.nativeRead(id, docMime)(
+      async () => "content", () => ({ title: "Read file", description: "Read content." }));
+
+    /**
+     * A `refused` that notes what it was told, and how many observations `authorized()` says
+     * the session had authorized by then.
+     */
+    function hook(authorized: () => number = () => 0) {
+      let told: { fileId: string; file: DriveScopeNode | undefined; path: string[]; authorized: number }[] = [];
+      return {
+        told,
+        refused: async (fileId: string, node: DriveScopeNode | undefined, path: readonly DriveScopeNode[]) => {
+          told.push({ fileId, file: node, path: path.map(({ id }) => id), authorized: authorized() });
+        },
+      };
+    }
+
+    /** The seven places a file is proved a direct child, each asked for an id that is none. */
+    const PLACES: { place: string; id: string; refuse(session: Core, id: string): Promise<unknown> }[] = [
+      { place: "getEntry", id: "D1", refuse: (session, id) => session.getEntry(id) },
+      { place: "openFile", id: "D1", refuse: (session, id) => session.openFile(id, "Google Doc") },
+      { place: "openFolder", id: "B", refuse: (session, id) => session.openFolder(id) },
+      { place: "a read target", id: "D1", refuse: (session, id) => session.commentTarget(id) },
+      { place: "a move target", id: "D1", refuse: (session, id) => session.moveTarget(id, "A") },
+      { place: "a comment pager's first page", id: "D1", refuse: (session, id) => session.commentPager(id, plainPages).next() },
+      { place: "nativeRead", id: "D1", refuse: native },
+    ];
+
+    it.each(PLACES)("tells `refused` once, with the id, of a file refused at $place", async ({ id, refuse }) => {
+      let { told, refused } = hook();
+      let { session } = positioned(NODES, undefined, undefined, { refused });
+
+      await expect(refuse(session, id)).rejects.toThrow(/outside this Drive binding/);
+
+      expect(told.map(({ fileId }) => fileId)).toEqual([id]);
+    });
+
+    it("tells `refused` of a file that is no direct child of the session's folder, with the file and the proved path, before it refuses", async () => {
+      let { told, refused } = hook();
+      let { session, scopeBatches, getFile } = positioned(
+        NODES, { folderIds: ["R", "A"] }, undefined, { refused });
+      let failed = false;
+
+      // A file of the folder above the one the session stands on.
+      await session.getEntry("D0").catch(() => { failed = true; });
+
+      expect(failed).toBe(true);
+      expect(told).toEqual([{ fileId: "D0", file: directDoc, path: ["R", "A"], authorized: 0 }]);
+      // The refusal read the path once and the file once, as with no hook: it is told what
+      // those answered, and asks nothing itself.
+      expect(scopeBatches).toEqual([["R", "A"]]);
+      expect(getFile.mock.calls).toEqual([["D0"]]);
+    });
+
+    it("tells `refused` of a file the account cannot see, with no file, once that answer is authorized", async () => {
+      let events: string[] = [];
+      let { told, refused } = hook(() => events.length);
+      let { session, authorizations, events: authorized } = positioned(
+        NODES, undefined, undefined, { refused });
+      events = authorized;
+
+      await expect(session.openFile("gone", "Google Doc")).rejects.toThrow(/outside this Drive binding/);
+
+      // The answer relative to the account was reported before the hook was told.
+      expect(told).toEqual([{ fileId: "gone", file: undefined, path: ["R"], authorized: 1 }]);
+      expectReported(authorizations[0], []);
+    });
+
+    it("tells `refused` of a file in the trash, which the file itself says", async () => {
+      let { told, refused } = hook();
+      let trashed = child("D0", "R", { mimeType: docMime, trashed: true });
+      let { session } = positioned([root, trashed], undefined, undefined, { refused });
+
+      await expect(native(session, "D0")).rejects.toThrow(/outside this Drive binding/);
+
+      expect(told).toEqual([{ fileId: "D0", file: trashed, path: ["R"], authorized: 0 }]);
+    });
+
+    it.each([
+      ["is no direct child of the session's folder", "D0"],
+      ["the account cannot see", "gone"],
+    ])("refuses a file that %s only once `refused` has answered", async (_, id) => {
+      let release!: () => void;
+      let answer = new Promise<void>(resolve => { release = resolve; });
+      let asked = 0;
+      let { session } = positioned(NODES, { folderIds: ["R", "A"] }, undefined, {
+        refused: () => { asked++; return answer; },
+      });
+      let settled = false;
+      let refusal = session.getEntry(id);
+      refusal.then(() => { settled = true; }, () => { settled = true; });
+
+      await vi.waitFor(() => expect(asked).toBe(1));
+      // A turn of the event loop, in which a refusal that did not wait would have settled.
+      await new Promise(resolve => setTimeout(resolve));
+      expect(settled).toBe(false);
+
+      release();
+      await expect(refusal).rejects.toThrow(/outside this Drive binding/);
+    });
+
+    it("tells no one when the session's own saved path fails its proof", async () => {
+      let { told, refused } = hook();
+      // The folder the session stands on left the binding's folder.
+      let { session } = positioned(
+        [root, folder("A", { parents: ["U"] }), nestedDoc], { folderIds: ["R", "A"] }, undefined,
+        { refused });
+
+      for (let { id, refuse } of PLACES) {
+        await expect(refuse(session, id)).rejects.toThrow(/outside this Drive binding/);
+      }
+      expect(told).toEqual([]);
+
+      // And where the path fails the proof that follows the file's read.
+      let moved = positioned(NODES, { folderIds: ["R", "A"] }, undefined, {
+        refused,
+        afterScopeRead: (reads, provider) => {
+          if (reads === 1) provider.byId.set("A", folder("A", { parents: ["U"] }));
+        },
+      });
+      await expect(moved.session.getEntry("D1")).rejects.toThrow(/outside this Drive binding/);
+      expect(told).toEqual([]);
+    });
+
+    it.each(PLACES)("refuses the same with and without the hook at $place", async ({ id, refuse }) => {
+      for (let nodes of [NODES, [root, nested]]) {
+        let outcomes = [];
+        for (let refused of [undefined, hook().refused]) {
+          let { session, authorizations, scopeBatches, getFile } = positioned(
+            nodes, undefined, undefined, refused ? { refused } : {});
+          let error = await refuse(session, id).then(() => undefined, (thrown: unknown) => thrown);
+          outcomes.push({
+            error, reports: reports(authorizations), scopeBatches, files: getFile.mock.calls,
+          });
+        }
+        expect(outcomes[0].error).toBeInstanceOf(Error);
+        expect(outcomes[1]).toEqual(outcomes[0]);
+      }
     });
   });
 
@@ -2125,6 +2344,65 @@ describe("Drive sharing targets", () => {
 
     await expect(session.sharingTarget("file-1")).rejects.toBe(failure);
     expect(authorizations).toEqual([]);
+  });
+});
+
+describe("Drive rename targets", () => {
+  const myRoot = folder(MY_ROOT, { name: "My Drive" });
+  const renamable = async (ids: readonly string[]) => ids.map(id => ({ id, canRename: true }));
+
+  it.each([
+    ["an account", { kind: "account" } as const],
+    ["an exact-file", { kind: "file", fileId: "file-1" } as const],
+  ])("reports the file before a rename on %s binding", async (_name, scope) => {
+    let { session, authorizations } = core({ scope, getScopeNodes: renamable });
+
+    await expect(session.renameTarget("file-1")).resolves.toEqual({
+      fileId: "file-1", name: "Quarterly plan", mimeType: "application/pdf", isFolder: false,
+    });
+    expect(authorizations).toEqual([{
+      title: "Rename a Google Drive file",
+      description: "Check current metadata for Drive file file-1 to work with its name.",
+      subresources: ["drive/file/file-1"],
+    }]);
+  });
+
+  // An account binding reaches a file in the trash by its ID; Google renames it all the same, so
+  // the session is told, to refuse it.
+  it("says that a rename target is in the trash", async () => {
+    let { session } = core(
+      { getFile: async id => file({ id, trashed: true }), getScopeNodes: renamable });
+    await expect(session.renameTarget("file-1")).resolves.toMatchObject({ trashed: true });
+  });
+
+  it("refuses a shared drive's top level and the account's own My Drive root", async () => {
+    let shared = core({ getFile: async id => folder(id, { driveId: id }) });
+    await expect(shared.session.renameTarget("drive-1"))
+      .rejects.toThrow(new Error(SHARED_DRIVE_ROOT_RENAME));
+    expect(reports(shared.authorizations)).toEqual(
+      [["Rename a Google Drive file", ["drive/file/drive-1"]]]);
+
+    let mine = core({ getFile: tree([myRoot]).getFile });
+    await expect(mine.session.renameTarget(MY_ROOT))
+      .rejects.toThrow(new Error(MY_DRIVE_ROOT_RENAME));
+    expect(reports(mine.authorizations)).toEqual([["Rename a Google Drive file", []]]);
+  });
+
+  it("refuses another file of an exact-file binding without calling Google", async () => {
+    let { session, getFile, authorizations } = core({ scope: { kind: "file", fileId: "file-1" } });
+
+    await expect(session.renameTarget("file-2")).rejects.toThrow(/outside this Drive binding/);
+    expect(getFile).not.toHaveBeenCalled();
+    expect(authorizations).toEqual([]);
+  });
+
+  it("refuses a file the account cannot rename, or that Drive no longer shows, reporting nothing", async () => {
+    for (let nodes of [[{ id: "file-1", canRename: false }], [{ id: "file-1" }], [undefined]]) {
+      let { session, authorizations } = core({ getScopeNodes: async () => nodes });
+      await expect(session.renameTarget("file-1"))
+        .rejects.toThrow(new Error("The connected account cannot rename Drive file file-1."));
+      expect(reports(authorizations)).toEqual([["Check Google Drive file access", []]]);
+    }
   });
 });
 
