@@ -85,8 +85,9 @@ const checkCanCreate = ({ ui, setValues }: Context) => {
 };
 
 /**
- * Asks again whether the account holds CREATED_FILES_GRANT, once a consent this frame did not ask
- * for it in may have brought it: the shared-drives consent also asks for full `drive`, which covers it.
+ * Asks again, on each listing while the answer is no, whether the account holds CREATED_FILES_GRANT:
+ * a consent given meanwhile may have brought it, as the shared-drives consent does by also asking
+ * for full `drive`, and the approver may browse another tab before finishing it.
  */
 const recheckCanCreate = ({ ui, setValues }: Context) => {
   if (canCreate !== false) return;
@@ -184,8 +185,8 @@ export default {
             checkCanCreate(context);
             const listing = ++listings;
             const page = await ui.listFolders(parentId, query, cursor);
+            if (!page.needsGrant) recheckCanCreate(context);
             if (listing === listings && listingGrant !== (page.needsGrant ?? null)) {
-              if (listingGrant && !page.needsGrant) recheckCanCreate(context);
               listingGrant = page.needsGrant ?? null;
               setValues({});
             }
