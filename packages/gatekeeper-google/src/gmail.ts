@@ -5024,6 +5024,9 @@ async function existingMessageIds(api: GmailApi, ids: readonly string[]): Promis
   return existing;
 }
 
+/** How long a new token's account check may take before the request it is for fails. */
+const SUBJECT_CHECK_TIMEOUT_MS = 10 * 1000;
+
 @validateRpc()
 export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplProps>
     implements Gatekeeper<GmailScopedSession | GmailSession | GmailGroupSession> {
@@ -5031,31 +5034,35 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
   #verifiedToken?: string;
   #subjectToken?: string;
   #tokenSubject?: string;
-  #tokens = new AccessTokenCache(opts => {
+  #tokens = new AccessTokenCache(async opts => {
     const account = this.ctx.exports.UserAccount.get(
       this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    return account.getAccessToken(opts);
+    const token = await account.getAccessToken(opts);
+    // Checked as part of the account's answer, and bounded, so that a slow check cannot hand out a
+    // token long after the account was asked whether the connection still serves it (see
+    // AccessTokenCache).
+    if (token.token !== this.#verifiedToken) {
+      const pinned = this.ctx.storage.kv.get<string>("gmail:accountSubject");
+      if (pinned && pinned !== await this.#getTokenSubject(
+          token.token, AbortSignal.timeout(SUBJECT_CHECK_TIMEOUT_MS))) {
+        throw new Error(
+          "This Gmail binding belongs to a different Google account. Reconnect the original account.");
+      }
+      this.#verifiedToken = token.token;
+    }
+    return token;
   });
 
-  async #getTokenSubject(token: string): Promise<string> {
+  async #getTokenSubject(token: string, signal?: AbortSignal): Promise<string> {
     if (token !== this.#subjectToken) {
-      this.#tokenSubject = await getGoogleAccountSubject(token);
+      this.#tokenSubject = await getGoogleAccountSubject(token, signal);
       this.#subjectToken = token;
     }
     return this.#tokenSubject!;
   }
 
-  async #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
-    const token = await this.#tokens.get(opts);
-    if (token !== this.#verifiedToken) {
-      const pinned = this.ctx.storage.kv.get<string>("gmail:accountSubject");
-      if (pinned && pinned !== await this.#getTokenSubject(token)) {
-        throw new Error(
-          "This Gmail binding belongs to a different Google account. Reconnect the original account.");
-      }
-      this.#verifiedToken = token;
-    }
-    return token;
+  #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
+    return this.#tokens.get(opts);
   }
 
   /** The mailbox's address and its owner's Google account subject, which the binding pins. */

@@ -260,9 +260,13 @@ export async function getGoogleAccountProfile(
   return data as GoogleAccountProfile;
 }
 
-/** Return the stable Google subject used to pin long-lived Gmail capabilities to one account. */
-export async function getGoogleAccountSubject(accessToken: string): Promise<string> {
-  return (await getGoogleAccountProfile(accessToken)).sub;
+/**
+ * Return the stable Google subject used to pin long-lived Gmail capabilities to one account.
+ * `signal` bounds the round trip.
+ */
+export async function getGoogleAccountSubject(accessToken: string, signal?: AbortSignal)
+    : Promise<string> {
+  return (await getGoogleAccountProfile(accessToken, signal)).sub;
 }
 
 /** `signal` bounds the round trip, which the Workshop's handling of a notice can wait on. */

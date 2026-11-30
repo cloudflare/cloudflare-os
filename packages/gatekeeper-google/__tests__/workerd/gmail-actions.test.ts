@@ -3748,6 +3748,49 @@ describe("Gmail account identity", () => {
     });
   });
 
+  // A connection is asked each minute whether it still serves its token (see AccessTokenCache), and
+  // a new token's account check is part of that answer: one that never answers fails the request,
+  // which reaches Gmail with nothing, rather than hand the token out long after it was asked.
+  it("bounds a new token's account check and sends nothing to Gmail without it", async () => {
+    const {calls, gatekeeper, storage} = actionHarness(url => {
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    storage.kv.put("gmail:accountSubject", "account-subject");
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (url.pathname !== "/oauth2/v3/userinfo") return inner(input, init);
+      return new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+      });
+    });
+    // The timeout runs out when the test says so. The gatekeeper's own timer aborts it, since an
+    // abort from the test's context would touch the Durable Object's I/O from outside it.
+    const timeouts: number[] = [];
+    let runOut = false;
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const controller = new AbortController();
+      timeouts.push(ms);
+      const timer = setInterval(() => {
+        if (!runOut) return;
+        clearInterval(timer);
+        controller.abort(new Error("account check timed out"));
+      }, 1);
+      return controller.signal;
+    });
+    try {
+      const session = await gatekeeper.startSession(approvalQueue());
+      const listing = session.listMessages().then(messages => messages.next());
+      const settled = expect(listing).rejects.toThrow("account check timed out");
+      await vi.waitFor(() => expect(timeouts).toContain(10_000));
+      runOut = true;
+      await settled;
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(calls.some(call => call.url.pathname.startsWith("/gmail/"))).toBe(false);
+  });
+
   it("rejects a mismatching email on a legacy binding without a pinned subject", async () => {
     const {gatekeeper, storage, values} = actionHarness(url => {
       throw new Error(`Unexpected request: ${url}`);
