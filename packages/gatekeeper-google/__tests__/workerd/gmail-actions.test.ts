@@ -6,7 +6,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   base64UrlDecodedByteLength, buildEncodedEmail, decodeBase64UrlToBytes,
-  GmailApi, GmailApiError, GmailOutboundSpec, parseGmailDraft, parseMimeMessage,
+  GmailApi, GmailApiError, GmailOutboundSpec, parseGmailDraft, parseGmailDraftAttachments, parseMimeMessage,
 } from "../../src/google-api";
 import {
   GmailDraftResource, GmailDraftState, GmailForwardSnapshotReference,
@@ -4548,9 +4548,13 @@ describe("Gmail pending sends", () => {
       sizeEstimate: base64UrlDecodedByteLength(mail.raw),
       payload: {headers: await fakeMailHeaders(mail)},
     });
-    // Readable MIME parts, including binary data, come from the actual provider draft MIME.
+    // Readable MIME parts, including binary data, come from the actual provider draft MIME, whose
+    // headers Gmail lists whatever they are.
     const full = async (mail: FakeMail) => {
-      const parsed = await parseGmailDraft(fakeMailRaw(mail));
+      const parsed = {
+        text: (await parseMimeMessage(mail.raw)).text ?? "",
+        attachments: await parseGmailDraftAttachments(fakeMailRaw(mail)),
+      };
       return {
         ...await metadata(mail),
         payload: {
@@ -5894,6 +5898,29 @@ describe("Gmail pending sends", () => {
     const [entry] = await draft.attachments();
 
     expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
+  });
+
+  it("reads an applied calendar upload exactly from a draft another mail client gave a header", async () => {
+    const {gatekeeper, drafts} = mailHarness({loseDraftUpdateResponse: true});
+    const session = await gatekeeper.startSession(approvalQueue());
+    // A calendar in a charset and with line endings that a lenient MIME parse rewrites.
+    const calendar = Uint8Array.from(lfCalendar.replace("Review", "Caf\u00e9"), char => char.charCodeAt(0));
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Touched", text: "Body",
+      attachments: [{
+        filename: "invite.ics", mimeType: "text/calendar; method=REQUEST; charset=iso-8859-1",
+        content: calendar.slice().buffer,
+      }]});
+    await gatekeeper.applyAction(1);
+    await draft.update({text: "Written, with the response lost"});
+    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/connection lost after draft update/);
+    // A header this binding does not write, which keeps the draft from being rewritten.
+    const written = [...drafts.values()][0];
+    written.raw = base64Url(
+      `Importance: high\r\n${new TextDecoder("latin1").decode(decodeBase64UrlToBytes(written.raw))}`);
+
+    const [entry] = await draft.attachments();
+
+    expect(new Uint8Array(await entry.attachment.getContent())).toEqual(calendar);
   });
 
   it("still tells the approver an upload is the agent's once Gmail holds it", async () => {

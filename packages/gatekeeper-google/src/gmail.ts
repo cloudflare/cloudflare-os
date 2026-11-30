@@ -17,8 +17,8 @@ import {
   gmailMessageIdQueryValue, newGmailMessageId,
   gmailAttachmentInputToOutbound, normalizeGmailAttachmentInput,
   normalizeContentId, normalizeEmailRecipients, normalizeMessageIdHeader, normalizeReferencesHeader,
-  normalizeTextBody, parseGmailDraft, parseLegacyGmailDraft, parseGmailMessageMetadata, parseMimeMessage,
-  GmailThreadMetadataRaw,
+  normalizeTextBody, parseGmailDraft, parseGmailDraftAttachments, parseLegacyGmailDraft,
+  parseGmailMessageMetadata, GmailThreadMetadataRaw,
   shouldIncludeSpamTrash, summarizeGmailThread,
 } from "./google-api";
 import type {
@@ -1460,11 +1460,15 @@ async function digestBytes(bytes: Uint8Array): Promise<string> {
   return hexDigest(await crypto.subtle.digest("SHA-256", bytes));
 }
 
-async function parseSafeGmailDraft(message: GmailMessageRaw): Promise<GmailParsedDraft> {
+function assertSafeDraftSize(message: GmailMessageRaw): void {
   if (base64UrlDecodedByteLength(message.raw) > MAX_GMAIL_DRAFT_MIME_BYTES) {
     throw new Error(
       `This Gmail draft exceeds the ${MAX_GMAIL_DRAFT_MIME_BYTES}-byte safe modification limit.`);
   }
+}
+
+async function parseSafeGmailDraft(message: GmailMessageRaw): Promise<GmailParsedDraft> {
+  assertSafeDraftSize(message);
   return parseGmailDraft(message);
 }
 
@@ -4756,14 +4760,11 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       }
     }
     const {message} = await answered(signal => api.getDraft(providerId, signal));
-    // A draft that another mail client gave headers this binding does not write cannot be parsed
-    // for a rewrite. Its parts can still be read, and one is the upload only with its digest.
-    const parts = await parseSafeGmailDraft(message).then(
-      parsed => parsed.attachments.map(part =>
-        Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0))),
-      async () => (await parseMimeMessage(message.raw)).attachments.map(({content}) =>
-        typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)));
-    for (const bytes of parts) {
+    assertSafeDraftSize(message);
+    // Parsed for its parts alone: a header another mail client added keeps the draft from being
+    // rewritten, not from being read. A part is the upload only with the upload's digest.
+    for (const part of await parseGmailDraftAttachments(message)) {
+      const bytes = Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0));
       if (await digestBytes(bytes) === attachment.contentDigest) return bytes.buffer as ArrayBuffer;
     }
     throw new Error("This draft attachment is no longer available.");
