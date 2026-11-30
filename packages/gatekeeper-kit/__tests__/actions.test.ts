@@ -1143,6 +1143,17 @@ describe("defineActions", () => {
       expect(host.ran).toEqual(["released one"]);
     });
 
+    it("releases a refused payload as it was given, whatever its caller does to it at once", async () => {
+      const { actions, host } = bind({ release, fence: "authority" });
+      const payload = { sql: "one" };
+
+      const refused = actions.submit(fakeQueue(), "execute", payload);
+      payload.sql = "changed";
+
+      await expect(refused).rejects.toThrow(/authority-fenced/);
+      expect(host.ran).toEqual(["released one"]);
+    });
+
     it("releases a payload the journal has no room for", async () => {
       const { actions, host } = bind({ release, maxPending: 1 });
       await actions.submit(fakeQueue(), "execute", { sql: "one" });

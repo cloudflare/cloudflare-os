@@ -302,6 +302,27 @@ describe("ActionFileStore streams", () => {
     }, { maxFileBytes: CHUNK, maxTotalBytes: 2 * CHUNK });
   });
 
+  it("refuses a stream as all it has read, a piece larger than a chunk included", async () => {
+    await withStore(async (_store, storage) => {
+      const live = new Set<string>();
+      const store = new ActionFileStore(storage, {
+        ...OPTIONS, maxTotalBytes: 4 * CHUNK, liveHandles: () => live,
+      });
+      live.add((await store.capture(bytes(2 * CHUNK))).handle);
+      await store.capture(bytes(CHUNK));
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      // One piece of three chunks: its second chunk is refused with the third still unstored.
+      const refusal = await store.captureStream(source(bytes(3 * CHUNK), 3 * CHUNK))
+        .catch((error: unknown) => error);
+
+      // The live file alone leaves it no room, which waiting for the sweep would not change.
+      expect(refusal).toMatchObject({
+        reason: "pending-actions", liveBytes: 2 * CHUNK, requestedBytes: 3 * CHUNK,
+      });
+    });
+  });
+
   it("spares, in its sweep, a capture it is still streaming, however old", async () => {
     await withStore(async (store, storage) => {
       const now = vi.spyOn(Date, "now").mockReturnValue(1_000);

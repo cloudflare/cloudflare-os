@@ -773,6 +773,10 @@ export function defineActions<Host, M extends Record<string, unknown>>(
 
       const set: BoundActionSet<M> = {
         submit: (queue, kind, payload, { fence } = {}) => releasing(kind, () => payload, async staging => {
+          // Snapshotted before anything can refuse the call, and so before its caller has the
+          // chance to change it: the payload must be the one describe rendered, and the one a
+          // refusal releases.
+          payload = structuredClone(payload);
           const definition = byName.get(String(kind));
           if (definition === undefined) throw new Error(`Unknown action kind "${String(kind)}".`);
           const policy = fencePolicyFor(kind);
@@ -787,9 +791,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             throw new Error(`Action kind "${String(kind)}" is declared authority-independent; `
               + "remove the `fence`, or declare the kind \"authority\".");
           }
-          // Snapshotted before the first await: the payload must be the one describe rendered, the
-          // fence the connection this call staged under.
-          payload = structuredClone(payload);
+          // Snapshotted before the first await: the fence must be the connection this call staged
+          // under.
           const staged = fence && { generation: fence.generation };
           // Cloned for the same reason as the payload: staging serializes behind the journal's
           // lane, and `describe` may still own what it returned.

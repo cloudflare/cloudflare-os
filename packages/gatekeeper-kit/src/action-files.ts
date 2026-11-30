@@ -297,7 +297,7 @@ export class ActionFileStore {
     let filled = 0;
     const store = async (bytes: Uint8Array): Promise<void> => {
       await hashing.write(bytes);
-      this.#storeChunk(handle, startedAt, chunks++, bytes);
+      this.#storeChunk(handle, startedAt, chunks++, bytes, size);
     };
     try {
       for (let read = await reader.read(); !read.done; read = await reader.read()) {
@@ -674,13 +674,12 @@ export class ActionFileStore {
 
   /**
    * The aggregate counter once `size` more bytes count, refusing what would pass the limit. For
-   * the next chunk of a streamed capture, `stream` is its handle and the bytes it stored before.
+   * the next chunk of a streamed capture, `stream` is its handle and all it has read, which is
+   * what it is refused as: more than it has stored, when a piece is larger than a chunk.
    */
-  #totalWith(size: number, stream?: { handle: string; stored: number }): number {
+  #totalWith(size: number, stream?: { handle: string; read: number }): number {
     const total = this.#held() + size;
-    if (total > this.#maxTotalBytes) {
-      throw this.#refusal((stream?.stored ?? 0) + size, "total", stream?.handle);
-    }
+    if (total > this.#maxTotalBytes) throw this.#refusal(stream?.read ?? size, "total", stream?.handle);
     return total;
   }
 
@@ -739,11 +738,14 @@ export class ActionFileStore {
     return content;
   }
 
-  /** Stores chunk `index` of a streamed capture, whose earlier chunks are all whole, and counts it. */
-  #storeChunk(handle: string, startedAt: number, index: number, chunk: Uint8Array): void {
+  /**
+   * Stores chunk `index` of a streamed capture, whose earlier chunks are all whole, and counts it.
+   * `read` is every byte the capture has read, this chunk and what is yet to be stored included.
+   */
+  #storeChunk(handle: string, startedAt: number, index: number, chunk: Uint8Array, read: number): void {
     this.#storage.transactionSync(() => {
       const content = this.#streamed(handle, index, index * ACTION_FILE_CHUNK_BYTES);
-      const total = this.#totalWith(chunk.byteLength, { handle, stored: content.size });
+      const total = this.#totalWith(chunk.byteLength, { handle, read });
       if (index === 0) {
         this.#storage.kv.put<ActionFileAllocation>(this.#allocationKey(handle), {
           version: 2, content: handle, createdAt: startedAt,
