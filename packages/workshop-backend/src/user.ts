@@ -1,5 +1,5 @@
 import { RpcStub } from "capnweb";
-import type { ChatReadState, ChatTimelineHead, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UnreadStateSubscriber, UserPreferences, UserPreferencesSubscriber, UserPreferencesUpdate, UserUnreadState, UnreadThread, UserUnreadSummary, WorkpieceId, WorkspaceSummary, WorkspaceSummarySubscriber, WorkspaceUnreadSummary, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
+import type { BoundHookInfo, ChatReadState, ChatTimelineHead, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UnreadStateSubscriber, UserPreferences, UserPreferencesSubscriber, UserPreferencesUpdate, UserUnreadState, UnreadThread, UserUnreadSummary, WorkpieceId, WorkspaceHooks, WorkspaceHooksSubscriber, WorkspaceSummary, WorkspaceSummarySubscriber, WorkspaceUnreadSummary, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import type { WorkspaceListing } from "./workspace-listing.js";
 import { ADMIN_ACCESS_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, type AdminUserView } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
@@ -347,6 +347,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #notificationRegistration: Promise<unknown> = Promise.resolve();
   #unreadSubscribers = new UserSubscriptions<UnreadStateSubscriber, UnreadStateScope>(this.ctx);
   #summarySubscribers = new UserSubscriptions<WorkspaceSummarySubscriber>(this.ctx);
+  #hookSubscribers = new UserSubscriptions<WorkspaceHooksSubscriber>(this.ctx);
   #outputSubscribers = new UserSubscriptions<OutputsSubscriber>(this.ctx);
   // A live push (even an empty one) supersedes an index read that is still in flight.
   #pendingOutputBackfills = new Set<string>();
@@ -1875,7 +1876,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    *   or a shared one they dismissed) has its entries dropped instead.
    * - `attention` and `hooks` are ignored for a workspace the user doesn't list, or only uses: the
    *   `gadgets` subscription drops them when either becomes true, so nothing here can outlive it.
-   *   Each hook replaces the one held, or drops it when null.
+   *   Each hook replaces the one held, or drops it when null; with `hooksFull`, those given
+   *   replace every hook held.
    * - `chatAccess` replaces what the user must do before chats of a workspace shared with them as
    *   "build" update again (WorkspaceMetadata.chatAccessRequired, dropped when empty). The chat
    *   state held stays; a non-empty one has the next open that admits them seed the chats begun
@@ -1893,15 +1895,32 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let newer = taken === undefined || listing.listingRev > taken;
     if (listing.outputs && newer) this.#putWorkspaceOutputs(workspaceId, listing.outputs);
     if (newer && (listing.attention || listing.hooks) && this.#hasWorkspace(workspaceId)) {
+      // What changed of the hooks held, sent once the write has landed.
+      let changed: {id: number; hook: BoundHookInfo | null}[] = [];
       this.ctx.storage.transactionSync(() => {
         if (listing.attention) this.storage.workspaceAttention.put({workspaceId, waiting: listing.attention});
+        if (listing.hooksFull) {
+          // Every hook bound: one held and not among them was unbound in a push this account missed.
+          let bound = new Set(listing.hooks?.map(({id}) => id));
+          for (let {hook: {id}} of Array.from(this.storage.workspaceHooks.byWorkspace.get(workspaceId))) {
+            if (bound.has(id)) continue;
+            this.storage.workspaceHooks.delete(`${workspaceId}:${id}`);
+            changed.push({id, hook: null});
+          }
+        }
         for (let {id, hook} of listing.hooks ?? []) {
           if (hook) this.storage.workspaceHooks.put({workspaceId, hook});
           else this.storage.workspaceHooks.delete(`${workspaceId}:${id}`);
+          changed.push({id, hook});
         }
       });
-      let summary = this.#workspaceSummary(workspaceId);
-      this.#summarySubscribers.send(listener => listener.updated(workspaceId, summary));
+      if (listing.attention) {
+        let summary = {workspaceId, waiting: listing.attention};
+        this.#summarySubscribers.send(listener => listener.updated(workspaceId, summary));
+      }
+      for (let {id, hook} of changed) {
+        this.#hookSubscribers.send(listener => listener.hookUpdated(workspaceId, id, hook));
+      }
     }
     for (let {blueprintId, changes, gadgetId} of newer ? listing.blueprintChanges ?? [] : []) {
       let record = this.storage.blueprints.get(blueprintId);
@@ -2048,27 +2067,38 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   #dropWorkspaceSummary(workspaceId: string): void {
-    let dropped = this.storage.workspaceAttention.delete(workspaceId);
-    if (this.storage.workspaceHooks.byWorkspace.delete(workspaceId) || dropped) {
+    if (this.storage.workspaceAttention.delete(workspaceId)) {
       this.#summarySubscribers.send(listener => listener.updated(workspaceId, null));
+    }
+    if (this.storage.workspaceHooks.byWorkspace.delete(workspaceId)) {
+      this.#hookSubscribers.send(listener => listener.workspaceDropped(workspaceId));
     }
   }
 
-  // A workspace's summary, assembled from what its Overseer sent of it (see syncWorkspaceListing()).
-  #workspaceSummary(workspaceId: string): WorkspaceSummary {
-    return {workspaceId, waiting: this.storage.workspaceAttention.get(workspaceId)?.waiting ?? [],
-      hooks: Array.from(this.storage.workspaceHooks.byWorkspace.get(workspaceId), ({hook}) => hook)};
-  }
-
-  // Every workspace it holds some of, unless no longer listed for building.
+  // Every workspace's summary held, as its Overseer sent it (see syncWorkspaceListing()), unless
+  // no longer listed for building.
   #readWorkspaceSummaries(): WorkspaceSummary[] {
-    let workspaceIds = new Set([...Array.from(this.storage.workspaceAttention.list(), ({workspaceId}) => workspaceId),
-      ...this.storage.workspaceHooks.byWorkspace.listKeys()]);
-    return [...workspaceIds].filter(id => this.#hasWorkspace(id)).map(id => this.#workspaceSummary(id));
+    return Array.from(this.storage.workspaceAttention.list()).filter(({workspaceId}) => this.#hasWorkspace(workspaceId));
   }
 
   async subscribeToWorkspaceSummaries(subscriber: RpcStub<WorkspaceSummarySubscriber>): Promise<RpcStub<{}>> {
     return this.#summarySubscribers.add(subscriber, listener => listener.snapshot(this.#readWorkspaceSummaries()));
+  }
+
+  // Every hook held, by workspace, unless no longer listed for building.
+  #readWorkspaceHooks(): WorkspaceHooks[] {
+    let byWorkspace = new Map<string, BoundHookInfo[]>();
+    for (let {workspaceId, hook} of this.storage.workspaceHooks.list()) {
+      if (!this.#hasWorkspace(workspaceId)) continue;
+      let hooks = byWorkspace.get(workspaceId);
+      if (hooks) hooks.push(hook);
+      else byWorkspace.set(workspaceId, [hook]);
+    }
+    return Array.from(byWorkspace, ([workspaceId, hooks]) => ({workspaceId, hooks}));
+  }
+
+  async subscribeToWorkspaceHooks(subscriber: RpcStub<WorkspaceHooksSubscriber>): Promise<RpcStub<{}>> {
+    return this.#hookSubscribers.add(subscriber, listener => listener.snapshot(this.#readWorkspaceHooks()));
   }
 
   updatePreferences(update: UserPreferencesUpdate): void {

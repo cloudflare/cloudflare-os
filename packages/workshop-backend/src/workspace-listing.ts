@@ -34,11 +34,17 @@ export type WorkspaceListing = {
   /** When the workspace was last active and what it has cost: for the owner. */
   activity?: {lastActive: Date; totalCost: number};
   /**
-   * Each hook added, changed or removed since the recipient last took it, or every hook on a
-   * resync, each as it stands when sent (null: removed): for the owner and "build" collaborators.
-   * Not a part: owed per hook (see PendingUserUpdate.hookIds), and never acknowledged.
+   * Each hook added, changed or removed since the recipient last took it, each as it stands when
+   * sent (null: removed): for the owner and for "build" collaborators admitted to chat state (see
+   * OverseerImpl.mayReadChatState()), as a hook's title and description are free text. Not a
+   * part: owed per hook (see PendingUserUpdate.hookIds), and never acknowledged.
    */
   hooks?: {id: number; hook: BoundHookInfo | null}[];
+  /**
+   * `hooks` is every hook bound, on a resync: the recipient drops any other it holds, so a removal
+   * it missed cannot outlive the resync.
+   */
+  hooksFull?: true;
   /**
    * The connections for which a "build" collaborator must confirm an account, by opening the
    * workspace, before chat state reaches them in the background again (see
@@ -49,7 +55,7 @@ export type WorkspaceListing = {
 };
 
 /** A part of the listing, which the Overseer marks as it may change and sends whole. */
-export type ListingPart = Exclude<keyof WorkspaceListing, "listingRev" | "hooks">;
+export type ListingPart = Exclude<keyof WorkspaceListing, "listingRev" | "hooks" | "hooksFull">;
 
 /** Every part of the listing. */
 export const LISTING_PARTS: readonly ListingPart[] =

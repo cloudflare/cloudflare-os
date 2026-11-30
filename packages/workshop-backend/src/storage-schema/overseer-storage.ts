@@ -1219,10 +1219,11 @@ export type ObserverAccountChoice = {
   /**
    * The highest action id whose observer requirements were checked against `accountId`, so
    * background reads (chat heads and unread previews; see OverseerImpl.mayReadChatState)
-   * check only what was recorded since. Missing means nothing has been checked yet: the next
-   * background check starts from the first action. A workspace admission stamps it with the
-   * latest action; the background check advances it page by page; another admission keeps it
-   * only while `accountId` is unchanged.
+   * check only what was recorded since. Missing means no workspace admission has verified the
+   * choice (one stored before version 8, or published by a narrower admission): background reads
+   * are withheld until one does. A workspace admission stamps it with the latest action; the
+   * background check advances it page by page; another admission keeps it only while `accountId`
+   * is unchanged.
    */
   verifiedThroughActionId?: number;
   /**
@@ -1924,6 +1925,8 @@ export type PendingUserUpdate = {
   parts?: ListingPart[];
   /** The hooks they are owed (see WorkspaceListing.hooks), each sent as it stands when sent. */
   hookIds?: number[];
+  /** They are owed every hook, replacing those they hold (see WorkspaceListing.hooksFull). */
+  hooksFull?: true;
   /**
    * Bumped by every write that queues something here, so that a delivery deletes the row only if
    * nothing was queued during its send.

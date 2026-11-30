@@ -404,32 +404,25 @@ export class ObserverLedger {
 
   /**
    * The subresources recorded through `gatekeeperId` after action `verifiedThrough`, up to action
-   * `target`, that admission has not checked. With no watermark (-1, which checked nothing), every
-   * requirement recorded through it in any context, read from the `byObserverRequirement` keys
-   * alone as observerScope() does. Otherwise those of each observation with `subresources`
-   * through it, but for a requirement key also recorded at or before `verifiedThrough`, reading
+   * `target`, that admission has not checked: those of each observation with `subresources`
+   * through it, but for a requirement key also recorded at or before `verifiedThrough`. Reads
    * action records BACKGROUND_PAGE_SIZE at a time until it holds MAX_SUBRESOURCES or more (one
-   * observation can add up to as many again) or has read MAX_BACKGROUND_PAGES pages, returning in
-   * `through` the last id it read when that stops it short of `target`, to call again from there.
+   * observation can add up to as many again) or has read MAX_BACKGROUND_PAGES pages, or
+   * `maxPages` if fewer, returning in `through` the last id it read when that stops it short of
+   * `target`, to call again from there, and in `pages` how many it read.
    */
-  requirementsSince(gatekeeperId: WorkpieceId, verifiedThrough: number, target: number)
-      : {subresources: string[], through: number} {
+  requirementsSince(gatekeeperId: WorkpieceId, verifiedThrough: number, target: number,
+                    maxPages: number)
+      : {subresources: string[], through: number, pages: number} {
+    maxPages = Math.min(maxPages, MAX_BACKGROUND_PAGES);
     let index = this.#storage.actions.byObserverRequirement;
     let subresources = new Set<string>();
-    if (verifiedThrough < 0) {
-      for (let context of ["workspace", "chat", "gadget"] as const) {
-        let prefix = observerRequirementPrefix(gatekeeperId, context);
-        for (let key of index.listKeys({prefix})) {
-          subresources.add(observerRequirementSubresource(key));
-        }
-      }
-      return {subresources: [...subresources], through: target};
-    }
     // Requirement keys found recorded at or before the watermark, each looked up once.
     let checked = new Set<string>();
     let readThrough = verifiedThrough;
-    for (let pages = 0; readThrough < target; pages++) {
-      if (pages >= MAX_BACKGROUND_PAGES) return {subresources: [...subresources], through: readThrough};
+    let pages = 0;
+    for (; readThrough < target; pages++) {
+      if (pages >= maxPages) return {subresources: [...subresources], through: readThrough, pages};
       // Keys listed up front, as each probe of the index would end the listing; records read one
       // at a time, as one can hold up to 500,000 characters of IDs.
       let page = Array.from(this.#storage.actions.listKeys(
@@ -437,7 +430,7 @@ export class ObserverLedger {
       for (let key of page) {
         // Stopped short before this record, which the next call reads first.
         if (subresources.size >= MAX_SUBRESOURCES) {
-          return {subresources: [...subresources], through: readThrough};
+          return {subresources: [...subresources], through: readThrough, pages: pages + 1};
         }
         // listKeys() gives the stored form, which get() takes for a numeric key (see Collection).
         let record = this.#storage.actions.get(key as never);
@@ -461,7 +454,7 @@ export class ObserverLedger {
       }
       if (page.length < BACKGROUND_PAGE_SIZE) readThrough = target;
     }
-    return {subresources: [...subresources], through: target};
+    return {subresources: [...subresources], through: target, pages};
   }
 
   /**

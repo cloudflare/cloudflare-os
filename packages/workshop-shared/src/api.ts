@@ -441,9 +441,10 @@ export type WaitingAsk =
 
 /**
  * One workspace, as summarized for `AuthenticatedApi.subscribeToWorkspaceSummaries()`: the
- * actions waiting on the user there, by gadget, and the hooks it has bound, as the workspace last
- * reported them. Which chats are working or waiting on someone is on their heads, in the
- * `"recent"` unread scope (see `ChatTimelineHead`).
+ * actions waiting on the user there, by gadget, as the workspace last reported them. Which chats
+ * are working or waiting on someone is on their heads, in the `"recent"` unread scope (see
+ * `ChatTimelineHead`); the hooks it has bound come through
+ * `AuthenticatedApi.subscribeToWorkspaceHooks()`.
  */
 export type WorkspaceSummary = {
   /** The workspace summarized. */
@@ -456,9 +457,6 @@ export type WorkspaceSummary = {
    * so on its head instead (see `ChatTimelineHead.waiting`).
    */
   waiting: {gadgetId: WorkpieceId; actions: number}[];
-
-  /** Every hook bound there, as `Overseer.listHooks()` lists them. */
-  hooks: BoundHookInfo[];
 };
 
 /** Callback used by `AuthenticatedApi.subscribeToWorkspaceSummaries()`. */
@@ -471,6 +469,39 @@ export interface WorkspaceSummarySubscriber extends RpcTarget {
    * (the workspace was deleted or left the user's list, or their access was narrowed).
    */
   updated(workspaceId: string, summary: WorkspaceSummary | null): Promise<void>;
+}
+
+/**
+ * The hooks bound in one workspace, as `AuthenticatedApi.subscribeToWorkspaceHooks()` first sends
+ * them, as the workspace last reported them.
+ */
+export type WorkspaceHooks = {
+  /** The workspace they are bound in. */
+  workspaceId: string;
+
+  /** Every hook bound there, as `Overseer.listHooks()` lists them. */
+  hooks: BoundHookInfo[];
+};
+
+/** Callback used by `AuthenticatedApi.subscribeToWorkspaceHooks()`. */
+export interface WorkspaceHooksSubscriber extends RpcTarget {
+  /**
+   * Replace everything you have with these: each workspace with a hook bound. Called once, right
+   * after subscribing.
+   */
+  snapshot(workspaces: WorkspaceHooks[]): Promise<void>;
+
+  /**
+   * Hook `hookId` of workspace `workspaceId` was bound or changed: replace yours with `hook`. Or
+   * it was unbound: drop it (`hook` is null).
+   */
+  hookUpdated(workspaceId: string, hookId: number, hook: BoundHookInfo | null): Promise<void>;
+
+  /**
+   * Drop every hook you have of `workspaceId`: it was deleted or left the user's list, or their
+   * access was narrowed to using its gadgets.
+   */
+  workspaceDropped(workspaceId: string): Promise<void>;
 }
 
 /**
@@ -1257,10 +1288,10 @@ export interface AuthenticatedApi extends RpcTarget {
 
   /**
    * Subscribe to a summary of each of the user's workspaces that they build in: the actions waiting
-   * on them there, by gadget, and the hooks it has bound (see `WorkspaceSummary`), for the
-   * sidebar's and the Library's counts and the Automations page, without opening any workspace.
-   * Chats working or waiting on someone come through `subscribeToUnreadState()` instead, as head
-   * fields (see `ChatTimelineHead`).
+   * on them there, by gadget (see `WorkspaceSummary`), for the sidebar's and the Library's counts,
+   * without opening any workspace. Chats working or waiting on someone come through
+   * `subscribeToUnreadState()` instead, as head fields (see `ChatTimelineHead`), and the hooks
+   * bound there through `subscribeToWorkspaceHooks()`.
    *
    * Served from the user's own account, which each workspace pushes each change to as it happens
    * and everything once whenever the user opens it. A workspace shared with the user is included
@@ -1272,6 +1303,20 @@ export interface AuthenticatedApi extends RpcTarget {
    * subscribe again.
    */
   subscribeToWorkspaceSummaries(subscriber: RpcStub<WorkspaceSummarySubscriber>): Promise<RpcStub<{}>>;
+
+  /**
+   * Subscribe to the hooks bound in each of the user's workspaces that they build in, as
+   * `Overseer.listHooks()` lists them, for the Automations page, without opening any workspace.
+   *
+   * Served from the user's own account, as `subscribeToWorkspaceSummaries()` is, and for the same
+   * workspaces. In a workspace shared with the user, hooks update only while their background
+   * view of its chats does (see `WorkspaceMetadata.chatAccessRequired`).
+   *
+   * The subscriber first gets every workspace's hooks through `snapshot()`, then one hook at a
+   * time through `hookUpdated()`, and `workspaceDropped()` when a workspace's hooks all go.
+   * Dispose of the returned stub to unsubscribe. If the connection drops, subscribe again.
+   */
+  subscribeToWorkspaceHooks(subscriber: RpcStub<WorkspaceHooksSubscriber>): Promise<RpcStub<{}>>;
 
   /**
    * Set each of the user's preferences that `update` gives a string, remove each it gives `null`,
@@ -4284,9 +4329,11 @@ export type ChatAccessRequirement = {
   /**
    * `"notChosen"`: the user has no account chosen for the connection, as when it was added after
    * they last opened the workspace. `"denied"`: the account they chose is disconnected, or the
-   * service says it cannot see something read through the connection since.
+   * service says it cannot see something read through the connection since. `"unverified"`: the
+   * account they chose has not been checked by an open of the whole workspace, as when it was
+   * chosen before such checks were recorded, or while opening a single gadget.
    */
-  reason: "notChosen" | "denied";
+  reason: "notChosen" | "denied" | "unverified";
 };
 
 /**
@@ -5830,14 +5877,13 @@ export type AiChatMetadata = {
    * Messages sent while the agent works that it has not read yet, oldest first (see
    * `Overseer.sendChatMessage`). Each then appears in the chat as a message marked `steered`,
    * unless a turn ends without reading it and without failing or waiting on the user's decision:
-   * it then prompts the next turn as an ordinary message. Either way the message keeps the
-   * steer's `replyToSequence`, absent when it replies to none. Stopping the agent drops them all
-   * (see `Overseer.stopAgent`), unless a deployment admin's write stops it, which keeps them as
+   * it then prompts the next turn as an ordinary message. Stopping the agent drops them all (see
+   * `Overseer.stopAgent`), unless a deployment admin's write stops it, which keeps them as
    * `steered` messages. Absent when none. A `focus` is as the message will carry it (see
    * AiChatMessageBody.focus).
    */
   queuedSteers?: {text: string, author: AiChatAuthorInfo,
-                  focus?: MessageFocus & {gadgetTitle: string}, replyToSequence?: number}[];
+                  focus?: MessageFocus & {gadgetTitle: string}}[];
 
   /**
    * True when notifications default off until each user's first participation. Absent on
@@ -6334,16 +6380,6 @@ export type AiChatMessageBody = {
    * presentation". See `MessageFormatRef`.
    */
   formats?: MessageFormatRef[];
-
-  /**
-   * The sequence of the earlier message in this chat that this one replies to, as its sender
-   * gave it (see `Overseer.sendChatMessage()`); `Overseer.getChatMessage()` reads that
-   * message. Display only: the agent reads `message` and is not shown the message replied to, so
-   * a sender that wants the agent to know what it answers says so in the text (a client might,
-   * for example, open a reply with a Markdown quote of it). Absent when the message replies to
-   * none, and on every message sent before replies were recorded, whatever its text quotes.
-   */
-  replyToSequence?: number;
 
   /**
    * If the AI produces any thinking/reasoning text, this is it. This should be hidden by default
@@ -7213,16 +7249,6 @@ export type ChatMessageOptions = {
    * is not added to the chat's env. A slash-command request cannot carry one.
    */
   focus?: MessageFocus;
-
-  /**
-   * The message this one replies to: the sequence of a `message` or `slashCommand` already in
-   * this chat, or the send throws. It is recorded as the new message's
-   * `AiChatMessageBody.replyToSequence` (for a slash command, the message it expands to; one that
-   * expands to none records no reply), and kept by a steer through
-   * `AiChatMetadata.queuedSteers`. Only `Overseer.sendChatMessage()` takes one; a new chat has
-   * nothing to reply to.
-   */
-  replyToSequence?: number;
 };
 
 /** What the user was focused on when they sent a chat message. */

@@ -321,7 +321,7 @@ describe("what a use session lists", () => {
 
     impl.resyncListingTo("owner-user");
     await vi.waitFor(() => expect(listings).toHaveLength(1));
-    expect(parts()).toEqual([["attention", "outputs", "title"]]);
+    expect(parts()).toEqual([["attention", "hooks", "hooksFull", "outputs", "title"]]);
 
     // A commit that rebinds the gadget leaves the outputs as acknowledged.
     seedGadget(impl, 100, { target: 7 });
@@ -347,7 +347,7 @@ describe("what a use session lists", () => {
 
     impl.resyncListingTo("owner-user");
     await vi.waitFor(() => expect(listings).toHaveLength(1));
-    expect(parts()).toEqual([["attention", "outputs", "title"]]);
+    expect(parts()).toEqual([["attention", "hooks", "hooksFull", "outputs", "title"]]);
   }));
 });
 

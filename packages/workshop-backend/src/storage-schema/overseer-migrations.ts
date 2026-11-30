@@ -437,8 +437,8 @@ export function migrateToFrozenGadgetGrants(host: OverseerMigrationHost): void {
  * - each live chat's `nextChatSequences.askedUsers` gets the recipient of every
  *   permissionRequested notification it holds, so its working or waiting changes reach them;
  * - each ObserverRecord.accountChoices entry, a bare account id before, becomes
- *   `{accountId}`: a choice with no `verifiedThroughActionId`, which the next background check
- *   verifies from the first action.
+ *   `{accountId}`: a choice with no `verifiedThroughActionId`, withheld background reads until a
+ *   workspace admission verifies it (the caller tells each collaborator an open is required).
  * The backfills, the conversion and the stamp are one transaction, so a crash midway retries
  * whole, and nothing can update a record before its index exists. Returns the chats that may
  * wait on a decision (a pending action or a permissionRequested notification), whose head the
@@ -473,6 +473,12 @@ export function migrateToChatIndexes(host: OverseerMigrationHost): number[] {
       let stored = record.accountChoices as unknown as V7AccountChoices;
       storage.observers.put({...record, accountChoices: Object.fromEntries(
           Object.entries(stored).map(([id, accountId]) => [id, {accountId}]))});
+    }
+    // Tell each collaborator an open is required, durably with the conversion, so a restart before
+    // delivery still sends it (see OverseerImpl.#chatAccessRequired()).
+    let dirty = storage.listingDirty.get();
+    if ([...storage.observers.list({limit: 1})].length && !dirty.includes("chatAccess")) {
+      storage.listingDirty.put([...dirty, "chatAccess"]);
     }
     storage.version.put(8);
   });

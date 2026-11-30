@@ -1103,7 +1103,8 @@ describe("background reads", () => {
       if (!changed) {
         changed = true;
         if (change === "choice") {
-          impl.storage.observers.put({ ...record, accountChoices: { [CONN]: { accountId: 21 } } });
+          impl.storage.observers.put({ ...record, accountChoices: { [CONN]: {
+            accountId: 21, verifiedThroughActionId: admittedAt } } });
         } else if (change === "observer id") {
           impl.storage.observers.put({ ...record, observerId: "obs-replacement" });
         } else if (change === "admission") {
@@ -1146,13 +1147,10 @@ describe("background reads", () => {
 
   it("checks a long history in one call per 10,000 new keys", () => withWorld(async world => {
     let { impl } = world;
-    seedConnection(impl);
-    // Twice a page of actions, before Carol's account has been checked against any.
+    // Admitted before any action: a watermark of -1.
+    await admitOffline(world);
+    // Twice a page of actions since.
     for (let i = 0; i < 1_200; i++) addRows(impl, WORKSPACE, CONN, [`doc:${i}`]);
-    impl.storage.observers.put({ profileId: "carol", observerId: "obs-c",
-      accountChoices: { [CONN]: { accountId: 20 } } });
-    world.roles.set("carol", "build");
-    world.offline.add("carol");
     let calls: FacetCall[] = [];
     fakeFacets(impl, { calls });
     expect(await background(world)).toBe(true);
@@ -1185,7 +1183,26 @@ describe("background reads", () => {
     ]);
   }));
 
-  it("checks a new account from the first action when a gadget admission switches to it", () =>
+  it("stops a check at its page budget, whatever each batch read, keeping its progress for the retry", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    addRows(impl, WORKSPACE, CONN, ["seen"]);
+    await admitOffline(world);
+    let admittedAt = watermark(world)!;
+    world.checks.length = 0;
+    // A first batch that stops inside its first page, holding 10,000 new keys.
+    addRows(impl, WORKSPACE, CONN, Array.from({ length: 10_000 }, (_, i) => `d:${i}`));
+    // Then over twenty pages of actions, none recording anything new: no batch awaits.
+    for (let i = 0; i < 10_200; i++) addRows(impl, WORKSPACE, CONN, ["seen"]);
+    await expect(background(world)).rejects.toThrow("Background access check continues.");
+    // The first batch's one page, then nineteen more: twenty in all.
+    expect(watermark(world)).toBe(admittedAt + 1 + 19 * 500);
+    expect(await background(world)).toBe(true);
+    expect(world.checks.map(check => check.ids.length)).toEqual([10_000]);
+    expect(watermark(world)).toBe(latestAction(world));
+  }), 20_000);
+
+  it("withholds a new account a gadget admission switches to until a workspace open verifies it", () =>
       withWorld(async world => {
     let { impl } = world;
     await admitOffline(world);
@@ -1213,14 +1230,18 @@ describe("background reads", () => {
     await impl.ensureObserver("carol", world.clientUser("carol"), grantOf("use"), configure21);
     expect(impl.storage.observers.get("carol").accountChoices).toEqual({ [CONN]: { accountId: 21 } });
 
+    // No workspace admission has verified account 21: nothing is asked in the background.
     world.roles.set("carol", "build");
     let before = world.checks.length;
-    expect(await background(world)).toBe(true);
-    expect(world.checks.slice(before)).toEqual([{ profileId: "carol", ids: ["x"] }]);
+    expect(await background(world)).toBe(false);
+    expect(world.checks).toHaveLength(before);
+
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configure21);
     expect(watermark(world)).toBe(latestAction(world));
+    expect(await background(world)).toBe(true);
   }));
 
-  it("checks a converted version-7 record from the first action on its next publish", () =>
+  it("withholds a converted version-7 record until a workspace open verifies it", () =>
       withWorld(async world => {
     let { impl } = world;
     await admitOffline(world);
@@ -1234,29 +1255,18 @@ describe("background reads", () => {
     expect(impl.storage.version.get()).toBe(8);
     expect(impl.storage.observers.get("carol").accountChoices).toEqual({ [CONN]: { accountId: 20 } });
 
+    // Version 7 recorded no check of the account: nothing is asked in the background.
     world.checks.length = 0;
-    expect(await background(world)).toBe(true);
-    expect(world.checks).toEqual([{ profileId: "carol", ids: ["x"] }]);
+    expect(await background(world)).toBe(false);
+    expect(world.checks).toEqual([]);
+
+    world.offline.delete("carol");
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
+    world.offline.add("carol");
     expect(watermark(world)).toBe(latestAction(world));
+    expect(await background(world)).toBe(true);
   }));
 
-  it("checks a choice with no watermark against every recorded requirement key", () =>
-      withWorld(async world => {
-    let { impl } = world;
-    seedConnection(impl);
-    seedConnection(impl, CONN + 1);
-    addRows(impl, WORKSPACE, CONN, ["a"]);
-    addRows(impl, chat(1), CONN, ["b", "a"]);
-    addRows(impl, gadget(GADGET), CONN, ["c"]);
-    addRows(impl, WORKSPACE, CONN + 1, ["elsewhere"]);
-    impl.storage.observers.put({ profileId: "carol", observerId: "obs-c",
-      accountChoices: { [CONN]: { accountId: 20 }, [CONN + 1]: { accountId: 30 } } });
-    world.roles.set("carol", "build");
-    world.offline.add("carol");
-    expect(await background(world)).toBe(true);
-    expect(world.checks.map(check => check.ids.toSorted())).toEqual([["a", "b", "c"], ["elsewhere"]]);
-    expect(watermark(world)).toBe(latestAction(world));
-  }));
 
   it("persists progress after each call's page limit and resumes from it", () =>
       withWorld(async world => {

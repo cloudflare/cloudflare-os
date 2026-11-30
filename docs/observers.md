@@ -1118,15 +1118,17 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   `verifiedThroughActionId` on the choice itself (`ObserverAccountChoice`), the highest action id
   checked against its account. A workspace admission stamps the latest action for every
   connection in scope; any other admission keeps a choice's watermark only while its account is
-  unchanged. A missing watermark means nothing has been checked yet, as for a new account a gadget
-  admission switches to or every choice the version-8 migration converted: the next check covers
-  every requirement recorded through the connection, read from the `byObserverRequirement` keys
-  alone as admission does, so nothing waits for a workspace open. A collaborator behind is
+  unchanged. A missing watermark means no workspace admission has verified the choice, as for a
+  new account a gadget admission switches to or every choice the version-8 migration converted:
+  it is withheld like a denied one until a workspace open stamps it, and nothing is checked in
+  the background. A collaborator behind is
   verified right before the handoff against what was recorded since: the subresources of later
   observations through the connection, less any key whose earliest record is at or below the
   watermark, read in pages of 500 actions until 10,000 keys, four pages, or the target
   (`ObserverLedger.requirementsSince`); a call stopped short returns how far it read, and the
-  check persists that progress and calls again. One check per collaborator runs at a time,
+  check persists that progress and calls again, up to 20 pages in all: past that it throws,
+  keeping its progress, and the handoff's retry resumes it, since batches with nothing to check
+  never await. One check per collaborator runs at a time,
   through the latest action when it starts, and every handoff waiting on them shares it. Each
   batch looks up the verifier (two-second limit; an account gone is a denial) and asks
   `verifyObserverAccess()` (two-second limit), then, if the record still has the same observer
@@ -1137,8 +1139,8 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   A denial, whichever handoff finds it, keeps the watermark and marks the choice `denied`. The
   collaborator's User DO keeps the chat state it was handed, which was verified when sent, and
   is told an open is required: the workspace listing's `chatAccess` part, read for each "build"
-  collaborator as it stands when sent, names each in-scope connection whose choice is denied or
-  missing (one added since they chose accounts), and the User DO shows it as
+  collaborator as it stands when sent, names each in-scope connection whose choice is denied,
+  missing (one added since they chose accounts) or without a watermark, and the User DO shows it as
   `WorkspaceMetadata.chatAccessRequired` and marks the listing to seed, on the next admitted open,
   the chats begun meanwhile. Every later handoff withholds, calling nothing, until a workspace
   admission re-verifies the choice and clears the mark, or an admission replaces the account;
@@ -1152,7 +1154,11 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   recorded since, not what the admission was refused. An observation whose `excludeObservers`
   names a collaborator it cannot reach de-registers them from that connection and marks their
   choice for it `denied` the same way: the read records nothing for them to check, so a stale
-  registration grants nothing. Any other operational failure marks nothing. A failure or timeout
+  registration grants nothing. Any other operational failure marks nothing. A hook's title and
+  description are free text an agent may have written from a protected read, so the hooks a
+  workspace lists for a collaborator (`subscribeToWorkspaceHooks()`) are handed over under the
+  same rule; one refused keeps the hooks they hold until their next admitted open, whose resync
+  replaces the whole set. A failure or timeout
   of a background check records nothing and throws: the open owes the seeding to a later one, and
   fanout keeps them as a failed recipient. A workspace with a legacy connection admits no
   collaborator. Requirements at or below a watermark are not checked again, so a vendor-side

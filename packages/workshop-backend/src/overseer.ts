@@ -196,6 +196,12 @@ async function boundedUserUpdate<T>(request: Promise<T>,
   } finally { clearTimeout(timeout); }
 }
 
+/**
+ * How many pages of action records one background access check reads at most before it stops,
+ * keeping its progress, for a retry to resume (see OverseerImpl.mayReadChatState()).
+ */
+const MAX_BACKGROUND_CHECK_PAGES = 20;
+
 export const AGENT_RUNNING_ERROR_MESSAGE = "Agent is running, wait for it to finish.";
 
 let CODE_MODE_HARNESS =
@@ -1391,8 +1397,7 @@ class OverseerImpl implements AgentHooks {
     }
 
     let times: number[] = [];
-    if (this.storage.listingDirty.get().length || this.storage.listingDirtyHooks.get().length ||
-        [...this.storage.pendingUserUpdates.list({limit: 1})].length) {
+    if (this.#userUpdatesQueued()) {
       times.push(this.#userUpdatesRetryAt || Date.now() + 1_000);
     }
     if ([...this.storage.dirtyChats.list({limit: 1})].length) {
@@ -1542,8 +1547,8 @@ class OverseerImpl implements AgentHooks {
   // `role` when given (null: removal, which drops what they were owed), bumping the row's `seq`. A
   // new role, or removal, may take away what their account acknowledged, so it forgets that.
   #queueUserUpdate(userId: string, profileId: string | undefined,
-      {parts = [], hookIds = [], role}: {parts?: readonly ListingPart[],
-        hookIds?: readonly number[], role?: CollaboratorRole | null}): void {
+      {parts = [], hookIds = [], hooksFull, role}: {parts?: readonly ListingPart[],
+        hookIds?: readonly number[], hooksFull?: true, role?: CollaboratorRole | null}): void {
     let row = this.storage.pendingUserUpdates.get(userId);
     let update: PendingUserUpdate = {userId, seq: (row?.seq ?? 0) + 1};
     let owed = role === null ? [] : [...new Set([...row?.parts ?? [], ...parts])];
@@ -1555,7 +1560,14 @@ class OverseerImpl implements AgentHooks {
     if (role !== undefined && role !== row?.role) this.#listingAcks.delete(userId);
     if (owed.length) update.parts = owed;
     if (owedHooks.length) update.hookIds = owedHooks;
+    if (role !== null && (hooksFull || row?.hooksFull)) update.hooksFull = true;
     this.storage.pendingUserUpdates.put(update);
+  }
+
+  // Whether a listing part, a hook or a user's update waits to be delivered.
+  #userUpdatesQueued(): boolean {
+    return this.storage.listingDirty.get().length > 0 || this.storage.listingDirtyHooks.get().length > 0 ||
+        [...this.storage.pendingUserUpdates.list({limit: 1})].length > 0;
   }
 
   // Have a pass of deliverUserUpdates() take work just queued: one in flight may have read the
@@ -1626,9 +1638,12 @@ class OverseerImpl implements AgentHooks {
       let listingRev = Math.max(now, this.storage.listingRev.get() + 1);
       if (updates.length) this.storage.listingRev.put(listingRev);
       let whole = this.#readListing(new Set(deleting ? [] : updates.flatMap(update => update.parts ?? [])));
-      // Only the hooks some recipient is owed are read; one gone is sent as removed.
+      // Only the hooks some recipient is owed are read, every one for a resync; one gone is sent
+      // as removed. Read with `readers`, by which a collaborator is admitted to them.
       let hooks = new Map(deleting ? [] : boundHookInfos(this,
-          new Set(updates.flatMap(update => update.hookIds ?? []))).map(hook => [hook.id, hook]));
+          updates.some(update => update.hooksFull) ? undefined
+              : new Set(updates.flatMap(update => update.hookIds ?? []))).map(hook => [hook.id, hook]));
+      let readers = sharing && this.chatStateReaders(sharing);
       let sends = updates.flatMap(update => {
         let {userId, profileId} = update;
         let owner = !deleting && userId === this.ownerId;
@@ -1663,8 +1678,11 @@ class OverseerImpl implements AgentHooks {
             sent.set(part, json);
             Object.assign(listing, {[part]: value});
           }
-          if (update.hookIds && (owner || access?.role === "build")) {
-            listing.hooks = update.hookIds.map(id => ({id, hook: hooks.get(id) ?? null}));
+          if ((update.hookIds || update.hooksFull) && (owner || access?.role === "build")) {
+            // A resync replaces the recipient's whole set, clearing what a missed removal left.
+            listing.hooks = update.hooksFull ? Array.from(hooks.values(), hook => ({id: hook.id, hook}))
+                : update.hookIds!.map(id => ({id, hook: hooks.get(id) ?? null}));
+            if (update.hooksFull) listing.hooksFull = true;
           }
         }
         if (!deleting && update.role === undefined && !sent.size && !listing.hooks) {
@@ -1673,7 +1691,7 @@ class OverseerImpl implements AgentHooks {
           this.#userRetryAt.delete(userId);
           return [];
         }
-        return [{update, listing, sent, acks}];
+        return [{update, listing, sent, acks, readers}];
       });
       for (let send of sends) {
         let {userId} = send.update;
@@ -1742,9 +1760,10 @@ class OverseerImpl implements AgentHooks {
   // queued again meanwhile. A failed send is retried from the alarm, and forgets what it carried
   // as acknowledged: it may still land, having timed out, so what it replaced is no longer known
   // to be there.
-  async #sendUserUpdate(workspaceId: string, deleting: boolean, {update: {userId, role, seq}, listing, sent, acks}: {
+  async #sendUserUpdate(workspaceId: string, deleting: boolean,
+      {update: {userId, profileId, role, seq}, listing, sent, acks, readers}: {
     update: PendingUserUpdate, listing: WorkspaceListing, sent: Map<ListingPart, string>,
-    acks: Map<ListingPart, string>,
+    acks: Map<ListingPart, string>, readers: ChatStateReaders | undefined,
   }): Promise<void> {
     let event = "shared.gadget.access.refresh.failed";
     let landed = false;
@@ -1754,6 +1773,15 @@ class OverseerImpl implements AgentHooks {
       else if (role === null) await boundedUserUpdate(user.forgetSharedWorkspace(workspaceId));
       else if (role) await boundedUserUpdate(user.updateSharedWorkspaceRole(workspaceId, role));
       event = "workspace.listing.push.failed";
+      // Hook titles and descriptions are free text an agent may have written from a protected
+      // read, so a collaborator is sent them only as chat state is (see mayReadChatState()), with
+      // the readers of the pass that read them; one refused keeps the hooks they hold until the
+      // resync of their next admitted open.
+      if (listing.hooks && profileId !== undefined && readers &&
+          !await this.mayReadChatState(userId, profileId, readers)) {
+        delete listing.hooks;
+        delete listing.hooksFull;
+      }
       // Checked again after the awaits above, as a shared open's seeding does: once deletion has
       // begun, nothing of the listing is sent, and the removal it queued (a new seq) follows.
       if ((sent.size || listing.hooks) && !this.storage.deleting.get()) {
@@ -2111,12 +2139,13 @@ class OverseerImpl implements AgentHooks {
   // Whether chat state (heads, with what they wait on, previews, notification baselines,
   // notifications) read through action `readers.throughActionId` may be handed to `userId`'s User
   // DO: the owner always; a collaborator while "build", with an account chosen for every in-scope
-  // gatekeeper, each verified against every requirement recorded through that action (see
-  // ObserverAccountChoice.verifiedThroughActionId; a missing one has checked nothing). One behind
+  // gatekeeper, each verified by a workspace admission and then against every requirement recorded
+  // through that action (see ObserverAccountChoice.verifiedThroughActionId). One behind
   // waits for the profile's check in flight, or starts one through the latest action, then judges
   // again, so concurrent publishes share one set of calls and a record changed meanwhile is judged
   // as it now stands. False, calling nothing, for a legacy connection, an unconfigured gatekeeper,
-  // or a choice marked denied, until an admission replaces or re-verifies it. Throws, deciding and
+  // or a choice marked denied or that no workspace admission has verified (no watermark), until
+  // an admission replaces or re-verifies it (see #chatAccessRequired()). Throws, deciding and
   // recording nothing, if a check fails. The single rule for every such handoff, and its
   // exceptions: "Background reads" in docs/observers.md §10.
   async mayReadChatState(userId: string, profileId: string, readers: ChatStateReaders): Promise<boolean> {
@@ -2130,8 +2159,8 @@ class OverseerImpl implements AgentHooks {
       let behind = false;
       for (let gk of gatekeepers) {
         let choice = choices[gk.id];
-        if (!choice || choice.denied) return false;
-        if ((choice.verifiedThroughActionId ?? -1) < readers.throughActionId) behind = true;
+        if (!choice || choice.denied || choice.verifiedThroughActionId === undefined) return false;
+        if (choice.verifiedThroughActionId < readers.throughActionId) behind = true;
       }
       if (!behind) return true;
       let check = this.#backgroundChecks.get(profileId);
@@ -2164,23 +2193,30 @@ class OverseerImpl implements AgentHooks {
 
   // One background check of `profileId` (see mayReadChatState()): advances the
   // watermark of each of `gatekeepers` to `throughActionId`, one call per batch of new
-  // requirements (see ObserverLedger.requirementsSince: a choice with none is checked against
-  // every requirement key recorded through its connection), persisting each batch's progress,
+  // requirements (see ObserverLedger.requirementsSince), persisting each batch's progress,
   // and marks denied the first choice whose account is gone or refused, keeping its watermark. A
   // batch's result is recorded only if, after its awaits, the record still has the same observer
   // id, account and watermark, the choice was not denied meanwhile, and the profile is still
   // "build"; otherwise the check ends, recording nothing, for the caller to judge the record anew.
-  // Throws, recording nothing, if the verifier lookup or the gatekeeper fails or times out.
+  // Throws, recording nothing, if the verifier lookup or the gatekeeper fails or times out; and,
+  // keeping its progress, once it has read MAX_BACKGROUND_CHECK_PAGES pages of actions in all
+  // with more to read, as batches with nothing to check never await: the delivery's retry
+  // resumes it.
   async #checkInBackground(profileId: string, gatekeepers: GatekeeperRecord[],
                            throughActionId: number, sharing: SharingManager): Promise<void> {
+    let pages = 0;
     for (let gk of gatekeepers) {
       for (;;) {
         let observer = this.storage.observers.get(profileId);
         let accountId = observer?.accountChoices[gk.id]?.accountId;
         let watermark = observer?.accountChoices[gk.id]?.verifiedThroughActionId;
-        if (!observer || accountId === undefined || observer.accountChoices[gk.id].denied) return;
-        if ((watermark ?? -1) >= throughActionId) break;
-        let batch = this.observerLedger.requirementsSince(gk.id, watermark ?? -1, throughActionId);
+        if (!observer || accountId === undefined || watermark === undefined ||
+            observer.accountChoices[gk.id].denied) return;
+        if (watermark >= throughActionId) break;
+        if (pages >= MAX_BACKGROUND_CHECK_PAGES) throw new Error("Background access check continues.");
+        let batch = this.observerLedger.requirementsSince(
+            gk.id, watermark, throughActionId, MAX_BACKGROUND_CHECK_PAGES - pages);
+        pages += batch.pages;
         let allowed = true;
         if (batch.subresources.length > 0) {
           let user = this.wrapUserDo(this.users.get(this.users.idFromName(profileId)));
@@ -2219,17 +2255,19 @@ class OverseerImpl implements AgentHooks {
 
   // The in-scope connections for which "build" collaborator `profileId` must confirm an account,
   // by opening the workspace, before mayReadChatState() admits them again: those with no choice,
-  // and those whose choice is denied. A choice merely behind is checked in the background, so
-  // requires nothing of them. None while a legacy connection admits nobody: that is the owner's
-  // to remove.
+  // those whose choice is denied, and those whose choice no workspace admission has verified (no
+  // watermark: one from before version 8, or published by a narrower admission). A choice merely
+  // behind is checked in the background, so requires nothing of them. None while a legacy
+  // connection admits nobody: that is the owner's to remove.
   #chatAccessRequired(profileId: string): ChatAccessRequirement[] {
     let gatekeepers: GatekeeperRecord[];
     try { gatekeepers = this.#inScopeGatekeepers("workspace"); } catch { return []; }
     let choices = this.storage.observers.get(profileId)?.accountChoices ?? {};
     return gatekeepers.flatMap(gk => {
       let choice = choices[gk.id];
-      if (choice && !choice.denied) return [];
-      return [{gatekeeperId: gk.id, vendorId: observerVendorId(gk)!, reason: choice ? "denied" : "notChosen"} as const];
+      if (choice && !choice.denied && choice.verifiedThroughActionId !== undefined) return [];
+      let reason: ChatAccessRequirement["reason"] = !choice ? "notChosen" : choice.denied ? "denied" : "unverified";
+      return [{gatekeeperId: gk.id, vendorId: observerVendorId(gk)!, reason}];
     });
   }
 
@@ -2546,7 +2584,7 @@ class OverseerImpl implements AgentHooks {
       // Version 7 stored no `waiting`: record it for the chats that may wait on a decision, once
       // the alarm is cached and tracking is set up, since this arms the alarm for their fanout.
       for (let chatId of mayWait) this.#headStateChanged(chatId);
-      if (this.storage.deleting.get() || [...this.storage.pendingUserUpdates.list({limit: 1})].length) {
+      if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.#userUpdatesRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
         this.#updateAlarm();
       }
@@ -2554,7 +2592,7 @@ class OverseerImpl implements AgentHooks {
     // blockConcurrencyWhile already aborted the object; consume its rejection and retry on wake.
     }).then(() => {
       this.#resumeInterruptedAgents();
-      if (this.storage.deleting.get() || [...this.storage.pendingUserUpdates.list({limit: 1})].length) {
+      if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.ctx.waitUntil(this.deliverUserUpdates());
       }
     }, () => {});
@@ -7824,9 +7862,10 @@ class OverseerImpl implements AgentHooks {
       this.#requestUserUpdates();
     };
     this.storage.boundHooks.subscribe({add: hookDirty, update: (_old, record) => hookDirty(record), remove: hookDirty});
-    // Only what #chatAccessRequired() reads of a choice: whether there is one, and whether denied.
+    // Only what #chatAccessRequired() reads of a choice: whether there is one, whether denied, and
+    // whether a workspace admission has verified it.
     let required = (record: ObserverRecord) => canonicalJson(Object.entries(record.accountChoices)
-        .map(([id, choice]) => [id, choice.denied === true]));
+        .map(([id, choice]) => [id, choice.denied === true, choice.verifiedThroughActionId !== undefined]));
     this.storage.observers.subscribe({
       add: access,
       update: (old, record) => { if (required(old) !== required(record)) access(); },
@@ -7837,6 +7876,12 @@ class OverseerImpl implements AgentHooks {
       // Its vendor, and whether it is in scope at all, follow from its creation spec.
       update: (old, record) => {
         if (canonicalJson(old.creationSpec) !== canonicalJson(record.creationSpec)) access();
+        // A hook is listed under its connection's title and URL (see boundHookInfos()).
+        if (old.resourceTitle !== record.resourceTitle || old.resourceUrl !== record.resourceUrl) {
+          for (let hook of Array.from(this.storage.boundHooks.list())) {
+            if (hook.gatekeeperId === record.id) hookDirty(hook);
+          }
+        }
       },
       remove: access,
     });
@@ -7893,16 +7938,15 @@ class OverseerImpl implements AgentHooks {
     this.#requestUserUpdates();
   }
 
-  // Queue every part of the listing and every hook for one user whose copy may be missing or
-  // stale, forgetting what they acknowledged: the owner once (see seedOwnerListing()), and a
-  // collaborator (`profileId`) once their listing is recorded on opening. A collaborator is sent
-  // the outputs their access holds when sent, whether or not a session of theirs is still open;
-  // after that, outputs reach them only while one is.
+  // Queue every part of the listing and the whole set of hooks (see WorkspaceListing.hooksFull)
+  // for one user whose copy may be missing or stale, forgetting what they acknowledged: the owner
+  // once (see seedOwnerListing()), and a collaborator (`profileId`) once their listing is recorded
+  // on opening. A collaborator is sent the outputs their access holds when sent, whether or not a
+  // session of theirs is still open; after that, outputs reach them only while one is.
   resyncListingTo(userId: string, profileId?: string): void {
     if (!this.ownerId || this.storage.deleting.get()) return;
     this.#listingAcks.delete(userId);
-    this.#queueUserUpdate(userId, profileId, {parts: LISTING_PARTS,
-      hookIds: Array.from(this.storage.boundHooks.list(), ({id}) => id)});
+    this.#queueUserUpdate(userId, profileId, {parts: LISTING_PARTS, hooksFull: true});
     this.#requestUserUpdates();
   }
 
@@ -8615,8 +8659,7 @@ class OverseerImpl implements AgentHooks {
       formats: MessageFormatRef[] | undefined,
       focus: MessageFocus | undefined,
       scratchWorktree?: PreparedScratchWorktree,
-      attachmentSourceCommit?: string,
-      replyToSequence?: number): number | undefined {
+      attachmentSourceCommit?: string): void {
     this.#validateCapsules(chatId, capsules);
     let stampedFocus = this.#stampFocus(chatId, focus);
     // Format references describe the text the user wrote, which for a slash command is its
@@ -8652,7 +8695,6 @@ class OverseerImpl implements AgentHooks {
         attachments,
         formats,
         focus: stampedFocus,
-        replyToSequence,
       });
       return;
     }
@@ -8675,7 +8717,6 @@ class OverseerImpl implements AgentHooks {
       attachments,
       formats,
       focus: stampedFocus,
-      replyToSequence,
     });
   }
 
@@ -8683,9 +8724,8 @@ class OverseerImpl implements AgentHooks {
     clientUser: DurableObjectStub<UserDurableObject>,
     userMeta: UserChatContext,
     initialMessage: string | SlashCommandRequest,
-    {capsules, attachments, formats, focus, replyToSequence}: ChatMessageOptions = {},
+    {capsules, attachments, formats, focus}: ChatMessageOptions = {},
   ): Promise<number> {
-    if (replyToSequence !== undefined) throw new Error("A new chat has no message to reply to.");
     if (typeof initialMessage !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
     }
@@ -8747,7 +8787,7 @@ class OverseerImpl implements AgentHooks {
   // queue to whoever stopped it. Returns whether `message` was queued.
   steerRunningTurn(chatId: number, userId: string, author: AiChatAuthorInfo,
                    message: string | SlashCommandRequest,
-                   {capsules, attachments, formats, focus, replyToSequence}: ChatMessageOptions = {}): boolean {
+                   {capsules, attachments, formats, focus}: ChatMessageOptions = {}): boolean {
     const isPlainTextMessage = typeof message === "string" && message.trim() !== "" &&
         !capsules?.length && !attachments?.length && !formats?.length;
     const turnTakesSteers = this.#runningAgents.has(chatId) &&
@@ -8755,8 +8795,7 @@ class OverseerImpl implements AgentHooks {
     if (!isPlainTextMessage || !turnTakesSteers) return false;
     let stampedFocus = this.#stampFocus(chatId, focus);
     let meta = this.getChatMetaOrThrow(chatId);
-    meta.queuedSteers = [...meta.queuedSteers ?? [], {text: message, author, focus: stampedFocus,
-      ...(replyToSequence !== undefined ? {replyToSequence} : {})}];
+    meta.queuedSteers = [...meta.queuedSteers ?? [], {text: message, author, focus: stampedFocus}];
     meta.lastActive = this.getChatTimestamp();
     this.storage.chatMeta.put(meta);
     this.recordGadgetAnalytics({
@@ -8773,7 +8812,7 @@ class OverseerImpl implements AgentHooks {
     userMeta: UserChatContext,
     chatId: number,
     message: string | SlashCommandRequest,
-    {capsules, attachments, formats, focus, replyToSequence}: ChatMessageOptions = {},
+    {capsules, attachments, formats, focus}: ChatMessageOptions = {},
   ): Promise<void> {
     if (typeof message !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
@@ -8824,7 +8863,7 @@ class OverseerImpl implements AgentHooks {
         this.storage.chatMeta.put(meta);
         this.#commitPreparedChatMessage(
             chatId, meta.lastActive, userMeta.profile, prepared, capsules, canonicalAttachments,
-            formats, focus, preparedScratchWorktree, attachmentSourceCommit, replyToSequence);
+            formats, focus, preparedScratchWorktree, attachmentSourceCommit);
         if (scratchWorktree && attachmentFiles.size) {
           this.#appendWorkspaceAttachments(chatId, scratchWorktree, attachmentChanges, userMeta.profile);
         }
@@ -8891,10 +8930,10 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Moves the chat's queued steers into its log as user messages, `steered` unless they prompt a
-  // turn and keeping what each replies to, then writes `meta` without them. Subscribers thus get
-  // the messages before the metadata, as subscribeToChat's catch-up delivers them.
+  // turn, then writes `meta` without them. Subscribers thus get the messages before the metadata,
+  // as subscribeToChat's catch-up delivers them.
   #logQueuedSteers(meta: StoredChatMetadata, steered: boolean): Steer[] {
-    let steers = (meta.queuedSteers ?? []).map(({text, author, focus, replyToSequence}) => {
+    let steers = (meta.queuedSteers ?? []).map(({text, author, focus}) => {
       this.storage.chats.put({
         chatId: meta.id,
         sequence: this.nextChatSequence(meta.id),
@@ -8903,7 +8942,6 @@ class OverseerImpl implements AgentHooks {
         type: "message",
         message: text,
         focus,
-        replyToSequence,
         ...(steered ? {steered: true} : {}),
       });
       return {text, focus};
@@ -14871,15 +14909,6 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       chatId: number, message: string | SlashCommandRequest, chosenModelId: string | null,
       options?: ChatMessageOptions): Promise<void> {
     using _starting = this.#startingTurn(chatId);
-    // Messages leave a chat only with the whole chat, so one there now is there when this commits.
-    let replyToSequence = options?.replyToSequence;
-    if (replyToSequence !== undefined) {
-      let repliedTo = Number.isInteger(replyToSequence)
-          ? this.impl.storage.chats.get(chatKey(chatId, replyToSequence)) : undefined;
-      if (repliedTo?.type !== "message" && repliedTo?.type !== "slashCommand") {
-        throw new Error(`Chat ${chatId} has no message ${replyToSequence} to reply to.`);
-      }
-    }
     // A steer runs on the running turn's model, so it is queued before the sender's model is
     // looked up: a collaborator need not have that model.
     let author = await this.#getClientProfile();

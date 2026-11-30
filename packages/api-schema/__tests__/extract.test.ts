@@ -631,7 +631,7 @@ test("workshop-shared's API: the whole graph, and every subscriber's full method
     "ActionsSubscriber", "AiChatSubscriber", "ConnectedAccountsSubscriber", "ConsoleLogSubscriber",
     "NotificationSubscriber", "OutputsSubscriber", "OwnBlueprintsSubscriber", "PresenceSubscriber",
     "UnreadStateSubscriber", "UserPreferencesSubscriber", "WorkpiecesSubscriber",
-    "WorkspaceSummarySubscriber", "WorkspacesSubscriber",
+    "WorkspaceHooksSubscriber", "WorkspaceSummarySubscriber", "WorkspacesSubscriber",
   ]);
   // A client-implemented interface keeps every method it declares, so the client can implement it
   // from the schema alone.

@@ -315,9 +315,9 @@ export function makeUserStorage(storage: DurableObjectStorage) {
         },
       }),
       // Each listed workspace's actions waiting, by gadget, and each hook bound there (see
-      // AuthenticatedApi.subscribeToWorkspaceSummaries(), whose summaries are assembled from them),
-      // pushed by its Overseer to the owner and to "build" collaborators. Kept only while the
-      // workspace is listed for building: the `gadgets` subscription drops them otherwise.
+      // AuthenticatedApi.subscribeToWorkspaceSummaries() and subscribeToWorkspaceHooks(), which
+      // serve them), pushed by its Overseer to the owner and to "build" collaborators. Kept only
+      // while the workspace is listed for building: the `gadgets` subscription drops them otherwise.
       workspaceAttention: collection<Pick<WorkspaceSummary, "workspaceId" | "waiting">>()({
         primaryKey: "workspaceId",
       }),

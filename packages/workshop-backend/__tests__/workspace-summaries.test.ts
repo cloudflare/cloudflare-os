@@ -1,22 +1,23 @@
-// A workspace's summary (the actions waiting, by gadget, and its hooks) is pushed by its Overseer
+// A workspace's summary (the actions waiting, by gadget) and its hooks are pushed by its Overseer
 // into the User DO of the owner and of each "build" collaborator, as change messages, and served
-// through subscribeToWorkspaceSummaries() without opening the workspace. Which chats are working
-// or waiting on someone travels on their heads, through unread fanout, which only an admitted
-// collaborator is sent. Runs against real Overseer and User DOs.
+// through subscribeToWorkspaceSummaries() and subscribeToWorkspaceHooks() without opening the
+// workspace. Which chats are working or waiting on someone travels on their heads, through unread
+// fanout, which only an admitted collaborator is sent, as hooks are. Runs against real Overseer
+// and User DOs.
 
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { RpcStub, RpcTarget } from "capnweb";
 import { describe, expect, it, vi } from "vitest";
 import type {
-  AiChatAuthorInfo, Overseer, UnreadStateSubscriber, UnreadThread, UserUnreadState, WorkspaceSummary,
-  WorkspaceSummarySubscriber,
+  AiChatAuthorInfo, BoundHookInfo, Overseer, UnreadStateSubscriber, UnreadThread, UserUnreadState,
+  WorkspaceHooks, WorkspaceHooksSubscriber, WorkspaceSummary, WorkspaceSummarySubscriber,
 } from "@gadgets/workshop-shared/api";
 import { UserDurableObject } from "../src/user.js";
 import { OverseerDurableObject } from "../src/overseer.js";
 import { makeUserStorage } from "../src/storage-schema/user-storage.js";
 import type { GatekeeperCaller, StoredChatMessage } from "../src/storage-schema/overseer-storage.js";
-import { OVERSEER_STORAGE_VERSION } from "../src/storage-schema/overseer-migrations.js";
+import { OVERSEER_STORAGE_VERSION, migrateToChatIndexes } from "../src/storage-schema/overseer-migrations.js";
 import type { WorkspaceListing } from "../src/workspace-listing.js";
 import { putAction } from "./fixtures.js";
 
@@ -119,6 +120,23 @@ class SummaryUpdates extends RpcTarget implements WorkspaceSummarySubscriber {
   async updated(workspaceId: string, summary: WorkspaceSummary | null) { this.updates.push([workspaceId, summary]); }
 }
 
+class HookUpdates extends RpcTarget implements WorkspaceHooksSubscriber {
+  readonly snapshots: WorkspaceHooks[][] = [];
+  readonly updates: [string, number, BoundHookInfo | null][] = [];
+  readonly dropped: string[] = [];
+  async snapshot(workspaces: WorkspaceHooks[]) { this.snapshots.push(workspaces); }
+  async hookUpdated(workspaceId: string, hookId: number, hook: BoundHookInfo | null) { this.updates.push([workspaceId, hookId, hook]); }
+  async workspaceDropped(workspaceId: string) { this.dropped.push(workspaceId); }
+}
+
+// A hook of gadget 10 bound through connection `gatekeeperId`.
+const boundHook = (id: number, enabled = true, gatekeeperId = 10) => ({id, actionId: 0, gatekeeperId, gadgetId: 10,
+  controller: {} as never, callback: {} as never, description: {title: "On push", description: "Runs on push"}, enabled});
+// The ids of the workspace's hooks `user`'s account holds.
+const storedHooks = (user: DurableObjectStub<UserDurableObject>, workspaceId: string) =>
+  runInDurableObject(user, (_instance, ctx) =>
+    Array.from(makeUserStorage(ctx.storage).workspaceHooks.byWorkspace.get(workspaceId), ({hook}) => hook.id));
+
 // A recent-chats subscriber, which keeps the snapshot it is given.
 class UnreadUpdates extends RpcTarget implements UnreadStateSubscriber {
   readonly snapshots: UserUnreadState[] = [];
@@ -166,7 +184,7 @@ describe("attention", () => {
     using _subscription = await reader.subscribeToWorkspaceSummaries(callback);
 
     await withImpl(fixture.workspace, impl => ask(impl, 0, {from: "gadget", gadgetId: 10}));
-    const expected = {workspaceId: fixture.workspaceId, waiting: [{gadgetId: 10, actions: 1}], hooks: []};
+    const expected = {workspaceId: fixture.workspaceId, waiting: [{gadgetId: 10, actions: 1}]};
     await vi.waitFor(async () => expect(await storedAttention(fixture.user, fixture.workspaceId)).toEqual(expected.waiting));
     await vi.waitFor(async () => expect(await storedAttention(reader, fixture.workspaceId)).toEqual(expected.waiting));
     await vi.waitFor(() => expect(updates.updates.at(-1)).toEqual([fixture.workspaceId, expected]));
@@ -189,7 +207,7 @@ describe("attention", () => {
   it("gives a new subscriber the summaries kept", async () => {
     const fixture = await setup();
     await withImpl(fixture.workspace, impl => ask(impl, 0, {from: "gadget", gadgetId: 11}));
-    const expected = {workspaceId: fixture.workspaceId, waiting: [{gadgetId: 11, actions: 1}], hooks: []};
+    const expected = {workspaceId: fixture.workspaceId, waiting: [{gadgetId: 11, actions: 1}]};
     await vi.waitFor(async () => expect(await storedAttention(fixture.user, fixture.workspaceId)).toEqual(expected.waiting));
 
     const updates = new SummaryUpdates();
@@ -200,18 +218,19 @@ describe("attention", () => {
 });
 
 describe("hooks", () => {
-  it("sends each hook bound, changed or unbound alone", async () => {
+  it("sends each hook bound, changed or unbound alone, to the hooks feed only", async () => {
     const fixture = await setup();
-    const updates = new SummaryUpdates();
+    const {workspaceId} = fixture;
+    const summaries = new SummaryUpdates(), updates = new HookUpdates();
+    using summaryCallback = new RpcStub(summaries);
+    using _summaries = await fixture.user.subscribeToWorkspaceSummaries(summaryCallback);
     using callback = new RpcStub(updates);
-    using _subscription = await fixture.user.subscribeToWorkspaceSummaries(callback);
+    using _subscription = await fixture.user.subscribeToWorkspaceHooks(callback);
     const ownerId = fixture.user.id.toString();
-    const hook = (enabled: boolean) => ({id: 0, actionId: 0, gatekeeperId: 10, gadgetId: 10,
-      controller: {} as never, callback: {} as never, description: {title: "On push", description: "Runs on push"}, enabled});
     const sent = await withImpl(fixture.workspace, async impl => {
       const sent = captureListings(impl, ownerId);
-      impl.storage.boundHooks.put(hook(true));
-      impl.storage.boundHooks.put({...hook(true), id: 1});
+      impl.storage.boundHooks.put(boundHook(0));
+      impl.storage.boundHooks.put(boundHook(1));
       await impl.userUpdateAttempt(ownerId);
       return sent;
     });
@@ -219,7 +238,7 @@ describe("hooks", () => {
 
     const edited = await withImpl(fixture.workspace, async impl => {
       const sent = captureListings(impl, ownerId);
-      impl.storage.boundHooks.put(hook(false));
+      impl.storage.boundHooks.put(boundHook(0, false));
       await impl.userUpdateAttempt(ownerId);
       impl.storage.boundHooks.delete(1);
       await impl.userUpdateAttempt(ownerId);
@@ -229,9 +248,28 @@ describe("hooks", () => {
       [{id: 0, hook: expect.objectContaining({id: 0, enabled: false})}],
       [{id: 1, hook: null}],
     ]);
-    expect(edited.every(listing => listing.attention === undefined)).toBe(true);
-    await vi.waitFor(() => expect(updates.updates.at(-1)).toEqual([fixture.workspaceId, {workspaceId: fixture.workspaceId,
-      waiting: [], hooks: [expect.objectContaining({id: 0, enabled: false})]}]));
+    expect(edited.every(listing => listing.attention === undefined && !listing.hooksFull)).toBe(true);
+    await vi.waitFor(() => expect(updates.updates).toEqual([
+      [workspaceId, 0, expect.objectContaining({enabled: true})],
+      [workspaceId, 1, expect.objectContaining({enabled: true})],
+      [workspaceId, 0, expect.objectContaining({enabled: false})],
+      [workspaceId, 1, null],
+    ]));
+    expect(summaries.updates).toEqual([]);
+  });
+
+  it("sends no hooks for a change in what waits", async () => {
+    const fixture = await setup();
+    const ownerId = fixture.user.id.toString();
+    const sent = await withImpl(fixture.workspace, async impl => {
+      impl.storage.boundHooks.put(boundHook(0));
+      await impl.userUpdateAttempt(ownerId);
+      const sent = captureListings(impl, ownerId);
+      ask(impl, 0, {from: "gadget", gadgetId: 10});
+      await impl.userUpdateAttempt(ownerId);
+      return sent;
+    });
+    expect(sent.map(listing => [listing.attention, listing.hooks])).toEqual([[[{gadgetId: 10, actions: 1}], undefined]]);
   });
 
   it("sends every hook to a builder once their listing is resynced", async () => {
@@ -239,17 +277,84 @@ describe("hooks", () => {
     const {reader, profile} = await addReader(fixture);
     const readerId = reader.id.toString();
     await withImpl(fixture.workspace, async impl => {
-      impl.storage.boundHooks.put({id: 3, actionId: 0, gatekeeperId: 10, gadgetId: 10,
-        controller: {} as never, callback: {} as never, description: {title: "On push", description: "Runs on push"}, enabled: true});
+      impl.storage.boundHooks.put(boundHook(3));
       await impl.deliverUserUpdates();
       impl.resyncListingTo(readerId, profile.id);
       await impl.userUpdateAttempt(readerId);
     });
-    const updates = new SummaryUpdates();
+    const updates = new HookUpdates();
     using callback = new RpcStub(updates);
-    using _subscription = await reader.subscribeToWorkspaceSummaries(callback);
+    using _subscription = await reader.subscribeToWorkspaceHooks(callback);
     await vi.waitFor(() => expect(updates.snapshots).toEqual([[{workspaceId: fixture.workspaceId,
-      waiting: [], hooks: [expect.objectContaining({id: 3})]}]]));
+      hooks: [expect.objectContaining({id: 3})]}]]));
+
+    // Narrowed to using a gadget: theirs go.
+    await reader.updateSharedWorkspaceRole(fixture.workspaceId, "use");
+    await vi.waitFor(() => expect(updates.dropped).toEqual([fixture.workspaceId]));
+    expect(await storedHooks(reader, fixture.workspaceId)).toEqual([]);
+  });
+
+  it("drops on a resync a hook whose removal the account never took", async () => {
+    const fixture = await setup();
+    const {reader, profile} = await addReader(fixture);
+    const readerId = reader.id.toString();
+    await withImpl(fixture.workspace, async impl => {
+      impl.storage.boundHooks.put(boundHook(3));
+      impl.storage.boundHooks.put(boundHook(4));
+      await impl.userUpdateAttempt(readerId);
+    });
+    expect(await storedHooks(reader, fixture.workspaceId)).toEqual([3, 4]);
+    const updates = new HookUpdates();
+    using callback = new RpcStub(updates);
+    using _subscription = await reader.subscribeToWorkspaceHooks(callback);
+
+    await withImpl(fixture.workspace, async impl => {
+      // As when the push carrying the removal was ignored (see syncWorkspaceListing()): nothing
+      // is owed for it any more.
+      let ownerId = impl.ownerId;
+      impl.ownerId = undefined;
+      impl.storage.boundHooks.delete(4);
+      impl.ownerId = ownerId;
+      const sent = captureListings(impl, readerId);
+      impl.resyncListingTo(readerId, profile.id);
+      await impl.userUpdateAttempt(readerId);
+      expect(sent.filter(listing => listing.hooks).map(listing => [listing.hooksFull, listing.hooks!.map(({id}) => id)]))
+        .toEqual([[true, [3]]]);
+    });
+    expect(await storedHooks(reader, fixture.workspaceId)).toEqual([3]);
+    await vi.waitFor(() => expect(updates.updates).toContainEqual([fixture.workspaceId, 4, null]));
+
+    // The last one gone the same way: an empty set still replaces.
+    await withImpl(fixture.workspace, async impl => {
+      let ownerId = impl.ownerId;
+      impl.ownerId = undefined;
+      impl.storage.boundHooks.delete(3);
+      impl.ownerId = ownerId;
+      impl.resyncListingTo(readerId, profile.id);
+      await impl.userUpdateAttempt(readerId);
+    });
+    expect(await storedHooks(reader, fixture.workspaceId)).toEqual([]);
+  });
+
+  it("sends a hook again when its connection is retitled", async () => {
+    const fixture = await setup();
+    const ownerId = fixture.user.id.toString();
+    const updates = new HookUpdates();
+    using callback = new RpcStub(updates);
+    using _subscription = await fixture.user.subscribeToWorkspaceHooks(callback);
+    const connection = {id: 20, resourceTitle: "Repo", class: {} as never,
+      creationSpec: {type: "gatekeeper" as const, vendorId: "testvendor", resourceUrl: "https://example.com/20", typeUrlPattern: "https://*"}};
+    await withImpl(fixture.workspace, async impl => {
+      impl.storage.gatekeepers.put(connection);
+      impl.storage.boundHooks.put(boundHook(0, true, 20));
+      impl.storage.boundHooks.put(boundHook(1));
+      await impl.userUpdateAttempt(ownerId);
+      impl.storage.gatekeepers.put({...connection, resourceTitle: "Renamed"});
+      await impl.userUpdateAttempt(ownerId);
+    });
+    await vi.waitFor(() => expect(updates.updates.map(([, id, hook]) => [id, hook?.resourceTitle])).toEqual([
+      [0, "Repo"], [1, undefined], [0, "Renamed"],
+    ]));
   });
 });
 
@@ -390,10 +495,10 @@ describe("a chat's head", () => {
   });
 });
 
-// Background reads (chat heads, previews) reach a "build" collaborator only once each chosen
-// account is verified against what was recorded since their admission, checked right before the
-// publish, once per profile however many publishes wait on it. Attention and hooks are not
-// background reads: they go out on the role alone.
+// Background reads (chat heads, previews, hooks) reach a "build" collaborator only once each
+// chosen account is verified against what was recorded since their admission, checked right before
+// the publish, once per profile however many publishes wait on it. Attention is not a background
+// read: it goes out on the role alone.
 describe("background reads of an offline builder", () => {
   // The reader, admitted to a workspace with connection 7 (their account 1) and then offline, and
   // listed unless `recorded` is false. The connection denies `denied`, or fails while `fail`;
@@ -736,6 +841,78 @@ describe("background reads of an offline builder", () => {
       });
       expect((await reader.getWorkspace(fixture.workspaceId))?.chatAccessRequired).toEqual(
         [{gatekeeperId: 8, vendorId: "testvendor", reason: "notChosen"}]);
+    });
+
+    it("tells them an open is required for an account no workspace open has verified, sending no chat state", async () => {
+      const {fixture, reader, profile, state} = await admitReader();
+      await withImpl(fixture.workspace, async impl => {
+        // As the version-8 migration leaves a choice, or a gadget's open one it switched.
+        impl.storage.observers.put({profileId: profile.id, observerId: "obs-r", accountChoices: {7: {accountId: 1}}});
+        await readAndAsk(impl, "doc:1");
+        await publish(impl);
+      });
+      expect(state.checks).toEqual([]);
+      expect(state.previews).not.toContain(reader.id.toString());
+      expect((await reader.getWorkspace(fixture.workspaceId))?.chatAccessRequired).toEqual(
+        [{gatekeeperId: 7, vendorId: "testvendor", reason: "unverified"}]);
+    });
+
+    it("tells them an open is required once the workspace upgrades from version 7", async () => {
+      const {fixture, reader, profile} = await admitReader();
+      await withImpl(fixture.workspace, impl => {
+        // As version 7 stored it: a bare account id per connection, with nothing queued for them.
+        impl.ownerId = undefined;
+        impl.storage.observers.put({profileId: profile.id, observerId: "obs-r",
+          accountChoices: {7: 1} as never});
+        impl.storage.version.put(7);
+      });
+      expect((await reader.getWorkspace(fixture.workspaceId))?.chatAccessRequired).toBeUndefined();
+      await expect(runInDurableObject(fixture.workspace, (_instance, ctx) => ctx.abort("Restart")))
+        .rejects.toThrow("Restart");
+      await withImpl(fixture.workspace, impl => expect(impl.storage.version.get()).toBe(OVERSEER_STORAGE_VERSION));
+      await vi.waitFor(async () => expect((await reader.getWorkspace(fixture.workspaceId))?.chatAccessRequired).toEqual(
+        [{gatekeeperId: 7, vendorId: "testvendor", reason: "unverified"}]));
+    });
+
+    it("tells them an open is required though the workspace restarts right after upgrading", async () => {
+      const {fixture, reader, profile} = await admitReader();
+      await withImpl(fixture.workspace, impl => {
+        impl.ownerId = undefined;
+        impl.storage.observers.put({profileId: profile.id, observerId: "obs-r",
+          accountChoices: {7: 1} as never});
+        impl.storage.version.put(7);
+        // The migration commits, and nothing after it runs: with no owner known, nothing is sent.
+        migrateToChatIndexes(impl);
+      });
+      expect((await reader.getWorkspace(fixture.workspaceId))?.chatAccessRequired).toBeUndefined();
+      await expect(runInDurableObject(fixture.workspace, (_instance, ctx) => ctx.abort("Restart")))
+        .rejects.toThrow("Restart");
+      await withImpl(fixture.workspace, () => {});
+      await vi.waitFor(async () => expect((await reader.getWorkspace(fixture.workspaceId))?.chatAccessRequired).toEqual(
+        [{gatekeeperId: 7, vendorId: "testvendor", reason: "unverified"}]));
+    });
+
+    it("sends a denied builder no hooks, then every hook once a workspace open admits them", async () => {
+      const {fixture, reader, profile, state} = await admitReader();
+      const readerId = reader.id.toString();
+      state.denied.add("doc:1");
+      await withImpl(fixture.workspace, async impl => {
+        await readAndAsk(impl, "doc:1");
+        impl.storage.boundHooks.put(boundHook(3));
+        await impl.userUpdateAttempt(readerId);
+        expect(impl.storage.observers.get(profile.id)?.accountChoices[7]?.denied).toBe(true);
+      });
+      // What waits goes out on the role alone; the hook's text does not.
+      expect(await attentionActions(reader, fixture.workspaceId)).toBe(1);
+      expect(await storedHooks(reader, fixture.workspaceId)).toEqual([]);
+
+      await withImpl(fixture.workspace, async impl => {
+        impl.storage.observers.put({profileId: profile.id, observerId: "obs-r",
+          accountChoices: {7: {accountId: 1, verifiedThroughActionId: impl.storage.nextActionId.get() - 1}}});
+        impl.resyncListingTo(readerId, profile.id);
+        await impl.userUpdateAttempt(readerId);
+      });
+      expect(await storedHooks(reader, fixture.workspaceId)).toEqual([3]);
     });
   });
 });

@@ -258,7 +258,8 @@ before that checkpoint described above. No separate skip receipt or per-user den
 A denial found by a background check (see "Background reads" in docs/observers.md §10) clears
 nothing that was handed over before it, which was verified when sent. The workspace listing's
 `chatAccess` part tells the User DO an open is required, naming each connection whose account
-choice is denied or missing; the User DO shows it as `WorkspaceMetadata.chatAccessRequired` and
+choice is denied, missing, or not yet verified by a workspace open (as every choice is right after
+the version-8 upgrade); the User DO shows it as `WorkspaceMetadata.chatAccessRequired` and
 marks the listing `chatSeedPending`. Cursors, unread counts and queued alerts stay as they were,
 and nothing new reaches them until the next open that admits them, which merges current heads
 into the chats they track and seeds the chats begun meanwhile as a first admission would; the
