@@ -2001,7 +2001,15 @@ export class GoogleChatGatekeeperImpl
             }, {
               requestId: action.requestId,
               messageId: clientMessageId(action),
-              ...(recipients ? { beforeResend: () => requireAudience(true) } : {}),
+              // A resend follows an attempt that may have posted, so a failed check must not read as
+              // Google refusing the post, which would clear the attempt mark.
+              ...(recipients ? {
+                beforeResend: () => requireAudience(true).catch((error: unknown) => {
+                  throw error instanceof ChatApiError ? new Error(
+                    "Couldn't check who is in this Google Chat conversation before trying the post " +
+                    "again. An earlier attempt may already have posted it.", { cause: error }) : error;
+                }),
+              } : {}),
             }));
           });
           // A replayed create echoes the request, not the message Chat stored.

@@ -75,6 +75,8 @@ function chatBackend() {
     memberRequests: 0,
     /** Fail member lists with this status until cleared. */
     membersFailure: 0,
+    /** Start failing member lists with this status once the next message is posted. */
+    membersFailureAfterCreate: 0,
     /** Whose token Chat refuses the member list to, as a space restricted to managers would. */
     membersRejectedToken: undefined as string | undefined,
     /** How Chat stores submitted markup as `formattedText`, such as naming a mentioned email by user id. */
@@ -324,6 +326,10 @@ function chatBackend() {
       };
       state.messages.push(created);
       state.sentRequests.set(requestId, created.name);
+      if (state.membersFailureAfterCreate) {
+        state.membersFailure = state.membersFailureAfterCreate;
+        state.membersFailureAfterCreate = 0;
+      }
       const messageId = url.searchParams.get("messageId");
       if (messageId) state.namedMessages.set(`${SPACE_NAME}/messages/${messageId}`, created.name);
       if (state.createFailure) return json({}, state.createFailure);
@@ -1415,6 +1421,9 @@ describe("Google Chat gatekeeper behaviors", () => {
 const threadName = (id: string) => `${SPACE_NAME}/threads/${id}`;
 const messageName = (id: string) => `${SPACE_NAME}/messages/${id}`;
 
+/** A two-byte file to attach, named as given. */
+const tinyPng = (filename: string) => ({filename, mimeType: "image/png", content: new Uint8Array([1, 2]).buffer});
+
 function threadMessage(id: string, thread: string, createTime: string, reply = false): ChatMessageRaw {
   return {name: messageName(id), text: id, thread: {name: threadName(thread)},
     createTime, threadReply: reply, sender: {name: "users/subject-a", type: "HUMAN"}};
@@ -1953,9 +1962,8 @@ describe("Starting Google Chat conversations", () => {
   it("uploads no more files to a group chat someone joined after the first upload", async () => {
     const {backend, chat} = accountChat({groupChat: true});
     using account = await chat.account();
-    const file = (filename: string) => ({filename, mimeType: "image/png", content: new Uint8Array([1, 2]).buffer});
     using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "Impact", {
-      attachments: [file("before.png"), file("after.png")],
+      attachments: [tinyPng("before.png"), tinyPng("after.png")],
     })).message;
     backend.state.joinAfterWrite = {member: joined("400"), ms: 0};
     await expect(chat.applyAction(1)).rejects.toThrow(/no longer holds exactly the people/);
@@ -1973,6 +1981,22 @@ describe("Starting Google Chat conversations", () => {
     await expect(chat.applyAction(1)).rejects.toThrow(/no longer holds exactly the people/);
     expect(backend.state.uploads).toEqual([]);
     expect(backend.state.creates).toEqual([]);
+  });
+
+  it("still finds a post whose response was lost when its retry can't read the members", async () => {
+    const {backend, chat} = accountChat({groupChat: true});
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "Impact", {
+      attachments: [{filename: "impact.png", mimeType: "image/png", content: new Uint8Array([1, 2]).buffer}],
+    })).message;
+    // The post lands but its response is lost, and the check before resending it is refused.
+    backend.state.createFailure = 503;
+    backend.state.membersFailureAfterCreate = 403;
+    await expect(chat.applyAction(1)).rejects.toThrow(/Couldn't check who is in this Google Chat conversation/);
+    Object.assign(backend.state, {createFailure: 0, membersFailure: 0});
+    await chat.applyAction(1);
+    expect(backend.state.uploads).toHaveLength(1);
+    expect(backend.state.creates).toHaveLength(1);
   });
 
   it("doesn't resend a throttled post to a group chat someone joined meanwhile", async () => {
