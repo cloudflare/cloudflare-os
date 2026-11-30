@@ -1,24 +1,25 @@
 import type { RpcStub } from "capnweb";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
-  ADMIN_ACCESS_ERROR_CODES, createAdminAccessError, type AdminApi,
+  ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, createAdminAccessError, type AdminApi,
 } from "@gadgets/workshop-shared/api";
+import { loadAllChatHistory } from "../src/agent-session.js";
 import type { Harness } from "../src/harness.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
-import type { ConnectedAccount } from "../src/rpc-client.js";
+import { waitFor, waitForIdleChat } from "../src/rpc-client.js";
 import {
-  addAdminConnection, adminAccounts, adminApiOf, agentTurn, auditRecords, collaboratorIds,
-  connectAdminAccount, connectionVendors, DEPLOYMENT_URL, GRACE, HEIDI, isRestricted, newMember,
-  newUser, newWorkspace, observationTitles, observerStep, openAs, opening, OWNER, signedInAgain, startAdminHarness,
-  turnModels, VENDOR, withAdmins, type Suite, type SuiteUser,
+  addAdminConnection, adminApiOf, agentTurn, auditRecords, codeResults, codeStep,
+  collaboratorIds, connectionKinds, GRACE, HEIDI, isRestricted, newMember, newUser, newWorkspace,
+  observationTitles, observerStep, openAs, opening, OWNER, scriptedTurn, signedInAgain,
+  startAdminHarness, turnModels, withAdmins, type Suite, type SuiteUser,
 } from "./admin-gatekeeper-harness.js";
 
-// The real admin gatekeeper beside the Workshop: who is offered it and can connect it, what an
-// agent reads through its connection and how each read is recorded, who may open a workspace
-// that has read through it, and what ends a connection.
+// The built-in admin connection: who may add it, what an agent reads through it and how each read
+// is recorded, who may open a workspace that has read through it, how an agent asks for it, and
+// what a demotion ends.
 //
 // The deployment's admins and its audit log are deployment-wide, so this file owns its harness
-// and its cases run in order: the second leaves the owner with an account, which the rest use.
+// and its cases run in order.
 const models = turnModels();
 const network = new NetworkInterceptor({ handlers: [models.handler] });
 const scope = new DisposableStack();
@@ -26,10 +27,7 @@ let harness: Harness;
 let suite: Suite;
 let owner: SuiteUser;
 let grace: SuiteUser;
-let heidi: SuiteUser;
 let admin: RpcStub<AdminApi>;
-// The owner's account of the vendor, connected in the second case.
-let ownerAccount: ConnectedAccount;
 
 beforeAll(async () => {
   network.install();
@@ -37,7 +35,6 @@ beforeAll(async () => {
   suite = { harness, models, scope };
   owner = await newUser(suite, OWNER);
   grace = await newUser(suite, GRACE);
-  heidi = await newUser(suite, HEIDI);
   admin = await adminApiOf(suite, owner);
 });
 
@@ -52,71 +49,44 @@ afterAll(async () => {
 });
 
 const NOT_ADMIN = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin).message;
-const ADMINS_ONLY = "Only a deployment admin can connect the admin gatekeeper.";
-const NOT_CONNECTED = "This deployment admin account is no longer connected.";
-/** How an open ends for a collaborator who answers the observer step with no account. */
-const NO_ACCOUNT = {
-  asked: [VENDOR],
-  outcome: "You must connect an account for every service this workspace uses in order to open it.",
-};
-
-/** The ids of the vendors a listing names. */
-const vendorIds = (vendors: { id: string }[]) => vendors.map(vendor => vendor.id);
+const ONLY_ADMIN_OWNER =
+    "Only a workspace owner who is a deployment admin can add the admin connection.";
+const NOT_PERMITTED = "could not confirm that you are permitted to observe all of the data";
+const READ_REFUSED = "a current collaborator could not be confirmed to have access to";
 
 /** A turn's code that lists one user through the connection. */
 const READ = `await attempt("users", () => env.ADMIN.listUsers({ limit: 1 }));`;
 /** What READ records when the read is answered. */
 const ANSWERED = { users: { value: expect.objectContaining({ users: [expect.anything()] }) } };
 
-it("offers the gatekeeper to deployment admins, and hands a non-admin's connect flow nothing",
-    async () => {
-  const offered = (await owner.api.listGatekeeperVendors()).find(vendor => vendor.id === VENDOR);
-  expect(offered?.supportedResources.map(resource => resource.urlPattern)).toEqual([DEPLOYMENT_URL]);
-  // It is a connector like any other on the admin page, on unless an admin turns it off.
-  const { resourceVendors } = await admin.getSettings();
-  expect(resourceVendors.find(vendor => vendor.vendorId === VENDOR))
-      .toMatchObject({ autoProvisions: false, enabled: true });
-
+it("is added only by a workspace owner who is a deployment admin", async () => {
   const outsider = await newMember(suite, "outsider");
-  expect(vendorIds(await outsider.api.listGatekeeperVendors())).not.toContain(VENDOR);
-  // The Workshop hands the gatekeeper no Admin API for them, so it starts no connection.
-  await expect(outsider.api.connectAccount(VENDOR)).rejects.toThrow(ADMINS_ONLY);
-  expect(await adminAccounts(outsider.api)).toEqual([]);
-
-  const { ws } = await newWorkspace(suite, outsider, "An outsider's workspace");
-  const turn = await agentTurn(outsider, ws, `out.admin = { value: typeof env.ADMIN };`);
+  const theirs = await newWorkspace(suite, outsider, "An outsider's workspace");
+  await expect(theirs.ws.newAdminGatekeeper()).rejects.toThrow(ONLY_ADMIN_OWNER);
+  const turn = await agentTurn(outsider, theirs.ws, `out.admin = { value: typeof env.ADMIN };`);
   expect(await turn.results()).toEqual({ admin: { value: "undefined" } });
 
-  // An admin turns it off for the deployment as any connector is turned off.
-  await admin.setGatekeeperMode(VENDOR, "disabled");
-  try {
-    expect(vendorIds(await owner.api.listGatekeeperVendors())).not.toContain(VENDOR);
-    await expect(owner.api.connectAccount(VENDOR)).rejects.toThrow("is disabled on this deployment");
-  } finally {
-    await admin.setGatekeeperMode(VENDOR, "enabled");
-  }
-  expect(vendorIds(await owner.api.listGatekeeperVendors())).toContain(VENDOR);
+  // A deployment admin who collaborates in the owner's workspace cannot add it there either: it
+  // would read as the owner.
+  const desk = await newWorkspace(suite, owner, "Triage, shared");
+  expect(await desk.ws.addCollaborator(GRACE, "workspace")).not.toBeNull();
+  using graceWs = await openAs(suite, grace, desk.id);
+  await expect(graceWs.newAdminGatekeeper()).rejects.toThrow(ONLY_ADMIN_OWNER);
+
+  await addAdminConnection(desk.ws);
+  expect(await connectionKinds(admin, desk.id)).toEqual(["admin"]);
+  expect(await connectionKinds(admin, theirs.id)).toEqual([]);
 });
 
-it("lets an admin connect it, add the connection and read through it, each read recorded",
+it("reads as the owner, each read observed and the views' calls audited through the gatekeeper",
     async () => {
-  expect(await adminAccounts(owner.api)).toEqual([]);
-  ownerAccount = await connectAdminAccount(suite, owner);
-  expect(ownerAccount.description.displayName).toBe("Deployment admin");
-  // Connecting again is the same identity: the Workshop keeps the first account and drops the new.
-  await connectAdminAccount(suite, owner);
-  expect((await adminAccounts(owner.api)).map(account => account.id)).toEqual([ownerAccount.id]);
-
   const subject = await newMember(suite, "subject");
   const theirs = await newWorkspace(suite, subject, "A user's workspace");
   await theirs.ws.newChat("hello", null);
   const triage = await newWorkspace(suite, owner, "Triage reads");
   const notes = await newWorkspace(suite, owner, "Notes");
 
-  // Nothing injects it: the connection goes to the workspace it was added to.
-  const connection = await addAdminConnection(triage.ws, ownerAccount.id);
-  expect(await connectionVendors(admin, triage.id)).toContain(VENDOR);
-  expect(await connectionVendors(admin, notes.id)).not.toContain(VENDOR);
+  const connection = await addAdminConnection(triage.ws);
   expect(await isRestricted(triage.ws)).toBe(false);
   expect(await observationTitles(triage.ws)).toEqual([]);
 
@@ -137,8 +107,8 @@ it("lets an admin connect it, add the connection and read through it, each read 
     account: { value: subject.name },
   });
 
-  // The view's open and its calls are recorded as the connecting admin's, made through the
-  // gatekeeper; a listing is read with no record in the audit log.
+  // The views' opens and calls are recorded as the owner's, made through the gatekeeper; a
+  // listing is read with no record in the audit log.
   const records = await auditRecords(admin, { workspace: theirs.id });
   expect(records.map(record => record.method)).toEqual(["listChats", "describe", "inspectWorkspace"]);
   for (const record of records) {
@@ -150,23 +120,24 @@ it("lets an admin connect it, add the connection and read through it, each read 
     expect(record).toMatchObject({ kind: "user", admin: OWNER, via: "gatekeeper" });
   }
 
-  // Each read, the unrecorded ones included, is an observation of the workspace that made it,
+  // Each read, the unaudited ones included, is an observation of the workspace that made it,
   // and the first marked it as holding restricted data.
   expect((await observationTitles(triage.ws)).toReversed()).toEqual([
-    "Admin API: listUsers", "Admin API: inspectWorkspace", "Admin view: describe",
-    "Admin view: listChats", "Admin API: inspectUser", "Admin view: describe",
+    "List users", "Open an admin view of a workspace", "Admin view: describe the workspace",
+    "Admin view: list chats", "Open an admin view of a user's account",
+    "Admin view: describe the account",
   ]);
   expect(await isRestricted(triage.ws)).toBe(true);
   expect(await isRestricted(notes.ws)).toBe(false);
 });
 
-it("refuses the methods an agent is not given, and changes nothing", async () => {
+it("refuses the methods the binding lacks, and changes nothing", async () => {
   // Each call below is one the Admin API would carry out for the owner. So what is unchanged
   // afterwards is unchanged because the call went nowhere.
   const { siteName, signupsEnabled } = await admin.getSettings();
   const settingRecords = (await auditRecords(admin, { kind: "setting" })).length;
   const triage = await newWorkspace(suite, owner, "Triage omitted");
-  const connection = await addAdminConnection(triage.ws, ownerAccount.id);
+  const connection = await addAdminConnection(triage.ws);
 
   const turn = await agentTurn(owner, triage.ws, `
     await attempt("setSiteName", () => env.ADMIN.setSiteName("Renamed by an agent"));
@@ -189,35 +160,41 @@ it("refuses the methods an agent is not given, and changes nothing", async () =>
   expect(await isRestricted(triage.ws)).toBe(false);
 });
 
-it("opens a workspace that has the connection only to collaborators with an account of their own",
+it("lets only deployment admins open what it read, each as themselves with no account to choose",
     async () => {
   const triage = await newWorkspace(suite, owner, "Triage desk");
   const { ws } = triage;
   const builder = await newMember(suite, "builder");
   expect(await ws.addCollaborator(builder.name, "workspace")).not.toBeNull();
   expect(await ws.addCollaborator(GRACE, "workspace")).not.toBeNull();
-  expect(await ws.addCollaborator(HEIDI, "workspace")).not.toBeNull();
-  expect(await opening(suite, builder, triage.id)).toBe("opened");
+  const connection = await addAdminConnection(ws);
 
-  const connection = await addAdminConnection(ws, ownerAccount.id);
-  await agentTurn(owner, ws, READ, { connection });
+  // Before anything is read, a collaborator who is no admin opens it, asked for no account; and
+  // while they hold it open, a read is refused rather than shown where they can see it.
+  {
+    using builderWs = await openAs(suite, builder, triage.id);
+    expect((await builderWs.getMetadata()).id).toBe(triage.id);
+    const refused = await agentTurn(owner, ws, READ, { connection });
+    expect(await refused.results())
+        .toEqual({ users: { error: expect.stringContaining(READ_REFUSED) } });
+    expect(await isRestricted(ws)).toBe(false);
+  }
+  // Their session ends as its disposal arrives, which no reply confirms: read until it has.
+  await waitFor("the read to be let through", async () =>
+    "value" in (await (await agentTurn(owner, ws, READ, { connection })).results()).users! || null);
   expect(await isRestricted(ws)).toBe(true);
 
-  // The observer check asks each collaborator for an account of this vendor. Someone who is not
-  // a deployment admin has none and can connect none, so the workspace does not open for them.
-  expect(await adminAccounts(builder.api)).toEqual([]);
-  expect(await observerStep(suite, builder, triage.id)).toEqual(NO_ACCOUNT);
-  // Nor for an admin who has not connected the gatekeeper herself.
-  expect(await observerStep(suite, heidi, triage.id)).toEqual(NO_ACCOUNT);
+  // Once it has read, the workspace opens for no one who is not an admin, with no account asked.
+  expect(await observerStep(suite, builder, triage.id))
+      .toEqual({ asked: [], outcome: expect.stringContaining(NOT_PERMITTED) });
+  expect(await observerStep(suite, builder, triage.id))
+      .toEqual({ asked: [], outcome: expect.stringContaining("Deployment admin") });
+  // A deployment admin opens it as herself, asked for nothing.
+  expect(await observerStep(suite, grace, triage.id)).toEqual({ asked: [], outcome: "opened" });
+  using graceWs = await openAs(suite, grace, triage.id);
+  expect(await collaboratorIds(ws)).toEqual(expect.arrayContaining([builder.name, GRACE]));
 
-  // A second admin opens it once she answers the step with an account of her own.
-  const graceAccount = await connectAdminAccount(suite, grace);
-  expect(await observerStep(suite, grace, triage.id)).toEqual(NO_ACCOUNT);
-  using graceWs = await openAs(suite, grace, triage.id, { accountId: graceAccount.id });
-  expect(await collaboratorIds(ws)).toEqual(expect.arrayContaining([builder.name, GRACE, HEIDI]));
-
-  // Her agent's calls through the connection are made as the admin whose account it was added
-  // from, whoever's agent makes them.
+  // Her agent's calls through the connection are made as the owner, whoever's agent makes them.
   const turn = await agentTurn(grace, graceWs, `
     await attempt("view", async () => {
       const view = await env.ADMIN.inspectWorkspace(${JSON.stringify(triage.id)}, "Looking");
@@ -226,58 +203,70 @@ it("opens a workspace that has the connection only to collaborators with an acco
   expect(await turn.results()).toEqual({ view: { value: triage.id } });
   const [described] = await auditRecords(admin, { workspace: triage.id, method: "describe" });
   expect(described).toMatchObject({ admin: OWNER, via: "gatekeeper" });
+
+  // An admin inspecting the workspace sees the connection, made by the owner, and asks a
+  // recipient for no account for it; Grace's admission chose none.
+  using view = await admin.inspectWorkspace(triage.id, "Checking the admin connection");
+  expect((await view.listGatekeepers()).find(gk => gk.id === connection.id)).toMatchObject({
+    resourceTitle: "Deployment admin", creationSpec: { type: "admin" },
+    createdBy: expect.objectContaining({ id: OWNER }),
+  });
+  expect((await view.listGatekeepers()).find(gk => gk.id === connection.id)?.vendorId)
+      .toBeUndefined();
+  expect(await view.listObserverRequirements("workspace")).toEqual([]);
+  const observers = await view.listObservers();
+  expect(observers.find(observer => observer.profile.id === GRACE)?.accountChoices).toEqual([]);
 });
 
-it("ends every connection made with an account when its admin disconnects it", async () => {
-  const account = await connectAdminAccount(suite, heidi);
-  const desk = await newWorkspace(suite, heidi, "Heidi's desk");
-  const connection = await addAdminConnection(desk.ws, account.id);
-  const first = await agentTurn(heidi, desk.ws, READ, { connection });
-  expect(await first.results()).toEqual(ANSWERED);
-  // A session opened from the connection before the account is removed.
-  using session = await connection.client.openSession() as RpcStub<AdminApi>;
-  expect((await session.listUsers({ limit: 1 })).users).toHaveLength(1);
+it("is added when an agent asks for it and the owner sets it up", async () => {
+  const triage = await newWorkspace(suite, owner, "Triage, requested");
+  const { chatId, script } = await scriptedTurn(owner, triage.ws, [
+    { toolCall: { id: "request", name: "requestConnection", arguments: {
+      vendorId: ADMIN_CONNECTION_ID, reason: "To list the deployment's users.",
+      bindingName: "ADMIN",
+    } } },
+    codeStep(READ),
+    { text: "Done." },
+  ]);
+  const history = () => loadAllChatHistory(before => triage.ws.getChatHistory(chatId, before));
+  const card = (await history()).find(message => message.type === "connectionRequest");
+  if (card?.type !== "connectionRequest") throw new Error("The agent did not request the connection");
+  expect(card).toMatchObject(
+      { vendorId: ADMIN_CONNECTION_ID, vendorName: "Deployment admin", state: "pending" });
 
-  await heidi.api.disconnectAccount(account.id);
-  expect(await adminAccounts(heidi.api)).toEqual([]);
-  // The session that was already open reads nothing more.
-  await expect(session.listUsers({ limit: 1 })).rejects.toThrow(NOT_CONNECTED);
+  const { id } = await addAdminConnection(triage.ws);
+  await triage.ws.acceptConnectionRequest(card.requestId, { gatekeeperId: id });
 
-  const cut = await agentTurn(heidi, desk.ws, READ, { chatId: first.chatId });
-  expect(await cut.results()).toEqual({ users: { error: expect.stringContaining(NOT_CONNECTED) } });
-  // The owner's account, and the connections made with it, are untouched.
-  expect(await adminAccounts(owner.api)).toHaveLength(1);
+  await waitFor("the resumed turn to end", async () => script.done() || null);
+  await waitForIdleChat(triage.ws, chatId);
+  expect((await codeResults(triage.ws, chatId)).at(-1)).toEqual(ANSWERED);
 });
 
 // Last: each redeploy ends every session the cases above opened.
-it("refuses a demoted admin's next read and a demoted collaborator's open, and answers again " +
+it("refuses a demoted owner's next read and a demoted collaborator's open, and answers again " +
     "once they are admins again", async () => {
   const triage = await newWorkspace(suite, owner, "Triage, demoted");
   expect(await triage.ws.addCollaborator(GRACE, "workspace")).not.toBeNull();
-  const connection = await addAdminConnection(triage.ws, ownerAccount.id);
+  const connection = await addAdminConnection(triage.ws);
   const first = await agentTurn(owner, triage.ws, READ, { connection });
   expect(await first.results()).toEqual(ANSWERED);
-  const [graceAccount] = await adminAccounts(grace.api);
-  expect(await opening(suite, grace, triage.id, { accountId: graceAccount!.id })).toBe("opened");
+  expect(await opening(suite, grace, triage.id)).toBe("opened");
 
   await harness.redeployWorkshop(withAdmins([HEIDI]));
   const demoted = await signedInAgain(suite, owner);
   expect(await demoted.api.getAdminApi()).toBeNull();
-  expect(vendorIds(await demoted.api.listGatekeeperVendors())).not.toContain(VENDOR);
-  // The account still holds its grant, which opens nothing for someone who is no admin now.
   const ws = suite.scope.use(await demoted.api.openWorkspace(triage.id));
   const cut = await agentTurn(demoted, ws, READ, { chatId: first.chatId });
   expect(await cut.results()).toEqual({ users: { error: expect.stringContaining(NOT_ADMIN) } });
-  // A collaborator demoted with them still has her account, which no longer vouches for her.
-  const demotedGrace = await signedInAgain(suite, grace);
-  expect(await opening(suite, demotedGrace, triage.id, { accountId: graceAccount!.id }))
-      .toContain("could not confirm that you are permitted to observe all of the data");
+  await expect(ws.newAdminGatekeeper()).rejects.toThrow(ONLY_ADMIN_OWNER);
+  // A collaborator demoted with them is no longer one who may see what it read.
+  expect(await opening(suite, await signedInAgain(suite, grace), triage.id))
+      .toContain(NOT_PERMITTED);
 
   await harness.redeployWorkshop(withAdmins());
   const restored = await signedInAgain(suite, owner);
   const again = suite.scope.use(await restored.api.openWorkspace(triage.id));
   const answered = await agentTurn(restored, again, READ, { chatId: first.chatId });
   expect(await answered.results()).toEqual(ANSWERED);
-  expect(await opening(suite, await signedInAgain(suite, grace), triage.id,
-      { accountId: graceAccount!.id })).toBe("opened");
+  expect(await opening(suite, await signedInAgain(suite, grace), triage.id)).toBe("opened");
 });

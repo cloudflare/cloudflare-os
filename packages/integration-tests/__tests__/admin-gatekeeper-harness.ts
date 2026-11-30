@@ -1,8 +1,7 @@
-// What the admin gatekeeper suite uses: the real gatekeeper booted beside the Workshop, three
-// deployment admins, and the steps every case repeats (connect an account, add the connection to
-// a workspace, run an agent's turn whose code uses it).
+// What the admin connection suite uses: the Workshop with three deployment admins, and the steps
+// every case repeats (add the built-in admin connection to a workspace, run an agent's turn whose
+// code uses it).
 
-import { fileURLToPath, URL } from "node:url";
 import type { RpcStub } from "capnweb";
 import {
   getOpenWorkspaceErrorCode, type AdminApi, type AdminAuditRecord, type AiChatAuthorInfo,
@@ -20,47 +19,25 @@ import {
 } from "../src/mock-model.js";
 import type { Handler } from "../src/network-interceptor.js";
 import {
-  connect, listConnectedAccounts, logIn, MAX_OBSERVER_PROMPTS, nextUsernames,
-  ObserverConfigRecorder, signUp, stubFor, waitFor, waitForIdleChat, type ConnectedAccount,
+  connect, logIn, MAX_OBSERVER_PROMPTS, nextUsernames, ObserverConfigRecorder, signUp, stubFor,
+  waitFor, waitForIdleChat,
 } from "../src/rpc-client.js";
 
-/** The vendor id the Workshop derives from the gatekeeper's service binding. */
-export const VENDOR = "admin";
-/** The gatekeeper's Worker, as the harness names it. */
-const ADMIN_GATEKEEPER_WORKER = "gatekeeper-admin";
-/** The one resource of an admin gatekeeper account. */
-export const DEPLOYMENT_URL = "admin://deployment";
 /** The admin who owns the triage workspaces. */
 export const OWNER = ADMIN_USERNAME;
 /** A second admin, who collaborates in the owner's workspaces. */
 export const GRACE = "grace";
-/** A third admin, who never connects the gatekeeper. */
+/** A third admin. */
 export const HEIDI = "heidi";
-
-const ADMIN_GATEKEEPER_DIR = fileURLToPath(new URL("../../gatekeeper-admin/", import.meta.url));
-
-/** The real admin gatekeeper, booted from its prebuilt validated tree. */
-export function adminGatekeeper(): GatekeeperSpec {
-  return {
-    binding: "ADMIN",
-    dir: ADMIN_GATEKEEPER_DIR,
-    // The task graph builds this tree before any test file boots a Worker.
-    patch: config => { delete config.build; },
-  };
-}
 
 /** A Workshop patch whose deployment has `admins` as its admins. */
 export const withAdmins = (admins: string[] = [OWNER, GRACE, HEIDI]) => (config: WorkerConfig) => {
   config.vars = { ...config.vars, ADMINS: admins };
 };
 
-/** The Workshop and the admin gatekeeper, with gadget execution: every suite runs agent code. */
+/** The Workshop, with gadget execution (every suite runs agent code) and `gatekeepers` beside it. */
 export function startAdminHarness(gatekeepers: GatekeeperSpec[] = []): Promise<Harness> {
-  return startHarness({
-    gatekeepers: [adminGatekeeper(), ...gatekeepers],
-    patchWorkshop: withAdmins(),
-    enableGadgetExecution: true,
-  });
+  return startHarness({ gatekeepers, patchWorkshop: withAdmins(), enableGadgetExecution: true });
 }
 
 const CHAT_COMPLETIONS_SUFFIX = "/chat/completions";
@@ -181,25 +158,6 @@ export async function adminApiOf(suite: Suite, user: SuiteUser): Promise<RpcStub
   return suite.scope.use(admin);
 }
 
-/** The user's accounts of the admin gatekeeper, as the Gatekeepers page reads them. */
-export async function adminAccounts(api: RpcStub<AuthenticatedApi>): Promise<ConnectedAccount[]> {
-  return (await listConnectedAccounts(api)).filter(account => account.vendorId === VENDOR);
-}
-
-/**
- * Connects the admin gatekeeper for `user` as the Gatekeepers page does: the connect flow, the
- * popup's visit to the gatekeeper's link, and the handoff the popup redeems. Returns the account.
- */
-export async function connectAdminAccount(suite: Suite, user: SuiteUser): Promise<ConnectedAccount> {
-  const { url, nonce } = await user.api.connectAccount(VENDOR);
-  const page = await suite.harness.fetchWorker(ADMIN_GATEKEEPER_WORKER, url);
-  const ticket = /var ticket = (".*?");\n/.exec(await page.text());
-  if (ticket === null) throw new Error("The gatekeeper's connect page carried no handoff");
-  await user.api.completeConnectHandoff(JSON.parse(ticket[1]!), nonce);
-  return waitFor(`${user.name}'s admin gatekeeper account`, async () =>
-    (await adminAccounts(user.api))[0] ?? null);
-}
-
 /** A workspace's admin connection: its workpiece id, and what a chat needs to name it. */
 export type AdminConnection = {
   id: WorkpieceId;
@@ -207,12 +165,16 @@ export type AdminConnection = {
   description: ResourceDescription;
 };
 
-/** Adds the admin connection to `ws` with the account `accountId`. */
-export async function addAdminConnection(ws: RpcStub<Overseer>, accountId: number)
-    : Promise<AdminConnection> {
-  const client = await ws.newGatekeeper(accountId, DEPLOYMENT_URL);
-  if (client === null) throw new Error("The admin connection was not added");
-  return { id: await client.getId(), client, description: await client.describe() };
+/**
+ * Adds the admin connection to `ws`, as the picker's Deployment admin entry does. Its id and
+ * description are pipelined onto the creation: adding it restarts the workspace soon after while a
+ * "build" collaborator is live, and a later round trip would arrive after that.
+ */
+export async function addAdminConnection(ws: RpcStub<Overseer>): Promise<AdminConnection> {
+  const created = ws.newAdminGatekeeper();
+  const [client, id, description] =
+      await Promise.all([created, created.getId(), created.describe()]);
+  return { id, client, description };
 }
 
 /** A workspace of `user`, titled so that the admins' directory lists it under a known name. */
@@ -299,7 +261,7 @@ export async function scriptedTurn(
   const message = `${script.marker} ${options.connection ? "Use [0]." : "Go on."}`;
   const sent: ChatMessageOptions | undefined = options.connection && { capsules: [{
     position: message.indexOf("[0]"), length: "[0]".length, gatekeeperId: options.connection.id,
-    description: options.connection.description, vendorId: VENDOR,
+    description: options.connection.description,
   }] };
   let chatId = options.chatId;
   if (chatId === undefined) chatId = await ws.newChat(message, SCRIPTED_MODEL_ID, sent);
@@ -357,11 +319,11 @@ export async function auditRecords(
   return found;
 }
 
-/** The vendors of a workspace's connections, read through an audited view as `admin`. */
-export async function connectionVendors(admin: RpcStub<AdminApi>, workspaceId: string)
+/** What kind each of a workspace's connections is, read through an audited view as `admin`. */
+export async function connectionKinds(admin: RpcStub<AdminApi>, workspaceId: string)
     : Promise<(string | undefined)[]> {
   using view = await admin.inspectWorkspace(workspaceId, "Checking the workspace's connections");
-  return (await view.listGatekeepers()).map(connection => connection.vendorId);
+  return (await view.listGatekeepers()).map(connection => connection.creationSpec?.type);
 }
 
 /**
@@ -397,8 +359,8 @@ export async function opening(
 }
 
 /**
- * What the observer step asks of `user`, who opens `workspaceId` and has no account to answer it
- * with: the vendor of each connection it wants an account for, and how the open then ends.
+ * What the observer step asks of `user`, who opens `workspaceId` and answers it with no account:
+ * the vendor of each connection it wants an account for, and how the open then ends.
  */
 export async function observerStep(suite: Suite, user: SuiteUser, workspaceId: string)
     : Promise<{ asked: string[]; outcome: string }> {
