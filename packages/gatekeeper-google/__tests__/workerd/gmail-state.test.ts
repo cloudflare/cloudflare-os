@@ -18,6 +18,7 @@ type SnapshotTestStore = {
   read(snapshot: GmailForwardSnapshotReference): Promise<Uint8Array>;
   delete(snapshot: GmailForwardSnapshotReference): Promise<void>;
   prune(referenced: ReadonlySet<string>, createdBefore: number): Promise<void>;
+  ensureRoom(bytes: number): Promise<void>;
   keys(): Promise<string[]>;
   entries(): Promise<Array<[string, unknown]>>;
   get<T>(key: string): Promise<T | undefined>;
@@ -38,6 +39,7 @@ function snapshotStore(): SnapshotTestStore {
     prune: (referenced, createdBefore) => run(store => {
       store.pruneUnreferenced(referenced, createdBefore);
     }),
+    ensureRoom: bytes => run(store => { store.ensureRoom(bytes); }),
     keys: () => run((_store, storage) => [...storage.kv.list()].map(([key]) => key)),
     entries: () => run((_store, storage) => [...storage.kv.list()]),
     get: key => run((_store, storage) => storage.kv.get(key)),
@@ -430,10 +432,9 @@ describe("Gmail forward snapshot storage", () => {
   it("bounds aggregate pending snapshot storage", async () => {
     const store = snapshotStore();
     await store.capture(new Uint8Array([1]));
-    const totalKey = (await store.entries()).find(([, value]) => typeof value === "number")?.[0];
-    expect(totalKey).toBeDefined();
-    await store.put(totalKey!, MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES);
-    await expect(store.capture(new Uint8Array([2]))).rejects.toThrow(/aggregate storage limit/);
+    await store.ensureRoom(MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES - 1);
+    await expect(store.ensureRoom(MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES))
+      .rejects.toThrow(/Files of pending actions hold .* does not fit/);
   });
 
   it("fails old pending action snapshots closed with resubmission guidance", async () => {
