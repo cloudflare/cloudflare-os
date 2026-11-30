@@ -3376,10 +3376,12 @@ export class GmailApi {
     };
   }
 
-  async getDraft(draftId: string): Promise<GmailDraftRaw> {
+  /** Fetch a draft's MIME whole. `signal` ends the request, and the reading of its answer. */
+  async getDraft(draftId: string, signal?: AbortSignal): Promise<GmailDraftRaw> {
     validateGmailId(draftId, "draft ID");
     const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=raw`);
+      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=raw`,
+      signal && {signal});
     if (!response.ok) await gmailApiFailure("drafts.get", response);
     const draft = await response.json() as GmailDraftRaw;
     if (!draft.id || !draft.message?.id || !draft.message.raw) {
@@ -3388,11 +3390,15 @@ export class GmailApi {
     return draft;
   }
 
-  /** Fetch a draft MIME tree while retaining detached attachment bodies as lazy IDs. */
-  async getDraftFull(draftId: string): Promise<GmailDraftFull> {
+  /**
+   * Fetch a draft MIME tree while retaining detached attachment bodies as lazy IDs. `signal` ends
+   * the request, and the reading of its answer.
+   */
+  async getDraftFull(draftId: string, signal?: AbortSignal): Promise<GmailDraftFull> {
     validateGmailId(draftId, "draft ID");
     const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=full`);
+      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=full`,
+      signal && {signal});
     if (!response.ok) await gmailApiFailure("drafts.get", response);
     const draft = await response.json() as GmailDraftFull;
     if (!draft.id || !draft.message?.id) throw new Error("Gmail returned an invalid draft resource.");

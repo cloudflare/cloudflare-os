@@ -1645,7 +1645,8 @@ async function materializeDraftAttachments(
   const matches = await correlateDraftAttachments(state.attachments, provider, legacy);
   return Promise.all(state.attachments.map(async (attachment, index) => attachment.file
     ? gmailAttachmentInputToOutbound(await uploadedInput(store, attachment.info, attachment.file))
-    : matches[index]!.part));
+    // A file the agent uploaded is still one when Gmail holds it: an approval shows none of it.
+    : {...matches[index]!.part, ...(isUploadedAttachment(attachment) ? {origin: "agent" as const} : {})}));
 }
 
 /** A draft write's approved state, its inline-forward snapshot, and their output fingerprint. */
@@ -4019,6 +4020,19 @@ function readOrStall(
 }
 
 /**
+ * What Gmail answers whole to `ask`, given up as bytes that stop arriving are when the answer has
+ * not ended within {@link PDF_FIRST_READ}: such an answer is small, or a draft of bounded size.
+ */
+async function wholeOrStall<T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const signal = AbortSignal.timeout(PDF_FIRST_READ.idleMs);
+  try {
+    return await ask(signal);
+  } catch (error) {
+    throw signal.aborted ? new Error(ATTACHMENT_STALLED, {cause: error}) : error;
+  }
+}
+
+/**
  * An attachment Gmail stores, whole, of the size it is listed with. It is read as it arrives, so
  * that it is given up, with Gmail's answer let go, once its bytes stop arriving.
  */
@@ -4664,17 +4678,16 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     const uploaded = isUploadedAttachment(attachment);
     const local = () => localDraftAttachments(this.#ctx.store, logicalId)
       ?.find(part => part.key === attachment.key);
-    const upload = (fetchListed?: (listed: GmailAttachmentSnapshot) => Promise<ArrayBuffer>) => async () => {
+    const upload = (timed: boolean) => async () => {
       const file = local()?.file;
       return file ? (await this.#ctx.store.readFile(file)).buffer as ArrayBuffer
-        : this.#appliedUpload(logicalId, attachment, fetchListed);
+        : this.#appliedUpload(logicalId, attachment, timed);
     };
-    const read = uploaded ? upload() : readPart;
+    const read = uploaded ? upload(false) : readPart;
     // An upload is at most this binding's upload limit, so a PDF read takes it whole as well, and
     // gives up bytes of it that stop arriving from Gmail as it gives up any other attachment's.
     const open = uploaded
-      ? storedAttachmentOpener(
-        upload(listed => downloadAttachment(this.#ctx.api, listed)), attachment.info.size)
+      ? storedAttachmentOpener(upload(true), attachment.info.size)
       : openPart ?? storedAttachmentOpener(read, attachment.info.size);
     const validate = uploaded ? () => {
       if (!local()) {
@@ -4701,13 +4714,13 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
    * the revision before it. Its bytes are the upload's only once they have the upload's digest.
    */
   async #listedUpload(
-      logicalId: string, attachment: GmailDraftAttachmentState):
+      logicalId: string, attachment: GmailDraftAttachmentState, signal?: AbortSignal):
       Promise<{providerId: string; listed?: GmailAttachmentSnapshot}> {
     const gone = (cause?: unknown) => new Error("This draft attachment is no longer available.", {cause});
     const providerId = this.#ctx.store.getDraft(logicalId)?.providerId;
     if (!providerId || !attachment.contentDigest) throw gone();
     // The MIME tree alone: the draft's bodies, which a load of the draft fetches, are no part of this.
-    const full = await this.#ctx.api.getDraftFull(providerId).catch((error: unknown) => {
+    const full = await this.#ctx.api.getDraftFull(providerId, signal).catch((error: unknown) => {
       throw error instanceof GmailApiError && error.status === 404 ? gone(error) : error;
     });
     const resource = this.#ctx.store.getDraft(logicalId);
@@ -4720,19 +4733,20 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
 
   /**
    * The bytes Gmail holds for an upload whose write applied, all of them checked against the
-   * upload's digest before any is given. The listed part is fetched alone with `fetchListed`;
-   * when it is not the upload, the upload is the part of the draft's MIME with that digest.
+   * upload's digest before any is given. The listed part is fetched alone; when it is not the
+   * upload, the upload is the part of the draft's MIME with that digest. For a PDF read, `timed`,
+   * each of Gmail's answers is given up once it stops arriving.
    */
   async #appliedUpload(
-      logicalId: string, attachment: GmailDraftAttachmentState,
-      fetchListed = (listed: GmailAttachmentSnapshot) => this.#ctx.api.getAttachmentContent(listed)):
-      Promise<ArrayBuffer> {
-    const {providerId, listed} = await this.#listedUpload(logicalId, attachment);
+      logicalId: string, attachment: GmailDraftAttachmentState, timed = false): Promise<ArrayBuffer> {
+    const {api} = this.#ctx;
+    const answered = <T>(ask: (signal?: AbortSignal) => Promise<T>) => timed ? wholeOrStall(ask) : ask();
+    const {providerId, listed} = await answered(signal => this.#listedUpload(logicalId, attachment, signal));
     if (listed) {
-      const content = await fetchListed(listed);
+      const content = await (timed ? downloadAttachment(api, listed) : api.getAttachmentContent(listed));
       if (await digestBytes(new Uint8Array(content)) === attachment.contentDigest) return content;
     }
-    const {message} = await this.#ctx.api.getDraft(providerId);
+    const {message} = await answered(signal => api.getDraft(providerId, signal));
     for (const part of (await parseSafeGmailDraft(message)).attachments) {
       const bytes = Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0));
       if (await digestBytes(bytes) === attachment.contentDigest) return bytes.buffer as ArrayBuffer;

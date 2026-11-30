@@ -93,6 +93,8 @@ const json = (value: unknown) =>
 function installGmail(parts: Part[] = [], raw?: string) {
   const gmail = {
     opened: [] as Opened[], holdReopens: undefined as Gate | undefined, stallAt: undefined as number | undefined,
+    /** Whether a draft's MIME, asked for whole, begins its answer and then stops arriving. */
+    stallDraft: false,
   };
   const encoder = new TextEncoder();
   let draftRaw: string | undefined;
@@ -114,6 +116,13 @@ function installGmail(parts: Part[] = [], raw?: string) {
     const wrap = (message: unknown) => json(draft ? {id: DRAFT_ID, message} : message);
     if (path === `/messages/${MESSAGE_ID}` || draft) {
       if (draft ? url.searchParams.get("format") !== "full" : url.searchParams.get("format") === "raw") {
+        if (draft && gmail.stallDraft) {
+          // Ended only by the request's own signal, as a real answer that stalls is.
+          return new Response(new ReadableStream<Uint8Array>({
+            start: controller => init?.signal?.addEventListener(
+              "abort", () => controller.error(init.signal!.reason)),
+          }), {headers: {"Content-Type": "application/json"}});
+        }
         return wrap({id: MESSAGE_ID, threadId: "def456", internalDate: "1", raw: draft ? draftRaw : raw});
       }
       return wrap({
@@ -331,6 +340,14 @@ describe("a PDF attachment read through a Gmail binding", () => {
     await expect(binding.readPdf("draft.readPdf", draft.id)).rejects.toThrow(
       "The attachment stopped arriving while it was being read; read it again.");
     expect(gmail.opened.at(-1)).toMatchObject({read: 1024, ended: false, cancelled: true});
+
+    // The draft's MIME, which the upload is found in when the listed part is not it, is given up
+    // the same way.
+    gmail.stallAt = undefined;
+    gmail.stallDraft = true;
+    part.bytes = new Uint8Array(TEXT_PDF.byteLength);
+    await expect(binding.readPdf("draft.readPdf", draft.id)).rejects.toThrow(
+      "The attachment stopped arriving while it was being read; read it again.");
   });
 
   it("refuses a part over the upload limit that a forward copied from its source, on the pending message and the draft", async () => {
