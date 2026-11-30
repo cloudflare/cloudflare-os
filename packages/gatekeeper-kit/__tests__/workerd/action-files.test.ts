@@ -323,15 +323,15 @@ describe("ActionFileStore streams", () => {
     });
   });
 
-  it("spares, in its sweep, a capture it is still streaming, however old", async () => {
+  it("spares, in its sweep, a capture whose bytes keep arriving, however long ago it began", async () => {
     await withStore(async (store, storage) => {
       const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
-      const input = bytes(2 * CHUNK);
-      // The first chunk is stored before the second piece is asked for, long past the grace.
+      const input = bytes(3 * CHUNK);
+      // Each chunk is stored within the grace of the one before; the capture began long before it.
       const slow = source(input, CHUNK, {
         onPull: piece => {
-          if (piece !== 1) return;
-          now.mockReturnValue(1_000 + 10 * GRACE);
+          if (piece === 0) return;
+          now.mockReturnValue(1_000 + piece * (GRACE - 1));
           store.ensureRoom(0);
         },
       });
@@ -340,7 +340,27 @@ describe("ActionFileStore streams", () => {
 
       expect(bytesEqual(await store.read(file), input)).toBe(true);
       // Once whole and still unnamed, it is an orphan like any other.
+      now.mockReturnValue(1_000 + 10 * GRACE);
       store.ensureRoom(0);
+      expect(fileKeys(storage)).toEqual([]);
+      expect(storage.kv.get(TOTAL_KEY)).toBe(0);
+    }, { liveHandles: () => [], orphanGraceMs: GRACE });
+  });
+
+  it("does not wait for a capture whose source stopped: its chunks are swept and it fails", async () => {
+    await withStore(async (store, storage) => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+      // Nothing arrives for longer than the grace after the first chunk.
+      const stalled = source(bytes(2 * CHUNK), CHUNK, {
+        onPull: piece => {
+          if (piece !== 1) return;
+          now.mockReturnValue(1_000 + GRACE + 1);
+          store.ensureRoom(0);
+        },
+      });
+
+      await expect(store.captureStream(stalled)).rejects.toThrow(/deleted while it was being captured/);
+
       expect(fileKeys(storage)).toEqual([]);
       expect(storage.kv.get(TOTAL_KEY)).toBe(0);
     }, { liveHandles: () => [], orphanGraceMs: GRACE });

@@ -2227,8 +2227,8 @@ draft that keeps its uploads once the action that wrote them is applied for inst
 store with bytes the approval queue cannot free. The store is told which handles those records name
 (`liveHandles`, built from `ActionJournal.listUnsettled()`) and enforces the contract itself: each
 capture first deletes what none of them names once it is older than `orphanGraceMs`, sparing the
-captures it is still streaming, and recounts `totalBytes` from what is stored, so a counter that
-drifted cannot refuse for good. `ActionDefinition.release` covers the one payload no `apply` or
+captures it is still streaming while their bytes keep arriving, and recounts `totalBytes` from what
+is stored, so a counter that drifted cannot refuse for good. `ActionDefinition.release` covers the one payload no `apply` or
 `reject` ever sees, that of a `submit` that threw and left no record.
 
 A refusal names its cause. `ActionFileLimitError` carries one of three reasons with the bytes

@@ -195,8 +195,11 @@ export class ActionFileStore {
   readonly #liveHandles: (() => Iterable<string>) | undefined;
   readonly #orphanGraceMs: number;
   readonly #logger: typeof logger;
-  /** Streamed captures this store is still writing, which its own sweep spares whatever their age. */
-  readonly #streaming = new Set<string>();
+  /**
+   * Streamed captures this store is still writing, by when each last stored a chunk. Its sweep
+   * spares one whatever its age, for as long as its bytes keep arriving.
+   */
+  readonly #streaming = new Map<string, number>();
 
   /**
    * Creates an action-file store.
@@ -272,7 +275,8 @@ export class ActionFileStore {
    * enqueue a copy; with `highWaterMark: 0`, reusing a buffer in the next `pull()` is safe.
    * Until it resolves, the chunks stored so far count toward `maxTotalBytes` under an allocation
    * dated when the capture began, which `pruneUnreferenced()` may delete, failing the capture; the
-   * sweep `liveHandles` describes runs first and spares a capture this store is still writing.
+   * sweep `liveHandles` describes runs first and spares a capture this store is still writing,
+   * unless it has stored nothing for `orphanGraceMs`: a source that stopped is not waited for.
    * That holds for bytes the store already has as well, since a stream's digest is known only at
    * its end: its own chunks need room until then, when they are deleted for the stored ones.
    * If the stream errors, gives more than `maxFileBytes` or anything but `Uint8Array` chunks, or
@@ -291,7 +295,7 @@ export class ActionFileStore {
     const hashing = digest.getWriter();
     // Locked last, so a sweep or digest that cannot be set up leaves the source as it was given.
     const reader = content.getReader();
-    this.#streaming.add(handle);
+    this.#streaming.set(handle, startedAt);
     let size = 0;
     let chunks = 0;
     let chunk = new Uint8Array(ACTION_FILE_CHUNK_BYTES);
@@ -299,6 +303,7 @@ export class ActionFileStore {
     const store = async (bytes: Uint8Array): Promise<void> => {
       await hashing.write(bytes);
       this.#storeChunk(handle, startedAt, chunks++, bytes, size);
+      this.#streaming.set(handle, Date.now());
     };
     try {
       for (let read = await reader.read(); !read.done; read = await reader.read()) {
@@ -492,6 +497,15 @@ export class ActionFileStore {
   }
 
   /**
+   * The captures this store is streaming whose bytes still arrive: one that has stored nothing for
+   * `orphanGraceMs` has a source that stopped, and is left to the sweep like any unnamed file.
+   */
+  #arriving(): string[] {
+    const since = Date.now() - this.#orphanGraceMs;
+    return [...this.#streaming].flatMap(([handle, storedAt]) => storedAt > since ? [handle] : []);
+  }
+
+  /**
    * The handles of allocations created at or before `createdBefore` that `referenced` lacks, or
    * none when nothing says which are referenced.
    */
@@ -528,11 +542,11 @@ export class ActionFileStore {
 
   /**
    * Deletes the files no live record names once they are past the grace, sparing the captures
-   * this store is still streaming, and recounts the aggregate counter from what remains. Listing
+   * whose bytes still arrive, and recounts the aggregate counter from what remains. Listing
    * the allocations brings every version-1 file to this layout, whether or not anything is deleted.
    */
   #sweep(): void {
-    const spared = this.#liveHandles && new Set([...this.#liveHandles(), ...this.#streaming]);
+    const spared = this.#liveHandles && new Set([...this.#liveHandles(), ...this.#arriving()]);
     const orphaned = this.#unreferenced(spared, Date.now() - this.#orphanGraceMs);
     for (const handle of orphaned) this.#delete(handle);
     this.#storage.kv.put(this.#totalKey, this.#recount());
@@ -608,13 +622,14 @@ export class ActionFileStore {
     const live = this.#liveHandles && new Set(this.#liveHandles());
     // A content is live when any allocation holding it is. Otherwise it is being captured while
     // any holding it is still streaming, and else held until the sweep takes the last of them.
+    const arriving = new Set(this.#arriving());
     const liveContents = new Set<string>();
     const capturing = new Set<string>();
     const freedAtByContent = new Map<string, number>();
     for (const [handle, allocation] of this.#allocations()) {
       if (!live || live.has(handle)) {
         liveContents.add(allocation.content);
-      } else if (this.#streaming.has(handle)) {
+      } else if (arriving.has(handle)) {
         capturing.add(allocation.content);
       } else {
         freedAtByContent.set(allocation.content, Math.max(
@@ -657,10 +672,10 @@ export class ActionFileStore {
     } else {
       reason = "unfinished-submissions";
       swept = true;
-      message = `Files of submissions that did not finish hold ` +
+      message = `Files that no pending action names hold ` +
         `${describeBytes(heldBytes - liveBytes - capturingBytes)} of the ${allowed} that queued ` +
-        `actions may hold, so ${requested} more does not fit. That space is released by ` +
-        `${new Date(freedAt).toISOString()}; try again then.`;
+        `actions may hold, so ${requested} more does not fit. Unless an action comes to name ` +
+        `them, that space is released by ${new Date(freedAt).toISOString()}; try again then.`;
     }
     const details = { reason, heldBytes, liveBytes, requestedBytes, limitBytes };
     // Space only the sweep can free should never be what refuses a file: something captured and

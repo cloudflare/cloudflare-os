@@ -288,8 +288,9 @@ describe("ActionFileStore", () => {
         heldBytes: 6, liveBytes: 1, requestedBytes: 2, limitBytes: 6,
       });
       expect(error.message).toBe(
-        "Files of submissions that did not finish hold 5 bytes of the 6 bytes that queued actions " +
-        "may hold, so 2 bytes more does not fit. That space is released by " +
+        "Files that no pending action names hold 5 bytes of the 6 bytes that queued actions " +
+        "may hold, so 2 bytes more does not fit. Unless an action comes to name them, that space " +
+        "is released by " +
         `${new Date(1_000_000 + 60_000 + HOUR).toISOString()}; try again then.`);
       expect(warned).toEqual([]);
       expect(errored).toHaveLength(1);
@@ -367,7 +368,7 @@ describe("ActionFileStore", () => {
       const { store } = actionFiles({ maxFileBytes: 4, maxTotalBytes: 5, liveHandles: () => [] });
       await store.capture(bytes(4));
 
-      expect(() => store.ensureRoom(2)).toThrow(/submissions that did not finish/);
+      expect(() => store.ensureRoom(2)).toThrow(/no pending action names/);
       now.mockReturnValue(1_000_000 + HOUR);
       expect(() => store.ensureRoom(5)).not.toThrow();
     });
