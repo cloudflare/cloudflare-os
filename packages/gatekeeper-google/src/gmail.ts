@@ -17,7 +17,8 @@ import {
   gmailMessageIdQueryValue, newGmailMessageId,
   gmailAttachmentInputToOutbound, normalizeGmailAttachmentInput,
   normalizeContentId, normalizeEmailRecipients, normalizeMessageIdHeader, normalizeReferencesHeader,
-  normalizeTextBody, parseGmailDraft, parseLegacyGmailDraft, parseGmailMessageMetadata, GmailThreadMetadataRaw,
+  normalizeTextBody, parseGmailDraft, parseLegacyGmailDraft, parseGmailMessageMetadata, parseMimeMessage,
+  GmailThreadMetadataRaw,
   shouldIncludeSpamTrash, summarizeGmailThread,
 } from "./google-api";
 import type {
@@ -4755,8 +4756,14 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       }
     }
     const {message} = await answered(signal => api.getDraft(providerId, signal));
-    for (const part of (await parseSafeGmailDraft(message)).attachments) {
-      const bytes = Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0));
+    // A draft that another mail client gave headers this binding does not write cannot be parsed
+    // for a rewrite. Its parts can still be read, and one is the upload only with its digest.
+    const parts = await parseSafeGmailDraft(message).then(
+      parsed => parsed.attachments.map(part =>
+        Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0))),
+      async () => (await parseMimeMessage(message.raw)).attachments.map(({content}) =>
+        typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)));
+    for (const bytes of parts) {
       if (await digestBytes(bytes) === attachment.contentDigest) return bytes.buffer as ArrayBuffer;
     }
     throw new Error("This draft attachment is no longer available.");
