@@ -306,7 +306,7 @@ export class ActionFileStore {
           throw new TypeError("A queued-action file stream must give Uint8Array chunks.");
         }
         size += given.byteLength;
-        this.#refuseOver(size);
+        this.#refuseOver(size, handle);
         // Copied into chunks of our own, and the rest of a piece that spills into the next chunk is
         // copied before the capture first yields, so a producer reusing the buffer cannot skew it.
         let piece = given;
@@ -513,8 +513,10 @@ export class ActionFileStore {
 
   /**
    * Brings a version-1 file to this layout: a content named by its handle, over the chunks already
-   * keyed by it, held once by the handle's own allocation. A file with no whole manifest was a
-   * capture cut short, and becomes a content without a digest, as a stream cut short leaves.
+   * keyed by it, held once by the handle's own allocation. When the store already holds a content
+   * of the same bytes, the file holds that one instead and its own chunks are deleted, as a
+   * streamed capture's are. A file with no whole manifest was a capture cut short, and becomes a
+   * content without a digest, as a stream cut short leaves.
    * @returns The handle's allocation afterwards, which is unchanged unless it was version 1.
    */
   #upgrade(handle: string): unknown {
@@ -524,20 +526,27 @@ export class ActionFileStore {
       const manifest = this.#storage.kv.get<unknown>(this.#manifestKey(handle));
       const whole = version1Manifest(manifest) && manifest.handle === handle &&
         manifest.size === stored.size && manifest.chunks === stored.chunks;
-      const { size, chunks } = stored;
-      this.#storage.kv.put<ActionFileContent>(this.#contentKey(handle), {
-        version: 2, size, chunks, holders: 1, ...(whole ? { digest: manifest.digest } : {}),
-      });
+      const { size, chunks, createdAt } = stored;
+      let content = handle;
       if (whole) {
-        const { digest } = manifest;
-        if (this.#storage.kv.get(this.#digestKey(digest)) === undefined) {
-          this.#storage.kv.put(this.#digestKey(digest), handle);
+        const file = { handle, size, digest: manifest.digest };
+        const shared = this.#share(file);
+        if (shared !== undefined) {
+          this.#deleteChunks(handle, chunks);
+          content = shared;
+        } else {
+          this.#storage.kv.put(this.#digestKey(file.digest), handle);
         }
         this.#storage.kv.put<ActionFileManifest>(this.#manifestKey(handle), {
-          handle, size, digest, version: 2, chunks, content: handle,
+          ...file, version: 2, chunks, content,
         });
       }
-      const allocation: ActionFileAllocation = { version: 2, content: handle, createdAt: stored.createdAt };
+      if (content === handle) {
+        this.#storage.kv.put<ActionFileContent>(this.#contentKey(handle), {
+          version: 2, size, chunks, holders: 1, ...(whole ? { digest: manifest.digest } : {}),
+        });
+      }
+      const allocation: ActionFileAllocation = { version: 2, content, createdAt };
       this.#storage.kv.put(this.#allocationKey(handle), allocation);
       return allocation;
     });
@@ -658,8 +667,9 @@ export class ActionFileStore {
     return `${this.#chunkPrefix(content)}${String(index).padStart(4, "0")}`;
   }
 
-  #refuseOver(size: number): void {
-    if (size > this.#maxFileBytes) throw this.#refusal(size, "file");
+  /** Refuses a file over the per-file limit: a streamed capture's, by its handle, at any length. */
+  #refuseOver(size: number, stream?: string): void {
+    if (size > this.#maxFileBytes) throw this.#refusal(size, "file", stream);
   }
 
   /**

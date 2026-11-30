@@ -598,6 +598,29 @@ describe("ActionFileStore", () => {
       expectActionFilesQuiescent(kv.list({ prefix: "" }), OPTIONS);
     });
 
+    it("holds the content an earlier file of the same bytes became, which outlives that file", async () => {
+      const { store, kv } = actionFiles({ maxFileBytes: 3, maxTotalBytes: 4 });
+      const first = seedVersion1(kv);
+      const second = { ...first, handle: "00000000-0000-4000-8000-000000000002" };
+      kv.put(`test:file:${second.handle}:manifest`, { ...second, version: 1, chunks: 1 });
+      kv.put(`test:file:${second.handle}:chunk:0000`, Uint8Array.from([1, 2, 3]));
+      kv.put(`test:allocation:${second.handle}`, { version: 1, size: 3, chunks: 1, createdAt: 1 });
+
+      store.ensureRoom(0);
+
+      // Stored once, so both fit a store neither could share with a copy of itself.
+      expect(kv.get("test:allocation:totalBytes")).toBe(3);
+      expect(chunkKeys(kv, second)).toEqual([]);
+      store.delete(first);
+      expect(await store.read(second)).toEqual(Uint8Array.from([1, 2, 3]));
+      // The same bytes are still found, and need no room of their own.
+      await store.capture(Uint8Array.from([9]));
+      const again = await store.capture(Uint8Array.from([1, 2, 3]));
+      expect(kv.get("test:allocation:totalBytes")).toBe(4);
+      for (const file of [second, again]) store.delete(file);
+      expect(kv.get("test:allocation:totalBytes")).toBe(1);
+    });
+
     it("is deleted by the sweep once nothing live names it, as any file is", async () => {
       const now = vi.spyOn(Date, "now").mockReturnValue(1 + HOUR);
       const { store, kv } = actionFiles({ liveHandles: () => [] });

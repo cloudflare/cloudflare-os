@@ -1220,6 +1220,22 @@ describe("defineActions", () => {
       expect(journal.get(1)).toMatchObject({ state: "staged" });
     });
 
+    it("leaves alone an action that was rejected while it was being submitted", async () => {
+      const { actions, host, journal } = bind({ release });
+      const markSubmitted = journal.markSubmitted.bind(journal);
+      // Fails only once the rejection that ran inside the submission has removed the record.
+      vi.spyOn(journal, "markSubmitted").mockImplementation(id => {
+        if (journal.get(id) === undefined) throw new Error("storage failed");
+        markSubmitted(id);
+      });
+      const rejecting = fakeQueue(vi.fn<ApprovalQueue["submitAction"]>(async id => actions.reject(id)));
+
+      await expect(actions.submit(rejecting, "execute", { sql: "one" })).rejects.toThrow("storage failed");
+
+      // Its `reject` released what staging set up; nothing is owed a second cleanup.
+      expect(host.ran).toEqual(["rejected one"]);
+    });
+
     it("leaves alone an action that was applied and retired while it was being submitted", async () => {
       const { actions, host, journal } = bind({ release });
       const markSubmitted = journal.markSubmitted.bind(journal);

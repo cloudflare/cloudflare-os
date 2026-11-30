@@ -289,6 +289,19 @@ describe("ActionFileStore streams", () => {
     }, { maxFileBytes: 2 * CHUNK, maxTotalBytes: 2 * CHUNK, liveHandles: () => [] });
   });
 
+  it("refuses a stream past maxFileBytes without counting what it had stored of itself", async () => {
+    await withStore(async store => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      const refusal = await store.captureStream(source(bytes(CHUNK + 1), CHUNK))
+        .catch((error: unknown) => error);
+
+      expect(refusal).toMatchObject({
+        reason: "too-large", heldBytes: 0, liveBytes: 0, requestedBytes: CHUNK + 1, limitBytes: CHUNK,
+      });
+    }, { maxFileBytes: CHUNK, maxTotalBytes: 2 * CHUNK });
+  });
+
   it("spares, in its sweep, a capture it is still streaming, however old", async () => {
     await withStore(async (store, storage) => {
       const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
