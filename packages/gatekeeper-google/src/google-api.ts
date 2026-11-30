@@ -2475,13 +2475,28 @@ export function parseLegacyGmailDraft(message: GmailMessageRaw): Promise<GmailPa
   return parseGmailDraftContent(message, true);
 }
 
+/**
+ * A draft's attachment parts with their exact bytes, for reading them alone. Unlike
+ * `parseGmailDraft()` it takes a draft whose headers a rewrite could not preserve.
+ */
+export async function parseGmailDraftAttachments(message: GmailMessageRaw): Promise<GmailOutboundAttachment[]> {
+  return exactDraftAttachments(await parseMimeMessage(message.raw), false);
+}
+
+function exactDraftAttachments(
+    parsed: import("postal-mime").Email, legacyAttachments: boolean): GmailOutboundAttachment[] {
+  const reconstructionError = parsedMimeReconstructionErrors.get(parsed);
+  if (reconstructionError) throw new Error(reconstructionError);
+  const metadata = requireAttachmentMetadata(parsed);
+  return parsed.attachments.map((attachment, index) =>
+    attachmentFromPostal(attachment, metadata[index], legacyAttachments));
+}
+
 async function parseGmailDraftContent(
     message: GmailMessageRaw, legacyAttachments: boolean): Promise<GmailParsedDraft> {
   const parsed = await parseMimeMessage(message.raw);
   assertDraftHeadersAreModeled(parsed.headers.map(header => header.originalKey));
-  const reconstructionError = parsedMimeReconstructionErrors.get(parsed);
-  if (reconstructionError) throw new Error(reconstructionError);
-  const metadata = requireAttachmentMetadata(parsed);
+  const attachments = exactDraftAttachments(parsed, legacyAttachments);
   const date = parsed.headers.find(header => header.key === "date")?.value;
   return {
     ...(parsed.from ? {from: formatEmailAddress(postalAddressToEmailAddress(parsed.from))} : {}),
@@ -2496,8 +2511,7 @@ async function parseGmailDraftContent(
     ...(parsed.messageId ? {messageId: parsed.messageId} : {}),
     ...(parsed.inReplyTo ? {inReplyTo: parsed.inReplyTo} : {}),
     ...(parsed.references ? {references: parsed.references} : {}),
-    attachments: parsed.attachments.map((attachment, index) =>
-      attachmentFromPostal(attachment, metadata[index], legacyAttachments)),
+    attachments,
   };
 }
 
