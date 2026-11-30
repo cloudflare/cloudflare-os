@@ -95,6 +95,8 @@ function installGmail(parts: Part[] = [], raw?: string) {
     opened: [] as Opened[], holdReopens: undefined as Gate | undefined, stallAt: undefined as number | undefined,
     /** Whether a draft's MIME, asked for whole, begins its answer and then stops arriving. */
     stallDraft: false,
+    /** Whether Gmail no longer has the message whose attachments are asked for. */
+    partsGone: false,
   };
   const encoder = new TextEncoder();
   let draftRaw: string | undefined;
@@ -146,6 +148,10 @@ function installGmail(parts: Part[] = [], raw?: string) {
     }
     const part = parts[Number(new RegExp(`^/messages/${MESSAGE_ID}/attachments/att(\\d+)$`).exec(path)?.[1])];
     if (!part || url.searchParams.get("fields") !== "data") throw new Error(`Unexpected request: ${url}`);
+    if (gmail.partsGone) {
+      return new Response(JSON.stringify({error: {code: 404, message: "Requested entity was not found."}}),
+        {status: 404, headers: {"Content-Type": "application/json"}});
+    }
     if (gmail.opened.length > 0 && gmail.holdReopens) {
       const gate = gmail.holdReopens;
       await vi.waitFor(() => expect(gate.released).toBe(true), {timeout: 10_000, interval: 5});
@@ -340,6 +346,14 @@ describe("a PDF attachment read through a Gmail binding", () => {
     await expect(binding.readPdf("draft.readPdf", draft.id)).rejects.toThrow(
       "The attachment stopped arriving while it was being read; read it again.");
     expect(gmail.opened.at(-1)).toMatchObject({read: 1024, ended: false, cancelled: true});
+
+    // A part listed just before the draft was written again is gone, and the upload is found in
+    // the draft's MIME as well.
+    gmail.stallAt = undefined;
+    gmail.partsGone = true;
+    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+      .toBe("### Page 1\nCover sheet of the ledger\n");
+    gmail.partsGone = false;
 
     // The draft's MIME, which the upload is found in when the listed part is not it, is given up
     // the same way.

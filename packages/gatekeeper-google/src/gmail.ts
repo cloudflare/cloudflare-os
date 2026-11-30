@@ -4743,8 +4743,16 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     const answered = <T>(ask: (signal?: AbortSignal) => Promise<T>) => timed ? wholeOrStall(ask) : ask();
     const {providerId, listed} = await answered(signal => this.#listedUpload(logicalId, attachment, signal));
     if (listed) {
-      const content = await (timed ? downloadAttachment(api, listed) : api.getAttachmentContent(listed));
-      if (await digestBytes(new Uint8Array(content)) === attachment.contentDigest) return content;
+      // Gmail destroys a draft's message when the draft is written, so a part listed just before
+      // a write is gone: the upload is then looked for in the draft as it now is.
+      const content = await (timed ? downloadAttachment(api, listed) : api.getAttachmentContent(listed))
+        .catch((error: unknown) => {
+          if (error instanceof GmailApiError && error.status === 404) return undefined;
+          throw error;
+        });
+      if (content && await digestBytes(new Uint8Array(content)) === attachment.contentDigest) {
+        return content;
+      }
     }
     const {message} = await answered(signal => api.getDraft(providerId, signal));
     for (const part of (await parseSafeGmailDraft(message)).attachments) {
