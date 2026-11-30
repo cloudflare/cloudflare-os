@@ -5,7 +5,7 @@ import { FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, type DriveFile } from "./drive-ap
 import {
   GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE, GOOGLE_SLIDES_MIME_TYPE, driveModifiedTime,
 } from "./drive-session";
-import type { DriveExportFormat, DriveFileReadOptions } from "./drive-types";
+import type { DriveExportFormat, DriveFileBytes, DriveFileReadOptions } from "./drive-types";
 
 /** The refusal for bytes read from another revision than the one whose size was read. */
 export const FILE_CHANGED = "The Drive file changed while it was being read; read it again.";
@@ -21,7 +21,7 @@ const FILE_READ_IDLE =
   "The Drive file's content went unread, or Drive stopped sending it, for a minute; read it again.";
 
 /** Every Google-native type starts with this; none has content of its own to download. */
-const GOOGLE_NATIVE_PREFIX = "application/vnd.google-apps.";
+export const GOOGLE_NATIVE_PREFIX = "application/vnd.google-apps.";
 
 /** The native types a Drive session opens, and what a read of one is told to use instead. */
 const NATIVE_OPENERS: Record<string, string> = {
@@ -71,6 +71,26 @@ export function exactRange(
     controller.close();
     return true;
   });
+}
+
+/**
+ * A file read opened but not yet handed over: what the read returns, with the answer that holds its
+ * `length` bytes not yet timed, and none for a read of no bytes.
+ */
+export type OpenedFileRead = Omit<DriveFileBytes, "content"> & {
+  source?: ReadableStream<Uint8Array>;
+};
+
+/**
+ * `opened` as the read returns it, its stream held to its range by {@link exactRange}, whose idle
+ * wait starts now: so hand it over only as it is returned.
+ */
+export function handOver({ source, ...read }: OpenedFileRead): DriveFileBytes {
+  return {
+    ...read,
+    content: source ? exactRange(source, read.length)
+      : new ReadableStream<Uint8Array>({ start: controller => controller.close() }),
+  };
 }
 
 /**
