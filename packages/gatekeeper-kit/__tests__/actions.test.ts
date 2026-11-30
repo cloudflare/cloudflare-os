@@ -391,6 +391,24 @@ describe("ActionJournal", () => {
     expect(journal.get(staged)?.state).toBe("staged");
   });
 
+  it("lists as unsettled every record short of applied, whose staging artifacts are still its own", () => {
+    const journal = new ActionJournal<Sql>(makeKv(), { namespace: "pending" });
+    const [staged, pending, claimed, failed, applied, removed] =
+      ["staged", "pending", "claimed", "failed", "applied", "removed"].map(sql => journal.allocate({ sql }));
+    for (const id of [pending, claimed, failed, applied, removed]) journal.markSubmitted(id);
+    journal.markClaimed(claimed);
+    journal.markFailed(failed, "the provider refused");
+    journal.retain(applied);
+    journal.remove(removed);
+
+    expect(journal.listUnsettled()).toEqual([
+      { id: staged, action: { sql: "staged" } },
+      { id: pending, action: { sql: "pending" } },
+      { id: claimed, action: { sql: "claimed" } },
+      { id: failed, action: { sql: "failed" } },
+    ]);
+  });
+
   it("never moves a record out of a state it has already settled in", () => {
     const journal = new ActionJournal<Sql>(makeKv(), { namespace: "pending" });
     const applied = journal.allocate({ sql: "applied" });
@@ -658,6 +676,7 @@ describe("defineActions", () => {
   function bind(overrides: {
     apply?: (payload: Sql, host: Host, ctx: ActionContext) => Promise<void | { action?: Sql }>;
     reject?: (payload: Sql, host: Host, ctx: ActionContext) => Promise<void>;
+    release?: (payload: Sql, host: Host) => void | Promise<void>;
     describe?: (payload: Sql, host: Host) => ActionPresentation;
     retainApplied?: boolean;
     afterResolve?: (host: Host, outcome: ResolveOutcome) => void | Promise<void>;
@@ -681,6 +700,7 @@ describe("defineActions", () => {
         apply: overrides.apply ?? (async (payload, target) => void target.ran.push(payload.sql)),
         reject: overrides.reject
           ?? (async (payload, target) => void target.ran.push(`rejected ${payload.sql}`)),
+        release: overrides.release,
       },
       publish: {
         // Same tag as `execute`, so necessarily the same label: one tag is one approval group.
@@ -1078,6 +1098,125 @@ describe("defineActions", () => {
     } finally {
       logged.mockRestore();
     }
+  });
+
+  describe("a submission that throws", () => {
+    const release = (payload: Sql, target: Host) => void target.ran.push(`released ${payload.sql}`);
+    const unreachable = () => fakeQueue(vi.fn<ApprovalQueue["submitAction"]>(async () => {
+      throw new Error("queue unavailable");
+    }));
+
+    it("releases a payload whose description failed", async () => {
+      const { actions, host, journal } = bind({
+        release, describe: () => { throw new Error("no such table"); },
+      });
+
+      await expect(actions.submit(fakeQueue(), "execute", { sql: "one" })).rejects.toThrow("no such table");
+
+      expect(host.ran).toEqual(["released one"]);
+      expect(journal.listUnsettled()).toEqual([]);
+    });
+
+    it("releases a payload refused for its kind's fence", async () => {
+      const { actions, host } = bind({ release, fence: "authority" });
+
+      await expect(actions.submit(fakeQueue(), "execute", { sql: "one" })).rejects.toThrow(/authority-fenced/);
+
+      expect(host.ran).toEqual(["released one"]);
+    });
+
+    it("releases a payload the journal has no room for", async () => {
+      const { actions, host } = bind({ release, maxPending: 1 });
+      await actions.submit(fakeQueue(), "execute", { sql: "one" });
+
+      await expect(actions.submit(fakeQueue(), "execute", { sql: "two" })).rejects.toThrow(/Too many pending/);
+
+      expect(host.ran).toEqual(["released two"]);
+    });
+
+    it("releases, once, a payload the overseer never received", async () => {
+      const { actions, host, journal } = bind({ release });
+
+      await expect(actions.submit(unreachable(), "execute", { sql: "one" })).rejects.toThrow("queue unavailable");
+
+      expect(host.ran).toEqual(["released one"]);
+      expect(journal.get(1)).toBeUndefined();
+    });
+
+    it("releases the payload as it was given when it cannot be snapshotted", async () => {
+      const { actions, host } = bind({ release });
+      const uncloneable = { sql: "one", rows: (() => 1) as unknown as number };
+
+      await expect(actions.submit(fakeQueue(), "execute", uncloneable)).rejects.toThrow(/could not be cloned/);
+
+      expect(host.ran).toEqual(["released one"]);
+    });
+
+    it("releases the payload as it was snapshotted, whatever its caller does to it since", async () => {
+      const { actions, host } = bind({ release });
+      const payload = { sql: "one" };
+
+      const submission = actions.submit(unreachable(), "execute", payload);
+      payload.sql = "changed";
+
+      await expect(submission).rejects.toThrow("queue unavailable");
+      expect(host.ran).toEqual(["released one"]);
+    });
+
+    it("throws the submission's own error when the release hook throws too", async () => {
+      const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const { actions } = bind({ release: () => { throw new Error("cleanup failed"); } });
+
+        await expect(actions.submit(unreachable(), "execute", { sql: "one" })).rejects.toThrow("queue unavailable");
+
+        expect(logged).toHaveBeenCalledTimes(1);
+        expect(logged.mock.calls[0]![0]).toMatchObject({ event: "actions.submit.release.failed" });
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    it("leaves alone an action that was submitted, and one whose reply alone was lost", async () => {
+      const { actions, host, journal } = bind({ release });
+      const applying = fakeQueue(vi.fn<ApprovalQueue["submitAction"]>(async id => {
+        await actions.apply(id);
+        throw new Error("session torn down");
+      }));
+
+      await actions.submit(fakeQueue(), "execute", { sql: "one" });
+      await actions.submit(applying, "execute", { sql: "two" });
+
+      expect(host.ran).toEqual(["two"]);
+      expect(journal.listUnsettled().map(({ action }) => action.payload)).toEqual([{ sql: "one" }]);
+    });
+
+    it("leaves alone an action whose record remains", async () => {
+      const { actions, host, journal } = bind({ release });
+      // Marking the record submitted is what fails, after the overseer received it.
+      vi.spyOn(journal, "markSubmitted").mockImplementation(() => { throw new Error("storage failed"); });
+
+      await expect(actions.submit(fakeQueue(), "execute", { sql: "one" })).rejects.toThrow("storage failed");
+
+      expect(host.ran).toEqual([]);
+      expect(journal.get(1)).toMatchObject({ state: "staged" });
+    });
+
+    it("leaves alone an action that was applied and retired while it was being submitted", async () => {
+      const { actions, host, journal } = bind({ release });
+      const markSubmitted = journal.markSubmitted.bind(journal);
+      // Fails only once the approval that ran inside the submission has retired the record.
+      vi.spyOn(journal, "markSubmitted").mockImplementation(id => {
+        if (journal.get(id) === undefined) throw new Error("storage failed");
+        markSubmitted(id);
+      });
+      const applying = fakeQueue(vi.fn<ApprovalQueue["submitAction"]>(async id => actions.apply(id)));
+
+      await expect(actions.submit(applying, "execute", { sql: "one" })).rejects.toThrow("storage failed");
+
+      expect(host.ran).toEqual(["one"]);
+      expect(journal.get(1)).toBeUndefined();
+    });
   });
 
   it("publishes the retention flag the facet's assert reads", () => {

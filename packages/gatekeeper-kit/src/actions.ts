@@ -55,6 +55,7 @@ export function stageAction<A>(
 // `unmet` names a provisional reference nothing can still resolve. Asked inside the lane, so it
 // cannot race the provider's own staging, it refuses the action before allocating; asked again once
 // submitted, it fails one whose provider was decided while it was staged, out of the cascade's sight.
+// `allocated` hears the action's ID as soon as it has one, which a staging that then throws had.
 function stage<A>(
   journal: ActionJournal<A>,
   queue: ActionSubmitter,
@@ -62,6 +63,7 @@ function stage<A>(
   description: ActionDescription,
   fence?: ActionFence,
   unmet?: () => string | undefined,
+  allocated?: (id: number) => void,
 ): Promise<number> {
   // Snapshotted before the lane yields, as `submit` does before `describe`.
   const staged = fence && { generation: fence.generation };
@@ -74,6 +76,7 @@ function stage<A>(
         + "action that was to create it was rejected or failed. Target an existing ID instead.");
     }
     const id = journal.allocate(action, staged);
+    allocated?.(id);
     try {
       await queue.submitAction(id, description);
     } catch (error) {
@@ -223,6 +226,18 @@ export type ActionDefinition<Payload, Host> = {
    * @param ctx Durable action context.
    */
   reject?(payload: Payload, host: Host, ctx: ActionContext): Promise<void>;
+  /**
+   * Releases what staging set up for a payload whose `submit` threw and left no record: one
+   * refused before it was staged, whose description failed, or that the overseer never received.
+   * No `apply` or `reject` will ever see that payload, so this is the only cleanup it gets, and
+   * usually the same one `reject` does, such as deleting captured files.
+   *
+   * Cleanup only: one that throws is logged, and `submit` throws its own error regardless.
+   * @param payload The payload `submit` was given.
+   * @param host Bound provider host.
+   * @returns Completion, optionally asynchronous.
+   */
+  release?(payload: Payload, host: Host): void | Promise<void>;
 };
 
 /** How a resolution ended, for cache invalidation. */
@@ -307,6 +322,8 @@ export type BoundActionSet<M extends Record<string, unknown>> = {
    * verbatim. Never a second read taken here, and never a shared accessor: either can move between
    * the payload's read and this call, pinning old-connection data to the new connection.
    * @returns The allocated action ID.
+   * @throws When the action is refused or the overseer does not receive it. If that leaves no
+   * record, the definition's `release` hook has run for the payload.
    */
   submit<K extends keyof M>(
     queue: ActionSubmitter,
@@ -725,8 +742,34 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         await resolved("rejected");
       };
 
+      // A submission that throws and leaves no record is owed its definition's `release`: every
+      // apply and reject starts from a record, so nothing else would ever see the payload, which
+      // is read once the submission has failed and so as the submission snapshotted it.
+      const releasing = async <K extends keyof M>(
+        kind: K,
+        payload: () => M[K],
+        submission: (allocated: (id: number) => void) => Promise<number>,
+      ): Promise<number> => {
+        let id: number | undefined;
+        try {
+          return await submission(allocated => { id = allocated; });
+        } catch (error) {
+          if (id === undefined || (journal.get(id) === undefined && !journal.wasApplied(id))) {
+            try {
+              await byName.get(String(kind))?.release?.(payload(), host);
+            } catch (failure) {
+              attributed.warn("release hook failed; throwing the submission's own error", {
+                event: "actions.submit.release.failed",
+                error: failure,
+              });
+            }
+          }
+          throw error;
+        }
+      };
+
       const set: BoundActionSet<M> = {
-        submit: async (queue, kind, payload, { fence } = {}) => {
+        submit: (queue, kind, payload, { fence } = {}) => releasing(kind, () => payload, async allocated => {
           const definition = byName.get(String(kind));
           if (definition === undefined) throw new Error(`Unknown action kind "${String(kind)}".`);
           const policy = fencePolicyFor(kind);
@@ -775,8 +818,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             const live = new Set(journal.listPending().flatMap(({ action: pending }) =>
               definitionFor(pending)?.provides?.(pending.payload) ?? []));
             return unbound.find(ref => !live.has(ref));
-          });
-        },
+          }, allocated);
+        }),
 
         apply: (id, context) => resolutionQueue.run(() => applyRecord(id, context)),
 

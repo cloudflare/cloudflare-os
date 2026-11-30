@@ -89,6 +89,10 @@ const PROJECTED: readonly JournalState[] = ["pending", "claimed"];
 
 const UNDECIDED: readonly JournalState[] = ["pending"];
 
+// Everything short of applied: a staged record may have reached the overseer, and a failed one
+// stays until the user rejects it.
+const UNSETTLED: readonly JournalState[] = ["staged", "pending", "claimed", "failed"];
+
 // The version distinguishes kit records from legacy rows that may have the same shape, so it skips
 // 1: a port whose own pre-kit rows carry `v: 1` would have them read as kit records, bypassing
 // `upgradeRecord`. Unmarked rows must go through it.
@@ -410,6 +414,15 @@ export class ActionJournal<A> {
   /** @returns Actions still eligible for a decision, ordered by ID. */
   listUndecided(): JournalEntry<A>[] {
     return this.#scan(UNDECIDED);
+  }
+
+  /**
+   * @returns Actions not yet applied or removed, ordered by ID: staged, pending, claimed and
+   * failed. What staging set up for these, such as a captured file, is still theirs, so this is
+   * the set an `ActionFileStore`'s `liveHandles` is built from.
+   */
+  listUnsettled(): JournalEntry<A>[] {
+    return this.#scan(UNSETTLED);
   }
 
   /**
