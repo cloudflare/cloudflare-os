@@ -5896,6 +5896,23 @@ describe("Gmail pending sends", () => {
     expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
   });
 
+  it("still tells the approver an upload is the agent's once Gmail holds it", async () => {
+    const {gatekeeper} = mailHarness();
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Provenance", text: "Body",
+      attachments: [upload("first.bin"), upload("second.bin", new Uint8Array([1, 2, 3]))]});
+    await gatekeeper.applyAction(1);
+
+    await (await draft.attachments())[0].attachment.remove();
+
+    const {description} = (await queue.read!()).submissions[1] as {description: ActionDescription};
+    expect(description.fields?.filter(field => field.kind === "file")).toEqual([
+      expect.objectContaining({name: "second.bin", origin: "agent"}),
+    ]);
+    expect(description.descriptionIsComplete).not.toBe(true);
+  });
+
   it("frees the uploads an applied draft still holds when the binding next starts", async () => {
     const {gatekeeper, drafts, values} = mailHarness();
     const session = await gatekeeper.startSession(approvalQueue());
