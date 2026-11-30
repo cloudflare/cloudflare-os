@@ -82,9 +82,9 @@ describe("resource declarations", () => {
       "Google Docs, Sheets and Slides, PDFs as text, any other file's content as bytes, and " +
       "comments. A read and write connection also lets agents edit its Docs, spreadsheets and " +
       "presentations, comment on its files, move them within it, rename them or the selected " +
-      "folder itself (except a shared drive's top level) and change who they are shared with, " +
-      "each with your approval; a connection request asks for one by adding ?access=write to the " +
-      "URL.",
+      "folder itself (except the top level of My Drive or a shared drive) and change who they " +
+      "are shared with, each with your approval; a connection request asks for one by adding " +
+      "?access=write to the URL.",
     );
     expect(GOOGLE_DRIVE_FILE_RESOURCE.description).toBe(
       "Read metadata, comments and, for a native Google Doc, Sheet or Slides presentation, " +
