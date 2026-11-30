@@ -93,6 +93,10 @@ const UNDECIDED: readonly JournalState[] = ["pending"];
 // stays until the user rejects it.
 const UNSETTLED: readonly JournalState[] = ["staged", "pending", "claimed", "failed"];
 
+// The actions each journal's storage has had staged by this activation, by record prefix. Kept by
+// storage, not by journal, so every journal over the same records agrees on them.
+const stagedHere = new WeakMap<object, Map<string, Set<number>>>();
+
 // The version distinguishes kit records from legacy rows that may have the same shape, so it skips
 // 1: a port whose own pre-kit rows carry `v: 1` would have them read as kit records, bypassing
 // `upgradeRecord`. Unmarked rows must go through it.
@@ -149,6 +153,8 @@ export class ActionJournal<A> {
   readonly #appliedIdsKey: string;
   readonly #upgradeRecord?: (raw: unknown) => A | undefined;
   readonly #maxPending: number;
+  /** The actions this activation staged, whose submissions it is carrying or has finished. */
+  readonly #stagedHere: Set<number>;
 
   /**
    * Creates an action journal.
@@ -163,6 +169,11 @@ export class ActionJournal<A> {
     };
     this.#nextIdKey = keys.nextIdKey;
     this.#prefix = keys.recordPrefix;
+    let byPrefix = stagedHere.get(kv);
+    if (!byPrefix) stagedHere.set(kv, byPrefix = new Map());
+    let staged = byPrefix.get(this.#prefix);
+    if (!staged) byPrefix.set(this.#prefix, staged = new Set());
+    this.#stagedHere = staged;
     // Outside the pending prefix, not beneath it: a retained record must fall out of that scan.
     this.#retainedPrefix = `retained:${this.#prefix}`;
     // One key, not a tier: the non-numeric suffix keeps it out of every id scan.
@@ -215,6 +226,7 @@ export class ActionJournal<A> {
     this.#kv.put(this.#nextIdKey, id + 1);
     this.#write(this.#pendingKey(id),
       { state: "staged", action, ...(fence ? { fence: { generation: fence.generation } } : {}) });
+    this.#stagedHere.add(id);
     return id;
   }
 
@@ -313,6 +325,7 @@ export class ActionJournal<A> {
   remove(id: number): void {
     this.#kv.delete(this.#pendingKey(id));
     this.#kv.delete(this.#retainedKey(id));
+    this.#stagedHere.delete(id);
   }
 
   /**
@@ -417,12 +430,16 @@ export class ActionJournal<A> {
   }
 
   /**
-   * @returns Actions not yet applied or removed, ordered by ID: staged, pending, claimed and
-   * failed. What staging set up for these, such as a captured file, is still theirs, so this is
-   * the set an `ActionFileStore`'s `liveHandles` is built from.
+   * @returns Actions not yet applied or removed, ordered by ID: pending, claimed and failed, and
+   * those staged by this activation. What staging set up for these, such as a captured file, is
+   * still theirs, so this is the set an `ActionFileStore`'s `liveHandles` is built from.
+   *
+   * A record still staged from an earlier activation is left out. Nothing is carrying its
+   * submission any more, and whether the overseer received it cannot be known from here, so it is
+   * treated as a submission that failed is: what it set up is let go.
    */
   listUnsettled(): JournalEntry<A>[] {
-    return this.#scan(UNSETTLED);
+    return this.#scan(UNSETTLED, (id, state) => state !== "staged" || this.#stagedHere.has(id));
   }
 
   /**
@@ -430,7 +447,10 @@ export class ActionJournal<A> {
    * @param states States to include.
    * @returns Matching actions ordered by ID.
    */
-  #scan(states: readonly JournalState[]): JournalEntry<A>[] {
+  #scan(
+    states: readonly JournalState[],
+    admits: (id: number, state: JournalState) => boolean = () => true,
+  ): JournalEntry<A>[] {
     const found: JournalEntry<A>[] = [];
     const applied = this.#appliedSet();
     for (const [key, raw] of this.#kv.list<unknown>({ prefix: this.#prefix })) {
@@ -440,7 +460,7 @@ export class ActionJournal<A> {
       // A record left behind by an interrupted `retain` or `retire` is applied, not pending:
       // projecting it would simulate an effect the provider has already made real.
       if (id === undefined || applied.has(id) || this.isRetained(id)) continue;
-      found.push({ id, action: record.action });
+      if (admits(id, record.state)) found.push({ id, action: record.action });
     }
     return found.toSorted((a, b) => a.id - b.id);
   }

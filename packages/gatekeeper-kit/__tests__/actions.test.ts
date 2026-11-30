@@ -409,6 +409,24 @@ describe("ActionJournal", () => {
     ]);
   });
 
+  it("leaves out of the unsettled a record an earlier activation left staged", () => {
+    const kv = makeKv();
+    const stranded = new ActionJournal<Sql>(kv, { namespace: "pending" }).allocate({ sql: "stranded" });
+    // The same records behind another storage object, as the next activation opens them.
+    const reopened = { ...kv };
+    const journal = new ActionJournal<Sql>(reopened, { namespace: "pending" });
+    const carried = journal.allocate({ sql: "carried" });
+
+    expect(journal.get(stranded)?.state).toBe("staged");
+    expect(journal.listUnsettled()).toEqual([{ id: carried, action: { sql: "carried" } }]);
+    // Every journal the activation opens over those records agrees on what it staged.
+    expect(new ActionJournal<Sql>(reopened, { namespace: "pending" }).listUnsettled())
+      .toEqual([{ id: carried, action: { sql: "carried" } }]);
+    // The overseer may still hold the stranded action, and its decision is taken as before.
+    journal.markClaimed(stranded);
+    expect(journal.listUnsettled().map(({ id }) => id)).toEqual([stranded, carried]);
+  });
+
   it("never moves a record out of a state it has already settled in", () => {
     const journal = new ActionJournal<Sql>(makeKv(), { namespace: "pending" });
     const applied = journal.allocate({ sql: "applied" });
