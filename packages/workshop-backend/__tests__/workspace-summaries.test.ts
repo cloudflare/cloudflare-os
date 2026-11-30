@@ -73,10 +73,13 @@ const setup = async (): Promise<Fixture> => {
   return {user, owner, workspace, workspaceId};
 };
 
-// An action of `caller`'s, pending unless `state` says otherwise.
+// An action of `caller`'s, pending unless `state` says otherwise, through the observed connection
+// 7 where a test has one, or else through connection 99, which no one observes.
 const ask = (impl: Impl, id: number, caller: GatekeeperCaller,
     state: "pending" | "approved" = "pending") => {
-  putAction(impl.storage, id, {state});
+  let gatekeeperId = impl.storage.gatekeepers.get(7) ? 7 : 99;
+  if (gatekeeperId === 99 && !impl.storage.gatekeepers.get(99)) impl.storage.gatekeepers.put({id: 99, resourceTitle: "Tracker"} as never);
+  putAction(impl.storage, id, {state, gatekeeperId});
   impl.storage.actions.put({...impl.storage.actions.get(id)!, caller});
 };
 
@@ -174,6 +177,30 @@ describe("attention", () => {
     });
     await vi.waitFor(async () => expect(await storedAttention(user, workspaceId))
       .toEqual([{gadgetId: 10, actions: 2}, {gadgetId: 11, actions: 1}]));
+  });
+
+  it("stops counting an action once its run or its connection is removed", async () => {
+    const {workspace, workspaceId, user} = await setup();
+    await withImpl(workspace, impl => {
+      ask(impl, 0, {from: "gadget", gadgetId: 10});
+      ask(impl, 1, {from: "agent", chatId: 2});
+    });
+    await vi.waitFor(async () => expect(await storedAttention(user, workspaceId))
+      .toEqual([{gadgetId: 10, actions: 1}, {gadgetId: 11, actions: 1}]));
+    // The run deleted, its action kept as history.
+    await withImpl(workspace, impl => impl.storage.chatMeta.delete(2));
+    await vi.waitFor(async () => expect(await storedAttention(user, workspaceId)).toEqual([{gadgetId: 10, actions: 1}]));
+    // The connection removed: its action can't be decided any more.
+    await withImpl(workspace, impl => impl.storage.gatekeepers.delete(99));
+    await vi.waitFor(async () => expect(await storedAttention(user, workspaceId)).toEqual([]));
+  });
+
+  it("stops counting an action once its gadget is deleted", async () => {
+    const {workspace, workspaceId, user} = await setup();
+    await withImpl(workspace, impl => ask(impl, 0, {from: "gadget", gadgetId: 10}));
+    await vi.waitFor(async () => expect(await storedAttention(user, workspaceId)).toEqual([{gadgetId: 10, actions: 1}]));
+    await withImpl(workspace, impl => impl.storage.gadgets.delete(10));
+    await vi.waitFor(async () => expect(await storedAttention(user, workspaceId)).toEqual([]));
   });
 
   it("pushes changes to the owner and builders, and drops a summary when access narrows", async () => {
@@ -391,6 +418,22 @@ describe("a chat's head", () => {
     await vi.waitFor(async () => expect(await recentHead(fixture.user, fixture.workspaceId, 1)).not.toHaveProperty("working"));
   });
 
+  it("publishes a rename right after the agent stops, with no new message", async () => {
+    const fixture = await setup();
+    await track(fixture);
+    await withImpl(fixture.workspace, impl =>
+      impl.storage.chatMeta.put({...impl.storage.chatMeta.get(1)!, activeAgent: AGENT}));
+    await withImpl(fixture.workspace, async impl => {
+      let {activeAgent: _agent, ...meta} = impl.storage.chatMeta.get(1)!;
+      impl.storage.chatMeta.put(meta);
+      await impl.deliverDirtyChats();
+      // Renamed at the activity time the stop was stamped past.
+      impl.storage.chatMeta.put({...meta, title: "Renamed"});
+    });
+    await vi.waitFor(async () => expect((await recentHead(fixture.user, fixture.workspaceId, 1))?.chatTitle)
+      .toBe("Renamed"));
+  });
+
   it("says the agent is working through a callback's turn that writes no text", async () => {
     const fixture = await setup();
     await track(fixture);
@@ -446,7 +489,7 @@ describe("a chat's head", () => {
     await vi.waitFor(async () => expect(await recentHead(reader, fixture.workspaceId, 3)).not.toHaveProperty("waiting"));
   });
 
-  it("sends what a chat waiting at the version-8 upgrade asks, once the workspace restarts", async () => {
+  it("sends what a chat waiting at the version-8 upgrade asks, though the workspace resets right after it", async () => {
     const fixture = await setup();
     const {reader} = await addReader(fixture);
     const readerId = reader.id.toString();
@@ -465,6 +508,9 @@ describe("a chat's head", () => {
       impl.storage.nextChatSequences.put(counter);
       impl.storage.dirtyChats.delete(3);
       impl.storage.version.put(7);
+      // The migration commits, and the instance resets before startup records what the chat
+      // waits on.
+      migrateToChatIndexes(impl);
     });
     await vi.waitFor(async () => expect(await recentHead(reader, fixture.workspaceId, 3)).toBeDefined());
     expect(await recentHead(reader, fixture.workspaceId, 3)).not.toHaveProperty("waiting");
@@ -491,6 +537,17 @@ describe("a chat's head", () => {
 
     await withImpl(fixture.workspace, impl =>
       impl.storage.actions.put({...impl.storage.actions.get(0)!, state: "approved"}));
+    await vi.waitFor(async () => expect(await recentHead(fixture.user, fixture.workspaceId, 1)).not.toHaveProperty("waiting"));
+  });
+
+  it("stops saying a chat waits for approval once the connection asked through is removed", async () => {
+    const fixture = await setup();
+    await track(fixture);
+    await withImpl(fixture.workspace, impl => ask(impl, 0, {from: "agent", chatId: 1}));
+    await vi.waitFor(async () => expect((await recentHead(fixture.user, fixture.workspaceId, 1))?.waiting)
+      .toEqual({kind: "approval", ask: {type: "action", title: "Action 0"}}));
+
+    await withImpl(fixture.workspace, impl => impl.storage.gatekeepers.delete(99));
     await vi.waitFor(async () => expect(await recentHead(fixture.user, fixture.workspaceId, 1)).not.toHaveProperty("waiting"));
   });
 });

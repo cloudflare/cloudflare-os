@@ -439,13 +439,15 @@ export function migrateToFrozenGadgetGrants(host: OverseerMigrationHost): void {
  * - each ObserverRecord.accountChoices entry, a bare account id before, becomes
  *   `{accountId}`: a choice with no `verifiedThroughActionId`, withheld background reads until a
  *   workspace admission verifies it (the caller tells each collaborator an open is required).
+ * - each live chat that may wait on a decision (a pending action or a permissionRequested
+ *   notification) is journaled in dirtyChats as a head change, since version 7 stored no
+ *   `waiting`: the Overseer records what it waits on at startup and sends it (see
+ *   OverseerImpl.#headStateChanged()), after a restart too.
  * The backfills, the conversion and the stamp are one transaction, so a crash midway retries
- * whole, and nothing can update a record before its index exists. Returns the chats that may
- * wait on a decision (a pending action or a permissionRequested notification), whose head the
- * caller records, since version 7 stored no `waiting`; empty when the version is already 8.
+ * whole, and nothing can update a record before its index exists.
  */
-export function migrateToChatIndexes(host: OverseerMigrationHost): number[] {
-  if (host.storage.version.get() !== 7) return [];
+export function migrateToChatIndexes(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 7) return;
   let {storage} = host;
   let candidates = new Set<number>();
   host.ctx.storage.transactionSync(() => {
@@ -474,6 +476,10 @@ export function migrateToChatIndexes(host: OverseerMigrationHost): number[] {
       storage.observers.put({...record, accountChoices: Object.fromEntries(
           Object.entries(stored).map(([id, accountId]) => [id, {accountId}]))});
     }
+    for (let chatId of candidates) {
+      if (!storage.chatMeta.get(chatId)) continue;
+      storage.dirtyChats.put({...storage.dirtyChats.get(chatId), chatId, headState: true});
+    }
     // Tell each collaborator an open is required, durably with the conversion, so a restart before
     // delivery still sends it (see OverseerImpl.#chatAccessRequired()).
     let dirty = storage.listingDirty.get();
@@ -485,7 +491,6 @@ export function migrateToChatIndexes(host: OverseerMigrationHost): number[] {
   host.logger.info("backfilled the chat indexes", {
     event: "storage.migration.chat-indexes.completed",
   });
-  return [...candidates].filter(chatId => storage.chatMeta.get(chatId));
 }
 
 /** ObserverRecord.accountChoices as stored before version 8: a bare account id per gatekeeper. */

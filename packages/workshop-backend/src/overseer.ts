@@ -1599,8 +1599,10 @@ class OverseerImpl implements AgentHooks {
   // to each user owed something with none in flight, or due again after one failed: their new
   // role, if any, then in one call what they are owed of the listing, each part as it stands and
   // scoped by their access as it stands, both read in the step that takes the pass's listing
-  // revision. A row is deleted once sent unless queued again meanwhile; one whose send failed
-  // waits for the alarm. Settles once the sends it started, and those in flight, have settled.
+  // revision, a collaborator's outputs scoped again right before the send (see
+  // #sendUserUpdate()). A row is deleted once sent unless queued again meanwhile; one whose send
+  // failed waits for the alarm. Settles once the sends it started, and those in flight, have
+  // settled.
   deliverUserUpdates(): Promise<void> {
     if (this.#userUpdatePass) return this.#userUpdateDrain!;
     this.#userUpdatesRequested = false;
@@ -1781,6 +1783,15 @@ class OverseerImpl implements AgentHooks {
           !await this.mayReadChatState(userId, profileId, readers)) {
         delete listing.hooks;
         delete listing.hooksFull;
+      }
+      // Re-scoped after the awaits above, as access may have narrowed meanwhile: outputs need
+      // only current effective access (see docs/observers.md §10). A narrowing during the send
+      // queues a pass under a later listing revision, which corrects it. (`readers` is absent
+      // only while deleting, when nothing of the listing is sent.)
+      if (listing.outputs && profileId !== undefined && readers && userId !== this.ownerId) {
+        let now = readers.sharing.getEffectiveAccess(profileId);
+        listing.outputs = now ? listing.outputs.filter(output => accessIncludesGadget(now, output.workpieceId)) : [];
+        sent.set("outputs", canonicalJson(listing.outputs));
       }
       // Checked again after the awaits above, as a shared open's seeding does: once deletion has
       // begun, nothing of the listing is sent, and the removal it queued (a new seq) follows.
@@ -2046,11 +2057,11 @@ class OverseerImpl implements AgentHooks {
   // What a chat waits on (see ChatTimelineHead.waiting): an action of its own while one is pending,
   // asking by that action's title if any is one; otherwise, while its agent is stopped, the
   // request its decision wait is pending on, unless `requests` is false (just past a decision
-  // boundary, which ends that wait). Scans the chat: run only when its state changes.
-  #chatWaiting(meta: AiChatMetadata, requests: boolean): ChatTimelineHead["waiting"] {
+  // boundary, which ends that wait). `pending` is the chat's own pending actions (see
+  // #pendingByChat()). Scans the chat: run only when its state changes.
+  #chatWaiting(meta: AiChatMetadata, requests: boolean, pending: ActionRecord[]): ChatTimelineHead["waiting"] {
     let approval: ChatTimelineHead["waiting"];
-    for (let record of this.storage.actions.byHistoryFilter.get("pending")) {
-      if (record.caller.from === "hook" || record.caller.chatId !== meta.id) continue;
+    for (let record of pending) {
       if (record.type === "action") {
         return {kind: "approval", ask: {type: "action", title: record.description.title.slice(0, 240)}};
       }
@@ -2068,27 +2079,43 @@ class OverseerImpl implements AgentHooks {
   // nextChatSequences), and send it. Called by pre-write storage hooks, `meta` being the chat as
   // it is being written, so what it waits on is recorded from a microtask, once the write has
   // landed; that runs before the delivery this schedules reads it. A decision `boundary` needs no
-  // look back for a request it waits on.
-  #headStateChanged(chatId: number, {meta = this.storage.chatMeta.get(chatId), boundary = false}:
-      {meta?: AiChatMetadata, boundary?: boolean} = {}): void {
+  // look back for a request it waits on; a `rename` changes nothing it waits on, and is sent as
+  // the chat's other changes are.
+  #headStateChanged(chatId: number, {meta = this.storage.chatMeta.get(chatId), boundary = false, rename = false}:
+      {meta?: AiChatMetadata, boundary?: boolean, rename?: boolean} = {}): void {
     if (!meta || !this.ownerId) return;
     let counter = this.storage.nextChatSequences.get(chatId) ?? {chatId, nextSequence: 0};
     this.storage.nextChatSequences.put({...counter, headStateAt: new Date(Math.max(Date.now(),
       (counter.headStateAt?.getTime() ?? 0) + 1, meta.lastActive.getTime() + 1))});
+    if (rename) return this.markChatDirty(chatId);
     if (!this.#waitingStale.size) queueMicrotask(() => this.#recordWaiting());
     this.#waitingStale.set(chatId, boundary ? this.#waitingStale.get(chatId) ?? false : true);
     this.markChatDirty(chatId, undefined, undefined, undefined, true);
+  }
+
+  // Each chat's pending actions, not a hook's, read in one pass over the workspace's backlog,
+  // leaving out those nobody can decide (see #undecidable()).
+  #pendingByChat(): Map<number, ActionRecord[]> {
+    let byChat = new Map<number, ActionRecord[]>();
+    for (let record of this.storage.actions.byHistoryFilter.get("pending")) {
+      if (record.caller.from === "hook" || record.caller.chatId === undefined || this.#undecidable(record)) continue;
+      let list = byChat.get(record.caller.chatId);
+      if (list) list.push(record);
+      else byChat.set(record.caller.chatId, [record]);
+    }
+    return byChat;
   }
 
   // Record on their sequence counters what the chats #headStateChanged() noted wait on.
   #recordWaiting(): void {
     let stale = [...this.#waitingStale];
     this.#waitingStale.clear();
+    let pending = this.#pendingByChat();
     for (let [chatId, requests] of stale) {
       let meta = this.storage.chatMeta.get(chatId);
       let counter = this.storage.nextChatSequences.get(chatId);
       if (!meta || !counter) continue;
-      let waiting = this.#chatWaiting(meta, requests);
+      let waiting = this.#chatWaiting(meta, requests, pending.get(chatId) ?? []);
       if (JSON.stringify(waiting) === JSON.stringify(counter.waiting)) continue;
       let {waiting: _old, ...rest} = counter;
       this.storage.nextChatSequences.put(waiting ? {...rest, waiting} : rest);
@@ -2318,7 +2345,9 @@ class OverseerImpl implements AgentHooks {
       add: meta => this.markChatDirty(meta.id),
       update: (old, meta) => {
         if (!old.activeAgent !== !meta.activeAgent) this.#headStateChanged(meta.id, {meta});
-        else if (old.title !== meta.title) this.markChatDirty(meta.id);
+        // A rename is a head change too: one stamped no later than the head before it would be
+        // refused as stale (see chatHeadUpdatedAt()).
+        else if (old.title !== meta.title) this.#headStateChanged(meta.id, {meta, rename: true});
       },
       remove: meta => {
         // One-off approval recipients may have a private cursor/outbox without enrolling.
@@ -2567,7 +2596,7 @@ class OverseerImpl implements AgentHooks {
       migrateToBlueprintUpstreams(this);
       migrateToSpawnerBindings(this);
       migrateToFrozenGadgetGrants(this);
-      let mayWait = migrateToChatIndexes(this);
+      migrateToChatIndexes(this);
       // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot).
       for (let {facetName} of Array.from(this.storage.gadgetSnapshots.list())) {
         this.deleteGadgetSnapshot(facetName);
@@ -2581,9 +2610,13 @@ class OverseerImpl implements AgentHooks {
       this.#initializeUnreadTracking();
       this.#initializeAttentionTracking();
       this.#initializeBlueprintChangesTracking();
-      // Version 7 stored no `waiting`: record it for the chats that may wait on a decision, once
-      // the alarm is cached and tracking is set up, since this arms the alarm for their fanout.
-      for (let chatId of mayWait) this.#headStateChanged(chatId);
+      // A chat the version-8 migration journaled as a head change, since version 7 stored no
+      // `waiting`, until its head state is first recorded (no `headStateAt`), after a restart too:
+      // record what it waits on, once the alarm is cached and tracking is set up, since this arms
+      // the alarm for its fanout.
+      for (let {chatId, headState} of Array.from(this.storage.dirtyChats.list())) {
+        if (headState && !this.storage.nextChatSequences.get(chatId)?.headStateAt) this.#headStateChanged(chatId);
+      }
       if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.#userUpdatesRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
         this.#updateAlarm();
@@ -7837,7 +7870,8 @@ class OverseerImpl implements AgentHooks {
   // go out on the role alone, with no check of background reads. Recipients drop both themselves
   // when their listing goes or narrows to "use". Which chats work or wait is on their heads.
 
-  // An action becoming pending or no longer pending changes the attention; a hook bound, changed
+  // An action becoming pending or no longer pending changes the attention, as does removing what
+  // it is counted for or through (a gadget, a run, a connection); a hook bound, changed
   // or unbound is sent alone. What collaborators must do to be admitted to background reads (see
   // #chatAccessRequired()) changes with their account choices and with the connections in scope:
   // one added, removed or re-configured, or one whose creation is pending (creationPending()).
@@ -7855,6 +7889,10 @@ class OverseerImpl implements AgentHooks {
       },
       remove: record => { if (record.state === "pending") pendingChanged(record); },
     });
+    this.storage.gadgets.subscribe({add: () => {}, update: () => {},
+      remove: record => { if (record.type === "gadget") dirty(); }});
+    this.storage.chatMeta.subscribe({add: () => {}, update: () => {},
+      remove: meta => { if (meta.spawnedByGadgetId !== undefined) dirty(); }});
     let hookDirty = ({id}: {id: number}) => {
       if (!this.ownerId) return;
       let dirtyHooks = this.storage.listingDirtyHooks.get();
@@ -7883,16 +7921,32 @@ class OverseerImpl implements AgentHooks {
           }
         }
       },
-      remove: access,
+      // Its pending actions stay in the history, but nobody can decide them any more.
+      remove: record => {
+        access();
+        dirty();
+        let chats = new Set<number>();
+        for (let action of Array.from(this.storage.actions.pendingByGatekeeper.get(record.id))) {
+          if (action.caller.from !== "hook" && action.caller.chatId !== undefined) chats.add(action.caller.chatId);
+        }
+        for (let chatId of chats) this.#headStateChanged(chatId);
+      },
     });
   }
 
+  // Whether a pending action is one nobody can decide: made through a connection since removed.
+  // It stays in the history, but counts for no one's attention.
+  #undecidable(record: ActionRecord): boolean {
+    return record.gatekeeperId >= 0 && !this.storage.gatekeepers.get(record.gatekeeperId);
+  }
+
   // The actions waiting here, by gadget (WorkspaceSummary.waiting): one outside any chat counts
-  // for its caller's gadget, and one a run made for the gadget that started the run.
+  // for its caller's gadget, and one a run made for the gadget that started the run, but none
+  // nobody can decide (see #undecidable()).
   #attention(): WorkspaceSummary["waiting"] {
     let gadgetActions = new Map<WorkpieceId, number>();
     for (let record of this.storage.actions.byHistoryFilter.get("pending")) {
-      if (record.type !== "action") continue;
+      if (record.type !== "action" || this.#undecidable(record)) continue;
       let chatId = record.caller.from === "hook" ? undefined : record.caller.chatId;
       let gadgetId = chatId === undefined
           ? callerGadgetId(record.caller) : this.storage.chatMeta.get(chatId)?.spawnedByGadgetId;
@@ -12990,6 +13044,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       let gadgetId = this.impl.ctx.id.toString();
       void (async () => {
         let lateRole: CollaboratorRole | null | undefined;
+        // Whether their chats' starting points were handed over: "build", and admitted.
+        let seeded = false;
         try {
           const ownerProfile = await owner.whoami();
           // Access may have been revoked or changed (or the workspace deleted) during the await.
@@ -13040,6 +13096,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
           let recorded = current.role;
           await clientUser.recordSharedWorkspaceOpen(gadgetId, this.impl.storage.title.get(), ownerProfile,
               recorded, seed, this.impl.storage.listingRev.get());
+          seeded = seed !== null;
           // A role change or removal landing during the record was queued before the listing
           // existed, and their User DO ignored it; queue it again now that the listing does.
           let role = sharing.getEffectiveAccess(profileId)?.role ?? null;
@@ -13056,6 +13113,18 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         // outputs while a session of theirs lasts (joinOutputsFanout).
         this.impl.resyncListingTo(userId, profileId);
         if (lateRole !== undefined) this.impl.queueCollaboratorRole(userId, profileId, lateRole);
+        // A chat that asked them for a decision without enrolling them is outside the starting
+        // points; its head may have changed while their chat state was withheld, so send it
+        // again, head only, as a change of what it waits on is (see deliverDirtyChats()).
+        else if (seeded) {
+          for (let counter of this.impl.storage.nextChatSequences.list()) {
+            if (counter.askedUsers?.includes(userId) && counter.notificationParticipants !== undefined &&
+                !counter.notificationParticipants.includes(profileId) &&
+                this.impl.storage.chatMeta.get(counter.chatId)) {
+              this.impl.queueChatRecipient(counter.chatId, userId, {headState: true});
+            }
+          }
+        }
       })();
     }
 

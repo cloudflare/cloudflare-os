@@ -64,13 +64,13 @@ describe("the version-8 migration", () => {
     // Its chat is gone.
     notify(CHAT_ID + 1, 1, "asked", "permissionRequested");
     storage.version.put(7);
-    let candidates = migrateToChatIndexes({
+    migrateToChatIndexes({
       storage, ctx: { storage: mock }, logger: createWorkshopLogger("test.chat-reads"),
     } as unknown as OverseerMigrationHost);
     expect(storage.nextChatSequences.get(CHAT_ID)?.askedUsers).toEqual(["asked"]);
     expect(storage.nextChatSequences.get(CHAT_ID + 1)?.askedUsers).toBeUndefined();
-    // The live chat that asked is returned for its waiting state to be recorded.
-    expect(candidates).toEqual([CHAT_ID]);
+    // The live chat that asked is journaled for its waiting state to be recorded at startup.
+    expect([...storage.dirtyChats.list()]).toEqual([{ chatId: CHAT_ID, headState: true }]);
   });
 });
 
