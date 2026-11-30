@@ -721,7 +721,7 @@ unchanged: it says which of three things happened, and each asks for something d
 | `reason` | What holds the room | What frees it |
 | --- | --- | --- |
 | `"pending-actions"` | Files of records the user can resolve. | The user approves or rejects some. |
-| `"too-large"` | Nothing: the file passes `maxFileBytes`, or the bytes asked of `ensureRoom()` pass `maxTotalBytes`. | A smaller file, or fewer files in one action. |
+| `"too-large"` | Nothing: the file passes `maxFileBytes`, or the bytes asked of `ensureRoom()`, or the distinct files given to `ensureRoomFor()` together, pass `maxTotalBytes`. | A smaller file, or fewer files in one action. |
 | `"unfinished-submissions"` | Files no live record names: those of captures still streaming, or older ones younger than the grace. | The captures ending, or the sweep by the time the message states. The second is logged as an error: a store gets there through captures abandoned without a `delete`. |
 
 For an action of several files, call `ensureRoomFor(files)` before the first capture, so one that

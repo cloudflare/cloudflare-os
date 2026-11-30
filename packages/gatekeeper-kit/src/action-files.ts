@@ -50,8 +50,9 @@ export type ActionFileStoreOptions = {
  *
  * - `"pending-actions"`: files of records the user can resolve leave no room, so resolving some
  *   makes it.
- * - `"too-large"`: the file is over `maxFileBytes`, or the bytes asked of `ensureRoom()` are over
- *   `maxTotalBytes`, so they fit under no circumstances.
+ * - `"too-large"`: the file is over `maxFileBytes`, or the bytes asked of `ensureRoom()`, or the
+ *   distinct files given to `ensureRoomFor()` together, are over `maxTotalBytes`, so they fit
+ *   under no circumstances.
  * - `"unfinished-submissions"`: files no live record names hold the room. Those of captures still
  *   streaming free it when they end; the rest the sweep frees once they are older than
  *   `orphanGraceMs`.
@@ -468,6 +469,9 @@ export class ActionFileStore {
       this.#refuseOver(bytes.byteLength);
       sizes.set(hex(await crypto.subtle.digest("SHA-256", bytes)), bytes.byteLength);
     }
+    // Files that could not all be held by an empty store are too large whatever is pending.
+    const distinct = [...sizes.values()].reduce((total, size) => total + size, 0);
+    if (distinct > this.#maxTotalBytes) throw this.#refusal(distinct, "total");
     this.#sweep();
     let needed = 0;
     for (const [digest, size] of sizes) {

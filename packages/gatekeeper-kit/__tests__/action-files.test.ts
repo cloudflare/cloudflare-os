@@ -578,6 +578,10 @@ describe("ActionFileStore", () => {
       await expect(store.ensureRoomFor([bytes(5)])).rejects.toMatchObject({
         reason: "too-large", requestedBytes: 5, limitBytes: 4,
       });
+      // Too large together even though one of them is held: resolving actions would not help.
+      await expect(store.ensureRoomFor([bytes(4), bytes(3, 1)])).rejects.toMatchObject({
+        reason: "too-large", requestedBytes: 7, limitBytes: 6,
+      });
       // Nothing was captured or reserved by asking.
       expect(kv.get("test:allocation:totalBytes")).toBe(4);
     });
