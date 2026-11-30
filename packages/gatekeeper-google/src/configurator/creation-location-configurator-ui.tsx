@@ -104,18 +104,26 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** The poll {@link awaitCreationAccess} runs, which every Allow access click shares. */
 let polling: Promise<void> | undefined;
+/** When that poll gives up: ACCESS_WAIT_MS after the latest pop-up opened. */
+let pollDeadline = 0;
 
 /**
- * Polls for CREATED_FILES_GRANT for up to ACCESS_WAIT_MS, setting `canCreate` once it is held:
- * Workshop reports only that Google's consent pop-up opened, not what was answered in it. A click
- * while it runs joins it, since each poll spends the frame's request budget that browsing needs too.
+ * Polls for CREATED_FILES_GRANT until ACCESS_WAIT_MS after the latest call, setting `canCreate` once
+ * it is held: Workshop reports only that Google's consent pop-up opened, not what was answered in it.
+ * A call while it runs joins it and moves its deadline, since each poll spends the frame's request
+ * budget that browsing needs too.
  */
-const awaitCreationAccess = (ui: Context["ui"]) => polling ??= (async () => {
-  for (const deadline = Date.now() + ACCESS_WAIT_MS; canCreate !== true && Date.now() < deadline;) {
+const awaitCreationAccess = (ui: Context["ui"]) => {
+  pollDeadline = Date.now() + ACCESS_WAIT_MS;
+  return polling ??= pollCreationAccess(ui).finally(() => { polling = undefined; });
+};
+
+const pollCreationAccess = async (ui: Context["ui"]) => {
+  while (canCreate !== true && Date.now() < pollDeadline) {
     await sleep(ACCESS_POLL_MS);
     if (await ui.hasCreationAccess().catch(() => false)) canCreate = true;
   }
-})().finally(() => { polling = undefined; });
+};
 
 /**
  * Asks from the click, so the browser lets Workshop open Google's consent pop-up. CREATED_FILES_GRANT
