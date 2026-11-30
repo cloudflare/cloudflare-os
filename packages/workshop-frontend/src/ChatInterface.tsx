@@ -74,6 +74,7 @@ import {
   syncSelectedModel,
 } from "./modelSelection";
 import {
+  ADMIN_CONNECTION_ID,
   Overseer,
   GatekeeperClient,
   AiChatHistoryPage,
@@ -2414,6 +2415,9 @@ interface ChatInterfaceProps {
   // True once the workspace has read restricted data (WorkspaceMetadata.containsRestrictedData).
   // Latched actions are never auto-approved, so the always-approve affordance is hidden.
   restricted?: boolean;
+  // Whether the user owns the workspace: only an owner who is a deployment admin can add the
+  // admin connection an agent asks for.
+  ownsWorkspace?: boolean;
   selectedChatId: number | null;
   // The chat whose code the host's code view shows, when that isn't the selected chat: the
   // Workshop shows a spawned agent's chat over the chat the user works in, whose code it keeps
@@ -2648,6 +2652,7 @@ function ChatInterface({
   workspaceId,
   overseer,
   restricted,
+  ownsWorkspace = false,
   selectedChatId,
   codeChatId: codeChatIdProp,
   returnChatId,
@@ -2681,7 +2686,7 @@ function ChatInterface({
 }: ChatInterfaceProps) {
   // Persistent cache that survives reconnects
   const toasts = useKumoToastManager();
-  const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi();
+  const { authenticatedApi, currentUser, isCurrentUserConfirmed, isAdmin } = useAuthenticatedApi();
   // Whose remembered models to show: nobody's until the server has confirmed who is signed in.
   const userId = isCurrentUserConfirmed ? currentUser?.id : undefined;
   // Read through a ref so that the chat subscription is not restarted when only this changes.
@@ -5182,6 +5187,8 @@ function ChatInterface({
     const stateLabel = isAccepted ? "Connected" : isDenied ? "Denied" : null;
     const stateLabelCls = isDenied ? "text-kumo-danger" : "text-kumo-success";
     const scope = msg.resourceTitle ?? msg.resourceUrl;
+    // The admin connection reads the Admin API as the workspace's owner, so only they can add it.
+    const ownerOnly = msg.vendorId === ADMIN_CONNECTION_ID && !(ownsWorkspace && isAdmin);
 
     return (
       <div className="group/work max-w-[860px] text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle">
@@ -5213,6 +5220,11 @@ function ChatInterface({
                   {msg.reason}
                 </p>
               )}
+              {isPending && ownerOnly && (
+                <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
+                  Only the workspace&rsquo;s owner can add this, as a deployment admin.
+                </p>
+              )}
             </div>
             {isPending && (
               <div className="ml-3 flex flex-shrink-0 items-center gap-2 self-center text-[13px] leading-4">
@@ -5224,14 +5236,16 @@ function ChatInterface({
                 >
                   Deny
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleAcceptConnection(msg)}
-                  disabled={isProc}
-                  className="cursor-pointer rounded-md bg-kumo-brand px-3 py-1 font-medium text-white transition-[opacity,transform] duration-150 ease-out hover:opacity-90 focus-visible:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Set up
-                </button>
+                {!ownerOnly && (
+                  <button
+                    type="button"
+                    onClick={() => handleAcceptConnection(msg)}
+                    disabled={isProc}
+                    className="cursor-pointer rounded-md bg-kumo-brand px-3 py-1 font-medium text-white transition-[opacity,transform] duration-150 ease-out hover:opacity-90 focus-visible:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Set up
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -7129,6 +7143,7 @@ function ChatInterface({
         initialResourceUrl={connectionAccept?.resourceUrl}
         initialResourceTypeId={connectionAccept?.resourceTypeId}
         initialResourceUrlPattern={connectionAccept?.resourceUrlPattern}
+        ownsWorkspace={ownsWorkspace}
       />
       <OutOfCreditsModal
         open={usageModalOpen}
