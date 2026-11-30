@@ -708,9 +708,10 @@ away, so its bytes are free at once: on resolution normally, but only when `jour
 removes an expired retained record under `retainApplied: true`, since that record is what a revert
 reads back. Declare `release` on the definition for a submission that fails, and delete the earlier
 captures yourself when a later step throws before `submit` is reached, as in a loop that captures
-several files. An `apply` that fails for good, with `ActionApplyError`, deletes the files it will
-not need again before it throws, since rejecting a failed record that was dispatched runs no
-`reject`; one that fails retryably keeps them for the retry.
+several files. An `apply` that fails, for good or not, leaves the files in place: the failure is
+recorded only after the handler throws, and a retry reads them. Rejecting a failed record that was
+dispatched runs no `reject`, so its files are the sweep's to take, at the next capture once they
+are older than the grace.
 
 Identical bytes are stored and counted once. Every capture still returns a handle of its own, read
 and deleted without regard to the others, and the bytes go with the last of them. A whole capture
