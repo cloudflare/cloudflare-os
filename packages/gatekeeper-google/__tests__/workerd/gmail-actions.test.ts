@@ -10,9 +10,10 @@ import {
 } from "../../src/google-api";
 import {
   GmailDraftResource, GmailDraftState, GmailForwardSnapshotReference,
-  gmailDraftFingerprint, gmailDraftStateFingerprint,
+  MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES, gmailDraftFingerprint, gmailDraftStateFingerprint,
 } from "../../src/gmail-state";
 import type {GmailGatekeeperImpl, GmailGatekeeperImplProps} from "../../src/gmail";
+import {expectActionFilesQuiescent} from "../../../gatekeeper-kit/__tests__/action-files-quiescence";
 import type {
   EmailContent, GmailAttachmentInfo, GmailAttachmentInput, GmailComposeOptions, GmailCustomLabel, GmailDraftInfo,
   GmailLabel,
@@ -4708,6 +4709,10 @@ describe("Gmail pending sends", () => {
       filenames.map(() => "application/octet-stream"));
     expect(parsed.attachments.map(part => attachmentBytes(part.data))).toEqual(bytes);
   };
+  /** Where the Gmail binding's retained-file store keeps its records. */
+  const GMAIL_FILES = {
+    filePrefix: "gmail:forwardSnapshot:", allocationPrefix: "gmail:forwardSnapshotAllocation:",
+  };
   const snapshotKeys = async (values: {keys(): Promise<string[]>}) =>
     (await values.keys()).filter(key => key.startsWith("gmail:forwardSnapshot:") ||
       (key.startsWith("gmail:forwardSnapshotAllocation:") && !key.endsWith(":totalBytes")));
@@ -5293,7 +5298,7 @@ describe("Gmail pending sends", () => {
   });
 
   it("still rejects a real calendar edit in an inline-forward draft", async () => {
-    const {gatekeeper, receive, drafts, calls} = mailHarness();
+    const {gatekeeper, receive, drafts, calls, values} = mailHarness();
     const source = receive(calendarSpec());
     const session = await gatekeeper.startSession(approvalQueue());
     const draft = await (await session.getMessage(source.id)).createForwardDraft(["to@example.com"], "Before");
@@ -5304,11 +5309,297 @@ describe("Gmail pending sends", () => {
       ...parsed, from: ME, messageId: parsed.messageId!, bcc: [],
       attachments: [{...parsed.attachments[0], data: btoa(lfCalendar.replace("Review", "Changed"))}],
     });
-    await draft.update({text: "After"});
 
-    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/changed outside this approval sequence/);
+    await expect(draft.update({text: "After"})).rejects.toThrow(
+      /no longer the forward this binding wrote.*cannot be changed.*Send or delete it as it is/);
 
+    expect(await values.has("pending:action:2")).toBe(false);
+    expect(await snapshotKeys(values)).toEqual([]);
     expect(calls.filter(call => call.init.method === "PUT")).toEqual([]);
+    // What Gmail holds can still be sent.
+    await draft.send();
+    await gatekeeper.applyAction(2);
+    expect(drafts.size).toBe(0);
+  });
+
+  it("holds nothing of an applied inline forward, and rebuilds it from Gmail for an edit", async () => {
+    const {gatekeeper, receive, drafts, mailbox, values, calls} = mailHarness();
+    const source = receive({attachments: [attachment]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(
+      ["to@example.com"], "Intro", {attachments: [upload()]});
+    expect(await snapshotKeys(values)).not.toEqual([]);
+
+    await gatekeeper.applyAction(1);
+
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await retainedBytes(values)).toBe(0);
+    const draftKey = (await values.keys()).find(key => key.startsWith("gmail:draft:"))!;
+    const resource = (await values.get<GmailDraftResource & {forwardSnapshot?: unknown}>(draftKey))!;
+    expect(resource.forwardSnapshot).toBeUndefined();
+    expect(resource).toMatchObject({forwardBody: "Intro", forwardSource: {size: expect.any(Number)}});
+    expect(resource.appliedAttachments?.some(part => "file" in part)).toBe(false);
+    const read = await draft.getContent();
+    expect(read.text).toContain("Intro");
+    expect(read.text).toContain("Source body");
+    // An edit refused after the source was fetched again keeps nothing of it.
+    await expect((await draft.attachments())[0].attachment.remove()).rejects.toThrow(/source/i);
+    expectActionFilesQuiescent(await values.entries(), GMAIL_FILES);
+    // The edit fetches the source again and reads the upload back from Gmail.
+    const before = calls.length;
+    await draft.update({text: "Edited intro"});
+    expect(calls.slice(before).some(call =>
+      call.url.pathname.endsWith(`/messages/${source.id}`) && call.url.searchParams.get("format") === "raw"))
+      .toBe(true);
+    const update = await values.get<{after: GmailDraftState; sourceAttachment?: {handle: string}}>(
+      "pending:action:2");
+    expect(update!.sourceAttachment).toBeDefined();
+    expect(update!.after.text).toBe("Edited intro");
+    expect((await draft.getContent()).text).toContain("Source body");
+    await gatekeeper.restart();
+    await gatekeeper.applyAction(2);
+    const edited = await parseGmailDraft(fakeMailRaw([...drafts.values()][0]));
+    expect(edited.text).toContain("Edited intro");
+    expect(edited.text).not.toContain("Intro\n");
+    expect(edited.text).toContain("Source body");
+    expect(edited.attachments.map(part => [part.filename, attachmentBytes(part.data)])).toEqual([
+      ["source.txt", new TextEncoder().encode("source attachment")], ["résumé.bin", uploadedBytes],
+    ]);
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await values.get(draftKey)).toMatchObject({forwardBody: "Edited intro"});
+    // A send rebuilds the forward from its source as well, and holds it only until it is decided.
+    await draft.send();
+    const send = await values.get<{approved: GmailDraftState; sourceAttachment?: unknown}>(
+      "pending:action:3");
+    expect(send!.sourceAttachment).toBeDefined();
+    expect(send!.approved.text).toBe("Edited intro");
+    await gatekeeper.applyAction(3);
+    const sent = await parseGmailDraft(fakeMailRaw(mailbox.at(-1)!));
+    expect(sent.text).toContain("Edited intro");
+    expect(sent.text).toContain("Source body");
+    expect(sent.attachments.map(part => part.filename)).toEqual(["source.txt", "résumé.bin"]);
+    expect(await retainedBytes(values)).toBe(0);
+  });
+
+  it("sends an applied forward whose quoted message is longer than an action may carry", async () => {
+    const {gatekeeper, receive, drafts, mailbox, values} = mailHarness();
+    const long = "Quoted line of the source message.\n".repeat(2_000);
+    const source = receive({text: long});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const message = await session.getMessage(source.id);
+    const draft = await message.createForwardDraft(["to@example.com"], "Intro");
+    const gone = await message.createForwardDraft(["to@example.com"], "Intro");
+    await gatekeeper.applyAction(1);
+    await gatekeeper.applyAction(2);
+
+    await draft.send();
+    await gatekeeper.applyAction(3);
+
+    const sent = await parseGmailDraft(fakeMailRaw(mailbox.at(-1)!));
+    expect(sent.text).toContain("Intro");
+    expect(sent.text.split("Quoted line of the source message.")).toHaveLength(2_001);
+    expectActionFilesQuiescent(await values.entries(), GMAIL_FILES);
+    // Without its source the draft is only what Gmail holds, which is more than a send may carry.
+    mailbox.splice(mailbox.indexOf(source), 1);
+    await expect(gone.send()).rejects.toThrow(/too long to be sent from here.*Send it from Gmail/);
+    expect(await values.has("pending:action:4")).toBe(false);
+    expect(drafts.size).toBe(1);
+    expectActionFilesQuiescent(await values.entries(), GMAIL_FILES);
+  });
+
+  it("still edits a forward whose subject was changed in Gmail, keeping its added file", async () => {
+    const {gatekeeper, receive, drafts, values} = mailHarness();
+    const source = receive({attachments: [attachment]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(
+      ["to@example.com"], "Intro", {attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    // Gmail writes the edit as a new message, which this binding has recorded no parts of.
+    const written = [...drafts.values()][0];
+    const parsed = await parseGmailDraft(fakeMailRaw(written));
+    written.raw = buildEncodedEmail(
+      {...parsed, from: ME, messageId: parsed.messageId!, bcc: [], subject: "Renamed in Gmail"});
+    written.id = "a0ed17ed";
+
+    await draft.update({text: "Edited intro"});
+    await gatekeeper.applyAction(2);
+
+    const edited = await parseGmailDraft(fakeMailRaw(written));
+    expect(edited.subject).toBe("Renamed in Gmail");
+    expect(edited.text).toContain("Edited intro");
+    expect(edited.text).toContain("Source body");
+    expect(edited.attachments.map(part => [part.filename, attachmentBytes(part.data)])).toEqual([
+      ["source.txt", new TextEncoder().encode("source attachment")], ["résumé.bin", uploadedBytes],
+    ]);
+    expectActionFilesQuiescent(await values.entries(), GMAIL_FILES);
+  });
+
+  // A store left `room` bytes short of its limit by a file captured a moment ago.
+  const fillStoreBut = async (
+      values: {set<T>(key: string, value: T): Promise<void>}, room: number) => {
+    const filler = "00000000-0000-4000-8000-00000000f111";
+    const size = MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES - room;
+    await values.set(`${GMAIL_FILES.allocationPrefix}content:${filler}`,
+      {version: 2, size, chunks: Math.ceil(size / (1024 * 1024)), holders: 1});
+    await values.set(`${GMAIL_FILES.allocationPrefix}${filler}`,
+      {version: 2, content: filler, createdAt: Date.now()});
+  };
+
+  it("refuses a message's files whole, before it captures the first of them", async () => {
+    const {gatekeeper, values} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    // Room for the first file, and not for both.
+    await fillStoreBut(values, 7);
+    const held = await snapshotKeys(values);
+
+    await expect(session.createDraft({to: ["to@example.com"], subject: "Two files", text: "Body",
+      attachments: [upload("one.bin", new Uint8Array([1, 2, 3])), upload("two.bin", new Uint8Array([4, 5, 6, 7, 8]))],
+    })).rejects.toThrow(/so 8 bytes more does not fit/);
+
+    expect(await snapshotKeys(values)).toEqual(held);
+    expect(await values.has("pending:action:1")).toBe(false);
+  });
+
+  it("refuses a forward's source and added file whole when an edit cannot hold both", async () => {
+    const {gatekeeper, receive, values} = mailHarness();
+    const source = receive({attachments: [attachment]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(
+      ["to@example.com"], "Intro", {attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    const draftKey = (await values.keys()).find(key => key.startsWith("gmail:draft:"))!;
+    const needed = (await values.get<GmailDraftResource>(draftKey))!.forwardSource!.size +
+      uploadedBytes.byteLength;
+    // Room for the source, and not for the source and the added file.
+    await fillStoreBut(values, needed - 1);
+    const held = await snapshotKeys(values);
+
+    await expect(draft.update({text: "Edited"})).rejects.toThrow(
+      new RegExp(`so ${needed < 1024 ? `${needed} bytes` : `${(needed / 1024).toFixed(1)} KiB`} more does not fit`));
+
+    expect(await snapshotKeys(values)).toEqual(held);
+    expect(await values.has("pending:action:2")).toBe(false);
+  });
+
+  it("sends a short applied forward as Gmail holds it when there is no room for its source", async () => {
+    const {gatekeeper, receive, drafts, mailbox, values} = mailHarness();
+    const source = receive({attachments: [attachment]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(["to@example.com"], "Intro");
+    await gatekeeper.applyAction(1);
+    await fillStoreBut(values, 0);
+
+    await draft.send();
+
+    expect((await values.get<{sourceAttachment?: unknown}>("pending:action:2"))!.sourceAttachment)
+      .toBeUndefined();
+    await gatekeeper.applyAction(2);
+    expect(drafts.size).toBe(0);
+    const sent = await parseGmailDraft(fakeMailRaw(mailbox.at(-1)!));
+    expect(sent.text).toContain("Source body");
+    expect(sent.attachments.map(part => part.filename)).toEqual(["source.txt"]);
+  });
+
+  it("deletes an applied inline forward without its source", async () => {
+    const {gatekeeper, receive, drafts, mailbox, values} = mailHarness();
+    const source = receive({attachments: [attachment]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(["to@example.com"], "Intro");
+    await gatekeeper.applyAction(1);
+    mailbox.splice(mailbox.indexOf(source), 1);
+
+    await draft.delete();
+
+    expect((await values.get<{sourceAttachment?: unknown}>("pending:action:2"))!.sourceAttachment)
+      .toBeUndefined();
+    await gatekeeper.applyAction(2);
+    expect(drafts.size).toBe(0);
+    expect(await snapshotKeys(values)).toEqual([]);
+  });
+
+  it("refuses to edit an inline forward whose source message is gone, and still sends it", async () => {
+    const {gatekeeper, receive, drafts, mailbox, values} = mailHarness();
+    const source = receive({attachments: [attachment]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(
+      ["to@example.com"], "Intro", {attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    mailbox.splice(mailbox.indexOf(source), 1);
+
+    await expect(draft.update({text: "Edited"})).rejects.toThrow(
+      /message this draft forwards no longer exists.*cannot be changed.*forward the message again/);
+    await expect(draft.addAttachment(upload("more.bin"))).rejects.toThrow(/no longer exists/);
+
+    expect(await values.has("pending:action:2")).toBe(false);
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await retainedBytes(values)).toBe(0);
+    await draft.send();
+    await gatekeeper.applyAction(2);
+    expect(drafts.size).toBe(0);
+    const sent = await parseGmailDraft(fakeMailRaw(mailbox.at(-1)!));
+    expect(sent.text).toContain("Source body");
+    expect(sent.attachments.map(part => part.filename)).toEqual(["source.txt", "résumé.bin"]);
+  });
+
+  it("refuses to edit an inline forward whose source left a restricted binding", async () => {
+    // How many more listings of the restriction still include the source.
+    let listings = Infinity;
+    const {gatekeeper, receive, values} = mailHarness({
+      searchQuery: "from:sender@example.com", matches: mail => mail.from === SENDER && listings-- > 0,
+    });
+    const source = receive();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(["to@example.com"], "Intro");
+    await gatekeeper.applyAction(1);
+    // The source is there when the draft is opened, and gone by the time the edit looks for it.
+    listings = 1;
+
+    await expect(draft.update({text: "Edited"})).rejects.toThrow(
+      /no longer available through this binding.*cannot be changed/);
+
+    expect(await values.has("pending:action:2")).toBe(false);
+    expect(await snapshotKeys(values)).toEqual([]);
+  });
+
+  it("frees the source and uploads a forward draft's record still holds when the binding next starts", async () => {
+    const {gatekeeper, receive, drafts, values} = mailHarness();
+    const source = receive({attachments: [attachment]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(
+      ["to@example.com"], "Intro", {attachments: [upload()]});
+    const create = await values.get<{
+      draft: GmailDraftState; sourceAttachment: GmailForwardSnapshotReference;
+    }>("pending:action:1");
+    const {handle, size, digest} = create!.sourceAttachment;
+    const file = create!.draft.attachments.find(part => part.file)!.file!;
+    const retained = (await values.entries()).filter(([key]) => key.startsWith("gmail:forwardSnapshot"));
+    await gatekeeper.applyAction(1);
+    // The record of a forward draft applied when a draft kept its source and its uploads.
+    const draftKey = (await values.keys()).find(key => key.startsWith("gmail:draft:"))!;
+    const resource = (await values.get<GmailDraftResource>(draftKey))!;
+    const {forwardSource, ...held} = resource;
+    for (const [key, value] of retained) await values.set(key, value);
+    await values.set(draftKey, {...held, forwardSnapshot: {handle, size, digest},
+      appliedAttachments: resource.appliedAttachments!.map(part =>
+        part.key.startsWith("upload-") ? {...part, file} : part)});
+    await values.delete("gmail:draftFilesReleased");
+    await values.set("gmail:appliedUploadsReleased", true);
+    expect(await retainedBytes(values)).toBe(size + uploadedBytes.byteLength);
+
+    await gatekeeper.restart();
+    expect((await draft.getContent()).text).toContain("Source body");
+
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await retainedBytes(values)).toBe(0);
+    expect(await values.has("gmail:appliedUploadsReleased")).toBe(false);
+    expect(await values.get<GmailDraftResource>(draftKey))
+      .toEqual({...resource, forwardSource: {digest, size}, version: resource.version + 1});
+    expect(forwardSource).toEqual({digest, size});
+    await draft.update({text: "Edited after the release"});
+    await gatekeeper.applyAction(2);
+    const parsed = await parseGmailDraft(fakeMailRaw([...drafts.values()][0]));
+    expect(parsed.text).toContain("Edited after the release");
+    expect(parsed.attachments.map(part => part.filename)).toEqual(["source.txt", "résumé.bin"]);
   });
 
   it.each(["send", "draftSend"] as const)(
@@ -5801,6 +6092,23 @@ describe("Gmail pending sends", () => {
   const retainedBytes = async (values: {get<T>(key: string): Promise<T | undefined>}) =>
     await values.get<number>("gmail:forwardSnapshotAllocation:totalBytes") ?? 0;
 
+  it("keeps a pending action's file however long it waits, through the sweep of a later capture", async () => {
+    const {gatekeeper, drafts, values} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    await session.createDraft({to: ["to@example.com"], subject: "Waiting", text: "Body",
+      attachments: [upload()]});
+    const create = await values.get<{draft: GmailDraftState}>("pending:action:1");
+    const allocationKey = `gmail:forwardSnapshotAllocation:${create!.draft.attachments[0].file!.handle}`;
+    // Captured long before the grace a file no pending action names is given.
+    await values.set(allocationKey, {...await values.get<object>(allocationKey), createdAt: 1});
+
+    await session.createDraft({to: ["to@example.com"], subject: "Later", text: "Body",
+      attachments: [upload("later.bin", new Uint8Array([9, 9]))]});
+
+    await gatekeeper.applyAction(1);
+    await expectUploadMime([...drafts.values()][0].raw, ["résumé.bin"], [uploadedBytes]);
+  });
+
   it("releases an upload once its create applies, and carries Gmail's bytes through an edit and the send", async () => {
     const {gatekeeper, drafts, mailbox, values} = mailHarness();
     const session = await gatekeeper.startSession(approvalQueue());
@@ -5954,7 +6262,7 @@ describe("Gmail pending sends", () => {
     expect(rawReads()).toBe(before);
   });
 
-  it("frees an inline forward's uploads, and reads them from Gmail, once a denied update drops its source",
+  it("holds nothing of an inline forward, and reads its uploads from Gmail, once a denied update drops its source",
       async () => {
     const {gatekeeper, receive, values} = mailHarness({loseDraftUpdateResponse: true});
     const source = receive({attachments: [attachment]});
@@ -5962,8 +6270,8 @@ describe("Gmail pending sends", () => {
     const draft = await (await session.getMessage(source.id)).createForwardDraft(
       ["to@example.com"], "Before", {attachments: [upload()]});
     await gatekeeper.applyAction(1);
-    // An applied inline forward keeps its source and its uploads, which rebuild it.
-    expect(await retainedBytes(values)).toBeGreaterThan(uploadedBytes.byteLength);
+    // An applied draft holds no file; an edit fetches the forward's source again.
+    expect(await retainedBytes(values)).toBe(0);
     await draft.update({text: "Written, with the response lost"});
     await expect(gatekeeper.applyAction(2)).rejects.toThrow(/connection lost after draft update/);
 
@@ -6038,7 +6346,7 @@ describe("Gmail pending sends", () => {
     for (const [key, value] of retained) await values.set(key, value);
     await values.set(draftKey, {...resource,
       appliedAttachments: resource.appliedAttachments!.map(part => ({...part, file}))});
-    await values.delete("gmail:appliedUploadsReleased");
+    await values.delete("gmail:draftFilesReleased");
     expect(await retainedBytes(values)).toBe(uploadedBytes.byteLength);
 
     await gatekeeper.restart();
@@ -6060,18 +6368,16 @@ describe("Gmail pending sends", () => {
     const session = await gatekeeper.startSession(approvalQueue());
     const draft = await session.createDraft({to: ["to@example.com"], subject: "Named", text: "Body",
       attachments: [upload()]});
+    await draft.update({text: "Queued while the draft held its file"});
     const create = await values.get<{draft: GmailDraftState}>("pending:action:1");
     const file = create!.draft.attachments[0].file!;
-    const retained = (await values.entries()).filter(([key]) => key.startsWith("gmail:forwardSnapshot"));
     await gatekeeper.applyAction(1);
+    // The record of a draft applied when it kept its uploads, which the queued update names too.
     const draftKey = (await values.keys()).find(key => key.startsWith("gmail:draft:"))!;
     const resource = (await values.get<GmailDraftResource>(draftKey))!;
-    for (const [key, value] of retained) await values.set(key, value);
     await values.set(draftKey, {...resource,
       appliedAttachments: resource.appliedAttachments!.map(part => ({...part, file}))});
-    // Staged from the record that holds the file, so the update names it too.
-    await draft.update({text: "Queued while the draft held its file"});
-    await values.delete("gmail:appliedUploadsReleased");
+    await values.delete("gmail:draftFilesReleased");
 
     await gatekeeper.restart();
     await draft.attachments();
@@ -6081,7 +6387,7 @@ describe("Gmail pending sends", () => {
     const parsed = await parseGmailDraft(fakeMailRaw([...drafts.values()][0]));
     expect(parsed.text.trim()).toBe("Queued while the draft held its file");
     expect(parsed.attachments.map(part => attachmentBytes(part.data))).toEqual([uploadedBytes]);
-    expect(await snapshotKeys(values)).toEqual([]);
+    expectActionFilesQuiescent(await values.entries(), GMAIL_FILES);
   });
 
   it("holds nothing across 45 drafts of one attachment, each applied and then sent from Gmail", async () => {

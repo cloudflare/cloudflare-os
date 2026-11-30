@@ -30,7 +30,7 @@ function snapshotStore(): SnapshotTestStore {
   const stub = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(`gmail-state-${crypto.randomUUID()}`));
   function run<T>(callback: (store: GmailForwardSnapshotStore, storage: DurableObjectStorage) => T | Promise<T>) {
     return runInDurableObject(stub, (_instance, state) =>
-      callback(new GmailForwardSnapshotStore(state.storage), state.storage));
+      callback(new GmailForwardSnapshotStore(state.storage, () => []), state.storage));
   }
   return {
     capture: bytes => run(store => store.capture(bytes)),
@@ -434,7 +434,7 @@ describe("Gmail forward snapshot storage", () => {
     await store.capture(new Uint8Array([1]));
     await store.ensureRoom(MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES - 1);
     await expect(store.ensureRoom(MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES))
-      .rejects.toThrow(/Files of pending actions hold .* does not fit/);
+      .rejects.toThrow(/of the .* that queued actions may hold, so .* does not fit/);
   });
 
   it("fails old pending action snapshots closed with resubmission guidance", async () => {

@@ -203,21 +203,29 @@ The upload's `filename` is authoritative: redundant MIME `name`/`name*` paramete
 discarded, while other media-type parameters such as `charset` are preserved.
 Outgoing MIME is limited to **25 MiB**, including transfer encoding and message headers.
 The binding retains at most **256 MiB** of files at once, shared by uploads and forward
-source snapshots. A file counts while a pending action names it, and is released when
-the last such action is approved or rejected: Gmail then holds the draft's bytes, and
-later edits and sends read them back from it. An inline forward draft is the exception,
-keeping its source snapshot and added files until it is sent or deleted through this
-binding, or until an update to it whose outcome was unknown is rejected; one sent or
-deleted in Gmail itself releases them once the binding finds the draft gone. An upload
-refused at the limit succeeds once enough has been released, by approving or rejecting
-pending actions and by sending or deleting inline forward drafts through this binding.
+source snapshots. Only a pending action holds a file: it counts while one names it, and
+is released when the last such action is approved or rejected. Gmail then holds the
+draft's bytes, and later reads, sends and deletions use the draft as Gmail has it. An
+upload refused at the limit succeeds once enough pending actions have been approved or
+rejected, and the refusal says so.
+
+An inline forward draft keeps only its preface, apart from the quoted source, and the
+size and SHA-256 of the source it was built from. Editing or sending one fetches the
+source message again and reads the draft's added files back from Gmail, for the action
+being staged, and rebuilds the forward around the preface, so the action carries the
+preface however long the quoted message is. The rebuild is admitted only when it is the
+revision Gmail holds, which it still is after a change in Gmail to the draft's subject or
+recipients alone. Once the source message is gone or changed, has left a restricted
+binding, or the draft's body or attachments were changed in Gmail, an edit is refused,
+and a send or a deletion uses the draft as Gmail holds it; a send is then refused as well when the draft's bodies
+are over the 64 KiB an action may carry, and the draft is sent from Gmail instead.
 
 Uploaded bytes are captured in the existing integrity-checked chunk store, not embedded
 in queued-action metadata. Pending reads expose the files before approval, and body edits
 and Durable Object restarts preserve their exact bytes. Approval descriptions include
 filename, media type, size, and SHA-256, with uploaded bytes marked as incomplete for
-human review. Files remain retained while a pending action or an active inline forward
-draft references them and are released when the last reference is removed. Rejecting a prerequisite
+human review. Files remain retained while a pending action references them and are
+released when the last reference is removed. Rejecting a prerequisite
 invalidates dependent edits; reject those edits too to release their references.
 
 Calendar files retain their original line endings and charset rather than being normalized.
@@ -275,9 +283,9 @@ while it was being read; read it again.`, having reported nothing and let its ap
 
 `readPdf()` has no size limit of its own for bytes Gmail holds (a message's attachment, and a
 draft's part that Gmail stores) and does not go by `readable`; `getContent()` and its 10 MiB
-limit are unchanged. Bytes this binding stores (a pending message's part, and a draft's uploaded
-file, inline part or forward source) are read whole at each open, one copy, and handed on 64 KiB
-at a time. A forward copies its source's parts under the whole message's 25 MiB limit alone, so
+limit are unchanged. Bytes this binding stores (the parts of a message or draft whose action is
+still pending: an uploaded file, an inline part or a forward's source) are read whole at each
+open, one copy, and handed on 64 KiB at a time. A forward copies its source's parts under the whole message's 25 MiB limit alone, so
 such a part can be over 10 MiB: it is then refused before it is read, with `This attachment
 exceeds the 10485760-byte safe limit for a PDF read from a pending message or a draft.`, and can
 be read from the forwarded message instead.

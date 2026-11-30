@@ -27,17 +27,28 @@ type GmailSnapshotStorage = Pick<DurableObjectStorage, "kv" | "transactionSync">
 const FORWARD_SNAPSHOT_PREFIX = "gmail:forwardSnapshot:";
 const FORWARD_SNAPSHOT_ALLOCATION_PREFIX = "gmail:forwardSnapshotAllocation:";
 
+/** How long a file no pending action names is kept: longer than staging an action takes. */
+const FORWARD_SNAPSHOT_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+
 /**
  * Stores and verifies exact retained bytes — forward sources and uploaded attachments — in
- * bounded private Durable Object chunks.
+ * bounded private Durable Object chunks. Only a pending action may keep a file, so the store is
+ * told which handles those name and lets go of the rest.
  */
 export class GmailForwardSnapshotStore extends ActionFileStore {
-  constructor(storage: GmailSnapshotStorage) {
+  /**
+   * @param storage The binding's storage.
+   * @param liveHandles The handle of every file a pending action names.
+   */
+  constructor(storage: GmailSnapshotStorage, liveHandles: () => Iterable<string>) {
     super(storage, {
       filePrefix: FORWARD_SNAPSHOT_PREFIX,
       allocationPrefix: FORWARD_SNAPSHOT_ALLOCATION_PREFIX,
       maxFileBytes: MAX_GMAIL_FORWARD_SOURCE_BYTES,
       maxTotalBytes: MAX_GMAIL_PENDING_FORWARD_SNAPSHOT_BYTES,
+      liveHandles,
+      orphanGraceMs: FORWARD_SNAPSHOT_ORPHAN_GRACE_MS,
+      vendorId: "google",
     });
   }
 }
@@ -53,7 +64,10 @@ export type GmailDraftAttachmentState = {
   key: string;
   info: GmailAttachmentInfo;
   contentDigest?: string;
-  /** Exact uploaded bytes retained independently of the action payload. */
+  /**
+   * Exact uploaded bytes retained independently of the action payload. Present only in a pending
+   * action's state: once its write applies, Gmail holds the bytes.
+   */
   file?: GmailForwardSnapshotReference;
 };
 
@@ -82,18 +96,23 @@ export type GmailDraftResource = {
   providerId?: string;
   /**
    * Identities of the parts in the last provider revision this gatekeeper wrote, in MIME order.
-   * Uploaded parts keep their digest. Only an inline forward's also keep their retained file,
-   * which rebuilds it from `forwardSnapshot`; any other draft's are read back from Gmail.
+   * Uploaded parts keep their digest. Their bytes are Gmail's to give back: a draft holds no file.
    */
-  appliedAttachments?: Pick<GmailDraftAttachmentState, "key" | "contentDigest" | "file">[];
+  appliedAttachments?: Pick<GmailDraftAttachmentState, "key" | "contentDigest">[];
   /** Provider message revision that owns appliedAttachments. */
   attachmentMessageId?: string;
   source?: GmailDraftSource;
-  /** Exact source retained while an inline forward draft remains editable. */
-  forwardSnapshot?: GmailForwardSnapshotReference;
-  /** User-authored preface retained separately from the generated quoted source. */
+  /**
+   * An inline forward's user-authored preface, kept apart from the quoted source so an edit can
+   * rebuild the forward around it. Absent once the draft can no longer be edited as a forward.
+   */
   forwardBody?: string;
   forwardHtml?: string;
+  /**
+   * Size and SHA-256 of the source message an inline forward was built from. A diagnostic: an
+   * edit fetches the source again and is admitted by the output it rebuilds, not by this digest.
+   */
+  forwardSource?: Pick<GmailForwardSnapshotReference, "digest" | "size">;
   createdAt: number;
   status: "active" | "rejected" | "deleted" | "sent";
   version: number;

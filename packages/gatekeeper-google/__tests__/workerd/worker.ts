@@ -1124,7 +1124,7 @@ testGmailPrototype.readTestStorage = function(): Array<[string, unknown]> {
 };
 
 testGmailPrototype.captureTestSnapshot = function(bytes: Uint8Array) {
-  return new GmailForwardSnapshotStore(testStorage(this)).capture(bytes);
+  return new GmailForwardSnapshotStore(testStorage(this), () => []).capture(bytes);
 };
 
 type TestCalendar = GoogleCalendarGatekeeperImpl & {
