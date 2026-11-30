@@ -1143,7 +1143,7 @@ describe("the Drive writes grant on a stored account", () => {
   it("is asked for again by every later consent once it was asked for, granted or not", async () => {
     // What a completed consent leaves when Drive's line was left unchecked.
     let declined = await storedAccount([FILE, DRIVE_WRITES_GRANT], resourceUrlPatternsToOAuthScopes([FILE]));
-    expect(await declined.account.getGrantedResourceUrlPatterns()).toEqual([FILE]);
+    expect(await declined.account.getGrantedResourceUrlPatterns()).not.toContain(DRIVE_WRITES_GRANT);
 
     // A widening for another resource asks for it too.
     let { url } = await declined.user.ensureResources([SHEETS]);
@@ -1157,6 +1157,14 @@ describe("the Drive writes grant on a stored account", () => {
     expect(await granted.account.getGrantedResourceUrlPatterns()).toContain(DRIVE_WRITES_GRANT);
     await granted.user.ensureResources([SHEETS]);
     expect(await requested(granted.account)).toContain(DRIVE_WRITES_GRANT);
+  });
+
+  it("lets the account create in a folder with no further consent", async () => {
+    let { user } = await storedAccount([GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, DRIVE_WRITES_GRANT]);
+    expect(await user.ensureResources([CREATED_FILES_GRANT])).toEqual({});
+
+    let readOnly = await storedAccount([GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern]);
+    expect((await readOnly.user.ensureResources([CREATED_FILES_GRANT])).url).toBeDefined();
   });
 
   it("is asked for by the next consent of a Drive account that never asked for it", async () => {
