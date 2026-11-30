@@ -628,11 +628,12 @@ describe("the resource pickers", () => {
       .toEqual({ ok: [{ value: HOME.lightId, title: "Backyard Floodlight", subtitle: "UP FloodLight", meta: "connected" }] });
   });
 
-  it("finds a camera, sensor, or floodlight by its ID for a key that can't list them", async () => {
+  it("finds a camera, sensor, floodlight, or WiFi network by its ID for a key that can't list them", async () => {
     // A pre-filled picker names the item it was given this way: a key can be allowed one camera's
     // details without the camera list.
     const { unifi } = installFake();
-    unifi.direct.get(CONSOLE_URL)!.refused = new Map([[LOCAL_KEY, ["/v1/cameras", "/v1/sensors", "/v1/lights"]]]);
+    unifi.direct.get(CONSOLE_URL)!.refused = new Map([[LOCAL_KEY,
+      ["/v1/cameras", "/v1/sensors", "/v1/lights", `/v1/sites/${HOME.siteId}/wifi/broadcasts`]]]);
     const accountId = await connectDirect();
     const consoleId = await directConsoleId(accountId);
     expect(await hooks().pick(accountId, UNIFI_RESOURCES.camera.id, "findCamera", [consoleId, HOME.doorbellId]))
@@ -641,6 +642,8 @@ describe("the resource pickers", () => {
       .toMatchObject({ ok: { value: HOME.sensorId, title: "Garage Door" } });
     expect(await hooks().pick(accountId, UNIFI_RESOURCES.light.id, "findLight", [consoleId, HOME.lightId]))
       .toMatchObject({ ok: { value: HOME.lightId, title: "Backyard Floodlight" } });
+    expect(await hooks().pick(accountId, UNIFI_RESOURCES.wifi.id, "findWifiNetwork", [consoleId, HOME.siteId, HOME.guestWifiId]))
+      .toEqual({ ok: { value: HOME.guestWifiId, title: "Guest" } });
     expect(await hooks().pick(accountId, UNIFI_RESOURCES.camera.id, "findCamera", [consoleId, "66d025b30096e903e4000599"]))
       .toEqual({ ok: null });
     expect(await hooks().pick(accountId, UNIFI_RESOURCES.camera.id, "listCameras", [consoleId, ""]))

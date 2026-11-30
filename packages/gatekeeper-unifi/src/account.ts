@@ -87,6 +87,11 @@ const CONNECTION_KEY = "connection";
 const APPS = ["network", "protect"] as const;
 const CALLBACK_KEY = "callback";
 const CONSOLES_TTL_MS = 60_000;
+/**
+ * How many pinned sites a request to the whole Network application tries to confirm the console
+ * by, so one site that can't be read doesn't stop it, nor an unreachable console cost a probe a site.
+ */
+const APP_IDENTITY_SITE_TRIES = 3;
 const GET_TTL_MS = 5_000;
 /** What the cached answers may add up to, in characters: well inside a Worker isolate's memory. */
 const CACHE_BYTES = 8 * 1024 * 1024;
@@ -562,7 +567,7 @@ export class UnifiAccount extends DurableObject<UnifiEnv> {
     // Every request that reaches the console, but not an answer already cached, which was checked
     // when it was fetched.
     const serving = !options.skipIdentity && target.kind === "app" && identity.mode === "direct"
-      ? () => this.#confirmServing(target.app, siteOf(request.path), connection)
+      ? () => this.#confirmServing(target.app, request.site?.toLowerCase() ?? siteOf(request.path), connection)
       : undefined;
     const { precondition } = options;
     const confirm = serving || precondition
@@ -579,7 +584,8 @@ export class UnifiAccount extends DurableObject<UnifiEnv> {
       }
     }
     if (ttlMs === null) return await load();
-    const key = JSON.stringify([group, request.target, request.path, request.query ?? {}, request.accept ?? "json"]);
+    // By the site it was checked for too: an answer confirmed by one site's gateway isn't by another's.
+    const key = JSON.stringify([group, request.target, request.path, request.query ?? {}, request.accept ?? "json", request.site ?? null]);
     // Images aren't kept: they're large, and a snapshot is asked for to see the camera now.
     // Concurrent requests for one still share a single load.
     return this.#cache.get(group, key, ttlMs, load, response => response.ok && "json" in response);
@@ -590,8 +596,9 @@ export class UnifiAccount extends DurableObject<UnifiEnv> {
    * still runs on the hardware it identified when the connection was made: a tunnel or proxy
    * repointed at a replacement that takes the same key would otherwise serve this connection's
    * bindings, and its collaborator checks, as if it were this console. Network is checked by one
-   * site's gateway: the request's site where it had one, since another site's says nothing about
-   * it, and otherwise any site that did. A replacement found drops every cached answer from it.
+   * site's gateway: the request's site, since another site's says nothing about it, or for a
+   * request to the whole application the first pinned site that can be read. A replacement found
+   * drops every cached answer from it.
    * @returns The refusal, or null when it matches.
    */
   async #confirmServing(app: UnifiApp, siteId: string | null, connection: StoredConnection): Promise<UnifiResponse | null> {
@@ -622,10 +629,18 @@ export class UnifiAccount extends DurableObject<UnifiEnv> {
               "the console still serves it, and nothing was sent. Reconnect the console, then try again.",
           });
         }
-        const site = siteId ?? Object.keys(identity.siteGateways).find(hasGateway);
-        if (site === undefined) return unconfirmed;
-        pinned = identity.siteGateways[site]!;
-        serving = (await networkIdentity(send, site)).bySite[site] ?? [];
+        // One to the whole application tries pinned sites in turn: one that can't be read now,
+        // removed since, say, gives way to the next, but the first that can be read must match.
+        const sites = siteId !== null
+          ? [siteId]
+          : Object.keys(identity.siteGateways).filter(hasGateway).slice(0, APP_IDENTITY_SITE_TRIES);
+        pinned = [];
+        serving = [];
+        for (const site of sites) {
+          pinned = identity.siteGateways[site]!;
+          serving = (await networkIdentity(send, site)).bySite[site] ?? [];
+          if (serving.length > 0) break;
+        }
       }
     } catch (error) {
       // An answer that isn't what the endpoint returns proves nothing, and nothing was sent.

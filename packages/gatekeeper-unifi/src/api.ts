@@ -86,15 +86,18 @@ export class UnifiApi {
     return parseNetworkInfo(await this.#json("network", "GET", "/v1/info"));
   }
 
-  /** Every site, up to the list bound. */
-  async listSites(): Promise<NetworkSite[]> {
-    return (await this.#list("network", "/v1/sites", "site list")).map(parseSite);
+  /**
+   * Every site, up to the list bound.
+   * @param about The site the list is read for, if one (see `UnifiRequest.site`).
+   */
+  async listSites(about?: string): Promise<NetworkSite[]> {
+    return (await this.#list("network", "/v1/sites", "site list", undefined, about)).map(parseSite);
   }
 
   /** One site, or a `notFound` error. */
   async getSite(siteId: string): Promise<NetworkSite> {
     id(siteId, "site");
-    const site = (await this.listSites()).find(s => sameId(s.id, siteId));
+    const site = (await this.listSites(siteId)).find(s => sameId(s.id, siteId));
     if (!site) throw new UnifiError({ kind: "notFound", message: "That site isn't on this console." });
     return site;
   }
@@ -515,18 +518,20 @@ export class UnifiApi {
     return { kind: "app", app, consoleId: this.consoleId };
   }
 
-  async #json(app: UnifiApp, method: UnifiMethod, path: string, body?: unknown, query?: Record<string, string>): Promise<unknown> {
+  async #json(
+    app: UnifiApp, method: UnifiMethod, path: string, body?: unknown, query?: Record<string, string>, site?: string,
+  ): Promise<unknown> {
     return jsonOf(await this.#send({
       target: this.#target(app), method, path,
-      ...(body !== undefined && { body }), ...(query && { query }),
+      ...(body !== undefined && { body }), ...(query && { query }), ...(site !== undefined && { site }),
     }));
   }
 
-  async #list(app: UnifiApp, path: string, what: string, extra?: Record<string, string>): Promise<unknown[]> {
+  async #list(app: UnifiApp, path: string, what: string, extra?: Record<string, string>, site?: string): Promise<unknown[]> {
     const items: unknown[] = [];
     for (let offset = 0; offset < MAX_LIST_ITEMS; offset += PAGE_SIZE) {
       const page = parseNetworkPage(await this.#json(app, "GET", path, undefined,
-        { ...extra, offset: String(offset), limit: String(PAGE_SIZE) }), what);
+        { ...extra, offset: String(offset), limit: String(PAGE_SIZE) }, site), what);
       items.push(...page.data);
       if (page.data.length < PAGE_SIZE || items.length >= page.totalCount) break;
     }

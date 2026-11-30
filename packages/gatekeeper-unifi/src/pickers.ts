@@ -103,6 +103,11 @@ export class NetworkPickerUI extends RpcTarget implements NetworkPickerRpc {
         value: network.id, title: network.name, subtitle: network.security, meta: network.enabled ? "on" : "off",
       })));
   }
+
+  async findWifiNetwork(consoleId: string, siteId: string, wifiNetworkId: string): Promise<PickerOption | null> {
+    return await found(() => this.#lists.api(consoleId).getWifi(siteId, wifiNetworkId),
+      network => ({ value: network.id, title: network.name }));
+  }
 }
 
 /** Lists for the Protect, camera, sensor, and floodlight pickers. */
@@ -164,7 +169,7 @@ function lightOption(light: UnifiLightInfo): PickerOption {
 
 /**
  * One item read by its ID, as a picker option, or null when this connection can't read it: a key
- * may be allowed one camera's details without its list.
+ * may be allowed one camera's or WiFi network's details without the list of them.
  */
 async function found<T>(read: () => Promise<T>, option: (item: T) => PickerOption): Promise<PickerOption | null> {
   try {

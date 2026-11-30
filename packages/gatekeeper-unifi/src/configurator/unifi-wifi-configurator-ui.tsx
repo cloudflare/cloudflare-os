@@ -71,8 +71,9 @@ export default {
     return await named([
       ["consoleId", "console", knownId(consoleSegment), (_, query) => ui.listConsoles(query)],
       ["siteId", "site", knownId(siteSegment), (found, query) => ui.listSites(found.consoleId!, query)],
+      // Read by its ID: a key can be allowed one WiFi network's details without the list of them.
       ["wifiNetworkId", "WiFi network", knownId(wifiSegment),
-        (found, query) => ui.listWifiNetworks(found.consoleId!, found.siteId!, query)],
+        (found, id) => ui.findWifiNetwork(found.consoleId!, found.siteId!, id).then(item => item ? [item] : [])],
     ]);
   },
 

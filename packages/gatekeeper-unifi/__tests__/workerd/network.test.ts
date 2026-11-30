@@ -15,6 +15,14 @@ const NEW_CLOUD_KEY = "replacement-cloud-key-0123456789ab";
 import { HOME, homeConsole, rawClient, rawVoucher } from "../fake-unifi.js";
 import type { Step } from "../worker.js";
 
+/** A second site, the barn, whose gateway has `mac`. */
+function barnSite(mac: string) {
+  const barn = homeConsole().network!.sites[0]!;
+  barn.site = { ...barn.site, id: "88f7af54-0000-4000-8000-000000000002", name: "Barn", internalReference: "barn" };
+  barn.devices[0]!.overview.macAddress = mac;
+  return barn;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -239,6 +247,37 @@ describe("a device", () => {
     await account(accountId).revoke();
     expect(await waiting).toMatchObject({ ok: false, failure: { kind: "auth" } });
     expect(console.writes()).toEqual([]);
+  });
+
+  it("checks a site's details against that site's gateway, though they come from the whole site list", async () => {
+    // The barn's gateway is replaced; the first site's, which a request to the whole application
+    // would be checked by, isn't.
+    const { unifi, console } = installFake();
+    console.network!.sites.push(barnSite("02:aa:bb:cc:dd:ee"));
+    const accountId = await connectDirect();
+    const { consoleId } = await account(accountId).identity() as { consoleId: string };
+    const barn = binding(accountId, { kind: "site", consoleId, siteId: "88f7af54-0000-4000-8000-000000000002" });
+    const replaced = homeConsole();
+    replaced.network!.sites.push(barnSite("00:11:22:33:44:55"));
+    unifi.addDirectConsole(CONSOLE_URL, replaced, LOCAL_KEY);
+    expect(await barn.failure("describe")).toMatch(/isn't the one this connection was made to/);
+  });
+
+  it("confirms a request to the whole application by the next pinned site when one can't be read", async () => {
+    const { unifi, console } = installFake();
+    console.network!.sites.push(barnSite("02:aa:bb:cc:dd:ee"));
+    const accountId = await connectDirect();
+    const { consoleId } = await account(accountId).identity() as { consoleId: string };
+    const target = { kind: "app" as const, app: "network" as const, consoleId };
+    console.unavailable.add(`/v1/sites/${HOME.siteId}/devices`);
+    expect(await account(accountId).request({ target, method: "GET", path: "/v1/info" })).toMatchObject({ ok: true });
+    // But the site that can be read must still match.
+    const replaced = homeConsole();
+    replaced.network!.sites.push(barnSite("00:11:22:33:44:55"));
+    replaced.unavailable.add(`/v1/sites/${HOME.siteId}/devices`);
+    unifi.addDirectConsole(CONSOLE_URL, replaced, LOCAL_KEY);
+    expect(await account(accountId).request({ target, method: "GET", path: "/v1/sites" }))
+      .toMatchObject({ ok: false, failure: { kind: "forbidden" } });
   });
 
   it("checks a change to a site against that site's gateway, not another site's", async () => {

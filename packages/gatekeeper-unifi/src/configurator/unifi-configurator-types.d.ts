@@ -11,6 +11,8 @@ export interface NetworkPickerRpc {
   listDevices(consoleId: string, siteId: string, query: string): Promise<PickerOption[]>;
   /** A site's WiFi networks. */
   listWifiNetworks(consoleId: string, siteId: string, query: string): Promise<PickerOption[]>;
+  /** One WiFi network by its ID, or null when this connection can't read it. */
+  findWifiNetwork(consoleId: string, siteId: string, wifiNetworkId: string): Promise<PickerOption | null>;
 }
 
 /** What the Protect pickers can ask the gatekeeper. Every list filters by `query`, on name and ID. */

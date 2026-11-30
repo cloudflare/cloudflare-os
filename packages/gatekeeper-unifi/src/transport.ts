@@ -61,6 +61,12 @@ export type UnifiRequest = {
   body?: unknown;
   /** Whether to expect a JPEG instead of JSON. */
   accept?: "json" | "jpeg";
+  /**
+   * The site a request to the whole application is read for, such as the site list read for one
+   * site's details: a direct connection checks that site's own gateway still serves it, as it does
+   * for a request whose path names the site. Not sent.
+   */
+  site?: string;
 };
 
 /** What a request returned. */

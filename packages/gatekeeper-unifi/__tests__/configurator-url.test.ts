@@ -134,6 +134,20 @@ describe("placeholders below a known console", () => {
     }
   });
 
+  it("reads a pre-filled WiFi network by its ID, not from the site's list of them", async () => {
+    const lists = new Proxy({}, {
+      get: (_target, method) => async (...args: string[]) => {
+        if (method === "listConsoles") return [{ value: CONSOLE, title: "Home" }];
+        if (method === "listSites") return [{ value: SITE, title: "Default" }];
+        if (method === "findWifiNetwork") return { value: args[2], title: "Guest" };
+        throw new Error("forbidden");
+      },
+    }) as never;
+    expect(await prefill(wifi as Picker, `https://unifi.ui.com/consoles/${CONSOLE}/network/sites/${SITE}/wifi/wifi-1`, "wifi", lists))
+      .toEqual({ consoleId: CONSOLE, siteId: SITE, wifiNetworkId: "wifi-1",
+        prefilled: "console “Home”, site “Default”, WiFi network “Guest”" });
+  });
+
   it("names what it filled in without the characters that could reorder the notice around a name", async () => {
     const seeded = await prefill(camera as Picker, `https://unifi.ui.com/consoles/${CONSOLE}/protect/cameras/66d025b30096e903e4000500`,
       "camera", offering(id => id === CONSOLE ? "Home\u202E\u0007" : "Front\u2066 Door"));
