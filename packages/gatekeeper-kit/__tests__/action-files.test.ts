@@ -56,12 +56,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Seeds a three-byte file as the version-1 layout stored it, counted in the aggregate. */
+function seedVersion1(kv: FakeKv): ActionFileReference {
+  const file = {
+    handle: "00000000-0000-4000-8000-000000000001",
+    size: 3,
+    digest: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+  };
+  kv.put(`test:file:${file.handle}:manifest`, { ...file, version: 1, chunks: 1 });
+  kv.put(`test:file:${file.handle}:chunk:0000`, Uint8Array.from([1, 2, 3]));
+  kv.put(`test:allocation:${file.handle}`, { version: 1, size: 3, chunks: 1, createdAt: 1 });
+  kv.put("test:allocation:totalBytes", 3);
+  return file;
+}
+
 function chunkKeys(kv: FakeKv, file: ActionFileReference): string[] {
   return kv.keys().filter(key => key.includes(`${file.handle}:chunk:`));
 }
 
-function bytes(length: number): Uint8Array {
-  return Uint8Array.from({ length }, (_, index) => index % 251);
+/** `length` bytes, which differ from those of another `salt`. */
+function bytes(length: number, salt = 0): Uint8Array {
+  return Uint8Array.from({ length }, (_, index) => (index + salt) % 251);
 }
 
 // `toEqual` walks a typed array element by element, which is too slow for multi-MiB inputs.
@@ -169,7 +184,7 @@ describe("ActionFileStore", () => {
     await store.capture(bytes(3));
     const keys = kv.keys();
 
-    const { error, warned, errored } = await refused(() => store.capture(bytes(3)));
+    const { error, warned, errored } = await refused(() => store.capture(bytes(3, 1)));
 
     expect(error).toMatchObject({
       name: "ActionFileLimitError", reason: "pending-actions",
@@ -266,7 +281,7 @@ describe("ActionFileStore", () => {
       await store.capture(bytes(3));
       now.mockReturnValue(1_000_000 + 90_000);
 
-      const { error, warned, errored } = await refused(() => store.capture(bytes(2)));
+      const { error, warned, errored } = await refused(() => store.capture(bytes(2, 1)));
 
       expect(error).toMatchObject({
         reason: "unfinished-submissions",
@@ -289,9 +304,34 @@ describe("ActionFileStore", () => {
       for (const size of [3, 2]) live.add((await store.capture(bytes(size))).handle);
       await store.capture(bytes(1));
 
-      const { error } = await refused(() => store.capture(bytes(2)));
+      const { error } = await refused(() => store.capture(bytes(2, 1)));
 
       expect(error).toMatchObject({ reason: "pending-actions", heldBytes: 6, liveBytes: 5 });
+    });
+
+    it("keeps bytes a live handle shares with one it deletes, and counts them as live", async () => {
+      const { store, kv, live, now } = tracked({ maxFileBytes: 4, maxTotalBytes: 5 });
+      const abandoned = await store.capture(bytes(4));
+      const pending = await store.capture(bytes(4));
+      live.add(pending.handle);
+      now.mockReturnValue(1_000_000 + HOUR);
+
+      const { error } = await refused(() => store.capture(bytes(2, 1)));
+
+      expect(error).toMatchObject({ reason: "pending-actions", heldBytes: 4, liveBytes: 4 });
+      expect(kv.get(`test:allocation:${abandoned.handle}`)).toBeUndefined();
+      expect(await store.read(pending)).toEqual(bytes(4));
+    });
+
+    it("deletes a version-1 file no live record names, manifest and all", async () => {
+      const { store, kv, now } = tracked();
+      const file = seedVersion1(kv);
+      now.mockReturnValue(1_000_000 + HOUR);
+
+      store.ensureRoom(0);
+
+      expectActionFilesQuiescent(kv.list({ prefix: "" }), OPTIONS);
+      await expect(store.read(file)).rejects.toThrow(/incomplete or corrupted/);
     });
   });
 
@@ -385,7 +425,7 @@ describe("ActionFileStore", () => {
     expect(kv.keys()).toEqual(["test:allocation:totalBytes"]);
   });
 
-  it("deletes a file whose damaged allocation claims more chunks than the key format holds", () => {
+  it("deletes a file whose damaged content record claims more chunks than the key format holds", () => {
     const kv = fakeKv();
     let deletes = 0;
     const storage = {
@@ -402,11 +442,12 @@ describe("ActionFileStore", () => {
     const store = new ActionFileStore(storage, OPTIONS);
     const handle = "00000000-0000-4000-8000-000000000002";
     kv.put(`test:file:${handle}:chunk:0000`, Uint8Array.from([1]));
-    kv.put(`test:allocation:${handle}`, {
-      version: 1,
+    kv.put(`test:allocation:${handle}`, { version: 2, content: handle, createdAt: 1 });
+    kv.put(`test:allocation:content:${handle}`, {
+      version: 2,
       size: Number.MAX_SAFE_INTEGER,
       chunks: Math.ceil(Number.MAX_SAFE_INTEGER / ACTION_FILE_CHUNK_BYTES),
-      createdAt: 1,
+      holders: 1,
     });
     kv.put("test:allocation:totalBytes", 1);
 
@@ -432,7 +473,7 @@ describe("ActionFileStore", () => {
     expect(kv.get("test:allocation:totalBytes")).toBe(4);
   });
 
-  it("preserves Gmail's deployed storage key layout", async () => {
+  it("keeps every record under the two prefixes it is given", async () => {
     const { store, kv } = actionFiles({
       filePrefix: "gmail:forwardSnapshot:",
       allocationPrefix: "gmail:forwardSnapshotAllocation:",
@@ -444,31 +485,119 @@ describe("ActionFileStore", () => {
       `gmail:forwardSnapshot:${file.handle}:chunk:0001`,
       `gmail:forwardSnapshot:${file.handle}:manifest`,
       `gmail:forwardSnapshotAllocation:${file.handle}`,
+      `gmail:forwardSnapshotAllocation:content:${file.handle}`,
+      `gmail:forwardSnapshotAllocation:digest:${file.digest}`,
       "gmail:forwardSnapshotAllocation:totalBytes",
-    ]);
+    ].toSorted());
   });
 
-  it("reads and deletes a seeded Gmail v1 snapshot", async () => {
-    const { store, kv } = actionFiles({
-      filePrefix: "gmail:forwardSnapshot:",
-      allocationPrefix: "gmail:forwardSnapshotAllocation:",
-    });
-    const file = {
-      handle: "00000000-0000-4000-8000-000000000001",
-      size: 3,
-      digest: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
-    };
-    kv.put(`gmail:forwardSnapshot:${file.handle}:manifest`, { ...file, version: 1, chunks: 1 });
-    kv.put(`gmail:forwardSnapshot:${file.handle}:chunk:0000`, Uint8Array.from([1, 2, 3]));
-    kv.put(`gmail:forwardSnapshotAllocation:${file.handle}`, {
-      version: 1, size: 3, chunks: 1, createdAt: 1,
-    });
-    kv.put("gmail:forwardSnapshotAllocation:totalBytes", 3);
+  describe("identical bytes", () => {
+    it("are stored and counted once, however many captures hold them", async () => {
+      const { store, kv } = actionFiles({ maxTotalBytes: 3 * ACTION_FILE_CHUNK_BYTES });
+      const input = bytes(2 * ACTION_FILE_CHUNK_BYTES + 5);
 
-    await expect(store.read(file)).resolves.toEqual(Uint8Array.from([1, 2, 3]));
-    store.delete(file);
-    expect(kv.keys()).toEqual(["gmail:forwardSnapshotAllocation:totalBytes"]);
-    expect(kv.get("gmail:forwardSnapshotAllocation:totalBytes")).toBe(0);
+      const files = [await store.capture(input), await store.capture(input), await store.capture(input)];
+
+      expect(new Set(files.map(file => file.handle)).size).toBe(3);
+      expect(kv.keys().filter(key => key.includes(":chunk:"))).toEqual(chunkKeys(kv, files[0]!));
+      expect(chunkKeys(kv, files[0]!)).toHaveLength(3);
+      expect(kv.get("test:allocation:totalBytes")).toBe(input.byteLength);
+      for (const file of files) expect(bytesEqual(await store.read(file), input)).toBe(true);
+    });
+
+    it("are not taken for bytes that only share their size", async () => {
+      const { store, kv } = actionFiles();
+
+      const one = await store.capture(bytes(7));
+      const other = await store.capture(bytes(7, 1));
+
+      expect(kv.get("test:allocation:totalBytes")).toBe(14);
+      expect(await store.read(one)).toEqual(bytes(7));
+      expect(await store.read(other)).toEqual(bytes(7, 1));
+    });
+
+    it.each([
+      ["the capture that stored them first", [0, 1, 2]],
+      ["the capture that stored them last", [2, 1, 0]],
+      ["the capture that stored them twice over", [0, 0, 2, 1]],
+    ])("stay until their last holder is deleted, deleting %s", async (_name, order) => {
+      const { store, kv } = actionFiles();
+      const input = bytes(ACTION_FILE_CHUNK_BYTES + 5);
+      const files = [await store.capture(input), await store.capture(input), await store.capture(input)];
+      const deleted = new Set<number>();
+
+      for (const at of order) {
+        store.delete(files[at]);
+        deleted.add(at);
+        for (const [index, file] of files.entries()) {
+          if (deleted.has(index)) {
+            await expect(store.read(file)).rejects.toThrow(/incomplete or corrupted/);
+          } else {
+            expect(bytesEqual(await store.read(file), input)).toBe(true);
+          }
+        }
+        expect(kv.get("test:allocation:totalBytes")).toBe(deleted.size < 3 ? input.byteLength : 0);
+      }
+
+      expectActionFilesQuiescent(kv.list({ prefix: "" }), OPTIONS);
+    });
+
+    it("are stored again once nothing holds them", async () => {
+      const { store, kv } = actionFiles();
+      store.delete(await store.capture(bytes(9)));
+
+      const again = await store.capture(bytes(9));
+
+      expect(chunkKeys(kv, again)).toHaveLength(1);
+      expect(await store.read(again)).toEqual(bytes(9));
+      store.delete(again);
+      expectActionFilesQuiescent(kv.list({ prefix: "" }), OPTIONS);
+    });
+
+    it("need no room when they are already stored", async () => {
+      const { store } = actionFiles({ maxFileBytes: 4, maxTotalBytes: 4 });
+      await store.capture(bytes(4));
+
+      await expect(store.capture(bytes(4))).resolves.toMatchObject({ size: 4 });
+      await expect(store.capture(bytes(1, 1))).rejects.toThrow(/hold 4 bytes of the 4 bytes/);
+    });
+  });
+
+  describe("a version-1 file", () => {
+    it("is refused as obsolete, and loses its chunks to the first sweep", async () => {
+      const { store, kv } = actionFiles();
+      const file = seedVersion1(kv);
+
+      await expect(store.read(file)).rejects.toThrow(/obsolete file reference. Reject and resubmit/);
+      const current = await store.capture(Uint8Array.from([1, 2, 3]));
+
+      expect(kv.keys().filter(key => key.includes(file.handle))).toEqual([
+        `test:allocation:${file.handle}`, `test:file:${file.handle}:manifest`,
+      ]);
+      await expect(store.read(file)).rejects.toThrow(/obsolete file reference. Reject and resubmit/);
+      // The same bytes, stored under the current layout, are a file of their own.
+      expect(current.digest).toBe(file.digest);
+      expect(await store.read(current)).toEqual(Uint8Array.from([1, 2, 3]));
+      expect(kv.get("test:allocation:totalBytes")).toBe(3);
+
+      store.delete(file);
+      store.delete(current);
+      expectActionFilesQuiescent(kv.list({ prefix: "" }), OPTIONS);
+    });
+
+    it("is deleted whole by a delete or a prune that comes before any sweep", () => {
+      for (const remove of [
+        (store: ActionFileStore, file: ActionFileReference) => store.delete(file),
+        (store: ActionFileStore) => store.pruneUnreferenced(new Set(), 1),
+      ]) {
+        const { store, kv } = actionFiles();
+        const file = seedVersion1(kv);
+
+        remove(store, file);
+
+        expect(kv.keys()).toEqual(["test:allocation:totalBytes"]);
+      }
+    });
   });
 
   it.each([

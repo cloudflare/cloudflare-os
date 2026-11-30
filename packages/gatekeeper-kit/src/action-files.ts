@@ -23,7 +23,10 @@ export type ActionFileStoreOptions = {
   readonly allocationPrefix: string;
   /** Maximum bytes in one file. */
   readonly maxFileBytes: number;
-  /** Maximum aggregate file bytes retained by this store, at least `maxFileBytes`. */
+  /**
+   * Maximum aggregate file bytes retained by this store, at least `maxFileBytes`. Identical bytes
+   * count once, however many captures hold them.
+   */
   readonly maxTotalBytes: number;
   /**
    * Every handle named by a record the user can still resolve: an action awaiting a decision, a
@@ -103,21 +106,38 @@ export type ActionFileStorage = {
 };
 
 type ActionFileManifest = ActionFileReference & {
-  version: 1;
+  version: 2;
   chunks: number;
+  /** The content that holds the bytes. */
+  content: string;
 };
 
+/** One capture's hold on a content. */
 type ActionFileAllocation = {
-  version: 1;
-  size: number;
-  chunks: number;
+  version: 2;
+  content: string;
   /** When the capture began, which for a streamed capture is before its last chunk was stored. */
   createdAt: number;
 };
 
+/** Stored bytes, which count once however many allocations hold them. */
+type ActionFileContent = {
+  version: 2;
+  size: number;
+  chunks: number;
+  /** How many allocations name this content. */
+  holders: number;
+  /** Present once the content is whole, which is when the digest index names it. */
+  digest?: string;
+};
+
+/** A version-1 file's allocation: its chunks are keyed by its own handle and it has no content. */
+type ObsoleteAllocation = { version: 1; chunks: number; createdAt: number };
+
 const HANDLE_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CORRUPTED = "The stored queued-action file is incomplete or corrupted.";
+const OBSOLETE = "This queued action uses an obsolete file reference. Reject and resubmit it.";
 
 /** Chunk keys carry four-digit indices, which sort in index order only up to this many chunks. */
 const MAX_CHUNKS = 10_000;
@@ -131,17 +151,28 @@ const logger = createLogger<{ vendorId: string } & Omit<ActionFileLimitDetails, 
 /**
  * Stores queued-action files as bounded, integrity-checked Durable Object KV chunks.
  *
- * Each file is a manifest plus 1 MiB chunks under `filePrefix`, and an allocation record under
- * `allocationPrefix` that feeds the aggregate `totalBytes` counter. `capture()` writes all of them
- * in one transaction. `captureStream()` writes each chunk with its allocation and counter in one,
- * and the manifest last, so a file is read only once it is whole. A delete removes them in one
- * transaction, so the store's own records are trusted as consistent; storage that has been edited
- * behind its back is outside its guarantees.
+ * Each capture gets a handle of its own: a manifest under `filePrefix` and an allocation under
+ * `allocationPrefix`, both naming a content. A content is the bytes, as 1 MiB chunks under
+ * `filePrefix`, with a record under `allocationPrefix` that counts the allocations holding it and
+ * feeds the aggregate `totalBytes` counter once, and a digest index entry there, through which a
+ * capture of bytes already stored holds that content instead of storing them again. A content is
+ * named by the handle whose capture stored it, and outlives that handle while another holds it.
+ *
+ * `capture()` writes all of a file's records in one transaction. `captureStream()` writes each
+ * chunk with its content record and counter in one, and the manifest last, so a file is read only
+ * once it is whole and joins the digest index only then; if the index already names those bytes,
+ * the capture drops its own chunks and holds the stored content. A delete removes a handle's
+ * records, and its content's with the last hold, in one transaction, so the store's own records
+ * are trusted as consistent; storage that has been edited behind its back is outside its
+ * guarantees.
  *
  * Only a record the user can resolve may keep a file. A store given `liveHandles` enforces that:
  * each capture first deletes the files no such record names, once they are too old to belong to a
- * submission still in flight. Every capture also recounts `totalBytes` from the allocations, so
- * the counter cannot drift, and a refusal is an `ActionFileLimitError`, logged once.
+ * submission still in flight. Every capture also recounts `totalBytes` from the contents, so the
+ * counter cannot drift, and a refusal is an `ActionFileLimitError`, logged once.
+ *
+ * Version-1 files, whose chunks were keyed by their own handle, are not read: a reference to one
+ * is refused as obsolete, and the first sweep deletes their chunks.
  */
 export class ActionFileStore {
   readonly #storage: ActionFileStorage;
@@ -185,7 +216,8 @@ export class ActionFileStore {
 
   /**
    * Captures exact file bytes and returns bounded integrity metadata, after the sweep
-   * `liveHandles` describes.
+   * `liveHandles` describes. Bytes the store already holds are not stored again and need no
+   * room: the new handle holds them where they are.
    * @param bytes File bytes to retain.
    * @returns A reference suitable for a queued-action payload.
    * @throws ActionFileLimitError When the file passes a byte limit.
@@ -205,15 +237,18 @@ export class ActionFileStore {
     const file: ActionFileReference = { handle: crypto.randomUUID(), size, digest: hex(await digest) };
 
     this.#storage.transactionSync(() => {
-      const total = this.#totalWith(size);
-      this.#storage.kv.put<ActionFileAllocation>(this.#allocationKey(file.handle), {
-        version: 1, size, chunks: chunks.length, createdAt: Date.now(),
-      });
-      this.#storage.kv.put<ActionFileManifest>(this.#manifestKey(file.handle), {
-        ...file, version: 1, chunks: chunks.length,
-      });
-      chunks.forEach((chunk, index) => this.#storage.kv.put(this.#chunkKey(file.handle, index), chunk));
-      this.#storage.kv.put(this.#totalKey, total);
+      let content = this.#share(file);
+      if (content === undefined) {
+        const total = this.#totalWith(size);
+        content = file.handle;
+        this.#storage.kv.put<ActionFileContent>(this.#contentKey(content), {
+          version: 2, size, chunks: chunks.length, holders: 1, digest: file.digest,
+        });
+        this.#storage.kv.put(this.#digestKey(file.digest), content);
+        chunks.forEach((chunk, index) => this.#storage.kv.put(this.#chunkKey(file.handle, index), chunk));
+        this.#storage.kv.put(this.#totalKey, total);
+      }
+      this.#assign(file, content, chunks.length, Date.now());
     });
     return file;
   }
@@ -227,6 +262,8 @@ export class ActionFileStore {
    * Until it resolves, the chunks stored so far count toward `maxTotalBytes` under an allocation
    * dated when the capture began, which `pruneUnreferenced()` may delete, failing the capture; the
    * sweep `liveHandles` describes runs first and spares a capture this store is still writing.
+   * That holds for bytes the store already has as well, since a stream's digest is known only at
+   * its end: its own chunks need room until then, when they are deleted for the stored ones.
    * If the stream errors, gives more than `maxFileBytes` or anything but `Uint8Array` chunks, or
    * would take the store past `maxTotalBytes`, the capture fails and keeps nothing, and the stream
    * is cancelled without the failure waiting for the cancel to settle. Needs workerd's
@@ -283,7 +320,7 @@ export class ActionFileStore {
       if (filled > 0) await store(chunk.slice(0, filled));
       await hashing.close();
       const file: ActionFileReference = { handle, size, digest: hex(await digest.digest) };
-      this.#storeManifest(file, startedAt, chunks);
+      this.#complete(file, startedAt, chunks);
       return file;
     } catch (error) {
       try {
@@ -312,7 +349,7 @@ export class ActionFileStore {
   async read(file: ActionFileReference): Promise<Uint8Array> {
     const manifest = this.#manifest(file);
 
-    const entries = [...this.#storage.kv.list<unknown>({ prefix: this.#chunkPrefix(file.handle) })]
+    const entries = [...this.#storage.kv.list<unknown>({ prefix: this.#chunkPrefix(manifest.content) })]
       .toSorted(([left], [right]) => left.localeCompare(right));
     if (entries.length !== manifest.chunks) throw new Error(CORRUPTED);
 
@@ -320,7 +357,7 @@ export class ActionFileStore {
     let offset = 0;
     for (const [index, [key, chunk]] of entries.entries()) {
       const expectedSize = Math.min(ACTION_FILE_CHUNK_BYTES, manifest.size - offset);
-      if (key !== this.#chunkKey(file.handle, index) || !(chunk instanceof Uint8Array) ||
+      if (key !== this.#chunkKey(manifest.content, index) || !(chunk instanceof Uint8Array) ||
           chunk.byteLength !== expectedSize) {
         throw new Error(CORRUPTED);
       }
@@ -348,8 +385,8 @@ export class ActionFileStore {
   async readStream(file: ActionFileReference): Promise<ReadableStream<Uint8Array>> {
     const manifest = this.#manifest(file);
     const extra = this.#storage.kv.list({
-      prefix: this.#chunkPrefix(file.handle), limit: 1,
-      ...manifest.chunks > 0 ? { startAfter: this.#chunkKey(file.handle, manifest.chunks - 1) } : {},
+      prefix: this.#chunkPrefix(manifest.content), limit: 1,
+      ...manifest.chunks > 0 ? { startAfter: this.#chunkKey(manifest.content, manifest.chunks - 1) } : {},
     });
     if ([...extra].length > 0) throw new Error(CORRUPTED);
 
@@ -360,7 +397,7 @@ export class ActionFileStore {
       pull: async controller => {
         let chunk: Uint8Array | undefined;
         if (index < manifest.chunks) {
-          const stored = this.#storage.kv.get<unknown>(this.#chunkKey(manifest.handle, index));
+          const stored = this.#storage.kv.get<unknown>(this.#chunkKey(manifest.content, index));
           const expectedSize = Math.min(
             ACTION_FILE_CHUNK_BYTES, manifest.size - index * ACTION_FILE_CHUNK_BYTES);
           if (!(stored instanceof Uint8Array) || stored.byteLength !== expectedSize) {
@@ -383,7 +420,8 @@ export class ActionFileStore {
   }
 
   /**
-   * Deletes a file's chunks and releases its aggregate allocation. Invalid references are ignored.
+   * Deletes a file: its handle's records, and its bytes unless another handle holds them, which
+   * releases their aggregate allocation. Invalid references are ignored.
    * @param file File reference to delete, if present.
    */
   delete(file: ActionFileReference | undefined): void {
@@ -427,16 +465,27 @@ export class ActionFileStore {
   }
 
   /** Every well-formed allocation, by handle. */
-  *#allocations(): Iterable<[string, ActionFileAllocation]> {
+  *#allocations(): Iterable<[string, ActionFileAllocation | ObsoleteAllocation]> {
     for (const [key, value] of this.#storage.kv.list<unknown>({ prefix: this.#allocationPrefix })) {
       const handle = key.slice(this.#allocationPrefix.length);
-      if (HANDLE_PATTERN.test(handle) && validAllocation(value)) yield [handle, value];
+      if (HANDLE_PATTERN.test(handle) && (validAllocation(value) || obsoleteAllocation(value))) {
+        yield [handle, value];
+      }
+    }
+  }
+
+  /** Every well-formed content, by the handle that names it. */
+  *#contents(): Iterable<[string, ActionFileContent]> {
+    const prefix = this.#contentKey("");
+    for (const [key, value] of this.#storage.kv.list<unknown>({ prefix })) {
+      if (validContent(value)) yield [key.slice(prefix.length), value];
     }
   }
 
   /**
    * Deletes the files no live record names once they are past the grace, sparing the captures
-   * this store is still streaming, and recounts the aggregate counter from what remains.
+   * this store is still streaming, then the chunks of version-1 files, and recounts the aggregate
+   * counter from what remains.
    */
   #sweep(): void {
     if (this.#liveHandles) {
@@ -444,13 +493,33 @@ export class ActionFileStore {
       const orphaned = this.#unreferenced(spared, Date.now() - this.#orphanGraceMs);
       for (const handle of orphaned) this.#delete(handle);
     }
+    const obsolete: string[] = [];
+    for (const [handle, allocation] of this.#allocations()) {
+      if (allocation.version === 1 && allocation.chunks > 0) obsolete.push(handle);
+    }
+    for (const handle of obsolete) this.#retire(handle);
     this.#storage.kv.put(this.#totalKey, this.#recount());
   }
 
-  /** The bytes the allocations count, which is what the aggregate counter should hold. */
+  /**
+   * Deletes a version-1 file's chunks. Its manifest stays, so a reference to it is still refused
+   * as obsolete, and so does its allocation, by which a delete or a sweep finds them.
+   */
+  #retire(handle: string): void {
+    this.#storage.transactionSync(() => {
+      const allocation = this.#storage.kv.get<unknown>(this.#allocationKey(handle));
+      if (!obsoleteAllocation(allocation)) return;
+      this.#deleteChunks(handle, allocation.chunks);
+      this.#storage.kv.put<ObsoleteAllocation>(this.#allocationKey(handle), {
+        version: 1, chunks: 0, createdAt: allocation.createdAt,
+      });
+    });
+  }
+
+  /** The bytes the contents count, which is what the aggregate counter should hold. */
   #recount(): number {
     let total = 0;
-    for (const [, allocation] of this.#allocations()) total += allocation.size;
+    for (const [, content] of this.#contents()) total += content.size;
     return total;
   }
 
@@ -468,18 +537,28 @@ export class ActionFileStore {
     const limitBytes = limit === "file" ? this.#maxFileBytes : this.#maxTotalBytes;
     const live = this.#liveHandles && new Set(this.#liveHandles());
     const now = Date.now();
-    let heldBytes = 0;
-    let liveBytes = 0;
-    let freedAt = now;
+    // A content is live when any allocation holding it is, and otherwise held until the sweep
+    // takes the last of them.
+    const liveContents = new Set<string>();
+    const freedAtByContent = new Map<string, number>();
     for (const [handle, allocation] of this.#allocations()) {
-      heldBytes += allocation.size;
+      if (allocation.version === 1) continue;
       if (!live || live.has(handle)) {
-        liveBytes += allocation.size;
+        liveContents.add(allocation.content);
       } else {
         // A capture still streaming is dated from now: the sweep spares it until it ends.
         const createdAt = this.#streaming.has(handle) ? now : allocation.createdAt;
-        freedAt = Math.max(freedAt, createdAt + this.#orphanGraceMs);
+        freedAtByContent.set(allocation.content, Math.max(
+          freedAtByContent.get(allocation.content) ?? 0, createdAt + this.#orphanGraceMs));
       }
+    }
+    let heldBytes = 0;
+    let liveBytes = 0;
+    let freedAt = now;
+    for (const [id, content] of this.#contents()) {
+      heldBytes += content.size;
+      if (liveContents.has(id)) liveBytes += content.size;
+      else freedAt = Math.max(freedAt, freedAtByContent.get(id) ?? 0);
     }
     const allowed = describeBytes(limitBytes);
     const requested = describeBytes(requestedBytes);
@@ -524,12 +603,20 @@ export class ActionFileStore {
     return `${this.#allocationPrefix}${handle}`;
   }
 
-  #chunkPrefix(handle: string): string {
-    return `${this.#filePrefix}${handle}:chunk:`;
+  #contentKey(content: string): string {
+    return `${this.#allocationPrefix}content:${content}`;
   }
 
-  #chunkKey(handle: string, index: number): string {
-    return `${this.#chunkPrefix(handle)}${String(index).padStart(4, "0")}`;
+  #digestKey(digest: string): string {
+    return `${this.#allocationPrefix}digest:${digest}`;
+  }
+
+  #chunkPrefix(content: string): string {
+    return `${this.#filePrefix}${content}:chunk:`;
+  }
+
+  #chunkKey(content: string, index: number): string {
+    return `${this.#chunkPrefix(content)}${String(index).padStart(4, "0")}`;
   }
 
   #refuseOver(size: number): void {
@@ -545,11 +632,9 @@ export class ActionFileStore {
 
   /** The manifest of a whole capture, which `file` must agree with. */
   #manifest(file: ActionFileReference): ActionFileManifest {
-    if (!validReference(file)) {
-      throw new Error(
-        "This queued action uses an obsolete file reference. Reject and resubmit it.");
-    }
+    if (!validReference(file)) throw new Error(OBSOLETE);
     const manifest = this.#storage.kv.get<unknown>(this.#manifestKey(file.handle));
+    if ((manifest as { version?: unknown } | undefined)?.version === 1) throw new Error(OBSOLETE);
     if (!validManifest(manifest) || manifest.handle !== file.handle ||
         manifest.size !== file.size || manifest.digest !== file.digest) {
       throw new Error(CORRUPTED);
@@ -558,73 +643,138 @@ export class ActionFileStore {
   }
 
   /**
-   * The allocation a streamed capture begun at `startedAt` has written so far, which has `chunks`
+   * Takes a hold on the whole content that has `file`'s bytes, when one is stored.
+   * @returns The content, or `undefined` when the bytes are yet to be stored.
+   */
+  #share(file: ActionFileReference): string | undefined {
+    const id = this.#storage.kv.get<unknown>(this.#digestKey(file.digest));
+    if (typeof id !== "string") return undefined;
+    const content = this.#storage.kv.get<unknown>(this.#contentKey(id));
+    if (!validContent(content) || content.digest !== file.digest || content.size !== file.size) {
+      return undefined;
+    }
+    this.#storage.kv.put<ActionFileContent>(this.#contentKey(id), {
+      ...content, holders: content.holders + 1,
+    });
+    return id;
+  }
+
+  /** Makes `file` readable: its handle's allocation and manifest over a whole `content` it holds. */
+  #assign(file: ActionFileReference, content: string, chunks: number, createdAt: number): void {
+    this.#storage.kv.put<ActionFileAllocation>(this.#allocationKey(file.handle), {
+      version: 2, content, createdAt,
+    });
+    this.#storage.kv.put<ActionFileManifest>(this.#manifestKey(file.handle), {
+      ...file, version: 2, chunks, content,
+    });
+  }
+
+  /**
+   * The content a streamed capture has written so far under its own handle, which has `chunks`
    * chunks of `size` bytes in all, or a new one for a capture that has written none.
    */
-  #captured(handle: string, startedAt: number, chunks: number, size: number): ActionFileAllocation {
-    if (chunks === 0) return { version: 1, size: 0, chunks: 0, createdAt: startedAt };
-    const allocation = this.#storage.kv.get<unknown>(this.#allocationKey(handle));
-    if (allocation === undefined) {
+  #streamed(handle: string, chunks: number, size: number): ActionFileContent {
+    if (chunks === 0) return { version: 2, size: 0, chunks: 0, holders: 1 };
+    const content = this.#storage.kv.get<unknown>(this.#contentKey(handle));
+    if (content === undefined) {
       throw new Error("The queued-action file was deleted while it was being captured.");
     }
-    if (!validAllocation(allocation) || allocation.chunks !== chunks || allocation.size !== size) {
+    if (!validContent(content) || content.chunks !== chunks || content.size !== size) {
       throw new Error(CORRUPTED);
     }
-    return allocation;
+    return content;
   }
 
   /** Stores chunk `index` of a streamed capture, whose earlier chunks are all whole, and counts it. */
   #storeChunk(handle: string, startedAt: number, index: number, chunk: Uint8Array): void {
     this.#storage.transactionSync(() => {
-      const allocation = this.#captured(handle, startedAt, index, index * ACTION_FILE_CHUNK_BYTES);
+      const content = this.#streamed(handle, index, index * ACTION_FILE_CHUNK_BYTES);
       const total = this.#totalWith(chunk.byteLength);
-      this.#storage.kv.put<ActionFileAllocation>(this.#allocationKey(handle), {
-        ...allocation, size: allocation.size + chunk.byteLength, chunks: index + 1,
+      if (index === 0) {
+        this.#storage.kv.put<ActionFileAllocation>(this.#allocationKey(handle), {
+          version: 2, content: handle, createdAt: startedAt,
+        });
+      }
+      this.#storage.kv.put<ActionFileContent>(this.#contentKey(handle), {
+        ...content, size: content.size + chunk.byteLength, chunks: index + 1,
       });
       this.#storage.kv.put(this.#chunkKey(handle, index), chunk);
       this.#storage.kv.put(this.#totalKey, total);
     });
   }
 
-  /** Completes a streamed capture of `chunks` stored chunks, which an empty file starts as well. */
-  #storeManifest(file: ActionFileReference, startedAt: number, chunks: number): void {
+  /**
+   * Completes a streamed capture of `chunks` stored chunks. Bytes the store already has are held
+   * where they are, and the copy this capture wrote is deleted and stops counting.
+   */
+  #complete(file: ActionFileReference, startedAt: number, chunks: number): void {
     this.#storage.transactionSync(() => {
-      const allocation = this.#captured(file.handle, startedAt, chunks, file.size);
-      if (chunks === 0) {
-        this.#storage.kv.put(this.#totalKey, this.#totalWith(0));
-        this.#storage.kv.put<ActionFileAllocation>(this.#allocationKey(file.handle), allocation);
+      const own = this.#streamed(file.handle, chunks, file.size);
+      let content = this.#share(file);
+      if (content === undefined) {
+        content = file.handle;
+        this.#storage.kv.put<ActionFileContent>(this.#contentKey(content), {
+          ...own, digest: file.digest,
+        });
+        this.#storage.kv.put(this.#digestKey(file.digest), content);
+      } else {
+        this.#release(file.handle);
       }
-      this.#storage.kv.put<ActionFileManifest>(this.#manifestKey(file.handle), {
-        ...file, version: 1, chunks,
-      });
+      this.#assign(file, content, chunks, startedAt);
     });
   }
 
   #delete(handle: string): void {
     this.#storage.transactionSync(() => {
       const allocation = this.#storage.kv.get<unknown>(this.#allocationKey(handle));
-      // An allocation counts every chunk the store has written, a capture cut short included, so
-      // those go by key and a large file is not read back to be deleted. The scan then reads only
-      // chunks it does not count, which exist only in storage edited behind the store's back, and
-      // takes them all from a damaged allocation claiming more chunks than the key format holds.
-      if (validAllocation(allocation) && allocation.chunks <= MAX_CHUNKS) {
-        for (let index = 0; index < allocation.chunks; index++) {
-          this.#storage.kv.delete(this.#chunkKey(handle, index));
-        }
-      }
-      for (const [key] of this.#storage.kv.list({ prefix: this.#chunkPrefix(handle) })) {
-        this.#storage.kv.delete(key);
-      }
       this.#storage.kv.delete(this.#manifestKey(handle));
       this.#storage.kv.delete(this.#allocationKey(handle));
-
-      // The allocation record is the accounting unit: without one, nothing was ever counted. A
-      // counter that is already invalid is left for the next capture to recount.
-      const total = this.#storage.kv.get<unknown>(this.#totalKey);
-      if (validAllocation(allocation) && Number.isSafeInteger(total) && (total as number) >= 0) {
-        this.#storage.kv.put(this.#totalKey, Math.max(0, (total as number) - allocation.size));
-      }
+      // A handle with no allocation holds nothing. Chunks keyed by it may be a content that
+      // another handle still holds, so they are not looked for.
+      if (validAllocation(allocation)) this.#release(allocation.content);
+      else if (obsoleteAllocation(allocation)) this.#deleteChunks(handle, allocation.chunks);
     });
+  }
+
+  /** Gives up one hold on a content, deleting its bytes and uncounting them with the last. */
+  #release(id: string): void {
+    const content = this.#storage.kv.get<unknown>(this.#contentKey(id));
+    if (validContent(content) && content.holders > 1) {
+      this.#storage.kv.put<ActionFileContent>(this.#contentKey(id), {
+        ...content, holders: content.holders - 1,
+      });
+      return;
+    }
+    this.#deleteChunks(id, validContent(content) ? content.chunks : 0);
+    this.#storage.kv.delete(this.#contentKey(id));
+    if (!validContent(content)) return;
+    if (content.digest !== undefined &&
+        this.#storage.kv.get<unknown>(this.#digestKey(content.digest)) === id) {
+      this.#storage.kv.delete(this.#digestKey(content.digest));
+    }
+    // The content record is the accounting unit: without one, nothing was ever counted. A
+    // counter that is already invalid is left for the next capture to recount.
+    const total = this.#storage.kv.get<unknown>(this.#totalKey);
+    if (Number.isSafeInteger(total) && (total as number) >= 0) {
+      this.#storage.kv.put(this.#totalKey, Math.max(0, (total as number) - content.size));
+    }
+  }
+
+  /**
+   * Deletes the chunks keyed under `id`, of which the store counted `counted`. Those go by key,
+   * a capture cut short included, so a large file is not read back to be deleted. The scan then
+   * reads only chunks it did not count, which exist only in storage edited behind the store's
+   * back, and takes them all from a damaged record claiming more chunks than the key format holds.
+   */
+  #deleteChunks(id: string, counted: number): void {
+    if (counted <= MAX_CHUNKS) {
+      for (let index = 0; index < counted; index++) {
+        this.#storage.kv.delete(this.#chunkKey(id, index));
+      }
+    }
+    for (const [key] of this.#storage.kv.list({ prefix: this.#chunkPrefix(id) })) {
+      this.#storage.kv.delete(key);
+    }
   }
 }
 
@@ -640,17 +790,37 @@ function validChunkCount(record: { size: number; chunks: unknown }): boolean {
   return record.chunks === Math.ceil(record.size / ACTION_FILE_CHUNK_BYTES);
 }
 
+function validContentId(value: unknown): value is string {
+  return typeof value === "string" && HANDLE_PATTERN.test(value);
+}
+
 function validManifest(value: unknown): value is ActionFileManifest {
   if (!validReference(value)) return false;
   const manifest = value as ActionFileManifest;
-  return manifest.version === 1 && validChunkCount(manifest);
+  return manifest.version === 2 && validChunkCount(manifest) && validContentId(manifest.content);
 }
 
 function validAllocation(value: unknown): value is ActionFileAllocation {
   if (!value || typeof value !== "object") return false;
   const allocation = value as ActionFileAllocation;
+  return allocation.version === 2 && validContentId(allocation.content) &&
+    Number.isSafeInteger(allocation.createdAt) && allocation.createdAt >= 0;
+}
+
+function validContent(value: unknown): value is ActionFileContent {
+  if (!value || typeof value !== "object") return false;
+  const content = value as ActionFileContent;
+  return content.version === 2 &&
+    Number.isSafeInteger(content.size) && content.size >= 0 && validChunkCount(content) &&
+    Number.isSafeInteger(content.holders) && content.holders >= 1 &&
+    (content.digest === undefined || /^[0-9a-f]{64}$/.test(content.digest));
+}
+
+function obsoleteAllocation(value: unknown): value is ObsoleteAllocation {
+  if (!value || typeof value !== "object") return false;
+  const allocation = value as ObsoleteAllocation;
   return allocation.version === 1 &&
-    Number.isSafeInteger(allocation.size) && allocation.size >= 0 && validChunkCount(allocation) &&
+    Number.isSafeInteger(allocation.chunks) && allocation.chunks >= 0 &&
     Number.isSafeInteger(allocation.createdAt) && allocation.createdAt >= 0;
 }
 

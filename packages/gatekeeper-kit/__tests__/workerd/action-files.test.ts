@@ -7,6 +7,7 @@ import {
   type ActionFileReference,
   type ActionFileStoreOptions,
 } from "../../src/action-files";
+import { expectActionFilesQuiescent } from "../action-files-quiescence";
 
 // Streaming needs workerd's `crypto.DigestStream`, and a capture that fails part-way leans on real
 // storage rolling back a throwing `transactionSync`, which the Node fake does not model.
@@ -283,6 +284,87 @@ describe("ActionFileStore streams", () => {
 
       expect(fileKeys(state.storage)).toEqual([]);
       expect(state.storage.kv.get(TOTAL_KEY)).toBe(0);
+    });
+  });
+
+  describe("of bytes the store may already hold", () => {
+    function chunkKeys(storage: DurableObjectStorage): string[] {
+      return fileKeys(storage).filter(key => key.includes(":chunk:"));
+    }
+
+    it.each([
+      ["whole, then streamed", false, true],
+      ["streamed, then whole", true, false],
+      ["streamed twice", true, true],
+    ])("store them once when they are captured %s", async (_name, firstStreamed, secondStreamed) => {
+      await withStore(async (store, storage) => {
+        const input = bytes(2 * CHUNK + 17);
+        const capture = (streamed: boolean) =>
+          streamed ? store.captureStream(source(input, 700_000)) : store.capture(input);
+
+        const first = await capture(firstStreamed);
+        const second = await capture(secondStreamed);
+
+        expect(second.handle).not.toBe(first.handle);
+        expect(second.digest).toBe(first.digest);
+        expect(chunkKeys(storage)).toEqual([0, 1, 2].map(index => chunkKey(first, index)));
+        expect(storage.kv.get(TOTAL_KEY)).toBe(input.byteLength);
+
+        store.delete(first);
+        expect(bytesEqual(await drain(await store.readStream(second)), input)).toBe(true);
+        expect(bytesEqual(await store.read(second), input)).toBe(true);
+        store.delete(second);
+        expectActionFilesQuiescent(storage.kv.list({ prefix: "test:" }), OPTIONS);
+      });
+    });
+
+    it("hold what a whole capture stored while the stream was in flight, dropping their own chunks", async () => {
+      await withStore(async (store, storage) => {
+        const input = bytes(2 * CHUNK + 17);
+        const firstStored = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        let offset = 0;
+        // Waits, once its first chunk is stored, until the whole capture has landed.
+        const paused = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (offset === CHUNK) {
+              firstStored.resolve();
+              await resume.promise;
+            }
+            if (offset >= input.byteLength) return controller.close();
+            controller.enqueue(input.slice(offset, offset + CHUNK));
+            offset += CHUNK;
+          },
+        }, { highWaterMark: 0 });
+
+        const streaming = store.captureStream(paused);
+        await firstStored.promise;
+        expect(storage.kv.get(TOTAL_KEY)).toBe(CHUNK);
+        const whole = await store.capture(input);
+        // Until it is whole, the stream's copy counts beside the one stored meanwhile.
+        expect(storage.kv.get(TOTAL_KEY)).toBe(CHUNK + input.byteLength);
+        resume.resolve();
+        const streamed = await streaming;
+
+        expect(chunkKeys(storage)).toEqual([0, 1, 2].map(index => chunkKey(whole, index)));
+        expect(storage.kv.get(TOTAL_KEY)).toBe(input.byteLength);
+        store.delete(whole);
+        expect(bytesEqual(await store.read(streamed), input)).toBe(true);
+        store.delete(streamed);
+        expectActionFilesQuiescent(storage.kv.list({ prefix: "test:" }), OPTIONS);
+      });
+    });
+
+    it("store an empty stream once as well", async () => {
+      await withStore(async (store, storage) => {
+        const first = await store.captureStream(source(new Uint8Array(), 1));
+        const second = await store.captureStream(source(new Uint8Array(), 1));
+
+        store.delete(first);
+        expect((await store.read(second)).byteLength).toBe(0);
+        store.delete(second);
+        expectActionFilesQuiescent(storage.kv.list({ prefix: "test:" }), OPTIONS);
+      });
     });
   });
 
