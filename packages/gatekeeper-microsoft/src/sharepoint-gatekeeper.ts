@@ -24,7 +24,7 @@ import TYPES_CODE from "./types.txt";
 import { DESCRIPTION_TTL_MS, housekeep, isProvisional, legacyHistory, PinnedUser, provisionalId, revertRefused } from "./binding";
 import { GraphApi, GraphApiError } from "./graph-api";
 import { accountSource } from "./microsoft-credentials";
-import { effectiveSharePoint, fixedTenant, type Env, type SharePointAccess, type SharePointGatekeeperProps, type SharePointSites } from "./microsoft-env";
+import { VENDOR_ID, effectiveSharePoint, fixedTenant, type Env, type SharePointAccess, type SharePointGatekeeperProps, type SharePointSites } from "./microsoft-env";
 import {
   actions,
   dependedRefs,
@@ -107,6 +107,10 @@ export class SharePointGatekeeper extends DurableObject<Env, SharePointGatekeepe
     allocationPrefix: "fileAllocations:",
     maxFileBytes: MAX_UPLOAD_BYTES,
     maxTotalBytes: PENDING_FILE_BYTES,
+    // An upload gives its bytes up when it is applied, so a record retained for undo names none.
+    liveHandles: () => this.#journal.listUnsettled().flatMap(({ action }) => fileHandles(action)),
+    orphanGraceMs: FILE_GRACE_MS,
+    vendorId: VENDOR_ID,
   });
   readonly #observers = sharePointObservers(this.ctx.storage.kv, () => this.#user.get());
   /**
@@ -148,11 +152,7 @@ export class SharePointGatekeeper extends DurableObject<Env, SharePointGatekeepe
         return await this.#actions.submit(queue, kind, payload, { fence: await this.#user.fence() });
       },
       prepareExclusively: body => this.#preparing.run(body),
-      capture: async bytes => {
-        const referenced = new Set(this.#journal.listPending().flatMap(({ action }) => fileHandles(action)));
-        this.#files.pruneUnreferenced(referenced, Date.now() - FILE_GRACE_MS);
-        return await this.#files.capture(bytes);
-      },
+      capture: bytes => this.#files.capture(bytes),
       readCaptured: file => this.#files.read(file),
       ...(this.env.AI ? { ai: this.env.AI } : {}),
     };

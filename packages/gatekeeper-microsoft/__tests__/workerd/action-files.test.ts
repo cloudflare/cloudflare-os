@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectActionFilesQuiescent } from "../../../gatekeeper-kit/__tests__/action-files-quiescence";
 import type { OutlookGatekeeperProps } from "../../src/microsoft-env";
-import { FakeGraph, facet, failure, hooks, json, seedAccount, unwrap } from "./fake-graph";
+import { FakeGraph, NOTES, SPECS, facet, failure, folderProps, hooks, json, ref, seedAccount, unwrap } from "./fake-graph";
 import type { Step } from "./worker";
 
 afterEach(() => {
@@ -19,6 +19,79 @@ const OUTLOOK_SCOPES = [
 ];
 
 type Submitted = { actionId: number };
+
+describe("a SharePoint upload's bytes", () => {
+  async function setup(name: string) {
+    const graph = new FakeGraph().install();
+    graph.on("GET", /\/content$/, () => new Response("old text\n", { headers: { "content-type": "text/plain" } }));
+    const binding = folderProps(await seedAccount(graph));
+    const facetName = facet(name);
+    const storage = async () => await hooks().storage(facetName, binding) as unknown as [string, unknown][];
+    return {
+      graph, binding, facetName, storage,
+      run: async (steps: Step[]) => await hooks().run(facetName, binding, steps),
+      submitted: async () => (await hooks().queueLog(facetName)).submitted as Submitted[],
+      files: async () => (await storage()).map(([key]) => key).filter(key => /^files:.*:manifest$/.test(key)),
+      expectNoFiles: async () => expectActionFilesQuiescent(await storage(), STORE),
+    };
+  }
+
+  it("holds an upload's bytes until it is rejected", async () => {
+    const t = await setup("sharepoint-reject");
+    unwrap(await t.run([["uploadFile", ref(SPECS), "plan.md", "# Plan\n"]]));
+    expect(await t.files()).toHaveLength(1);
+
+    unwrap(await hooks().rejectAction(t.facetName, t.binding, (await t.submitted())[0].actionId));
+
+    await t.expectNoFiles();
+  });
+
+  it("lets an upload's bytes go once SharePoint has them", async () => {
+    const t = await setup("sharepoint-apply");
+    t.graph.on("PUT", /plan\.md:\/content/, () =>
+      json({ ...t.graph.items.get(NOTES), id: "01PLAN00000000000000000000000000", name: "plan.md" }, { status: 201 }));
+    unwrap(await t.run([["uploadFile", ref(SPECS), "plan.md", "# Plan\n"]]));
+
+    unwrap(await hooks().applyAction(t.facetName, t.binding, (await t.submitted())[0].actionId));
+
+    expect(t.graph.count("PUT", /plan\.md:\/content/)).toBe(1);
+    await t.expectNoFiles();
+  });
+
+  it.each([
+    ["an upload", ["uploadFile", ref(SPECS), "plan.md", "# Plan\n"]],
+    ["a replacement", ["replaceFile", ref(NOTES), "new text\n"]],
+  ] satisfies [string, Step][])("lets go of the bytes of %s the approval queue never received", async (_what, step) => {
+    const t = await setup("sharepoint-refused");
+    await hooks().refuseSubmissions(t.facetName, true);
+
+    expect(failure(await t.run([step]))).toMatch(/refused this action/);
+
+    await t.expectNoFiles();
+  });
+
+  it("sweeps a file no waiting action names once it is an hour old, and spares one that an action names", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t = await setup("sharepoint-sweep");
+    unwrap(await t.run([["uploadFile", ref(SPECS), "lost.md", "lost"]]));
+    const [orphaned] = await t.files();
+    unwrap(await t.run([["uploadFile", ref(SPECS), "kept.md", "kept"]]));
+    const [lost, kept] = await t.submitted();
+    // A file whose action left no record, as a staging cut short before its record landed would.
+    const record = `sp:action:${lost.actionId}`;
+    expect((await t.storage()).map(([key]) => key)).toContain(record);
+    await hooks().deleteStorage(t.facetName, t.binding, record);
+
+    vi.setSystemTime(Date.now() + 61 * 60 * 1000);
+    unwrap(await t.run([["uploadFile", ref(SPECS), "new.md", "new"]]));
+
+    const held = await t.files();
+    expect(held).toHaveLength(2);
+    expect(held).not.toContain(orphaned);
+    unwrap(await hooks().rejectAction(t.facetName, t.binding, kept.actionId));
+    expect(await t.files()).toHaveLength(1);
+  });
+});
 
 describe("an Outlook message's attachments", () => {
   async function setup(name: string) {

@@ -511,6 +511,7 @@ export const definitions = {
       return { action: { ...payload, createdId: id, ...(cTag ? { cTag } : {}), appliedAt: Date.now() } };
     },
     reject: async (payload, host) => host.releaseFile(payload.file),
+    release: (payload, host) => host.releaseFile(payload.file),
   },
 
   replaceFile: {
@@ -584,6 +585,7 @@ export const definitions = {
       return { action: { ...payload, ...(previousVersionId ? { previousVersionId } : {}), ...(cTag ? { cTag } : {}), appliedAt: Date.now() } };
     },
     reject: async (payload, host) => host.releaseFile(payload.file),
+    release: (payload, host) => host.releaseFile(payload.file),
   },
 
   rename: {
@@ -1135,7 +1137,7 @@ export function dependedRefs(action: SharePointAction): string[] {
   }
 }
 
-/** File handles pending actions still hold, for sweeping captured bytes nothing references. */
+/** The captured file an action holds, which keeps it in the store. */
 export function fileHandles(action: SharePointAction): string[] {
   return action.kind === "uploadFile" || action.kind === "replaceFile" ? [action.payload.file.handle] : [];
 }
