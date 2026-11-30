@@ -9739,6 +9739,8 @@ class OverseerImpl implements AgentHooks {
               `Remove it from the spawner's configuration first.`);
         }
         let targetSpec = targetGk.creationSpec;
+        // Left out as the gadget's own binding to it is (above): an installed spawner gets none.
+        if (targetSpec?.type === "admin") continue;
         if (targetSpec?.type === "gatekeeper" || targetSpec?.type === "aiModel") {
           // Synthesize a spawner-only binding, named after the spawner env name (suffixed if an
           // edge already claims it), described from the target's own creation spec.

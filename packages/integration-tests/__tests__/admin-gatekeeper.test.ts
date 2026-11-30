@@ -52,7 +52,6 @@ const NOT_ADMIN = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin).mess
 const ONLY_ADMIN_OWNER =
     "Only a workspace owner who is a deployment admin can add the admin connection.";
 const NOT_PERMITTED = "could not confirm that you are permitted to observe all of the data";
-const READ_REFUSED = "a current collaborator could not be confirmed to have access to";
 
 /** A turn's code that lists one user through the connection. */
 const READ = `await attempt("users", () => env.ADMIN.listUsers({ limit: 1 }));`;
@@ -160,7 +159,8 @@ it("refuses the methods the binding lacks, and changes nothing", async () => {
   expect(await isRestricted(triage.ws)).toBe(false);
 });
 
-it("lets only deployment admins open what it read, each as themselves with no account to choose",
+it("lets only deployment admins open a workspace that holds it, each as themselves with no " +
+    "account to choose",
     async () => {
   const triage = await newWorkspace(suite, owner, "Triage desk");
   const { ws } = triage;
@@ -169,26 +169,16 @@ it("lets only deployment admins open what it read, each as themselves with no ac
   expect(await ws.addCollaborator(GRACE, "workspace")).not.toBeNull();
   const connection = await addAdminConnection(ws);
 
-  // Before anything is read, a collaborator who is no admin opens it, asked for no account; and
-  // while they hold it open, a read is refused rather than shown where they can see it.
-  {
-    using builderWs = await openAs(suite, builder, triage.id);
-    expect((await builderWs.getMetadata()).id).toBe(triage.id);
-    const refused = await agentTurn(owner, ws, READ, { connection });
-    expect(await refused.results())
-        .toEqual({ users: { error: expect.stringContaining(READ_REFUSED) } });
-    expect(await isRestricted(ws)).toBe(false);
-  }
-  // Their session ends as its disposal arrives, which no reply confirms: read until it has.
-  await waitFor("the read to be let through", async () =>
-    "value" in (await (await agentTurn(owner, ws, READ, { connection })).results()).users! || null);
+  // A collaborator who is no admin is refused as soon as the connection is in the workspace,
+  // before it has read anything, and asked for no account.
+  const refusal = { asked: [], outcome: expect.stringContaining(NOT_PERMITTED) };
+  expect(await observerStep(suite, builder, triage.id)).toEqual(refusal);
+  expect((await observerStep(suite, builder, triage.id)).outcome)
+      .toContain("Deployment admin — Only a deployment admin can see what this connection reads.");
+  const read = await agentTurn(owner, ws, READ, { connection });
+  expect(await read.results()).toEqual(ANSWERED);
   expect(await isRestricted(ws)).toBe(true);
-
-  // Once it has read, the workspace opens for no one who is not an admin, with no account asked.
-  expect(await observerStep(suite, builder, triage.id))
-      .toEqual({ asked: [], outcome: expect.stringContaining(NOT_PERMITTED) });
-  expect(await observerStep(suite, builder, triage.id))
-      .toEqual({ asked: [], outcome: expect.stringContaining("Deployment admin") });
+  expect(await observerStep(suite, builder, triage.id)).toEqual(refusal);
   // A deployment admin opens it as herself, asked for nothing.
   expect(await observerStep(suite, grace, triage.id)).toEqual({ asked: [], outcome: "opened" });
   using graceWs = await openAs(suite, grace, triage.id);

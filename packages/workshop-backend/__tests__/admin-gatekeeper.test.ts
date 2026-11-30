@@ -343,10 +343,14 @@ describe("the facet", () => {
     expect(types).not.toMatch(/^export interface AdminApi \{$/m);
   }));
 
-  it("has no action and keeps no observer state", () => withFacet(async facet => {
+  it("has no action and keeps no observer state", () => withFacet(async (facet, impl) => {
     expect(await facet.getAutoApprovableActions()).toEqual([]);
     expect(await facet.getHistoricalSubresources()).toEqual([]);
-    await expect(facet.addObserver("o", {})).resolves.toBeUndefined();
+    // Registration keeps nothing, but refuses an observer who is no deployment admin.
+    let verifier = (userId: string) => impl.ctx.exports.KernelObserverVerifier({props: {userId}});
+    await expect(facet.addObserver("o", verifier(ADMIN))).resolves.toBeUndefined();
+    expect((await rejection(facet.addObserver("c", verifier("carol@example.test")))).message)
+        .toBe("Only a deployment admin can see what this connection reads.");
     await expect(facet.removeObserver("o")).resolves.toBeUndefined();
     for (let refusal of [facet.applyAction(7), facet.rejectAction(7), facet.revertAction(7)]) {
       expect((await rejection(refusal)).message).toBe("This gatekeeper implements no actions.");
@@ -388,4 +392,24 @@ describe("the facet", () => {
     expect((await rejection(session.inspectUser("user-1", "a check"))).message).toBe(NOT_ADMIN);
     expect(queue.observations).toEqual([]);
   }, "carol@example.test"));
+});
+
+describe("a blueprint of a gadget that reaches the admin connection", () => {
+  it("leaves the connection out, whether the gadget binds it or its spawner does", () =>
+      withFacet(async (_facet, impl) => {
+    let [connection] = [...impl.storage.gatekeepers.list()];
+    impl.storage.gatekeepers.put({
+      id: 50, resourceTitle: "Helpers", class: {} as never,
+      creationSpec: {type: "agentSpawner", config: {displayName: "Helpers", modelId: null}},
+      bindings: {ADMIN: {target: connection.id}},
+    });
+    impl.storage.gadgets.put({
+      type: "gadget", id: 60, title: "Triage", created: new Date(0), bindingName: "TRIAGE",
+      bindings: {ADMIN: {target: connection.id}, HELPERS: {target: 50}},
+    });
+
+    expect(impl.collectBindingMetadata(60)).toEqual({
+      HELPERS: expect.objectContaining({type: "agentSpawner", env: {}}),
+    });
+  }));
 });

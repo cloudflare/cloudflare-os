@@ -87,9 +87,14 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     if (subresources.some(id => id !== GLOBAL_SUBRESOURCE_ID)) {
       throw new Error("This connection was asked about a resource it never reported.");
     }
-    let admins = await Promise.all(observers.map(async ({verifier}) => isDeploymentAdmin(
-        this.env, await (verifier as Fetcher<KernelObserverVerifier>).userId())));
+    let admins = await Promise.all(observers.map(({verifier}) => this.#isAdmin(verifier)));
     return {allowedObserverIds: observers.filter((_, i) => admins[i]).map(({id}) => id)};
+  }
+
+  // Whether the observer the Workshop minted `verifier` for is a deployment admin now.
+  async #isAdmin(verifier: Fetcher<GatekeeperUserVerifier>): Promise<boolean> {
+    return isDeploymentAdmin(
+        this.env, await (verifier as Fetcher<KernelObserverVerifier>).userId());
   }
 
   /** Reports no requirement recorded before observations carried their subresources. */
@@ -97,8 +102,17 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     return [];
   }
 
-  /** Every access requirement is on the observations (see verifyObserverAccess()). */
-  async addObserver(_id: string, _verifier: Fetcher<GatekeeperUserVerifier>): Promise<void> {}
+  /**
+   * Refuses an observer who is no deployment admin, whether or not this connection has read
+   * anything yet. Every admission runs it, so no one else is admitted to anything that reaches
+   * the connection: what relies on that admission later, such as unread previews or a spawned
+   * agent's call back into a gadget, never reaches them.
+   */
+  async addObserver(_id: string, verifier: Fetcher<GatekeeperUserVerifier>): Promise<void> {
+    if (!await this.#isAdmin(verifier)) {
+      throw new Error("Only a deployment admin can see what this connection reads.");
+    }
+  }
 
   /** There is no observer state to remove. */
   async removeObserver(_id: string): Promise<void> {}
