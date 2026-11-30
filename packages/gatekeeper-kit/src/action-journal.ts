@@ -153,7 +153,7 @@ export class ActionJournal<A> {
   readonly #appliedIdsKey: string;
   readonly #upgradeRecord?: (raw: unknown) => A | undefined;
   readonly #maxPending: number;
-  /** The actions this activation staged, whose submissions it is carrying or has finished. */
+  /** The actions this activation staged that are staged still: the submissions it is carrying. */
   readonly #stagedHere: Set<number>;
 
   /**
@@ -280,6 +280,7 @@ export class ActionJournal<A> {
         ...(options.outcome === "unknown" ? { outcome: "unknown" } as const : {}),
         ...(record.fence ? { fence: record.fence } : {}),
       });
+      this.#stagedHere.delete(id);
     }
   }
 
@@ -316,6 +317,7 @@ export class ActionJournal<A> {
       ...(record.fence ? { fence: record.fence } : {}),
     });
     this.#kv.delete(this.#pendingKey(id));
+    this.#stagedHere.delete(id);
   }
 
   /**
@@ -559,6 +561,7 @@ export class ActionJournal<A> {
         action: record.action,
         ...(record.fence ? { fence: record.fence } : {}),
       });
+      this.#stagedHere.delete(id);
     }
   }
 
