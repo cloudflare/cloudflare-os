@@ -4,8 +4,7 @@ import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS,
   ADMIN_GRANT_ACCOUNT_CACHE_SECONDS, ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS,
   getAdminAccessErrorCode, getAdminGrantErrorCode, MAX_ADMIN_AUDIT_ARG_LENGTH,
-  MAX_ADMIN_GRANTS_LISTED,
-  type ActionLogEntry, type ActionsSubscriber, type AdminAccessGrant, type AdminAccessRecord,
+  type ActionLogEntry, type ActionsSubscriber, type AdminAccessRecord,
   type AdminApi, type AdminAuditQuery, type AdminAuditRecord, type AdminGrantRecord,
   type AdminWorkspaceView, type AuthenticatedApi,
   type NotificationSubscriber, type Overseer, type UserNotification, type WorkpieceId,
@@ -101,17 +100,6 @@ async function codeOf(call: PromiseLike<unknown>): Promise<string | undefined> {
     await call;
   } catch (error) {
     return refusalCode(error);
-  }
-  throw new Error("The call was not refused");
-}
-
-/** The code and message `call` is refused with; throws if it succeeds. */
-async function refusalOf(call: PromiseLike<unknown>)
-    : Promise<{ code: string | undefined; message: string }> {
-  try {
-    await call;
-  } catch (error) {
-    return { code: refusalCode(error), message: error instanceof Error ? error.message : "" };
   }
   throw new Error("The call was not refused");
 }
@@ -362,7 +350,7 @@ class NotificationRecorder extends RpcTarget implements NotificationSubscriber {
   }
 }
 
-it("lets only a workspace's owner give, renew, list and end a grant, none of it in the audit log",
+it("lets only a workspace's owner give, renew, read and end its grant, none of it in the audit log",
     async () => {
   using stack = new DisposableStack();
   const { ws, id, ownerName } = await newWorkspace(stack, "grantowner");
@@ -375,6 +363,7 @@ it("lets only a workspace's owner give, renew, list and end a grant, none of it 
 
   // An owner's grant is the owner's own record: the audit log records what admins do.
   const renewed = await unrecorded(async () => {
+    expect(await ws.getAdminGrant()).toBeNull();
     const grant = await ws.grantAdminAccess();
     expect(grant).toEqual({
       id: expect.any(String), level: "content", source: "owner", scope: "workspace",
@@ -384,24 +373,23 @@ it("lets only a workspace's owner give, renew, list and end a grant, none of it 
     expect(grant.expiresAt.getTime() - grant.grantedAt.getTime())
         .toBe(ADMIN_GRANT_LIFETIME_SECONDS * 1000);
 
-    // Any number of times: each moves the end, and none is counted.
+    // Any number of times: giving it again moves the end of the same grant, and none is counted.
     let latest = grant;
     for (let round = 0; round < 6; round++) {
       await sleep(2);
-      const next = await ws.renewAdminAccess(grant.id);
+      const next = await ws.grantAdminAccess();
       expect(next).toEqual({ ...grant, expiresAt: expect.any(Date) });
       expect(next.expiresAt.getTime()).toBeGreaterThan(latest.expiresAt.getTime());
       latest = next;
     }
-    expect(await ws.listAdminGrants()).toEqual([latest]);
+    expect(await ws.getAdminGrant()).toEqual(latest);
 
     // A collaborator does everything else in the workspace, and none of this.
     const refused = "Only the workspace owner can give admins access to it.";
     await expect(shared.grantAdminAccess()).rejects.toThrow(refused);
-    await expect(shared.renewAdminAccess(grant.id)).rejects.toThrow(refused);
-    await expect(shared.revokeAdminAccess(grant.id)).rejects.toThrow(refused);
-    await expect(shared.listAdminGrants()).rejects.toThrow(refused);
-    expect(await ws.listAdminGrants()).toEqual([latest]);
+    await expect(shared.revokeAdminAccess()).rejects.toThrow(refused);
+    await expect(shared.getAdminGrant()).rejects.toThrow(refused);
+    expect(await ws.getAdminGrant()).toEqual(latest);
     return latest;
   });
   // Where an admin learns of it: among the live grants of the workspace they inspect.
@@ -412,12 +400,9 @@ it("lets only a workspace's owner give, renew, list and end a grant, none of it 
     await admin.setAdminWorkspaceAccess("metadata");
     const ended = await unrecorded(async () => {
       expect(await codeOf(ws.grantAdminAccess())).toBe(contentOff);
-      expect(await codeOf(ws.renewAdminAccess(renewed.id))).toBe(contentOff);
-      expect(await ws.listAdminGrants()).toEqual([renewed]);
-      await ws.revokeAdminAccess(renewed.id);
-      const [kept, ...others] = await ws.listAdminGrants();
-      expect(others).toEqual([]);
-      return kept;
+      expect(await ws.getAdminGrant()).toEqual(renewed);
+      await ws.revokeAdminAccess();
+      return await ws.getAdminGrant();
     });
     expect(ended).toEqual({
       ...renewed, revokedAt: expect.any(Date), revokedBy: { id: ownerName, name: ownerName },
@@ -425,51 +410,44 @@ it("lets only a workspace's owner give, renew, list and end a grant, none of it 
     expect(await listed()).toEqual([]);
 
     await unrecorded(async () => {
-      // Ending an ended grant changes nothing, an ended one is not renewed, and an id that names
-      // no grant of the owner's is refused.
-      await ws.revokeAdminAccess(renewed.id);
-      expect(await ws.listAdminGrants()).toEqual([ended]);
-      const { notFound } = ADMIN_GRANT_ERROR_CODES;
-      expect(await codeOf(ws.renewAdminAccess(renewed.id))).toBe(notFound);
-      expect(await codeOf(ws.revokeAdminAccess(crypto.randomUUID()))).toBe(notFound);
+      // Ending an ended grant changes nothing.
+      await ws.revokeAdminAccess();
+      expect(await ws.getAdminGrant()).toEqual(ended);
     });
   } finally {
     await admin.setAdminWorkspaceAccess("content");
   }
+
+  // Given after its end, it is a new grant, and the only one the workspace keeps.
+  const next = await unrecorded(() => ws.grantAdminAccess());
+  expect(next.id).not.toBe(renewed.id);
+  expect(await ws.getAdminGrant()).toEqual(next);
+  expect(await listed()).toEqual([next]);
 });
 
-it("bounds what it answers about the grants of an owner with a very long name", async () => {
+it("keeps one grant, with a bounded name, for an owner with a very long name who gives it often",
+    async () => {
   using stack = new DisposableStack();
-  // A display name has no bound of its own, and an owner gives grants without limit. The name is
-  // set first: a session keeps the profile its user had when it opened the workspace.
+  // A display name has no bound of its own, and an owner gives the grant without limit. The name
+  // is set first: a session keeps the profile its user had when it opened the workspace.
   const user = await newUser(stack, "grantmany");
   await user.api.setOwnDisplayName("N".repeat(1_000_000));
   const { ownerName, ws, id } = await newWorkspace(stack, "grantmany", user);
   const chatId = await ws.newChat("hello", null);
-  const given: AdminAccessGrant[] = [];
-  for (let round = 0; round < 30; round++) {
-    given.push(await ws.grantAdminAccess());
-    // Each is given at a time of its own, so that "newest" names one order.
-    await sleep(2);
-  }
-  const newest = given.toReversed().slice(0, MAX_ADMIN_GRANTS_LISTED);
-  expect(newest).toHaveLength(20);
+  let grant = await ws.grantAdminAccess();
+  for (let round = 0; round < 10; round++) grant = await ws.grantAdminAccess();
   const name = `${"N".repeat(MAX_ADMIN_AUDIT_ARG_LENGTH - 1)}…`;
   expect(name).toHaveLength(256);
+  expect(grant.grantedBy).toEqual({ id: ownerName, name });
 
   using view = await contentView(id);
-  const { grants } = await view.describe();
-  expect(grants.map(grant => grant.id)).toEqual(newest.map(grant => grant.id));
-  for (const grant of grants) expect(grant.grantedBy).toEqual({ id: ownerName, name });
-  // What the owner reads of them is bounded the same way.
-  expect(await ws.listAdminGrants()).toEqual(grants);
+  expect((await view.describe()).grants).toEqual([grant]);
+  expect(await ws.getAdminGrant()).toEqual(grant);
 
-  // Any one lets content be read, listed or not.
   const page = await view.getChat(chatId);
   expect(page.messages).toContainEqual(expect.objectContaining({ message: "hello" }));
-  const record = await newestCall(id);
-  expect(record).toMatchObject({ method: "getChat", exposed: "content" });
-  expect(given.map(grant => grant.id)).toContain(record.grantId);
+  expect(await newestCall(id))
+      .toMatchObject({ method: "getChat", exposed: "content", grantId: grant.id });
 });
 
 it("reads content only through a view opened for it, under a live grant, recording each read",
@@ -539,7 +517,7 @@ it("reads content only through a view opened for it, under a live grant, recordi
       .toEqual(reads.map(([method]) => method).toReversed());
 
   // A grant its owner ends is seen by the very next call of a view that is still open.
-  await ws.revokeAdminAccess(grant.id);
+  await ws.revokeAdminAccess();
   await expectRefused(content, populated, grantRequired, asked);
 
   const regranted = await ws.grantAdminAccess();
@@ -696,9 +674,9 @@ it("reads content under the owner's account-wide grant, which is never copied in
     // The grant is never copied into a workspace. A workspace keeps its grants in its object's
     // key-value storage, which the harness cannot read, so this is what its two readers show:
     // an admin's view lists every live grant the workspace stores, from either source, and the
-    // owner's listing every grant of theirs it stores, live or ended.
+    // owner reads the grant of theirs it stores, live or ended.
     expect((await view.describe()).grants).toEqual([]);
-    expect(await workspace.ws.listAdminGrants()).toEqual([]);
+    expect(await workspace.ws.getAdminGrant()).toBeNull();
   }
   expect(await user.api.getAccountAdminGrant()).toEqual(grant);
 
@@ -863,7 +841,7 @@ it("gives a grant by a second admin's approval, which only an admin ends", async
   const { notFound } = ADMIN_GRANT_ERROR_CODES;
   const own = await ws.grantAdminAccess();
   expect(await codeOf(second.endWorkspaceGrant(id, own.id, END_REASON))).toBe(notFound);
-  await ws.revokeAdminAccess(own.id);
+  await ws.revokeAdminAccess();
   await expect(second.endWorkspaceGrant(id, grantId, "  ")).rejects.toThrow();
   expect((await view.describe()).grants).toEqual([grant]);
   try {
@@ -935,7 +913,7 @@ it("shows a workspace's owner nothing of an approval's grant", async () => {
   stack.use(await owner.subscribeToNotifications(stack.use(stubFor(notifications))));
   // What the owner can read that a write to their workspace, or a grant on it, could change.
   const seen = async () => ({
-    actions: await ws.listActions(), grants: await ws.listAdminGrants(),
+    actions: await ws.listActions(), grant: await ws.getAdminGrant(),
     metadata: await ws.getMetadata(), unread: await owner.getUnreadSummary(),
     account: await owner.getAccountAdminGrant(),
   });
@@ -958,35 +936,26 @@ it("shows a workspace's owner nothing of an approval's grant", async () => {
   const stored = (await view.describe()).grants;
   expect(stored).toEqual([expect.objectContaining({ id: grantId, source: "admins" })]);
 
-  // The owner cannot learn that the grant exists by probing: its id is refused exactly as an id
-  // that names nothing is, by code and by message.
+  // The owner's own grant calls take no id, so there is nothing to probe with: they read and
+  // change the owner's own grant alone, and record nothing. An end with no live grant of the
+  // owner's ends nothing, and a grant is a fresh one, never the approval's renewed.
   const { notFound } = ADMIN_GRANT_ERROR_CODES;
-  const probes = async (step: string) => {
-    const calls = [(grant: string) => ws.revokeAdminAccess(grant),
-                   (grant: string) => ws.renewAdminAccess(grant)];
-    for (const call of calls) {
-      const unknown = await refusalOf(call(crypto.randomUUID()));
-      expect(unknown.code, step).toBe(notFound);
-      expect(await refusalOf(call(grantId)), step).toEqual(unknown);
-    }
-  };
-  // The owner's own grant calls see and touch their own grants alone, and record nothing.
   const ownCalls = (step: string) => unrecorded(async () => {
+    await ws.revokeAdminAccess();
     const own = await ws.grantAdminAccess();
-    await ws.renewAdminAccess(own.id);
-    const listed = await ws.listAdminGrants();
-    expect(listed[0], step).toMatchObject({ id: own.id, source: "owner" });
-    expect(listed.map(grant => grant.source), step).not.toContain("admins");
-    await ws.revokeAdminAccess(own.id);
+    expect(own, step).toMatchObject({ source: "owner" });
+    expect(own.id, step).not.toBe(grantId);
+    expect((await ws.grantAdminAccess()).id, step).toBe(own.id);
+    expect(await ws.getAdminGrant(), step).toMatchObject({ id: own.id, source: "owner" });
+    await ws.revokeAdminAccess();
   });
 
-  await probes("while the grant is live");
   await ownCalls("while the grant is live");
   // The approval's stored record is as it was: the view lists it whole while it is live. (The
   // workspace keeps its grants in its object's key-value storage, which the harness cannot read.)
   expect((await view.describe()).grants).toEqual(stored);
-  // The owner's listing changed by their own grant, and by nothing else.
-  before = { ...before, grants: [expect.objectContaining({ source: "owner" })] };
+  // What the owner reads changed by their own grant, and by nothing else.
+  before = { ...before, grant: expect.objectContaining({ source: "owner" }) };
   await unseen("the owner's own grant");
   before = await seen();
 
@@ -998,7 +967,6 @@ it("shows a workspace's owner nothing of an approval's grant", async () => {
 
   // Once it is ended its record is in no listing, so what shows it untouched is what an admin
   // can still ask of it: it stays ended, and its steps in the log are the same three.
-  await probes("after the grant was ended");
   await ownCalls("after the grant was ended");
   expect(await codeOf(admin.endWorkspaceGrant(id, grantId, END_REASON))).toBe(notFound);
   expect(await grantRecords(id, request.id)).toEqual(steps);

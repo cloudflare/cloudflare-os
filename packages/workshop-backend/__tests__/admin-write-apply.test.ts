@@ -472,7 +472,9 @@ describe("what the workspace keeps of a write", () => {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REQUESTER_PROFILE: AiChatAuthorInfo = { type: "user", id: REQUESTER, name: "Rex Requester" };
-// The prefix of the keys the workspace stores its grants under.
+// The key the workspace stores its owner's grant under, and the prefix of those it stores the
+// admins' grants under.
+const OWNER_GRANT_KEY = "ownerAdminGrant";
 const GRANT_KEYS = "adminGrants:";
 
 // Sets impl.env as setEnv() does, with the level in force at "content": the cap and the admins'
@@ -505,18 +507,18 @@ function contentGrantOf(overrides: Partial<AdminContentGrantCall> = {}): AdminCo
   };
 }
 
-// The grants the workspace stores, in no particular order.
+// The admins' grants the workspace stores, in no particular order.
 function storedGrants(ws: Workspace): AdminAccessGrant[] {
   return [...ws.impl.storage.adminGrants.list()];
 }
 
 // Everything the workspace stores but its grants.
 function storedBesidesGrants(ws: Workspace): [string, unknown][] {
-  return stored(ws).filter(([key]) => !key.startsWith(GRANT_KEYS));
+  return stored(ws)
+      .filter(([key]) => key !== OWNER_GRANT_KEY && !key.startsWith(GRANT_KEYS));
 }
 
-// A stored grant given an hour ago and live for another, with `overrides`: an approval's unless
-// they say otherwise.
+// A stored approval's grant given an hour ago and live for another, with `overrides`.
 function putGrant(ws: Workspace, overrides: Partial<AdminAccessGrant> = {}): AdminAccessGrant {
   let grant: AdminAccessGrant = {
     id: crypto.randomUUID(), level: "content", source: "admins", scope: "workspace",
@@ -530,12 +532,23 @@ function putGrant(ws: Workspace, overrides: Partial<AdminAccessGrant> = {}): Adm
   return grant;
 }
 
-// A grant the workspace's owner gave, as it is stored.
+// The grant the workspace's owner gave, as it is stored: given an hour ago and live for another,
+// with `overrides`.
 function putOwnerGrant(ws: Workspace, overrides: Partial<AdminAccessGrant> = {}): AdminAccessGrant {
-  return putGrant(ws, {
-    source: "owner", grantedBy: namedUser(OWNER), requestedBy: undefined, requestId: undefined,
-    reason: undefined, ...overrides,
-  });
+  let grant: AdminAccessGrant = {
+    id: crypto.randomUUID(), level: "content", source: "owner", scope: "workspace",
+    grantedBy: namedUser(OWNER),
+    grantedAt: new Date(Date.now() - 60 * 60 * 1000),
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    ...overrides,
+  };
+  ws.impl.storage.ownerAdminGrant.put(grant);
+  return grant;
+}
+
+// The owner's grant as the workspace stores it.
+function ownerGrant(ws: Workspace): AdminAccessGrant | null {
+  return ws.impl.storage.ownerAdminGrant.get();
 }
 
 // The names of the calls made to any account from here on, in order.
@@ -623,7 +636,7 @@ describe("grantAdminContent", () => {
     let byId = new Map(storedGrants(ws).map(grant => [grant.id, grant]));
     expect(byId.get(replaced.id)).toStrictEqual(
         { ...replaced, revokedAt: expect.any(Date), revokedBy: { id: ADMIN, name: "Ada Admin" } });
-    expect(byId.get(owners.id)).toStrictEqual(owners);
+    expect(ownerGrant(ws)).toStrictEqual(owners);
     expect(byId.get(ended.id)).toStrictEqual(ended);
     expect(ws.impl.liveAdminGrants().map(grant => grant.id).toSorted())
         .toStrictEqual([grantId, owners.id].toSorted());
@@ -799,11 +812,11 @@ describe("grantAdminContent", () => {
     expect(storedGrants(ws)).toStrictEqual([]);
   }));
 
-  it("deletes the grants of either source that ended longer ago than the retention",
+  it("deletes the admins' grants that ended longer ago than the retention, and leaves the owner's",
       () => withContentWorkspace(async ws => {
     let longAgo = new Date(Date.now() - 2 * RETENTION * DAY_MS);
     putGrant(ws, { expiresAt: longAgo });
-    putOwnerGrant(ws, { revokedAt: longAgo, revokedBy: namedUser(OWNER) });
+    let owners = putOwnerGrant(ws, { revokedAt: longAgo, revokedBy: namedUser(OWNER) });
     let ranOut = putGrant(ws, { expiresAt: new Date(Date.now() - DAY_MS) });
 
     await ws.instance.grantAdminContent(contentGrantOf());
@@ -811,6 +824,7 @@ describe("grantAdminContent", () => {
     let [given] = ws.impl.liveAdminGrants();
     expect(storedGrants(ws).map(grant => grant.id).toSorted())
         .toStrictEqual([ranOut.id, given.id].toSorted());
+    expect(ownerGrant(ws)).toStrictEqual(owners);
     // A grant that ran out is recorded by nothing, and neither is its deletion.
     expect((await grantRecords(ws)).map(record => record.method))
         .toStrictEqual(["approveContentAccess"]);
@@ -985,24 +999,19 @@ describe("endAdminGrant", () => {
   it("ends a grant while the deployment's settings cannot be read, and leaves pruning to others",
       () => withContentWorkspace(async ws => {
     let longAgo = new Date(Date.now() - 2 * RETENTION * DAY_MS);
-    let old = [putGrant(ws, { expiresAt: longAgo }), putOwnerGrant(ws, { expiresAt: longAgo })];
+    let old = putGrant(ws, { expiresAt: longAgo });
+    let owners = putOwnerGrant(ws, { expiresAt: longAgo });
     let grant = putGrant(ws);
     setContentLevel(ws, { BLUEPRINTS: { get: async () => { throw new Error("KV is down"); } } });
 
     await ws.instance.endAdminGrant(ENDER, grant.id, END_REASON);
 
     expect(storedGrants(ws).map(kept => kept.id).toSorted())
-        .toStrictEqual([...old.map(each => each.id), grant.id].toSorted());
+        .toStrictEqual([old.id, grant.id].toSorted());
+    expect(ownerGrant(ws)).toStrictEqual(owners);
     expect(storedGrants(ws).find(kept => kept.id === grant.id)?.revokedAt).toBeInstanceOf(Date);
   }));
 });
-
-// What a grant method refuses a call with: its code and its message.
-function grantRefusal(call: Promise<unknown>): Promise<{ code?: string; message: string }> {
-  return call.then(
-      () => { throw new Error("Expected a refusal."); },
-      (err: Error) => ({ code: getAdminGrantErrorCode(err), message: err.message }));
-}
 
 describe("what the workspace's owner is shown of an approval's grant", () => {
   it("is nothing: no entry, event, grant or account call, while it is given, live and ended",
@@ -1020,17 +1029,13 @@ describe("what the workspace's owner is shown of an approval's grant", () => {
       let metadata = await client.getMetadata();
       expect(delivered).toStrictEqual([metadata]);
       let before = storedBesidesGrants(ws);
-      // What an id that names nothing is refused with.
-      let renewNothing = await grantRefusal(client.renewAdminAccess(crypto.randomUUID()));
-      let revokeNothing = await grantRefusal(client.revokeAdminAccess(crypto.randomUUID()));
-      expect(renewNothing.code).toBe(ADMIN_GRANT_ERROR_CODES.notFound);
       let calls = accountCalls(ws);
 
-      // Nothing the owner can read, call or subscribe to differs for the grant.
-      let unchanged = async (id: string) => {
-        expect(await client.listAdminGrants()).toStrictEqual([]);
-        expect(await grantRefusal(client.renewAdminAccess(id))).toStrictEqual(renewNothing);
-        expect(await grantRefusal(client.revokeAdminAccess(id))).toStrictEqual(revokeNothing);
+      // Nothing the owner can read, call or subscribe to differs for the grant: the owner has
+      // no grant to read or to end.
+      let unchanged = async () => {
+        expect(await client.getAdminGrant()).toBeNull();
+        await client.revokeAdminAccess();
         expect(await client.getMetadata()).toStrictEqual(metadata);
         expect((await client.listActions({ filter: "all" })).entries).toStrictEqual([]);
         expect(storedBesidesGrants(ws)).toStrictEqual(before);
@@ -1042,13 +1047,13 @@ describe("what the workspace's owner is shown of an approval's grant", () => {
 
       await ws.instance.grantAdminContent(contentGrantOf());
       let [given] = storedGrants(ws);
-      await unchanged(given.id);
+      await unchanged();
       // The owner's calls left the grant as it was stored, and live.
       expect(storedGrants(ws)).toStrictEqual([given]);
 
       await ws.instance.endAdminGrant(ENDER, given.id, END_REASON);
       let [ended] = storedGrants(ws);
-      await unchanged(given.id);
+      await unchanged();
       expect(storedGrants(ws)).toStrictEqual([ended]);
 
       // The only accounts asked are the two admins', each for its profile; the owner's own

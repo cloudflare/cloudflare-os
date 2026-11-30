@@ -5,7 +5,7 @@ import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, W
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, MAX_ADMIN_AUDIT_ARG_LENGTH,
-  MAX_ADMIN_GRANTS_LISTED, SNAPSHOT_SHARING_ERROR_CODES,
+  SNAPSHOT_SHARING_ERROR_CODES,
   createAccessConfirmationError, createAdminAccessError, createAdminGrantError,
   createSnapshotSharingError, getAccessConfirmationErrorCode,
   type AccessConfirmationErrorCode,
@@ -7701,13 +7701,13 @@ class OverseerImpl implements AgentHooks {
     this.#associateAction(caller, actionId);
   }
 
-  /** The stored grants that are live (isAdminGrantLive()), from either source, newest first.
-   * Synchronous, and it writes nothing. All of them: contentGrant() takes its first, and an
-   * admin view's describe() lists the "admins" ones before the owner's, MAX_ADMIN_GRANTS_LISTED
-   * in all. */
+  /** The stored grants that are live (isAdminGrantLive()), the owner's one and the admins',
+   * newest first. Synchronous, and it writes nothing. contentGrant() takes its first, and an
+   * admin view's describe() lists the "admins" ones before the owner's. */
   liveAdminGrants(): AdminAccessGrant[] {
     let now = Date.now();
-    return [...this.storage.adminGrants.list()]
+    let owners = this.storage.ownerAdminGrant.get();
+    return [...owners ? [owners] : [], ...this.storage.adminGrants.list()]
         .filter(grant => isAdminGrantLive(grant, now)).toSorted(newestAdminGrantFirst);
   }
 
@@ -7766,19 +7766,16 @@ class OverseerImpl implements AgentHooks {
   }
 
   /**
-   * Deletes the stored grants that isAdminGrantPrunable(), of `source` alone when one is given.
-   * Synchronous. The owner's methods pass "owner", so that no member call touches a record whose
-   * source is "admins".
+   * Deletes the admins' stored grants that isAdminGrantPrunable(). Synchronous. The owner's
+   * grant is not among them (see Overseer.getAdminGrant()), so no member call reaches this.
    *
    * `retentionDays` is the audit log's retention as the caller last read it, which can trail a
-   * change an admin has just made. That is good enough here: the stored record of an ended grant
-   * serves its owner's listing and the admins' view of the workspace, and nothing checks access
-   * against it. Only the grant methods prune, so a workspace nobody gives or ends a grant on
-   * again keeps its ended grants until it is deleted.
+   * change an admin has just made. That is good enough here: nothing checks access against the
+   * stored record of an ended grant. Only an approval's grant prunes, so a workspace no approval
+   * gives a grant on again keeps its ended ones until it is deleted.
    */
-  pruneAdminGrants(retentionDays: number, source?: AdminAccessGrant["source"]): void {
+  pruneAdminGrants(retentionDays: number): void {
     for (let grant of this.storage.adminGrants.list()) {
-      if (source !== undefined && grant.source !== source) continue;
       if (isAdminGrantPrunable(grant, retentionDays)) this.storage.adminGrants.delete(grant.id);
     }
   }
@@ -13563,14 +13560,12 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     if (grantedByRequest(impl, call.requestId)) {
       throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
     }
-    // One live admins' grant at a time, so that MAX_ADMIN_GRANTS_LISTED lists every one that
-    // lets content be read: the approver ends the one the record names. A grant an approval that
-    // raced this one gave is not ended, since no record names its end.
+    // One live admins' grant at a time: the approver ends the one the record names. A grant an
+    // approval that raced this one gave is not ended, since no record names its end.
     let stillLive = replaced && impl.storage.adminGrants.get(replaced.id);
     if (stillLive && isAdminGrantLive(stillLive)) {
       impl.storage.adminGrants.put({...stillLive, revokedAt: new Date(), revokedBy: namedUser(admin)});
     }
-    // Of either source: this is an admins' grant.
     impl.pruneAdminGrants(policy.retentionDays);
     impl.storage.adminGrants.put(newAdminGrant({
       id: grantId, source: "admins", scope: "workspace", grantedBy: admin,
@@ -14549,12 +14544,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     });
   }
 
-  // --- Grants for admin content reads ---
+  // --- The owner's grant for admin content reads ---
   //
-  // Each of the four methods is the owner's alone, sees only the grants the owner gave (see
-  // #ownerGrant()), and first deletes those of them that ended longer ago than the admin audit
-  // log keeps its records. None changes the workspace's metadata, raises an event, adds to the
-  // action log or writes an admin audit record: an owner's grant is the owner's own record.
+  // One record (storage.ownerAdminGrant), the owner's alone, as the account-wide grant is in
+  // their account. None of the three methods reads or writes a grant a second admin's approval
+  // gave, changes the workspace's metadata, raises an event, adds to the action log or writes an
+  // admin audit record: an owner's grant is the owner's own record.
 
   // Refuses anyone but the owner, then reads the deployment's policy.
   async #ownerGrantPolicy(): Promise<AdminAccessPolicy> {
@@ -14564,73 +14559,44 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return adminAccessPolicy(await readAdminConfig(this.impl.env), this.impl.env);
   }
 
-  // The grant `id` names among those the owner gave, for renewAdminAccess() and
-  // revokeAdminAccess(). The owner's methods never put, delete or return a record whose source
-  // is "admins": nothing a member can call may change because a second admin's approval gave a
-  // grant. So an id naming such a grant is refused by the same lookup and the same throw as an
-  // id naming nothing, and its owner cannot learn by probing that the grant exists.
-  #ownerGrant(id: string): AdminAccessGrant {
-    let grant = this.impl.storage.adminGrants.get(id);
-    if (grant?.source !== "owner") throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.notFound);
-    return grant;
+  // An ended grant kept for as long as the admin audit log keeps its records is deleted here.
+  async getAdminGrant(): Promise<AdminAccessGrant | null> {
+    let policy = await this.#ownerGrantPolicy();
+    if (!this.impl.ownerId) return null;
+    let grant = this.impl.storage.ownerAdminGrant.get();
+    if (!grant || !isAdminGrantPrunable(grant, policy.retentionDays)) return grant;
+    this.impl.storage.ownerAdminGrant.put(null);
+    return null;
   }
 
+  // A live grant is renewed under its id; an ended one is replaced by a fresh grant.
   async grantAdminAccess(): Promise<AdminAccessGrant> {
     let policy = await this.#ownerGrantPolicy();
     let owner = await this.#getClientProfile();
     // Nothing is awaited from here on: the workspace is still its owner's when the grant is put.
-    if (!this.impl.ownerId) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.notFound);
-    this.impl.pruneAdminGrants(policy.retentionDays, "owner");
+    if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
     if (policy.access !== "content") {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
     }
-    let grant = newAdminGrant({source: "owner", scope: "workspace", grantedBy: owner});
-    this.impl.storage.adminGrants.put(grant);
+    let stored = this.impl.storage.ownerAdminGrant.get();
+    let grant: AdminAccessGrant = stored && isAdminGrantLive(stored)
+        ? {...stored, expiresAt: new Date(Date.now() + ADMIN_GRANT_LIFETIME_SECONDS * 1000)}
+        : newAdminGrant({source: "owner", scope: "workspace", grantedBy: owner});
+    this.impl.storage.ownerAdminGrant.put(grant);
     return grant;
   }
 
-  async renewAdminAccess(grantId: string): Promise<AdminAccessGrant> {
-    let policy = await this.#ownerGrantPolicy();
-    if (!this.impl.ownerId) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.notFound);
-    this.impl.pruneAdminGrants(policy.retentionDays, "owner");
-    let grant = this.#ownerGrant(grantId);
-    if (!isAdminGrantLive(grant)) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.notFound);
-    if (policy.access !== "content") {
-      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
-    }
-    grant.expiresAt = new Date(Date.now() + ADMIN_GRANT_LIFETIME_SECONDS * 1000);
-    this.impl.storage.adminGrants.put(grant);
-    return grant;
-  }
-
-  // Reads neither the settings nor their retention, which other grant operations prune by: an
-  // owner's revoke depends on nothing that could fail it.
-  async revokeAdminAccess(grantId: string): Promise<void> {
+  // Reads no admin configuration: an owner's revoke depends on nothing that could fail it.
+  async revokeAdminAccess(): Promise<void> {
     if (!this.isOwner) {
       throw new Error("Only the workspace owner can give admins access to it.");
     }
     let owner = await this.#getClientProfile();
     if (!this.impl.ownerId) return;
-    let grant = this.#ownerGrant(grantId);
-    if (!isAdminGrantLive(grant)) return;
-    grant.revokedAt = new Date();
-    grant.revokedBy = namedUser(owner);
-    this.impl.storage.adminGrants.put(grant);
-  }
-
-  // The live ones come first, so that the owner sees a grant they can still end while there is
-  // one: the newest of them, when they alone pass the bound.
-  async listAdminGrants(): Promise<AdminAccessGrant[]> {
-    let policy = await this.#ownerGrantPolicy();
-    if (!this.impl.ownerId) return [];
-    this.impl.pruneAdminGrants(policy.retentionDays, "owner");
-    let now = Date.now();
-    let given = [...this.impl.storage.adminGrants.list()]
-        .filter(grant => grant.source === "owner").toSorted(newestAdminGrantFirst);
-    return [
-      ...given.filter(grant => isAdminGrantLive(grant, now)),
-      ...given.filter(grant => !isAdminGrantLive(grant, now)),
-    ].slice(0, MAX_ADMIN_GRANTS_LISTED);
+    let grant = this.impl.storage.ownerAdminGrant.get();
+    if (!grant || !isAdminGrantLive(grant)) return;
+    this.impl.storage.ownerAdminGrant.put(
+        {...grant, revokedAt: new Date(), revokedBy: namedUser(owner)});
   }
 
   async submitCodeChange(chatId: number, submission: CodeChangeSubmission)
@@ -16057,10 +16023,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
   async deleteSelf(): Promise<void> { this.#deny(); }
+  async getAdminGrant(): Promise<AdminAccessGrant | null> { this.#deny(); }
   async grantAdminAccess(): Promise<AdminAccessGrant> { this.#deny(); }
-  async renewAdminAccess(_grantId: string): Promise<AdminAccessGrant> { this.#deny(); }
-  async revokeAdminAccess(_grantId: string): Promise<void> { this.#deny(); }
-  async listAdminGrants(): Promise<AdminAccessGrant[]> { this.#deny(); }
+  async revokeAdminAccess(): Promise<void> { this.#deny(); }
   async createGadget(_title: string): Promise<RpcStub<GadgetClient>> { this.#deny(); }
   async submitCodeChange(_chatId: number, _submission: CodeChangeSubmission)
       : Promise<{generation: number, revision: number}> {
@@ -16407,15 +16372,12 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
             .map(record => workpieceSummary(record, content)),
         collaborators,
         access: this.#terms.access,
-        // Who may read content is metadata, so every view lists the grants. The list is bounded
-        // because an owner's grants are not, and the "admins" ones come first so that an owner's
-        // never crowd one out: only an admin can end it, and this is where an admin finds it.
-        // Each took a second admin's approval, so they are few: past the bound, the newest are
-        // listed.
+        // Who may read content is metadata, so every view lists the grants: the "admins" ones
+        // first, since only an admin can end one, and this is where an admin finds it.
         grants: [
           ...live.filter(grant => grant.source === "admins"),
           ...live.filter(grant => grant.source === "owner"),
-        ].slice(0, MAX_ADMIN_GRANTS_LISTED),
+        ],
         expiresAt: this.#terms.expiresAt,
       };
     }, description => description.workpieces.some(workpieceHoldsContent));

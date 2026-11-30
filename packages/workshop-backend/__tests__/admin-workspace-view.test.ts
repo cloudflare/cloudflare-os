@@ -16,7 +16,7 @@ import { RpcTarget } from "capnweb";
 import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS, ADMIN_WORKSPACE_METHODS,
   DEFAULT_ADMIN_COMMIT_LOG_DEPTH, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_COMMIT_LOG_DEPTH,
-  MAX_ADMIN_GRANTS_LISTED, getAdminAccessErrorCode,
+  getAdminAccessErrorCode,
   type AdminAccessGrant, type AdminAccessRecord, type AdminAutoApproval,
   type AdminChatState, type AdminFileContent,
   type AdminObserver, type AdminPendingChange, type AdminWorkspaceAccess,
@@ -594,13 +594,36 @@ function openForContent(ws: Workspace, overrides: Partial<AdminWorkspaceViewTerm
   return open(ws, { access: "content", ...overrides });
 }
 
-// A live grant the owner gave on this workspace, put in its storage.
+// The owner's grant on this workspace, live unless `overrides` end it, put in its storage.
 function putGrant(ws: Workspace, overrides: Partial<AdminAccessGrant> = {}): AdminAccessGrant {
   let grant = {
     ...newAdminGrant({ source: "owner", scope: "workspace", grantedBy: OWNER }), ...overrides,
   };
+  ws.impl.storage.ownerAdminGrant.put(grant);
+  return grant;
+}
+
+// A grant a second admin's approval gave on this workspace, live unless `overrides` end it, put
+// in its storage.
+function putApprovalGrant(
+    ws: Workspace, overrides: Partial<AdminAccessGrant> = {}): AdminAccessGrant {
+  let grant = {
+    ...newAdminGrant({
+      source: "admins", scope: "workspace", grantedBy: { id: "grace@example.test", name: "Grace" },
+      requestedBy: ADMIN, requestId: `request-${crypto.randomUUID()}`, reason: REASON,
+    }),
+    ...overrides,
+  };
   ws.impl.storage.adminGrants.put(grant);
   return grant;
+}
+
+// Deletes every grant the workspace stores.
+function dropGrants(ws: Workspace): void {
+  ws.impl.storage.ownerAdminGrant.put(null);
+  for (let grant of ws.impl.storage.adminGrants.list()) {
+    ws.impl.storage.adminGrants.delete(grant.id);
+  }
 }
 
 // A live account-wide grant, as the owner's account answers with it.
@@ -612,7 +635,8 @@ function accountGrant(overrides: Partial<AdminAccessGrant> = {}): AdminAccessGra
 
 // The keys the workspace stores its grants under.
 function grantKeys(ws: Workspace): string[] {
-  return storageKeys(ws).filter(key => key.startsWith("adminGrants:"));
+  return storageKeys(ws)
+      .filter(key => key === "ownerAdminGrant" || key.startsWith("adminGrants:"));
 }
 
 // The methods whose answer holds content under a grant, and those that answer with metadata
@@ -1180,11 +1204,7 @@ describe("a live view's checks", () => {
     // comes before these checks, with a live grant in the workspace or with none.
     let ownerId = ws.impl.ownerId;
     for (let grant of [putGrant(ws), undefined]) {
-      if (!grant) {
-        for (let stored of ws.impl.storage.adminGrants.list()) {
-          ws.impl.storage.adminGrants.delete(stored.id);
-        }
-      }
+      if (!grant) dropGrants(ws);
       await expectRefused(
           [shortLived, shortLivedForContent], ADMIN_ACCESS_ERROR_CODES.viewExpired);
 
@@ -2199,14 +2219,14 @@ describe("a content view", () => {
       () => withWorkspace(async ws => {
     seedTurn(ws);
     allowContent(ws);
-    let grant = putGrant(ws);
+    putGrant(ws);
     ws.account.answer = () => accountGrant();
     let view = await open(ws);
     let answered = JSON.stringify(await everyAnswer(ws, view));
     for (let sentinel of Object.values(WITHHELD)) expect(answered, sentinel).not.toContain(sentinel);
 
     // Nor does it ask the owner's account when the workspace holds no grant of its own.
-    ws.impl.storage.adminGrants.delete(grant.id);
+    dropGrants(ws);
     await mixedAnswers(ws, view);
     expect(ws.account.asked).toStrictEqual([]);
     for (let record of await deploymentRecords(ws)) {
@@ -2246,12 +2266,12 @@ describe("a content view", () => {
     let view = await openForContent(ws);
     let revoked = putGrant(ws);
     expect((await seededChat(view)).queuedSteers).toBeDefined();
-    ws.impl.storage.adminGrants.put({ ...revoked, revokedAt: new Date(), revokedBy: OWNER });
+    putGrant(ws, { ...revoked, revokedAt: new Date(), revokedBy: OWNER });
     expect(await seededChat(view)).not.toHaveProperty("queuedSteers");
 
     let expired = putGrant(ws);
     expect((await seededChat(view)).queuedSteers).toBeDefined();
-    ws.impl.storage.adminGrants.put({ ...expired, expiresAt: new Date(Date.now() - 1) });
+    putGrant(ws, { ...expired, expiresAt: new Date(Date.now() - 1) });
     expect(await seededChat(view)).not.toHaveProperty("queuedSteers");
 
     expect((await deploymentRecords(ws)).slice(1).map(r => [r.exposed, r.grantId]))
@@ -2375,10 +2395,11 @@ describe("the owner's account-wide grant", () => {
     expect(await readsContent(view)).toBe(true);
     expect(ws.account.asked).toStrictEqual([OWNER_USER_ID]);
 
-    // The workspace stores no grant: neither its admins' listing nor its owner's holds one.
+    // The workspace stores no grant: neither its admins' listing nor its owner's own grant
+    // holds one.
     expect(grantKeys(ws)).toStrictEqual([]);
     expect((await view.describe()).grants).toStrictEqual([]);
-    expect(await asOwner(ws, client => client.listAdminGrants())).toStrictEqual([]);
+    expect(await asOwner(ws, client => client.getAdminGrant())).toBeNull();
     expect((await deploymentRecords(ws)).slice(1).map(r => [r.method, r.exposed, r.grantId]))
         .toStrictEqual([
           ["listChats", "content", grant.id], ["listChats", "content", grant.id],
@@ -2609,40 +2630,36 @@ describe("the owner's account-wide grant", () => {
 // grants have an order.
 function grantGiven(ws: Workspace, minutesAgo: number, source: "owner" | "admins" = "owner") {
   let grantedAt = new Date(Date.now() - minutesAgo * 60_000);
-  return putGrant(ws, source === "owner" ? { grantedAt } : {
-    ...newAdminGrant({
-      source: "admins", scope: "workspace", grantedBy: { id: "grace@example.test", name: "Grace" },
-      requestedBy: ADMIN, requestId: `request-${minutesAgo}`, reason: REASON,
-    }),
-    grantedAt,
-  });
+  return source === "owner" ? putGrant(ws, { grantedAt }) : putApprovalGrant(ws, { grantedAt });
 }
 
 describe("the grants a view lists", () => {
-  it("are the newest of the live ones, bounded, on a view opened for metadata too",
-      () => withWorkspace(async ws => {
+  it("are the live ones, on a view opened for metadata too", () => withWorkspace(async ws => {
     allowContent(ws);
-    let grants = Array.from({ length: 30 }, (_, i) => grantGiven(ws, i));
-    putGrant(ws, { revokedAt: new Date(), revokedBy: OWNER });
-    putGrant(ws, { expiresAt: new Date(Date.now() - 1) });
+    let approved = grantGiven(ws, 10, "admins");
+    let owner = grantGiven(ws, 5);
+    putApprovalGrant(ws, { revokedAt: new Date(), revokedBy: OWNER });
+    putApprovalGrant(ws, { expiresAt: new Date(Date.now() - 1) });
 
     let listed = (await (await open(ws)).describe()).grants;
-    expect(listed).toStrictEqual(grants.slice(0, MAX_ADMIN_GRANTS_LISTED));
-    expect(MAX_ADMIN_GRANTS_LISTED).toBe(20);
+    expect(listed).toStrictEqual([approved, owner]);
 
-    // Any live one lets content be read, listed or not.
+    // A content call runs under the newest.
     let view = await openForContent(ws);
     expect(await readsContent(view)).toBe(true);
-    expect((await deploymentRecords(ws)).at(-1)).toMatchObject({ grantId: grants[0].id });
+    expect((await deploymentRecords(ws)).at(-1)).toMatchObject({ grantId: owner.id });
     expect((await view.describe()).grants).toStrictEqual(listed);
+
+    // The owner's is no longer listed once it has ended.
+    putGrant(ws, { ...owner, revokedAt: new Date(), revokedBy: OWNER });
+    expect((await view.describe()).grants).toStrictEqual([approved]);
   }));
 
-  it("hold a grant only an admin can end ahead of every owner grant, however old it is",
+  it("hold a grant only an admin can end ahead of the owner's, however old it is",
       () => withWorkspace(async ws => {
-    let owners = Array.from({ length: 20 }, (_, i) => grantGiven(ws, i));
+    let owner = grantGiven(ws, 0);
     let approved = grantGiven(ws, 600, "admins");
-    expect((await (await open(ws)).describe()).grants)
-        .toStrictEqual([approved, ...owners.slice(0, MAX_ADMIN_GRANTS_LISTED - 1)]);
+    expect((await (await open(ws)).describe()).grants).toStrictEqual([approved, owner]);
   }));
 
   it("order the admins' grants newest first, then the owner's", () => withWorkspace(async ws => {
@@ -2652,7 +2669,8 @@ describe("the grants a view lists", () => {
     expect((await (await open(ws)).describe()).grants).toStrictEqual([newer, older, owner]);
   }));
 
-  it("stay small whatever the owner's name", () => withWorkspace(async ws => {
+  it("hold one owner grant however often it is given, small whatever the owner's name",
+      () => withWorkspace(async ws => {
     let name = "n".repeat(1_000_000);
     initForOwnerSession(ws, { ...OWNER, name });
     allowContent(ws);
@@ -2661,11 +2679,9 @@ describe("the grants a view lists", () => {
     });
 
     let description = await (await open(ws)).describe();
-    expect(description.grants).toHaveLength(MAX_ADMIN_GRANTS_LISTED);
-    for (let grant of description.grants) {
-      expect(grant.grantedBy).toStrictEqual(
-          { id: OWNER.id, name: `${"n".repeat(MAX_ADMIN_AUDIT_ARG_LENGTH - 1)}…` });
-    }
+    expect(description.grants).toHaveLength(1);
+    expect(description.grants[0].grantedBy).toStrictEqual(
+        { id: OWNER.id, name: `${"n".repeat(MAX_ADMIN_AUDIT_ARG_LENGTH - 1)}…` });
     expect(JSON.stringify(description.grants).length).toBeLessThan(64 * 1024);
     // The description holds the name once, in the owner's profile, and not once a grant.
     expect(description.owner.name).toBe(name);
@@ -2797,7 +2813,7 @@ describe("a content read", () => {
     allowContent(ws);
     // Grants that have ended are not live.
     putGrant(ws, { revokedAt: new Date(), revokedBy: OWNER });
-    putGrant(ws, { expiresAt: new Date(Date.now() - 1) });
+    putApprovalGrant(ws, { expiresAt: new Date(Date.now() - 1) });
     let view = await openForContent(ws);
     let reads = watchReads(ws);
 
@@ -2871,9 +2887,7 @@ describe("a content read", () => {
       await expect(contentReads(ws, view)[method](), method).rejects.toThrow("audit store down");
     }
     // A refusal whose record cannot be written fails the same way, never as the refusal.
-    for (let grant of ws.impl.storage.adminGrants.list()) {
-      ws.impl.storage.adminGrants.delete(grant.id);
-    }
+    dropGrants(ws);
     for (let method of CONTENT_METHODS) {
       await expect(contentReads(ws, view)[method](), method).rejects.toThrow("audit store down");
     }
@@ -3012,8 +3026,9 @@ describe("content reads under a grant", () => {
 
     expect(grantKeys(ws)).toStrictEqual([]);
     expect([...ws.impl.storage.adminGrants.list()]).toStrictEqual([]);
+    expect(ws.impl.storage.ownerAdminGrant.get()).toBeNull();
     expect((await view.describe()).grants).toStrictEqual([]);
-    expect(await asOwner(ws, client => client.listAdminGrants())).toStrictEqual([]);
+    expect(await asOwner(ws, client => client.getAdminGrant())).toBeNull();
   }));
 
   it("end on the very next call once the grant is revoked, while a stream already returned " +
@@ -3029,7 +3044,7 @@ describe("content reads under a grant", () => {
     let view = await openForContent(ws);
 
     let stream = await view.readChatAttachment(CHAT_ID, LARGE_ATTACHMENT_ID);
-    impl.storage.adminGrants.put({ ...grant, revokedAt: new Date(), revokedBy: OWNER });
+    putGrant(ws, { ...grant, revokedAt: new Date(), revokedBy: OWNER });
     for (let method of CONTENT_METHODS) {
       expect(await codeOf(contentReads(ws, view)[method]()), method)
           .toBe(ADMIN_ACCESS_ERROR_CODES.grantRequired);

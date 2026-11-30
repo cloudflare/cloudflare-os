@@ -1488,6 +1488,11 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // collaborators (enforced by SharingManager).
       ownerInvitesOnly: singleton(false),
 
+      // The one grant this workspace's owner gave deployment admins to read its content: the
+      // live one, or the last one until it is pruned or the next replaces it; null when none
+      // was given. The owner's account-wide grant is kept in their account, never here.
+      ownerAdminGrant: <AdminAccessGrant | null>null,
+
       // A random string, created on the workspace's first agent turn, that leads the
       // project-specific part of the agent's system prompt, so nobody without that prompt can
       // probe a shared prompt cache for it (see runAgentPass).
@@ -1724,13 +1729,11 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         primaryKey: (r) => `${r.gatekeeperId}:${r.actionKind.tag}`,
       }),
 
-      // The grants that let deployment admins read this workspace's content (see
-      // AdminAccessGrant), live and ended, by id: those its owner gave on it, and those a second
-      // admin's approval gave. The owner's account-wide grant is kept in their account, never
-      // here. No member-facing path writes, deletes or returns a record whose `source` is
-      // "admins": nothing a member can call may change because an approval gave a grant. The
-      // collection needs no storage version: a workspace that never held a grant reads it as
-      // empty.
+      // The grants a second admin's approval gave deployment admins to read this workspace's
+      // content (see AdminAccessGrant), live and ended, by id. The owner's own grant is
+      // `ownerAdminGrant`. No member-facing path writes, deletes or returns a record here:
+      // nothing a member can call may change because an approval gave a grant. The collection
+      // needs no storage version: a workspace that never held a grant reads it as empty.
       adminGrants: collection<AdminAccessGrant>()({
         primaryKey: "id",
       }),

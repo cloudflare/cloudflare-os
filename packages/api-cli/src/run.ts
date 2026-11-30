@@ -974,13 +974,15 @@ function shellLine(tokens: string[]): string {
 
 /**
  * A command of `node` to show as the way to finish a chain on it: one that reads a value and takes
- * no arguments (`get-metadata`), since whoever is told it may well run it as it is. None when the
- * names promise no such read.
+ * no arguments, since whoever is told it may well run it as it is. `get-metadata` where `node` has
+ * it, which anyone holding the capability may call; else the first such read by name. None when
+ * the names promise no such read.
  */
 function exampleCommand(table: ApiTable, node: string): string | undefined {
-  return Object.entries(table.nodes[node].commands).find(([name, command]) => /^(get|list)-/.test(name) &&
+  const reads = Object.entries(table.nodes[node].commands).filter(([name, command]) => /^(get|list)-/.test(name) &&
     positionalArgs(command).length === 0 && command.returns.kind === "value" &&
-    !command.args.some((arg) => arg.encoding === "callback" || arg.encoding === "function"))?.[0];
+    !command.args.some((arg) => arg.encoding === "callback" || arg.encoding === "function")).map(([name]) => name);
+  return reads.find((name) => name === "get-metadata") ?? reads[0];
 }
 
 /**
