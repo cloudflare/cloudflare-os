@@ -186,7 +186,9 @@ shaped as the matching `Overseer` reads are where there is one:
   workspace's storage and who has it open. Its `sessions` count what collaborators hold on the
   workspace, by role: holds, not people, and never the owner's sessions or an admin view.
   `describe()` also says what the view was opened for (`access`) and lists the live grants the
-  workspace stores (`grants`, see [Grants](#grants)).
+  workspace stores (`grants`, see [Grants](#grants)): the admins' first, then the owner's one.
+  The account-wide grant is not among them, since the workspace asks for it only when a call
+  needs content.
 - **Chats**: `listChats()`, `getChatState()` and `listChatAttachments()`. `getChatState()` is the
   state behind a chat that looks stuck: the agent turn recorded for it, running or paused, when its
   newest entry was written, the calls queued for its agent, and the actions it submitted that still
@@ -558,9 +560,9 @@ An `AdminAccessGrant` holds:
 | `grantedAt`, `expiresAt` | When it was given, and when it stops being live unless ended sooner: 72 hours after it was given or last renewed. |
 | `revokedAt`, `revokedBy` | When it was ended early and by whom. Set once, never cleared. |
 
-A workspace's grants are a collection of its own storage (`adminGrants`, by id). The account-wide
-grant is one value in its owner's account. A workspace can hold several live grants, and a content
-call needs any one.
+A workspace keeps its owner's grant as one value of its own storage (`ownerAdminGrant`), and the
+grants approvals gave as a collection beside it (`adminGrants`, by id). The account-wide grant is
+one value in its owner's account. A content call needs any one live grant.
 
 **One rule says whether a grant is live** (`isAdminGrantLive()`): its level is `"content"`, it is
 not revoked, and the time is before its end. It fails closed: a record whose end is not a valid
@@ -575,33 +577,35 @@ returns to `"content"` reads again (see [Access levels and their bounds](#access
 `namedUser()`), each at most 256 characters, never a profile: a longer name is cut and marked, and
 a longer id is kept as the audit log keeps an owner's, as its start and a digest of the whole.
 
-**An ended grant is kept at least as long as the audit log keeps its records**, and deleted when
-its workspace or account next handles grants of that source after that (`isAdminGrantPrunable()`):
-the owner's methods delete the owner's, and the admins' grant writes delete either kind, except
-that ending a grant, the owner's revoke or an admin's `endWorkspaceGrant()`, reads no retention
-and deletes nothing, so that nothing it depends on can stop it. Nothing else prunes, so a
-workspace nobody gives, renews or lists a grant on again keeps its ended grants until it is
-deleted. The account-wide grant is the one exception to "at least": the account keeps one
-record, so an ended one is kept only until its owner gives the next, which replaces it whatever
-its age. Every grant of a workspace is deleted with it.
+**An ended grant is kept at least as long as the audit log keeps its records**
+(`isAdminGrantPrunable()`). An approval's ended grants are deleted when an approval next gives a
+grant on the workspace after that. Ending one with `endWorkspaceGrant()` reads no retention and
+deletes nothing, so that nothing it depends on can stop it, and nothing else prunes them: a
+workspace no approval gives a grant on again keeps its ended ones until it is deleted. An owner's
+grant, on a workspace or account-wide, is one record: an ended one is deleted when its owner next
+reads it after that, and it is the one exception to "at least", since the owner's next grant
+replaces it whatever its age. Every grant of a workspace is deleted with it.
 
 ### The owner's grant
 
-Only the workspace's owner grants. Four methods on `Overseer`, refused for anyone else as
+Only the workspace's owner grants. Three methods on `Overseer`, refused for anyone else as
 `deleteSelf()` is and denied in a `use` session:
 
-- `grantAdminAccess()` stores a grant for 72 hours and returns it;
-- `renewAdminAccess(grantId)` moves a live grant's end to 72 hours from now, any number of times;
-- `revokeAdminAccess(grantId)` ends it, and works whatever the deployment's level;
-- `listAdminGrants()` lists the owner's grants, live and recently ended.
+- `grantAdminAccess()` gives the grant for 72 hours and returns it, or moves the live one's end
+  to 72 hours from now, any number of times;
+- `revokeAdminAccess()` ends it, and works whatever the deployment's level. It changes nothing
+  when there is no live one;
+- `getAdminGrant()` returns it: the live one, or the last one while it is still kept, else null.
 
-A collaborator cannot grant. Giving and renewing are refused `contentOff` while the level in force
-is below `"content"`.
+A workspace keeps one owner's grant, as the account does (see
+[The account-wide grant](#the-account-wide-grant)): a renewal keeps its id, and a grant given
+after it ended is a new one that replaces the ended record. A collaborator cannot grant. Giving
+and renewing are refused `contentOff` while the level in force is below `"content"`.
 
-**The four methods see only the owner's own grants.** They never write, delete or return a grant
-whose source is `"admins"`: such a grant is absent from `listAdminGrants()`, and renewing or
-ending its id is refused `notFound` by the same lookup and the same throw as an id that names
-nothing, so an owner cannot learn by probing that one exists (see
+**The three methods read and write only the owner's own record.** They take no id, and a grant
+whose source is `"admins"` is stored apart from it: none of them reads, writes, deletes or
+returns one, and each answers the same whether or not one exists, so an owner cannot learn by
+probing that one does (see
 [Who sees a write in the workspace](#who-sees-a-write-in-the-workspace)).
 
 ### The account-wide grant
@@ -740,11 +744,12 @@ gives:
 - nothing is entered in the action log, and no event is raised to the workspace's sessions, no
   notification and no unread count, by the approval or by an admin's ending of its grant;
 - the grant is absent from every member-facing method. The owner's grant methods never write,
-  delete or return an approval's grant and append nothing because one exists: it is not in
-  `listAdminGrants()`, and `renewAdminAccess()` and `revokeAdminAccess()` on its id are refused
-  exactly as an unknown id is, so the owner cannot learn by probing that it exists;
+  delete or return an approval's grant and append nothing because one exists: `getAdminGrant()`
+  answers with the owner's own grant or null, `grantAdminAccess()` gives or renews the owner's
+  own, and `revokeAdminAccess()` ends the owner's own or nothing, so the owner cannot learn by
+  probing that it exists;
 - nothing a member can call, see or subscribe to changes because such a grant exists or because
-  content was read, under any grant. An owner's own grant is theirs to list and to end, and the
+  content was read, under any grant. An owner's own grant is theirs to read and to end, and the
   reads made under it are in the admins' audit log, not in the workspace;
 - one thing is not hidden: an admin's call starts an idle workspace's Durable Object as any
   call does, and a chat subscriber is sent the time that instance started
@@ -768,20 +773,6 @@ often an owner grants or renews. Admins learn of an owner's grant where they wor
 What admins do about a grant is recorded, as grant records: a request to read content without
 the owner, its denial, its approval and an admin's ending of its grant; and every call made under
 any grant is an access record that names it.
-
-### What the listings return
-
-An owner gives grants without limit and a display name has no bound of its own, so the answers
-are bounded, not the owner: each listing returns at most `MAX_ADMIN_GRANTS_LISTED` (20).
-
-- `listAdminGrants()` puts the owner's live grants first, newest first, then the ended ones still
-  kept, so that while a grant the owner can still end exists, one is listed. An owner with more
-  than 20 live grants is shown the newest 20; ending one makes room for the next.
-- `describe().grants` lists live grants only: the one a second admin approved first, then the
-  owner's newest, so that the owner's grants never crowd out the one kind of grant only an admin
-  can end. The owner's listing is not the whole set once it holds 20.
-  The account-wide grant is not among them, since the workspace asks for it only when a call
-  needs content.
 
 ## Writes
 
@@ -920,8 +911,8 @@ admin can read; choosing Content alone is refused while the cap is below it.
 
 Below `"content"`:
 
-- `grantAdminAccess()`, `renewAdminAccess()` and the account-wide grant are refused
-  (`contentOff`);
+- `grantAdminAccess()` and `grantAccountAdminAccess()` are refused (`contentOff`), to give a
+  grant and to renew one;
 - no content access can be requested or approved (`contentOff`);
 - a view cannot be opened for content (`contentOff`);
 - a grant that is already live reads nothing until the level is `"content"` again: the level is
@@ -1336,12 +1327,12 @@ Expected refusals carry a code from `ADMIN_ACCESS_ERROR_CODES` (read with
 | `ADMIN_CONTENT_NOT_REQUESTED` | A content read on a view opened for metadata. Inspect again, asking for content. |
 | `ADMIN_GRANT_REQUIRED` | A content read with no live grant for the workspace: its owner can give one, or a second admin can approve a request for one. |
 
-The grant methods refuse with a code from `ADMIN_GRANT_ERROR_CODES` (read with
+The admins' grant methods refuse with a code from `ADMIN_GRANT_ERROR_CODES` (read with
 `getAdminGrantErrorCode()`):
 
 | Code | When |
 | --- | --- |
-| `ADMIN_GRANT_NOT_FOUND` | `renewAdminAccess()` for an id that names no live grant of the owner's on the workspace; `revokeAdminAccess()` for one that names no grant of the owner's there; `endWorkspaceGrant()` for one that names no live grant with source `"admins"`. An approval's grant is not the owner's, and an owner's is not an admin's to end. |
+| `ADMIN_GRANT_NOT_FOUND` | `endWorkspaceGrant()` for an id that names no live grant with source `"admins"` on the workspace. An owner's grant is not an admin's to end. |
 | `ADMIN_GRANT_REQUEST_NOT_FOUND` | No content access request has that id. A request is forgotten a day after it is resolved. |
 | `ADMIN_GRANT_REQUEST_NOT_PENDING` | The request was approved, denied or has expired, or the workspace already gave its grant. |
 | `ADMIN_GRANT_REQUEST_PENDING` | A request for the same workspace is pending. |
@@ -1466,11 +1457,12 @@ Grants and content reads add these, in the same directory:
   it, not once revoked, not with an end that is not a valid time, not at another level), what
   counts as a live account-wide answer, a fresh grant keeping an id and a bounded name of its
   giver and nothing else of a profile, and when an ended grant can be deleted.
-- `admin-owner-grants.test.ts`: the owner's four methods on a real workspace. Who may call them;
-  giving, renewing any number of times and ending; each refused below `"content"` except ending
-  and listing; the listing's order and bound; ended grants deleted after the retention; no admin
-  audit record and nothing else of the workspace written; an approval's grant never touched,
-  listed or revealed; and a workspace deleted meanwhile.
+- `admin-owner-grants.test.ts`: the owner's three methods on a real workspace. Who may call them;
+  giving, renewing under the same id any number of times and ending; a grant given after an end
+  taking a new id and the ended record's place; giving refused below `"content"` while ending and
+  reading still work; an ended grant deleted after the retention; no admin audit record and
+  nothing else of the workspace written; an approval's grant never read, changed or revealed;
+  and a workspace deleted meanwhile.
 - `admin-account-grant.test.ts`: the account-wide grant. One record, renewed under its id without
   a bound, replaced once ended; refused below `"content"` while ending still works; what a
   workspace is answered; and no admin audit record.
@@ -1528,11 +1520,12 @@ Integration suites, in `packages/integration-tests/__tests__/`:
   while `ADMIN_WORKSPACE_WRITES` is unset and after a redeploy that sets it to `true`, and
   Content chosen only once a redeploy raises the cap to it.
 - `workshop-admin-grants.test.ts`: grants and content reads end to end. Only a workspace's owner
-  giving, renewing, listing and ending a grant, none of it in the audit log; answers about the
-  grants of an owner with a very long name staying bounded; content read only through a view
-  opened for it, under a live grant, each read recorded with the grant's id; a mixed method
-  answering as metadata without a grant and with content under one; the account-wide grant, never
-  copied into a workspace, and reads under it stopping within a minute of its revocation; a chat
+  giving, renewing, reading and ending its grant, none of it in the audit log; one grant, with a
+  bounded name, kept for an owner with a very long name who gives it often; content read only
+  through a view opened for it, under a live grant, each read recorded with the grant's id; a
+  mixed method answering as metadata without a grant and with content under one; the
+  account-wide grant, never copied into a workspace, and reads under it stopping within a
+  minute of its revocation; a chat
   page with no inline image and the image's bytes as a stream; a grant given by a second admin's
   approval of another admin's request, which only an admin ends; a request denied, withdrawn and
   refused below level content; an approved and a denied request listed by `pending` only while
