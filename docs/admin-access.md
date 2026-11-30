@@ -500,8 +500,11 @@ not list it among what a recipient must pass. A blueprint leaves it out, a spawn
 it included.
 
 **What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
-carry `via: "gatekeeper"` and the owner as the admin. They do not say which workspace or chat the
-call came from. Listings of users and workspaces, settings and the audit log itself leave no audit
+carry `via: "gatekeeper"`, the owner as the admin, and a reason the Workshop writes, naming the
+workspace that holds the connection (`auditReason()`). The agent's own reason, and anything else it
+writes, stays in that workspace's observations: the log is every admin's to read, and the
+agent's text could carry what the workspace has read. For the same reason a view's commit
+arguments must be commit ids. The records do not say which chat the call came from. Listings of users and workspaces, settings and the audit log itself leave no audit
 record, as for any admin: their only trace is the observation in the activity of the workspace
 that called.
 
