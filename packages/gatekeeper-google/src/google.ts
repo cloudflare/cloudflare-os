@@ -307,9 +307,10 @@ type AccountSubject = { credentialsId: string; subject: string };
 // the key goes when a token mints again or other credentials are installed.
 const REFRESH_TOKEN_DEAD_KEY = "refreshTokenDead";
 
-// Storage key set while a disconnect is under way, with an alarm that finishes it should the object
-// be evicted part way: once its holder has let go of the grant, an account left connected would
-// no longer count as one, and another connection's disconnect could revoke the grant under it.
+// Storage key holding, while a disconnect is under way, the `credentialsId` of the credentials it
+// disconnects, with an alarm that finishes it should the object be evicted part way. Those
+// credentials serve nothing from then on: once the holder has let go of the grant, they no longer
+// count as holding it, and another connection's disconnect could revoke it under them.
 const DISCONNECTING_KEY = "disconnecting";
 
 // How long after a disconnect began its alarm finishes it: longer than a disconnect takes, which
@@ -737,6 +738,12 @@ export class UserAccount extends DurableObject<Env> {
   // its credentials afresh, and revoking deletes the name with everything else, so no load that
   // started under earlier credentials can find the same name when it finishes. Credentials
   // installed before names existed are named on first use.
+  /** Whether a disconnect of the credentials installed now is under way, or was interrupted. */
+  #disconnecting(): boolean {
+    let disconnecting = this.ctx.storage.kv.get<string>(DISCONNECTING_KEY);
+    return disconnecting !== undefined && disconnecting === this.#credentialsId();
+  }
+
   #credentialsId(): string | undefined {
     let kv = this.ctx.storage.kv;
     if (!kv.get<string>("refreshToken")) return undefined;
@@ -1466,8 +1473,9 @@ export class UserAccount extends DurableObject<Env> {
       throw new Error("The Google Gatekeeper is not configured.");
     }
 
-    // Checked before the cached access token, so a disconnected account serves nothing.
-    if (!this.ctx.storage.kv.get<string>("refreshToken")) {
+    // Checked before the cached access token, so a disconnected account serves nothing, nor one
+    // being disconnected.
+    if (!this.ctx.storage.kv.get<string>("refreshToken") || this.#disconnecting()) {
       throw new Error(DISCONNECTED_ACCOUNT_MESSAGE);
     }
 
@@ -1636,11 +1644,14 @@ export class UserAccount extends DurableObject<Env> {
 
   async alarm(_alarmInfo?: AlarmInvocationInfo): Promise<void> {
     await this.#credentials.run(async () => {
-      // A disconnect the object was evicted during, finished as it began.
-      if (this.ctx.storage.kv.get(DISCONNECTING_KEY) !== undefined) {
+      // A disconnect the object was evicted during, finished as it began; unless a reconnect has
+      // replaced the credentials it was disconnecting, which it leaves alone. A reconnect never
+      // revokes the credentials it replaces, and revoking them could end the grant it holds.
+      if (this.#disconnecting()) {
         await this.#disconnect();
         return;
       }
+      this.ctx.storage.kv.delete(DISCONNECTING_KEY);
       let pending = this.ctx.storage.kv.get<PendingRevocation>(PENDING_REVOCATION_KEY);
       if (pending !== undefined) {
         await this.#retryRevocation(pending);
@@ -1679,7 +1690,7 @@ export class UserAccount extends DurableObject<Env> {
     if (refreshToken) {
       // Before the holder lets go of the grant, so that an eviction from here on still ends in a
       // disconnect: the alarm finishes it, and the deletion below ends the alarm.
-      this.ctx.storage.kv.put(DISCONNECTING_KEY, true);
+      this.ctx.storage.kv.put(DISCONNECTING_KEY, this.#credentialsId());
       this.ctx.storage.setAlarm(Date.now() + DISCONNECT_RECOVERY_MS);
       let release = await this.#releaseGrant(refreshToken);
       // Read after the release, which may have refreshed the token and so learned its client.

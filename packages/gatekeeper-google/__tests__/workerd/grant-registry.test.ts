@@ -463,6 +463,8 @@ describe("Google grants shared by several connections", () => {
     expect(await disconnecting).toBe("interrupted");
     google.revocationHeld = false;
     expect(await first.stored("refreshToken")).toBe("refresh-first");
+    // No longer a holder, it serves nothing, as it will not once the alarm finishes the disconnect.
+    await expect(first.refresh()).rejects.toThrow(/has been disconnected/);
 
     const second = await connection(google, "second", ada);
     expect(await first.alarm()).toBe(true);
@@ -472,6 +474,30 @@ describe("Google grants shared by several connections", () => {
     expect(await second.refresh()).toBe("access-second");
     await second.disconnect();
     expect(google.revoked).toEqual(["refresh-second"]);
+  });
+
+  // The Workshop keeps a connection whose disconnect was interrupted, and its user can reconnect it
+  // before the alarm: the credentials that reconnect installed are not the ones to disconnect.
+  it("leaves alone a reconnect made after a disconnect the account was evicted during", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const google = fakeGoogle();
+    const {ada, grace} = googleAccounts();
+    const first = await connection(google, "first", ada);
+    google.revocationHeld = true;
+    const disconnecting = first.disconnect().then(() => "done", () => "interrupted");
+    await vi.waitFor(() => expect(google.revocationsWaiting).toBe(1));
+    await abortAllDurableObjects();
+    expect(await disconnecting).toBe("interrupted");
+    google.revocationHeld = false;
+
+    await reconnect(google, first, "again", grace);
+    expect(await first.refresh()).toBe("access-again");
+    await first.alarm();
+    expect(google.revoked).toEqual([]);
+    expect(await first.stored("refreshToken")).toBe("refresh-again");
+    expect(await first.stored("disconnecting")).toBeUndefined();
+    expect(await first.refresh()).toBe("access-again");
+    await first.holds(grace);
   });
 
   // A holder that could not be asked counts as holding at a disconnect, but proves nothing to a
