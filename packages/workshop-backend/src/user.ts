@@ -105,6 +105,13 @@ export type ChatMessageProgress = {
   /** Visible sequence of the earliest new visible message this update covers, if any. */
   firstVisibleSequence?: number;
   /**
+   * Set for someone not enrolled for the chat's messages (see `fanoutEnrolled`) when only its
+   * working or waiting state changed: of `head`, only that state and the title apply, on the
+   * latest message the user was last sent, which their read positions are paired with. Carries
+   * no positions: `latestVisibleSequence` is 0, and neither first sequence is set.
+   */
+  statusOnly?: true;
+  /**
    * Notifications for this user that this update covers. The User DO queues them for delivery; the
    * workspace won't send them again once this call succeeds.
    */
@@ -119,6 +126,14 @@ export type ChatMessageProgress = {
     sequence: number;
   }[];
 };
+
+// `held`, the head a user holds of a chat, taking only the title and the working and waiting
+// state from its head `current` (see ChatMessageProgress.statusOnly).
+function withHeadState(held: ChatTimelineHead, current: ChatTimelineHead): ChatTimelineHead {
+  let {working: _working, waiting: _waiting, ...message} = held;
+  let {chatTitle, working, waiting} = current;
+  return {...message, chatTitle, ...(working && {working}), ...(waiting && {waiting})};
+}
 
 /**
  * A new read position for one chat, sent by a workspace to `applyReadHorizon()` when the user marks
@@ -1186,7 +1201,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       readThroughVisibleSequence = latest;
       cursor = {...cursor, readThroughSequence: progress.head.latestSequence, readThroughVisibleSequence};
     }
-    cursor = {...cursor, ...this.#mergeHead(cursor, progress), latestVisibleSequence: latest,
+    // A head's state alone (`statusOnly`) goes on the latest message the user holds: their read
+    // positions are paired with it, and Mark all read takes both from it.
+    let head = !progress.statusOnly ? progress.head : cursor.head && withHeadState(cursor.head, progress.head);
+    cursor = {...cursor, ...this.#mergeHead(cursor, {...progress, head}), latestVisibleSequence: latest,
       fanoutEnrolled: cursor.fanoutEnrolled === true ? true : progress.fanoutEnrolled ?? cursor.fanoutEnrolled,
       unreadCount: latest - readThroughVisibleSequence};
     let hadNotifications = this.#notificationChats.has(key);

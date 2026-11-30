@@ -489,6 +489,41 @@ describe("a chat's head", () => {
     await vi.waitFor(async () => expect(await recentHead(reader, fixture.workspaceId, 3)).not.toHaveProperty("waiting"));
   });
 
+  it("moves no message they were not sent onto the head of someone asked but not enrolled", async () => {
+    const fixture = await setup();
+    const {reader} = await addReader(fixture);
+    const readerId = reader.id.toString();
+    // The agent says something in a chat nobody is enrolled in, then asks the reader.
+    const said = await withImpl(fixture.workspace, impl => {
+      impl.storage.nextChatSequences.put({chatId: 3, nextSequence: 0, notificationParticipants: []});
+      impl.storage.chatMeta.put({id: 3, title: "Connect", started: new Date(3), lastActive: new Date(3), activeAgent: AGENT});
+      impl.addChatMessages(3, AGENT, [{type: "message", message: "Connecting"}]);
+      const sequence = impl.nextChatSequencePeek(3) - 1;
+      impl.addChatMessages(3, AGENT, [{type: "connectionRequest", requestId: "3:c", vendorId: "github",
+        vendorName: "GitHub", reason: "To read issues", state: "pending"}]);
+      impl.storage.chatMeta.put({...impl.storage.chatMeta.get(3)!, activeAgent: undefined});
+      impl.storage.chatNotifications.put({id: crypto.randomUUID(), chatId: 3,
+        sequence: impl.nextChatSequencePeek(3) - 1, userId: readerId, kind: "permissionRequested"});
+      return sequence;
+    });
+    await vi.waitFor(async () => expect((await recentHead(reader, fixture.workspaceId, 3))?.waiting).toBeDefined());
+
+    // The agent goes on without them and starts working again: they hear that it works, on the
+    // message they hold, which is what their read positions count from.
+    await withImpl(fixture.workspace, impl => {
+      impl.addChatMessages(3, AGENT, [{type: "message", message: "More"}]);
+      impl.storage.chatMeta.put({...impl.storage.chatMeta.get(3)!, activeAgent: AGENT});
+    });
+    await vi.waitFor(async () => expect((await recentHead(reader, fixture.workspaceId, 3))?.working).toBe(true));
+    expect(await recentHead(reader, fixture.workspaceId, 3))
+      .toMatchObject({latestSequence: said, latestMessagePreview: "Connecting"});
+
+    // So Mark all read reads through that message, not one they were never sent.
+    await reader.markAllRead();
+    expect((await reader.getWorkspaceUnreadState(fixture.workspaceId)).find(chat => chat.chatId === 3))
+      .toMatchObject({readThroughSequence: said, unreadMessageCount: 0});
+  });
+
   it("sends what a chat waiting at the version-8 upgrade asks, though the workspace resets right after it", async () => {
     const fixture = await setup();
     const {reader} = await addReader(fixture);
@@ -731,6 +766,27 @@ describe("background reads of an offline builder", () => {
       await both;
     });
     expect(state.previews).not.toContain(readerId);
+  });
+
+  it("sends a builder narrowed to using a gadget while their hooks are checked nothing only builders get", async () => {
+    const {fixture, reader, profile, state} = await admitReader();
+    const readerId = reader.id.toString();
+    const sent = await withImpl(fixture.workspace, async impl => {
+      await impl.authorizeObservation(7, {title: "Read", description: "A read", subresources: ["doc:1"]}, {from: "user"});
+      await impl.deliverUserUpdates();
+      const captured = captureListings(impl, readerId);
+      // The hook's check of what was read awaits the connection, and the share narrows meanwhile.
+      state.whileChecking = () => impl.storage.collaborators.put({profile, addedBy: [
+        {type: "user", sharer: fixture.owner.id, role: "use", gadgetId: 10, created: new Date()}]});
+      ask(impl, impl.storage.nextActionId.get(), {from: "gadget", gadgetId: 10});
+      impl.storage.boundHooks.put(boundHook(3));
+      await impl.userUpdateAttempt(readerId);
+      return captured;
+    });
+    expect(state.checks).toEqual([["doc:1"]]);
+    await vi.waitFor(async () => expect(await attentionActions(fixture.user, fixture.workspaceId)).toBe(1));
+    expect(sent.filter(listing => listing.attention || listing.chatAccess || listing.hooks)).toEqual([]);
+    expect(await storedAttention(reader, fixture.workspaceId)).toBeUndefined();
   });
 
   // A shared open hands the reader's User DO the chats' starting points, which carry their heads,

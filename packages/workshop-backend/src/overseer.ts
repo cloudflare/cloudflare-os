@@ -1599,10 +1599,10 @@ class OverseerImpl implements AgentHooks {
   // to each user owed something with none in flight, or due again after one failed: their new
   // role, if any, then in one call what they are owed of the listing, each part as it stands and
   // scoped by their access as it stands, both read in the step that takes the pass's listing
-  // revision, a collaborator's outputs scoped again right before the send (see
-  // #sendUserUpdate()). A row is deleted once sent unless queued again meanwhile; one whose send
-  // failed waits for the alarm. Settles once the sends it started, and those in flight, have
-  // settled.
+  // revision, a collaborator's outputs, and what only "build" is sent, scoped again right before
+  // the send (see #sendUserUpdate()). A row is deleted once sent unless queued again meanwhile;
+  // one whose send failed waits for the alarm. Settles once the sends it started, and those in
+  // flight, have settled.
   deliverUserUpdates(): Promise<void> {
     if (this.#userUpdatePass) return this.#userUpdateDrain!;
     this.#userUpdatesRequested = false;
@@ -1796,14 +1796,30 @@ class OverseerImpl implements AgentHooks {
           delete listing.hooksFull;
         }
       }
-      // Re-scoped after the awaits above, as access may have narrowed meanwhile: outputs need
-      // only current effective access (see docs/observers.md §10). A narrowing during the send
-      // queues a pass under a later listing revision, which corrects it. (`readers` is absent
-      // only while deleting, when nothing of the listing is sent.)
-      if (listing.outputs && profileId !== undefined && readers && userId !== this.ownerId) {
+      // Re-scoped after the awaits above, as access may have narrowed meanwhile: outputs to
+      // current effective access (see docs/observers.md §10), the title dropped once none is
+      // left, and what only "build" is sent (attention, chat access and hooks) dropped unless the
+      // collaborator still builds. A narrowing during the send queues a pass under a later
+      // listing revision, which corrects it. (`readers` is absent only while deleting, when
+      // nothing of the listing is sent.)
+      if (profileId !== undefined && readers && userId !== this.ownerId) {
         let now = readers.sharing.getEffectiveAccess(profileId);
-        listing.outputs = now ? listing.outputs.filter(output => accessIncludesGadget(now, output.workpieceId)) : [];
-        sent.set("outputs", canonicalJson(listing.outputs));
+        if (!now) {
+          delete listing.title;
+          sent.delete("title");
+        }
+        if (listing.outputs) {
+          listing.outputs = now ? listing.outputs.filter(output => accessIncludesGadget(now, output.workpieceId)) : [];
+          sent.set("outputs", canonicalJson(listing.outputs));
+        }
+        if (now?.role !== "build") {
+          for (let part of ["attention", "chatAccess"] as const) {
+            delete listing[part];
+            sent.delete(part);
+          }
+          delete listing.hooks;
+          delete listing.hooksFull;
+        }
       }
       // Checked again after the awaits above, as a shared open's seeding does: once deletion has
       // begun, nothing of the listing is sent, and the removal it queued (a new seq) follows.
@@ -1952,12 +1968,14 @@ class OverseerImpl implements AgentHooks {
           let {participatingUsers, headState: _headState, ...progress} = start;
           await boundedUserUpdate(this.users.get(this.users.idFromString(userId)).messageArrived(
             this.ctx.id.toString(), chatId, meta ? {...progress, latestVisibleSequence, latestMessageAuthorId,
-              // A one-off approval must not mark earlier unattended messages read, and a head
-              // sent to someone not enrolled for its messages carries none of them.
+              // A one-off approval must not mark earlier unattended messages read, and someone not
+              // enrolled for its messages is otherwise sent its head's state alone (see
+              // ChatMessageProgress.statusOnly), none of its messages.
               ...(participants && !participants.has(userId) ? notified(userId, start) ? {
                 firstMessageSequence: counter?.trackingStartSequence ?? counter?.nextSequence,
                 firstVisibleSequence: 1,
-              } : {firstMessageSequence: undefined, firstVisibleSequence: undefined, latestVisibleSequence: 0} : {}),
+              } : {firstMessageSequence: undefined, firstVisibleSequence: undefined, latestVisibleSequence: 0,
+                statusOnly: true as const} : {}),
               head: head!, headUpdatedAt: this.chatHeadUpdatedAt(meta, counter),
               hasParticipated: participants === undefined ? undefined : participatingUsers?.includes(userId) ?? false,
               fanoutEnrolled: participants?.has(userId),

@@ -114,6 +114,8 @@ change read horizons, including on preference-only rows whose read tracking has 
 A user once asked for a decision in a chat (recorded on its sequence counter as the
 `permissionRequested` event is written) keeps receiving the head when its working or waiting state
 changes, though not enrolled, without its messages, so a head that stops waiting on them reaches them.
+Such an update (`statusOnly`) carries only that state and the title, which the User DO puts on the
+latest message it holds of the chat: its head and both read positions stay those of one message.
 Preference changes accept only the source default and alert receipt, leaving the read positions,
 count and paired inbox head to ordinary fanout. Queries and updates label preference-only and
 approval-only rows `readStatePending`; the timeline waits for enrollment catch-up before
