@@ -97,8 +97,8 @@ function installGmail(parts: Part[] = [], raw?: string) {
     stallDraft: false,
     /** Whether Gmail no longer has the message whose attachments are asked for. */
     partsGone: false,
-    /** Whether another mail client gave the draft a header this binding does not write. */
-    foreignHeader: false,
+    /** A header this binding does not write, which another mail client gave the draft or a part of it. */
+    foreignHeader: undefined as "draft" | "part" | undefined,
   };
   const encoder = new TextEncoder();
   let draftRaw: string | undefined;
@@ -127,10 +127,12 @@ function installGmail(parts: Part[] = [], raw?: string) {
               "abort", () => controller.error(init.signal!.reason)),
           }), {headers: {"Content-Type": "application/json"}});
         }
-        const mime = draft && gmail.foreignHeader
-          ? base64Url(new TextEncoder().encode(`Importance: high\r\n${atob(
-            draftRaw!.replaceAll("-", "+").replaceAll("_", "/"))}`))
-          : draft ? draftRaw : raw;
+        const written = draft ? atob(draftRaw!.replaceAll("-", "+").replaceAll("_", "/")) : "";
+        const mime = !draft ? raw
+          : gmail.foreignHeader === "draft" ? base64Url(encoder.encode(`Importance: high\r\n${written}`))
+          : gmail.foreignHeader === "part" ? base64Url(encoder.encode(
+            written.replace("Content-Type: text/plain", "Content-Language: en\r\nContent-Type: text/plain")))
+          : draftRaw;
         return wrap({id: MESSAGE_ID, threadId: "def456", internalDate: "1", raw: mime});
       }
       return wrap({
@@ -344,12 +346,12 @@ describe("a PDF attachment read through a Gmail binding", () => {
     // A listed part of the same size that is not the upload is passed over for the draft's MIME,
     // which is read for it even when another mail client's header keeps it from being rewritten.
     part.bytes = new Uint8Array(TEXT_PDF.byteLength);
-    for (const foreignHeader of [false, true]) {
+    for (const foreignHeader of [undefined, "draft", "part"] as const) {
       gmail.foreignHeader = foreignHeader;
       expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
         .toBe("### Page 1\nCover sheet of the ledger\n");
     }
-    gmail.foreignHeader = false;
+    gmail.foreignHeader = undefined;
     part.bytes = TEXT_PDF;
 
     gmail.stallAt = 1024;
