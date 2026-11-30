@@ -4132,6 +4132,10 @@ describe.each(RUNS)("Google Doc write receipts, $name", r => {
     expect(docs.contentBatches).toBe(0);
     expect(docs.markers.size).toBe(0);
     expect(await hooks().applyAction("reject", actionId)).toMatch(/Unknown pending/);
+    // A discard the Workshop repeats, or one of an action this binding no longer holds, succeeds:
+    // throwing would leave the Workshop's record pending with no way to dismiss it.
+    expect(await hooks().rejectAction("reject", actionId)).toBeUndefined();
+    expect(await hooks().rejectAction("reject", 999)).toBeUndefined();
   });
 
   // The overseer marks a record approved only after applyAction() returns, so a second approval of

@@ -635,9 +635,13 @@ export class GoogleDocGatekeeperImpl
     return this.ctx.storage.transactionSync(() => {
       let pending = pendingActions.list();
       let index = pending.findIndex(({id}) => id === actionId);
-      if (index === -1) {
-        throw new Error(`Unknown pending Google Doc action: ${actionId}`);
-      }
+      // No record: the overseer still lists this edit as pending, but we hold nothing for it.
+      // Most often an apply ran here and removed the record, but its reply was lost before the
+      // overseer recorded it, so the write may already be in Google. Nothing here can be withdrawn
+      // or undone, and throwing would leave the overseer's record pending for good, with every
+      // discard failing the same way. So the reject succeeds as a no-op, as the kit's journal
+      // does, and the overseer marks the action rejected.
+      if (index === -1) return;
       let rejected = pending[index].action;
       let wasActive = !rejected.invalidatedReason;
       let rejectedTabId = rejected.type === "addTab" ? undefined : rejected.tabId;
