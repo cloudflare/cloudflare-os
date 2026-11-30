@@ -227,8 +227,9 @@ export const GOOGLE_DRIVE_RESOURCE: SupportedResource = {
 /**
  * A selected Drive folder or shared-drive root, exposed through direct-child navigation, with its
  * direct children's comments; with read and write access, edits of Docs, Sheets and Slides,
- * comment writes, sharing, moves and renames within it. Creating one (see
- * GatekeeperVendor.createResource()) makes an empty folder where its approver chooses.
+ * comment writes, sharing, moves and renames within it, and renaming the folder itself unless it
+ * is a shared drive's top level. Creating one (see GatekeeperVendor.createResource()) makes an
+ * empty folder where its approver chooses.
  */
 export const GOOGLE_DRIVE_FOLDER_RESOURCE: SupportedResource = {
   id: "drive-folder",
@@ -238,9 +239,10 @@ export const GOOGLE_DRIVE_FOLDER_RESOURCE: SupportedResource = {
       "Browse a selected folder or shared drive, search its direct children, and read native " +
       "Google Docs, Sheets and Slides, PDFs as text, any other file's content as bytes, and " +
       "comments. A read and write connection also lets agents edit its Docs, spreadsheets and " +
-      "presentations, comment on its files, rename and move them within it and change who they " +
-      "are shared with, each with your approval; a connection request asks for one by adding " +
-      "?access=write to the URL.",
+      "presentations, comment on its files, move them within it, rename them or the selected " +
+      "folder itself (except a shared drive's top level) and change who they are shared with, " +
+      "each with your approval; a connection request asks for one by adding ?access=write to the " +
+      "URL.",
   grantable: true,
   creatable: true,
   creationConfigurator: true,
