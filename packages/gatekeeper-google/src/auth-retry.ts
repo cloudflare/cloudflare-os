@@ -354,6 +354,9 @@ export type MintAccessToken = (opts?: AccessTokenRequest) => Promise<MintedAcces
 export class AccessTokenCache {
   #cached: MintedAccessToken | undefined;
   #cachedAt = 0;
+  /** How many asks of the account have begun, and the latest whose outcome the memo reflects. */
+  #asks = 0;
+  #settledAsk = 0;
   #mint: MintAccessToken;
   #skewMs: number;
   #maxAgeMs: number;
@@ -392,17 +395,26 @@ export class AccessTokenCache {
       // The memo's age runs from when the account was asked, not from when `mint` returned, which
       // may have checked the token first.
       let asked = Date.now();
+      let ask = ++this.#asks;
       try {
         cached = await this.#mint(opts);
       } catch (error) {
         // The account may have replaced the memo's token with one `mint` refused, as a check of
         // whose it is does after a reconnect to another Google account: the memo must not go on
         // serving the replaced one, so the next request asks again.
-        this.#cached = undefined;
+        if (ask > this.#settledAsk) {
+          this.#cached = undefined;
+          this.#settledAsk = ask;
+        }
         throw error;
       }
-      this.#cached = cached;
-      this.#cachedAt = asked;
+      // An ask begun before one that has since settled answers only its own caller: its token may
+      // be the one the later ask found replaced.
+      if (ask > this.#settledAsk) {
+        this.#cached = cached;
+        this.#cachedAt = asked;
+        this.#settledAsk = ask;
+      }
     }
     return cached.token;
   }

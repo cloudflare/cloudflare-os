@@ -6,6 +6,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AccessTokenCache, fetchWithAuthRetry, isUnsentRequest, tokenFailureCause, type AccessTokenRequest,
+  type MintedAccessToken,
 } from "../src/auth-retry";
 import { GOOGLE_API_SOURCE, summedInto } from "../src/call-metrics";
 import { ChatApi } from "../src/chat-api";
@@ -128,6 +129,26 @@ describe("AccessTokenCache after a failed ask", () => {
 
     expect(await cache.get()).toBe("tok-1");
     await expect(cache.get({ reloadStored: true })).rejects.toThrow(/different Google account/);
+    expect(await cache.get()).toBe("tok-3");
+    expect(asked).toBe(3);
+  });
+
+  // An earlier ask still checking the old token when a later one refuses its replacement must not
+  // put the old token back for the requests after the refusal.
+  it("keeps an ask a later one has settled from refilling the memo", async () => {
+    let first = Promise.withResolvers<MintedAccessToken>();
+    let asked = 0;
+    let cache = new AccessTokenCache(async () => {
+      asked++;
+      if (asked === 1) return first.promise;
+      if (asked === 2) throw new Error("This binding belongs to a different Google account.");
+      return { token: `tok-${asked}`, expires: new Date(Date.now() + 3600_000) };
+    });
+
+    let earlier = cache.get();
+    await expect(cache.get({ reloadStored: true })).rejects.toThrow(/different Google account/);
+    first.resolve({ token: "tok-1", expires: new Date(Date.now() + 3600_000) });
+    expect(await earlier).toBe("tok-1");
     expect(await cache.get()).toBe("tok-3");
     expect(asked).toBe(3);
   });
