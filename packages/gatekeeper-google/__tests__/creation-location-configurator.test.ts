@@ -168,6 +168,21 @@ describe("the creation location picker", () => {
     expect(frame.notices()).toEqual([]);
   });
 
+  // The shared-drives consent also asks for full `drive`, which covers creating in a folder.
+  it("asks again whether it can create once a consent lets Shared drives list", async () => {
+    const SHARED_DRIVES = "https://drive.google.com/drive/shared-drives";
+    const frame = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, false);
+    frame.ui.listFolders.mockResolvedValueOnce({ nodes: [], needsGrant: SHARED_DRIVES });
+    await frame.list("shared-drives");
+    await vi.waitFor(() => expect(frame.notices()).toHaveLength(2));
+    expect(frame.ready()).toBe(false);
+
+    frame.ui.hasCreationAccess.mockResolvedValue(true);
+    await frame.list("shared-drives");
+    await vi.waitFor(() => expect(frame.ready()).toBe(true));
+    expect(frame.notices()).toEqual([]);
+  });
+
   it("puts the access notice after the suggestion, where it is the one announced", async () => {
     const frame = await open(GOOGLE_SHEETS_RESOURCE.urlPattern, false);
     frame.ui.folderForUrl.mockResolvedValueOnce("folder:plans-1");
