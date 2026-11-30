@@ -134,8 +134,8 @@ describe("AccessTokenCache after a failed ask", () => {
   });
 
   // An earlier ask still checking the old token when a later one refuses its replacement must not
-  // put the old token back for the requests after the refusal.
-  it("keeps an ask a later one has settled from refilling the memo", async () => {
+  // put the old token back, nor hand it to its own caller after the refusal.
+  it("answers an ask a later one has settled as a request made now", async () => {
     let first = Promise.withResolvers<MintedAccessToken>();
     let asked = 0;
     let cache = new AccessTokenCache(async () => {
@@ -148,7 +148,7 @@ describe("AccessTokenCache after a failed ask", () => {
     let earlier = cache.get();
     await expect(cache.get({ reloadStored: true })).rejects.toThrow(/different Google account/);
     first.resolve({ token: "tok-1", expires: new Date(Date.now() + 3600_000) });
-    expect(await earlier).toBe("tok-1");
+    expect(await earlier).toBe("tok-3");
     expect(await cache.get()).toBe("tok-3");
     expect(asked).toBe(3);
   });

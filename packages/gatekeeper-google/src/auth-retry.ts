@@ -408,13 +408,15 @@ export class AccessTokenCache {
         }
         throw error;
       }
-      // An ask begun before one that has since settled answers only its own caller: its token may
-      // be the one the later ask found replaced.
-      if (ask > this.#settledAsk) {
-        this.#cached = cached;
-        this.#cachedAt = asked;
-        this.#settledAsk = ask;
+      // An ask begun before one that has since settled may hold the token the later ask found
+      // replaced: neither the memo nor its caller gets it, and the caller is answered as a request
+      // made now would be.
+      if (ask <= this.#settledAsk) {
+        return this.get(opts?.staleToken === undefined ? undefined : { staleToken: opts.staleToken });
       }
+      this.#cached = cached;
+      this.#cachedAt = asked;
+      this.#settledAsk = ask;
     }
     return cached.token;
   }
