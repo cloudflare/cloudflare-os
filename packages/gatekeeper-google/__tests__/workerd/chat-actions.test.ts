@@ -1021,6 +1021,10 @@ describe("Google Chat gatekeeper behaviors", () => {
     await chat.restart();
     await chat.rejectAction(1);
     await expect(chat.applyAction(1)).rejects.toThrow(/Unknown pending Google Chat action/);
+    // A discard the Workshop repeats, or one of an action this binding no longer holds, succeeds:
+    // throwing would leave the Workshop's record pending with no way to dismiss it.
+    await chat.rejectAction(1);
+    await chat.rejectAction(999);
     expect(backend.state.creates).toHaveLength(1);
     expect(backend.state.deletes).toHaveLength(0);
   });
