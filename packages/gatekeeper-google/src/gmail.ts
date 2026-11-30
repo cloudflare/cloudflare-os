@@ -7,7 +7,7 @@ import type {
 import {
   base64UrlDecodedByteLength, decodeBase64UrlToBytes, enumerateGmailAttachments,
   emailRecipientToAddress, getGoogleAccountDescription, getGoogleAccountSubject, GmailApi,
-  GmailApiError,
+  GmailApiError, GmailAttachmentSnapshot,
   GmailDraftFull, GmailDraftRaw, GmailDraftRef, GmailLabelRaw, GmailMessageFull, GmailMessageInfoRaw,
   GmailMessageRaw,
   GmailMessageRef,
@@ -1442,9 +1442,12 @@ function validateForwardFields(
   validateOutboundFields(message, message.subject, body ?? "", options.html);
 }
 
+function hexDigest(digest: ArrayBuffer): string {
+  return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
+}
+
 async function digestBytes(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return [...digest].map(value => value.toString(16).padStart(2, "0")).join("");
+  return hexDigest(await crypto.subtle.digest("SHA-256", bytes));
 }
 
 async function parseSafeGmailDraft(message: GmailMessageRaw): Promise<GmailParsedDraft> {
@@ -1815,8 +1818,10 @@ async function captureDraftAttachmentIdentities(
       matchesDraftAttachment(attachment, part, digests[index]));
     if (match < 0) return {key: `provider-${messageId}-${index}`};
     used.add(match);
-    const {key, contentDigest, file} = attachments[match];
-    return {key, ...(file ? {contentDigest, file} : {})};
+    const attachment = attachments[match];
+    const {key, contentDigest, file} = attachment;
+    return {key, ...(file ? {contentDigest, file}
+      : isUploadedAttachment(attachment) ? {contentDigest} : {})};
   });
 }
 
@@ -1908,7 +1913,7 @@ function parsedDraftSnapshotToState(
     ...(resource.source ? {source: resource.source} : {}),
     attachments: parsed.attachments.map((snapshot, index) => {
       const {key, contentDigest, file} = providerAttachmentIdentity(resource, draft.message.id, index);
-      return {key, info: snapshot.info, ...(file ? {contentDigest, file} : {})};
+      return {key, info: snapshot.info, ...(contentDigest ? {contentDigest} : {}), ...(file ? {file} : {})};
     }),
     version: resource.version,
   };
@@ -4615,7 +4620,7 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
   // A provider or forward-source part is bound to the draft revision it was listed from. An
   // upload stays bound to its key across edits, until it leaves the draft's local attachment
   // list. Its bytes are this binding's retained file while a pending action or an inline forward
-  // holds one, and the part Gmail holds under that key once the write that carried it applied.
+  // holds one, and the part of Gmail's draft with its digest once the write that carried it applied.
   #attachmentCapability(
       logicalId: string, attachment: GmailDraftAttachmentState,
       readPart: () => Promise<ArrayBuffer> = () =>
@@ -4625,12 +4630,17 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     const uploaded = isUploadedAttachment(attachment);
     const local = () => localDraftAttachments(this.#ctx.store, logicalId)
       ?.find(part => part.key === attachment.key);
+    const retained = async (file: GmailForwardSnapshotReference) =>
+      (await this.#ctx.store.readFile(file)).buffer as ArrayBuffer;
     const read = uploaded ? async () => {
       const file = local()?.file;
-      return file ? (await this.#ctx.store.readFile(file)).buffer as ArrayBuffer
-        : this.#appliedUpload(logicalId, attachment.key);
+      return file ? retained(file) : this.#appliedUpload(logicalId, attachment);
     } : readPart;
-    const open = !uploaded && openPart ? openPart : storedAttachmentOpener(read, attachment.info.size);
+    const open = uploaded ? async () => {
+      const file = local()?.file;
+      return file ? storedAttachmentOpener(() => retained(file), attachment.info.size)()
+        : this.#openAppliedUpload(logicalId, attachment);
+    } : openPart ?? storedAttachmentOpener(read, attachment.info.size);
     const validate = uploaded ? () => {
       if (!local()) {
         throw new Error("This draft attachment capability became stale after the attachment changed.");
@@ -4649,13 +4659,70 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     });
   }
 
-  /** The bytes Gmail holds for the upload this binding last wrote under `key`. */
-  async #appliedUpload(logicalId: string, key: string): Promise<ArrayBuffer> {
+  /**
+   * The part that Gmail's listing of the draft's current revision gives under an applied upload's
+   * key, which is not proof that it is the upload: the listing's order can differ from the MIME
+   * order that keys follow, and a write whose outcome is not yet recorded leaves the keys naming
+   * the revision before it. Its bytes are the upload's only once they have the upload's digest.
+   */
+  async #listedUpload(
+      logicalId: string, attachment: GmailDraftAttachmentState):
+      Promise<{providerId: string; listed?: GmailAttachmentSnapshot}> {
     const {resource, full} = await loadSimulatedDraft(this.#ctx, logicalId);
-    const snapshot = full && enumerateGmailAttachments(full.message.id, full.message.payload)
-      .find((_, index) => providerAttachmentIdentity(resource, full.message.id, index).key === key);
-    if (!snapshot) throw new Error("This draft attachment is no longer available.");
-    return this.#ctx.api.getAttachmentContent(snapshot);
+    if (!full || !resource.providerId || !attachment.contentDigest) {
+      throw new Error("This draft attachment is no longer available.");
+    }
+    const listed = enumerateGmailAttachments(full.message.id, full.message.payload).find((part, index) =>
+      providerAttachmentIdentity(resource, full.message.id, index).key === attachment.key &&
+      part.info.size === attachment.info.size);
+    return {providerId: resource.providerId, ...(listed ? {listed} : {})};
+  }
+
+  /**
+   * The bytes Gmail holds for an upload whose write applied. The listed part is read alone when it
+   * has the upload's digest; otherwise the upload is the part of the draft's MIME with that digest.
+   */
+  async #appliedUpload(logicalId: string, attachment: GmailDraftAttachmentState): Promise<ArrayBuffer> {
+    const {providerId, listed} = await this.#listedUpload(logicalId, attachment);
+    if (listed) {
+      const content = await this.#ctx.api.getAttachmentContent(listed);
+      if (await digestBytes(new Uint8Array(content)) === attachment.contentDigest) return content;
+    }
+    const {message} = await this.#ctx.api.getDraft(providerId);
+    for (const part of (await parseSafeGmailDraft(message)).attachments) {
+      const bytes = Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0));
+      if (await digestBytes(bytes) === attachment.contentDigest) return bytes.buffer as ArrayBuffer;
+    }
+    throw new Error("This draft attachment is no longer available.");
+  }
+
+  /**
+   * An applied upload's bytes as a stream. The listed part is read from Gmail as it is read, and
+   * the stream errors instead of ending when its bytes do not have the upload's digest; an upload
+   * the listing does not name is read whole from the draft's MIME.
+   */
+  async #openAppliedUpload(
+      logicalId: string, attachment: GmailDraftAttachmentState): Promise<ReadableStream<Uint8Array>> {
+    const {listed} = await this.#listedUpload(logicalId, attachment);
+    if (!listed) {
+      return storedAttachmentOpener(
+        () => this.#appliedUpload(logicalId, attachment), attachment.info.size)();
+    }
+    const digest = new crypto.DigestStream("SHA-256");
+    const hashing = digest.getWriter();
+    return (await this.#ctx.api.openAttachmentContent(listed)).pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        async transform(chunk, controller) {
+          await hashing.write(chunk);
+          controller.enqueue(chunk);
+        },
+        async flush() {
+          await hashing.close();
+          if (hexDigest(await digest.digest) !== attachment.contentDigest) {
+            throw new Error("Attachment content no longer matches the authorized snapshot.");
+          }
+        },
+      }));
   }
 
   async addAttachment(input: GmailAttachmentInput): Promise<GmailDraftAttachment> {

@@ -4485,6 +4485,8 @@ describe("Gmail pending sends", () => {
     loseDraftSendResponse?: boolean;
     /** Simulate Gmail writing a draft update before its response is lost. */
     loseDraftUpdateResponse?: boolean;
+    /** List a message's attachment parts in the reverse of their MIME order. */
+    reverseListedParts?: boolean;
   } = {}) {
     const mailbox: FakeMail[] = [];
     const drafts = new Map<string, FakeMail>();
@@ -4558,7 +4560,7 @@ describe("Gmail pending sends", () => {
             {partId: "0", mimeType: "text/plain", body: {
               size: parsed.text.length, data: base64Url(parsed.text),
             }},
-            ...parsed.attachments.map((part, index) => ({
+            ...(options.reverseListedParts ? parsed.attachments.toReversed() : parsed.attachments).map((part, index) => ({
               partId: String(index + 1), filename: part.filename, mimeType: part.contentType,
               headers: [
                 ...(part.disposition ? [{name: "Content-Disposition", value: part.disposition}] : []),
@@ -5795,7 +5797,7 @@ describe("Gmail pending sends", () => {
     expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
     await draft.update({text: "Edited after the create applied"});
     const update = await values.get<{after: GmailDraftState}>("pending:action:2");
-    expect(update!.after.attachments.map(attachment => attachment.file)).toEqual([undefined]);
+    expect(update!.after.attachments.map(part => part.file)).toEqual([undefined]);
     await gatekeeper.applyAction(2);
     await gatekeeper.restart();
     const edited = await parseGmailDraft(fakeMailRaw([...drafts.values()][0]));
@@ -5859,6 +5861,41 @@ describe("Gmail pending sends", () => {
     expect(await snapshotKeys(values)).toEqual([]);
   });
 
+  it("reads an applied upload by its digest when Gmail lists the draft's parts in another order", async () => {
+    const {gatekeeper, values} = mailHarness({reverseListedParts: true});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const first = new Uint8Array(uploadedBytes.byteLength).fill(1);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Order", text: "Body",
+      attachments: [upload("first.bin", first)]});
+    await gatekeeper.applyAction(1);
+    await queue.pauseActionSubmission!();
+    const added = draft.addAttachment(upload("second.bin"));
+    await queue.waitForPausedActionSubmission!();
+    await gatekeeper.applyAction(2);
+    expect(await snapshotKeys(values)).toEqual([]);
+    await queue.releasePausedActionSubmission!();
+
+    // The listing names the first upload, of the same size, where the second one's key points.
+    expect(new Uint8Array(await (await added).getContent())).toEqual(uploadedBytes);
+  });
+
+  it("reads an applied upload while a later update's outcome is not yet recorded", async () => {
+    const {gatekeeper, values} = mailHarness({loseDraftUpdateResponse: true});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Uncertain", text: "Body",
+      attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    await draft.update({text: "Written, with the response lost"});
+    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/connection lost after draft update/);
+    expect(await snapshotKeys(values)).toEqual([]);
+
+    // Gmail holds a revision the recorded keys do not name yet.
+    const [entry] = await draft.attachments();
+
+    expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
+  });
+
   it("frees the uploads an applied draft still holds when the binding next starts", async () => {
     const {gatekeeper, drafts, values} = mailHarness();
     const session = await gatekeeper.startSession(approvalQueue());
@@ -5874,7 +5911,7 @@ describe("Gmail pending sends", () => {
     const resource = (await values.get<GmailDraftResource>(draftKey))!;
     for (const [key, value] of retained) await values.set(key, value);
     await values.set(draftKey, {...resource,
-      appliedAttachments: resource.appliedAttachments!.map(attachment => ({...attachment, file}))});
+      appliedAttachments: resource.appliedAttachments!.map(part => ({...part, file}))});
     await values.delete("gmail:appliedUploadsReleased");
     expect(await retainedBytes(values)).toBe(uploadedBytes.byteLength);
 

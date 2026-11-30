@@ -21,6 +21,7 @@ const testEnv = env as unknown as {
 };
 
 const MESSAGE_ID = "abc123";
+const DRAFT_ID = "d0c5";
 /** The title every read of an attachment's bytes for its PDF text is reported under. */
 const TITLE = "Read Gmail attachment text";
 const FIRST_READ = "Read the text of this PDF attachment.";
@@ -86,14 +87,16 @@ const json = (value: unknown) =>
  * attachments are `parts`, and each attachment's bytes, streamed in pieces. `opened` is every
  * answer to attachments.get, in order; while `holdReopens` is set and not released, every such
  * answer after the first waits. An answer stops arriving, without ending, once `stallAt` bytes
- * of it were read. `raw` is the message whole, which a forward of it asks for.
+ * of it were read. `raw` is the message whole, which a forward of it asks for. A draft created
+ * here is draft `DRAFT_ID` of the same message, so its listing has the same `parts`.
  */
 function installGmail(parts: Part[] = [], raw?: string) {
   const gmail = {
     opened: [] as Opened[], holdReopens: undefined as Gate | undefined, stallAt: undefined as number | undefined,
   };
   const encoder = new TextEncoder();
-  vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+  let draftRaw: string | undefined;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") {
       return json({sub: "owner-subject", email: "owner@example.com"});
@@ -103,11 +106,17 @@ function installGmail(parts: Part[] = [], raw?: string) {
       throw new Error(`Unexpected request: ${url}`);
     }
     if (path === "/labels") return json({labels: [{id: "INBOX", name: "INBOX", type: "system"}]});
-    if (path === `/messages/${MESSAGE_ID}`) {
-      if (url.searchParams.get("format") === "raw") {
-        return json({id: MESSAGE_ID, threadId: "def456", internalDate: "1", raw});
+    if (path === "/drafts" && init?.method === "POST") {
+      draftRaw = (JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw;
+      return json({id: DRAFT_ID, message: {id: MESSAGE_ID, threadId: "def456"}});
+    }
+    const draft = path === `/drafts/${DRAFT_ID}` && draftRaw !== undefined;
+    const wrap = (message: unknown) => json(draft ? {id: DRAFT_ID, message} : message);
+    if (path === `/messages/${MESSAGE_ID}` || draft) {
+      if (draft ? url.searchParams.get("format") !== "full" : url.searchParams.get("format") === "raw") {
+        return wrap({id: MESSAGE_ID, threadId: "def456", internalDate: "1", raw: draft ? draftRaw : raw});
       }
-      return json({
+      return wrap({
         id: MESSAGE_ID, threadId: "def456", internalDate: "1", labelIds: ["INBOX"],
         payload: {
           mimeType: "multipart/mixed",
@@ -295,6 +304,32 @@ describe("a PDF attachment read through a Gmail binding", () => {
     }]) as GmailDraftInfo;
     expect(await text(await drafted.readPdf("draft.readPdf", draft.id))).toBe(JPEG_SCAN_TEXT);
     expect(await drafted.reads()).toEqual([FIRST_READ, STORED_READ]);
+  });
+
+  it("reads an applied draft upload's text from Gmail as it arrives, held to the upload's bytes", async () => {
+    const part = pdfPart(TEXT_PDF);
+    const gmail = installGmail([part]);
+    const binding = await gmailBinding();
+    const draft = await binding.run("session.createDraft", [{
+      to: ["bob@example.com"], subject: "Scans", text: "Attached.",
+      attachments: [{filename: "scan.pdf", mimeType: "application/pdf", content: TEXT_PDF.slice().buffer}],
+    }]) as GmailDraftInfo;
+    await binding.hook.applyAction(binding.facet.facetName, binding.facet.id, binding.facet.props, 1);
+
+    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+      .toBe("### Page 1\nCover sheet of the ledger\n");
+    expect(gmail.opened).toMatchObject([{ended: true, cancelled: false}]);
+
+    // Bytes of the same size that are not the upload's fail the text.
+    part.bytes = TEXT_PDF.map((byte, index) => index === TEXT_PDF.byteLength - 1 ? byte ^ 1 : byte);
+    await expect(binding.readPdf("draft.readPdf", draft.id).then(text)).rejects.toThrow();
+    part.bytes = TEXT_PDF;
+
+    gmail.stallAt = 1024;
+    PDF_FIRST_READ.idleMs = 50;
+    await expect(binding.readPdf("draft.readPdf", draft.id)).rejects.toThrow(
+      "The attachment stopped arriving while it was being read; read it again.");
+    expect(gmail.opened.at(-1)).toMatchObject({read: 1024, ended: false, cancelled: true});
   });
 
   it("refuses a part over the upload limit that a forward copied from its source, on the pending message and the draft", async () => {
