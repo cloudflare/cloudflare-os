@@ -431,14 +431,23 @@ class GmailStore {
   #releaseAppliedUploads(): void {
     if (this.#kv.get<boolean>(APPLIED_UPLOADS_RELEASED_KEY)) return;
     this.#storage.transactionSync(() => {
+      // One pass: what is still named is collected once, not looked up again for every file.
+      const named = new Set(this.listActions().flatMap(({action}) =>
+        actionFileReferences(action).map(file => file.handle)));
+      const dropped: GmailForwardSnapshotReference[] = [];
       for (const resource of this.listDrafts()) {
-        if (resource.status !== "active" || resource.forwardSnapshot ||
-            !resource.appliedAttachments?.some(attachment => attachment.file)) {
+        const files = draftFileReferences(resource);
+        if (resource.forwardSnapshot || files.length === 0) {
+          for (const file of files) named.add(file.handle);
           continue;
         }
-        resource.appliedAttachments = withoutFiles(resource.appliedAttachments);
+        dropped.push(...files);
+        resource.appliedAttachments = withoutFiles(resource.appliedAttachments ?? []);
         resource.version++;
-        this.putDraft(resource);
+        this.#kv.put(this.#draftKey(resource.logicalId), resource);
+      }
+      for (const file of dropped) {
+        if (!named.has(file.handle)) this.#files.delete(file);
       }
       this.#kv.put(APPLIED_UPLOADS_RELEASED_KEY, true);
     });
@@ -3999,6 +4008,37 @@ export const PDF_FIRST_READ = {idleMs: 60_000};
 /** What `readPdf()` fails with when the attachment stopped arriving. */
 const ATTACHMENT_STALLED = "The attachment stopped arriving while it was being read; read it again.";
 
+/** A read of an attachment's bytes, given up when none arrive within {@link PDF_FIRST_READ}. */
+function readOrStall(
+    reader: ReadableStreamDefaultReader<Uint8Array>): Promise<ReadableStreamReadResult<Uint8Array>> {
+  let clock!: ReturnType<typeof setTimeout>;
+  const stalled = new Promise<never>((_, reject) => {
+    clock = setTimeout(() => reject(new Error(ATTACHMENT_STALLED)), PDF_FIRST_READ.idleMs);
+  });
+  return Promise.race([reader.read(), stalled]).finally(() => clearTimeout(clock));
+}
+
+/**
+ * An attachment Gmail stores, whole, of the size it is listed with. It is read as it arrives, so
+ * that it is given up, with Gmail's answer let go, once its bytes stop arriving.
+ */
+async function downloadAttachment(api: GmailApi, snapshot: GmailAttachmentSnapshot): Promise<ArrayBuffer> {
+  const reader = (await api.openAttachmentContent(snapshot)).getReader();
+  const bytes = new Uint8Array(snapshot.info.size);
+  let length = 0;
+  try {
+    for (let read = await readOrStall(reader); !read.done; read = await readOrStall(reader)) {
+      // More than the listed size throws here, as the stream itself does for any other count.
+      bytes.set(read.value, length);
+      length += read.value.byteLength;
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  }
+  return bytes.buffer;
+}
+
 /**
  * The opener of an attachment whose bytes this binding stores, which `read` gives whole: a
  * pending message's part, or a draft's uploaded file, inline part or forward source. Each open
@@ -4114,15 +4154,9 @@ class GmailAttachmentStub extends ApprovalQueueRpcTarget implements GmailAttachm
     // The checks after the conversion must cover everything the text is converted from, and
     // Gmail's bytes are known to be the snapshot's only at their end, so a conversion that
     // answers before they have ended is refused.
-    const upload = pdfUpload(download, () => {
-      // Only a read that is outstanding is timed: the conversion takes the bytes at the pace of
-      // its own upload.
-      let clock!: ReturnType<typeof setTimeout>;
-      const stalled = new Promise<never>((_, reject) => {
-        clock = setTimeout(() => reject(new Error(ATTACHMENT_STALLED)), PDF_FIRST_READ.idleMs);
-      });
-      return Promise.race([download.read(), stalled]).finally(() => clearTimeout(clock));
-    });
+    // Only a read that is outstanding is timed: the conversion takes the bytes at the pace of
+    // its own upload.
+    const upload = pdfUpload(download, () => readOrStall(download));
     let converted: PdfRead | undefined;
     try {
       // A refusal to transcribe says what the attachment's content is like, so it discloses
@@ -4630,17 +4664,18 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     const uploaded = isUploadedAttachment(attachment);
     const local = () => localDraftAttachments(this.#ctx.store, logicalId)
       ?.find(part => part.key === attachment.key);
-    const retained = async (file: GmailForwardSnapshotReference) =>
-      (await this.#ctx.store.readFile(file)).buffer as ArrayBuffer;
-    const read = uploaded ? async () => {
+    const upload = (fetchListed?: (listed: GmailAttachmentSnapshot) => Promise<ArrayBuffer>) => async () => {
       const file = local()?.file;
-      return file ? retained(file) : this.#appliedUpload(logicalId, attachment);
-    } : readPart;
-    const open = uploaded ? async () => {
-      const file = local()?.file;
-      return file ? storedAttachmentOpener(() => retained(file), attachment.info.size)()
-        : this.#openAppliedUpload(logicalId, attachment);
-    } : openPart ?? storedAttachmentOpener(read, attachment.info.size);
+      return file ? (await this.#ctx.store.readFile(file)).buffer as ArrayBuffer
+        : this.#appliedUpload(logicalId, attachment, fetchListed);
+    };
+    const read = uploaded ? upload() : readPart;
+    // An upload is at most this binding's upload limit, so a PDF read takes it whole as well, and
+    // gives up bytes of it that stop arriving from Gmail as it gives up any other attachment's.
+    const open = uploaded
+      ? storedAttachmentOpener(
+        upload(listed => downloadAttachment(this.#ctx.api, listed)), attachment.info.size)
+      : openPart ?? storedAttachmentOpener(read, attachment.info.size);
     const validate = uploaded ? () => {
       if (!local()) {
         throw new Error("This draft attachment capability became stale after the attachment changed.");
@@ -4668,24 +4703,33 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
   async #listedUpload(
       logicalId: string, attachment: GmailDraftAttachmentState):
       Promise<{providerId: string; listed?: GmailAttachmentSnapshot}> {
-    const {resource, full} = await loadSimulatedDraft(this.#ctx, logicalId);
-    if (!full || !resource.providerId || !attachment.contentDigest) {
-      throw new Error("This draft attachment is no longer available.");
-    }
+    const gone = (cause?: unknown) => new Error("This draft attachment is no longer available.", {cause});
+    const providerId = this.#ctx.store.getDraft(logicalId)?.providerId;
+    if (!providerId || !attachment.contentDigest) throw gone();
+    // The MIME tree alone: the draft's bodies, which a load of the draft fetches, are no part of this.
+    const full = await this.#ctx.api.getDraftFull(providerId).catch((error: unknown) => {
+      throw error instanceof GmailApiError && error.status === 404 ? gone(error) : error;
+    });
+    const resource = this.#ctx.store.getDraft(logicalId);
+    if (resource?.status !== "active" || resource.providerId !== providerId) throw gone();
     const listed = enumerateGmailAttachments(full.message.id, full.message.payload).find((part, index) =>
       providerAttachmentIdentity(resource, full.message.id, index).key === attachment.key &&
       part.info.size === attachment.info.size);
-    return {providerId: resource.providerId, ...(listed ? {listed} : {})};
+    return {providerId, ...(listed ? {listed} : {})};
   }
 
   /**
-   * The bytes Gmail holds for an upload whose write applied. The listed part is read alone when it
-   * has the upload's digest; otherwise the upload is the part of the draft's MIME with that digest.
+   * The bytes Gmail holds for an upload whose write applied, all of them checked against the
+   * upload's digest before any is given. The listed part is fetched alone with `fetchListed`;
+   * when it is not the upload, the upload is the part of the draft's MIME with that digest.
    */
-  async #appliedUpload(logicalId: string, attachment: GmailDraftAttachmentState): Promise<ArrayBuffer> {
+  async #appliedUpload(
+      logicalId: string, attachment: GmailDraftAttachmentState,
+      fetchListed = (listed: GmailAttachmentSnapshot) => this.#ctx.api.getAttachmentContent(listed)):
+      Promise<ArrayBuffer> {
     const {providerId, listed} = await this.#listedUpload(logicalId, attachment);
     if (listed) {
-      const content = await this.#ctx.api.getAttachmentContent(listed);
+      const content = await fetchListed(listed);
       if (await digestBytes(new Uint8Array(content)) === attachment.contentDigest) return content;
     }
     const {message} = await this.#ctx.api.getDraft(providerId);
@@ -4694,35 +4738,6 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       if (await digestBytes(bytes) === attachment.contentDigest) return bytes.buffer as ArrayBuffer;
     }
     throw new Error("This draft attachment is no longer available.");
-  }
-
-  /**
-   * An applied upload's bytes as a stream. The listed part is read from Gmail as it is read, and
-   * the stream errors instead of ending when its bytes do not have the upload's digest; an upload
-   * the listing does not name is read whole from the draft's MIME.
-   */
-  async #openAppliedUpload(
-      logicalId: string, attachment: GmailDraftAttachmentState): Promise<ReadableStream<Uint8Array>> {
-    const {listed} = await this.#listedUpload(logicalId, attachment);
-    if (!listed) {
-      return storedAttachmentOpener(
-        () => this.#appliedUpload(logicalId, attachment), attachment.info.size)();
-    }
-    const digest = new crypto.DigestStream("SHA-256");
-    const hashing = digest.getWriter();
-    return (await this.#ctx.api.openAttachmentContent(listed)).pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        async transform(chunk, controller) {
-          await hashing.write(chunk);
-          controller.enqueue(chunk);
-        },
-        async flush() {
-          await hashing.close();
-          if (hexDigest(await digest.digest) !== attachment.contentDigest) {
-            throw new Error("Attachment content no longer matches the authorized snapshot.");
-          }
-        },
-      }));
   }
 
   async addAttachment(input: GmailAttachmentInput): Promise<GmailDraftAttachment> {
