@@ -563,6 +563,26 @@ describe("ActionFileStore", () => {
     });
   });
 
+  describe("ensureRoomFor", () => {
+    it("needs no room for bytes the store holds, and room once for bytes that recur", async () => {
+      const { store, kv } = actionFiles({ maxFileBytes: 4, maxTotalBytes: 6 });
+      await store.capture(bytes(4));
+
+      // A raw total of 12 bytes, of which only two are new.
+      await store.ensureRoomFor([bytes(4), bytes(2, 1), bytes(2, 1), bytes(4)]);
+      expect(() => store.ensureRoom(12)).toThrow(ActionFileLimitError);
+
+      await expect(store.ensureRoomFor([bytes(2, 1), bytes(1, 2)])).rejects.toMatchObject({
+        reason: "pending-actions", heldBytes: 4, requestedBytes: 3, limitBytes: 6,
+      });
+      await expect(store.ensureRoomFor([bytes(5)])).rejects.toMatchObject({
+        reason: "too-large", requestedBytes: 5, limitBytes: 4,
+      });
+      // Nothing was captured or reserved by asking.
+      expect(kv.get("test:allocation:totalBytes")).toBe(4);
+    });
+  });
+
   describe("a version-1 file", () => {
     it("is read as it was, by the reference its records were written with", async () => {
       const { store, kv } = actionFiles();

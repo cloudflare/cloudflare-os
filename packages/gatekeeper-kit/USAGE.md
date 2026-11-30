@@ -724,10 +724,11 @@ unchanged: it says which of three things happened, and each asks for something d
 | `"too-large"` | Nothing: the file passes `maxFileBytes`, or the bytes asked of `ensureRoom()` pass `maxTotalBytes`. | A smaller file, or fewer files in one action. |
 | `"unfinished-submissions"` | Files no live record names: those of captures still streaming, or older ones younger than the grace. | The captures ending, or the sweep by the time the message states. The second is logged as an error: a store gets there through captures abandoned without a `delete`. |
 
-For an action of several files, call `ensureRoom(total)` before the first capture, so one that
-cannot fit whole is refused before it stores anything. It reserves nothing, and it counts every
-byte as new: files whose bytes the store already holds would need no room, so a total that
-includes them can be refused where the captures themselves would fit.
+For an action of several files, call `ensureRoomFor(files)` before the first capture, so one that
+cannot fit whole is refused before it stores anything. It needs room as the captures will: none
+for bytes the store already holds, and once for bytes that recur among the files. It reserves
+nothing. `ensureRoom(bytes)` asks the same of a byte count, for bytes not yet in hand such as
+streams to come, and counts every byte as new, so it can refuse a total the captures would fit.
 
 A store without `liveHandles` takes every file for a live one and deletes nothing unasked. Its
 consumer sweeps with `pruneUnreferenced(referenced, createdBefore)` before a new capture, passing

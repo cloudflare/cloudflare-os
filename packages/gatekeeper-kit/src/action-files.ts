@@ -439,9 +439,9 @@ export class ActionFileStore {
   }
 
   /**
-   * Refuses, as a capture would and after the same sweep, unless `bytes` more fit now. An action of
-   * several files calls it with their total before capturing the first, so one that cannot fit
-   * whole captures nothing. It reserves nothing: a capture that follows can still be refused.
+   * Refuses, as a capture would and after the same sweep, unless `bytes` more fit now. It counts
+   * every byte as new, so it is for bytes not yet in hand, such as streams to come; for whole
+   * files use `ensureRoomFor()`. It reserves nothing: a capture that follows can still be refused.
    * @param bytes Bytes the captures to come need in all.
    * @throws ActionFileLimitError When they do not fit.
    */
@@ -451,6 +451,29 @@ export class ActionFileStore {
     }
     this.#sweep();
     this.#totalWith(bytes);
+  }
+
+  /**
+   * Refuses, as their captures would and after the same sweep, unless `files` all fit now. An
+   * action of several files calls it before capturing the first, so one that cannot fit whole
+   * captures nothing. Bytes the store already holds need no room, and bytes that recur among the
+   * files need it once, as when they are captured. It reserves nothing: a capture that follows
+   * can still be refused.
+   * @param files The files the captures to come will be given.
+   * @throws ActionFileLimitError When one passes `maxFileBytes`, or they do not all fit.
+   */
+  async ensureRoomFor(files: readonly Uint8Array[]): Promise<void> {
+    const sizes = new Map<string, number>();
+    for (const bytes of files) {
+      this.#refuseOver(bytes.byteLength);
+      sizes.set(hex(await crypto.subtle.digest("SHA-256", bytes)), bytes.byteLength);
+    }
+    this.#sweep();
+    let needed = 0;
+    for (const [digest, size] of sizes) {
+      if (this.#stored({ digest, size }) === undefined) needed += size;
+    }
+    this.#totalWith(needed);
   }
 
   /**
@@ -695,21 +718,27 @@ export class ActionFileStore {
     return manifest;
   }
 
+  /** The whole content that has these bytes, when one is stored. */
+  #stored(file: Pick<ActionFileReference, "digest" | "size">):
+      { id: string; content: ActionFileContent } | undefined {
+    const id = this.#storage.kv.get<unknown>(this.#digestKey(file.digest));
+    if (typeof id !== "string") return undefined;
+    const content = this.#storage.kv.get<unknown>(this.#contentKey(id));
+    return validContent(content) && content.digest === file.digest && content.size === file.size
+      ? { id, content } : undefined;
+  }
+
   /**
    * Takes a hold on the whole content that has `file`'s bytes, when one is stored.
    * @returns The content, or `undefined` when the bytes are yet to be stored.
    */
   #share(file: ActionFileReference): string | undefined {
-    const id = this.#storage.kv.get<unknown>(this.#digestKey(file.digest));
-    if (typeof id !== "string") return undefined;
-    const content = this.#storage.kv.get<unknown>(this.#contentKey(id));
-    if (!validContent(content) || content.digest !== file.digest || content.size !== file.size) {
-      return undefined;
-    }
-    this.#storage.kv.put<ActionFileContent>(this.#contentKey(id), {
-      ...content, holders: content.holders + 1,
+    const stored = this.#stored(file);
+    if (!stored) return undefined;
+    this.#storage.kv.put<ActionFileContent>(this.#contentKey(stored.id), {
+      ...stored.content, holders: stored.content.holders + 1,
     });
-    return id;
+    return stored.id;
   }
 
   /** Makes `file` readable: its handle's allocation and manifest over a whole `content` it holds. */

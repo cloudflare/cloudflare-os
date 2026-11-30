@@ -2203,6 +2203,7 @@ export class ActionFileStore {
   capture(bytes: Uint8Array): Promise<ActionFileReference>;
   captureStream(content: ReadableStream<Uint8Array>): Promise<ActionFileReference>;
   ensureRoom(bytes: number): void;
+  ensureRoomFor(files: readonly Uint8Array[]): Promise<void>;
   read(file: ActionFileReference): Promise<Uint8Array>;
   readStream(file: ActionFileReference): Promise<ReadableStream<Uint8Array>>;
   delete(file: ActionFileReference | undefined): void;
@@ -2233,8 +2234,9 @@ drifted cannot refuse for good. `ActionDefinition.release` covers the one payloa
 A refusal names its cause. `ActionFileLimitError` carries one of three reasons with the bytes
 behind it, and its message says what frees the space: the user resolving pending actions, a
 smaller file or action, or the sweep by a stated time. The last is logged as an error, since it
-means captures were abandoned without a `delete`; the other two are warnings. `ensureRoom()`
-gives the same answer for an action of several files before its first capture.
+means captures were abandoned without a `delete`; the other two are warnings. `ensureRoomFor()`
+gives the same answer for an action of several files before its first capture, needing room as
+their captures will; `ensureRoom()` asks it of a byte count.
 
 Identical bytes are stored once. A handle's manifest and allocation name a content: the chunks, a
 record counting the allocations that hold it, and a digest index entry. A whole capture looks the
