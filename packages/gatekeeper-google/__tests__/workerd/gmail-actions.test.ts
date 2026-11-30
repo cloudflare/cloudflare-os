@@ -5929,6 +5929,35 @@ describe("Gmail pending sends", () => {
     expect(parsed.attachments.map(part => attachmentBytes(part.data))).toEqual([uploadedBytes]);
   });
 
+  it("keeps a file an applied draft held while a pending action still names it", async () => {
+    const {gatekeeper, drafts, values} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Named", text: "Body",
+      attachments: [upload()]});
+    const create = await values.get<{draft: GmailDraftState}>("pending:action:1");
+    const file = create!.draft.attachments[0].file!;
+    const retained = (await values.entries()).filter(([key]) => key.startsWith("gmail:forwardSnapshot"));
+    await gatekeeper.applyAction(1);
+    const draftKey = (await values.keys()).find(key => key.startsWith("gmail:draft:"))!;
+    const resource = (await values.get<GmailDraftResource>(draftKey))!;
+    for (const [key, value] of retained) await values.set(key, value);
+    await values.set(draftKey, {...resource,
+      appliedAttachments: resource.appliedAttachments!.map(part => ({...part, file}))});
+    // Staged from the record that holds the file, so the update names it too.
+    await draft.update({text: "Queued while the draft held its file"});
+    await values.delete("gmail:appliedUploadsReleased");
+
+    await gatekeeper.restart();
+    await draft.attachments();
+
+    expect(await retainedBytes(values)).toBe(uploadedBytes.byteLength);
+    await gatekeeper.applyAction(2);
+    const parsed = await parseGmailDraft(fakeMailRaw([...drafts.values()][0]));
+    expect(parsed.text.trim()).toBe("Queued while the draft held its file");
+    expect(parsed.attachments.map(part => attachmentBytes(part.data))).toEqual([uploadedBytes]);
+    expect(await snapshotKeys(values)).toEqual([]);
+  });
+
   it("creates and applies 45 drafts of one 1.3 MB attachment, each sent from Gmail", async () => {
     const {gatekeeper, drafts, mailbox, calls, values} = mailHarness();
     const session = await gatekeeper.startSession(approvalQueue());

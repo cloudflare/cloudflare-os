@@ -306,7 +306,7 @@ describe("a PDF attachment read through a Gmail binding", () => {
     expect(await drafted.reads()).toEqual([FIRST_READ, STORED_READ]);
   });
 
-  it("reads an applied draft upload's text from Gmail as it arrives, held to the upload's bytes", async () => {
+  it("reads an applied draft upload's text from bytes checked against the upload, given up when Gmail stalls", async () => {
     const part = pdfPart(TEXT_PDF);
     const gmail = installGmail([part]);
     const binding = await gmailBinding();
@@ -320,9 +320,10 @@ describe("a PDF attachment read through a Gmail binding", () => {
       .toBe("### Page 1\nCover sheet of the ledger\n");
     expect(gmail.opened).toMatchObject([{ended: true, cancelled: false}]);
 
-    // Bytes of the same size that are not the upload's fail the text.
-    part.bytes = TEXT_PDF.map((byte, index) => index === TEXT_PDF.byteLength - 1 ? byte ^ 1 : byte);
-    await expect(binding.readPdf("draft.readPdf", draft.id).then(text)).rejects.toThrow();
+    // A listed part of the same size that is not the upload is passed over for the draft's MIME.
+    part.bytes = new Uint8Array(TEXT_PDF.byteLength);
+    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+      .toBe("### Page 1\nCover sheet of the ledger\n");
     part.bytes = TEXT_PDF;
 
     gmail.stallAt = 1024;
