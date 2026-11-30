@@ -492,8 +492,12 @@ fields, and asks again before it answers. No setter or write is wrapped, so none
 `global`, so the workspace's actions wait for a person and its web fetches are restricted. A
 collaborator is verified as themselves rather than through an account: the ledger hands the
 connection a `KernelObserverVerifier` with their profile id, and it allows them while they are a
-deployment admin (see [observers](observers.md)). They choose no account for it, a refusal is
-final, and the Share dialog does not list it among what a recipient must pass.
+deployment admin (see [observers](observers.md)). Its `addObserver()` refuses anyone else at every
+admission, before the connection has read anything too, so no one else is admitted to what reaches
+it, and nothing that relies on that admission (unread previews, a spawned agent's call back into a
+gadget) reaches them. They choose no account for it, a refusal is final, and the Share dialog does
+not list it among what a recipient must pass. A blueprint leaves it out, a spawner's reference to
+it included.
 
 **What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
 carry `via: "gatekeeper"` and the owner as the admin. They do not say which workspace or chat the
@@ -502,9 +506,9 @@ record, as for any admin: their only trace is the observation in the activity of
 that called.
 
 **Limits.** There is no deployment-wide switch to turn it off: it is not a vendor, so the admin
-Gatekeepers panel does not list it. A collaborator who is no admin opens the workspace until its
-first read; while they hold it open, they block its reads, and they are refused at their next open.
-A view-only collaborator's static snapshots can show what a gadget stored, as for any connection.
+Gatekeepers panel does not list it. An admin demoted while admitted keeps that admission until
+their next open, as a collaborator whose account lapses does: their live sessions block its reads
+meanwhile. A view-only collaborator's static snapshots can show what a gadget stored, as for any connection.
 
 ## Access levels and their bounds
 
