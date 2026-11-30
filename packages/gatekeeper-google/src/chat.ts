@@ -955,6 +955,13 @@ async function openConversation(
   // spaces.setup returns an existing direct message itself, but would add a second group chat. A
   // group chat the lookup finds has exactly these people already.
   const found = ids.length > 1 ? await api.findGroupChat(ids) : null;
+  // An alias that resolves to you would leave your own place to someone not named, such as a Chat
+  // app that joined while the send awaited approval.
+  const you = found ? found.ids.indexOf(self) : -1;
+  if (you !== -1) {
+    throw new Error(`${peopleNames([members[you]])} turned out to be you, so the conversation isn't the ` +
+      "one approved, so nothing was posted. Reject this message.");
+  }
   if (found) return found.spaceName;
   const spaceName = await store.attemptWrite(actionId,
     () => api.setupConversation(ids, store.setupRequestWith(people, requestId)));

@@ -2013,6 +2013,24 @@ describe("Starting Google Chat conversations", () => {
     await chat.rejectAction(1);
   });
 
+  // The group chat with Bob and Carol has one place too few for the three people named until a Chat
+  // app joins it, and then Google's lookup finds it.
+  it("posts nothing in a group chat Google's lookup finds when an email alias there is you", async () => {
+    const {backend, chat} = accountChat({groupChat: true});
+    backend.state.directory.push({id: "100", name: "Ada", email: "ada.lovelace@example.com"});
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage(
+      ["users/ada.lovelace@example.com", `users/${BOB.email}`, `users/${CAROL.email}`], "hi")).message;
+    expect((await chat.readQueue()).submissions[0].description)
+      .toMatchObject({actionKind: {tag: "chatStartConversation"}});
+    backend.state.members.push(CHAT_APP);
+    await expect(chat.applyAction(1))
+      .rejects.toThrow(/ada\.lovelace@example\.com turned out to be you.*nothing was posted/);
+    expect(backend.state.creates).toEqual([]);
+    expect(backend.state.setups).toEqual([]);
+    await chat.rejectAction(1);
+  });
+
   it.each([
     ["the directory is refused", 403, ["eve@elsewhere.test"]],
     ["it is a users/{email} alias", 0, ["users/eve@elsewhere.test"]],
