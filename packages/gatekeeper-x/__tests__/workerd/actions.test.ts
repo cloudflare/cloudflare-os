@@ -6,6 +6,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
+import { expectActionFilesQuiescent } from "../../../gatekeeper-kit/__tests__/action-files-quiescence";
 import type { XListInfo, XPostDraft, XPostInfo } from "../../src/types";
 import { scopesFor } from "../../src/x-env";
 import type { WirePost } from "../../src/x-normalize";
@@ -27,6 +28,7 @@ async function setup(x = new FakeX().install()) {
   const userObjectId = await seedAccount(x);
   const props: GatekeeperProps = { userObjectId, resourceKind: "account" };
   const name = crypto.randomUUID();
+  const storage = async () => await hooks().storage(name, props) as unknown as [string, unknown][];
   return {
     x, userObjectId, props, name,
     run: async (steps: Step[]) => unwrap(await hooks().run(name, props, steps)),
@@ -36,6 +38,10 @@ async function setup(x = new FakeX().install()) {
     apply: async (actionId: number) => await hooks().applyAction(name, props, actionId),
     reject: async (actionId: number) => await hooks().rejectAction(name, props, actionId),
     revert: async (actionId: number) => await hooks().revertAction(name, props, actionId),
+    storage,
+    /** Asserts that the gatekeeper holds no captured image. */
+    expectNoImages: async () => expectActionFilesQuiescent(
+      await storage(), { filePrefix: "images:", allocationPrefix: "imageAllocations:" }),
   };
 }
 
@@ -797,4 +803,121 @@ describe("Lists", () => {
     t.x.lists.set("6", { id: "6", name: "Bob's", owner_id: BOB.id });
     expect(failure(await t.attempt([["getList", "6"], ["update", { name: "Mine now" }]]))).toMatch(/Only Lists the connected account owns/);
   });
+});
+
+describe("captured images", () => {
+  /** A PNG of `size` bytes that no other `seed` gives. */
+  const png = (seed: number, size = PNG.byteLength + 1) => {
+    const data = new Uint8Array(size).fill(seed);
+    data.set(PNG);
+    return { data, mediaType: "image/png" as const };
+  };
+  const thread: XPostDraft[] = [{ text: "One", images: [png(1), png(2)] }, { text: "Two", images: [png(3)] }];
+  const imageKeys = async (t: Awaited<ReturnType<typeof setup>>) =>
+    (await t.storage()).map(([key]) => key).filter(key => /^images:.*:manifest$/.test(key));
+
+  it("holds a thread's images until it is published", async () => {
+    const t = await setup();
+    await t.run([["createThread", thread]]);
+    expect(await imageKeys(t)).toHaveLength(3);
+
+    unwrap(await t.apply((await t.submitted())[0].actionId));
+
+    expect(postsBy(t.x, ALICE.id)).toHaveLength(2);
+    await t.expectNoImages();
+  });
+
+  it("lets a rejected thread's images go", async () => {
+    const t = await setup();
+    await t.run([["createThread", thread]]);
+
+    unwrap(await t.reject((await t.submitted())[0].actionId));
+
+    await t.expectNoImages();
+  });
+
+  it("lets go of the images of a thread the approval queue never received", async () => {
+    const t = await setup();
+    await hooks().refuseSubmissions(t.name, true);
+
+    expect(failure(await t.attempt([["createThread", thread]]))).toMatch(/refused this action/);
+
+    await t.expectNoImages();
+    // Nothing of them is left to count against the next post.
+    await hooks().refuseSubmissions(t.name, false);
+    await t.run([["createThread", thread]]);
+    expect(await imageKeys(t)).toHaveLength(3);
+  });
+
+  it("lets go of the images of a reply the approval queue never received", async () => {
+    const x = new FakeX().install();
+    const root = x.post(BOB, "@alice What do you think?");
+    const { userObjectId } = await setup(x);
+    const props: GatekeeperProps = { userObjectId, resourceKind: "post", postId: root.id };
+    const name = crypto.randomUUID();
+    await hooks().refuseSubmissions(name, true);
+
+    expect(failure(await hooks().run(name, props, [["reply", { text: "Agreed", images: [png(4)] }]])))
+      .toMatch(/refused this action/);
+
+    expectActionFilesQuiescent(await hooks().storage(name, props) as unknown as [string, unknown][],
+      { filePrefix: "images:", allocationPrefix: "imageAllocations:" });
+  });
+
+  it("lets go of a thread's earlier images when a later one cannot be captured", async () => {
+    const t = await setup();
+    await hooks().failCapture(t.name, t.props, 3);
+
+    expect(failure(await t.attempt([["createThread", thread]]))).toMatch(/image capture failed/);
+
+    expect(await t.submitted()).toEqual([]);
+    await t.expectNoImages();
+  });
+
+  it("sweeps an image no waiting action names once it is an hour old, and spares one that an action names", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t = await setup();
+    await t.run([["createPost", { text: "Lost", images: [png(1)] }]]);
+    const [orphaned] = await imageKeys(t);
+    await t.run([["createPost", { text: "Kept", images: [png(2)] }]]);
+    const [lost, kept] = await t.submitted();
+    // An image whose action left no record, as a staging cut short before its record landed would.
+    const record = `x:action:${lost.actionId}`;
+    expect((await t.storage()).map(([key]) => key)).toContain(record);
+    await hooks().deleteStorage(t.name, t.props, record);
+
+    vi.setSystemTime(Date.now() + 61 * 60 * 1000);
+    await t.run([["createPost", { text: "New", images: [png(3)] }]]);
+
+    const held = await imageKeys(t);
+    expect(held).toHaveLength(2);
+    expect(held).not.toContain(orphaned);
+    unwrap(await t.apply(kept.actionId));
+    expect(postsBy(t.x, ALICE.id).map(post => post.text)).toEqual([expect.stringMatching(/^Kept/)]);
+  });
+
+  it("refuses a thread whose images cannot all be held before it captures any", async () => {
+    const t = await setup();
+    const MIB = 1024 * 1024;
+    // 60 MiB of the 64 MiB that waiting posts may hold.
+    for (let post = 0; post < 3; post++) {
+      await t.run([["createPost", {
+        text: `Held ${post}`, images: [0, 1, 2, 3].map(index => png(post * 4 + index, 5 * MIB)),
+      }]]);
+    }
+    const held = await imageKeys(t);
+    expect(held).toHaveLength(12);
+
+    // Its first image alone would fit.
+    expect(failure(await t.attempt([["createThread", [
+      { text: "One", images: [png(100, 3 * MIB)] }, { text: "Two", images: [png(101, 3 * MIB)] },
+    ]]]))).toMatch(/pending actions hold 60\.0 MiB of the 64\.0 MiB .* so 6\.0 MiB more does not fit/);
+
+    expect(await imageKeys(t)).toEqual(held);
+    expect(await t.submitted()).toHaveLength(3);
+
+    // An image a waiting post already holds needs no room of its own.
+    await t.run([["createPost", { text: "The first image again", images: [png(0, 5 * MIB)] }]]);
+    expect(await t.submitted()).toHaveLength(4);
+  }, 60_000);
 });

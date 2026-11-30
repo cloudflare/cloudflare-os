@@ -7,6 +7,7 @@
 // itself -- a chain of method calls on a session -- and returns the result as plain data.
 
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import type {
   ActionDescription, ConnectHandoff, GatekeeperConnectCallback, ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -61,8 +62,10 @@ export class RecordingQueue extends RpcTarget {
   readonly submitted: Array<{ actionId: number; description: ActionDescription }> = [];
   readonly observations: ObservationDescription[] = [];
   refuseObservations = false;
+  refuseSubmissions = false;
 
   async submitAction(actionId: number, description: ActionDescription): Promise<void> {
+    if (this.refuseSubmissions) throw new Error("The approval queue refused this action.");
     this.submitted.push({ actionId, description });
   }
 
@@ -101,6 +104,9 @@ type GatekeeperFacet = {
     Promise<{ allowedObserverIds: string[] }>;
   getHistoricalSubresources(): Promise<string[]>;
   putTestStorage(key: string, value: unknown): void;
+  listTestStorage(): [string, unknown][];
+  deleteTestStorage(key: string): void;
+  failTestCapture(nth: number): void;
 };
 
 // Installed only in this test Worker, to seed what an earlier version stored. The exported class
@@ -109,6 +115,31 @@ type GatekeeperFacet = {
   function(this: { ctx: DurableObjectState }, key: string, value: unknown): void {
     this.ctx.storage.kv.put(key, value);
   };
+
+const testFacet = XGatekeeperImpl.prototype as unknown as
+  Pick<GatekeeperFacet, "listTestStorage" | "deleteTestStorage" | "failTestCapture">;
+
+testFacet.deleteTestStorage = function(this: { ctx: DurableObjectState }, key: string): void {
+  this.ctx.storage.kv.delete(key);
+};
+
+testFacet.listTestStorage = function(this: { ctx: DurableObjectState }): [string, unknown][] {
+  return [...this.ctx.storage.kv.list()].map(([key, value]) =>
+    [key, value instanceof Uint8Array ? value.byteLength : value]);
+};
+
+// Patched where the gatekeeper runs. The capture that fails puts the real one back.
+testFacet.failTestCapture = function(nth: number): void {
+  const capture = ActionFileStore.prototype.capture;
+  let captures = 0;
+  ActionFileStore.prototype.capture = async function(bytes) {
+    if (++captures === nth) {
+      ActionFileStore.prototype.capture = capture;
+      throw new Error("test: image capture failed");
+    }
+    return await capture.call(this, bytes);
+  };
+};
 
 class NullGitCache extends RpcTarget {}
 
@@ -221,6 +252,26 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   /** Writes `key` into the facet's storage, as an earlier version of the gatekeeper would have. */
   async putStorage(facetName: string, props: GatekeeperProps, key: string, value: unknown): Promise<void> {
     await this.#gatekeeper(facetName, props).putTestStorage(key, value);
+  }
+
+  /** Every entry of the facet's storage, with stored bytes given as their length. */
+  async storage(facetName: string, props: GatekeeperProps): Promise<[string, unknown][]> {
+    return await this.#gatekeeper(facetName, props).listTestStorage();
+  }
+
+  /** Deletes `key` from the facet's storage, as an activation cut short could leave it. */
+  async deleteStorage(facetName: string, props: GatekeeperProps, key: string): Promise<void> {
+    await this.#gatekeeper(facetName, props).deleteTestStorage(key);
+  }
+
+  /** Has the facet's approval queue refuse the actions submitted to it, or take them again. */
+  refuseSubmissions(facetName: string, refuse: boolean): void {
+    this.#queue(facetName).refuseSubmissions = refuse;
+  }
+
+  /** Fails the facet's `nth` image capture from now, once. */
+  async failCapture(facetName: string, props: GatekeeperProps, nth: number): Promise<void> {
+    await this.#gatekeeper(facetName, props).failTestCapture(nth);
   }
 
   /** Restarts the gatekeeper, as an eviction would: its storage stays, its memory does not. */

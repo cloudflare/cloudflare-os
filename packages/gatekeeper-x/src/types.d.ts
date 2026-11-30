@@ -434,7 +434,8 @@ export interface XAccountSession {
 
   /**
    * Publish a thread: the first draft as a post, then each following draft as a reply to the one
-   * before it. At most 25 posts. Returns the new posts, in order.
+   * before it. At most 25 posts, whose images total at most 64 MB, one used more than once
+   * counting once. Returns the new posts, in order.
    */
   createThread(drafts: XPostDraft[]): Promise<XPost[]>;
 
