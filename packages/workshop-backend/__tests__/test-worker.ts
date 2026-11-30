@@ -275,10 +275,6 @@ export class GatekeeperUserPickerTestHooks extends DurableObject<Cloudflare.Env>
   async accountCalls(accountName: string): Promise<string[]> {
     return this.ctx.exports.FakeGatekeeperAccount({ props: { name: accountName } }).calls();
   }
-
-  async pauseAccountDescriptions(accountName: string, paused: boolean): Promise<void> {
-    await this.ctx.exports.FakeGatekeeperAccount({ props: { name: accountName } }).pauseDescriptions(paused);
-  }
 }
 
 /**

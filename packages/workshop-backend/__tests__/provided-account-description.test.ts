@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { expect, it, vi } from "vitest";
 import type { AccountDescription } from "@gadgets/workshop-shared/gatekeeper";
-import type { UserDurableObject } from "../src/user.js";
+import type { ProvidedAccountInfo, UserDurableObject } from "../src/user.js";
 import type { UserStorage } from "../src/storage-schema/user-storage.js";
 import type { GatekeeperUserPickerTestHooks } from "./test-worker.js";
 
@@ -29,7 +29,9 @@ async function fixture(description?: AccountDescription) {
     const { providesUi: _ui, ...description } = record.description;
     storage.connectedAccounts.put({ ...record, description, autoProvisioned: true });
   });
-  return { user, hooks, userId, id };
+  const pauseDescriptions = (paused: boolean) => runInDurableObject(user, instance =>
+    instance["ctx"].exports.FakeGatekeeperAccount({ props: { name: userId } }).pauseDescriptions(paused));
+  return { user, hooks, userId, id, pauseDescriptions };
 }
 
 it("discovers a newly advertised app for an existing account, persisting it without reconnecting", async () => {
@@ -105,14 +107,16 @@ it("refreshes only the requested vendor for a direct app open", async () => {
 });
 
 it("shares discovery between the app list and a simultaneous direct app open", async () => {
-  const { user, hooks, userId, id } = await fixture();
-  await hooks.pauseAccountDescriptions(userId, true);
+  const { user, hooks, userId, id, pauseDescriptions } = await fixture();
   let listSettled = false;
   let directSettled = false;
-  const listing = user.listProvidedAccounts(true).then(result => { listSettled = true; return result; });
-  await vi.waitFor(async () => expect(await hooks.accountCalls(userId)).toHaveLength(2));
-  const direct = user.listProvidedAccounts(true, "container").then(result => { directSettled = true; return result; });
+  let listing: Promise<ProvidedAccountInfo[]>;
+  let direct: Promise<ProvidedAccountInfo[]>;
+  await pauseDescriptions(true);
   try {
+    listing = user.listProvidedAccounts(true).then(result => { listSettled = true; return result; });
+    await vi.waitFor(async () => expect(await hooks.accountCalls(userId)).toHaveLength(2));
+    direct = user.listProvidedAccounts(true, "container").then(result => { directSettled = true; return result; });
     // A later DO invocation lets the direct open reach the already-pending refresh.
     await runInDurableObject(user, () => {});
     expect(await hooks.accountCalls(userId)).toHaveLength(2);
@@ -121,7 +125,7 @@ it("shares discovery between the app list and a simultaneous direct app open", a
     expect(listSettled).toBe(false);
     expect(directSettled).toBe(false);
   } finally {
-    await hooks.pauseAccountDescriptions(userId, false);
+    await pauseDescriptions(false);
   }
   expect(await listing).toContainEqual(expect.objectContaining({ accountId: id }));
   expect(await direct).toContainEqual(expect.objectContaining({ accountId: id }));
@@ -134,15 +138,19 @@ it.each([
   { disabledGatekeepers: ["container"] },
   { ambientGatekeeperModes: { container: "disabled" } },
 ])("checks current availability before listing or opening an app: %j", async config => {
-  const { user, hooks, userId, id } = await fixture();
-  await hooks.pauseAccountDescriptions(userId, true);
-  const listing = user.listProvidedAccounts(true);
-  await vi.waitFor(async () => expect(await hooks.accountCalls(userId)).toHaveLength(2));
-  await runInDurableObject(user, instance => {
-    const internals = instance as unknown as { env: Cloudflare.Env };
-    internals.env = { ...internals.env, BLUEPRINTS: { get: async () => JSON.stringify(config) } as unknown as KVNamespace };
-  });
-  await hooks.pauseAccountDescriptions(userId, false);
+  const { user, hooks, userId, id, pauseDescriptions } = await fixture();
+  let listing: Promise<ProvidedAccountInfo[]>;
+  await pauseDescriptions(true);
+  try {
+    listing = user.listProvidedAccounts(true);
+    await vi.waitFor(async () => expect(await hooks.accountCalls(userId)).toHaveLength(2));
+    await runInDurableObject(user, instance => {
+      const internals = instance as unknown as { env: Cloudflare.Env };
+      internals.env = { ...internals.env, BLUEPRINTS: { get: async () => JSON.stringify(config) } as unknown as KVNamespace };
+    });
+  } finally {
+    await pauseDescriptions(false);
+  }
   expect(await listing).toEqual([]);
   expect(await user.listProvidedAccounts(true)).toEqual([]);
   expect(await hooks.openAppUi(userId, id, userId, "")).toBeNull();
@@ -199,19 +207,23 @@ it("does not refresh ordinary OAuth accounts", async () => {
 });
 
 it.each(["disconnect", "new description"])("preserves a concurrent %s during metadata discovery", async change => {
-  const { user, hooks, userId, id } = await fixture();
-  await hooks.pauseAccountDescriptions(userId, true);
-  const pending = user.listProvidedAccounts(true);
-  await vi.waitFor(async () => expect(await hooks.accountCalls(userId)).toHaveLength(2));
-  await runInDurableObject(user, instance => {
-    const storage = (instance as unknown as { storage: UserStorage }).storage;
-    if (change === "disconnect") storage.connectedAccounts.delete(id);
-    else {
-      const record = storage.connectedAccounts.get(id)!;
-      storage.connectedAccounts.put({ ...record, description: { ...record.description, displayName: "Newer connection" } });
-    }
-  });
-  await hooks.pauseAccountDescriptions(userId, false);
+  const { user, hooks, userId, id, pauseDescriptions } = await fixture();
+  let pending: Promise<ProvidedAccountInfo[]>;
+  await pauseDescriptions(true);
+  try {
+    pending = user.listProvidedAccounts(true);
+    await vi.waitFor(async () => expect(await hooks.accountCalls(userId)).toHaveLength(2));
+    await runInDurableObject(user, instance => {
+      const storage = (instance as unknown as { storage: UserStorage }).storage;
+      if (change === "disconnect") storage.connectedAccounts.delete(id);
+      else {
+        const record = storage.connectedAccounts.get(id)!;
+        storage.connectedAccounts.put({ ...record, description: { ...record.description, displayName: "Newer connection" } });
+      }
+    });
+  } finally {
+    await pauseDescriptions(false);
+  }
   expect(await pending).toHaveLength(change === "disconnect" ? 0 : 1);
   await runInDurableObject(user, instance => {
     const record = (instance as unknown as { storage: UserStorage }).storage.connectedAccounts.get(id);
