@@ -148,7 +148,13 @@ export default {
   },
   render(context) {
     const { values: { folder = null, suggested }, setValues, ui, acceptedResourceUrlPatterns: accepted } = context;
+    // Access notices come first: Approve waits on them, and below the list they go unseen.
     return <Section>
+      {listingGrant && grantNotice(context, listingGrant, "Google will ask to let this app \"View and download all " +
+        "your Drive files\". It is used only to list your shared drives.")}
+      {folder && needsGrant(folder, accepted) && canCreate === false && grantNotice(context, CREATED_FILES_GRANT,
+        "Google will ask to let this app \"See, edit, create, and delete only the specific Google Drive files you " +
+        `use with this app". It is used only to put what you ${verb()} where you choose.`)}
       <Field label={`Where to ${verb()} it`}>
         <HierarchyPicker
           name="folder"
@@ -164,7 +170,7 @@ export default {
               setValues({});
             }
             return page.needsGrant
-              ? { items: [], unavailable: "Listing shared drives needs one more permission from Google. Allow it below, then select Retry." }
+              ? { items: [], unavailable: "Listing shared drives needs one more permission from Google. Allow it above, then select Retry." }
               : { items: page.nodes.map(toItem), nextCursor: page.nextCursor };
           }}
           loadItem={async id => {
@@ -181,11 +187,6 @@ export default {
           ? "The agent suggested a place this Google account can't find or add files to. Choose where to create it."
           : "The agent suggested this folder. Whoever it is shared with will see what is created in it."}
       </Notice>}
-      {listingGrant && grantNotice(context, listingGrant, "Google will ask to let this app \"View and download all " +
-        "your Drive files\". It is used only to list your shared drives.")}
-      {folder && needsGrant(folder, accepted) && canCreate === false && grantNotice(context, CREATED_FILES_GRANT,
-        "Google will ask to let this app \"See, edit, create, and delete only the specific Google Drive files you " +
-        `use with this app". It is used only to put what you ${verb()} where you choose.`)}
     </Section>;
   },
 } satisfies ConfiguratorUISpec<CreationLocationConfiguratorRpc, CreationLocationConfiguratorValues>;

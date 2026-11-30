@@ -48,6 +48,9 @@ async function open(pattern: string, held: boolean, purpose: "create" | "save" =
   const notices = () => nodes(spec.render(context())).filter(node => node.component === "Notice");
   return {
     ui, ensureResources, notices,
+    /** The notices and the picker's field, in the order they render. */
+    order: () => nodes(spec.render(context()))
+      .map(node => node.component).filter(component => component === "Notice" || component === "Field"),
     label: () => nodes(spec.render(context())).find(node => node.component === "Field")!.props.label,
     ready: () => spec.isReady({ values, acceptedResourceUrlPatterns: accepted }),
     location: () => parseResourceUrl(spec.resourceUrl({ values })),
@@ -109,6 +112,7 @@ describe("the creation location picker", () => {
     await without.list("folder:root");
     expect(without.ready()).toBe(false);
     expect(text(without.notices()[0])).toMatch(/only the specific Google Drive files you use with this app/);
+    expect(without.order()).toEqual(["Notice", "Field"]);
 
     const held = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, true);
     await held.list("folder:root");
