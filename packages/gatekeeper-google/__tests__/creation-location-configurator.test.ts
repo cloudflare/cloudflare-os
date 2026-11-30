@@ -187,6 +187,23 @@ describe("the creation location picker", () => {
     expect(frame.notices()).toEqual([]);
   });
 
+  it("unlocks Approve when the Shared drives consent brings creation access after the last listing", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const frame = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, false);
+    frame.ui.listFolders.mockResolvedValueOnce({ nodes: [], needsGrant: "https://drive.google.com/drive/shared-drives" });
+    await frame.list("shared-drives");
+    await vi.waitFor(() => expect(frame.notices()).toHaveLength(2));
+    frame.ensureResources.mockResolvedValueOnce(false);
+    await frame.notices()[0].props.action.onClick();
+    await frame.list("folder:root");
+    expect(frame.ready()).toBe(false);
+
+    frame.ui.hasCreationAccess.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(frame.ready()).toBe(true);
+  });
+
   it("puts the access notice after the suggestion, where it is the one announced", async () => {
     const frame = await open(GOOGLE_SHEETS_RESOURCE.urlPattern, false);
     frame.ui.folderForUrl.mockResolvedValueOnce("folder:plans-1");

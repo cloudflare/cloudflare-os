@@ -125,6 +125,9 @@ const allow = async ({ ensureResources, setValues, ui }: Context, grant: string)
   try {
     const held = await ensureResources([grant]);
     if (grant !== CREATED_FILES_GRANT) {
+      // The shared-drives consent also asks for full `drive`, which covers creating anywhere, and may
+      // be given after the last listing, so creation access is waited for too.
+      if (!held && canCreate === false) void awaitCreationAccess(ui).then(() => canCreate && setValues({}));
       return note(held ? "Access is allowed. Select Retry." : "Allow access in Google's window, then select Allow access again.");
     }
     if (held) canCreate = true;
