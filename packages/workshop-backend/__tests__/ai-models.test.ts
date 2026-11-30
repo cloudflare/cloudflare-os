@@ -586,6 +586,7 @@ describe("getModel direct routing (no gateway)", () => {
     ["anthropic", "claude-opus-5-5", "Claude Opus 5.5", 1_000_000],
     ["anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000],
     ["anthropic", "claude-fable-5-2", "Claude Fable 5.2", 1_000_000],
+    ["openai", "gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000],
     ["openai", "gpt-6.1-sol", "GPT-6.1 Sol", 1_050_000],
     ["openai", "gpt-6-astra", "GPT-6 Astra", 1_050_000],
     ["openai", "gpt-6-sol", "GPT-6 Sol", 1_050_000],
@@ -641,7 +642,7 @@ describe("getModel direct routing (no gateway)", () => {
   });
 
   // pi maps these models' "off" thinking level to nothing, since they can't turn reasoning off.
-  it.each(["gpt-6-astra", "gpt-6.1-sol"])(
+  it.each(["gpt-6-astra", "gpt-6.2-sol", "gpt-6.1-sol"])(
       "does not try to disable reasoning for %s", async (model) => {
     const handle = getModel(env({ CF_AI_GATEWAY: undefined }), {
       provider: "openai",
@@ -1138,6 +1139,7 @@ describe("gateway model reasoning levels", () => {
     ["anthropic", "claude-opus-5", ["off", "minimal", ...LOW_TO_MAX]],
     ["anthropic", "claude-sonnet-5", ["off", "minimal", ...LOW_TO_MAX]],
     ["anthropic", "claude-haiku-4-5", OFF_TO_HIGH],
+    ["openai", "gpt-6.2-sol", LOW_TO_MAX],
     ["openai", "gpt-6.1-sol", LOW_TO_MAX],
     ["openai", "gpt-6-astra", LOW_TO_MAX],
     ["openai", "gpt-6-sol", ["off", ...LOW_TO_MAX]],
@@ -1175,6 +1177,7 @@ describe("gateway model reasoning levels", () => {
     ["anthropic", "claude-opus-5", "adaptive"],
     ["anthropic", "claude-sonnet-5", "adaptive"],
     ["anthropic", "claude-haiku-4-5", null],
+    ["openai", "gpt-6.2-sol", "medium"],
     ["openai", "gpt-6.1-sol", "medium"],
     ["openai", "gpt-6-sol", "medium"],
     ["openai", "gpt-6-luna", "medium"],
