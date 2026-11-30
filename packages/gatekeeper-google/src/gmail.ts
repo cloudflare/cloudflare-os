@@ -88,6 +88,10 @@ const GMAIL_RESTRICTED_THREAD_RESULT_PAGE_SIZE = 20;
 const MAX_GMAIL_RESTRICTED_THREAD_MESSAGES = 1000;
 const MAX_GMAIL_RESTRICTED_THREAD_PROVIDER_PAGES = 20;
 const GMAIL_FORWARD_SNAPSHOT_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+/** Set once a binding's applied drafts have given up the upload files they no longer need. */
+const APPLIED_UPLOADS_RELEASED_KEY = "gmail:appliedUploadsReleased";
+/** Starts the key of every attachment this binding uploaded, and of no other part. */
+const UPLOADED_ATTACHMENT_KEY_PREFIX = "upload-";
 /** Sends denied while their outcome was unknown that are remembered; the oldest go first. */
 const GMAIL_WITHDRAWN_SEND_MAX = 100;
 // Keep draft inspection aligned with the maximum inline-forward message size.
@@ -408,6 +412,7 @@ class GmailStore {
     this.#storage = storage;
     this.#kv = storage.kv;
     this.#files = new GmailForwardSnapshotStore(storage);
+    this.#releaseAppliedUploads();
     const referencedHandles = new Set<string>();
     for (const {action} of this.listActions()) {
       for (const file of actionFileReferences(action)) referencedHandles.add(file.handle);
@@ -417,6 +422,26 @@ class GmailStore {
     }
     this.#files.pruneUnreferenced(
       referencedHandles, Date.now() - GMAIL_FORWARD_SNAPSHOT_ORPHAN_GRACE_MS);
+  }
+
+  /**
+   * Once per binding, frees the upload files that drafts written before uploads were released on
+   * apply still hold. The version advances so an edit prepared from the old record is retried.
+   */
+  #releaseAppliedUploads(): void {
+    if (this.#kv.get<boolean>(APPLIED_UPLOADS_RELEASED_KEY)) return;
+    this.#storage.transactionSync(() => {
+      for (const resource of this.listDrafts()) {
+        if (resource.status !== "active" || resource.forwardSnapshot ||
+            !resource.appliedAttachments?.some(attachment => attachment.file)) {
+          continue;
+        }
+        resource.appliedAttachments = withoutFiles(resource.appliedAttachments);
+        resource.version++;
+        this.putDraft(resource);
+      }
+      this.#kv.put(APPLIED_UPLOADS_RELEASED_KEY, true);
+    });
   }
 
   #actionKey(id: number) { return `pending:action:${id}`; }
@@ -922,7 +947,10 @@ class GmailStore {
       }
     }
 
-    resource.appliedAttachments = baseline.appliedAttachments;
+    // Gmail now holds every part. Only an inline forward keeps its uploads' files, which rebuild
+    // it from its retained source; any other draft's parts are read back from Gmail.
+    resource.appliedAttachments = resource.forwardSnapshot ? baseline.appliedAttachments
+      : withoutFiles(baseline.appliedAttachments);
     resource.attachmentMessageId = baseline.messageId;
     // A queued successor already advanced the resource generation and was rebased above. Without
     // one, completion must advance it so an update currently awaiting authorization detects that
@@ -1068,6 +1096,13 @@ function actionFileReferences(action: StoredGmailAction): GmailForwardSnapshotRe
     : action.type === "send" && "spec" in action ? action.uploadedAttachments ?? [] : [];
   return [...(source ? [source] : []), ...attachments.flatMap(attachment =>
     attachment.file ? [attachment.file] : [])];
+}
+
+/** Applied part identities with no retained file, for a draft whose parts are read from Gmail. */
+function withoutFiles(
+    attachments: NonNullable<GmailDraftResource["appliedAttachments"]>):
+    NonNullable<GmailDraftResource["appliedAttachments"]> {
+  return attachments.map(({file: _, ...identity}) => identity);
 }
 
 function draftFileReferences(resource: GmailDraftResource): GmailForwardSnapshotReference[] {
@@ -1493,7 +1528,7 @@ async function captureUploadedAttachments(
       const {filename, mimeType, content} = normalizeGmailAttachmentInput(input);
       const file = await store.captureFile(new Uint8Array(content));
       captured.push({
-        key: `upload-${file.handle}`,
+        key: `${UPLOADED_ATTACHMENT_KEY_PREFIX}${file.handle}`,
         info: {filename, mimeType, size: file.size, disposition: "attachment", readable: true},
         contentDigest: file.digest,
         file,
@@ -1504,6 +1539,11 @@ async function captureUploadedAttachments(
     for (const attachment of captured) store.releaseFile(attachment.file);
     throw error;
   }
+}
+
+/** Whether this binding uploaded the part, whether it or Gmail now holds the bytes. */
+function isUploadedAttachment(attachment: Pick<GmailDraftAttachmentState, "key">): boolean {
+  return attachment.key.startsWith(UPLOADED_ATTACHMENT_KEY_PREFIX);
 }
 
 /** Read an uploaded file back as the input it was captured from. */
@@ -4242,7 +4282,7 @@ async function describeDraftAction(
         digest: attachment.contentDigest,
         disposition: attachment.info.disposition,
         contentId: attachment.info.contentId,
-        origin: attachment.file ? "agent" : "provider",
+        origin: isUploadedAttachment(attachment) ? "agent" : "provider",
       });
     }
   }
@@ -4573,23 +4613,26 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
   }
 
   // A provider or forward-source part is bound to the draft revision it was listed from. An
-  // uploaded file stays bound to itself across edits, until it leaves the draft's local
-  // attachment list; its bytes come from this binding, so checking Gmail would add nothing.
+  // upload stays bound to its key across edits, until it leaves the draft's local attachment
+  // list. Its bytes are this binding's retained file while a pending action or an inline forward
+  // holds one, and the part Gmail holds under that key once the write that carried it applied.
   #attachmentCapability(
       logicalId: string, attachment: GmailDraftAttachmentState,
       readPart: () => Promise<ArrayBuffer> = () =>
         Promise.reject(new Error("This draft attachment is no longer available.")),
       openPart?: AttachmentOpener):
       GmailDraftAttachmentStub {
-    const {file} = attachment;
-    const read = file
-      ? async () => (await this.#ctx.store.readFile(file)).buffer as ArrayBuffer
-      : readPart;
-    const open = !file && openPart ? openPart : storedAttachmentOpener(read, attachment.info.size);
-    const validate = file ? () => {
-      const current = localDraftAttachments(this.#ctx.store, logicalId)
-        ?.find(part => part.key === attachment.key);
-      if (current?.file?.handle !== file.handle) {
+    const uploaded = isUploadedAttachment(attachment);
+    const local = () => localDraftAttachments(this.#ctx.store, logicalId)
+      ?.find(part => part.key === attachment.key);
+    const read = uploaded ? async () => {
+      const file = local()?.file;
+      return file ? (await this.#ctx.store.readFile(file)).buffer as ArrayBuffer
+        : this.#appliedUpload(logicalId, attachment.key);
+    } : readPart;
+    const open = !uploaded && openPart ? openPart : storedAttachmentOpener(read, attachment.info.size);
+    const validate = uploaded ? () => {
+      if (!local()) {
         throw new Error("This draft attachment capability became stale after the attachment changed.");
       }
     } : this.#versionValidator(logicalId);
@@ -4598,12 +4641,21 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       await this.#update({}, state => {
         const target = state.attachments.find(part => part.key === attachment.key);
         if (!target) throw new Error("This draft attachment is no longer available.");
-        if (state.source?.kind === "forward" && !target.file) {
+        if (state.source?.kind === "forward" && !isUploadedAttachment(target)) {
           throw new Error("A forward draft's source attachments cannot be removed.");
         }
         return state.attachments.filter(part => part.key !== attachment.key);
       });
     });
+  }
+
+  /** The bytes Gmail holds for the upload this binding last wrote under `key`. */
+  async #appliedUpload(logicalId: string, key: string): Promise<ArrayBuffer> {
+    const {resource, full} = await loadSimulatedDraft(this.#ctx, logicalId);
+    const snapshot = full && enumerateGmailAttachments(full.message.id, full.message.payload)
+      .find((_, index) => providerAttachmentIdentity(resource, full.message.id, index).key === key);
+    if (!snapshot) throw new Error("This draft attachment is no longer available.");
+    return this.#ctx.api.getAttachmentContent(snapshot);
   }
 
   async addAttachment(input: GmailAttachmentInput): Promise<GmailDraftAttachment> {

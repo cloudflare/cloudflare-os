@@ -111,6 +111,11 @@ export type EmailContent = {
 /**
  * A regular file attachment to upload. Inline parts and Content-IDs are not supported.
  * Each file may contain at most 10 MiB (10,485,760 bytes).
+ *
+ * The files of the actions still awaiting approval, and each forward's source message, count
+ * toward a 50 MiB total for the binding, and an upload past it is refused. A file stops counting
+ * when its action is approved or rejected, so approve or reject pending actions to make room. An
+ * inline forward draft keeps its source and added files until it is sent or deleted.
  */
 export type GmailAttachmentInput = {
   /**
