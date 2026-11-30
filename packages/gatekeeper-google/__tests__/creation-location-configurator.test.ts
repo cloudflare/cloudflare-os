@@ -168,25 +168,8 @@ describe("the creation location picker", () => {
     expect(frame.notices()).toEqual([]);
   });
 
-  // The shared-drives consent also asks for full `drive`, which covers creating in a folder.
-  // The approver may browse another tab while that consent is open.
-  it("asks again whether it can create once a consent lets Shared drives list", async () => {
-    const SHARED_DRIVES = "https://drive.google.com/drive/shared-drives";
-    const frame = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, false);
-    frame.ui.listFolders.mockResolvedValueOnce({ nodes: [], needsGrant: SHARED_DRIVES });
-    await frame.list("shared-drives");
-    await vi.waitFor(() => expect(frame.notices()).toHaveLength(2));
-    expect(frame.ready()).toBe(false);
-    await frame.list("folder:root");
-    await vi.waitFor(() => expect(frame.notices()).toHaveLength(1));
-    expect(frame.ready()).toBe(false);
-
-    frame.ui.hasCreationAccess.mockResolvedValue(true);
-    await frame.list("shared-drives");
-    await vi.waitFor(() => expect(frame.ready()).toBe(true));
-    expect(frame.notices()).toEqual([]);
-  });
-
+  // The shared-drives consent also asks for full `drive`, which covers creating in a folder, and the
+  // approver may browse another tab before giving it.
   it("unlocks Approve when the Shared drives consent brings creation access after the last listing", async () => {
     vi.useFakeTimers();
     onTestFinished(() => void vi.useRealTimers());
@@ -202,6 +185,13 @@ describe("the creation location picker", () => {
     frame.ui.hasCreationAccess.mockResolvedValue(true);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(frame.ready()).toBe(true);
+  });
+
+  // Browsing spends the frame's request budget, so it asks nothing more while the grant is missing.
+  it("asks for creation access once, not on every listing", async () => {
+    const frame = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, false);
+    for (let page = 0; page < 5; page++) await frame.list("folder:root");
+    expect(frame.ui.hasCreationAccess).toHaveBeenCalledTimes(1);
   });
 
   // Each poll spends the frame's request budget, which browsing shares.

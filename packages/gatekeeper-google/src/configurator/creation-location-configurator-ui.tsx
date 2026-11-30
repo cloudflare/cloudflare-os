@@ -84,20 +84,6 @@ const checkCanCreate = ({ ui, setValues }: Context) => {
   }, () => {});
 };
 
-/**
- * Asks again, on each listing while the answer is no, whether the account holds CREATED_FILES_GRANT:
- * a consent given meanwhile may have brought it, as the shared-drives consent does by also asking
- * for full `drive`, and the approver may browse another tab before finishing it.
- */
-const recheckCanCreate = ({ ui, setValues }: Context) => {
-  if (canCreate !== false) return;
-  void ui.hasCreationAccess().catch(() => false).then(held => {
-    if (!held) return;
-    canCreate = true;
-    setValues({});
-  });
-};
-
 const ACCESS_POLL_MS = 2_000;
 const ACCESS_WAIT_MS = 3 * 60_000;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -200,7 +186,6 @@ export default {
             checkCanCreate(context);
             const listing = ++listings;
             const page = await ui.listFolders(parentId, query, cursor);
-            if (!page.needsGrant) recheckCanCreate(context);
             if (listing === listings && listingGrant !== (page.needsGrant ?? null)) {
               listingGrant = page.needsGrant ?? null;
               setValues({});
