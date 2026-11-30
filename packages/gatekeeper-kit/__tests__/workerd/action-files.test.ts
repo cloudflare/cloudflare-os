@@ -347,6 +347,26 @@ describe("ActionFileStore streams", () => {
     }, { liveHandles: () => [], orphanGraceMs: GRACE });
   });
 
+  it("takes bytes that arrive in pieces smaller than a chunk as arriving", async () => {
+    await withStore(async (store, storage) => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+      const input = bytes(2 * CHUNK);
+      // After its first chunk, a quarter of a chunk arrives every two thirds of the grace.
+      const trickle = source(input, CHUNK / 4, {
+        onPull: piece => {
+          if (piece < 4) return;
+          now.mockReturnValue(1_000 + (piece - 3) * Math.floor(GRACE * 2 / 3));
+          store.ensureRoom(0);
+        },
+      });
+
+      const file = await store.captureStream(trickle);
+
+      expect(bytesEqual(await store.read(file), input)).toBe(true);
+      void storage;
+    }, { liveHandles: () => [], orphanGraceMs: GRACE });
+  });
+
   it("does not wait for a capture whose source stopped: its chunks are swept and it fails", async () => {
     await withStore(async (store, storage) => {
       const now = vi.spyOn(Date, "now").mockReturnValue(1_000);

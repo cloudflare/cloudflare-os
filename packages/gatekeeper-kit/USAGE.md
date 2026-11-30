@@ -699,7 +699,7 @@ earlier activation left staged is not unsettled: nothing is carrying its submiss
 cannot learn whether the overseer received it, and its files are let go as a failed submission's
 are, so an action approved after that fails and is rejected. Each capture
 then first deletes the files none of them names once they are older than `orphanGraceMs`, one
-hour unless set, sparing the captures the store is still streaming and has stored a chunk of
+hour unless set, sparing the captures the store is still streaming and has read bytes of
 within the grace, so a source that stops arriving is not waited for; the grace is what protects a
 capture whose `submit` has not landed yet, so it must outlast the slowest one. The capture also
 recounts `totalBytes` from what is stored.

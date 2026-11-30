@@ -196,8 +196,8 @@ export class ActionFileStore {
   readonly #orphanGraceMs: number;
   readonly #logger: typeof logger;
   /**
-   * Streamed captures this store is still writing, by when each last stored a chunk. Its sweep
-   * spares one whatever its age, for as long as its bytes keep arriving.
+   * Streamed captures this store is still writing, by when each last read bytes. Its sweep spares
+   * one whatever its age, for as long as its bytes keep arriving.
    */
   readonly #streaming = new Map<string, number>();
 
@@ -276,7 +276,7 @@ export class ActionFileStore {
    * Until it resolves, the chunks stored so far count toward `maxTotalBytes` under an allocation
    * dated when the capture began, which `pruneUnreferenced()` may delete, failing the capture; the
    * sweep `liveHandles` describes runs first and spares a capture this store is still writing,
-   * unless it has stored nothing for `orphanGraceMs`: a source that stopped is not waited for.
+   * unless it has read nothing for `orphanGraceMs`: a source that stopped is not waited for.
    * That holds for bytes the store already has as well, since a stream's digest is known only at
    * its end: its own chunks need room until then, when they are deleted for the stored ones.
    * If the stream errors, gives more than `maxFileBytes` or anything but `Uint8Array` chunks, or
@@ -303,7 +303,6 @@ export class ActionFileStore {
     const store = async (bytes: Uint8Array): Promise<void> => {
       await hashing.write(bytes);
       this.#storeChunk(handle, startedAt, chunks++, bytes, size);
-      this.#streaming.set(handle, Date.now());
     };
     try {
       for (let read = await reader.read(); !read.done; read = await reader.read()) {
@@ -313,6 +312,8 @@ export class ActionFileStore {
         }
         size += given.byteLength;
         this.#refuseOver(size, handle);
+        // Bytes arrived, whether or not they yet fill a chunk to store.
+        if (given.byteLength > 0) this.#streaming.set(handle, Date.now());
         // Copied into chunks of our own, and the rest of a piece that spills into the next chunk is
         // copied before the capture first yields, so a producer reusing the buffer cannot skew it.
         let piece = given;
@@ -497,7 +498,7 @@ export class ActionFileStore {
   }
 
   /**
-   * The captures this store is streaming whose bytes still arrive: one that has stored nothing for
+   * The captures this store is streaming whose bytes still arrive: one that has read nothing for
    * `orphanGraceMs` has a source that stopped, and is left to the sweep like any unnamed file.
    */
   #arriving(): string[] {
