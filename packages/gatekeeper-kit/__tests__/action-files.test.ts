@@ -630,7 +630,11 @@ describe("ActionFileStore", () => {
       kv.put(`test:file:${second.handle}:chunk:0000`, Uint8Array.from([1, 2, 3]));
       kv.put(`test:allocation:${second.handle}`, { version: 1, size: 3, chunks: 1, createdAt: 1 });
 
-      store.ensureRoom(0);
+      kv.put("test:allocation:totalBytes", 6);
+
+      // Read before any sweep recounts: the second file's own copy stops counting as it goes.
+      expect(await store.read(first)).toEqual(Uint8Array.from([1, 2, 3]));
+      expect(await store.read(second)).toEqual(Uint8Array.from([1, 2, 3]));
 
       // Stored once, so both fit a store neither could share with a copy of itself.
       expect(kv.get("test:allocation:totalBytes")).toBe(3);

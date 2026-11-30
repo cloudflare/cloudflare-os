@@ -561,6 +561,11 @@ export class ActionFileStore {
         if (shared !== undefined) {
           this.#deleteChunks(handle, chunks);
           content = shared;
+          // The file's own copy was counted, and is gone.
+          const total = this.#storage.kv.get<unknown>(this.#totalKey);
+          if (Number.isSafeInteger(total) && (total as number) >= 0) {
+            this.#storage.kv.put(this.#totalKey, Math.max(0, (total as number) - size));
+          }
         } else {
           this.#storage.kv.put(this.#digestKey(file.digest), handle);
         }
