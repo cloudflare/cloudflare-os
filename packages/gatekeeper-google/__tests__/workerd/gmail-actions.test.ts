@@ -1,6 +1,8 @@
 import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
+import * as fc from "fast-check";
 import {afterEach, describe, expect, it, vi} from "vitest";
+import {PROPERTY_RUN_OPTIONS} from "@gadgets/scripts/property-runs";
 import type {
   ActionDescription, ActionField, ActionKind, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -6407,6 +6409,88 @@ describe("Gmail pending sends", () => {
     }
     expect(await snapshotKeys(values)).toEqual([]);
   }, 60_000);
+
+  // Only a pending action holds a file. Whatever order drafts and forwards are created, edited,
+  // sent, deleted, approved and rejected in, and whatever happens to the drafts in Gmail itself,
+  // nothing is left held once no action is pending, a refused step included.
+  it("holds no file once no action is pending, whatever was done to drafts and forwards", async () => {
+    type Step =
+      | {kind: "createDraft" | "createForward"; uploads: boolean}
+      | {kind: "update" | "addAttachment" | "send" | "delete" | "goneFromGmail"; draft: number}
+      | {kind: "apply" | "reject"; action: number};
+    const step: fc.Arbitrary<Step> = fc.oneof(
+      fc.record({kind: fc.constantFrom("createDraft" as const, "createForward" as const), uploads: fc.boolean()}),
+      fc.record({
+        kind: fc.constantFrom(
+          "update" as const, "addAttachment" as const, "send" as const, "delete" as const,
+          "goneFromGmail" as const),
+        draft: fc.nat(3),
+      }),
+      // Approval is the common decision, so it is drawn twice as often.
+      fc.record({kind: fc.constantFrom("apply" as const, "apply" as const, "reject" as const), action: fc.nat(3)}),
+    );
+    const replay = async (steps: Step[]) => {
+      const {gatekeeper, receive, drafts, mailbox, calls, values} = mailHarness();
+      const source = receive({attachments: [attachment]});
+      const session = await gatekeeper.startSession(approvalQueue());
+      const made: TestDraft[] = [];
+      const pending = async () => (await values.keys())
+        .filter(key => key.startsWith("pending:action:"))
+        .map(key => Number(key.slice("pending:action:".length))).toSorted((a, b) => a - b);
+      const files = (uploads: boolean) => uploads ? {attachments: [upload()]} : {};
+      const act = async (taken: Step, index: number): Promise<void> => {
+        const draft = "draft" in taken ? made[taken.draft % Math.max(made.length, 1)] : undefined;
+        const ids = "action" in taken ? await pending() : [];
+        switch (taken.kind) {
+        case "createDraft":
+          made.push(await session.createDraft(
+            {to: ["to@example.com"], subject: `Draft ${index}`, text: "Body", ...files(taken.uploads)}));
+          return;
+        case "createForward":
+          made.push(await (await session.getMessage(source.id)).createForwardDraft(
+            ["to@example.com"], "Intro", files(taken.uploads)));
+          return;
+        case "update": return draft?.update({text: `Edit ${index}`});
+        case "addAttachment":
+          await draft?.addAttachment(upload(`added-${index}.bin`));
+          return;
+        case "send":
+          await draft?.send();
+          return;
+        case "delete": return draft?.delete();
+        case "goneFromGmail": {
+          // Sent or deleted in Gmail's own interface, which this binding never hears of.
+          const [id, mail] = [...drafts][taken.draft % Math.max(drafts.size, 1)] ?? [];
+          if (id === undefined || !mail) return;
+          drafts.delete(id);
+          mailbox.splice(mailbox.indexOf(mail), 1);
+          return;
+        }
+        case "apply":
+          if (ids.length > 0) await gatekeeper.applyAction(ids[taken.action % ids.length]);
+          return;
+        case "reject":
+          if (ids.length > 0) await gatekeeper.rejectAction(ids[taken.action % ids.length]);
+        }
+      };
+      for (const [index, taken] of steps.entries()) {
+        await act(taken, index).catch(() => undefined);
+        if ((await pending()).length === 0) expectActionFilesQuiescent(await values.entries(), GMAIL_FILES);
+        calls.length = 0;
+      }
+      // What is left is decided: approved where it still can be, and rejected otherwise.
+      for (const id of await pending()) {
+        await gatekeeper.applyAction(id).catch(() => gatekeeper.rejectAction(id));
+      }
+      for (const id of await pending()) await gatekeeper.rejectAction(id);
+      expect(await pending()).toEqual([]);
+      expectActionFilesQuiescent(await values.entries(), GMAIL_FILES);
+    };
+
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, {maxLength: 12}), replay),
+      {...PROPERTY_RUN_OPTIONS, numRuns: 40});
+  }, 120_000);
 
   it("retains captured bytes until a rejected attachment's dependent edit is also rejected", async () => {
     const {gatekeeper, drafts, values, calls} = mailHarness();

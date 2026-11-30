@@ -33,6 +33,9 @@ export default defineConfig({
           CLIENT_ID: "test-client", CLIENT_SECRET: "test-secret",
           PUBSUB_CHAT_TOPIC: "projects/test/topics/chat", PUBSUB_GMAIL_TOPIC: "projects/test/topics/gmail",
           PUBSUB_PUSH_SERVICE_ACCOUNT: "push@test.iam.gserviceaccount.com",
+          // Reaches the property suite's `process.env` (see @gadgets/scripts/property-runs), which
+          // the pool fills from string bindings.
+          ...process.env.FAST_CHECK_SEED ? {FAST_CHECK_SEED: process.env.FAST_CHECK_SEED} : {},
         },
         durableObjects: {
           BigQueryGatekeeperImpl: {className: "BigQueryGatekeeperImpl", useSQLite: true},

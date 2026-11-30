@@ -63,9 +63,10 @@ const EXPECTED: Record<string, ExpectedArea> = {
     injected: ["GATEKEEPER_APP_UNMINIFIED"],
   },
   // The wider run of the Docs tests: `vitest.config.ts` gives its tests a longer allowance, and the
-  // `test` task declares the variable.
+  // `test` task declares the variable. `vitest.worker.config.ts` forwards FAST_CHECK_SEED into
+  // workerd for the Gmail property suite, which every generated test task declares.
   "packages/gatekeeper-google": {
-    forwarded: ["GOOGLE_DOCS_WIDER_TESTS"],
+    forwarded: ["FAST_CHECK_SEED", "GOOGLE_DOCS_WIDER_TESTS"],
   },
   // The live-tenant suite (`vitest.contract.config.ts`) and its sign-in and rendering tooling under
   // `scripts/` run as package.json scripts and by hand, never as vp tasks.

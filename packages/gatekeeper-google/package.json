@@ -27,6 +27,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@gadgets/scripts": "workspace:*",
+    "fast-check": "catalog:",
     "miniflare": "catalog:",
     "typescript": "catalog:",
     "typescript6": "catalog:",
