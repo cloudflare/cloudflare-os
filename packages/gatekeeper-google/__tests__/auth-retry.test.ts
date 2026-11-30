@@ -115,6 +115,24 @@ describe("AccessTokenCache memo age from the account check", () => {
   });
 });
 
+describe("AccessTokenCache after a failed ask", () => {
+  // A forced ask can fail while the memo is fresh: a reload finds a reconnect's token, which a check
+  // in `mint` refuses as another Google account's. The replaced token must not be served after it.
+  it("serves nothing it held before, and asks again", async () => {
+    let asked = 0;
+    let cache = new AccessTokenCache(async () => {
+      asked++;
+      if (asked === 2) throw new Error("This binding belongs to a different Google account.");
+      return { token: `tok-${asked}`, expires: new Date(Date.now() + 3600_000) };
+    });
+
+    expect(await cache.get()).toBe("tok-1");
+    await expect(cache.get({ reloadStored: true })).rejects.toThrow(/different Google account/);
+    expect(await cache.get()).toBe("tok-3");
+    expect(asked).toBe(3);
+  });
+});
+
 describe("fetchWithAuthRetry", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

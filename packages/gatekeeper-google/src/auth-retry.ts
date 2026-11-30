@@ -392,7 +392,15 @@ export class AccessTokenCache {
       // The memo's age runs from when the account was asked, not from when `mint` returned, which
       // may have checked the token first.
       let asked = Date.now();
-      cached = await this.#mint(opts);
+      try {
+        cached = await this.#mint(opts);
+      } catch (error) {
+        // The account may have replaced the memo's token with one `mint` refused, as a check of
+        // whose it is does after a reconnect to another Google account: the memo must not go on
+        // serving the replaced one, so the next request asks again.
+        this.#cached = undefined;
+        throw error;
+      }
       this.#cached = cached;
       this.#cachedAt = asked;
     }
