@@ -207,8 +207,6 @@ It's critically important that you add `ApprovalQueue` to all API operations tha
 
 The `autoApprovable` policy (when a verdict must be `false`, the exceptions, payload-dependent verdicts and tags) is [Action kinds and auto-approval](../../../REVIEW.md#action-kinds-and-auto-approval) in `REVIEW.md`, so reviews enforce the same text this skill follows. Apply it to every action you define.
 
-
-
 ### Caching
 
 Store fetched data in the gatekeeper's DO storage (`this.ctx.storage`) to avoid redundant API calls. The cache also enables a better API shape when the service's native data model is awkward — e.g., Gmail's list API returns thread IDs without metadata, but with caching the Session can return richer summaries directly.
