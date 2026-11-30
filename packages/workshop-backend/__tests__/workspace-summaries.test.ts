@@ -971,5 +971,28 @@ describe("background reads of an offline builder", () => {
       });
       expect(await storedHooks(reader, fixture.workspaceId)).toEqual([3]);
     });
+
+    it("sends the rest of a listing while the check for its hooks fails, and the hooks on the retry", async () => {
+      const {fixture, reader, state} = await admitReader();
+      const readerId = reader.id.toString();
+      state.fail = true;
+      await withImpl(fixture.workspace, async impl => {
+        await readAndAsk(impl, "doc:1");
+        impl.storage.boundHooks.put(boundHook(3));
+        // The send lands, less the hooks, which stay owed.
+        await impl.userUpdateAttempt(readerId);
+        expect(impl.storage.pendingUserUpdates.get(readerId)).toMatchObject({hookIds: [3]});
+        expect(impl.storage.pendingUserUpdates.get(readerId)).not.toHaveProperty("parts");
+      });
+      expect(await attentionActions(reader, fixture.workspaceId)).toBe(1);
+      expect(await storedHooks(reader, fixture.workspaceId)).toEqual([]);
+
+      state.fail = false;
+      await withImpl(fixture.workspace, async impl => {
+        await impl.userUpdateAttempt(readerId);
+        expect(impl.storage.pendingUserUpdates.get(readerId)).toBeUndefined();
+      });
+      expect(await storedHooks(reader, fixture.workspaceId)).toEqual([3]);
+    });
   });
 });

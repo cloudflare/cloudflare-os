@@ -990,6 +990,88 @@ describe("background reads", () => {
     expect(await background(world)).toBe(false);
   }));
 
+  it.each([false, true])(
+      "keeps a denial a background check records while a reopen awaits another connection (scope changed too: %s)",
+      scopeChanged => withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl, CONN + 1);
+    await admitOffline(world);
+    await read(world, ["x"]);
+    // The reopen checks CONN, then waits on CONN + 1.
+    let parked = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+    fakeFacets(impl, { addObserver: async id => {
+      if (id !== CONN + 1) return;
+      reached.resolve();
+      await parked.promise;
+    } });
+    let reopen = expect(impl.ensureObserver("carol", world.clientUser("carol"), "workspace"))
+        .rejects.toThrow(/could not confirm/);
+    await reached.promise;
+    // Meanwhile the account loses x, and a background check records the denial.
+    world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => ids.filter(id => id === "x")));
+    expect(await background(world)).toBe(false);
+    expect(denied(world)).toBe(true);
+    // A requirement recorded meanwhile re-runs the pass for that reason alone.
+    if (scopeChanged) addRows(impl, WORKSPACE, CONN + 1, ["y"]);
+    parked.resolve();
+    // The reopen asks CONN again rather than publish over the denial.
+    await reopen;
+    expect(denied(world)).toBe(true);
+    expect(await background(world)).toBe(false);
+  }));
+
+  it("leaves the account another admission chose in place of one denied while a reopen awaited", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl, CONN + 1);
+    await admitOffline(world);
+    await read(world, ["x"]);
+    let parked = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+    fakeFacets(impl, { addObserver: async id => {
+      if (id !== CONN + 1) return;
+      reached.resolve();
+      await parked.promise;
+    } });
+    let reopen = expect(impl.ensureObserver("carol", world.clientUser("carol"), "workspace"))
+        .rejects.toThrow(/could not confirm/);
+    await reached.promise;
+    // Meanwhile the account loses x, a background check denies it, and another admission replaces
+    // it: no choice is denied any more.
+    world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => ids.filter(id => id === "x")));
+    expect(await background(world)).toBe(false);
+    let record = impl.storage.observers.get("carol")!;
+    let replaced = { accountId: 999, verifiedThroughActionId: latestAction(world), admissionId: "other" };
+    impl.storage.observers.put({ ...record, accountChoices: { ...record.accountChoices, [CONN]: replaced } });
+    parked.resolve();
+    // The reopen checks its own account again, which is refused, rather than publish it.
+    await reopen;
+    expect(impl.storage.observers.get("carol")?.accountChoices[CONN]).toEqual(replaced);
+  }));
+
+  it("keeps a pass's checks when an admission elsewhere publishes a choice outside its scope", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl, CONN + 1);
+    await admitOffline(world);
+    let parked = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+    let added = 0;
+    fakeFacets(impl, { addObserver: async id => {
+      if (id !== CONN + 1) return;
+      added++;
+      reached.resolve();
+      await parked.promise;
+    } });
+    let reopen = impl.ensureObserver("carol", world.clientUser("carol"), "workspace");
+    await reached.promise;
+    // Another gadget's admission publishes a choice for a connection this workspace doesn't reach.
+    let record = impl.storage.observers.get("carol")!;
+    impl.storage.observers.put({ ...record, accountChoices: { ...record.accountChoices,
+      [CONN + 50]: { accountId: 5, verifiedThroughActionId: latestAction(world), admissionId: "other" } } });
+    parked.resolve();
+    await reopen;
+    expect(added).toBe(1);
+  }));
+
   // A gatekeeper tracking history itself refuses in addObserver(), before any
   // verifyObserverAccess(): x is recorded already, so only that refusal can end background reads.
   it("withholds once a reopen's addObserver() refuses", () => withWorld(async world => {

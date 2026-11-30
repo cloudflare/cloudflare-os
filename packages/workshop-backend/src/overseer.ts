@@ -1778,11 +1778,23 @@ class OverseerImpl implements AgentHooks {
       // Hook titles and descriptions are free text an agent may have written from a protected
       // read, so a collaborator is sent them only as chat state is (see mayReadChatState()), with
       // the readers of the pass that read them; one refused keeps the hooks they hold until the
-      // resync of their next admitted open.
-      if (listing.hooks && profileId !== undefined && readers &&
-          !await this.mayReadChatState(userId, profileId, readers)) {
-        delete listing.hooks;
-        delete listing.hooksFull;
+      // resync of their next admitted open. A check that fails, or stops at its page budget,
+      // holds back only the hooks, which stay owed for the retry: the rest goes out on the role
+      // alone.
+      let hooksOwed: Pick<PendingUserUpdate, "hookIds" | "hooksFull"> | undefined;
+      if (listing.hooks && profileId !== undefined && readers) {
+        let admitted = false;
+        try {
+          admitted = await this.mayReadChatState(userId, profileId, readers);
+        } catch (error) {
+          hooksOwed = listing.hooksFull ? {hooksFull: true} : {hookIds: listing.hooks.map(({id}) => id)};
+          this.logger.warn("hooks deferred", {event: "workspace.listing.hooks.deferred", gadgetId: workspaceId, error});
+          this.restartIfLoopLimited(error);
+        }
+        if (!admitted) {
+          delete listing.hooks;
+          delete listing.hooksFull;
+        }
       }
       // Re-scoped after the awaits above, as access may have narrowed meanwhile: outputs need
       // only current effective access (see docs/observers.md §10). A narrowing during the send
@@ -1803,11 +1815,16 @@ class OverseerImpl implements AgentHooks {
         }
       }
       landed = true;
-      // Unless queued again meanwhile: that row supersedes this one.
-      if (this.storage.pendingUserUpdates.get(userId)?.seq === seq) {
+      // Unless queued again meanwhile: that row supersedes this one, and still holds the hooks.
+      if (this.storage.pendingUserUpdates.get(userId)?.seq !== seq) {
+        this.#userRetryAt.delete(userId);
+      } else if (hooksOwed) {
+        this.storage.pendingUserUpdates.put({userId, profileId, seq: (seq ?? 0) + 1, ...hooksOwed});
+        this.#userRetryAt.set(userId, Date.now() + 30_000);
+      } else {
         this.storage.pendingUserUpdates.delete(userId);
+        this.#userRetryAt.delete(userId);
       }
-      this.#userRetryAt.delete(userId);
     } catch (error) {
       if (!landed && this.#listingAcks.get(userId) === acks) {
         for (let part of sent.keys()) acks.delete(part);
@@ -12353,6 +12370,19 @@ class OverseerImpl implements AgentHooks {
     // while this call awaits. Cleared after a configuration prompt, so no check made before a wait
     // on the user admits anyone.
     let checked = new Map<number, Set<string>>();
+    // The record's account choices for the connections in `scope`, as this call last looked, but
+    // for how far a background check has got: any change to them while it awaited (a background
+    // check's denial, another admission's account or verification) may undo what a pass checked,
+    // so step 6 forgets the checks and runs the pass again rather than publish, or deny, over it.
+    // Choices for connections outside the scope, as another gadget's admission publishes, don't.
+    let readChoices = (within: typeof scope) => {
+      let choices = this.storage.observers.get(profileId)?.accountChoices ?? {};
+      return within.gatekeepers.map(({id}) => {
+        let choice = choices[id];
+        return choice ? `${id}:${choice.accountId}:${choice.admissionId}:${choice.denied}` : `${id}:`;
+      }).join(",");
+    };
+    let choicesSeen = readChoices(scope);
 
     try {
       while (true) {
@@ -12441,9 +12471,6 @@ class OverseerImpl implements AgentHooks {
         //    since gatekeepers don't tell one from an outage; the next admission clears the mark.
         let failures = new Map<number, ObserverBindingFailure>();
         let denials = new Set<number>();
-        // The choices as this pass verifies them: a denial below ends background reads only of a
-        // choice no other admission published since (see ObserverAccountChoice.admissionId).
-        let verifying = this.storage.observers.get(profileId)?.accountChoices ?? {};
 
         await Promise.all(inScope.map(async gk => {
           // Removed while this open awaited: step 6 re-runs the pass without it.
@@ -12495,38 +12522,42 @@ class OverseerImpl implements AgentHooks {
 
         // 6. What this open must verify can change while it awaits: a requirement recorded, a
         //    connection added, removed, or approved, or a gadget newly reached or no longer
-        //    reached. Successes and failures alike may be stale, so re-run the pass rather than
-        //    admit or refuse against them. This check and the publication below share one
-        //    synchronous block, so nothing recorded after it can be missed: an observation checks
-        //    every published account choice.
+        //    reached; and so can the choices it verifies (see `choicesSeen`), which drops every
+        //    check made so far. Successes and failures alike may be stale, so re-run the pass
+        //    rather than admit or refuse against them. This check and the publication below share
+        //    one synchronous block, so nothing recorded after it can be missed: an observation
+        //    checks every published account choice.
         let current = this.#observerScope(grant);
-        if (!sameObserverScope(scope, current)) {
+        let choicesChanged = readChoices(scope) !== choicesSeen;
+        if (choicesChanged) checked.clear();
+        if (!sameObserverScope(scope, current) || choicesChanged) {
           if (++scopePasses > MAX_VERIFICATION_PASSES) {
             throw new Error(
                 "What this workspace must verify kept changing while you were being verified. " +
                 "Please try again.");
           }
           scope = current;
+          choicesSeen = readChoices(scope);
           continue;
         }
 
         if (failures.size > 0) {
           // A definitive denial of a choice admitted to background reads (one with a watermark)
           // also ends them (see #denyBackgroundReads): later observations of what it was refused
-          // record nothing new to check. Only while no other admission has published the choice
-          // since this pass began verifying (ObserverAccountChoice.admissionId), so a concurrent
-          // admission's newer verification stands; a background check's progress, which verified
-          // only what was recorded since, does not.
+          // record nothing new to check. The choice is as this pass verified it (step 6), so a
+          // concurrent admission's newer verification stands; a background check's progress,
+          // which verified only what was recorded since, does not.
           for (let id of denials) {
             let current = this.storage.observers.get(profileId);
             let choice = current?.accountChoices[id];
             if (current?.observerId === observerId && choice && !choice.denied &&
                 choice.verifiedThroughActionId !== undefined &&
-                choice.accountId === failures.get(id)!.accountId &&
-                choice.admissionId === verifying[id]?.admissionId) {
+                choice.accountId === failures.get(id)!.accountId) {
               this.#denyBackgroundReads(current, id);
             }
           }
+          // This pass's own denials undo nothing it checked.
+          choicesSeen = readChoices(scope);
 
           // Drop the failed choices so the re-prompt asks about exactly these bindings. A failed
           // binding's unpersisted account choice self-corrects on the next open (re-verification

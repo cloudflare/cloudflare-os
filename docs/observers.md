@@ -1148,9 +1148,9 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   a definitive denial (the account gone, or `addObserver()` or `verifyObserverAccess()` refusing
   it; any `addObserver()` throw counts, since gatekeepers don't tell a refusal from an outage)
   marks a choice with a watermark `denied` the same way, unless another admission published the
-  choice after the refused pass began verifying (`admissionId`, read right before the pass's
-  checks, so a success that landed while the pass waited on an account prompt does not shield
-  the refusal); a background check's progress does not stop it, since it verified only what was
+  choice while the refused pass verified (the pass then runs again; see Races); a success that
+  landed earlier, as while the call waited on an account prompt, does not shield the refusal,
+  and a background check's progress does not stop it, since it verified only what was
   recorded since, not what the admission was refused. An observation whose `excludeObservers`
   names a collaborator it cannot reach de-registers them from that connection and marks their
   choice for it `denied` the same way: the read records nothing for them to check, so a stale
@@ -1167,7 +1167,10 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   (at most three times) if a connection in its scope appeared or disappeared, or its requirements
   changed: one recorded meanwhile, one a gadget it newly reaches had recorded, or one dropped
   because a gadget is no longer reached (a failure may have been about it, so it is not reported
-  against the narrower scope); reads through connections outside its scope don't count. A re-run
+  against the narrower scope), or if the collaborator's account choices changed meanwhile other
+  than by a background check's progress (a background check denied one, or another admission of
+  theirs published one), which also drops every check made so far, so nothing is published or
+  denied over the change; reads through connections outside its scope don't count. A re-run
   calls every connection's `addObserver()` again, since what the gatekeeper tracks itself may
   have grown, but asks `verifyObserverAccess()` only about requirements no earlier pass checked;
   after a configuration prompt it checks them all again. Requirements that keep landing faster
