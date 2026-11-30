@@ -595,7 +595,8 @@ export const ChatComposer = ({
       });
       clearSentAttachments(attachmentsSnapshot);
       // The offer was this message's, sent or dismissed; one that arrived meanwhile still stands.
-      if (focusOffer) onFocusOfferUsed?.(focusOffer.offerId);
+      // A slash command never carries the focus (its chip is hidden), so it leaves the offer be.
+      if (focusOffer && typeof message === "string") onFocusOfferUsed?.(focusOffer.offerId);
       if (!completeDraftSend(draftSend)) return;
       replaceComposerDocument({ text: "", capsules: [], formats: [], command: null });
     } finally {

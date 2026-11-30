@@ -1145,7 +1145,7 @@ describe("ChatComposer", () => {
       expect(dismissButton()).not.toBeNull();
     });
 
-    it("is never attached to a slash command", async () => {
+    it("is never attached to a slash command, which leaves the offer for the next message", async () => {
       const skill = {
         selection: { gatekeeperId: 42, commandId: "review" },
         name: "review",
@@ -1156,7 +1156,8 @@ describe("ChatComposer", () => {
         listSlashCommands: vi.fn<() => Promise<SlashCommandChoice[]>>(async () => [skill]),
       } as unknown as RpcStub<Overseer>;
       const onSend = vi.fn<ComposerProps["onSend"]>();
-      await render({ onSend, focusOffer: budget, getOverseer: () => overseer });
+      const onFocusOfferUsed = vi.fn<(offerId: number) => void>();
+      await render({ onSend, onFocusOfferUsed, focusOffer: budget, getOverseer: () => overseer });
 
       const add = container!.querySelector<HTMLButtonElement>('[aria-label="Add to conversation"]')!;
       await act(async () => add.click());
@@ -1178,6 +1179,7 @@ describe("ChatComposer", () => {
       expect(onSend).toHaveBeenCalledOnce();
       expect(typeof onSend.mock.lastCall![0]).toBe("object");
       expect(onSend.mock.lastCall![2].focus).toBeUndefined();
+      expect(onFocusOfferUsed).not.toHaveBeenCalled();
     });
   });
 });
