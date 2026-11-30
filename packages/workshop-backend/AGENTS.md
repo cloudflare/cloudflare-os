@@ -94,6 +94,8 @@ them:
   the `openForAdmin()` of the Overseer and of the user object, and every `AdminWorkspaceView` and
   `AdminUserView` call re-check `isDeploymentAdmin()` and the view's expiry, and record each call
   before anything it read leaves the server (`src/admin-view.ts`).
+- The admin connection (`src/admin-gatekeeper.ts`) wraps each read of `AdminBinding` and the two
+  views by hand, so a method added to them needs its wrapper and observation there.
 - Every `AdminApi` setter is recorded in the deployment-wide audit log before it takes effect: each
   `AdminSettings` mutator takes a trailing `AdminSettingActor` and writes through
   `#mutateAdminConfig()`, which records the diff before storing it (the site logo and featured
