@@ -362,8 +362,9 @@ Logic:
      `#enabledHookConnections`, `ObserverLedger.gadgetProducers` — a hook recorded for a
      still-provisional gadget reaches nothing until promotion; the merge diff reports that
      widening).
-   - A `creationSpec` with a `vendorId` requires an account; other specs need no verifier or account
-     choice.
+   - A `creationSpec` with a `vendorId` requires an account. The admin connection (`{type:
+     "admin"}`, built in) verifies who the collaborator is with a `KernelObserverVerifier` the
+     Workshop mints for them, and asks no account. Other specs need no verifier or account choice.
 
 2. **Load the observer record** for `profileId`, reserving it if absent: a fresh random
    `observerId` and no `accountChoices`, written before anything awaits. Concurrent admissions by
@@ -376,9 +377,10 @@ Logic:
    asked again. A choice is never proof of verification: every open re-checks.
 
 3. **Determine uncovered bindings**: in-scope account-requiring gatekeepers with no
-   `accountChoices` entry in the record. Before prompting, automatically fill ambient bindings from
-   the collaborator's matching provided singleton accounts. Ordinary bindings, missing ambient
-   accounts, and bindings being re-prompted after a failed verification remain uncovered.
+   `accountChoices` entry in the record. Before prompting, cover a kernel-verified connection with
+   `null` and automatically fill ambient bindings from the collaborator's matching provided
+   singleton accounts. Ordinary bindings, missing ambient accounts, and bindings being re-prompted
+   after a failed verification remain uncovered.
 
 4. **If there are uncovered bindings**, invoke `configureCb.configure(needs)` with one
    `ObserverBindingNeed` per uncovered binding. If `configureCb` is absent (e.g. a non-interactive
@@ -412,6 +414,9 @@ Logic:
    - A denial ends only this open. Sessions the collaborator already holds are untouched, and keep
      the access their own opens verified until they next re-open — the lazy-revocation residual
      described under "Known gaps" below.
+   - A kernel-verified connection is handed the Workshop's verifier instead. Its refusal has no
+     account to repair, so it denies the open at once, with no re-prompt, and
+     `listObserverRequirements()` never lists it.
 
 6. **Publish the verified choices** only after every in-scope binding verified: they are merged
    into the record as it stands then, so concurrent admissions keep each other's choices. A record

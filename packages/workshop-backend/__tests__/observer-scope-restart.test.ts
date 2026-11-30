@@ -227,6 +227,33 @@ describe("restarting sessions when verification scope widens", () => {
     expect(restarts).toEqual([]);
   }));
 
+  it("adding the admin connection restarts a connected build collaborator and blocks it",
+      () => withImpl(async (impl, restarts) => {
+    joinSession(impl);
+    stubFacets(impl);
+
+    // It verifies each collaborator as themselves (observerVerifierSource() is "kernel"), so it
+    // is in every "build" collaborator's scope as an account-requiring connection is.
+    let id = await (await impl.addGatekeeper({} as any, { type: "admin" })).getId();
+
+    expect(restarts).toHaveLength(1);
+    expect(() => impl.assertGatekeeperUsable(id)).toThrow(/restarting/);
+  }));
+
+  it("binding the admin connection into a gadget restarts a connected use collaborator",
+      () => withImpl(async (impl, restarts) => {
+    joinSession(impl, 100);
+    impl.storage.gatekeepers.put({
+      id: 1, resourceTitle: "Deployment admin", class: {} as any, creationSpec: { type: "admin" },
+    });
+    seedGadget(impl, 100);
+
+    impl.bindWorkpiece(100, "ADMIN", 1);
+
+    expect(restarts).toHaveLength(1);
+    expect(() => impl.assertGatekeeperUsable(1)).toThrow(/restarting/);
+  }));
+
   it("binding a connection into a gadget restarts a connected use collaborator holding it",
       () => withImpl(async (impl, restarts) => {
     joinSession(impl, 100);

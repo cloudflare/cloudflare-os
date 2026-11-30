@@ -1904,6 +1904,19 @@ describe("source authorization and removal", () => {
     expect((await reader.getUnreadSummary()).unreadMessageCount).toBe(2);
   });
 
+  it("counts a verified admission to a connection whose verifier the Workshop mints", async () => {
+    const fixture = await setup(); const {reader, profile} = await addReader(fixture);
+    await withImpl(fixture.workspace, async impl => {
+      impl.storage.gatekeepers.put({id: 7, resourceTitle: "Deployment admin", class: {} as never,
+        creationSpec: {type: "admin"}});
+      // A reservation has verified nothing; a verified admission covers it with no account.
+      impl.storage.observers.put({profileId: profile.id, observerId: "obs-reader", accountChoices: {}});
+      expect(await impl.mayReadChatState(reader.id.toString(), profile.id)).toBe(false);
+      impl.storage.observers.put({profileId: profile.id, observerId: "obs-reader", accountChoices: {7: null}});
+      expect(await impl.mayReadChatState(reader.id.toString(), profile.id)).toBe(true);
+    });
+  });
+
   it("drops a failed recipient when they are no longer a collaborator", async () => {
     const fixture = await setup(); const {reader, profile} = await addReader(fixture);
     await withImpl(fixture.workspace, async impl => {

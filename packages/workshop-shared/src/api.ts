@@ -7431,6 +7431,14 @@ export type GatekeeperCreationSpec = {
   type: "ambient";
   vendorId: string;        // the singleton gatekeeper's id (GATEKEEPER_<ID> suffix, lowercased)
   accountId: number;       // the owner's connected-account id for this singleton (in their user DO)
+} | {
+  /**
+   * The built-in admin connection (Overseer.newAdminGatekeeper()): this deployment's Admin API,
+   * read-only, as the workspace's owner. Holds no user id, has no vendor and is excluded from
+   * blueprints. Each collaborator who observes through it is verified as themselves, with no
+   * account to choose.
+   */
+  type: "admin";
 };
 
 /**

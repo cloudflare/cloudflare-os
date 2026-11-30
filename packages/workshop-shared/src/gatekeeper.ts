@@ -1122,6 +1122,10 @@ export interface GatekeeperUser extends WorkerEntrypoint {
  * and `applyCreation()` implementations can call. The overseer promises only to pass a
  * `GatekeeperUserVerifier` object back to the same gatekeeper that created it, so they can then
  * call that non-standard method and trust the results.
+ *
+ * A gatekeeper built into the Workshop that verifies who an observer is, rather than an account of
+ * theirs, is handed a verifier the Workshop mints for the observer instead, and its observers
+ * choose no account for it.
  */
 export interface GatekeeperUserVerifier extends WorkerEntrypoint {}
 
@@ -1286,7 +1290,8 @@ export interface Gatekeeper<Session> extends DurableObject {
    * Each observer's `id` is the opaque observer ID `addObserver()` and `excludeObservers` use,
    * unique within one call. It is not a cache key: the same observer may arrive later with a
    * different account's verifier. Each `verifier` was minted by this gatekeeper's vendor (see
-   * `GatekeeperUserVerifier`) and is meant for this call only. A call carries at most 10,000
+   * `GatekeeperUserVerifier`), or for a gatekeeper built into the Workshop by the Workshop, and is
+   * meant for this call only. A call carries at most 10,000
    * subresource IDs, never none; the Workshop splits larger checks.
    *
    * `allowedObserverIds` lists the IDs of the observers whose account can read every one of

@@ -3,7 +3,7 @@ import { createWorkshopLogger } from "./observability";
 
 const logger = createWorkshopLogger("workshop.analytics");
 
-export type ProductAnalyticsConnectionType = "gatekeeper" | "ai_model" | "agent_spawner";
+export type ProductAnalyticsConnectionType = "gatekeeper" | "ai_model" | "agent_spawner" | "admin";
 
 // The record written to Pipelines stream. Each event is also recorded as an `activity/v1` metric
 // (see toActivityMetric).
@@ -18,7 +18,7 @@ export type ProductAnalyticsConnectionType = "gatekeeper" | "ai_model" | "agent_
 //   created directly, instantiated from a blueprint, or promoted by merging a chat's changes.
 // - workpiece_proposed: a chat created a gadget workpiece that stays provisional to it until its
 //   changes are merged (then workpiece_created follows).
-// - connection_created/removed: gatekeeper, AI model, or agent spawner connections changed.
+// - connection_created/removed: gatekeeper, AI model, agent spawner, or admin connections changed.
 // - blueprint_created/imported: blueprint lifecycle events.
 //
 // Per-event shapes defined in ProductAnalyticsGadgetInput and ProductAnalyticsInput.

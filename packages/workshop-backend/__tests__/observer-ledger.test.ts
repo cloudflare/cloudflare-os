@@ -194,6 +194,26 @@ function seedConnection(impl: ObserverImpl, id = CONN): void {
   });
 }
 
+// A built-in connection that verifies who each observer is with the Workshop's own verifier
+// (observerVerifierSource() is "kernel"), as the admin connection does.
+function seedKernelConnection(impl: ObserverImpl, id = CONN): void {
+  impl.storage.gatekeepers.put({
+    id, resourceTitle: "Deployment admin", class: fakeGatekeeperClass,
+    creationSpec: { type: "admin" },
+  });
+}
+
+// A kernel-verified connection's verifyObserverAccess(): allows the observers whose verifier says
+// they are one of `allowed`, recording every profile id it was told.
+function verifyByUserId(allowed: Set<string>, told: string[]) {
+  return async (observers: { id: string, verifier: unknown }[]) => {
+    let ids = await Promise.all(observers.map(observer =>
+        (observer.verifier as { userId(): Promise<string> }).userId()));
+    told.push(...ids);
+    return { allowedObserverIds: observers.filter((_, i) => allowed.has(ids[i])).map(o => o.id) };
+  };
+}
+
 // `bindings` maps binding names to connection ids; a bound connection is in "use" scope.
 function seedGadget(impl: ObserverImpl, id = GADGET, bindings: Record<string, number> = {}): void {
   impl.storage.gadgets.put({
@@ -1440,6 +1460,88 @@ describe("admission against recorded requirements", () => {
     expect(world.checks.at(-1)).toEqual({ profileId: "carol", ids: [second] });
     expect(rows(impl, WORKSPACE)).toEqual([`2:${first}`, `3:${second}`]);
     expect(impl.storage.nextActionId.get()).toBe(before);
+  }));
+});
+
+describe("a connection verified with the Workshop's own verifier", () => {
+  // Asks for accounts as configureAll does, recording that it was asked.
+  function recordingConfigure(prompts: number[][]) {
+    return {
+      configure: async (needs: { gatekeeperId: number }[]) => {
+        prompts.push(needs.map(need => need.gatekeeperId));
+        return configureAll.configure(needs);
+      },
+    } as any;
+  }
+
+  it("admits a collaborator as themselves, asking no account, and records no choice", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    let vendor = CONN + 1;
+    seedKernelConnection(impl);
+    seedConnection(impl, vendor);
+    addRows(impl, WORKSPACE, CONN, ["global"]);
+    let told: string[] = [];
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls, verify: verifyByUserId(new Set(["carol"]), told) });
+    world.roles.set("carol", "build");
+    let prompts: number[][] = [];
+
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace",
+        recordingConfigure(prompts));
+
+    // Only the vendor's connection asked for an account; the built-in one was told who she is.
+    expect(prompts).toEqual([[vendor]]);
+    expect(told).toEqual(["carol"]);
+    expect(callsTo(calls, "addObserver").toSorted()).toEqual([CONN, vendor]);
+    expect(impl.storage.observers.get("carol").accountChoices)
+        .toEqual({ [CONN]: null, [vendor]: 30 });
+    // Neither the share dialog's nor an admin's listing asks the recipient anything for it.
+    expect(impl.listObserverRequirements("workspace").map((need: { gatekeeperId: number }) =>
+        need.gatekeeperId)).toEqual([vendor]);
+  }));
+
+  it("refuses at once, with no prompt and no account named, when it denies", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedKernelConnection(impl);
+    addRows(impl, WORKSPACE, CONN, ["global"]);
+    let told: string[] = [];
+    fakeFacets(impl, { verify: verifyByUserId(new Set(), told) });
+    world.roles.set("carol", "build");
+    let prompts: number[][] = [];
+
+    let refusal = impl.ensureObserver("carol", world.clientUser("carol"), "workspace",
+        recordingConfigure(prompts));
+    await expect(refusal).rejects.toThrow(
+        "This workspace could not confirm that you are permitted to observe all of the data it " +
+        "has accessed:\nDeployment admin — Your account can't access some of the data read " +
+        "from this resource.");
+    // One pass: a refusal no account can repair is not offered again.
+    expect(told).toEqual(["carol"]);
+    expect(prompts).toEqual([]);
+    expect(impl.storage.observers.get("carol").accountChoices).toEqual({});
+  }));
+
+  it("checks each read against an admitted collaborator as themselves", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedKernelConnection(impl);
+    let allowed = new Set(["carol"]);
+    let told: string[] = [];
+    fakeFacets(impl, { verify: verifyByUserId(allowed, told) });
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(
+        { profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: null } });
+
+    await impl.authorizeObservation(CONN, withSubresources(["global"]), { from: "user" });
+    expect(told).toEqual(["carol"]);
+    expect(rows(impl, WORKSPACE)).toEqual(["2:global"]);
+
+    allowed.clear();
+    await expect(impl.authorizeObservation(CONN, withSubresources(["global"]), { from: "user" }))
+        .rejects.toThrow(/could not be confirmed/);
+    expect(told).toEqual(["carol", "carol"]);
   }));
 });
 

@@ -1673,7 +1673,8 @@ describe("sharing reads", () => {
     let storage = ws.impl.storage;
     // Three more observers, each record with every field it stores. Carol's is reserved: her
     // first admission has verified nothing. One of Dave's choices is for a connection since
-    // removed. The stranger has no collaborator record.
+    // removed, and one covers a connection whose verifier the Workshop mints, with no account,
+    // so it is left out. The stranger has no collaborator record.
     let carol: AiChatAuthorInfo = { type: "user", id: "carol@example.test", name: "Carol" };
     let dave: AiChatAuthorInfo = { type: "user", id: "dave@example.test", name: "Dave" };
     for (let profile of [carol, dave]) {
@@ -1686,7 +1687,7 @@ describe("sharing reads", () => {
         { profileId: carol.id, observerId: "observer-carol", accountChoices: {} });
     storage.observers.put({
       profileId: dave.id, observerId: "observer-dave",
-      accountChoices: { 99: 9, [GATEKEEPER_ID]: 8 },
+      accountChoices: { 98: null, 99: 9, [GATEKEEPER_ID]: 8 },
     });
     storage.observers.put({
       profileId: STRANGER_ID, observerId: "observer-stranger",

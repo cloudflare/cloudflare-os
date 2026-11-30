@@ -14,12 +14,14 @@
 //   never replace it: an observation omitting `subresources` is checked by nothing here, and
 //   admission runs every connection's addObserver() as well as the checks here.
 
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { validateRpc } from "capnweb-validate";
 import type { WorkpieceId } from "@gadgets/workshop-shared/api";
 import type {
   Gatekeeper, GatekeeperUserVerifier, ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  connectionVendorId, observerContextOf, observerRequirementPrefix, observerRequirementSubresource,
+  observerContextOf, observerRequirementPrefix, observerRequirementSubresource, observerVerifierSource,
   type GatekeeperCaller, type GatekeeperRecord, type ObserverContext, type ObserverRecord,
   type OverseerStorage,
 } from "./storage-schema/overseer-storage";
@@ -68,7 +70,8 @@ type VerifyingGatekeeper =
 
 /** The observer identity and selected account reached by one observation. */
 type ObservationRecipient = Pick<ObserverRecord, "profileId" | "observerId"> & {
-  accountId: number;
+  /** Null for a connection whose verifier the Workshop mints (see ObserverLedger.verifierFor). */
+  accountId: number | null;
 
   /** Identifies this recipient's check: a changed account choice must be checked again. */
   key: string;
@@ -107,6 +110,7 @@ export function sameObserverScope(verified: ObserverScope, current: ObserverScop
  * (as with OverseerMigrationHost).
  */
 export interface ObserverLedgerHost {
+  ctx: {exports: Cloudflare.Exports};
   storage: OverseerStorage;
   logger: WorkshopLogger;
   users: DurableObjectNamespace<UserDurableObject>;
@@ -136,12 +140,33 @@ export interface ObserverLedgerHost {
   liveCollaborators(): string[];
 }
 
+/** Props of a KernelObserverVerifier. */
+export type KernelObserverVerifierProps = {
+  /** The observer's profile id: the name their User DO and isDeploymentAdmin() know them by. */
+  userId: string;
+};
+
+/**
+ * The verifier the Workshop mints for a collaborator observing through a built-in connection that
+ * verifies who they are rather than an account of theirs (observerVerifierSource() is "kernel").
+ * It stands for the collaborator alone: a built-in connection is the Workshop's own code, so it
+ * may trust what this says.
+ */
+@validateRpc()
+export class KernelObserverVerifier extends WorkerEntrypoint<Cloudflare.Env, KernelObserverVerifierProps>
+    implements GatekeeperUserVerifier {
+  /** The profile id of the collaborator this verifier stands for. */
+  async userId(): Promise<string> {
+    return this.ctx.props.userId;
+  }
+}
+
 /**
  * The verifier for `accountId` in `user`'s own User DO. Throws if the account is gone, with the
  * reason the user sees, or belongs to another vendor (getVerifier's own error).
  */
-export async function requireVerifier(user: DurableObjectStub<UserDurableObject>,
-                                      accountId: number, vendorId: string) {
+async function requireVerifier(user: DurableObjectStub<UserDurableObject>,
+                               accountId: number, vendorId: string) {
   let verifier = await user.getVerifier(accountId, vendorId);
   if (!verifier) throw new Error("This account is no longer connected.");
   return verifier;
@@ -183,6 +208,25 @@ export class ObserverLedger {
 
   get #storage() { return this.host.storage; }
 
+  /**
+   * The verifier `connection` is handed for observer `profileId`: for a built-in connection that
+   * verifies who they are (observerVerifierSource() is "kernel"), a KernelObserverVerifier for
+   * them; otherwise the verifier of `accountId`, their choice for the connection, from `user`,
+   * their own User DO. Throws for a connection that verifies nobody, and as requireVerifier() does.
+   */
+  async verifierFor(connection: GatekeeperRecord, user: DurableObjectStub<UserDurableObject>,
+                    profileId: string, accountId: number | null)
+      : Promise<Fetcher<GatekeeperUserVerifier>> {
+    let source = observerVerifierSource(connection);
+    if (source === "kernel") {
+      return this.host.ctx.exports.KernelObserverVerifier({props: {userId: profileId}});
+    }
+    if (source === undefined || accountId === null) {
+      throw new Error("An observer account was requested for a non-gatekeeper binding.");
+    }
+    return await requireVerifier(user, accountId, source.vendorId);
+  }
+
   // ---------------------------------------------------------------------------------------
   // Observation
 
@@ -221,7 +265,6 @@ export class ObserverLedger {
     }
 
     let connection = this.#storage.gatekeepers.get(gatekeeperId)!;
-    let vendorId = connectionVendorId(connection)!;
     let sharing = await this.host.getSharingManager();
     // Who the previous pass checked: an audience still within it is confirmed.
     let checked = new Set<string>();
@@ -239,7 +282,8 @@ export class ObserverLedger {
         let observers = await Promise.all(audience.map(async observer => {
           let user = this.host.wrapUserDo(
               this.host.users.get(this.host.users.idFromName(observer.profileId)));
-          let verifier = await requireVerifier(user, observer.accountId, vendorId);
+          let verifier = await this.verifierFor(
+              connection, user, observer.profileId, observer.accountId);
           return {id: observer.observerId, verifier};
         }));
         denied = await this.#deniedObservers(connection, observers, subresources);
