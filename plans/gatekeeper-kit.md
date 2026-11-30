@@ -1004,6 +1004,8 @@ export class ActionJournal<A> {
   isRetained(id: number): boolean;          // tier membership — trustworthy where open consumer states are not
   listPending(): JournalEntry<A>[];         // "pending" + "claimed", ascending id; feeds createSimulationView
   listUndecided(): JournalEntry<A>[];       // "pending" only — what a decision may still retire
+  listUnsettled(): JournalEntry<A>[];       // every state short of applied — whose staging artifacts
+                                            // are still theirs; feeds `liveHandles` (§4.17)
 }
 export type ActionSubmitter =                           // the surface staging needs; `gate.actions`
   Pick<RpcStub<ApprovalQueue>, "submitAction">;         // (§4.7) and a full stub both satisfy it
@@ -1035,6 +1037,7 @@ export function defineActions<H, M extends Record<string, unknown>>(defs: {
     dependsOn?(payload: M[K]): readonly string[];   // ... and those it needs an earlier one to create
     apply(payload: M[K], host: H, ctx: ActionContext): Promise<void | { action?: M[K] }>;
     reject?(payload: M[K], host: H, ctx: ActionContext): Promise<void>;
+    release?(payload: M[K], host: H): void | Promise<void>;   // a `submit` that threw, leaving no record
   }
 }, opts?: {
   retainApplied?: boolean;                  // explicit; default false — facet base asserts revert-hook consistency (§5.9)
@@ -2183,13 +2186,22 @@ export type ActionFileReference = { readonly handle: string; readonly size: numb
   readonly digest: string };
 export type ActionFileStoreOptions = { readonly filePrefix: string;
   readonly allocationPrefix: string; readonly maxFileBytes: number;
-  readonly maxTotalBytes: number };
+  readonly maxTotalBytes: number;                  // at least maxFileBytes; identical bytes count once
+  readonly liveHandles?: () => Iterable<string>;   // handles of the records the user can resolve
+  readonly orphanGraceMs?: number;                 // default one hour
+  readonly vendorId?: string };                    // log attribution
+export type ActionFileLimitReason = "pending-actions" | "too-large" | "unfinished-submissions";
+export type ActionFileLimitDetails = { readonly reason: ActionFileLimitReason;
+  readonly heldBytes: number; readonly liveBytes: number; readonly requestedBytes: number;
+  readonly limitBytes: number };
+export class ActionFileLimitError extends Error implements ActionFileLimitDetails {}
 export type ActionFileStorage = { readonly kv: KvScannable;
   transactionSync<T>(callback: () => T): T };
 export class ActionFileStore {
   constructor(storage: ActionFileStorage, options: ActionFileStoreOptions);
   capture(bytes: Uint8Array): Promise<ActionFileReference>;
   captureStream(content: ReadableStream<Uint8Array>): Promise<ActionFileReference>;
+  ensureRoom(bytes: number): void;
   read(file: ActionFileReference): Promise<Uint8Array>;
   readStream(file: ActionFileReference): Promise<ReadableStream<Uint8Array>>;
   delete(file: ActionFileReference | undefined): void;
@@ -2201,10 +2213,40 @@ export class ActionFileStore {
 one-MiB chunks. Capture writes the manifest, chunks, allocation, and aggregate accounting in one
 synchronous transaction; deletion removes the same record family and releases its allocation in
 one transaction (`action-files.ts`). `captureStream()` takes a file too large to hold, storing each
-chunk with its allocation and counter in a transaction of its own and the manifest last, and
+chunk with its content record and counter in a transaction of its own and the manifest last, and
 `readStream()` gives a file back a chunk at a time, holding the final chunk until the whole file's
 digest matches; both use workerd's `crypto.DigestStream`. A file is limited to 10,000 chunks, the
-most four-digit chunk keys keep in index order. It is consumed today
+most four-digit chunk keys keep in index order.
+
+The store's limit is only useful if the user can always get under it, so the contract is that only
+a record the user can resolve may hold a reference: an action awaiting a decision, a failed one
+awaiting its rejection, an applied one retained for revert. A reference held anywhere else, by a
+draft that keeps its uploads once the action that wrote them is applied for instance, fills the
+store with bytes the approval queue cannot free. The store is told which handles those records name
+(`liveHandles`, built from `ActionJournal.listUnsettled()`) and enforces the contract itself: each
+capture first deletes what none of them names once it is older than `orphanGraceMs`, sparing the
+captures it is still streaming, and recounts `totalBytes` from what is stored, so a counter that
+drifted cannot refuse for good. `ActionDefinition.release` covers the one payload no `apply` or
+`reject` ever sees, that of a `submit` that threw and left no record.
+
+A refusal names its cause. `ActionFileLimitError` carries one of three reasons with the bytes
+behind it, and its message says what frees the space: the user resolving pending actions, a
+smaller file or action, or the sweep by a stated time. The last is logged as an error, since it
+means captures were abandoned without a `delete`; the other two are warnings. `ensureRoom()`
+gives the same answer for an action of several files before its first capture.
+
+Identical bytes are stored once. A handle's manifest and allocation name a content: the chunks, a
+record counting the allocations that hold it, and a digest index entry. A whole capture looks the
+digest up first; a stream learns its digest at its end, joins the index then, and drops its own
+chunks if the bytes are already there. A content is named by the handle whose capture stored it,
+so a file nothing else shares keeps the chunk keys it always had, and it outlives that handle
+while another holds it. A handle still has one owner and is deleted unconditionally. Records
+carry `version: 2`; a version-1 file is refused as obsolete and its chunks deleted by the first
+sweep, the decision being that a pending action caught by the change is rejected and resubmitted.
+
+`maxTotalBytes` is sized from the records that may hold files, not from one file: it must admit
+the largest action the gatekeeper accepts, and above that the pending actions a user ordinarily
+leaves undecided at a typical file size. `maxFileBytes` may not pass it. It is consumed today
 by google's `GmailForwardSnapshotStore` for exact inline-forward source snapshots
 (`gmail-state.ts:5-34`; `gmail.ts:255-273,730-744`) and by `ConfluenceStore` for pending attachment
 uploads, including orphan pruning and release after resolution

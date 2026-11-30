@@ -627,6 +627,13 @@ Rejecting always withdraws the action, whatever its outcome at the provider: the
 tracking it, and an effect that already landed stays. So a `reject` hook is cleanup only and must
 not refuse because the outcome is uncertain; one that throws is logged and the record removed anyway.
 
+`reject` and `apply` only ever see an action that has a record. A `submit` that throws and leaves
+none, because the description failed, the dependency or capacity check refused it, or the overseer
+never received it, calls the definition's `release` hook with the payload instead. Declare it on
+every definition whose payload names something staging set up, such as a captured file, and make
+it the same cleanup `reject` does. Like `reject`, it must not refuse: one that throws is logged,
+and the submission's own error is the one thrown.
+
 `submit` refuses a payload whose `dependsOn` names a reference that is neither resolved nor
 provided by a pending or claimed action: once its provider was rejected or failed, every apply
 would fail retryably, and an auto-approvable one would stall the drain behind it. A provider
@@ -679,16 +686,57 @@ source that stalls, or a cleanup that itself failed, is refused by reads and lef
 below. `readStream()` gives the final chunk only once the whole file's digest has matched, so a
 resumable upload fed from it never completes with corrupted bytes.
 
-Release those bytes yourself — the kit never collects them, and every capture counts against
-`maxTotalBytes` until it is deleted. Call `delete(reference)` when the action's record goes away:
-on resolution normally, but only when `journal.retire(id)` removes an expired retained record under
-`retainApplied: true`, since that record is what a revert reads back. Sweep orphans with
-`pruneUnreferenced(referenced, createdBefore)`
-before a new capture, passing every handle your pending **and retained** records name, plus a cutoff
-old enough to spare a capture whose submission is still in flight; a streamed capture's allocation
-is dated when it began, so the cutoff must also spare one still being streamed. An orphan outlives a
-rejected action, a terminal failure, and a capture whose `submit` never landed; without a sweep they
-accumulate until the cap refuses every new file-backed action.
+Only a record the user can resolve may hold a file reference: an action awaiting a decision, a
+failed one awaiting its rejection, or an applied one retained for revert. A reference kept anywhere
+else, such as a draft, a cache entry or a session, holds bytes nothing in the approval queue can
+free, and the limit then refuses new actions while the user has nothing to resolve. Whatever
+needs the bytes after the action is gone reads them back from the provider.
+
+Pass the store `liveHandles`, which returns every handle those records name: the files of
+`journal.listUnsettled()`, not of `listPending()`, which leaves out staged and failed records
+whose files are still theirs, plus those of the records `retainApplied: true` keeps. Each capture
+then first deletes the files none of them names once they are older than `orphanGraceMs`, one
+hour unless set, sparing the captures the store is still streaming; the grace is what protects a
+capture whose `submit` has not landed yet, so it must outlast the slowest one. The capture also
+recounts `totalBytes` from what is stored.
+
+The sweep is the backstop, not the release. Call `delete(reference)` when the action's record goes
+away, so its bytes are free at once: on resolution normally, but only when `journal.retire(id)`
+removes an expired retained record under `retainApplied: true`, since that record is what a revert
+reads back. Declare `release` on the definition for a submission that fails, and delete the earlier
+captures yourself when a later step throws before `submit` is reached, as in a loop that captures
+several files.
+
+Identical bytes are stored and counted once. Every capture still returns a handle of its own, read
+and deleted without regard to the others, and the bytes go with the last of them. A whole capture
+of bytes already stored needs no room; a streamed one needs room for its own chunks until its
+digest is known at the end.
+
+A refusal is an `ActionFileLimitError`, logged once by the store. Let its message reach the agent
+unchanged: it says which of three things happened, and each asks for something different.
+
+| `reason` | What holds the room | What frees it |
+| --- | --- | --- |
+| `"pending-actions"` | Files of records the user can resolve. | The user approves or rejects some. |
+| `"too-large"` | Nothing: the file passes `maxFileBytes`, or the bytes asked of `ensureRoom()` pass `maxTotalBytes`. | A smaller file, or fewer files in one action. |
+| `"unfinished-submissions"` | Files no live record names, younger than the grace. | The sweep, by the time the message states. It is logged as an error: a store gets there through captures abandoned without a `delete`. |
+
+For an action of several files, call `ensureRoom(total)` before the first capture, so one that
+cannot fit whole is refused before it stores anything. It reserves nothing.
+
+A store without `liveHandles` takes every file for a live one and deletes nothing unasked. Its
+consumer sweeps with `pruneUnreferenced(referenced, createdBefore)` before a new capture, passing
+the same handles and a cutoff old enough to spare a capture whose submission is still in flight; a
+streamed capture's allocation is dated when it began, so the cutoff must also spare one still
+being streamed.
+
+Choose `maxTotalBytes` from what the records that may hold files add up to, not from one file. It
+must admit the largest action the gatekeeper accepts, its most files each at `maxFileBytes`, or
+that action is refused however empty the queue is; if that is more than a binding should store,
+lower what one action may carry. Above that floor, size it for the pending actions a user
+ordinarily leaves undecided (`maxPending` is 50 unless set) at a typical file size. Durable Object
+storage is the ceiling, and everything else the binding stores shares it. Write the arithmetic
+beside the constant.
 
 A declaration using `delivery: "continue-with-simulation"` must project pending actions onto later
 reads. Use `createSimulationView`, `replaySimulation`, and `ProvisionalIds` for that projection and
@@ -1591,11 +1639,13 @@ The kit supplies defaults where they apply across consumers:
 | `OAuthClient` `maxResponseBytes` | 64 KiB |
 | `readCiLog` `retainBytes` / `maxBytes` | 8 MiB / 128 MiB |
 | `CiLogCache` `ttlMs` / `maxTotalBytes` | 1 hour / 32 MiB |
+| `ActionFileStore` `orphanGraceMs` | 1 hour |
 
 The kit requires values where no general default is safe:
 
 - Every cursor's `pageSize`.
-- `ActionFileStore`'s `maxFileBytes` and `maxTotalBytes`.
+- `ActionFileStore`'s `maxFileBytes` and `maxTotalBytes`; see
+  [Actions and files](#actions-and-files) for how to choose the total.
 
 Size limits from the provider and the disclosure shape. `maxTrackedCollections` is a cumulative budget: it
 bounds the distinct collections this binding has *ever* disclosed, including markers a fail-closed read
