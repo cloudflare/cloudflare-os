@@ -204,6 +204,23 @@ describe("the creation location picker", () => {
     expect(frame.ready()).toBe(true);
   });
 
+  // Each poll spends the frame's request budget, which browsing shares.
+  it("runs one creation-access poll however often Allow access is clicked", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const frame = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, false);
+    frame.ui.listFolders.mockResolvedValueOnce({ nodes: [], needsGrant: "https://drive.google.com/drive/shared-drives" });
+    await frame.list("shared-drives");
+    await vi.waitFor(() => expect(frame.notices()).toHaveLength(2));
+    frame.ensureResources.mockResolvedValue(false);
+    for (const notice of [0, 0, 0, 1]) void frame.notices()[notice].props.action.onClick();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const before = frame.ui.hasCreationAccess.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(frame.ui.hasCreationAccess.mock.calls.length - before).toBe(1);
+  });
+
   it("puts the access notice after the suggestion, where it is the one announced", async () => {
     const frame = await open(GOOGLE_SHEETS_RESOURCE.urlPattern, false);
     frame.ui.folderForUrl.mockResolvedValueOnce("folder:plans-1");
