@@ -39,6 +39,9 @@ import type { KernelObserverVerifier } from "./observer-ledger.js";
 export type AdminGatekeeperProps = {
   /** The workspace owner's profile id: the deployment admin every read is made as. */
   userId: string;
+
+  /** The id of the workspace that holds the connection, which its audit records name. */
+  workspaceId: string;
 };
 
 /** The binding's resource, as a workspace lists it. */
@@ -71,8 +74,8 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
 
   /** Opens the reads, as the owner, observed through `queue`. */
   async startSession(queue: NativeRpcStub<ApprovalQueue>): Promise<AdminBinding> {
-    let {userId} = this.ctx.props;
-    return openAdminSession(queue.dup(), this.env, userId,
+    let {userId, workspaceId} = this.ctx.props;
+    return openAdminSession(queue.dup(), this.env, userId, workspaceId,
         new AdminApiImpl(this.ctx, this.env, userId, "gatekeeper"));
   }
 
@@ -131,11 +134,33 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
 /**
  * The session AdminGatekeeper.startSession() opens: AdminBinding's reads, each made on `api` (an
  * Admin API acting as `userId`) while ADMINS in `env` names `userId`, and observed through
- * `queue`, which the session owns and releases when it is disposed.
+ * `queue`, which the session owns and releases when it is disposed. `workspaceId` names the
+ * workspace holding the connection in the reason the audit log records for each view.
  */
 export function openAdminSession(queue: NativeRpcStub<ApprovalQueue>, env: Cloudflare.Env,
-                                 userId: string, api: AdminBinding): AdminBinding {
-  return new AdminReads(new ObservedReads(queue, env, userId), api);
+                                 userId: string, workspaceId: string, api: AdminBinding)
+    : AdminBinding {
+  return new AdminReads(new ObservedReads(queue, env, userId), api, auditReason(workspaceId));
+}
+
+/**
+ * The reason the deployment's audit log records for a view the connection opens, in place of the
+ * one the agent gave: that log is every admin's to read, and the agent's text could carry
+ * whatever the workspace has read. The agent's reason stays in the workspace's own observation.
+ */
+export function auditReason(workspaceId: string): string {
+  return `Opened through the admin connection of workspace ${workspaceId}`;
+}
+
+/**
+ * `id`, refused unless it is a commit id: an argument of a view's call is recorded in the
+ * deployment's audit log, so none may carry anything else.
+ */
+function commitId(id: string): string {
+  if (!/^[0-9a-f]{40}$/.test(id)) {
+    throw new TypeError(`Not a commit id: ${JSON.stringify(id.slice(0, 64))}`);
+  }
+  return id;
 }
 
 /** What an observation of one read says: its title, its prose, and the arguments it was given. */
@@ -211,11 +236,13 @@ class ObservedReads {
 class AdminReads extends RpcTarget implements AdminBinding {
   #reads: ObservedReads;
   #api: AdminBinding;
+  #auditReason: string;
 
-  constructor(reads: ObservedReads, api: AdminBinding) {
+  constructor(reads: ObservedReads, api: AdminBinding, auditReason: string) {
     super();
     this.#reads = reads;
     this.#api = api;
+    this.#auditReason = auditReason;
   }
 
   getSettings(): Promise<AdminSettingsView> {
@@ -238,7 +265,7 @@ class AdminReads extends RpcTarget implements AdminBinding {
     let view = await this.#reads.read({title: "Open an admin view of a workspace",
         intro: "Open a read-only admin view of a workspace, recorded in the deployment's audit log.",
         args: {Workspace: workspaceId, Reason: reason, Options: options}},
-        () => this.#api.inspectWorkspace(workspaceId, reason, options));
+        () => this.#api.inspectWorkspace(workspaceId, this.#auditReason, options));
     // @ts-expect-error Cap'n Web RPC stubs and native RPC stubs are compatible but the type
     //     system doesn't know this.
     return new NativeRpcStub(new AdminWorkspaceReads(this.#reads.dup(), view));
@@ -250,7 +277,7 @@ class AdminReads extends RpcTarget implements AdminBinding {
         intro: "Open a read-only admin view of a user's account, recorded in the deployment's " +
             "audit log.",
         args: {User: userId, Reason: reason, Options: options}},
-        () => this.#api.inspectUser(userId, reason, options));
+        () => this.#api.inspectUser(userId, this.#auditReason, options));
     // @ts-expect-error As in inspectWorkspace().
     return new NativeRpcStub(new AdminUserReads(this.#reads.dup(), view));
   }
@@ -324,17 +351,18 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
 
   getCommitLog(fromCommit: string, depth?: number): Promise<CommitInfo[]> {
     return this.#read("read a commit log", "Read the history of a stored commit",
-        {Commit: fromCommit, Depth: depth}, view => view.getCommitLog(fromCommit, depth));
+        {Commit: fromCommit, Depth: depth}, view => view.getCommitLog(commitId(fromCommit), depth));
   }
 
-  listFilesAtCommit(commitId: string): Promise<TreeNode[]> {
+  listFilesAtCommit(commit: string): Promise<TreeNode[]> {
     return this.#read("list files at a commit", "List the files at a stored commit",
-        {Commit: commitId}, view => view.listFilesAtCommit(commitId));
+        {Commit: commit}, view => view.listFilesAtCommit(commitId(commit)));
   }
 
   listChangedPaths(fromCommit: string, toCommit: string): Promise<string[]> {
     return this.#read("list changed paths", "List the paths that differ between two commits",
-        {From: fromCommit, To: toCommit}, view => view.listChangedPaths(fromCommit, toCommit));
+        {From: fromCommit, To: toCommit},
+        view => view.listChangedPaths(commitId(fromCommit), commitId(toCommit)));
   }
 
   listPendingChanges(chatId: number): Promise<AdminPendingChange[]> {

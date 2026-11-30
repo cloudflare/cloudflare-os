@@ -11,7 +11,7 @@ import {
   ADMIN_ACCESS_ERROR_CODES, createAdminAccessError, type AdminBinding,
 } from "@gadgets/workshop-shared/api";
 import type { ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
-import { openAdminSession } from "../src/admin-gatekeeper.js";
+import { auditReason, openAdminSession } from "../src/admin-gatekeeper.js";
 import ADMIN_BINDING_TYPES from "../src/generated/admin-binding.txt";
 import type { OverseerDurableObject } from "../src/overseer.js";
 // Load the whole backend (the pool's `main`) up front, so its slow load does not count against the
@@ -26,6 +26,8 @@ declare module "cloudflare:workers" {
 
 /** The pool's one deployment admin (ADMINS in vitest.config.ts). */
 const ADMIN = "deployment-admin@example.test";
+/** The workspace holding the connection, as its facet's props name it. */
+const WORKSPACE = "f".repeat(64);
 const NOT_ADMIN = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin).message;
 const REFUSED = "The approval queue refused this observation.";
 
@@ -47,8 +49,9 @@ const USER_READS = [
 /** Arguments every read accepts: what its required parameters take. */
 const ARGUMENTS: Record<string, unknown[]> = {
   inspectWorkspace: ["workspace-1", "a check"], inspectUser: ["user-1", "a check"],
-  getChatState: [4], listChatAttachments: [4], listFiles: [100], getCommitLog: ["c1"],
-  listFilesAtCommit: ["c1"], listChangedPaths: ["c1", "c2"], listPendingChanges: [4],
+  getChatState: [4], listChatAttachments: [4], listFiles: [100], getCommitLog: ["c".repeat(40)],
+  listFilesAtCommit: ["c".repeat(40)], listChangedPaths: ["c".repeat(40), "d".repeat(40)],
+  listPendingChanges: [4],
   listObserverRequirements: ["workspace"],
 };
 
@@ -149,7 +152,7 @@ function withSession<T>(body: (world: {
   let queue = new Queue();
   let deployment = {ADMINS: [ADMIN]};
   let session = openAdminSession(new RpcStub(queue) as never,
-      deployment as unknown as Cloudflare.Env, ADMIN, api as unknown as AdminBinding);
+      deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding);
   return body({
     session: new RpcStub(session) as unknown as Callable, queue, api, views, deployment, failures,
   });
@@ -275,6 +278,32 @@ describe("a session's reads", () => {
   }));
 });
 
+describe("what a session hands the audit log", () => {
+  it("is the kernel's reason for a view, not the agent's, which stays in the observation", () =>
+      withSession(async ({session, queue, api}) => {
+    await session.inspectWorkspace("workspace-1", "Whatever an agent writes here");
+    await session.inspectUser("user-1", "Or here");
+
+    expect(api.calls.map(call => call.args[1])).toEqual([auditReason(WORKSPACE), auditReason(WORKSPACE)]);
+    expect(auditReason(WORKSPACE)).toBe(`Opened through the admin connection of workspace ${WORKSPACE}`);
+    expect(queue.observations.map(observation =>
+        observation.fields?.find(field => field.label === "Reason")?.value))
+        .toEqual(["Whatever an agent writes here", "Or here"]);
+  }));
+
+  it("is never a commit argument that is no commit id", () =>
+      withSession(async ({session, queue, views}) => {
+    using view = await session.inspectWorkspace("workspace-1", "a check") as Callable;
+    let commit = "c".repeat(40);
+    for (let [name, args] of [["getCommitLog", ["secret text"]],
+        ["listFilesAtCommit", [commit.toUpperCase()]], ["listChangedPaths", [commit, "x"]]] as const) {
+      expect(await rejection(view[name](...args)), name).toBeInstanceOf(TypeError);
+    }
+    expect(views[0]!.calls).toEqual([]);
+    expect(queue.observations).toHaveLength(1);
+  }));
+});
+
 describe("what a session serves", () => {
   it("is AdminBinding's reads and nothing else", () => withSession(async ({session}) => {
     // Every name on an RPC stub is callable, so only the call's rejection says it is not served.
@@ -318,7 +347,8 @@ async function withFacet(fn: (facet: any, impl: any) => Promise<void>, owner = A
     let impl = (instance as unknown as {impl: any}).impl;
     impl.scheduleAccessRestart = async () => {};
     let connection = await impl.addGatekeeper(
-        impl.ctx.exports.AdminGatekeeper({props: {userId: owner}}), {type: "admin"});
+        impl.ctx.exports.AdminGatekeeper({props: {userId: owner, workspaceId: WORKSPACE}}),
+        {type: "admin"});
     await fn(await impl.getGatekeeperFacet(await connection.getId()), impl);
   });
 }

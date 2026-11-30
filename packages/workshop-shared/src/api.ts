@@ -2695,7 +2695,9 @@ export interface AdminApi {
  * - A read runs at once and is recorded in this workspace's activity. Opening a view, of a
  *   workspace or of a user's account, and each call on one are also recorded in the deployment's
  *   audit log, as made through the admin connection; a listing, a setting and the audit log itself
- *   leave no record there.
+ *   leave no record there. The `reason` an inspection is given stays in this workspace's activity:
+ *   the audit log records the view as opened through this workspace's admin connection instead.
+ * - A view's commit arguments must be commit ids (40 lowercase hexadecimal characters).
  * - The first read marks this workspace as holding restricted data. From then on nothing in it is
  *   applied without a person, and web fetches reach only the hosts the deployment trusts.
  * - A view stops answering when its lifetimeSeconds runs out, and when the code that opened it

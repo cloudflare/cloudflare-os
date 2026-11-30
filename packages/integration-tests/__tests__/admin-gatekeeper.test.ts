@@ -106,17 +106,19 @@ it("reads as the owner, each read observed and the views' calls audited through 
     account: { value: subject.name },
   });
 
-  // The views' opens and calls are recorded as the owner's, made through the gatekeeper; a
-  // listing is read with no record in the audit log.
+  // The views' opens and calls are recorded as the owner's, made through the gatekeeper, for the
+  // reason the Workshop gives, which names the workspace they came from: the agent's own stays in
+  // that workspace. A listing is read with no record in the audit log.
+  const reason = `Opened through the admin connection of workspace ${triage.id}`;
   const records = await auditRecords(admin, { workspace: theirs.id });
   expect(records.map(record => record.method)).toEqual(["listChats", "describe", "inspectWorkspace"]);
   for (const record of records) {
-    expect(record).toMatchObject({ kind: "workspace", admin: OWNER, via: "gatekeeper" });
+    expect(record).toMatchObject({ kind: "workspace", admin: OWNER, via: "gatekeeper", reason });
   }
   const accountCalls = await auditRecords(admin, { kind: "user", owner: subject.name });
   expect(accountCalls.map(record => record.method).toSorted()).toEqual(["describe", "inspectUser"]);
   for (const record of accountCalls) {
-    expect(record).toMatchObject({ kind: "user", admin: OWNER, via: "gatekeeper" });
+    expect(record).toMatchObject({ kind: "user", admin: OWNER, via: "gatekeeper", reason });
   }
 
   // Each read, the unaudited ones included, is an observation of the workspace that made it,

@@ -13443,7 +13443,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       throw new Error("Only a workspace owner who is a deployment admin can add the admin " +
           "connection.");
     }
-    let props: AdminGatekeeperProps = {userId: this.clientProfileId};
+    let props: AdminGatekeeperProps = {
+      userId: this.clientProfileId, workspaceId: this.impl.ctx.id.toString(),
+    };
     let result = await this.impl.addGatekeeper(
         this.impl.ctx.exports.AdminGatekeeper({props}), {type: "admin"},
         this.clientUserId, this.#mintedCapabilityHolder(), undefined,
