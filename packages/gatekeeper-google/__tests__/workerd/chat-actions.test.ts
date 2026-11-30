@@ -77,6 +77,8 @@ function chatBackend() {
     membersFailure: 0,
     /** Start failing member lists with this status once the next message is posted. */
     membersFailureAfterCreate: 0,
+    /** Refuse a create that repeats a posted request with this status until cleared. */
+    replayRefusal: 0,
     /** Whose token Chat refuses the member list to, as a space restricted to managers would. */
     membersRejectedToken: undefined as string | undefined,
     /** How Chat stores submitted markup as `formattedText`, such as naming a mentioned email by user id. */
@@ -300,6 +302,7 @@ function chatBackend() {
       const refused = state.createFailure >= 400 && state.createFailure < 500;
       if (refused || (state.createFailure && state.createsPostNothing)) return json({}, state.createFailure);
       if (prior) {
+        if (state.replayRefusal) return json({error: {status: "PERMISSION_DENIED"}}, state.replayRefusal);
         if (state.createFailure) return json({}, state.createFailure);
         // Google echoes the request with its assigned names, not the stored message.
         return json({name: prior, text: body.text, thread: state.messages.find(message => message.name === prior)?.thread});
@@ -2360,6 +2363,20 @@ describe("Google Chat attachments", () => {
     expect(backend.state.writeTimes).toHaveLength(4);
     expect(uploaded - edited).toBeGreaterThanOrEqual(1000);
     expect(posted - uploaded).toBeGreaterThanOrEqual(1000);
+  });
+
+  it("still finds a post whose response was lost when Google then refuses its retry", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using _message = (await space.post("Release impact", {attachments: [png()]})).message;
+    // The post lands but its response is lost, and Google refuses the retry.
+    Object.assign(backend.state, {createFailure: 503, replayRefusal: 403});
+    await expect(chat.applyAction(1)).rejects.toThrow(/messages\.create failed \[http=403/);
+    Object.assign(backend.state, {createFailure: 0, replayRefusal: 0});
+    await chat.applyAction(1);
+    expect(backend.state.uploads).toHaveLength(1);
+    expect(backend.state.creates).toHaveLength(1);
   });
 
   it("doesn't upload a retried send's files again once its message was posted", async () => {

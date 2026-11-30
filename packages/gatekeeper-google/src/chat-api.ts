@@ -121,6 +121,11 @@ export class ChatApiError extends Error {
     operation: string,
     public readonly rpcCode?: string,
     public readonly reasons: readonly string[] = [],
+    /**
+     * Whether an earlier attempt at the same request had an unknown outcome and was retried, so
+     * this refusal doesn't show that nothing was written.
+     */
+    public readonly afterUncertainAttempt = false,
   ) {
     super(`Google Chat API ${operation} failed ` +
       `[http=${[status, rpcCode, ...reasons].filter(Boolean).join(" ")}]`);
@@ -137,7 +142,9 @@ const RPC_STATUS_NAMES = new Set([
 /** An `ErrorInfo.reason`, which google.rpc defines as an UPPER_SNAKE_CASE constant of at most 63. */
 const ERROR_INFO_REASON = /^[A-Z][A-Z0-9_]{0,61}[A-Z0-9]$/;
 
-export async function chatApiFailure(operation: string, response: Response): Promise<never> {
+export async function chatApiFailure(
+  operation: string, response: Response, afterUncertainAttempt = false,
+): Promise<never> {
   // Chat error prose can quote message text and filter values, so only the HTTP status, the
   // canonical google.rpc code — whitelisted against the closed enum above — and the reasons, each
   // a constant, travel to the caller.
@@ -154,7 +161,7 @@ export async function chatApiFailure(operation: string, response: Response): Pro
   } catch {
     // Best effort; the status line is what matters.
   }
-  throw new ChatApiError(response.status, operation, rpcCode, reasons);
+  throw new ChatApiError(response.status, operation, rpcCode, reasons, afterUncertainAttempt);
 }
 
 /** A deliberately omitted app-authored message with a viewer narrower than its space. */
@@ -728,16 +735,17 @@ export class ChatApi {
       headers.set("Content-Type", "application/json");
     }
     const { idempotent, base = CHAT_API_BASE, beforeResend, ...rest } = init ?? {};
+    let uncertain = false;
     const response = await fetchWithAuthRetry(
       `${base}${path}`,
       { ...rest, headers },
       this.getAccessToken,
       {
-        operation, rateLimitDelayMs: CHAT_RATE_LIMIT_DELAY_MS,
+        operation, rateLimitDelayMs: CHAT_RATE_LIMIT_DELAY_MS, onUncertainRetry: () => { uncertain = true; },
         ...(idempotent !== undefined ? { idempotent } : {}), ...(beforeResend ? { beforeResend } : {}),
       },
     );
-    if (!response.ok) await chatApiFailure(operation, response);
+    if (!response.ok) await chatApiFailure(operation, response, uncertain);
     if (response.status === 204) return undefined as T;
     try {
       return await response.json<T>();

@@ -298,9 +298,10 @@ class ChatStore {
       return await write();
     } catch (error) {
       // 408 and 429 leave the outcome open, and a later refusal says nothing about whether an
-      // earlier attempt landed: a send has no read that could tell.
-      if (first && error instanceof ChatApiError && error.status >= 400 && error.status < 500 &&
-          error.status !== 408 && error.status !== 429) {
+      // earlier attempt landed: a send has no read that could tell. That holds for an earlier
+      // attempt within this write too, which the client retried after an unknown outcome.
+      if (first && error instanceof ChatApiError && !error.afterUncertainAttempt &&
+          error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
         this.clearAttempt(id);
       }
       throw error;

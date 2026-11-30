@@ -74,6 +74,11 @@ export type FetchWithAuthRetryOptions = {
    * on a known interval. Omitted means the usual backoff alone.
    */
   rateLimitDelayMs?: number;
+  /**
+   * Called before retrying an attempt whose outcome is unknown (a 429, a 5xx, a timeout or a
+   * network failure), so a caller can tell that a later refusal may follow a write that landed.
+   */
+  onUncertainRetry?: () => void;
 };
 
 const BASE_DELAY_MS = 500;
@@ -224,6 +229,7 @@ export async function fetchWithAuthRetry(
       // Network error or timeout: ambiguous, so retry only when the request is safe to replay,
       // and never once the caller's own signal has aborted it.
       if (replayable && idempotent && attempt < retries - 1 && !init.signal?.aborted) {
+        opts.onUncertainRetry?.();
         await pause(backoffDelayMs(attempt, null), init.signal);
         attempt++;
         continue;
@@ -269,6 +275,7 @@ export async function fetchWithAuthRetry(
         delay = Math.max(delay, opts.rateLimitDelayMs);
       }
       discard(response);
+      opts.onUncertainRetry?.();
       await pause(delay, init.signal);
       attempt++;
       continue;

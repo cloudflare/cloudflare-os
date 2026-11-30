@@ -107,6 +107,19 @@ describe("fetchWithAuthRetry", () => {
     expect(sent).toBe(2);
   });
 
+  // A refusal after a retried 5xx doesn't show that nothing was written; one after a 401 replay does.
+  it("tells its caller when it retries an attempt whose outcome is unknown", async () => {
+    let statuses = [401, 503, 200];
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: statuses.shift() }));
+    let uncertain = 0;
+    let minted = 0;
+    let response = await fetchWithAuthRetry("https://chat.googleapis.com/v1/spaces/AAAA/messages",
+      { method: "POST", body: "{}" }, async () => `token-${++minted}`,
+      { idempotent: true, onUncertainRetry: () => { uncertain++; } });
+    expect(response.status).toBe(200);
+    expect(uncertain).toBe(1);
+  });
+
   // A quota that resets every second is not helped by a retry a few milliseconds later.
   it("waits at least the given delay before retrying a 429 that names no wait", async () => {
     let sentAt: number[] = [];
