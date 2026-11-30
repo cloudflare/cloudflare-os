@@ -148,8 +148,14 @@ export default {
   },
   render(context) {
     const { values: { folder = null, suggested }, setValues, ui, acceptedResourceUrlPatterns: accepted } = context;
-    // Access notices come first: Approve waits on them, and below the list they go unseen.
+    // Notices come before the picker, since below the list they go unseen. The access notices,
+    // which Approve waits on, come last of them: only the last info notice is announced.
     return <Section>
+      {folder === suggested && folder !== MY_DRIVE && <Notice tone={folder === null ? "error" : undefined}>
+        {folder === null
+          ? "The agent suggested a place this Google account can't find or add files to. Choose where to create it."
+          : "The agent suggested this folder. Whoever it is shared with will see what is created in it."}
+      </Notice>}
       {listingGrant && grantNotice(context, listingGrant, "Google will ask to let this app \"View and download all " +
         "your Drive files\". It is used only to list your shared drives.")}
       {folder && needsGrant(folder, accepted) && canCreate === false && grantNotice(context, CREATED_FILES_GRANT,
@@ -182,11 +188,6 @@ export default {
           searchPlaceholder="Search all of Drive or paste a folder link…"
         />
       </Field>
-      {folder === suggested && folder !== MY_DRIVE && <Notice tone={folder === null ? "error" : undefined}>
-        {folder === null
-          ? "The agent suggested a place this Google account can't find or add files to. Choose where to create it."
-          : "The agent suggested this folder. Whoever it is shared with will see what is created in it."}
-      </Notice>}
     </Section>;
   },
 } satisfies ConfiguratorUISpec<CreationLocationConfiguratorRpc, CreationLocationConfiguratorValues>;

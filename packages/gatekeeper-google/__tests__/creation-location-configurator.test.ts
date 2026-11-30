@@ -168,6 +168,18 @@ describe("the creation location picker", () => {
     expect(frame.notices()).toEqual([]);
   });
 
+  it("puts the access notice after the suggestion, where it is the one announced", async () => {
+    const frame = await open(GOOGLE_SHEETS_RESOURCE.urlPattern, false);
+    frame.ui.folderForUrl.mockResolvedValueOnce("folder:plans-1");
+    await frame.prefill("https://drive.google.com/drive/u/1/folders/plans-1");
+    await frame.list("folder:root");
+    expect(frame.notices().map(text)).toEqual([
+      expect.stringMatching(/^The agent suggested this folder/),
+      expect.stringMatching(/only the specific Google Drive files you use with this app/),
+    ]);
+    expect(frame.order()).toEqual(["Notice", "Notice", "Field"]);
+  });
+
   it("stays on My Drive, unremarked, when the suggestion is My Drive", async () => {
     const frame = await open(GOOGLE_SHEETS_RESOURCE.urlPattern, true);
     frame.ui.folderForUrl.mockResolvedValueOnce("folder:root");
