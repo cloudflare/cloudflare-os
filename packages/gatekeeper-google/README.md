@@ -187,7 +187,8 @@ using draft = await gmail.createDraft({
 ```
 
 For an existing draft, `draft.addAttachment(input)` returns a readable, removable
-`GmailDraftAttachment`. `draft.attachments()` lists `{info, attachment}` entries, and
+`GmailDraftAttachment`, which stays both once its update is applied and Gmail holds the
+file. `draft.attachments()` lists `{info, attachment}` entries, and
 `entry.attachment.remove()` removes that exact part, even when filenames are duplicated.
 Dispose attachment capabilities when finished. `draft.update()` preserves attachments;
 it does not replace their list. Message attachment capabilities remain read-only.
@@ -201,15 +202,19 @@ and contain no path separators or control characters; `.` and `..` are refused.
 The upload's `filename` is authoritative: redundant MIME `name`/`name*` parameters are
 discarded, while other media-type parameters such as `charset` are preserved.
 Outgoing MIME is limited to **25 MiB**, including transfer encoding and message headers.
-The binding's existing **50 MiB** retained-file quota is shared by uploads and forward
-source snapshots, including uploads in active drafts.
+The binding retains at most **50 MiB** of files at once, shared by uploads and forward
+source snapshots. A file counts while an action awaiting approval carries it and is
+released when that action is approved or rejected: Gmail then holds the draft's bytes,
+and later edits and sends read them back from it. An inline forward draft is the
+exception, keeping its source snapshot and added files until it is sent or deleted. An
+upload refused at the limit succeeds once pending actions are approved or rejected.
 
 Uploaded bytes are captured in the existing integrity-checked chunk store, not embedded
 in queued-action metadata. Pending reads expose the files before approval, and body edits
 and Durable Object restarts preserve their exact bytes. Approval descriptions include
 filename, media type, size, and SHA-256, with uploaded bytes marked as incomplete for
-human review. Files remain retained while a pending action or active draft references
-them and are released when the last reference is removed. Rejecting a prerequisite
+human review. Files remain retained while a pending action or an active inline forward
+draft references them and are released when the last reference is removed. Rejecting a prerequisite
 invalidates dependent edits; reject those edits too to release their references.
 
 Calendar files retain their original line endings and charset rather than being normalized.

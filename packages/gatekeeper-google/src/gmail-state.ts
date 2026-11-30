@@ -76,7 +76,8 @@ export type GmailDraftResource = {
   providerId?: string;
   /**
    * Identities of the parts in the last provider revision this gatekeeper wrote, in MIME order.
-   * Uploaded parts keep their retained file and its digest.
+   * Uploaded parts keep their digest. Only an inline forward's also keep their retained file,
+   * which rebuilds it from `forwardSnapshot`; any other draft's are read back from Gmail.
    */
   appliedAttachments?: Pick<GmailDraftAttachmentState, "key" | "contentDigest" | "file">[];
   /** Provider message revision that owns appliedAttachments. */
