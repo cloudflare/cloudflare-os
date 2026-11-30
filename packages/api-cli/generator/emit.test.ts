@@ -197,9 +197,9 @@ test("ending a grant an approval gave is an ordinary command: a workspace, a gra
 
 test("grants and content reads are commands where their methods are, and AdminApi leaves none out", () => {
   const commands = (node: string, named: RegExp) => Object.keys(real.nodes[node]!.commands).filter((command) => named.test(command));
-  // A workspace's owner gives, lists, renews and ends its grants; the account-wide grant is the signed-in user's.
-  assert.deepEqual(commands("Overseer", /admin-(access|grants)$/),
-    ["grant-admin-access", "list-admin-grants", "renew-admin-access", "revoke-admin-access"]);
+  // A workspace's owner reads, gives or renews, and ends its grant; the account-wide grant is the signed-in user's.
+  assert.deepEqual(commands("Overseer", /admin-(access|grant)$/),
+    ["get-admin-grant", "grant-admin-access", "revoke-admin-access"]);
   assert.deepEqual(commands("AuthenticatedApi", /account-admin-/),
     ["get-account-admin-grant", "grant-account-admin-access", "revoke-account-admin-access"]);
   // The admins' content access requests and the end of an approval's grant.

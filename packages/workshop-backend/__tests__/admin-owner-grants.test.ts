@@ -1,8 +1,8 @@
-// The grants a workspace's owner gives deployment admins to read its content
-// (Overseer.grantAdminAccess(), renewAdminAccess(), revokeAdminAccess() and listAdminGrants()):
-// who may call them, what each stores and returns, how the answers are bounded, that nothing is
-// written to the admin audit log or anywhere else in the workspace, and that they never touch a
-// grant a second admin's approval gave.
+// The grant a workspace's owner gives deployment admins to read its content
+// (Overseer.getAdminGrant(), grantAdminAccess() and revokeAdminAccess()): who may call them, what
+// each stores and returns, that the workspace keeps one such grant and renews it in place, that
+// nothing is written to the admin audit log or anywhere else in the workspace, and that they
+// never read or change a grant a second admin's approval gave.
 //
 // Runs against a real OverseerDurableObject (the TEST_OVERSEER binding) whose impl.env is replaced
 // per test, over real sessions opened on it. The deployment-wide log is the real
@@ -13,9 +13,8 @@ import { describe, expect, it, vi } from "vitest";
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import {
-  ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS,
-  MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_GRANTS_LISTED, getAdminAccessErrorCode,
-  getAdminGrantErrorCode,
+  ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, MAX_ADMIN_AUDIT_ARG_LENGTH,
+  getAdminAccessErrorCode,
   type AdminAccessGrant, type AdminWorkspaceAccess, type AiChatAuthorInfo,
   type CollaboratorRole, type Overseer,
 } from "@gadgets/workshop-shared/api";
@@ -44,8 +43,11 @@ const DAY_MS = 24 * HOUR_MS;
 const LIFETIME_MS = ADMIN_GRANT_LIFETIME_SECONDS * 1000;
 const OWNER_ONLY = "Only the workspace owner can give admins access to it.";
 const USE_ONLY = "Unauthorized: this collaborator only has permission to use the gadget's UI.";
-// The prefix of the keys the workspace stores its grants under.
-const GRANT_KEYS = "adminGrants:";
+const DELETED = "Workspace has been deleted.";
+// The key the workspace stores its owner's grant under, and the prefix of those it stores the
+// admins' grants under.
+const OWNER_GRANT_KEY = "ownerAdminGrant";
+const ADMINS_GRANT_KEYS = "adminGrants:";
 
 // A user object's id, as the fake namespace derives it from the account's name.
 function userIdOf(name: string): string {
@@ -175,17 +177,31 @@ function approvalGrantOf(overrides: Partial<AdminAccessGrant> = {}): AdminAccess
   });
 }
 
-// Puts `grant` into the workspace's storage directly, and returns it.
-function put(ws: Workspace, grant: AdminAccessGrant): AdminAccessGrant {
+// Stores `grant` as the owner's grant directly, and returns it.
+function putOwn(ws: Workspace, grant: AdminAccessGrant): AdminAccessGrant {
+  ws.impl.storage.ownerAdminGrant.put(grant);
+  return grant;
+}
+
+// The owner's grant as the workspace stores it.
+function ownGrant(ws: Workspace): AdminAccessGrant | null {
+  return ws.impl.storage.ownerAdminGrant.get();
+}
+
+// Puts `grant` among the admins' grants directly, and returns it.
+function putApproval(ws: Workspace, grant: AdminAccessGrant): AdminAccessGrant {
   ws.impl.storage.adminGrants.put(grant);
   return grant;
 }
 
-// Puts `count` grants given a minute apart, the first the newest, each built by `make`.
-function putMany(ws: Workspace, count: number, startMinutesAgo: number,
-                 make: (grantedAt: Date) => AdminAccessGrant): AdminAccessGrant[] {
-  return Array.from({ length: count }, (_, i) =>
-      put(ws, make(new Date(Date.now() - (startMinutesAgo + i) * 60_000))));
+// The admins' grants the workspace stores, in no particular order.
+function approvalGrants(ws: Workspace): AdminAccessGrant[] {
+  return [...ws.impl.storage.adminGrants.list()];
+}
+
+// One of the admins' grants exactly as it is kept: the raw value under its key.
+function rawApproval(ws: Workspace, id: string): unknown {
+  return ws.state.storage.kv.get(`${ADMINS_GRANT_KEYS}${id}`);
 }
 
 // A promise a test settles when it chooses.
@@ -199,19 +215,10 @@ async function settle(): Promise<void> {
   await scheduler.wait(20);
 }
 
-// The grants the workspace stores, in no particular order.
-function storedGrants(ws: Workspace): AdminAccessGrant[] {
-  return [...ws.impl.storage.adminGrants.list()];
-}
-
-// One stored grant exactly as it is kept: the raw value under its key.
-function raw(ws: Workspace, id: string): unknown {
-  return ws.state.storage.kv.get(`${GRANT_KEYS}${id}`);
-}
-
 // Everything the workspace stores but its grants, keys and values.
 function storedBesidesGrants(ws: Workspace): [string, unknown][] {
-  return [...ws.state.storage.kv.list()].filter(([key]) => !key.startsWith(GRANT_KEYS));
+  return [...ws.state.storage.kv.list()]
+      .filter(([key]) => key !== OWNER_GRANT_KEY && !key.startsWith(ADMINS_GRANT_KEYS));
 }
 
 // The deployment-wide audit log, newest first.
@@ -219,54 +226,54 @@ async function auditRecords(): Promise<unknown[]> {
   return (await env.TEST_ADMIN_AUDIT.getByName("").list({ limit: 200 }, RETENTION)).records;
 }
 
-// What a call is refused with: its code, of either family, and its message.
+// What a call is refused with: its code, when it has one, and its message.
 async function refusalOf(promise: Promise<unknown>): Promise<{ code?: string; message: string }> {
   try {
     await promise;
   } catch (err) {
     return {
-      code: getAdminGrantErrorCode(err) ?? getAdminAccessErrorCode(err),
+      code: getAdminAccessErrorCode(err),
       message: err instanceof Error ? err.message : String(err),
     };
   }
   throw new Error("Expected a refusal.");
 }
 
-const NOT_FOUND = { code: ADMIN_GRANT_ERROR_CODES.notFound, message: "No such grant." };
+// The three methods, as calls on `client`.
+function grantCalls(client: Overseer): (() => Promise<unknown>)[] {
+  return [
+    () => client.getAdminGrant(), () => client.grantAdminAccess(),
+    () => client.revokeAdminAccess(),
+  ];
+}
 
 describe("who may call the grant methods", () => {
   it("refuses a collaborator who builds, with the owner-only error", () => withWorkspace(async ws => {
-    let live = put(ws, grantOf());
+    let live = putOwn(ws, grantOf());
     await asCollaborator(ws, "build", async client => {
-      for (let call of [
-        () => client.grantAdminAccess(), () => client.renewAdminAccess(live.id),
-        () => client.revokeAdminAccess(live.id), () => client.listAdminGrants(),
-      ]) {
+      for (let call of grantCalls(client)) {
         expect(await refusalOf(call())).toStrictEqual({ code: undefined, message: OWNER_ONLY });
       }
     });
-    expect(storedGrants(ws)).toStrictEqual([live]);
+    expect(ownGrant(ws)).toStrictEqual(live);
   }));
 
   it("refuses a collaborator who only uses a gadget, with the use-only error",
       () => withWorkspace(async ws => {
-    let live = put(ws, grantOf());
+    let live = putOwn(ws, grantOf());
     await asCollaborator(ws, "use", async client => {
-      for (let call of [
-        () => client.grantAdminAccess(), () => client.renewAdminAccess(live.id),
-        () => client.revokeAdminAccess(live.id), () => client.listAdminGrants(),
-      ]) {
+      for (let call of grantCalls(client)) {
         expect(await refusalOf(call())).toStrictEqual({ code: undefined, message: USE_ONLY });
       }
     });
-    expect(storedGrants(ws)).toStrictEqual([live]);
+    expect(ownGrant(ws)).toStrictEqual(live);
   }));
 });
 
 describe("giving a grant", () => {
   it("stores a grant for 72 hours and returns it", () => withWorkspace(async ws => {
     await asOwner(ws, async client => {
-      expect(await client.listAdminGrants()).toStrictEqual([]);
+      expect(await client.getAdminGrant()).toBeNull();
 
       let before = Date.now();
       let grant = await client.grantAdminAccess();
@@ -280,20 +287,88 @@ describe("giving a grant", () => {
       expect(grant.grantedAt.getTime()).toBeGreaterThanOrEqual(before);
       expect(grant.grantedAt.getTime()).toBeLessThanOrEqual(after);
       expect(grant.expiresAt.getTime() - grant.grantedAt.getTime()).toBe(LIFETIME_MS);
-      expect(storedGrants(ws)).toStrictEqual([grant]);
-      expect(await client.listAdminGrants()).toStrictEqual([grant]);
+      expect(ownGrant(ws)).toStrictEqual(grant);
+      expect(await client.getAdminGrant()).toStrictEqual(grant);
       expect(ws.impl.liveAdminGrants()).toStrictEqual([grant]);
+      // The owner's grant is its own stored value: nothing joins the admins' grants.
+      expect(approvalGrants(ws)).toStrictEqual([]);
     });
   }));
 
-  it("lets two live grants coexist, the newest first", () => withWorkspace(async ws => {
+  it("keeps the id and moves the end 72 hours from now when given again, any number of times",
+      () => withWorkspace(async ws => {
     await asOwner(ws, async client => {
-      let older = put(ws, grantOf({ grantedAt: new Date(Date.now() - 2 * HOUR_MS) }));
-      let approval = put(ws, approvalGrantOf({ grantedAt: new Date(Date.now() - HOUR_MS) }));
-      let newest = await client.grantAdminAccess();
+      let grant = await client.grantAdminAccess();
+      // As though given two days ago, with a day left.
+      let grantedAt = new Date(Date.now() - 2 * DAY_MS);
+      putOwn(ws, { ...grant, grantedAt, expiresAt: new Date(grantedAt.getTime() + LIFETIME_MS) });
 
-      expect(ws.impl.liveAdminGrants()).toStrictEqual([newest, approval, older]);
-      expect(await client.listAdminGrants()).toStrictEqual([newest, older]);
+      let last = grantedAt.getTime() + LIFETIME_MS;
+      for (let i = 0; i < 60; i++) {
+        let before = Date.now();
+        let renewed = await client.grantAdminAccess();
+        let after = Date.now();
+
+        expect(renewed).toStrictEqual({ ...grant, grantedAt, expiresAt: expect.any(Date) });
+        expect(renewed.expiresAt.getTime()).toBeGreaterThanOrEqual(before + LIFETIME_MS);
+        expect(renewed.expiresAt.getTime()).toBeLessThanOrEqual(after + LIFETIME_MS);
+        expect(renewed.expiresAt.getTime()).toBeGreaterThanOrEqual(last);
+        expect(ownGrant(ws)).toStrictEqual(renewed);
+        expect(ws.impl.liveAdminGrants()).toStrictEqual([renewed]);
+        last = renewed.expiresAt.getTime();
+      }
+    });
+  }));
+
+  it("gives a grant with a new id after an end, replacing the ended record",
+      () => withWorkspace(async ws => {
+    await asOwner(ws, async client => {
+      let first = await client.grantAdminAccess();
+      await client.revokeAdminAccess();
+      expect(await client.getAdminGrant()).toMatchObject({ id: first.id, revokedBy: namedUser(OWNER) });
+
+      let second = await client.grantAdminAccess();
+      expect(second.id).not.toBe(first.id);
+      expect(second).toStrictEqual({
+        id: expect.any(String), level: "content", source: "owner", scope: "workspace",
+        grantedBy: namedUser(OWNER), grantedAt: expect.any(Date), expiresAt: expect.any(Date),
+      });
+      expect(second.expiresAt.getTime() - second.grantedAt.getTime()).toBe(LIFETIME_MS);
+      // One record: the ended grant is gone.
+      expect(ownGrant(ws)).toStrictEqual(second);
+      expect(await client.getAdminGrant()).toStrictEqual(second);
+      expect(ws.impl.liveAdminGrants()).toStrictEqual([second]);
+    });
+  }));
+
+  it("replaces a grant that ran out, or whose end is not a valid time, as one that was ended",
+      () => withWorkspace(async ws => {
+    await asOwner(ws, async client => {
+      for (let expiresAt of [new Date(Date.now() - 1), new Date(NaN)]) {
+        let ended = putOwn(ws, grantOf({ expiresAt }));
+        expect(ws.impl.liveAdminGrants()).toStrictEqual([]);
+
+        let grant = await client.grantAdminAccess();
+        expect(grant.id).not.toBe(ended.id);
+        expect(grant.expiresAt.getTime() - grant.grantedAt.getTime()).toBe(LIFETIME_MS);
+        expect(ownGrant(ws)).toStrictEqual(grant);
+      }
+    });
+  }));
+
+  it("is live beside an approval's grant, the newest first", () => withWorkspace(async ws => {
+    let approval = putApproval(ws, approvalGrantOf({ grantedAt: new Date(Date.now() - HOUR_MS) }));
+    let older = putOwn(ws, grantOf({ grantedAt: new Date(Date.now() - 2 * HOUR_MS) }));
+    expect(ws.impl.liveAdminGrants()).toStrictEqual([approval, older]);
+
+    await asOwner(ws, async client => {
+      // Renewed, it is as old as it was.
+      let renewed = await client.grantAdminAccess();
+      expect(ws.impl.liveAdminGrants()).toStrictEqual([approval, renewed]);
+
+      await client.revokeAdminAccess();
+      let newest = await client.grantAdminAccess();
+      expect(ws.impl.liveAdminGrants()).toStrictEqual([newest, approval]);
     });
   }));
 
@@ -307,95 +382,37 @@ describe("giving a grant", () => {
       let grant = await client.grantAdminAccess();
       let owner = { id: OWNER.id, name: `${"n".repeat(MAX_ADMIN_AUDIT_ARG_LENGTH - 1)}…` };
       expect(grant.grantedBy).toStrictEqual(owner);
-      expect(storedGrants(ws)[0]!.grantedBy).toStrictEqual(owner);
+      expect(ownGrant(ws)!.grantedBy).toStrictEqual(owner);
 
-      await client.revokeAdminAccess(grant.id);
-      let [revoked] = await client.listAdminGrants();
-      expect(revoked!.revokedBy).toStrictEqual(owner);
-      expect(storedGrants(ws)[0]!.revokedBy).toStrictEqual(owner);
-      expect(JSON.stringify(storedGrants(ws)).length).toBeLessThan(2048);
+      await client.revokeAdminAccess();
+      expect((await client.getAdminGrant())!.revokedBy).toStrictEqual(owner);
+      expect(ownGrant(ws)!.revokedBy).toStrictEqual(owner);
+      expect(JSON.stringify(ownGrant(ws)).length).toBeLessThan(2048);
     });
   }));
 
   it("is refused while the level in force is below content, and stores nothing",
       () => withWorkspace(async ws => {
     await asOwner(ws, async client => {
-      for (let level of ["metadata", "off"] as const) {
-        ws.config.adminWorkspaceAccess = level;
+      // First with no grant, then with a live one, which is not renewed.
+      for (let stored of [null, grantOf()]) {
+        if (stored) putOwn(ws, stored);
+        for (let level of ["metadata", "off"] as const) {
+          ws.config.adminWorkspaceAccess = level;
+          expect((await refusalOf(client.grantAdminAccess())).code)
+              .toBe(ADMIN_ACCESS_ERROR_CODES.contentOff);
+        }
+        // The admins chose content, and the environment's cap is below it.
+        ws.config.adminWorkspaceAccess = "content";
+        setEnv(ws, { ADMIN_WORKSPACE_ACCESS_MAX: undefined });
         expect((await refusalOf(client.grantAdminAccess())).code)
             .toBe(ADMIN_ACCESS_ERROR_CODES.contentOff);
-      }
-      // The admins chose content, and the environment's cap is below it.
-      ws.config.adminWorkspaceAccess = "content";
-      setEnv(ws, { ADMIN_WORKSPACE_ACCESS_MAX: undefined });
-      expect((await refusalOf(client.grantAdminAccess())).code)
-          .toBe(ADMIN_ACCESS_ERROR_CODES.contentOff);
 
-      expect(storedGrants(ws)).toStrictEqual([]);
-      expect(await client.listAdminGrants()).toStrictEqual([]);
-    });
-  }));
-});
-
-describe("renewing a grant", () => {
-  it("moves the end 72 hours from now, any number of times", () => withWorkspace(async ws => {
-    await asOwner(ws, async client => {
-      let grant = await client.grantAdminAccess();
-      // As though given two days ago, with a day left.
-      let grantedAt = new Date(Date.now() - 2 * DAY_MS);
-      put(ws, { ...grant, grantedAt, expiresAt: new Date(grantedAt.getTime() + LIFETIME_MS) });
-
-      let last = grantedAt.getTime() + LIFETIME_MS;
-      for (let i = 0; i < 60; i++) {
-        let before = Date.now();
-        let renewed = await client.renewAdminAccess(grant.id);
-        let after = Date.now();
-
-        expect(renewed).toStrictEqual({ ...grant, grantedAt, expiresAt: expect.any(Date) });
-        expect(renewed.expiresAt.getTime()).toBeGreaterThanOrEqual(before + LIFETIME_MS);
-        expect(renewed.expiresAt.getTime()).toBeLessThanOrEqual(after + LIFETIME_MS);
-        expect(renewed.expiresAt.getTime()).toBeGreaterThanOrEqual(last);
-        expect(storedGrants(ws)).toStrictEqual([renewed]);
-        last = renewed.expiresAt.getTime();
+        expect(ownGrant(ws)).toStrictEqual(stored);
+        expect(await client.getAdminGrant()).toStrictEqual(stored);
+        setEnv(ws);
       }
     });
-  }));
-
-  it("refuses a grant that has expired or was revoked", () => withWorkspace(async ws => {
-    let expired = put(ws, grantOf({ expiresAt: new Date(Date.now() - 1) }));
-    let revoked = put(ws, grantOf({ revokedAt: new Date(), revokedBy: namedUser(OWNER) }));
-    await asOwner(ws, async client => {
-      expect(await refusalOf(client.renewAdminAccess(expired.id))).toStrictEqual(NOT_FOUND);
-      expect(await refusalOf(client.renewAdminAccess(revoked.id))).toStrictEqual(NOT_FOUND);
-    });
-    expect(raw(ws, expired.id)).toStrictEqual({ ...expired, id: null });
-    expect(raw(ws, revoked.id)).toStrictEqual({ ...revoked, id: null });
-  }));
-
-  it("refuses a stored grant whose end is not a valid time", () => withWorkspace(async ws => {
-    let invalid = put(ws, grantOf({ expiresAt: new Date(NaN) }));
-    let live = put(ws, grantOf());
-
-    expect(storedGrants(ws)).toHaveLength(2);
-    expect(ws.impl.liveAdminGrants()).toStrictEqual([live]);
-    await asOwner(ws, async client => {
-      expect(await refusalOf(client.renewAdminAccess(invalid.id))).toStrictEqual(NOT_FOUND);
-    });
-    expect(ws.impl.liveAdminGrants()).toStrictEqual([live]);
-  }));
-
-  it("is refused while the level in force is below content, and stores nothing",
-      () => withWorkspace(async ws => {
-    let live = put(ws, grantOf());
-    ws.config.adminWorkspaceAccess = "metadata";
-    await asOwner(ws, async client => {
-      expect((await refusalOf(client.renewAdminAccess(live.id))).code)
-          .toBe(ADMIN_ACCESS_ERROR_CODES.contentOff);
-      // An id that names no live grant is refused as such first.
-      expect(await refusalOf(client.renewAdminAccess(crypto.randomUUID())))
-          .toStrictEqual(NOT_FOUND);
-    });
-    expect(storedGrants(ws)).toStrictEqual([live]);
   }));
 });
 
@@ -405,160 +422,111 @@ describe("ending a grant", () => {
       let grant = await client.grantAdminAccess();
 
       let before = Date.now();
-      await client.revokeAdminAccess(grant.id);
+      await client.revokeAdminAccess();
       let after = Date.now();
 
-      let [ended] = storedGrants(ws);
+      let ended = ownGrant(ws)!;
       expect(ended).toStrictEqual({
         ...grant, revokedAt: expect.any(Date), revokedBy: { id: OWNER.id, name: OWNER.name },
       });
-      expect(ended!.revokedAt!.getTime()).toBeGreaterThanOrEqual(before);
-      expect(ended!.revokedAt!.getTime()).toBeLessThanOrEqual(after);
+      expect(ended.revokedAt!.getTime()).toBeGreaterThanOrEqual(before);
+      expect(ended.revokedAt!.getTime()).toBeLessThanOrEqual(after);
       expect(ws.impl.liveAdminGrants()).toStrictEqual([]);
-      expect(await client.listAdminGrants()).toStrictEqual([ended]);
-      expect(await refusalOf(client.renewAdminAccess(grant.id))).toStrictEqual(NOT_FOUND);
+      expect(await client.getAdminGrant()).toStrictEqual(ended);
     });
   }));
 
   it("changes nothing the second time", () => withWorkspace(async ws => {
     await asOwner(ws, async client => {
-      let grant = await client.grantAdminAccess();
-      await client.revokeAdminAccess(grant.id);
-      let ended = raw(ws, grant.id);
+      await client.grantAdminAccess();
+      await client.revokeAdminAccess();
+      let ended = ownGrant(ws);
 
       await scheduler.wait(5);
-      await client.revokeAdminAccess(grant.id);
-      expect(raw(ws, grant.id)).toStrictEqual(ended);
+      await client.revokeAdminAccess();
+      expect(ownGrant(ws)).toStrictEqual(ended);
     });
   }));
 
   it("leaves an expired grant as it is", () => withWorkspace(async ws => {
-    let expired = put(ws, grantOf({ expiresAt: new Date(Date.now() - 1) }));
-    await asOwner(ws, client => client.revokeAdminAccess(expired.id));
-    expect(storedGrants(ws)).toStrictEqual([expired]);
+    let expired = putOwn(ws, grantOf({ expiresAt: new Date(Date.now() - 1) }));
+    await asOwner(ws, client => client.revokeAdminAccess());
+    expect(ownGrant(ws)).toStrictEqual(expired);
   }));
 
-  it("refuses an id that names no grant", () => withWorkspace(async ws => {
-    put(ws, grantOf());
-    await asOwner(ws, async client => {
-      expect(await refusalOf(client.revokeAdminAccess("not-a-grant"))).toStrictEqual(NOT_FOUND);
-      expect(await refusalOf(client.revokeAdminAccess(""))).toStrictEqual(NOT_FOUND);
-    });
+  it("changes nothing when no grant was given", () => withWorkspace(async ws => {
+    await asOwner(ws, client => client.revokeAdminAccess());
+    expect(ownGrant(ws)).toBeNull();
+    // Nothing was written under its key.
+    expect(ws.state.storage.kv.get(OWNER_GRANT_KEY)).toBeUndefined();
   }));
 
-  it("works, as the listing does, whatever the level in force", () => withWorkspace(async ws => {
-    let live = put(ws, grantOf());
+  it("works, as reading the grant does, whatever the level in force",
+      () => withWorkspace(async ws => {
+    let live = putOwn(ws, grantOf());
     await asOwner(ws, async client => {
       for (let level of ["metadata", "off"] as const) {
         ws.config.adminWorkspaceAccess = level;
-        expect(await client.listAdminGrants()).toStrictEqual([live]);
+        expect(await client.getAdminGrant()).toStrictEqual(live);
       }
-      await client.revokeAdminAccess(live.id);
-      expect(await client.listAdminGrants())
-          .toMatchObject([{ id: live.id, revokedBy: namedUser(OWNER) }]);
+      await client.revokeAdminAccess();
+      expect(await client.getAdminGrant())
+          .toMatchObject({ id: live.id, revokedBy: namedUser(OWNER) });
     });
     expect(ws.impl.liveAdminGrants()).toStrictEqual([]);
-  }));
-});
-
-describe("listing grants", () => {
-  it("lists the newest live grants when there are more than it returns",
-      () => withWorkspace(async ws => {
-    // A giver whose id and name are as long as a grant keeps.
-    let grantedBy = namedUser({ id: "i".repeat(1000), name: "n".repeat(1000) });
-    // The ended ones were given after the live ones: being newer does not put them first.
-    let ended = putMany(ws, 10, 0, grantedAt => grantOf(
-        { grantedBy, grantedAt, revokedAt: new Date(), revokedBy: grantedBy }));
-    let live = putMany(ws, 30, 60, grantedAt => grantOf({ grantedBy, grantedAt }));
-
-    let listed = await asOwner(ws, client => client.listAdminGrants());
-    expect(listed).toHaveLength(MAX_ADMIN_GRANTS_LISTED);
-    expect(listed).toStrictEqual(live.slice(0, MAX_ADMIN_GRANTS_LISTED));
-    expect(JSON.stringify(listed).length).toBeLessThan(64 * 1024);
-
-    expect(ws.impl.liveAdminGrants()).toStrictEqual(live);
-    expect(storedGrants(ws)).toHaveLength(ended.length + live.length);
-  }));
-
-  it("lists the live grants, then the newest ended ones", () => withWorkspace(async ws => {
-    let ended = putMany(ws, 25, 0, grantedAt => grantOf({ grantedAt, revokedAt: new Date() }));
-    let live = putMany(ws, 3, 60, grantedAt => grantOf({ grantedAt }));
-
-    let listed = await asOwner(ws, client => client.listAdminGrants());
-    expect(listed).toStrictEqual([...live, ...ended.slice(0, MAX_ADMIN_GRANTS_LISTED - 3)]);
-  }));
-
-  it("deletes a grant that ended longer ago than the retention, and lists a newer one",
-      () => withWorkspace(async ws => {
-    let cutoff = Date.now() - RETENTION * DAY_MS;
-    let longExpired = put(ws, grantOf({ expiresAt: new Date(cutoff - HOUR_MS) }));
-    let longRevoked = put(ws, grantOf({ revokedAt: new Date(cutoff - HOUR_MS) }));
-    let invalid = put(ws, grantOf({ expiresAt: new Date(NaN) }));
-    let recent = put(ws, grantOf(
-        { grantedAt: new Date(cutoff), expiresAt: new Date(cutoff + HOUR_MS) }));
-
-    let listed = await asOwner(ws, client => client.listAdminGrants());
-    expect(listed).toStrictEqual([recent]);
-    expect(storedGrants(ws)).toStrictEqual([recent]);
-    for (let gone of [longExpired, longRevoked, invalid]) {
-      expect(raw(ws, gone.id)).toBeUndefined();
-    }
-  }));
-
-  it("keeps ended grants for the retention the environment's floor gives",
-      () => withWorkspace(async ws => {
-    // The admins chose a day; the floor holds it at 90.
-    ws.config.adminAuditRetentionDays = 1;
-    let ended = put(ws, grantOf({ expiresAt: new Date(Date.now() - 30 * DAY_MS) }));
-    await asOwner(ws, async client => {
-      expect(await client.listAdminGrants()).toStrictEqual([ended]);
-
-      setEnv(ws, { ADMIN_AUDIT_RETENTION_MIN_DAYS: "7" });
-      expect(await client.listAdminGrants()).toStrictEqual([]);
-    });
-    expect(storedGrants(ws)).toStrictEqual([]);
-  }));
-});
-
-describe("an owner grant that ended longer ago than the retention", () => {
-  it("is deleted by the owner's next grant or renewal, and left by an end", () => withWorkspace(async ws => {
-    let longAgo = new Date(Date.now() - RETENTION * DAY_MS - HOUR_MS);
-    let live = put(ws, grantOf());
-    let old = () => [
-      put(ws, grantOf({ expiresAt: longAgo })),
-      put(ws, grantOf({ revokedAt: longAgo, revokedBy: namedUser(OWNER) })),
-    ];
-    await asOwner(ws, async client => {
-      // The listing is never called: each of the other two deletes on its own.
-      for (let call of [() => client.grantAdminAccess(), () => client.renewAdminAccess(live.id)]) {
-        let gone = old();
-        for (let grant of gone) expect(raw(ws, grant.id)).toBeDefined();
-
-        await call();
-        for (let grant of gone) expect(raw(ws, grant.id)).toBeUndefined();
-      }
-      // An end reads no retention, so that nothing can fail it, and deletes nothing.
-      let kept = old();
-      await client.revokeAdminAccess(live.id);
-      for (let grant of kept) expect(raw(ws, grant.id)).toBeDefined();
-    });
-    expect(raw(ws, live.id)).toMatchObject({ revokedBy: namedUser(OWNER) });
   }));
 
   it("does not stop the owner ending a grant while the deployment's settings cannot be read",
       () => withWorkspace(async ws => {
-    let live = put(ws, grantOf());
+    let live = putOwn(ws, grantOf());
     ws.kvGet = async () => { throw new Error("KV is down"); };
-    await asOwner(ws, client => client.revokeAdminAccess(live.id));
-    expect(raw(ws, live.id)).toMatchObject({ revokedBy: namedUser(OWNER) });
+    await asOwner(ws, client => client.revokeAdminAccess());
+    expect(ownGrant(ws)).toMatchObject({ id: live.id, revokedBy: namedUser(OWNER) });
     expect(ws.impl.liveAdminGrants()).toStrictEqual([]);
+  }));
+});
+
+describe("reading the grant", () => {
+  it("returns an ended grant while it is kept, and deletes one that ended before the retention",
+      () => withWorkspace(async ws => {
+    let cutoff = Date.now() - RETENTION * DAY_MS;
+    await asOwner(ws, async client => {
+      let recent = putOwn(ws, grantOf(
+          { grantedAt: new Date(cutoff), expiresAt: new Date(cutoff + HOUR_MS) }));
+      expect(await client.getAdminGrant()).toStrictEqual(recent);
+      expect(ownGrant(ws)).toStrictEqual(recent);
+
+      for (let gone of [
+        grantOf({ expiresAt: new Date(cutoff - HOUR_MS) }),
+        grantOf({ revokedAt: new Date(cutoff - HOUR_MS) }),
+        grantOf({ expiresAt: new Date(NaN) }),
+      ]) {
+        putOwn(ws, gone);
+        expect(await client.getAdminGrant()).toBeNull();
+        expect(ownGrant(ws)).toBeNull();
+      }
+    });
+  }));
+
+  it("keeps an ended grant for the retention the environment's floor gives",
+      () => withWorkspace(async ws => {
+    // The admins chose a day; the floor holds it at 90.
+    ws.config.adminAuditRetentionDays = 1;
+    let ended = putOwn(ws, grantOf({ expiresAt: new Date(Date.now() - 30 * DAY_MS) }));
+    await asOwner(ws, async client => {
+      expect(await client.getAdminGrant()).toStrictEqual(ended);
+
+      setEnv(ws, { ADMIN_AUDIT_RETENTION_MIN_DAYS: "7" });
+      expect(await client.getAdminGrant()).toBeNull();
+    });
+    expect(ownGrant(ws)).toBeNull();
   }));
 });
 
 describe("what the grant methods leave alone", () => {
   it("write no admin audit record, and nothing else the workspace stores",
       () => withWorkspace(async ws => {
-    put(ws, grantOf({ expiresAt: new Date(Date.now() - 2 * RETENTION * DAY_MS) }));
+    putOwn(ws, grantOf({ expiresAt: new Date(Date.now() - 2 * RETENTION * DAY_MS) }));
     await asOwner(ws, async client => {
       let audit = await auditRecords();
       let stored = storedBesidesGrants(ws);
@@ -577,12 +545,12 @@ describe("what the grant methods leave alone", () => {
       await scheduler.wait(50);
       expect(delivered).toStrictEqual([metadata]);
 
+      expect(await client.getAdminGrant()).toBeNull();
       let grant = await client.grantAdminAccess();
-      await client.renewAdminAccess(grant.id);
-      expect(await client.listAdminGrants()).toHaveLength(1);
-      await client.revokeAdminAccess(grant.id);
-      await client.revokeAdminAccess(grant.id);
-      expect(await refusalOf(client.renewAdminAccess(grant.id))).toStrictEqual(NOT_FOUND);
+      await client.grantAdminAccess();
+      expect(await client.getAdminGrant()).toMatchObject({ id: grant.id });
+      await client.revokeAdminAccess();
+      await client.revokeAdminAccess();
       ws.config.adminWorkspaceAccess = "metadata";
       expect((await refusalOf(client.grantAdminAccess())).code)
           .toBe(ADMIN_ACCESS_ERROR_CODES.contentOff);
@@ -600,99 +568,94 @@ describe("what the grant methods leave alone", () => {
     });
   }));
 
-  it("never touch a grant a second admin's approval gave", () => withWorkspace(async ws => {
-    let live = put(ws, approvalGrantOf());
-    let longEnded = put(ws, approvalGrantOf({
+  it("never read or change a grant a second admin's approval gave", () => withWorkspace(async ws => {
+    let live = putApproval(ws, approvalGrantOf());
+    let longEnded = putApproval(ws, approvalGrantOf({
       revokedAt: new Date(Date.now() - 2 * RETENTION * DAY_MS), revokedBy: ADMIN,
     }));
     // One that ran out an hour ago, which nothing recorded.
-    let ranOut = put(ws, approvalGrantOf({ expiresAt: new Date(Date.now() - HOUR_MS) }));
-    let kept = () => [raw(ws, live.id), raw(ws, longEnded.id), raw(ws, ranOut.id)];
+    let ranOut = putApproval(ws, approvalGrantOf({ expiresAt: new Date(Date.now() - HOUR_MS) }));
+    let kept = () =>
+        [rawApproval(ws, live.id), rawApproval(ws, longEnded.id), rawApproval(ws, ranOut.id)];
     let before = kept();
     expect(before).toStrictEqual(
         [{ ...live, id: null }, { ...longEnded, id: null }, { ...ranOut, id: null }]);
 
     await asOwner(ws, async client => {
       let audit = await auditRecords();
-      // What an id that names nothing is refused with.
-      let renewNothing = await refusalOf(client.renewAdminAccess(crypto.randomUUID()));
-      let revokeNothing = await refusalOf(client.revokeAdminAccess(crypto.randomUUID()));
-      expect(renewNothing).toStrictEqual(NOT_FOUND);
-      expect(revokeNothing).toStrictEqual(NOT_FOUND);
+      // The owner has no grant, whatever the admins hold: there is nothing to read or to end.
+      expect(await client.getAdminGrant()).toBeNull();
+      await client.revokeAdminAccess();
+      expect(kept()).toStrictEqual(before);
+      expect(ownGrant(ws)).toBeNull();
 
+      // A fresh grant, not the approval's renewed.
       let own = await client.grantAdminAccess();
+      expect(own).toMatchObject({ source: "owner", grantedBy: namedUser(OWNER) });
+      expect([live.id, longEnded.id, ranOut.id]).not.toContain(own.id);
       expect(kept()).toStrictEqual(before);
 
-      for (let grant of [live, longEnded, ranOut]) {
-        expect(await refusalOf(client.renewAdminAccess(grant.id))).toStrictEqual(renewNothing);
-        expect(kept()).toStrictEqual(before);
-        expect(await refusalOf(client.revokeAdminAccess(grant.id))).toStrictEqual(revokeNothing);
-        expect(kept()).toStrictEqual(before);
-      }
-
-      expect(await client.listAdminGrants()).toStrictEqual([own]);
+      expect(await client.getAdminGrant()).toStrictEqual(own);
+      expect((await client.grantAdminAccess()).id).toBe(own.id);
       expect(kept()).toStrictEqual(before);
-      await client.renewAdminAccess(own.id);
-      await client.revokeAdminAccess(own.id);
+
+      await client.revokeAdminAccess();
+      expect(await client.getAdminGrant()).toMatchObject({ id: own.id, revokedBy: namedUser(OWNER) });
+      // With the owner's ended, a second end still leaves the approval's live.
+      await client.revokeAdminAccess();
       expect(kept()).toStrictEqual(before);
 
       expect(await auditRecords()).toStrictEqual(audit);
     });
 
     expect(ws.impl.liveAdminGrants()).toStrictEqual([live]);
-    expect(storedGrants(ws)).toHaveLength(4);
+    expect(approvalGrants(ws)).toHaveLength(3);
   }));
 
-  it("delete an approval's long-ended grant only when no source is named",
+  it("are the only ones to delete the owner's long-ended grant: an approval's pruning leaves it",
       () => withWorkspace(async ws => {
     let ended = new Date(Date.now() - 2 * RETENTION * DAY_MS);
-    let approval = put(ws, approvalGrantOf({ revokedAt: ended, revokedBy: ADMIN }));
-    let own = put(ws, grantOf({ revokedAt: ended, revokedBy: namedUser(OWNER) }));
-    let live = put(ws, grantOf());
-
-    ws.impl.pruneAdminGrants(RETENTION, "owner");
-    expect(raw(ws, own.id)).toBeUndefined();
-    expect(raw(ws, approval.id)).toStrictEqual({ ...approval, id: null });
+    let approval = putApproval(ws, approvalGrantOf({ revokedAt: ended, revokedBy: ADMIN }));
+    let live = putApproval(ws, approvalGrantOf());
+    let own = putOwn(ws, grantOf({ revokedAt: ended, revokedBy: namedUser(OWNER) }));
 
     ws.impl.pruneAdminGrants(RETENTION);
-    expect(storedGrants(ws)).toStrictEqual([live]);
+    expect(rawApproval(ws, approval.id)).toBeUndefined();
+    expect(approvalGrants(ws)).toStrictEqual([live]);
+    expect(ownGrant(ws)).toStrictEqual(own);
   }));
 });
 
 describe("a workspace that is deleted", () => {
   it("stores nothing for a call that was reading the deployment's settings",
       () => withWorkspace(async ws => {
-    let live = put(ws, grantOf());
+    let live = putOwn(ws, grantOf());
     await asOwner(ws, async client => {
       // Each call is held at its read of the settings, then finds the workspace deleted.
       let config = held<string | null>();
       ws.kvGet = () => config.promise;
       // An end reads no settings, so it is not among them.
-      let calls = [
-        client.grantAdminAccess(), client.renewAdminAccess(live.id), client.listAdminGrants(),
-      ].map(call => call.then(value => ({ value }), error => ({ error })));
+      let calls = [client.grantAdminAccess(), client.getAdminGrant()]
+          .map(call => call.then(value => ({ value }), error => ({ error })));
       await settle();
 
       ws.impl.beginDeletion(new Set());
       config.release(JSON.stringify(ws.config));
-      let [granted, renewed, listed] = await Promise.all(calls);
+      let [granted, read] = await Promise.all(calls);
 
-      expect(getAdminGrantErrorCode((granted as { error: unknown }).error))
-          .toBe(ADMIN_GRANT_ERROR_CODES.notFound);
-      expect(getAdminGrantErrorCode((renewed as { error: unknown }).error))
-          .toBe(ADMIN_GRANT_ERROR_CODES.notFound);
-      expect(listed).toStrictEqual({ value: [] });
-      expect(storedGrants(ws)).toStrictEqual([live]);
+      expect(granted).toStrictEqual({ error: new Error(DELETED) });
+      expect(read).toStrictEqual({ value: null });
+      expect(ownGrant(ws)).toStrictEqual(live);
     });
   }));
 
   it("stores nothing for a call that was reading the owner's profile",
       () => withWorkspace(async ws => {
-    let live = put(ws, grantOf());
+    let live = putOwn(ws, grantOf());
     let profile = held<AiChatAuthorInfo>();
     ws.whoami = () => profile.promise;
     await asOwner(ws, async client => {
-      let calls = [client.grantAdminAccess(), client.revokeAdminAccess(live.id)]
+      let calls = [client.grantAdminAccess(), client.revokeAdminAccess()]
           .map(call => call.then(value => ({ value }), error => ({ error })));
       await settle();
 
@@ -700,22 +663,22 @@ describe("a workspace that is deleted", () => {
       profile.release(OWNER);
       let [granted, revoked] = await Promise.all(calls);
 
-      expect(getAdminGrantErrorCode((granted as { error: unknown }).error))
-          .toBe(ADMIN_GRANT_ERROR_CODES.notFound);
+      expect(granted).toStrictEqual({ error: new Error(DELETED) });
       expect(revoked).toStrictEqual({ value: undefined });
-      expect(storedGrants(ws)).toStrictEqual([live]);
+      expect(ownGrant(ws)).toStrictEqual(live);
     });
   }));
 
   it("takes its grants with it", () => withWorkspace(async ws => {
-    put(ws, approvalGrantOf());
+    putApproval(ws, approvalGrantOf());
     await asOwner(ws, async client => {
       await client.grantAdminAccess();
-      expect(storedGrants(ws)).toHaveLength(2);
+      expect(ownGrant(ws)).not.toBeNull();
+      expect(approvalGrants(ws)).toHaveLength(1);
 
       await client.deleteSelf();
       expect([...ws.state.storage.kv.list()]).toStrictEqual([]);
-      expect(await client.listAdminGrants()).toStrictEqual([]);
+      expect(await client.getAdminGrant()).toBeNull();
       expect([...ws.state.storage.kv.list()]).toStrictEqual([]);
     });
   }));

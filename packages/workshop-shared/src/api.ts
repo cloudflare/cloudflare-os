@@ -944,9 +944,8 @@ export const createAdminAccessError = adminAccessErrors.create;
 export const getAdminAccessErrorCode = adminAccessErrors.getCode;
 
 /**
- * Stable error codes attached to expected refusals of the grant methods: Overseer
- * .renewAdminAccess() and revokeAdminAccess(), and AdminApi's content access requests
- * (requestContentAccess(), getContentAccessRequest(), approveContentAccess(),
+ * Stable error codes attached to expected refusals of the grant methods: AdminApi's content
+ * access requests (requestContentAccess(), getContentAccessRequest(), approveContentAccess(),
  * denyContentAccess()) and endWorkspaceGrant(). A caller who is no longer a deployment admin, and
  * a workspace id that names no workspace, are refused with ADMIN_ACCESS_ERROR_CODES' `notAdmin`
  * and `workspaceNotFound`, and a level in force below "content" with its `contentOff`.
@@ -2645,11 +2644,6 @@ export type AdminAuditStats = {
 /** How long a grant lasts from when it is given or renewed, in seconds: 72 hours. */
 export const ADMIN_GRANT_LIFETIME_SECONDS = 72 * 60 * 60;
 
-/** The most grants one answer lists: AdminWorkspaceDescription.grants and
- * Overseer.listAdminGrants(). An owner gives and ends grants without limit, so the answers are
- * bounded instead: each returns the newest. */
-export const MAX_ADMIN_GRANTS_LISTED = 20;
-
 /** How long a workspace relies on a live account-wide grant its owner's account told it of, in
  * seconds, counted from the moment it asked: a revocation of that grant is seen by content calls
  * within this. An answer that there is none is not kept: the next content call asks again. */
@@ -2684,15 +2678,15 @@ export type AdminGrantLevel = typeof ADMIN_GRANT_LEVELS[number];
  * workspace; see AdminApi.requestContentAccess()).
  *
  * A grant is live while its level is "content", it is not revoked and it has not expired. A
- * workspace can hold several live grants, and a content call needs any one. A grant never widens
- * the deployment's access level: while the level in force is below "content" a live grant reads
- * nothing.
+ * workspace holds at most one owner's grant, renewed in place, beside the admins', and a content
+ * call needs any live one. A grant never widens the deployment's access level: while the level
+ * in force is below "content" a live grant reads nothing.
  *
  * An owner's grant is the owner's own record: giving, renewing and ending one writes nothing to
  * the admin audit log, which records what admins do (a call made under a grant carries the
  * grant's id there). An ended grant is kept for at least as long as the admin audit log keeps its
- * records, and deleted when its workspace or account next handles grants after that; every grant
- * of a workspace is deleted with it.
+ * records, unless the owner's next grant replaces it first, and deleted when its workspace or
+ * account next handles grants after that; every grant of a workspace is deleted with it.
  */
 export type AdminAccessGrant = {
   /** Random and opaque. On the audit record of every call made under the grant. */
@@ -3454,10 +3448,8 @@ export type AdminWorkspaceDescription = Pick<WorkspaceMetadata,
   /** What this view was opened for (AdminWorkspaceInspectOptions.access). */
   access: AdminViewAccess;
   /** The live grants stored in this workspace, from either source: who gave each and until
-   * when. MAX_ADMIN_GRANTS_LISTED at most: the one a second admin approved comes first, since
-   * approving another ends it (see AdminApi.approveContentAccess()); then the owner's, newest
-   * first, as far as the bound allows. A workspace can hold more
-   * owner grants than are listed, and any one lets content be read. The owner's account-wide grant
+   * when. The admins' come first, newest first: one as a rule, since approving another ends it
+   * (see AdminApi.approveContentAccess()). Then the owner's one. The owner's account-wide grant
    * is not among them: the workspace asks for it only when a call needs content. */
   grants: AdminAccessGrant[];
   /** When this view stops working. */
@@ -5539,10 +5531,20 @@ export interface Overseer extends RpcTarget {
   deleteSelf(): Promise<void>;
 
   /**
-   * Let deployment admins read this workspace's content for ADMIN_GRANT_LIFETIME_SECONDS: stores
-   * a grant (see AdminAccessGrant) and returns it. Only the workspace's owner may. Admins read
-   * content only through a view they open for it, and every call they make under the grant is
-   * recorded with the grant's id in the deployment's admin audit log.
+   * The grant the owner gave deployment admins to read this workspace's content (see
+   * AdminAccessGrant): the live one, or the last one while it is still kept. Null when there is
+   * none. One record, as the account-wide grant is (see AuthenticatedApi.getAccountAdminGrant()),
+   * which is not it. Only the workspace's owner may. A grant a second admin's approval gave is
+   * never returned.
+   */
+  getAdminGrant(): Promise<AdminAccessGrant | null>;
+
+  /**
+   * Let deployment admins read this workspace's content for ADMIN_GRANT_LIFETIME_SECONDS: gives
+   * the owner's grant and returns it, or moves the live one's end to that long from now, any
+   * number of times. Only the workspace's owner may. Admins read content only through a view
+   * they open for it, and every call they make under the grant is recorded with the grant's id
+   * in the deployment's admin audit log.
    *
    * Refused `contentOff` (ADMIN_ACCESS_ERROR_CODES) while the deployment does not allow content
    * to be read (see ServerConfig.adminContentGrants).
@@ -5550,26 +5552,10 @@ export interface Overseer extends RpcTarget {
   grantAdminAccess(): Promise<AdminAccessGrant>;
 
   /**
-   * Move the end of a live grant the owner gave to ADMIN_GRANT_LIFETIME_SECONDS from now, any
-   * number of times. Only the workspace's owner may. Refused `notFound`
-   * (ADMIN_GRANT_ERROR_CODES) for an id that names no live grant of the owner's on this
-   * workspace, and `contentOff` as grantAdminAccess() is.
+   * End the owner's grant now: the next content call finds it ended. Only the workspace's owner
+   * may. Works whatever the deployment's level. Changes nothing when there is no live one.
    */
-  renewAdminAccess(grantId: string): Promise<AdminAccessGrant>;
-
-  /**
-   * End a grant the owner gave, now: the next content call finds it ended. Only the workspace's
-   * owner may. Works whatever the deployment's level. Ending an ended grant changes nothing.
-   * Refused `notFound` (ADMIN_GRANT_ERROR_CODES) for an id that names no grant of the owner's on
-   * this workspace.
-   */
-  revokeAdminAccess(grantId: string): Promise<void>;
-
-  /** The grants the owner gave on this workspace: the live ones, newest first, then the ended
-   * ones still kept, newest first, MAX_ADMIN_GRANTS_LISTED at most in all (ending a live one
-   * makes room for the next). Only the workspace's owner may. The account-wide grant is not
-   * among them (see AuthenticatedApi.getAccountAdminGrant()). */
-  listAdminGrants(): Promise<AdminAccessGrant[]>;
+  revokeAdminAccess(): Promise<void>;
 
   /**
    * Subscribe to the workspace's workpiece list, which lists its gadgets, each by ID and title.
