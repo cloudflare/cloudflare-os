@@ -307,6 +307,15 @@ type AccountSubject = { credentialsId: string; subject: string };
 // the key goes when a token mints again or other credentials are installed.
 const REFRESH_TOKEN_DEAD_KEY = "refreshTokenDead";
 
+// Storage key set while a disconnect is under way, with an alarm that finishes it should the object
+// be evicted part way: once its holder has let go of the grant, an account left connected would
+// no longer count as one, and another connection's disconnect could revoke the grant under it.
+const DISCONNECTING_KEY = "disconnecting";
+
+// How long after a disconnect began its alarm finishes it: longer than a disconnect takes, which
+// deletes the alarm when it is done.
+const DISCONNECT_RECOVERY_MS = 5 * 60 * 1000;
+
 // Storage key holding, once the account is disconnected, a revocation Google did not take, or one
 // put off because a holder of the grant could not be asked, which the alarm tries again: its
 // refresh token, and the Google account whose registry it rechecks.
@@ -1627,6 +1636,11 @@ export class UserAccount extends DurableObject<Env> {
 
   async alarm(_alarmInfo?: AlarmInvocationInfo): Promise<void> {
     await this.#credentials.run(async () => {
+      // A disconnect the object was evicted during, finished as it began.
+      if (this.ctx.storage.kv.get(DISCONNECTING_KEY) !== undefined) {
+        await this.#disconnect();
+        return;
+      }
       let pending = this.ctx.storage.kv.get<PendingRevocation>(PENDING_REVOCATION_KEY);
       if (pending !== undefined) {
         await this.#retryRevocation(pending);
@@ -1649,49 +1663,59 @@ export class UserAccount extends DurableObject<Env> {
    * until it next asks this account, within a minute (see AccessTokenCache).
    */
   async revoke(): Promise<void> {
-    await this.#credentials.run(async () => {
-      let refreshToken = this.ctx.storage.kv.get<string>("refreshToken");
-      // Disconnected already, by a call whose revocation Google did not take: that one is kept,
-      // and tried again as scheduled.
-      if (!refreshToken && this.ctx.storage.kv.get(PENDING_REVOCATION_KEY) !== undefined) return;
-      let pending: PendingRevocation | undefined;
-      if (refreshToken) {
-        let release = await this.#releaseGrant(refreshToken);
-        // Read after the release, which may have refreshed the token and so learned its client.
-        let clientId = this.ctx.storage.kv.get<string>(CREDENTIALS_CLIENT_KEY);
-        // Not revoked for a holder that could not be asked, which may hold nothing: the grant's
-        // registry is asked again later, as for a revocation Google did not take.
-        if (release.unsure) {
+    await this.#credentials.run(() => this.#disconnect());
+  }
+
+  /**
+   * What revoke() does, for it and for an alarm finishing one an eviction interrupted. Called with
+   * the credentials mutex held.
+   */
+  async #disconnect(): Promise<void> {
+    let refreshToken = this.ctx.storage.kv.get<string>("refreshToken");
+    // Disconnected already, by a call whose revocation Google did not take: that one is kept,
+    // and tried again as scheduled.
+    if (!refreshToken && this.ctx.storage.kv.get(PENDING_REVOCATION_KEY) !== undefined) return;
+    let pending: PendingRevocation | undefined;
+    if (refreshToken) {
+      // Before the holder lets go of the grant, so that an eviction from here on still ends in a
+      // disconnect: the alarm finishes it, and the deletion below ends the alarm.
+      this.ctx.storage.kv.put(DISCONNECTING_KEY, true);
+      this.ctx.storage.setAlarm(Date.now() + DISCONNECT_RECOVERY_MS);
+      let release = await this.#releaseGrant(refreshToken);
+      // Read after the release, which may have refreshed the token and so learned its client.
+      let clientId = this.ctx.storage.kv.get<string>(CREDENTIALS_CLIENT_KEY);
+      // Not revoked for a holder that could not be asked, which may hold nothing: the grant's
+      // registry is asked again later, as for a revocation Google did not take.
+      if (release.unsure) {
+        pending = {
+          refreshToken, attempts: 1,
+          ...(clientId === undefined ? {} : { clientId }),
+          ...(release.subject === undefined ? {} : { subject: release.subject }),
+        };
+      }
+      // A revocation Google does not take is tried again later, the disconnect done all the
+      // same: left connected, the account would no longer count as a holder of the grant, and
+      // another connection's disconnect, such as the Workshop dropping a connect it never
+      // completed, could revoke the grant under it.
+      if (release.revoke) {
+        try {
+          await revokeGoogleToken(refreshToken, AbortSignal.timeout(TOKEN_REVOKE_TIMEOUT_MS));
+        } catch (error) {
+          logger.warn("Google did not take a revocation; trying it again later", {
+            event: "google.grant.revoke.failed", error,
+          });
           pending = {
             refreshToken, attempts: 1,
             ...(clientId === undefined ? {} : { clientId }),
             ...(release.subject === undefined ? {} : { subject: release.subject }),
           };
         }
-        // A revocation Google does not take is tried again later, the disconnect done all the
-        // same: left connected, the account would no longer count as a holder of the grant, and
-        // another connection's disconnect, such as the Workshop dropping a connect it never
-        // completed, could revoke the grant under it.
-        if (release.revoke) {
-          try {
-            await revokeGoogleToken(refreshToken, AbortSignal.timeout(TOKEN_REVOKE_TIMEOUT_MS));
-          } catch (error) {
-            logger.warn("Google did not take a revocation; trying it again later", {
-              event: "google.grant.revoke.failed", error,
-            });
-            pending = {
-              refreshToken, attempts: 1,
-              ...(clientId === undefined ? {} : { clientId }),
-              ...(release.subject === undefined ? {} : { subject: release.subject }),
-            };
-          }
-        }
       }
-      await this.#forgetHooks();
-      this.ctx.storage.deleteAlarm();
-      this.ctx.storage.deleteAll();
-      if (pending !== undefined) this.#scheduleRevocation(pending);
-    });
+    }
+    await this.#forgetHooks();
+    this.ctx.storage.deleteAlarm();
+    this.ctx.storage.deleteAll();
+    if (pending !== undefined) this.#scheduleRevocation(pending);
   }
 
   /**

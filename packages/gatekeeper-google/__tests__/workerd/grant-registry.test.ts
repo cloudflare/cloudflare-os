@@ -1,5 +1,5 @@
 import {env} from "cloudflare:workers";
-import {runDurableObjectAlarm, runInDurableObject} from "cloudflare:test";
+import {abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject} from "cloudflare:test";
 import {stageCredentials} from "@gadgets/gatekeeper-kit/credential-stage";
 import type {GatekeeperConnectCallback} from "@gadgets/workshop-shared/gatekeeper";
 import {afterEach, describe, expect, it, vi} from "vitest";
@@ -72,6 +72,10 @@ function fakeGoogle() {
     refreshHeld: false,
     /** How many of those answers are being held back. */
     refreshesWaiting: 0,
+    /** Whether Google holds back its answers to revocations. */
+    revocationHeld: false,
+    /** How many of those answers are being held back. */
+    revocationsWaiting: 0,
   };
   const json = (body: unknown, status = 200) => Response.json(body, {status});
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -115,6 +119,11 @@ function fakeGoogle() {
       return sub === undefined ? json({error: "invalid_token"}, 500) : json({sub});
     }
     if (url.href === "https://oauth2.googleapis.com/revoke") {
+      if (google.revocationHeld) {
+        google.revocationsWaiting++;
+        while (google.revocationHeld) await new Promise(resolve => setTimeout(resolve, 1));
+        google.revocationsWaiting--;
+      }
       if (google.revocationFails) return json({error: "backend_error"}, 503);
       const token = new URLSearchParams(String(init.body)).get("token") ?? "";
       if (google.refused.get(token) === null) return json({error: "invalid_token"}, 400);
@@ -438,6 +447,31 @@ describe("Google grants shared by several connections", () => {
     for (let attempt = 0; attempt < 9; attempt++) expect(await abandoned.alarm()).toBe(true);
     expect(await abandoned.isEmpty()).toBe(true);
     expect(await abandoned.alarm()).toBe(false);
+  });
+
+  // Once its holder has let go, an account left connected by an eviction no longer counts as one:
+  // its alarm finishes the disconnect, rather than leave a later connection's to revoke under it.
+  it("finishes a disconnect the account was evicted during", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const google = fakeGoogle();
+    const {ada} = googleAccounts();
+    const first = await connection(google, "first", ada);
+    google.revocationHeld = true;
+    const disconnecting = first.disconnect().then(() => "done", () => "interrupted");
+    await vi.waitFor(() => expect(google.revocationsWaiting).toBe(1));
+    await abortAllDurableObjects();
+    expect(await disconnecting).toBe("interrupted");
+    google.revocationHeld = false;
+    expect(await first.stored("refreshToken")).toBe("refresh-first");
+
+    const second = await connection(google, "second", ada);
+    expect(await first.alarm()).toBe(true);
+    expect(await first.isEmpty()).toBe(true);
+    // The second connection holds the grant, which the first no longer spares or ends.
+    expect(google.revoked).toEqual([]);
+    expect(await second.refresh()).toBe("access-second");
+    await second.disconnect();
+    expect(google.revoked).toEqual(["refresh-second"]);
   });
 
   // A holder that could not be asked counts as holding at a disconnect, but proves nothing to a
