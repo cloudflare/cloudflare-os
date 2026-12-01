@@ -505,8 +505,9 @@ capsule, a request and its acceptance there, and no spawner may bind it): its ca
 gadget reach collaborators verified only against what the spawner binds. Nor is a turn whose
 initiator is neither the owner nor a deployment admin, which could not resume holding it; a new
 message's capsule is judged by the turn it starts, its sender's. While the workspace holds the
-connection, a call through a `self` such a turn kept runs no turn either: it would replay the chat's
-history, the connection's reads included, on that initiator's model.
+connection, no turn runs for such an initiator, new or resumed after a restart (a call through a
+`self` such a turn kept included): it would replay the chat's history, the connection's reads
+included, on that initiator's model, and could drive a gadget bound to it.
 
 **What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
 carry `via: "gatekeeper"`, the owner as the admin, and a reason the Workshop writes, naming the
@@ -518,7 +519,9 @@ Admin API's rules (`validateAdminAccessReason()`), and the arguments stay in tha
 observations. The records do not say which chat the call came from.
 
 **Limits.** While a workspace holds the connection, only deployment admins can open it, so the
-picker says so. Deleting its binding from a gadget's Connections tab removes the connection itself, and the
+picker says so. A draft gadget's Connections tab does not offer it, since discarding the draft would leave it with
+no row to delete it from. Deleting its binding from a gadget's Connections tab removes the
+connection itself, and the
 confirmation says that collaborators who are not deployment admins can then open the workspace
 again, chats and gadget data that hold what it read included;
 one bound to no gadget, only to a chat, is removed only through the API
