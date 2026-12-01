@@ -279,18 +279,22 @@ type CopyPlan = {
   convertTo?: DriveNativeType;
 };
 
+/** The refusal a copy's options meet before anything is read. */
+export function requireCopyOptions(options: { name?: string }): void {
+  if (options.name !== undefined && !options.name.trim()) throw new Error("name is empty.");
+}
+
 /**
  * How a file of `source` is copied with `options`: an ordinary copy, a copy of a Google Docs,
  * Sheets or Slides file, or an Office file's conversion. Refuses a `convertTo` the file does not
- * convert to, any other Google-native file, and an empty name. A folder or a shortcut is the
- * scope proof's to refuse, before this.
+ * convert to, and any other Google-native file. A folder or a shortcut is the scope proof's to
+ * refuse, before this.
  */
 export function planCopy(
   source: { name: string; mimeType: string },
   options: { name?: string; convertTo?: DriveNativeType },
 ): CopyPlan {
   let { convertTo } = options;
-  if (options.name !== undefined && !options.name.trim()) throw new Error("name is empty.");
   if (convertTo !== undefined) {
     if (!Object.hasOwn(NATIVE_TYPES, convertTo)) {
       throw new Error('convertTo is "document", "spreadsheet" or "presentation".');

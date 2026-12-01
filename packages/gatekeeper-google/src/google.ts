@@ -68,7 +68,7 @@ import {
 } from "./drive-renames";
 import {
   COPY_WAITING, DRIVE_COPIES, importLimitRefusal, madeCopies, NAMES_NO_COPY, pendingActionId,
-  pendingCopiesInto, pendingCopy, planCopy, simulatedCopy, waitingNativeCopy,
+  pendingCopiesInto, pendingCopy, planCopy, requireCopyOptions, simulatedCopy, waitingNativeCopy,
 } from "./drive-copies";
 import {
   ACCESS_WAITING_CHANGE, ACCESS_WAITING_REMOVE, CHANGE_PENDING, checkAccessName, checkShare,
@@ -3525,6 +3525,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
     // Said before the write refusal, whose URL on a read-only file binding could not copy either.
     if (this.#scope.kind === "file") throw new Error(COPY_SINGLE_FILE);
     await this.#requireWritable();
+    requireCopyOptions(options);
     let source = await this.#fileId(fileId);
     let folderId = options.folderId === undefined ? undefined : await this.#fileId(options.folderId);
     let actor = await this.#writes.actor();

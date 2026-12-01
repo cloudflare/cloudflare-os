@@ -3469,6 +3469,14 @@ describe("copies", () => {
     }
   });
 
+  // An empty name is the call's own mistake, so the call learns nothing of the files it named.
+  it("refuses a copy with an empty name before reading or reporting anything", async () => {
+    let refused = await binding().call("copyFile", "doc-1", { name: " ", folderId: "root" });
+    expect(refused.error).toBe("name is empty.");
+    expect(refused.reports).toEqual([]);
+    expect(refused.observations).toEqual([]);
+  });
+
   it("waits for a move of the file or of the destination in a folder binding", async () => {
     let drive = binding(FOLDER);
     await drive.queued("move", "doc-1", "inner");

@@ -748,8 +748,6 @@ describe("planCopy", () => {
   });
 
   it("refuses what it cannot copy or convert", () => {
-    expect(() => planCopy({ name: "x", mimeType: "application/pdf" }, { name: " " }))
-      .toThrow("name is empty.");
     expect(() => planCopy({ name: "x.pdf", mimeType: "application/pdf" }, { convertTo: "document" }))
       .toThrow("Only a .docx, .doc, .odt or .rtf file converts to a Google Doc.");
     expect(() => planCopy({ name: "x", mimeType: GOOGLE_DOC_MIME_TYPE }, { convertTo: "document" }))
