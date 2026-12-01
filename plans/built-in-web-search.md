@@ -99,7 +99,9 @@ Each names the alternative we reject and why.
    Both model Tests send the tool while the setting says so: the Test of a model in the list,
    and the Test before a model is added. They read the saved setting at once. A chat reads it
    from the KV copy of the admin settings, so a change reaches new turns within about a minute,
-   and a running turn keeps what it started with. So an admin tests the deployment's Anthropic
+   and a running turn keeps what it started with. So does the turn that a message queued during
+   it starts: `#finishAgentTurn()` hands that turn the model as the earlier turn resolved it,
+   which holds for a model's mode and reasoning level too. So an admin tests the deployment's Anthropic
    and OpenAI models right after choosing "The model's provider": a provider account that has
    web search off refuses every request that carries the tool, and a Test covers one model.
 

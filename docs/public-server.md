@@ -143,7 +143,8 @@ deployment use the provider's own search tool, in the workspaces that have Web S
   choose Ceramic, Linkup or Exa if a Test fails.
 - **When it applies.** A change reaches new turns within about a minute, on hidden models too. A
   chat reads the choice from the KV copy of the admin settings. A turn that is running keeps what
-  it started with.
+  it started with. So does the turn that follows it for a message sent while it ran: that turn
+  runs on the model as the earlier turn resolved it, as it does for every model setting.
 - **Credits.** A gateway that holds no key for the provider runs the model on the account's
   Cloudflare credits, unless the Gateway requires provider credentials. Whether a request on
   credits may carry the tool is not measured; the Test shows that too.
