@@ -795,7 +795,7 @@ export class ChatApi {
    * user or is blocked by them. So each match is checked, every page of them.
    */
   async findGroupChat(
-    users: readonly string[], self: string,
+    users: readonly string[], self: string, options: { internal?: boolean } = {},
   ): Promise<{ spaceName: string; ids: string[] } | null> {
     let pageToken: string | undefined;
     do {
@@ -810,7 +810,7 @@ export class ChatApi {
       for (const { name } of page.spaces ?? []) {
         if (name === undefined) continue;
         const spaceName = `spaces/${chatSpaceId(name)}`;
-        const ids = await this.onlyIn(spaceName, users, self);
+        const ids = await this.onlyIn(spaceName, users, self, options);
         if (ids) return { spaceName, ids };
       }
       pageToken = page.nextPageToken;
@@ -820,13 +820,16 @@ export class ChatApi {
 
   /**
    * The `users/{user}` ids of `users`, each a `users/{user}` id or email address, if they and the
-   * connected user `self` are everyone in `spaceName`. An email address counts only for someone
-   * Google says the organization that owns the conversation manages, and only in a conversation
-   * that Google says it manages `self` in too: an address at the organization's domain can belong
-   * to a personal Google account. An address that resolves to `self` is returned as such, for the
-   * caller to refuse.
+   * connected user `self` are everyone in `spaceName`. An address that resolves to `self` is
+   * returned as such, for the caller to refuse. With `internal`, for a conversation about to be
+   * started rather than one already joined, an email address counts only for someone Google says
+   * the organization that owns the conversation manages, and only in a conversation that Google
+   * says it manages `self` in too: an address at the organization's domain can belong to a
+   * personal Google account.
    */
-  async onlyIn(spaceName: string, users: readonly string[], self: string): Promise<string[] | null> {
+  async onlyIn(
+    spaceName: string, users: readonly string[], self: string, { internal = false }: { internal?: boolean } = {},
+  ): Promise<string[] | null> {
     const before = await this.audienceIn(spaceName);
     if (before.size !== users.length + 1) return null;
     const ids = new Set<string>();
@@ -835,17 +838,16 @@ export class ChatApi {
     for (const user of names) {
       // A `users/{user}` id is its own membership's; only an email address needs looking up.
       const person = user.includes("@") ? await this.residentIn(spaceName, user) : { id: user, internal: true };
-      if (person === undefined || !person.internal || !before.has(person.id)) return null;
+      if (person === undefined || (internal && !person.internal) || !before.has(person.id)) return null;
       ids.add(person.id);
     }
     // Two references to one person would leave room for someone else.
     if (ids.size !== users.length) return null;
     if (!names.some(user => user.includes("@"))) return [...ids];
-    // Someone may have joined during the lookups.
+    if (internal && !ids.has(self) && !(await this.residentIn(spaceName, self))?.internal) return null;
+    // Someone may have joined during the lookups, the connected user's included.
     const now = await this.audienceIn(spaceName);
-    if (now.size !== users.length + 1 || [...ids].some(id => !now.has(id))) return null;
-    if (ids.has(self)) return [...ids];
-    return (await this.residentIn(spaceName, self))?.internal ? [...ids] : null;
+    return now.size === users.length + 1 && [...ids].every(id => now.has(id)) ? [...ids] : null;
   }
 
   /**

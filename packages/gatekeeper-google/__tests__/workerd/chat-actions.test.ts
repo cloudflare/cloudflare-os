@@ -144,6 +144,8 @@ function chatBackend() {
     externalMembers: [] as string[],
     /** Runs once, as Chat reads a membership by email alias, then clears. */
     onAliasRead: undefined as (() => void) | undefined,
+    /** Runs once, as Chat reads the connected user's own membership, then clears. */
+    onSelfRead: undefined as (() => void) | undefined,
     /** External shared contacts, which only a directory search for domain contacts returns. */
     externalContacts: [] as Array<{id: string; name: string; email: string}>,
     /** Group chats findGroupChats returns, a page at a time; each has `members` unless in `otherMembers`. */
@@ -264,10 +266,11 @@ function chatBackend() {
       // A person's email address stands in for their user ID.
       const member = decodeURIComponent(url.pathname.split("/").at(-1)!);
       const id = resolveAlias(member);
-      if (member.includes("@") && state.onAliasRead) {
-        const onAliasRead = state.onAliasRead;
-        state.onAliasRead = undefined;
-        onAliasRead();
+      const hook = member.includes("@") ? "onAliasRead" : id === state.self ? "onSelfRead" : undefined;
+      const run = hook && state[hook];
+      if (hook && run) {
+        state[hook] = undefined;
+        run();
       }
       const membership = state.members.find(item => item.name === `${SPACE_NAME}/members/${id}`);
       if (!membership) return json({}, 404);
@@ -2077,15 +2080,31 @@ describe("Starting Google Chat conversations", () => {
       await chat.rejectAction(1);
     });
 
-  it("doesn't count a group chat Google's lookup finds when an email alias there is a personal account", async () => {
+  // Only a conversation being started is held to the organization; one already joined is an ordinary send.
+  it("sends by email address in an existing group chat that holds a personal account", async () => {
     const {backend, chat} = withPersonalAccount({groupChat: true});
     backend.state.members = ["100", BOB.id, MALLORY.id].map(joined);
     using account = await chat.account();
     using _message = (await account.sendDirectMessage(
       [`users/${BOB.email}`, `users/${MALLORY.email}`], "hi")).message;
+    expect((await chat.readQueue()).submissions[0].description.actionKind)
+      .not.toMatchObject({tag: "chatStartConversation"});
+    await chat.applyAction(1);
+    expect(backend.state.setups).toEqual([]);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi"]);
+  });
+
+  it("doesn't start a conversation in a group chat Google's lookup finds with a personal account in it", async () => {
+    const {backend, chat} = withPersonalAccount();
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage(
+      [`users/${BOB.email}`, `users/${MALLORY.email}`], "hi")).message;
     expect((await chat.readQueue()).submissions[0].description)
       .toMatchObject({actionKind: {tag: "chatStartConversation"}});
+    // The group chat appears while the send awaits approval.
+    Object.assign(backend.state, {groupChats: [SPACE_NAME], members: ["100", BOB.id, MALLORY.id].map(joined)});
     await expect(chat.applyAction(1)).rejects.toThrow(/doesn't manage mallory@example\.com/);
+    expect(backend.state.setups).toHaveLength(1);
     expect(backend.state.creates).toEqual([]);
     await chat.rejectAction(1);
   });
@@ -2111,6 +2130,30 @@ describe("Starting Google Chat conversations", () => {
     await expect(chat.applyAction(1)).rejects.toThrow(/Someone who wasn't approved.*nothing was posted/);
     expect(backend.state.creates).toEqual([]);
     await chat.rejectAction(1);
+  });
+
+  // Your own membership is a round trip too, so who's there is read after it.
+  it("posts nothing when someone joins a new group chat while your own membership is looked up", async () => {
+    const {backend, chat} = accountChat();
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage(
+      [`users/${BOB.email}`, `users/${CAROL.email}`], "hi both")).message;
+    backend.state.onSelfRead = () => backend.state.members.push(CHAT_APP);
+    await expect(chat.applyAction(1)).rejects.toThrow(/Someone who wasn't approved.*nothing was posted/);
+    expect(backend.state.creates).toEqual([]);
+    await chat.rejectAction(1);
+  });
+
+  it("doesn't start a conversation in a group chat someone joins while your own membership there is looked up", async () => {
+    const {backend, chat} = accountChat();
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage(
+      [`users/${BOB.email}`, `users/${CAROL.email}`], "hi both")).message;
+    Object.assign(backend.state, {groupChats: [SPACE_NAME], members: ["100", BOB.id, CAROL.id].map(joined)});
+    backend.state.onSelfRead = () => backend.state.members.push(CHAT_APP);
+    await chat.applyAction(1);
+    // The group chat found is passed over for a new one.
+    expect(backend.state.setups).toHaveLength(1);
   });
 
   it("doesn't count a group chat Google's lookup finds when someone joins it while its aliases are looked up", async () => {

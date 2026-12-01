@@ -945,7 +945,7 @@ async function openConversation(
   const known = store.conversationWith(people);
   if (known !== undefined) {
     // Unless it is gone, or someone has joined or left it since.
-    const unchanged = await hasExactly(api, known, self, ids).catch((error: unknown) => {
+    const unchanged = await hasExactly(api, known, self, ids, { internal: true }).catch((error: unknown) => {
       if (isChatNoAccessError(error)) return false;
       throw error;
     });
@@ -954,7 +954,7 @@ async function openConversation(
   }
   // spaces.setup returns an existing direct message itself, but would add a second group chat. A
   // group chat the lookup finds has exactly these people already.
-  const found = ids.length > 1 ? await api.findGroupChat(ids, self) : null;
+  const found = ids.length > 1 ? await api.findGroupChat(ids, self, { internal: true }) : null;
   // An alias that resolves to you would leave your own place to someone not named, such as a Chat
   // app that joined while the send awaited approval.
   const you = found ? found.ids.indexOf(self) : -1;
@@ -986,6 +986,9 @@ async function openConversation(
     if (!person.internal) outside.push(member);
     resolved.set(person.id, [...resolved.get(person.id) ?? [], member]);
   }
+  // Google's word that an alias is in the organization means yours only in a conversation it owns.
+  const vouched = !members.some(member => member.id.includes("@")) ||
+    (await api.residentIn(spaceName, self))?.internal === true;
   // Read after the lookups, which anyone could join during.
   const present = await api.audienceIn(spaceName);
   for (const [id, named] of resolved) {
@@ -993,9 +996,7 @@ async function openConversation(
     missing.push(...named);
     resolved.delete(id);
   }
-  // Google's word that an alias is in the organization means yours only in a conversation it owns.
-  const unvouched = missing.length === 0 && outside.length === 0 && members.some(member => member.id.includes("@")) &&
-    !(await api.residentIn(spaceName, self))?.internal;
+  const unvouched = missing.length === 0 && outside.length === 0 && !vouched;
   const repeated = [...resolved].filter(([id, named]) => id !== self && named.length > 1);
   if (missing.length === 0 && outside.length === 0 && !unvouched && repeated.length === 0 &&
       !resolved.has(self) && present.size === resolved.size + 1) {
@@ -1021,13 +1022,14 @@ async function openConversation(
 
 /**
  * Whether exactly the connected user `self` and the people `ids` name, by `users/{user}` id or email
- * alias, are in `spaceName`, with nobody else.
+ * alias, are in `spaceName`, with nobody else; with `internal`, in a conversation the organization
+ * owns and manages them all in (see {@link ChatApi.onlyIn}).
  */
 async function hasExactly(
-  api: ChatApi, spaceName: string, self: string, ids: readonly string[],
+  api: ChatApi, spaceName: string, self: string, ids: readonly string[], options: { internal?: boolean } = {},
 ): Promise<boolean> {
   // An alias that resolves to you would leave your own place to someone not named.
-  const found = await api.onlyIn(spaceName, ids, self);
+  const found = await api.onlyIn(spaceName, ids, self, options);
   return found !== null && !found.includes(self);
 }
 
@@ -1865,7 +1867,8 @@ export class GoogleChatGatekeeperImpl
       if (posted) return { spaceName, posted };
     }
     // A retry may follow a post that landed, so it leaves the attempt mark as it is.
-    if (!await hasExactly(api, spaceName, self.id, recipients)) {
+    // A conversation this send started holds only people in the organization.
+    if (!await hasExactly(api, spaceName, self.id, recipients, { internal: conversation !== undefined })) {
       throw new Error("This Google Chat conversation no longer holds exactly the people this message is for, " +
         `so this attempt posted nothing.${retried ? " An earlier attempt may already have posted it." : ""} ` +
         "Deny this message to clear it.");
