@@ -21,6 +21,8 @@ const testEnv = env as unknown as {
 };
 
 const MESSAGE_ID = "abc123";
+/** The draft's message once another mail client has written it again. */
+const REWRITTEN_ID = "abc456";
 const DRAFT_ID = "d0c5";
 /** The title every read of an attachment's bytes for its PDF text is reported under. */
 const TITLE = "Read Gmail attachment text";
@@ -99,6 +101,11 @@ function installGmail(parts: Part[] = [], raw?: string) {
     partsGone: false,
     /** A header this binding does not write, which another mail client gave the draft or a part of it. */
     foreignHeader: undefined as "draft" | "part" | undefined,
+    /**
+     * A part, of this many bytes, that another mail client added beside `parts` when it wrote the
+     * draft again as message `REWRITTEN_ID`. It takes the draft's MIME past what is read whole.
+     */
+    addedPart: undefined as number | undefined,
   };
   const encoder = new TextEncoder();
   let draftRaw: string | undefined;
@@ -133,10 +140,14 @@ function installGmail(parts: Part[] = [], raw?: string) {
           : gmail.foreignHeader === "part" ? base64Url(encoder.encode(
             written.replace("Content-Type: text/plain", "Content-Language: en\r\nContent-Type: text/plain")))
           : draftRaw;
-        return wrap({id: MESSAGE_ID, threadId: "def456", internalDate: "1", raw: mime});
+        // The added part's bytes are counted, not built: no read gets past the draft's size.
+        const added = draft && gmail.addedPart ? "A".repeat(Math.ceil(gmail.addedPart * 4 / 3)) : "";
+        return wrap({id: draft && gmail.addedPart ? REWRITTEN_ID : MESSAGE_ID, threadId: "def456",
+          internalDate: "1", raw: mime + added});
       }
       return wrap({
-        id: MESSAGE_ID, threadId: "def456", internalDate: "1", labelIds: ["INBOX"],
+        id: draft && gmail.addedPart ? REWRITTEN_ID : MESSAGE_ID, threadId: "def456", internalDate: "1",
+        labelIds: ["INBOX"],
         payload: {
           mimeType: "multipart/mixed",
           headers: [
@@ -150,11 +161,17 @@ function installGmail(parts: Part[] = [], raw?: string) {
               headers: [{name: "Content-Disposition", value: `attachment; filename="${filename}"`}],
               body: {attachmentId: `att${i}`, size: bytes.byteLength},
             })),
+            ...(draft && gmail.addedPart ? [{
+              partId: String(parts.length + 1), mimeType: "video/mp4", filename: "video.mp4",
+              headers: [{name: "Content-Disposition", value: 'attachment; filename="video.mp4"'}],
+              body: {attachmentId: "added", size: gmail.addedPart},
+            }] : []),
           ],
         },
       });
     }
-    const part = parts[Number(new RegExp(`^/messages/${MESSAGE_ID}/attachments/att(\\d+)$`).exec(path)?.[1])];
+    const part = parts[Number(new RegExp(`^/messages/(?:${MESSAGE_ID}|${REWRITTEN_ID})/attachments/att(\\d+)$`)
+      .exec(path)?.[1])];
     if (!part || url.searchParams.get("fields") !== "data") throw new Error(`Unexpected request: ${url}`);
     if (gmail.partsGone) {
       return new Response(JSON.stringify({error: {code: 404, message: "Requested entity was not found."}}),
@@ -375,6 +392,23 @@ describe("a PDF attachment read through a Gmail binding", () => {
     part.bytes = new Uint8Array(TEXT_PDF.byteLength);
     await expect(binding.readPdf("draft.readPdf", draft.id)).rejects.toThrow(
       "The attachment stopped arriving while it was being read; read it again.");
+  });
+
+  it("reads an applied draft upload's text after another mail client adds a part too large to read the draft whole", async () => {
+    const gmail = installGmail([pdfPart(TEXT_PDF)]);
+    const binding = await gmailBinding();
+    const draft = await binding.run("session.createDraft", [{
+      to: ["bob@example.com"], subject: "Scans", text: "Attached.",
+      attachments: [{filename: "scan.pdf", mimeType: "application/pdf", content: TEXT_PDF.slice().buffer}],
+    }]) as GmailDraftInfo;
+    await binding.hook.applyAction(binding.facet.facetName, binding.facet.id, binding.facet.props, 1);
+    // Queued, so the draft's reads still name the upload by its key.
+    await binding.run("draft.update", [draft.id, {text: "Queued before the other client's edit"}]);
+
+    gmail.addedPart = 26 * 1024 * 1024;
+
+    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+      .toBe("### Page 1\nCover sheet of the ledger\n");
   });
 
   it("refuses a part over the upload limit that a forward copied from its source, on the pending message and the draft", async () => {

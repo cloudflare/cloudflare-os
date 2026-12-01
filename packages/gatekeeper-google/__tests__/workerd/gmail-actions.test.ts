@@ -4022,6 +4022,11 @@ const decodeText = (content: ArrayBuffer | undefined) => new TextDecoder().decod
 type FakeMail = {
   id: string; threadId: string; labelIds: string[]; internalDate: number; from: string;
   raw: string;
+  /**
+   * A part another mail client added, listed with its size and counted in the MIME a draft is
+   * read whole as, whose bytes `raw` leaves out so that the fake need not parse them.
+   */
+  unparsedPart?: {filename: string; size: number};
 };
 
 // Gmail returns header values decoded, which matters for the subject's encoded-word form.
@@ -4573,6 +4578,12 @@ describe("Gmail pending sends", () => {
               body: {size: atob(part.data).length,
                 data: part.data.replace(/\s/g, "").replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")},
             })),
+            ...(mail.unparsedPart ? [{
+              partId: String(parsed.attachments.length + 1), filename: mail.unparsedPart.filename,
+              mimeType: "application/octet-stream",
+              headers: [{name: "Content-Disposition", value: "attachment"}],
+              body: {size: mail.unparsedPart.size, attachmentId: "unparsed"},
+            }] : []),
           ],
         },
       };
@@ -4642,7 +4653,8 @@ describe("Gmail pending sends", () => {
       if (collection === "drafts" && id !== undefined) {
         const mail = drafts.get(id);
         if (!mail) return json({error: "no such draft"}, 404);
-        return json({id, message: format === "full" ? await full(mail) : fakeMailRaw(mail)});
+        return json({id, message: format === "full" ? await full(mail) : {...fakeMailRaw(mail),
+          raw: mail.raw + "A".repeat(Math.ceil((mail.unparsedPart?.size ?? 0) * 4 / 3))}});
       }
       if (collection === "drafts" && id === undefined) {
         return json({drafts: [...drafts].map(([id, mail]) => ({
@@ -5897,6 +5909,26 @@ describe("Gmail pending sends", () => {
     // Gmail holds a revision the recorded keys do not name yet.
     const [entry] = await draft.attachments();
 
+    expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
+  });
+
+  it("reads an applied upload from Gmail's listing after another mail client adds a part too large to read whole",
+      async () => {
+    const {gatekeeper, drafts} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Rewritten", text: "Body",
+      attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    // Queued, so reads still name the upload by its key.
+    await draft.update({text: "Queued before the other client's edit"});
+    // A new revision, whose MIME is past what is read whole, with the upload unchanged beside it.
+    const written = [...drafts.values()][0];
+    written.id = "rewritten";
+    written.unparsedPart = {filename: "video.bin", size: 26 * 1024 * 1024};
+
+    const [entry] = await draft.attachments();
+
+    expect(entry.info.filename).toBe("résumé.bin");
     expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
   });
 
