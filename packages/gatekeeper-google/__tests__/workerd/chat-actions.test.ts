@@ -402,6 +402,9 @@ function chatHarness(
     setToken: (token: string) => runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
       state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
     }),
+    /** What the account's consent is recorded as. */
+    grantedScopes: () => runInDurableObject(userObject,
+      (_instance: unknown, state: DurableObjectState) => state.storage.kv.get<string[]>("grantedScopes")),
     /** Record what the account consented to, as a later consent would. */
     setGrantedScopes: (scopes: string[]) => runInDurableObject(userObject,
       (_instance: unknown, state: DurableObjectState) => { state.storage.kv.put("grantedScopes", scopes); }),
@@ -1942,25 +1945,42 @@ describe("Starting Google Chat conversations", () => {
     expect(backend.state.creates.map(create => create.body.text)).toEqual(["hello"]);
   });
 
+  // A refused setup leaves the send pending, so it is approved again once access is allowed.
   it.each([
-    // The grant was recorded in full, so the dialog requestConnection opens would find nothing to ask for.
-    ["its token lacks a scope its grant records", {reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}, undefined,
-      /token lacks a scope .*ACCESS_TOKEN_SCOPE_INSUFFICIENT.*won't help.*reconnect the Google account in Workshop/],
-    ["its grant no longer has the scope", {reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}, SCOPES_BEFORE_STARTS,
-      /isn't allowed to start conversations .*ACCESS_TOKEN_SCOPE_INSUFFICIENT.*requestConnection.*deny this message/],
-    ["a policy stops it", {}, undefined, /refused to create this conversation .*http=403 PERMISSION_DENIED.*Workspace policy/],
-  ])("explains a new conversation Google refuses to create because %s", async (_case, refusal, recorded, error) => {
+    // The grant was recorded in full, as when the user revoked the scope at Google, so the record is
+    // corrected for the dialog requestConnection opens to offer access.
+    ["its token lacks a scope its grant records", undefined],
+    ["its grant no longer has the scope", SCOPES_BEFORE_STARTS],
+  ])("asks for access, then for the same send to be approved again, when Google refuses setup because %s",
+    async (_case, recorded) => {
+      const {backend, chat} = accountChat();
+      using account = await chat.account();
+      using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
+      backend.state.setupRefusal = {reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"};
+      if (recorded) await chat.setGrantedScopes(recorded);
+      await expect(chat.applyAction(1)).rejects.toThrow(
+        /isn't allowed to start conversations .*ACCESS_TOKEN_SCOPE_INSUFFICIENT.*requestConnection.*approve this message again/);
+      expect(backend.state.creates).toEqual([]);
+      expect(await chat.grantedScopes()).not.toContainEqual(expect.stringMatching(/\/chat\.spaces(\.create)?$/));
+      // Google's consent lands, and the same send goes through.
+      backend.state.setupRefusal = undefined;
+      await chat.setGrantedScopes(chatScopesWithout());
+      await chat.applyAction(1);
+      expect(backend.state.setups).toHaveLength(1);
+      expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi all"]);
+    });
+
+  it("explains a new conversation a Workspace policy stops Google creating", async () => {
     const {backend, chat} = accountChat();
     using account = await chat.account();
     using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
-    backend.state.setupRefusal = refusal;
-    if (recorded) await chat.setGrantedScopes(recorded);
-    await expect(chat.applyAction(1)).rejects.toThrow(error);
+    backend.state.setupRefusal = {};
+    await expect(chat.applyAction(1))
+      .rejects.toThrow(/refused to create this conversation .*http=403 PERMISSION_DENIED.*Workspace policy/);
     expect(backend.state.creates).toEqual([]);
+    expect(await chat.grantedScopes()).toEqual(chatScopesWithout());
     await chat.rejectAction(1);
-    // Once Google allows it, the same people's conversation is set up afresh.
     backend.state.setupRefusal = undefined;
-    if (recorded) await chat.setGrantedScopes(chatScopesWithout());
     using _again = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
     await chat.applyAction(2);
     expect(backend.state.setups).toHaveLength(1);

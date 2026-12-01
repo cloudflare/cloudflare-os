@@ -921,7 +921,7 @@ async function queueDirectMessage(
  */
 async function openConversation(
   api: ChatApi, store: ChatStore, actionId: number, people: string, { members, requestId }: ChatNewConversation,
-  startGrant: () => Promise<ChatStartGrant>,
+  forgetStartScopes: () => Promise<void>,
 ): Promise<string> {
   const ids = members.map(member => member.id);
   const known = store.conversationWith(people);
@@ -943,16 +943,14 @@ async function openConversation(
     .catch(async (error: unknown) => {
       if (!(error instanceof ChatApiError && error.status === 403)) throw error;
       const scope = error.reasons.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT");
-      // requestConnection's dialog offers access only to an account whose recorded grant lacks it.
-      const recorded = scope && (await startGrant()).start;
-      throw new Error(recorded
-        ? `Google Chat refused to create this conversation because this connection's token lacks a scope ` +
-          `(${error.message}), though the account's recorded grant includes it, so asking for access ` +
-          "again won't help. Ask the user to reconnect the Google account in Workshop, then deny this " +
-          "message and send it again."
-        : scope
+      // requestConnection's dialog offers access only to an account whose recorded grant lacks it,
+      // which it may not yet, as when the user revoked the scope at Google.
+      if (scope) await forgetStartScopes();
+      // The send stays pending, and a retry sets up the same conversation.
+      throw new Error(scope
         ? `Google Chat refused to create this conversation because this connection isn't allowed to start ` +
-          `conversations (${error.message}). ${GRANT_TO_START} Then deny this message and send it again.`
+          `conversations (${error.message}). ${GRANT_TO_START} Then approve this message again; deny it ` +
+          "only to drop it."
         : `Google Chat refused to create this conversation (${error.message}), so nothing was posted. ` +
           "A Google Workspace policy may stop this account starting conversations through apps. " +
           "Deny this message to clear it.", { cause: error });
@@ -1790,7 +1788,7 @@ export class GoogleChatGatekeeperImpl
       const people = recipients.toSorted().join(",");
       const created = await this.#settingUp.run(people,
         () => openConversation(api, store, actionId, people, conversation,
-          async () => await this.#account().getChatStartGrant()));
+          async () => await this.#account().forgetChatStartScopes()));
       store.setConversation(conversation.requestId, people, created);
       // A send that joined another's setup still carries any mark from its own earlier attempt.
       store.clearAttempt(actionId);

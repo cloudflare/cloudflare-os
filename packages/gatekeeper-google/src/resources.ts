@@ -322,6 +322,9 @@ const SCOPE_DERIVED_INTENT_SCOPES: Partial<Record<string, readonly string[]>> = 
  */
 const CHAT_SPACES_CREATE_SCOPE = "https://www.googleapis.com/auth/chat.spaces.create";
 const DIRECTORY_READONLY_SCOPE = "https://www.googleapis.com/auth/directory.readonly";
+/** The scopes `spaces.setup` accepts, either of which starts a conversation. */
+export const CHAT_SPACE_CREATING_SCOPES: readonly string[] =
+  [CHAT_SPACES_CREATE_SCOPE, "https://www.googleapis.com/auth/chat.spaces"];
 
 const CHAT_SCOPES = [
   "https://www.googleapis.com/auth/chat.spaces.readonly",
@@ -742,7 +745,7 @@ export function chatStartGrant(grant: RecordedResourceGrant): ChatStartGrant {
   }
   const scopes = new Set(grant.oauthScopes);
   return {
-    start: scopes.has(CHAT_SPACES_CREATE_SCOPE) || scopes.has("https://www.googleapis.com/auth/chat.spaces"),
+    start: CHAT_SPACE_CREATING_SCOPES.some(scope => scopes.has(scope)),
     byEmail: scopes.has(DIRECTORY_READONLY_SCOPE),
   };
 }

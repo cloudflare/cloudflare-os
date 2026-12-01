@@ -43,6 +43,7 @@ async function open(covered: boolean[]) {
     ready: () => spec.isReady({ values }),
     notices: () => notices().map(node => ({ tone: node.props.tone, text: text(node), action: node.props.action?.label })),
     allow: () => notices().find(node => node.props.action?.label === "Allow access")?.props.action.onClick(),
+    openAgain: () => notices().find(node => node.props.action?.label === "Open it again")?.props.action.onClick(),
   };
 }
 
@@ -70,7 +71,7 @@ it("offers to allow access for an account whose grant no longer covers starting 
 
   const allowed = frame.allow();
   await vi.waitFor(() => expect(frame.notices()).toEqual([
-    { tone: undefined, text: "Allow access in Google's window.", action: undefined },
+    { tone: undefined, text: "Allow access in Google's window.", action: "Open it again" },
   ]));
   expect(frame.ensureResources).toHaveBeenCalledExactlyOnceWith(["https://chat.google.com/"]);
   await vi.advanceTimersByTimeAsync(2_000);
@@ -100,4 +101,27 @@ it("says why access wasn't allowed, and offers to ask again", async () => {
   await frame.allow();
 
   expect(frame.notices()).toEqual([{ tone: "error", text: "The pop-up was closed.", action: "Allow access" }]);
+});
+
+// On desktop Workshop's ask resolves as soon as the pop-up opens, so closing it unanswered ends nothing.
+it("offers to open Google's window again while it waits, and the new ask supersedes the old", async () => {
+  vi.useFakeTimers();
+  const frame = await open([false, false, true]);
+  frame.notices();
+  await vi.waitFor(() => expect(frame.renders()).toBe(1));
+
+  const first = frame.allow();
+  await vi.waitFor(() => expect(frame.notices()).toEqual([
+    { tone: undefined, text: "Allow access in Google's window.", action: "Open it again" },
+  ]));
+  const second = frame.openAgain();
+  await vi.waitFor(() => expect(frame.ensureResources).toHaveBeenCalledTimes(2));
+
+  // Only the newer ask polls: the first, then the grant landing.
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(frame.ui.canStartConversations).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await Promise.all([first, second]);
+  expect(frame.ui.canStartConversations).toHaveBeenCalledTimes(3);
+  expect(frame.notices()).toEqual([]);
 });

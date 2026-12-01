@@ -1251,6 +1251,21 @@ describe("the Google Chat Account configurator", () => {
     await expect(canStartConversations()).resolves.toBe(true);
   });
 
+  // As when Google refuses a setup for want of a scope that the account's grant records.
+  it("asks Google again once the recorded grant forgets the scopes that start conversations", async () => {
+    let { account, user } = await storedAccount([GOOGLE_CHAT_RESOURCE.urlPattern]);
+    let frame = await user.startResourceConfigurator(GOOGLE_CHAT_RESOURCE.urlPattern);
+    let stub = frame.ui as unknown as { canStartConversations(): Promise<boolean> };
+    await expect(stub.canStartConversations()).resolves.toBe(true);
+    await expect(user.ensureResources([GOOGLE_CHAT_RESOURCE.urlPattern])).resolves.toEqual({});
+
+    await (account as unknown as { forgetChatStartScopes(): Promise<void> }).forgetChatStartScopes();
+
+    await expect(stub.canStartConversations()).resolves.toBe(false);
+    let { url } = await user.ensureResources([GOOGLE_CHAT_RESOURCE.urlPattern]);
+    expect(url).toMatch(new RegExp(`/${account.id.toString()}/[^/]+$`));
+  });
+
   it("finds a current grant covers starting conversations", async () => {
     let { user } = await storedAccount([GOOGLE_CHAT_RESOURCE.urlPattern]);
     let frame = await user.startResourceConfigurator(GOOGLE_CHAT_RESOURCE.urlPattern);

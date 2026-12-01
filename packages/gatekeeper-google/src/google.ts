@@ -165,7 +165,8 @@ import { inHandDocCopies, lazyDocStore, type DriveDocCopies } from "./docs-copy"
 import { ReadGate } from "./read-gate";
 import { saveFile } from "./save-file";
 import {
-  BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, chatStartGrant, type ChatStartGrant,
+  BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, CHAT_SPACE_CREATING_SCOPES, chatStartGrant,
+  type ChatStartGrant,
   GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
@@ -668,6 +669,19 @@ export class UserAccount extends DurableObject<Env> {
   /** What the account's recorded consent lets a whole-account Chat connection do to start a conversation. */
   async getChatStartGrant(): Promise<ChatStartGrant> {
     return chatStartGrant(this.#recordedGrant());
+  }
+
+  /**
+   * Record that Google refused this account's token a conversation setup for want of a scope, so
+   * the recorded grant stops claiming the scopes that start one. The Chat Account resource then
+   * reads as not granted, and asking for it opens Google's consent again, as for an account granted
+   * before the resource needed them; reading and posting are unaffected.
+   */
+  async forgetChatStartScopes(): Promise<void> {
+    let scopes = this.ctx.storage.kv.get<string[]>("grantedScopes");
+    if (scopes === undefined) return;
+    this.ctx.storage.kv.put<string[]>("grantedScopes",
+      scopes.filter(scope => !CHAT_SPACE_CREATING_SCOPES.includes(scope)));
   }
 
   /**

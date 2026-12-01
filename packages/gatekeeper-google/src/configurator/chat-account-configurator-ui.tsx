@@ -33,15 +33,25 @@ const check = ({ ui, setValues }: Context) => {
   ).then(() => setValues({}));
 };
 
+/** The latest ask: opening the pop-up again supersedes an earlier one's wait. */
+let asks = 0;
+
 /** Asks from the click, so the browser lets Workshop open Google's consent pop-up. */
 const allow = async ({ ui, ensureResources, setValues }: Context) => {
-  const show = (next: typeof grant) => { grant = next; setValues({}); };
+  const ask = ++asks;
+  const show = (next: typeof grant) => {
+    if (ask !== asks) return;
+    grant = next;
+    setValues({});
+  };
   try {
     if (await ensureResources([CHAT_ACCOUNT_URL])) return show({ step: "covered" });
+    // On desktop the ask resolves once the pop-up opens, so closing it unanswered ends nothing.
     show({ step: "missing", note: "Allow access in Google's window.", waiting: true });
     // The new grant reaches the gatekeeper once the pop-up completes; nothing tells this frame.
     for (const deadline = Date.now() + ACCESS_WAIT_MS; Date.now() < deadline;) {
       await sleep(ACCESS_POLL_MS);
+      if (ask !== asks) return;
       if (await ui.canStartConversations()) return show({ step: "covered" });
     }
     show({ step: "missing", note: "Access wasn't allowed within 3 minutes. Select Allow access to try again." });
@@ -78,7 +88,7 @@ export default {
       </Field>
       {grant?.step === "missing" && <Notice
         tone={grant.tone}
-        {...(grant.waiting ? {} : { action: { label: "Allow access", onClick: () => void allow(context) } })}
+        action={{ label: grant.waiting ? "Open it again" : "Allow access", onClick: () => void allow(context) }}
       >
         {grant.note ?? "This account hasn't allowed everything Google Chat needs, so it can't start new " +
           "conversations, only read and post in ones it already has. Allow access to fix it."}
