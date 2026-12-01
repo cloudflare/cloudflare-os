@@ -1569,12 +1569,16 @@ export type SlashCommandDescriptor = {
   resourceLabel?: string;
 };
 
+/** What a slash command may do: authorize and audit reads, and submit actions. It cannot bind a hook. */
+export type SlashCommandAuthorizer = ObservationAuthorizer & Pick<ApprovalQueue, "submitAction">;
+
 /**
  * Optional API for a Gatekeeper that offers slash commands.
  *
  * list() returns non-sensitive picker metadata. Before invoke() returns expansion text derived from
- * protected data, it must use `authorizer` to authorize and audit the read. The provider cannot
- * submit actions or bind hooks.
+ * protected data, it must use `authorizer` to authorize and audit the read. The provider may
+ * submit actions through `authorizer`, which the chat then shows after the command. It cannot bind
+ * hooks.
  */
 export interface SlashCommandProvider extends RpcTarget {
   /**
@@ -1587,12 +1591,13 @@ export interface SlashCommandProvider extends RpcTarget {
    * Runs the command identified by `id`, which must be an ID previously returned by list().
    * `args` is the unparsed natural-language text following the command. The provider owns all
    * expansion semantics and may return final text to insert as an ordinary user message.
-   * `authorizer` remains authorization and audit only. The provider must reject unknown IDs.
+   * `authorizer` authorizes and audits reads and submits actions. The provider must reject
+   * unknown IDs.
    */
   invoke(
     id: string,
     args: string,
-    authorizer: RpcStub<ObservationAuthorizer>,
+    authorizer: RpcStub<SlashCommandAuthorizer>,
   ): Promise<SlashCommandResult>;
 }
 

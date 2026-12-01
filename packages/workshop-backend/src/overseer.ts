@@ -20,6 +20,7 @@ import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeC
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   requireTextFiles, type FileContent, type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import { type AgentCatalog, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
+import type { SlashCommandAuthorizer } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
   RpcTarget as NativeRpcTarget, restore,
@@ -453,6 +454,9 @@ type PreparedChatMessage = {
   slashCommand?: SlashCommandRequest;
   message?: string;
   skillName?: string;
+  // The actions a slash command submitted, and whether any was `ownerPrivate`.
+  actionIds?: number[];
+  submittedOwnerPrivate?: boolean;
 };
 
 type PreparedScratchWorktree = {
@@ -6964,7 +6968,8 @@ class OverseerImpl implements AgentHooks {
 
   async #associateAction(caller: GatekeeperCaller, actionId: number) {
     try {
-      // (A user caller's chat is a slash command's, whose own chat event already shows it.)
+      // (A user caller is a slash command: its chat event already shows its reads, and
+      // #commitPreparedChatMessage writes its actions after that event.)
       if (caller.from === "agent") {
         this.#getOrCreateCapturedActions(caller.chatId).actions.push(actionId);
       } else if (caller.from === "gadget" && caller.chatId !== undefined && this.ownerId) {
@@ -7646,9 +7651,10 @@ class OverseerImpl implements AgentHooks {
     this.#associateAction(caller, actionId);
   }
 
+  // Returns the id of the action's record.
   async submitAction(gatekeeperId: number, action: number | "create",
                      description: ActionDescription, caller: GatekeeperCaller)
-      : Promise<void> {
+      : Promise<number> {
     // An in-flight facet RPC can outlive removeGatekeeper, and a pending action on a removed
     // connection could never be approved or rejected (both dereference the facet).
     let gatekeeper = this.storage.gatekeepers.get(gatekeeperId);
@@ -7724,6 +7730,7 @@ class OverseerImpl implements AgentHooks {
     if (willAutoApprove) {
       this.ctx.waitUntil(this.drainAutoApprovals(gatekeeperId));
     }
+    return actionId;
   }
 
   async bindHook<Hook extends RpcTarget>(
@@ -8671,16 +8678,18 @@ class OverseerImpl implements AgentHooks {
       this.assertGatekeeperUsable(gatekeeperId);
       // Display-only, and from the browser, so a bad value is dropped rather than refused.
       message = {...message, commandPosition: sanitizeCommandPosition(message)};
-      using authorizer = new NativeRpcStub<ObservationAuthorizer>(
-          new SlashCommandAuthorizerImpl(this, gatekeeperId, {from: "user", chatId}));
+      let session = new SlashCommandAuthorizerImpl(this, gatekeeperId, {from: "user", chatId});
+      using authorizer = new NativeRpcStub<SlashCommandAuthorizer>(session);
       let result = await invokeSlashCommand(facet, message, authorizer);
-      if (result.message === undefined) {
-        return {slashCommand: message, skillName: result.skillName};
-      }
+      let prepared: PreparedChatMessage = {
+        slashCommand: message, skillName: result.skillName,
+        actionIds: session.actionIds, submittedOwnerPrivate: session.submittedOwnerPrivate,
+      };
+      if (result.message === undefined) return prepared;
       if (!result.message.trim() && !hasAttachments) {
         throw new Error("Slash command returned an empty message.");
       }
-      return {slashCommand: message, message: result.message, skillName: result.skillName};
+      return {...prepared, message: result.message};
     }
     if (!message.trim() && !hasAttachments) {
       throw new Error("Cannot send an empty chat message.");
@@ -8764,6 +8773,19 @@ class OverseerImpl implements AgentHooks {
         request: prepared.slashCommand,
         ...(prepared.skillName ? {skillName: prepared.skillName} : {}),
       });
+      // The command's actions follow it. A new chat's command ran before the chat existed, so
+      // its actions name no chat until now.
+      for (let actionId of prepared.actionIds ?? []) {
+        let action = this.storage.actions.get(actionId);
+        if (action?.caller.from === "user" && action.caller.chatId === undefined) {
+          action.caller.chatId = chatId;
+          this.storage.actions.put(action);
+        }
+        this.storage.chats.put({
+          chatId, sequence: this.nextChatSequence(chatId), timestamp: this.getChatTimestamp(),
+          author, type: "action", actionId,
+        });
+      }
       if (prepared.message === undefined) return;
       if (scratchWorktree !== undefined) {
         this.#installScratchWorktree(chatId, scratchWorktree);
@@ -8851,7 +8873,9 @@ class OverseerImpl implements AgentHooks {
       this.startAgent(chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString());
     }
 
-    if (userMeta.quickModel) {
+    // A title leaves the chat, for the workspace list and the deployment directory. A command
+    // that submitted an ownerPrivate action typed what that action holds, so its chat gets none.
+    if (userMeta.quickModel && !prepared.submittedOwnerPrivate) {
       let titleMessage = prepared.message?.trim() || prepared.slashCommand?.args.trim() ||
         prepared.skillName || (prepared.slashCommand ? "Slash command" : "") ||
         `[user attached ${canonicalAttachments?.length ?? 0} attachment(s)]`;
@@ -16747,10 +16771,14 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   }
 }
 
-// ObservationAuthorizer handed to a slash-command provider. Scoped to one Gatekeeper; observations
-// only (no actions or hooks).
+// The authorizer handed to a slash-command provider. Scoped to one Gatekeeper: observations and
+// actions, no hooks.
 @validateRpc()
-class SlashCommandAuthorizerImpl extends NativeRpcTarget implements ObservationAuthorizer {
+class SlashCommandAuthorizerImpl extends NativeRpcTarget implements SlashCommandAuthorizer {
+  // The actions the command submitted, which its chat shows after it (see
+  // #commitPreparedChatMessage), and whether any was `ownerPrivate`.
+  readonly actionIds: number[] = [];
+  submittedOwnerPrivate = false;
   readonly #end: SessionEnd;
 
   constructor(private impl: OverseerImpl, private gatekeeperId: number,
@@ -16761,6 +16789,12 @@ class SlashCommandAuthorizerImpl extends NativeRpcTarget implements ObservationA
 
   authorizeObservation(description: ObservationDescription): Promise<void> {
     return this.impl.authorizeObservation(this.gatekeeperId, description, this.caller);
+  }
+
+  async submitAction(action: number, description: ActionDescription): Promise<void> {
+    this.actionIds.push(
+        await this.impl.submitAction(this.gatekeeperId, action, description, this.caller));
+    if (description.ownerPrivate) this.submittedOwnerPrivate = true;
   }
 
   async getGitCache(): Promise<GitCache> {
@@ -16880,9 +16914,9 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
     return new GitCacheImpl(this.impl.gitCache, this.gatekeeperId);
   }
 
-  submitAction(action: number, description: ActionDescription): Promise<void> {
+  async submitAction(action: number, description: ActionDescription): Promise<void> {
     if (this.hookId !== undefined) requireLiveHook(this.impl, this.hookId);
-    return this.impl.submitAction(this.gatekeeperId, action, description, this.caller);
+    await this.impl.submitAction(this.gatekeeperId, action, description, this.caller);
   }
 
   bindHook<Hook extends RpcTarget>(
