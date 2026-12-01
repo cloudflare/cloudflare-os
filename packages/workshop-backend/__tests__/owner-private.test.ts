@@ -103,14 +103,16 @@ function refusal(impl: any): string {
 }
 
 // Checks that the private read and the private action are each refused for `caller`, in that
-// sentence, and leave no trace.
-async function expectRefused(impl: any, caller: GatekeeperCaller): Promise<void> {
+// sentence, and leave no trace. `executionId` is the code execution that opened an agent's
+// session, which a session of the Workshop's own has none of.
+async function expectRefused(
+    impl: any, caller: GatekeeperCaller, executionId?: string): Promise<void> {
   let before = trace(impl);
-  let read = await impl.authorizeObservation(CONNECTION, READ, caller)
+  let read = await impl.authorizeObservation(CONNECTION, READ, caller, executionId)
       .catch((error: Error) => error.message);
   expect(read).toBe(refusal(impl));
   expect(trace(impl)).toEqual(before);
-  let action = await impl.submitAction(CONNECTION, 0, SAVE, caller)
+  let action = await impl.submitAction(CONNECTION, 0, SAVE, caller, executionId)
       .catch((error: Error) => error.message);
   expect(action).toBe(refusal(impl));
   expect(trace(impl)).toEqual(before);
@@ -268,6 +270,22 @@ describe("an ownerPrivate read and action are both refused, leaving no trace", (
     await expectRefused(impl, AGENT);
   }));
 
+  it("for a session the agent's code opened in an earlier turn, whoever started the turn now",
+      () => withWorkspace(async impl => {
+    // The chat's turn is running and a person started it. The code that opened the session is
+    // not running: a gadget kept the session and calls it now.
+    await expectRefused(impl, AGENT, "an-earlier-execution");
+  }));
+
+  it("while someone else still has the workspace open, though they have no access left",
+      () => withWorkspace(async impl => {
+    // Someone the owner removed keeps their session until the restart that ends it.
+    impl.joinSession({ kind: "build", profileId: BOB.id });
+    await expectRefused(impl, AGENT);
+    await expectRefused(impl, { from: "user", chatId: CHAT });
+    await expectRefused(impl, { from: "user" });
+  }));
+
   it("for a gadget and for a hook", () => withWorkspace(async impl => {
     await expectRefused(impl, { from: "gadget", chatId: CHAT, gadgetId: 100 });
     await expectRefused(impl, { from: "hook", gadgetId: 100 });
@@ -335,7 +353,6 @@ describe("a workspace that holds the owner's private data", () => {
 
     await client.discloseOwnerPrivateData();
     expect(await client.getMetadata()).toMatchObject({ ownerPrivateData: "disclosed" });
-    expect(impl.storage.ownerPrivateDisclosure.get()).toMatchObject({ by: OWNER });
     let { linkId } = await client.createShareLink("workspace");
     await client.revokeShareLink(linkId, []);
 

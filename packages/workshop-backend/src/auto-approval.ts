@@ -44,7 +44,8 @@ export function autoApprovalAccountId(
  * For an always-available connection the rule is its owner's (see autoApprovalAccountId()), and
  * `accountOwner` says whether it applies: the owner, as UserDurableObject.accountAutoApproval()
  * answered for this kind, or nothing. A caller that has not asked gets no rule, and a workspace
- * rule stored for such a connection is never read.
+ * rule stored for such a connection is never read. Nor does a workspace rule, which any builder
+ * can set, apply an `ownerPrivate` action: only the owner approves one.
  */
 export function autoApprovalRule(
     storage: AutoApprovalStorage, gatekeeperId: number, description: StoredActionDescription,
@@ -56,7 +57,7 @@ export function autoApprovalRule(
   if (autoApprovalAccountId(storage, gatekeeperId) !== undefined) {
     return accountOwner ? {enabledBy: accountOwner} : undefined;
   }
-  return storage.autoApproveTags.get(`${gatekeeperId}:${tag}`);
+  return description.ownerPrivate ? undefined : storage.autoApproveTags.get(`${gatekeeperId}:${tag}`);
 }
 
 /**

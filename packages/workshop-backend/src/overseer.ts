@@ -7033,10 +7033,16 @@ class OverseerImpl implements AgentHooks {
   // allowed (see ObservationDescription.ownerPrivate). Synchronous, so that the decision and the
   // write it permits are one step; the caller must have awaited getSharingManager() once before.
   //
-  // An agent caller needs its chat's turn to be running and not started by a callback: a session
-  // kept past its turn acts on nobody's request. A read needs a chat to mark, so a person's
-  // session outside any chat may only submit an action.
-  ownerPrivateRefusal(caller: GatekeeperCaller, kind: "read" | "action"): string | undefined {
+  // An agent caller needs its chat's turn to be running and not started by a callback. A session
+  // its code opened (`executionId`, see ApprovalQueueImpl) acts only while that code runs: one
+  // that a gadget kept would otherwise act in a later turn, on nobody's request. The Workshop's
+  // own reads and saves for a turn come through no execution. A read needs a chat to mark, so a
+  // person's session outside any chat may only submit an action.
+  //
+  // Nobody else may have the workspace open, either: a person just removed keeps their session
+  // until the restart that ends it.
+  ownerPrivateRefusal(caller: GatekeeperCaller, kind: "read" | "action", executionId?: string)
+      : string | undefined {
     let sharing = this.#sharingManager;
     if (!sharing) throw new Error("ownerPrivateRefusal() needs getSharingManager() awaited first.");
     if (caller.from !== "agent" && caller.from !== "user") return OWNER_PRIVATE_REFUSED;
@@ -7049,11 +7055,12 @@ class OverseerImpl implements AgentHooks {
         return OWNER_PRIVATE_REFUSED;
       }
       if (caller.from === "agent" &&
-          this.storage.activeAgents.get(chatId)?.callbackInitiated !== false) {
+          (this.storage.activeAgents.get(chatId)?.callbackInitiated !== false ||
+           (executionId !== undefined && !this.isLiveExecution(chatId, executionId)))) {
         return OWNER_PRIVATE_REFUSED;
       }
     }
-    return sharing.isShared() ? OWNER_PRIVATE_REFUSED : undefined;
+    return sharing.isShared() || this.#hasCollaboratorSession() ? OWNER_PRIVATE_REFUSED : undefined;
   }
 
   // Marks the chat as holding the owner's private data and latches the workspace "held" (see
@@ -7068,17 +7075,17 @@ class OverseerImpl implements AgentHooks {
     if (this.storage.ownerPrivateData.get() !== "held") this.storage.ownerPrivateData.put("held");
   }
 
-  // `executionId` is an agent session's originating execution (see ApprovalQueueImpl). A hook
-  // firing's `hookId` is revalidated at the synchronous commit point, after any policy lookup or
-  // observer verification has awaited.
+  // Returns the id of the observation's record. `executionId` is an agent session's originating
+  // execution (see ApprovalQueueImpl). A hook firing's `hookId` is revalidated at the synchronous
+  // commit point, after any policy lookup or observer verification has awaited.
   async authorizeObservation(gatekeeperId: number, description: ObservationDescription,
                              caller: GatekeeperCaller, executionId?: string,
-                             hookId?: number): Promise<void> {
+                             hookId?: number): Promise<number> {
     // Refused before anything else runs, so that a refusal has no effect at all. The commit
     // below decides again: sharing, or the turn, may change while the checks between await.
     if (description.ownerPrivate) {
       await this.getSharingManager();
-      let refusal = this.ownerPrivateRefusal(caller, "read");
+      let refusal = this.ownerPrivateRefusal(caller, "read", executionId);
       if (refusal !== undefined) throw new Error(refusal);
     }
 
@@ -7099,10 +7106,11 @@ class OverseerImpl implements AgentHooks {
 
     // The ledger checks any reported subresources, then calls this synchronously at its final
     // decision, before yielding to any admission that could invalidate the audience it checked.
-    await this.observerLedger.authorizeObservation(
+    return this.observerLedger.authorizeObservation(
         gatekeeperId, description, caller, executionId, subresources => {
       if (hookId !== undefined) requireLiveHook(this, hookId);
-      let refusal = description.ownerPrivate ? this.ownerPrivateRefusal(caller, "read") : undefined;
+      let refusal = description.ownerPrivate
+          ? this.ownerPrivateRefusal(caller, "read", executionId) : undefined;
       if (refusal !== undefined) throw new Error(refusal);
       let baseline = sharing && !this.storage.ownerInvitesOnly.get()
           ? sharing.computeEffectiveAccess() : undefined;
@@ -7163,6 +7171,7 @@ class OverseerImpl implements AgentHooks {
               });
         }
       }
+      return actionId;
     });
   }
 
@@ -7748,15 +7757,15 @@ class OverseerImpl implements AgentHooks {
     this.#associateAction(caller, actionId);
   }
 
-  // Returns the id of the action's record.
+  // Returns the id of the action's record. `executionId` is as for authorizeObservation().
   async submitAction(gatekeeperId: number, action: number | "create",
-                     description: ActionDescription, caller: GatekeeperCaller)
-      : Promise<number> {
+                     description: ActionDescription, caller: GatekeeperCaller,
+                     executionId?: string): Promise<number> {
     // Refused before an action id is spent, and first, so that nothing below awaits. Queuing
     // marks nothing (see ActionDescription.ownerPrivate).
     if (description.ownerPrivate) {
       await this.getSharingManager();
-      let refusal = this.ownerPrivateRefusal(caller, "action");
+      let refusal = this.ownerPrivateRefusal(caller, "action", executionId);
       if (refusal !== undefined) throw new Error(refusal);
     }
 
@@ -10571,8 +10580,8 @@ class OverseerImpl implements AgentHooks {
   // as the turn's are and added to the chat's totals, unlike a title's.
   //
   // Runs beside the turn, and the turn waits for it, so the action lands while the turn's record
-  // still allows it. Never rejects. A pass that fails is logged and leaves `through` where it
-  // was, so the next turn reads the same messages again.
+  // still allows it. Never rejects. A pass whose request fails is logged and leaves `through`
+  // where it was, so the next turn reads the same messages again.
   async captureAgentMemory(chatId: number, author: AiChatAuthorInfo, initiator: AiChatAuthorInfo,
                            userGateway: UserGatewayRouting | undefined, signal: AbortSignal)
       : Promise<void> {
@@ -10641,12 +10650,21 @@ class OverseerImpl implements AgentHooks {
       let proposals = parseMemoryCapture(response, messages);
       if (proposals.length > 0) {
         let queue = new MemoryCaptureQueue(this, record.id, caller);
-        await facet.proposeAgentMemory(queue, proposals);
-        // Each action waits for the agent's next step to write it into the chat (see
+        try {
+          await facet.proposeAgentMemory(queue, proposals);
+        } catch {
+          // The messages are read all the same: asked about again, they would be billed again
+          // and refused again (by a full memory, say). The refusal may quote the memory, so it
+          // is not logged.
+          this.logger.warn("memory capture proposal refused", {
+            event: "chat.memory.capture.refused", chatId,
+          });
+        }
+        // Each record waits for the agent's next step to write it into the chat (see
         // #associateAction). What no step has taken yet is written here, so that it lands in
         // this turn even if the agent takes no further step.
         let waiting = this.#capturedActions.get(chatId);
-        let unwritten = queue.actionIds.filter(id => waiting?.actions.includes(id));
+        let unwritten = queue.recordIds.filter(id => waiting?.actions.includes(id));
         if (waiting) waiting.actions = waiting.actions.filter(id => !unwritten.includes(id));
         this.addChatMessages(
             chatId, author, unwritten.map(actionId => ({type: "action", actionId})));
@@ -15802,13 +15820,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (!this.isOwner) {
       throw new Error("Only the workspace's owner can share the data that is private to them.");
     }
-    let by = await this.#getClientProfile();
-    let storage = this.impl.storage;
-    if (storage.ownerPrivateData.get() !== "held") return;
-    storage.transaction(() => {
-      storage.ownerPrivateData.put("disclosed");
-      storage.ownerPrivateDisclosure.put({by, at: new Date()});
-    });
+    let {ownerPrivateData} = this.impl.storage;
+    if (ownerPrivateData.get() === "held") ownerPrivateData.put("disclosed");
   }
 
   async updateShareLink(linkId: string, note?: string): Promise<void> {
@@ -17150,8 +17163,8 @@ class SlashCommandAuthorizerImpl extends NativeRpcTarget implements SlashCommand
     this.#end = impl.sessionWatchers.newQueue();
   }
 
-  authorizeObservation(description: ObservationDescription): Promise<void> {
-    return this.impl.authorizeObservation(this.gatekeeperId, description, this.caller);
+  async authorizeObservation(description: ObservationDescription): Promise<void> {
+    await this.impl.authorizeObservation(this.gatekeeperId, description, this.caller);
   }
 
   async submitAction(action: number, description: ActionDescription): Promise<void> {
@@ -17267,9 +17280,9 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
     this.#end = impl.sessionWatchers.newQueue();
   }
 
-  authorizeObservation(description: ObservationDescription): Promise<void> {
+  async authorizeObservation(description: ObservationDescription): Promise<void> {
     if (this.hookId !== undefined) requireLiveHook(this.impl, this.hookId);
-    return this.impl.authorizeObservation(
+    await this.impl.authorizeObservation(
         this.gatekeeperId, description, this.caller, this.executionId, this.hookId);
   }
 
@@ -17279,7 +17292,8 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
 
   async submitAction(action: number, description: ActionDescription): Promise<void> {
     if (this.hookId !== undefined) requireLiveHook(this.impl, this.hookId);
-    await this.impl.submitAction(this.gatekeeperId, action, description, this.caller);
+    await this.impl.submitAction(
+        this.gatekeeperId, action, description, this.caller, this.executionId);
   }
 
   bindHook<Hook extends RpcTarget>(
@@ -17415,13 +17429,19 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
 }
 
 // The queue a capture pass hands the memory's gatekeeper (see OverseerImpl.captureAgentMemory),
-// which keeps the actions submitted through it for the pass to write into the chat.
+// which keeps the records of what was read and submitted through it, in order, for the pass to
+// write into the chat.
 @validateRpc()
 class MemoryCaptureQueue extends ApprovalQueueImpl {
-  readonly actionIds: number[] = [];
+  readonly recordIds: number[] = [];
+
+  override async authorizeObservation(description: ObservationDescription): Promise<void> {
+    this.recordIds.push(
+        await this.impl.authorizeObservation(this.gatekeeperId, description, this.caller));
+  }
 
   override async submitAction(action: number, description: ActionDescription): Promise<void> {
-    this.actionIds.push(
+    this.recordIds.push(
         await this.impl.submitAction(this.gatekeeperId, action, description, this.caller));
   }
 }

@@ -12,6 +12,7 @@ import {createFauxCore, fauxAssistantMessage, fauxText} from "@earendil-works/pi
 import type {AiChatAuthorInfo, AiModelConfig} from "@gadgets/workshop-shared/api";
 import type {
   ActionDescription, AgentMemoryEntry, AgentMemoryProposal, ApprovalQueue, Gatekeeper,
+  ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type {OverseerDurableObject} from "../src/overseer";
 import type {GatekeeperRecord} from "../src/storage-schema/overseer-storage";
@@ -45,6 +46,9 @@ const SAVE: ActionDescription = {
   title: "Save to Memory", description: "Saves what the test proposed.", ownerPrivate: true,
   descriptionIsComplete: true, implementsRevert: false, autoApprovable: false,
   actionKind: {tag: "memory.save", label: "Save to Memory"},
+};
+const READ: ObservationDescription = {
+  title: "Read Memory", description: "Reads what the test's memory holds.", ownerPrivate: true,
 };
 // What one capture request reports using.
 const CAPTURE_INPUT_TOKENS = 7;
@@ -81,15 +85,23 @@ function provider(capture: () => string | {status: number} | Promise<string>): s
   return prompts;
 }
 
-// What the gatekeeper was asked to save, and whether the owner has a quick model.
-type Account = {proposed: AgentMemoryProposal[][], quickModel: AiModelConfig | undefined};
+// What the gatekeeper was asked to save and what it does with the queue (by default, as the
+// Context gatekeeper does for new keys: one action for everything proposed), and whether the
+// owner has a quick model.
+type Account = {
+  proposed: AgentMemoryProposal[][],
+  propose: (queue: ApprovalQueue) => Promise<void>,
+  quickModel: AiModelConfig | undefined,
+};
 
 // Runs `test` in a workspace only its owner can open, with a chat that has been given the
 // owner's memory and whose running turn the owner's message started.
 async function withCapture(test: (impl: Impl, account: Account) => Promise<void>): Promise<void> {
   await runInDurableObject(env.TEST_OVERSEER.getByName(crypto.randomUUID()), async instance => {
     let impl = instance.impl;
-    let account: Account = {proposed: [], quickModel: QUICK};
+    let account: Account = {
+      proposed: [], propose: queue => queue.submitAction(1, SAVE), quickModel: QUICK,
+    };
     let facet = {
       describe: async () => ({
         title: "Context", url: "https://example.com", snippet: "",
@@ -98,10 +110,9 @@ async function withCapture(test: (impl: Impl, account: Account) => Promise<void>
       getAgentCatalog: async () => ({entries: [], memoryRevision: "rev-1"}),
       readAgentMemory: async () =>
           ({revision: "rev-1", entries: [DOG], instructions: "Save with remember()."}),
-      // As the Context gatekeeper does: one action for everything proposed.
       proposeAgentMemory: async (queue: ApprovalQueue, proposals: AgentMemoryProposal[]) => {
         account.proposed.push(proposals);
-        await queue.submitAction(1, SAVE);
+        await account.propose(queue);
       },
     } satisfies Pick<Gatekeeper<never>, "describe" | "getAgentCatalog" | "readAgentMemory"> &
         {proposeAgentMemory: object};
@@ -228,6 +239,34 @@ describe("automatic capture", () => {
     await capture(impl);
     expect(prompts.length).toBe(failed + 1);
     expect(prompts.at(-1)).toContain("I live in Lisbon.");
+  }));
+
+  it("writes what the gatekeeper read for the pass into the chat, before the action",
+      () => withCapture(async (impl, account) => {
+    say(impl, "I live in Lisbon.");
+    say(impl, "Plan a week of dinners.");
+    provider(() => JSON.stringify([item("city", "I live in Lisbon.")]));
+    // As the Context gatekeeper does for a key the memory already holds.
+    account.propose = async queue => {
+      await queue.authorizeObservation(READ);
+      await queue.submitAction(1, SAVE);
+    };
+
+    await capture(impl);
+    expect(actionRows(impl).map(record => record?.type)).toEqual(["observation", "action"]);
+  }));
+
+  it("does not ask again about messages whose proposal the gatekeeper refused",
+      () => withCapture(async (impl, account) => {
+    say(impl, "I live in Lisbon.");
+    say(impl, "Plan a week of dinners.");
+    let prompts = provider(() => JSON.stringify([item("city", "I live in Lisbon.")]));
+    account.propose = async () => { throw new Error("Memory is full."); };
+
+    await expect(capture(impl)).resolves.toBeUndefined();
+    await capture(impl);
+    expect(prompts).toHaveLength(1);
+    expect(actionRows(impl)).toEqual([]);
   }));
 
   it("is waited for by the person's turn, which ends with the action in the chat",

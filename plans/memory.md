@@ -125,8 +125,10 @@ One predicate decides both. It passes only if all of these hold:
 
 - the caller is `agent`, or `user` (a slash command the person typed);
 - the caller's chat, when it has one, is not an agent run and has no `spawnerConfig`;
-- for an `agent` caller, the chat's running turn is not `callbackInitiated`;
-- `computeEffectiveAccess()` is empty and there is no live share link.
+- for an `agent` caller, the chat's running turn is not `callbackInitiated`, and a session the
+  agent's code opened acts only while that code runs;
+- `SharingManager.isShared()` is false (no collaborator with effective access, no live share
+  link) and no other person has a session open.
 
 An observation also needs a chat to mark, so a `user` caller with no `chatId` is refused a read
 and allowed an action.
@@ -140,8 +142,7 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 
 ### Sharing (`sharing.ts`, `overseer.ts`, `api.ts`, `ShareModal.tsx`)
 
-- Storage: `ownerPrivateData: singleton<"held" | "disclosed" | undefined>` and the last
-  disclosure, `{by, at}`.
+- Storage: `ownerPrivateData: singleton<"held" | "disclosed" | undefined>`.
 - `held` is set by a marked chat. `Overseer.discloseOwnerPrivateData()` (owner only) moves `held`
   to `disclosed`. A later mark moves it back to `held`; that needs an unshared workspace, so no
   `build` collaborator exists then.

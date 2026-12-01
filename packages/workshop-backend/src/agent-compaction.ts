@@ -329,8 +329,9 @@ function formatEarlierToolCall(call: AiToolCall): string {
  * `compactedTo` that holds what someone said, named by its sequence and its speaker. Those are a
  * person's or a gadget's message, an agent step with its tool calls and the results the log
  * stores, and a call delivered to the agent. Every other record is left out, code changes and
- * "memory" among them, so the files hold neither the chat's code nor the person's Memory. A file
- * is rendered from its record alone, so the same record always gives the same bytes.
+ * "memory" among them, so the files hold no file a tool wrote and no Memory list. A stored
+ * result or a reply can still quote either. A file is rendered from its record alone, so the
+ * same record always gives the same bytes.
  */
 export function earlierMessageFiles(
     messages: AiChatMessage[], compactedTo: number): Map<string, string> {

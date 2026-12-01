@@ -817,9 +817,9 @@ export type CompactionCheckpoint = {
    * A git commit whose files are the messages before the boundary, one per message (see
    * earlierMessageFiles in agent-compaction.ts). Its parent is the commit of the checkpoint
    * before this one, whose files it keeps, so the newest checkpoint's commit holds them all. The
-   * agent's readFile and grep read it under EARLIER_MESSAGES_BINDING_NAME. The files hold what
-   * was said and none of the chat's code, so a revert's refold leaves the commit as it is. Absent
-   * on checkpoints written before this field existed.
+   * agent's readFile and grep read it under EARLIER_MESSAGES_BINDING_NAME. The files record what
+   * was said and returned at the time, so a revert's refold leaves the commit as it is, results
+   * the revert made stale included. Absent on checkpoints written before this field existed.
    */
   earlierMessagesCommit?: string;
 
@@ -1511,9 +1511,6 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // granted "build" (enforced by SharingManager). Never absent again: deleting the chat or
       // the connection leaves the data in the action log.
       ownerPrivateData: <"held" | "disclosed" | undefined>undefined,
-
-      // Who last moved ownerPrivateData from "held" to "disclosed", and when.
-      ownerPrivateDisclosure: <{by: AiChatAuthorInfo, at: Date} | undefined>undefined,
 
       // A random string, created on the workspace's first agent turn, that leads the
       // project-specific part of the agent's system prompt, so nobody without that prompt can

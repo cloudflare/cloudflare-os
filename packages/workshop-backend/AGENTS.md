@@ -77,10 +77,11 @@ is asked to leave Memory out.
 **Earlier messages.** Each compaction writes the `message` and `agentCallback` rows it
 summarizes as files (`earlierMessageFiles`) in a git commit on top of the previous checkpoint's,
 and names it in `CompactionCheckpoint.earlierMessagesCommit`. `readFile` and `grep` read that
-commit when `workpiece` is `EARLIER_MESSAGES`, a name `validateBindingName` refuses, so no
-binding has it and no other tool resolves it. The files hold no `memory` rows and no file
-content from `writeFile` or `editFile`, so a revert's refold leaves the commit alone. A read of
-them replays from its stamped blob and a search from its recorded output, and a revert elides
+commit when `workpiece` is `EARLIER_MESSAGES`, a name no new chat binding can take
+(`isNameInScope`) and no other tool resolves. The files hold no `memory` rows and no file
+content from `writeFile` or `editFile`. They do hold each tool call's stored result, so a search
+result from before a revert stays in them, and a revert's refold leaves the commit alone. A read
+of them replays from its stamped blob and a search from its recorded output, and a revert elides
 neither. The `<prior_conversation>` note names the files; on the Anthropic native path, where
 the block replaces that message, the summary is asked to end with the same sentence.
 
@@ -92,8 +93,11 @@ chat has a `memory` message with a revision, the rule allows the turn, the turn 
 chat's newest `memory` message to the owner's quick model, drops any item whose quote is not in
 the messages (`parseMemoryCapture`), and calls `proposeAgentMemory`. Unlike title generation, its
 request uses the turn's gateway routing and is added to the chat's prompt tokens and cost. A
-failed pass is logged and leaves `through` unchanged. `memoryCapture` is set when the chat's
-first `memory` message is written, so a chat with none is never scanned.
+pass whose model request fails is logged and leaves `through` unchanged. One whose proposal the
+gatekeeper refuses (a full memory, say) moves `through` on, so the same messages are not billed
+again every turn. The pass writes the records of what the gatekeeper read and submitted into the
+chat. `memoryCapture` is set when the chat's first `memory` message is written, so a chat with
+none is never scanned.
 
 **Slash commands.** A provider's `invoke` gets a `SlashCommandAuthorizer`, which can submit
 actions and cannot bind a hook. `#commitPreparedChatMessage` writes the actions after the

@@ -315,7 +315,7 @@ describe("agent memory across a compaction", () => {
     account.revision = "rev-2";
     account.entries = [DOG, CITY, TEA];
     say(impl, "What do I drink?");
-    await impl.recordAgentMemory(CHAT, AGENT, BINDING, "rev-2");
+    await impl.recordAgentMemory(CHAT, AGENT, BINDING);
     await compact(impl, "They said hello.");
     let reads = account.reads;
 

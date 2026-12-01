@@ -505,4 +505,12 @@ describe("autoApprovalRule", () => {
     storage.containsRestrictedData.put(true);
     expect(autoApprovalRule(storage, AMBIENT, eligibleDescription(), OWNER)).toBeUndefined();
   });
+
+  it("never applies an action on the owner's private data under a workspace rule", () => {
+    let storage = makeStorage();
+    enableRule(storage);
+    // Any builder can set a workspace rule, and only the owner may approve such an action.
+    expect(autoApprovalRule(storage, GK, eligibleDescription({ ownerPrivate: true })))
+        .toBeUndefined();
+  });
 });

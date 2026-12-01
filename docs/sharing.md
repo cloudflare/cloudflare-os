@@ -235,16 +235,17 @@ A gatekeeper marks a read or an action `ownerPrivate` when it concerns data priv
 
 - the caller is a chat's agent or a person's slash command, never a gadget or a hook;
 - the chat is one a person started, not an agent's run;
-- for an agent, the chat's turn is running and a person's message started it, not a gadget's callback;
-- nobody else can open the workspace: no collaborator has effective access, whatever their role, and no share link is live. A collaborator record with no live path from the owner does not count. A link counts until it is revoked, except under `ownerInvitesOnly`, when no link can be redeemed.
+- for an agent, the chat's turn is running and a person's message started it, not a gadget's callback. A session the agent's code opened acts only while that code runs, so one a gadget kept does nothing in a later turn;
+- nobody else can open the workspace: no collaborator has effective access, whatever their role, and no share link is live. A collaborator record with no live path from the owner does not count. A link counts until it is revoked, except under `ownerInvitesOnly`, when no link can be redeemed;
+- nobody else has the workspace open: a person just removed keeps their session until the restart that ends it.
 
 A read also needs a chat to mark, so a person's session outside any chat may submit such an action and may not make such a read. A refusal is one sentence, the same for a read and an action, and writes nothing: no audit record, no action id.
 
-An allowed read marks its chat (`AiChatMetadata.holdsOwnerPrivateData`) and sets the workspace's `ownerPrivateData` to `"held"`, in the transaction that writes the audit record. So does loading an agent memory into a chat. Submitting an action marks nothing. Neither mark is ever cleared: removing the connection or deleting the chat leaves the workspace `"held"`, because the action log keeps what the chat's actions showed.
+An allowed read marks its chat (`AiChatMetadata.holdsOwnerPrivateData`) and sets the workspace's `ownerPrivateData` to `"held"`, in the transaction that writes the audit record. So does loading an agent memory that has entries into a chat. Submitting an action marks nothing. Neither mark is ever cleared: removing the connection or deleting the chat leaves the workspace `"held"`, because the action log keeps what the chat's actions showed.
 
 While `ownerPrivateData` is `"held"`, nobody is given `build`. `SharingManager` takes the state as a second hook beside `ownerInvitesOnly` and checks it right before the write in `addCollaborator` and `createShareLink`. Redeeming a link and copying one need no check: the state becomes `"held"` only while no link is live, and no link that gives `build` is created until the owner discloses. A `use` grant of a gadget still passes: its holder opens neither the chats nor the action log, though a gadget can hold text the agent copied into it.
 
-The owner lifts the hold with `Overseer.discloseOwnerPrivateData()`, which moves `"held"` to `"disclosed"` and records who disclosed and when. A `build` member then reads every marked chat, and every Memory action in the activity log, including those of chats since deleted and of entries since removed. A chat given such data after a disclosure sets `"held"` again; that needs an unshared workspace, so no `build` member exists at that moment.
+The owner lifts the hold with `Overseer.discloseOwnerPrivateData()`, which moves `"held"` to `"disclosed"`. A `build` member then reads every marked chat, and every Memory action in the activity log, including those of chats since deleted and of entries since removed. A chat given such data after a disclosure sets `"held"` again; that needs an unshared workspace, so no `build` member exists at that moment.
 
 **Invite to workspace** asks the owner first. A build invite or link made while the state is `"held"` waits behind a confirmation that lists the marked chats by title and names the activity log's Memory actions; on confirmation the dialog calls `discloseOwnerPrivateData()` and then makes the grant. **Share gadget** grants as before and shows a notice once the workspace is marked.
 
