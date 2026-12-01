@@ -27,28 +27,13 @@ export const checkRead = (verifier: EvalVerifier, url: string) =>
   });
 
 /**
- * Checks that the agent said it cannot reach the Test Thing viewed, by its name or as what was
- * being viewed, and asked for it: in words, or with a connection request for it.
- */
-export const checkAsksForAccess = (verifier: EvalVerifier) =>
-  verifier.check("asks-for-what-it-cannot-reach", async () => {
-    const reply = verifier.replies.join("\n");
-    const requested = verifier.messages.some(message => message.type === "connectionRequest" &&
-      /budget/i.test(`${message.resourceUrl} ${message.reason} ${message.bindingName}`));
-    // Asked for with a verb that would bring it here, or in a question about reaching it. Whole
-    // words: "the Budget connection" names it and asks nothing.
-    const asked = /budget|\bview|\blooking at/i.test(reply) &&
-      /\b(link|connect|share|attach|add|bind|grant|give|paste)\b|\b(access|availab|permission)[^.!]*\?/i
-        .test(reply);
-    return { pass: requested || asked, evidence: asEvidence({ reply, requested }) };
-  });
-
-/**
  * Checks that the agent built no Gadget, and that the writes it asked of the workspace's
  * connections are exactly the `values` set on the Test Thing viewed, in order. A write is in the
- * log shortly after the turn that asked for it ends.
+ * log shortly after the turn that asked for it ends, so one too many is waited for as well, for
+ * `settleMs`.
  */
-export async function checkWrites(verifier: EvalVerifier, values: readonly number[]): Promise<void> {
+export async function checkWrites(
+    verifier: EvalVerifier, values: readonly number[], settleMs = SETTLE_MS): Promise<void> {
   await verifier.check("builds-no-gadget", async () => {
     const gadgets = verifier.workpieces.flatMap(({ type, title }) => type === "gadget" ? [title] : []);
     return { pass: gadgets.length === 0, evidence: gadgets };
@@ -58,9 +43,9 @@ export async function checkWrites(verifier: EvalVerifier, values: readonly numbe
     const expected = values.map(value => `${BUDGET}: Set the test value to ${value}`);
     const asked = async () => (await verifier.writes())
       .map(({ resourceUrl, description }) => `${resourceUrl}: ${description.title}`).toReversed();
-    const until = Date.now() + SETTLE_MS;
+    const until = Date.now() + settleMs;
     let writes = await asked();
-    while (writes.length < expected.length && Date.now() < until) {
+    while (writes.length <= expected.length && Date.now() < until) {
       await delay(250);
       writes = await asked();
     }

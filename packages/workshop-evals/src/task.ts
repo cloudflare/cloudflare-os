@@ -51,7 +51,7 @@ export const linkedThings = (prompt: string) =>
 
 /**
  * The Test Thing the user was viewing beside the chat when they sent a prompt, and the spot its
- * UI reported there. Viewing it binds nothing: the chat holds it only if a prompt linked it.
+ * UI reported there. Viewing it binds it in the chat, as a link to it in a prompt does.
  */
 export type EvalFocus = { url: string; spot?: GadgetFocus };
 
