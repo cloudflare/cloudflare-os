@@ -287,9 +287,14 @@ const REPLACED_BY_OTHER =
   "That file's content is now neither what it held when this was queued nor this upload, so " +
   "whether this replacement was made cannot be told. Check the file's version history.";
 
-/** Said when Drive does not answer that a converted upload became the type it was to become. */
+/**
+ * Said when Drive does not answer that a converted upload became the type it was to become: it
+ * made a file all the same, found wherever it is now, so where is not said.
+ */
 const NOT_CONVERTED =
-  "Google Drive did not confirm that this upload was converted into the type asked for";
+  "Google Drive made a file from this upload but did not confirm that it was converted into the " +
+  "type asked for. Check Drive for that file, and remove it if it is not wanted, before uploading " +
+  "this again.";
 
 /** What Drive refuses an upload for, and what the approver is told. */
 const UPLOAD_REFUSALS: readonly RefusalRow[] = [

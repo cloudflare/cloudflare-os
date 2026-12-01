@@ -46,7 +46,9 @@ const NO_CHECKSUM =
   "Google Drive reports no content checksum for the file of that name in that folder, so its " +
   "content cannot be replaced here. Upload it under another name.";
 const NOT_CONVERTED =
-  "Google Drive did not confirm that this upload was converted into the type asked for";
+  "Google Drive made a file from this upload but did not confirm that it was converted into the " +
+  "type asked for. Check Drive for that file, and remove it if it is not wanted, before uploading " +
+  "this again.";
 const NO_FOLDER = "That folder is no longer in this connection's scope, so nothing was uploaded.";
 const FOLDER_IN_TRASH = "That folder is in the trash, so nothing was uploaded into it.";
 const CANNOT_UPLOAD = "The connected account can no longer add files to that folder.";
