@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import {
-  AppWindowIcon, DashboardCircleIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon, Search01Icon,
-  Settings01Icon,
+  AppWindowIcon, ArrowLeftRightIcon, DashboardCircleIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
+  Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Avatar, Button, DropdownMenu, Markdown, useNarrowScreen } from '@gadgets/ui'
@@ -86,6 +86,11 @@ export type SidebarProps = {
   settingsPage?: { current: boolean; onOpen: () => void }
   /** Signs the user out: the user's own menu has it after the settings, when given. */
   onSignOut?: () => void
+  /**
+   * Goes back to the old UI in this browser: the user's own menu has it before signing out, when
+   * given, as it is where the old UI's own menu chose this one.
+   */
+  onUseClassicDesign?: () => void
   /** Opens search, as ⌘K (Ctrl K) does anywhere. */
   onSearch?: () => void
   /** Drawn as a rail one button wide: the same buttons in a column, and each workspace's icon. */
@@ -199,6 +204,7 @@ export const Sidebar = ({
   connectionsPage,
   settingsPage,
   onSignOut,
+  onUseClassicDesign,
   onSearch,
   collapsed = false,
   layout = 'rows',
@@ -273,6 +279,7 @@ export const Sidebar = ({
       popupClassName="w-56 max-w-(--available-width)"
     >
       <DropdownMenu.Item icon={Settings01Icon} onSelect={settingsPage?.onOpen}>Settings</DropdownMenu.Item>
+      {onUseClassicDesign && <DropdownMenu.Item icon={ArrowLeftRightIcon} onSelect={onUseClassicDesign}>Use the classic design</DropdownMenu.Item>}
       {onSignOut && <DropdownMenu.Item icon={Logout05Icon} onSelect={onSignOut}>Sign out</DropdownMenu.Item>}
     </DropdownMenu>
   )

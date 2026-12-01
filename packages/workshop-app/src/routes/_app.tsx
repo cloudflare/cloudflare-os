@@ -29,7 +29,7 @@ import { signOut } from '@/rpc/signOut'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { FeatureFlagsProvider } from '@/rpc/FeatureFlagsProvider'
 import { RpcGate } from '@/rpc/RpcGate'
-import { useClassicUiFallback } from '@/rpc/useClassicUiFallback'
+import { hasNextUiCookie, switchToClassicUi, useClassicUiFallback } from '@/rpc/useClassicUiFallback'
 import { useServerConfig } from '@/rpc/serverConfig'
 import { sharedConnection } from '@/rpc/sharedConnection'
 import { useIsAdmin } from '@/settings/admin/useIsAdmin'
@@ -555,6 +555,9 @@ const AppFrame = () => {
       }}
       settingsPage={{ current: inSettings, onOpen: openSettingsPage }}
       onSignOut={signOut}
+      // Only where this page was served for the cookie the old UI's menu sets: where this app is all
+      // a host serves (the dev server), clearing it would only reload this app.
+      onUseClassicDesign={hasNextUiCookie(document.cookie) ? switchToClassicUi : undefined}
       onSearch={() => {
         leaveSidebar()
         setSearching(true)
