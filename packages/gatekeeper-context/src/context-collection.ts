@@ -2,7 +2,7 @@
 // update the domain registry; grant changes update the grantee's library.
 
 import { DurableObject } from "cloudflare:workers";
-import { createTypedStorage, collection } from "@gadgets/typed-storage";
+import { createTypedStorage, collection, singleton } from "@gadgets/typed-storage";
 import {
   ContextCollectionContent, ContextCollectionMember, ContextCollectionMetadata,
   ContextCollectionRole, ContextCollectionSharing, ContextCollectionVisibility,
@@ -16,6 +16,10 @@ import {
 } from "./collection-access.js";
 import { metadataToSummary } from "./collection-kv.js";
 import { domainName } from "./domain.js";
+import {
+  memoryFits, type MemoryChange, type MemoryEntry, type MemoryExpectation,
+  type MemoryWriteResult,
+} from "./memory.js";
 import {
   gitBlobHash, readArtifactRepoDocuments, type ArtifactContextDocument,
 } from "./artifact-sync.js";
@@ -111,6 +115,10 @@ type ContextRecord = {
   // Git-backed collections: the blob hash of `body`, so a sync skips files whose hash is unchanged.
   // Records synced before it was kept have none until the next sync works it out from `body`.
   gitBlobHash?: string;
+  // Memory entries only (see the Memory section of the collection): the version of the entry this
+  // is, and the action that wrote it, if one did.
+  revision?: number;
+  writtenBy?: string;
 };
 
 function contextRecord(document: ContextDocument): ContextRecord & { body: Uint8Array } {
@@ -152,6 +160,22 @@ type GitTokenIssuerRecord = {
   accountId: string;
 };
 
+// Held by the one collection that is its owner's Memory (see the Memory section).
+type MemoryCollectionState = {
+  // The library's Memory generation when the collection was created.
+  generation: string;
+  // Names the list's state. A new UUID with every change, so it never repeats, here or in a
+  // collection that later replaces this one.
+  revision: string;
+  // The revision the next entry written takes. Never reused, so a revision names one version. It
+  // starts at the time the collection was created, so a collection that replaces an earlier one
+  // reuses none of that one's either: the Memory page names a version by key and revision alone.
+  nextEntryRevision: number;
+};
+
+// Memory entries are plain text whatever their keys look like.
+const MEMORY_CONTENT_TYPE = "text/plain";
+
 // Bump when grants need rebuilding from older storage.
 const ACL_VERSION = 1;
 
@@ -172,6 +196,8 @@ function makeContextCollectionStorage(storage: DurableObjectStorage) {
       // Git-backed collections: files a sync has read, held until every file of its commit has been
       // read and they replace `documents` together. A sync that stops part way keeps what it read.
       gitStaged: collection<ArtifactContextDocument>()({ primaryKey: "path" }),
+      // Memory only: the actions applied here, by operation ID, so one applied twice writes once.
+      memoryOperations: collection<{ id: string }>()({ primaryKey: "id" }),
     },
     singletons: {
       // Sharing domain for cross-DO references.
@@ -202,6 +228,9 @@ function makeContextCollectionStorage(storage: DurableObjectStorage) {
         content: { source: "web" },
       },
       skillIndexVersion: 0,
+      // Set from the first write of a collection that is an account's Memory, which makes it
+      // guarded: see #guarded().
+      memory: singleton<MemoryCollectionState | null>(null),
     },
   });
 }
@@ -336,11 +365,15 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
     let meta = this.storage.metadata.get();
     let grants = [...this.storage.grants.list()];
     let everyoneCanView = this.storage.everyoneCanView.get();
-    let role = meta.visibility === "private"
+    // A guarded collection keeps its owner's grant so that it never reads as memberless, but the
+    // grant is no role: nobody has standing on the collection through the library API.
+    let guarded = this.#guarded();
+    let role = meta.visibility === "private" && !guarded
       ? grants.find(grant => grant.accountId === accountId)?.role ?? null
       : null;
     return {
       exists: !!meta.id && !this.storage.deletionPending.get(),
+      guarded,
       visibility: meta.visibility,
       role,
       everyoneCanView,
@@ -427,7 +460,10 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
 
   async setMemberRole(actorId: string, memberId: string, role: ContextCollectionRole): Promise<void> {
     await this.#serializeAccessChange(async () => {
-      if (!this.storage.grants.get(memberId)) throw new Error("That person no longer has access.");
+      // (A guarded collection answers as one that does not exist, which has no members.)
+      if (this.#guarded() || !this.storage.grants.get(memberId)) {
+        throw new Error("That person no longer has access.");
+      }
       this.#authorizeGrantChange(actorId, memberId, role);
       this.#putGrant(memberId, role);
       // On every change, so repeating a demotion retries a failed revocation.
@@ -479,8 +515,8 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
    */
   async removeAccount(accountId: string): Promise<void> {
     await this.#serializeAccessChange(async () => {
-      // A pending deletion already owns its retry alarm.
-      if (this.storage.deletionPending.get()) return;
+      // A pending deletion already owns its retry alarm, and Memory is deleted by its library.
+      if (this.storage.deletionPending.get() || this.#guarded()) return;
       this.#ensureGrants();
       if (this.storage.grants.get(accountId)) this.storage.grants.delete(accountId);
       // The alarm owns failed credential cleanup once the account is gone.
@@ -699,7 +735,7 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
   }
 
   listAgentSkills(): SkillIndexEntry[] {
-    if (this.storage.deletionPending.get()) return [];
+    if (this.#withholdsContent()) return [];
     if (this.#isGitBased()) this.#startBackgroundArtifactRefresh();
     this.#ensureSkillIndex();
     return [...this.storage.skillIndex.list()];
@@ -711,6 +747,7 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
     icon?: string;
     branch?: string;
   }): Promise<void> {
+    if (this.#guarded()) throw new Error(NOT_FOUND);
     let meta = this.getMetadata();
     let changed = false;
 
@@ -740,13 +777,14 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
   // --- Document CRUD ---
 
   #assertWebWritable(): void {
+    if (this.#guarded()) throw new Error(NOT_FOUND);
     if (this.#isGitBased()) {
       throw new Error("Git-based collections are read-only. All changes must be made through git.");
     }
   }
 
   async listContextDocuments(prefix?: string): Promise<ContextDocumentSummary[]> {
-    if (this.storage.deletionPending.get()) return [];
+    if (this.#withholdsContent()) return [];
     // Trigger git mirror revalidation in the background on reads.
     if (this.#isGitBased()) this.#startBackgroundArtifactRefresh();
     let options = prefix ? { prefix } : undefined;
@@ -769,7 +807,7 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
 
   /** Lenient read: bad/missing paths return null, not RPC errors. Mutations validate paths. */
   async getContextDocument(path: string): Promise<ContextDocument | null> {
-    if (this.storage.deletionPending.get()) return null;
+    if (this.#withholdsContent()) return null;
     // Trigger git mirror revalidation in the background on reads.
     if (this.#isGitBased()) this.#startBackgroundArtifactRefresh();
 
@@ -825,6 +863,7 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
   async createContextSkill(
       path: string,
       doc: { description: string; body: string; contentType?: string }): Promise<void> {
+    if (this.#guarded()) throw new Error(NOT_FOUND);
     if (!isSkillManifestPath(path)) throw new Error("Skill manifest filename must be SKILL.md.");
     parseSkillManifest(path, doc.body);
     let directory = dirName(path);
@@ -1118,7 +1157,9 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
     return this.#serializeAccessChange(async () => {
       let meta = this.getMetadata();
       // A deletion in progress has not yet removed the repo, but its tokens would not outlive it.
-      if (!this.getAccess(issuerId).exists) throw new Error(NOT_FOUND);
+      // A guarded collection is never mirrored.
+      let access = this.getAccess(issuerId);
+      if (!access.exists || access.guarded) throw new Error(NOT_FOUND);
       if (meta.content.source !== "git") throw new Error("Collection is not git-based.");
       // Public collections are checked by the caller, which knows whether the issuer is an admin.
       if (meta.visibility === "private" && !this.#canEdit(issuerId)) {
@@ -1363,7 +1404,7 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
 
   /** Linear scan over one collection. Replace with an index if collection size makes it matter. */
   async search(query: string, limit: number = 20): Promise<{ path: string; name: string; description: string; snippet?: string; score: number }[]> {
-    if (this.storage.deletionPending.get()) return [];
+    if (this.#withholdsContent()) return [];
     if (this.#isGitBased()) this.#startBackgroundArtifactRefresh();
 
     let tokens = query.toLowerCase().split(/\s+/).filter(t => t.length > 0);
@@ -1406,6 +1447,147 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
     return results.slice(0, limit);
   }
 
+  // --- Memory ---
+  //
+  // A collection that holds Memory state is an account's Memory (memory.ts), one document per
+  // entry. It is guarded: the library API answers for it as for a collection that does not exist,
+  // every method that could widen or mirror access refuses it, and its entries leave only through
+  // the methods below. Each of those names the owner's account and the generation the collection
+  // was created under, and does nothing for any other.
+
+  #guarded(): boolean {
+    return this.storage.memory.get() !== null;
+  }
+
+  // Content reads answer as for a missing collection once deletion has begun, and always for a
+  // guarded collection.
+  #withholdsContent(): boolean {
+    return this.storage.deletionPending.get() || this.#guarded();
+  }
+
+  #memoryOf(accountId: string, generation: string): MemoryCollectionState | null {
+    let memory = this.storage.memory.get();
+    let owned = memory && memory.generation === generation
+      && this.storage.ownerAccountId.get() === accountId && !this.storage.deletionPending.get();
+    return owned ? memory : null;
+  }
+
+  /** Create `accountId`'s Memory: private, web-sourced, owned by it, and guarded from the first write. */
+  async initializeMemory(
+      id: string, sharingDomain: string, accountId: string, generation: string): Promise<void> {
+    if (this.getMetadata().id) throw new Error("Collection already exists.");
+    let now = new Date();
+    this.storage.memory.put({
+      generation, revision: crypto.randomUUID(), nextEntryRevision: now.valueOf(),
+    });
+    await this.initialize({
+      id, title: "Memory", description: "", visibility: "private",
+      created: now, lastUpdated: now, documentCount: 0, content: { source: "web" },
+    }, sharingDomain, accountId);
+  }
+
+  #memoryEntries(): MemoryEntry[] {
+    return Array.from(this.storage.documents.list(), (record): MemoryEntry => ({
+      key: record.path,
+      text: decodeStoredContextBody(record.contentType, record.body),
+      updated: record.lastUpdated,
+      // Every entry is written with one; 0 names no version, so nothing could expect it.
+      revision: record.revision ?? 0,
+      ...(record.writtenBy === undefined ? {} : { writtenBy: record.writtenBy }),
+    })).toSorted((left, right) =>
+      left.updated.valueOf() - right.updated.valueOf() || left.key.localeCompare(right.key));
+  }
+
+  /** The list and the revision naming its state, or null if this is not that account's Memory. */
+  readMemory(accountId: string, generation: string):
+      { revision: string; entries: MemoryEntry[] } | null {
+    let memory = this.#memoryOf(accountId, generation);
+    return memory && { revision: memory.revision, entries: this.#memoryEntries() };
+  }
+
+  /**
+   * Apply `change` in one transaction, or nothing. An action's change records its operation ID
+   * with its writes, so applying it again answers "applied" without comparing revisions its own
+   * write has since replaced.
+   */
+  writeMemory(accountId: string, generation: string, change: MemoryChange): MemoryWriteResult {
+    let memory = this.#memoryOf(accountId, generation);
+    if (!memory) return { outcome: "gone" };
+    let { operationId } = change;
+    if (operationId !== undefined && this.storage.memoryOperations.get(operationId)) {
+      return { outcome: "applied" };
+    }
+
+    // Decided against the whole list before anything is written.
+    let entries = new Map(this.#memoryEntries().map(entry => [entry.key, entry]));
+    let isExpected = (key: string, { revision, orWrittenBy }: MemoryExpectation) => {
+      let current = entries.get(key);
+      return (current?.revision ?? null) === revision
+        || (current?.writtenBy !== undefined && orWrittenBy?.includes(current.writtenBy) === true);
+    };
+    let removed: string[] = [];
+    for (let { key, expected } of change.removes) {
+      // Already gone, which is all a removal asks for.
+      if (!entries.has(key)) continue;
+      if (!isExpected(key, expected)) return { outcome: "stale" };
+      entries.delete(key);
+      removed.push(key);
+    }
+    let now = new Date();
+    let nextEntryRevision = memory.nextEntryRevision;
+    let written: MemoryEntry[] = [];
+    for (let { key, text, expected } of change.saves) {
+      if (!isExpected(key, expected)) return { outcome: "stale" };
+      if (entries.get(key)?.text === text) continue;
+      let entry: MemoryEntry = {
+        key, text, updated: now, revision: nextEntryRevision++,
+        ...(operationId === undefined ? {} : { writtenBy: operationId }),
+      };
+      entries.set(key, entry);
+      written.push(entry);
+    }
+    let length = 0;
+    for (let entry of entries.values()) length += entry.text.length;
+    if (written.length > 0 && !memoryFits(entries.size, length)) return { outcome: "full" };
+
+    this.storage.transaction(() => {
+      for (let key of removed) this.#deleteDocument(key);
+      for (let { key, text, updated, revision, writtenBy } of written) {
+        this.#putDocument({
+          ...contextRecord({
+            path: key, name: key, description: "", contentType: MEMORY_CONTENT_TYPE, body: text,
+            lastUpdated: updated,
+          }),
+          revision,
+          ...(writtenBy === undefined ? {} : { writtenBy }),
+        });
+      }
+      if (operationId !== undefined) this.storage.memoryOperations.put({ id: operationId });
+      if (removed.length === 0 && written.length === 0) return;
+      this.storage.memory.put({ ...memory, revision: crypto.randomUUID(), nextEntryRevision });
+      let meta = this.getMetadata();
+      meta.documentCount = entries.size;
+      meta.lastUpdated = now;
+      this.storage.metadata.put(meta);
+    });
+    return { outcome: "applied" };
+  }
+
+  /**
+   * Delete this account's Memory. Its library calls this, since a guarded collection has no
+   * delete permission to check. A collection already deleted, or never created, is left alone.
+   */
+  deleteMemory(accountId: string, generation: string): Promise<void> {
+    return this.#serializeAccessChange(async () => {
+      let memory = this.storage.memory.get();
+      if (!memory) return;
+      if (memory.generation !== generation || this.storage.ownerAccountId.get() !== accountId) {
+        throw new Error(NOT_FOUND);
+      }
+      await this.#deleteSelf();
+    });
+  }
+
   // --- Deletion ---
 
   /** Delete only if the actor may still do so when queued grant changes have finished. */
@@ -1429,7 +1611,8 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
     if (id) {
       if (meta.visibility === "public") {
         await this.#registry().removePublic(this.#domain(), id);
-      } else {
+      } else if (!this.#guarded()) {
+        // (A guarded collection is in no library's index.)
         await this.#library(this.storage.ownerAccountId.get()).removeOwnedCollection(id);
         // Best-effort: listings already drop entries for a deleted collection.
         await Promise.all([...this.storage.grants.list()].map(grant =>

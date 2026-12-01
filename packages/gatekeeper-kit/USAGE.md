@@ -1034,6 +1034,12 @@ An existing `ObservationGate` converts a read with
 it prepares no legacy state, exclusions, or fences. New code needs no gate: its constructor demands
 one of the legacy strategies below, and the typed helper above does the same job.
 
+A read of data private to the workspace's owner uses `{ kind: "ownerPrivate" }`, which sets
+`ObservationDescription.ownerPrivate` and nothing else. The Workshop authorizes such a read only
+while nobody else can open the workspace and admits a builder later only once the owner
+discloses, so the read names no subresource and prepares no observer state. An action definition
+declares the same with `ownerPrivate: true`.
+
 ### Choosing reporting and verification strategies
 
 There is one new-authoring protocol, but several **strategies for choosing requirements and checks**.
