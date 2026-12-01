@@ -192,6 +192,8 @@ class AdminUserViewImpl extends RpcTarget implements AdminUserView {
           autoProvisioned: record.autoProvisioned === true,
           credentialExpiresAt: record.credentialExpiresAt,
           credentialsExpired: record.credentialsExpired === true,
+          ...(record.autoApprovedActionKinds?.length
+              ? {autoApprovedActionKinds: record.autoApprovedActionKinds} : {}),
         })));
   }
 

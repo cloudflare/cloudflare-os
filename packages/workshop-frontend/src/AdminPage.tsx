@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, type ChangeEvent } from 'react'
 import { RpcStub } from 'capnweb'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { Switch, Textarea, Input, Button, Tabs, Loader, useKumoToastManager } from '@cloudflare/kumo'
-import { Eye, Hexagon, MagnifyingGlass, ShieldWarning, UserPlus } from '@phosphor-icons/react'
+import { Eye, Hexagon, Lightning, MagnifyingGlass, ShieldWarning, UserPlus } from '@phosphor-icons/react'
 import { useAuthenticatedApi } from './AuthContext'
 import { AdminApi, AdminFormat, AdminResourceVendor, AdminSettingsView, AmbientGatekeeperMode, DeploymentUpdateStatus, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_ANNOUNCEMENT_LENGTH, MAX_SITE_NAME_LENGTH, DEFAULT_SITE_NAME, BannerColor, BANNER_COLORS, DEFAULT_BANNER_COLOR } from '@gadgets/workshop-shared/api'
 import { applyAccentColor, DEFAULT_ACCENT_COLOR } from './theme'
@@ -98,6 +98,10 @@ export default function AdminPage() {
   const [snapshotSharingEnabled, setSnapshotSharingEnabled] = useState(true)
   const [savingSnapshotSharing, setSavingSnapshotSharing] = useState(false)
 
+  // Whether people's auto-approval rules for always-available connections apply.
+  const [accountAutoApproval, setAccountAutoApproval] = useState(true)
+  const [savingAccountAutoApproval, setSavingAccountAutoApproval] = useState(false)
+
   // Gatekeeper resource config, and the set of resource keys ("vendorId\u0000urlPattern") busy toggling.
   const [resourceVendors, setResourceVendors] = useState<AdminResourceVendor[]>([])
   const [resourceBusy, setResourceBusy] = useState<Set<string>>(new Set())
@@ -146,6 +150,7 @@ export default function AdminPage() {
     setSignupsEnabled(view.signupsEnabled)
     setUserSearchEnabled(view.userSearchEnabled)
     setSnapshotSharingEnabled(view.snapshotSharingEnabled)
+    setAccountAutoApproval(view.accountAutoApproval)
     setSavedSiteName(view.siteName)
     setSiteNameDraft(view.siteName)
     setSiteLogoUrl(view.siteLogo?.url ?? null)
@@ -400,6 +405,21 @@ export default function AdminPage() {
     }
   }
 
+  const handleAccountAutoApprovalToggle = async (enabled: boolean) => {
+    if (!admin) return
+    setSavingAccountAutoApproval(true)
+    setAccountAutoApproval(enabled) // optimistic
+    try {
+      await admin.api.setAccountAutoApproval(enabled)
+    } catch (err) {
+      setAccountAutoApproval(!enabled) // revert
+      const message = err instanceof Error ? err.message : 'Update failed'
+      toasts.add({ title: message, variant: 'error' })
+    } finally {
+      setSavingAccountAutoApproval(false)
+    }
+  }
+
   const handleSaveSiteName = async () => {
     if (!admin) return
     setSavingSiteName(true)
@@ -633,6 +653,32 @@ export default function AdminPage() {
                 checked={snapshotSharingEnabled}
                 disabled={savingSnapshotSharing}
                 onCheckedChange={handleSnapshotSharingToggle}
+              />
+            </div>
+          </div>
+
+          <div className="bg-kumo-elevated border border-kumo-line rounded-xl p-6">
+            <div className="flex items-center gap-4">
+              <div className="w-9 h-9 rounded-lg flex-shrink-0 flex items-center justify-center bg-kumo-tint">
+                <Lightning size={18} className="text-kumo-subtle" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h2 className="text-lg font-semibold text-kumo-strong">
+                  Allow automatic approval for always-available connections
+                </h2>
+                <p className="text-sm text-kumo-subtle mt-0.5">
+                  Let each person choose actions that their always-available connections may
+                  apply without asking, such as saving to Memory. A person&rsquo;s choice applies
+                  in every workspace they own. When off, their choices are kept, and each of
+                  these actions waits for the person to approve it, including ones already
+                  waiting.
+                </p>
+              </div>
+              <Switch
+                aria-label="Allow automatic approval for always-available connections"
+                checked={accountAutoApproval}
+                disabled={savingAccountAutoApproval}
+                onCheckedChange={handleAccountAutoApprovalToggle}
               />
             </div>
           </div>

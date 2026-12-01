@@ -46,7 +46,7 @@ it.each([
     signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, siteName: '',
     instanceInstructions: '',
     announcement: '', banner: { text: '', color: 'neutral' }, accentColor: '', formats: [],
-    restrictedWebFetchHosts: [], restrictedWebFetchApprovals: false,
+    restrictedWebFetchHosts: [], restrictedWebFetchApprovals: false, accountAutoApproval: true,
     adminWorkspaceAccess: { effective: 'metadata', chosen: 'metadata', max: 'metadata' },
     adminAuditRetentionDays: { effective: 30, chosen: 30, min: 30 },
     resourceVendors: [vendor],

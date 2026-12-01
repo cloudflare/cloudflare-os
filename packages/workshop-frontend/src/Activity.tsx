@@ -19,6 +19,8 @@ import { useVendorBranding } from './useVendorBranding'
 import { useResolveAction } from './useResolveAction'
 import { safeExternalUrl } from './utils/safeExternalUrl'
 import { ReviewRequest } from './features/approvals/ReviewRequest'
+import { canApprove } from './features/approvals/autoApprovalRules'
+import { useServerConfig } from './ServerConfigContext'
 import AutoApproveConfirmDialog from './components/AutoApproveConfirmDialog'
 import { ActionFields, entryFields } from './components/ActionFields'
 
@@ -32,6 +34,10 @@ interface ActivityProps {
   // Latched actions are never auto-approved, so the always-approve affordance is hidden and
   // existing rules are shown as suspended but stay revocable.
   restricted?: boolean
+  // Whether the viewer owns the workspace. An always-available connection's rule is its owner's,
+  // so nobody else is offered a way to change one, or to approve a request that writes the
+  // owner's private data.
+  isOwner?: boolean
   view: ActivityView
   onViewChange: (view: ActivityView) => void
   // Shared with the chat: a rule changed here has to reach the tray's own list.
@@ -148,11 +154,13 @@ function ActivityNotice({ icon, title, description, children }: {
 export default function Activity({
   overseer,
   restricted,
+  isOwner = false,
   view,
   onViewChange,
   autoApproval,
 }: ActivityProps) {
   const { status: pendingStatus, pending: pendingActions } = useActions(overseer)
+  const accountRulesSuspended = useServerConfig()?.accountAutoApproval === false
   const [historyFilter, setHistoryFilter] = useState<HistoryViewFilter>('all')
   const [processingActions, setProcessingActions] = useState<Set<number>>(new Set())
   const [togglingHooks, setTogglingHooks] = useState<Set<number>>(new Set())
@@ -163,6 +171,7 @@ export default function Activity({
     resourceTitle: string
     actionKind: ActionKind
     actionLabel: string
+    allWorkspaces: boolean
   } | null>(null)
 
   const toasts = useKumoToastManager()
@@ -221,17 +230,20 @@ export default function Activity({
           <div className="min-h-0 flex-1 overflow-auto">
             {pendingActions.map(record => {
               const autoApproveTarget =
-                // Never auto-approved while restricted, so no rule is offered.
+                // Never auto-approved while restricted, so no rule is offered. Nor is an
+                // always-available connection's rule, to anyone but the owner or while suspended.
                 !restricted &&
                 record.type === 'action' && record.gatekeeperId !== undefined &&
                 record.description.actionKind !== undefined &&
-                record.description.autoApprovable === true
+                record.description.autoApprovable === true &&
+                !(record.alwaysAvailable && (!isOwner || accountRulesSuspended))
                   ? {
                       actionId: record.id,
                       gatekeeperId: record.gatekeeperId,
                       resourceTitle: record.resourceTitle,
                       actionKind: record.description.actionKind,
                       actionLabel: record.description.title,
+                      allWorkspaces: record.alwaysAvailable === true,
                     }
                   : undefined
               return (
@@ -243,7 +255,9 @@ export default function Activity({
                   processing={processingActions.has(record.id)}
                   onToggle={() => toggleExpanded(record.id)}
                   decide={{
-                    onApprove: () => void resolveAction(record, 'approve'),
+                    onApprove: record.type !== 'action' || canApprove(record, { isOwner })
+                      ? () => void resolveAction(record, 'approve')
+                      : undefined,
                     onReject: () => void resolveAction(record, 'deny'),
                     onAlwaysApprove:
                       autoApproveTarget &&
@@ -427,6 +441,8 @@ export default function Activity({
           <AutoApprovalPanel
             overseer={overseer}
             restricted={restricted}
+            isOwner={isOwner}
+            accountRulesSuspended={accountRulesSuspended}
             reloadTrigger={autoApproval?.reloadTrigger}
             onChanged={autoApproval?.changed}
           />
@@ -444,6 +460,7 @@ export default function Activity({
           open
           actionLabel={confirmAutoApprove.actionLabel}
           resourceTitle={confirmAutoApprove.resourceTitle}
+          allWorkspaces={confirmAutoApprove.allWorkspaces}
           isProcessing={processingActions.has(confirmAutoApprove.actionId)}
           onOpenChange={open => { if (!open) setConfirmAutoApprove(null) }}
           onConfirm={async () => {
@@ -459,14 +476,46 @@ export default function Activity({
   )
 }
 
+// What the pane says under one action kind, and whether its rule can be turned on, or changed at
+// all. An always-available connection is the same in every workspace of its owner, and so is its
+// rule, which only the owner changes. A rule that cannot apply stays revocable.
+function ruleStatus(entry: AutoApprovalEntry, viewer: {
+  restricted: boolean, isOwner: boolean, accountRulesSuspended: boolean,
+}): { text: string, canEnable: boolean, canChange: boolean } {
+  const suspended = entry.alwaysAvailable && viewer.accountRulesSuspended
+  return {
+    canChange: !entry.alwaysAvailable || viewer.isOwner,
+    canEnable: !viewer.restricted && !suspended,
+    text: viewer.restricted
+      ? "Won't apply: this workspace has read sensitive data, so actions always require manual approval."
+      : suspended
+        ? "Won't apply: your administrator has paused automatic approval for always-available connections."
+        : entry.orphaned
+          ? 'This connection no longer offers this action; the rule still applies.'
+          : !entry.alwaysAvailable
+            ? (entry.enabled ? 'Applied without asking' : 'Waits for your approval')
+            : viewer.isOwner
+              ? (entry.enabled
+                ? 'Applied without asking, in all of your workspaces'
+                : 'Waits for your approval. Turning this on applies to all of your workspaces.')
+              : (entry.enabled
+                ? 'Applied without asking. The workspace owner set this for all of their workspaces.'
+                : 'Waits for approval. Only the workspace owner can turn this on.'),
+  }
+}
+
 function AutoApprovalPanel({
   overseer,
   restricted,
+  isOwner,
+  accountRulesSuspended,
   reloadTrigger,
   onChanged,
 }: {
   overseer: RpcStub<Overseer>
   restricted?: boolean
+  isOwner: boolean
+  accountRulesSuspended: boolean
   reloadTrigger?: number
   /** Reports that a change made here has settled; see `AutoApprovalChannel`. */
   onChanged?: () => void
@@ -586,6 +635,8 @@ function AutoApprovalPanel({
             {group.entries.map(entry => {
               const key = autoApprovalKey(entry)
               const busy = pending.has(key)
+              const status = ruleStatus(
+                entry, { restricted: restricted === true, isOwner, accountRulesSuspended })
               return (
                 <div
                   key={key}
@@ -596,22 +647,15 @@ function AutoApprovalPanel({
                       {entry.actionKind.label}
                     </span>
                     <span className="mt-0.5 block text-[12px] leading-4 tracking-[-0.2px] text-kumo-inactive">
-                      {restricted
-                        // Rules don't apply while restricted; say so, but keep them revocable.
-                        ? "Won't apply: this workspace has read sensitive data, so actions always require manual approval."
-                        : entry.orphaned
-                          ? 'This connection no longer offers this action; the rule still applies.'
-                          : entry.enabled
-                            ? 'Applied without asking'
-                            : 'Waits for your approval'}
+                      {status.text}
                     </span>
                   </span>
                   <Switch
                     size="sm"
                     checked={entry.enabled}
-                    // A rule never fires while restricted, so enabling one is pointless; disabling
-                    // must stay possible.
-                    disabled={busy || (restricted === true && !entry.enabled)}
+                    // A rule that cannot fire is pointless to enable; disabling must stay possible
+                    // for whoever may change the rule.
+                    disabled={busy || !status.canChange || (!status.canEnable && !entry.enabled)}
                     aria-label={`${entry.enabled ? 'Disable' : 'Enable'} auto-approval for ${entry.actionKind.label}`}
                     // Toggling here is the only way to turn a rule off, and the chat tray
                     // labels its requests from this same list, so it has to be told.

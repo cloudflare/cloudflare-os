@@ -6,7 +6,9 @@ import type { ActionRecord, StoredActionDescription }
 import type { AiChatAuthorInfo } from "@gadgets/workshop-shared/api";
 import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { makeMockStorage } from "./mock-storage.js";
-import { makeActionStorage, makePreIndexActionStorage, putAction } from "./fixtures.js";
+import {
+  makeActionStorage, makePreIndexActionStorage, putAction, type ActionTestStorage,
+} from "./fixtures.js";
 
 const makeStorage = makeActionStorage;
 
@@ -26,6 +28,23 @@ function getAction(storage: AutoApprovalStorage, id: number): ActionRecord & {ty
 
 // No decision in flight anywhere, which is every case but the one that claims one.
 const NONE_DECIDING = () => false;
+
+// No always-available connection in the workspace, so nobody's account is ever asked for a rule.
+const NO_ACCOUNT_RULE = async (): Promise<AiChatAuthorInfo | null> => {
+  throw new Error("asked an account for a rule with no always-available connection");
+};
+
+// An always-available connection: connected account ACCOUNT of the workspace's owner.
+const AMBIENT = 9;
+const ACCOUNT = 4;
+const OWNER: AiChatAuthorInfo = { type: "user", id: "owner@example.com", name: "Owner" };
+
+function addAmbientConnection(storage: ActionTestStorage) {
+  storage.gatekeepers.put({
+    id: AMBIENT, class: {} as never,
+    creationSpec: { type: "ambient", vendorId: "context", accountId: ACCOUNT },
+  });
+}
 
 // An apply fn that resolves immediately, mirroring OverseerImpl.applyPendingAction's effect:
 // mark the record approved and persist. Records the order of applied action ids.
@@ -94,7 +113,7 @@ describe("AutoApprovalDrainer.drain", () => {
     putAction(storage, 3);
 
     let { applyFn, calls } = makeImmediateApply(storage);
-    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING).drain(GK);
+    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING, NO_ACCOUNT_RULE).drain(GK);
 
     expect(calls).toEqual([1, 2, 3]);
     for (let id of [1, 2, 3]) {
@@ -113,7 +132,7 @@ describe("AutoApprovalDrainer.drain", () => {
     putAction(storage, 3);
 
     let { applyFn, calls } = makeImmediateApply(storage);
-    let drainer = new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING);
+    let drainer = new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING, NO_ACCOUNT_RULE);
     await drainer.drain(GK);
 
     // Only the action before the gate is applied; the gate and everything behind it stay pending.
@@ -140,7 +159,7 @@ describe("AutoApprovalDrainer.drain", () => {
     putAction(storage, 1);
 
     let apply = makeControlledApply(storage);
-    let drainer = new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING);
+    let drainer = new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING, NO_ACCOUNT_RULE);
 
     let first = drainer.drain(GK);   // starts, calls apply(1), parks mid-apply
     let second = drainer.drain(GK);  // must coalesce, not start a second apply
@@ -167,7 +186,7 @@ describe("AutoApprovalDrainer.drain", () => {
 
     let deciding = new Set([2]);
     let { applyFn, calls } = makeImmediateApply(storage);
-    let drainer = new AutoApprovalDrainer(storage, applyFn, id => deciding.has(id));
+    let drainer = new AutoApprovalDrainer(storage, applyFn, id => deciding.has(id), NO_ACCOUNT_RULE);
     await drainer.drain(GK);
 
     // Not #2, and not #3 behind it either: applying past an action that is still being decided
@@ -194,7 +213,7 @@ describe("AutoApprovalDrainer.drain", () => {
     putAction(storage, 1);
 
     let apply = makeControlledApply(storage);
-    let drainer = new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING);
+    let drainer = new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING, NO_ACCOUNT_RULE);
 
     let first = drainer.drain(GK);   // parks mid-apply on action 1
 
@@ -233,7 +252,7 @@ describe("AutoApprovalDrainer.drain", () => {
     }
 
     let { applyFn, calls } = makeImmediateApply(storage);
-    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING).drain(GK);
+    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING, NO_ACCOUNT_RULE).drain(GK);
 
     expect(calls).toEqual(eligible);
   });
@@ -247,7 +266,7 @@ describe("AutoApprovalDrainer.drain", () => {
     }
 
     let { applyFn, calls } = makeImmediateApply(storage);
-    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING).drain(GK);
+    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING, NO_ACCOUNT_RULE).drain(GK);
 
     expect(calls).toEqual(Array.from({ length: gateId }, (_, i) => i));
     expect(getAction(storage, gateId).state).toBe("pending");
@@ -270,7 +289,7 @@ describe("AutoApprovalDrainer.drain", () => {
 
     // The apply persists a resolved state, which must not throw on the backfilled index.
     let { applyFn, calls } = makeImmediateApply(storage);
-    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING).drain(GK);
+    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING, NO_ACCOUNT_RULE).drain(GK);
 
     expect(calls).toEqual([1, 3]);
     expect(getAction(storage, 1).state).toBe("approved");
@@ -289,7 +308,7 @@ describe("AutoApprovalDrainer.drain", () => {
       if (record.id === 2) throw new Error("apply failed");
       return inner.applyFn(record, resolvedBy, autoApproved);
     };
-    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING).drain(GK);
+    await new AutoApprovalDrainer(storage, applyFn, NONE_DECIDING, NO_ACCOUNT_RULE).drain(GK);
 
     expect(inner.calls).toEqual([1]);
     expect(getAction(storage, 2).state).toBe("pending");
@@ -305,7 +324,7 @@ describe("AutoApprovalDrainer.drain", () => {
     putAction(storage, 1);
 
     let apply = makeControlledApply(storage);
-    let drainer = new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING);
+    let drainer = new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING, NO_ACCOUNT_RULE);
     let first = drainer.drain(GK);   // snapshots pending = [1]
 
     putAction(storage, 2);           // arrives mid-drain, with no accompanying drain() call
@@ -323,7 +342,81 @@ describe("AutoApprovalDrainer.drain", () => {
     storage.containsRestrictedData.put(true);
 
     let apply = makeImmediateApply(storage);
-    await new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING).drain(GK);
+    await new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING, NO_ACCOUNT_RULE).drain(GK);
+
+    expect(apply.calls).toEqual([]);
+    expect(getAction(storage, 1).state).toBe("pending");
+  });
+
+  it("applies an always-available connection's action under its owner's account rule", async () => {
+    let storage = makeStorage();
+    addAmbientConnection(storage);
+    putAction(storage, 1, { gatekeeperId: AMBIENT });
+    putAction(storage, 2, { gatekeeperId: AMBIENT, actionTag: "delete" });
+
+    let asked: Array<[number, string]> = [];
+    let apply = makeImmediateApply(storage);
+    await new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING, async (accountId, tag) => {
+      asked.push([accountId, tag]);
+      return tag === "edit" ? OWNER : null;
+    }).drain(AMBIENT);
+
+    // Asked per action, by account and kind. The second has no rule and is a manual gate.
+    expect(asked).toEqual([[ACCOUNT, "edit"], [ACCOUNT, "delete"]]);
+    expect(apply.calls).toEqual([1]);
+    expect(getAction(storage, 1)).toMatchObject({ autoApproved: true, resolvedBy: OWNER });
+    expect(getAction(storage, 2).state).toBe("pending");
+  });
+
+  it("never applies an always-available connection's action under a workspace rule", async () => {
+    let storage = makeStorage();
+    addAmbientConnection(storage);
+    enableRule(storage, "edit", AMBIENT);
+    putAction(storage, 1, { gatekeeperId: AMBIENT });
+
+    let apply = makeImmediateApply(storage);
+    await new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING, async () => null)
+        .drain(AMBIENT);
+
+    expect(apply.calls).toEqual([]);
+    expect(getAction(storage, 1).state).toBe("pending");
+  });
+
+  it("decides after the account answers: not a decided action, nor past the latch or a decision",
+      async () => {
+    // Each case changes the workspace while the owner's account is being asked.
+    let cases: Array<(storage: ActionTestStorage, deciding: Set<number>) => void> = [
+      storage => storage.actions.put({ ...getAction(storage, 1), state: "rejected" }),
+      storage => storage.containsRestrictedData.put(true),
+      (_, deciding) => deciding.add(1),
+    ];
+    for (let change of cases) {
+      let storage = makeStorage();
+      addAmbientConnection(storage);
+      putAction(storage, 1, { gatekeeperId: AMBIENT });
+      let deciding = new Set<number>();
+      let answer = Promise.withResolvers<AiChatAuthorInfo | null>();
+
+      let apply = makeImmediateApply(storage);
+      let drain = new AutoApprovalDrainer(
+          storage, apply.applyFn, id => deciding.has(id), () => answer.promise).drain(AMBIENT);
+      change(storage, deciding);
+      answer.resolve(OWNER);
+      await drain;
+
+      expect(apply.calls).toEqual([]);
+    }
+  });
+
+  it("leaves the action for a person when the owner's account cannot be asked", async () => {
+    let storage = makeStorage();
+    addAmbientConnection(storage);
+    putAction(storage, 1, { gatekeeperId: AMBIENT });
+
+    let apply = makeImmediateApply(storage);
+    await new AutoApprovalDrainer(storage, apply.applyFn, NONE_DECIDING, async () => {
+      throw new Error("account unreachable");
+    }).drain(AMBIENT);
 
     expect(apply.calls).toEqual([]);
     expect(getAction(storage, 1).state).toBe("pending");
@@ -394,5 +487,22 @@ describe("autoApprovalRule", () => {
     // on every gatekeeper.
     expect(autoApprovalRule(storage, GK, eligibleDescription())).toBeUndefined();
     expect(autoApprovalRule(storage, GK + 1, eligibleDescription())).toBeUndefined();
+  });
+
+  it("takes an always-available connection's rule from its owner alone", () => {
+    let storage = makeStorage();
+    addAmbientConnection(storage);
+    enableRule(storage, "edit", AMBIENT);
+    // A caller that has not asked the owner's account gets no rule, whatever the workspace stores.
+    expect(autoApprovalRule(storage, AMBIENT, eligibleDescription())).toBeUndefined();
+    expect(autoApprovalRule(storage, AMBIENT, eligibleDescription(), null)).toBeUndefined();
+    expect(autoApprovalRule(storage, AMBIENT, eligibleDescription(), OWNER))
+        .toEqual({ enabledBy: OWNER });
+
+    // The owner's rule passes the same gates as a workspace rule.
+    expect(autoApprovalRule(storage, AMBIENT, eligibleDescription({ autoApprovable: false }), OWNER))
+        .toBeUndefined();
+    storage.containsRestrictedData.put(true);
+    expect(autoApprovalRule(storage, AMBIENT, eligibleDescription(), OWNER)).toBeUndefined();
   });
 });

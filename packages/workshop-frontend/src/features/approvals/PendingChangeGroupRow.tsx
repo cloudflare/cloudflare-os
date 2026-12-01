@@ -4,7 +4,7 @@ import type { VendorBranding } from '../../useVendorBranding'
 import { BulkResolveButtons } from './BulkResolveButtons'
 import { ReviewRequest } from './ReviewRequest'
 import {
-  blockedBy, canOfferAlwaysApprove, isAutoApproved, type AutoApprovalRules,
+  blockedBy, canApprove, canOfferAlwaysApprove, isAutoApproved, type AutoApprovalRules,
 } from './autoApprovalRules'
 import { describeGroupSize, isFromElsewhere, type PendingChange, type PendingChangeGroup } from './pendingChangeGroups'
 
@@ -162,7 +162,7 @@ export const PendingChangeGroupRow = ({
                     processing={actions.processing.has(entry.id)}
                     onToggle={() => onToggleAction(entry.id)}
                     decide={{
-                      onApprove: () => actions.onApprove(entry),
+                      onApprove: canApprove(entry, rules) ? () => actions.onApprove(entry) : undefined,
                       onReject: () => actions.onReject(entry),
                       onAlwaysApprove: canOfferAlwaysApprove(entry, rules)
                         ? () => actions.onAlwaysApprove(entry)

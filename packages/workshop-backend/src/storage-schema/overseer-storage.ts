@@ -527,6 +527,7 @@ export type ActionRecord = {
   description: StoredActionDescription;
   resolvedBy?: AiChatAuthorInfo;  // set when resolved (approved/rejected); absent while pending (or legacy)
   autoApproved?: boolean;         // set when applied by an auto-approval rule rather than a human
+  alwaysAvailable?: true;         // denormalized: its connection is always-available (ambient)
 } | {
   type: "observation";
 
@@ -770,6 +771,14 @@ export type AiChatAgentContext = {
    * list.
    */
   alwaysAvailableResources?: AlwaysAvailableResource[];
+
+  /**
+   * Where automatic capture stands in this chat (see OverseerImpl.captureAgentMemory): `memory`
+   * is the sequence of the chat's newest "memory" message, and `through` the sequence the last
+   * pass read the person's messages to. Absent until the chat's first "memory" message, so a
+   * chat that was never given a memory is never scanned.
+   */
+  memoryCapture?: {memory: number, through: number};
 };
 
 /**
@@ -803,6 +812,16 @@ export type CompactionCheckpoint = {
    * summary message; other models get the summary text.
    */
   anthropicCompactionBlock?: string;
+
+  /**
+   * A git commit whose files are the messages before the boundary, one per message (see
+   * earlierMessageFiles in agent-compaction.ts). Its parent is the commit of the checkpoint
+   * before this one, whose files it keeps, so the newest checkpoint's commit holds them all. The
+   * agent's readFile and grep read it under EARLIER_MESSAGES_BINDING_NAME. The files hold what
+   * was said and none of the chat's code, so a revert's refold leaves the commit as it is. Absent
+   * on checkpoints written before this field existed.
+   */
+  earlierMessagesCommit?: string;
 
   /**
    * The list of the workspace's gadgets that the system prompt shows after this checkpoint, built
@@ -1485,6 +1504,16 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // its `ObservationDescription`. Share links stop working and only the owner can add
       // collaborators (enforced by SharingManager).
       ownerInvitesOnly: singleton(false),
+
+      // Present once a chat here was given data private to the owner (see
+      // `ObservationDescription.ownerPrivate`): "held" until the owner discloses it, "disclosed"
+      // after, and "held" again once a chat is next given such data. While "held", nobody is
+      // granted "build" (enforced by SharingManager). Never absent again: deleting the chat or
+      // the connection leaves the data in the action log.
+      ownerPrivateData: <"held" | "disclosed" | undefined>undefined,
+
+      // Who last moved ownerPrivateData from "held" to "disclosed", and when.
+      ownerPrivateDisclosure: <{by: AiChatAuthorInfo, at: Date} | undefined>undefined,
 
       // A random string, created on the workspace's first agent turn, that leads the
       // project-specific part of the agent's system prompt, so nobody without that prompt can
