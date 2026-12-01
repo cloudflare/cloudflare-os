@@ -2741,4 +2741,21 @@ describe("Drive upload targets", () => {
     expect(reports(authorizations)).toEqual(
       [[UPLOAD_CHECK, ["drive/file/S", "drive/folder/S", "drive/file/N1"]]]);
   });
+
+  // Nothing is searched in a destination refused as no folder, or as one in the trash: only its
+  // metadata tells that, so it is reported as a file, never as a folder whose contents were read.
+  it.each([
+    ["a Doc", child("D", "S", { mimeType: docMime }), "The destination is not a folder."],
+    ["a folder in the trash", folder("TT", { parents: ["S"], driveId: "drive-1", trashed: true }),
+      "That folder is in the trash, so nothing can be uploaded into it."],
+  ])("reports a destination that is %s as a file", async (_what, destination, message) => {
+    let provider = tree([myRoot, shared, destination], { S: accepting });
+    let findNamed = vi.fn<DriveApi["findNamed"]>(async () => []);
+    let { session, authorizations } =
+      core({ getFile: provider.getFile, getScopeNodes: provider.getScopeNodes, findNamed });
+
+    await expect(session.uploadTarget(destination.id, "N1")).rejects.toThrow(new Error(message));
+    expect(reports(authorizations)).toEqual([[UPLOAD_CHECK, [`drive/file/${destination.id}`]]]);
+    expect(findNamed).not.toHaveBeenCalled();
+  });
 });

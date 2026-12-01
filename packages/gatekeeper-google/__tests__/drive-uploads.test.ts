@@ -320,7 +320,12 @@ describe("uploadContentType", () => {
   });
 
   it("refuses a type that is not one, and Google's own types", () => {
-    expect(() => uploadContentType("a", "x", "not a type")).toThrow("mimeType is not a MIME type.");
+    let bare = "mimeType must be a bare type/subtype such as text/plain, with no parameters such as " +
+      ";charset=UTF-8.";
+    expect(() => uploadContentType("a", "x", "not a type")).toThrow(bare);
+    // As a fetched response's Content-Type gives it, which callers pass up to its `;`.
+    expect(() => uploadContentType("a", "x", "text/plain;charset=UTF-8")).toThrow(bare);
+    expect(uploadContentType("a", "x", "text/plain")).toBe("text/plain");
     expect(() => uploadContentType("a", "x", "Application/Vnd.Google-Apps.Document")).toThrow(
       "mimeType names a Google file type, which an upload cannot be. Upload an Office file with " +
       "convertTo to make a Google file.");

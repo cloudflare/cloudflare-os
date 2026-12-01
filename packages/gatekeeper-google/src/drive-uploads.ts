@@ -447,7 +447,10 @@ export function uploadContentType(
   name: string, content: unknown, mimeType: string | undefined, fallback?: string,
 ): string {
   if (mimeType !== undefined) {
-    if (!MIME_TYPE_PATTERN.test(mimeType)) throw new Error("mimeType is not a MIME type.");
+    if (!MIME_TYPE_PATTERN.test(mimeType)) {
+      throw new Error("mimeType must be a bare type/subtype such as text/plain, with no parameters " +
+        "such as ;charset=UTF-8.");
+    }
     if (mimeType.toLowerCase().startsWith(GOOGLE_NATIVE_PREFIX)) {
       throw new Error("mimeType names a Google file type, which an upload cannot be. Upload an " +
         "Office file with convertTo to make a Google file.");

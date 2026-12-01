@@ -295,11 +295,13 @@ export type DriveUploadOptions = {
   /** The folder the file goes into (see each session's `uploadFile()`). */
   folderId?: string;
   /**
-   * The file's MIME type. Defaults to the type its name's extension says, such as `text/plain`
-   * for `.txt`, `application/pdf` for `.pdf` or the Word type for `.docx`; for a name with no
-   * extension known here, to the replaced file's type when `overwrite` replaces a file, else to
-   * `text/plain` for a string and `application/octet-stream` otherwise. Google's own types are
-   * refused: upload an Office file with `convertTo` to make a Google Docs, Sheets or Slides file.
+   * The file's MIME type, as a bare type/subtype such as `text/csv`: no parameters, so pass a
+   * `Content-Type` header's value only up to its `;`. Defaults to the type its name's extension
+   * says, such as `text/plain` for `.txt`, `application/pdf` for `.pdf` or the Word type for
+   * `.docx`; for a name with no extension known here, to the replaced file's type when `overwrite`
+   * replaces a file, else to `text/plain` for a string and `application/octet-stream` otherwise.
+   * Google's own types are refused: upload an Office file with `convertTo` to make a Google Docs,
+   * Sheets or Slides file.
    */
   mimeType?: string;
   /**

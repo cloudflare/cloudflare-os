@@ -1233,6 +1233,8 @@ export class DriveSessionCore extends DriveCoreBase {
    * with each file found there, and what the connected account alone answers with no subresource.
    * The account's own My Drive root is reported only as a folder whose contents were searched, as
    * a listing of it is: no other account can see its metadata, but a search tells what it holds.
+   * A destination refused as no folder, or as one in the trash, is reported as the file it is,
+   * since nothing was searched: only its metadata tells that.
    */
   async uploadTarget(folderId: string | undefined, name: string): Promise<DriveUploadInto> {
     if (this.#scope.kind === "file") throw new Error(UPLOAD_SINGLE_FILE);
@@ -1248,7 +1250,7 @@ export class DriveSessionCore extends DriveCoreBase {
     let refusal = destination.mimeType !== FOLDER_MIME_TYPE ? MOVE_NOT_A_FOLDER
       : destination.trashed !== false ? UPLOAD_INTO_TRASH : undefined;
     if (refusal !== undefined) {
-      await this.authorizeUnits(units, UPLOAD_TITLE, description);
+      await this.authorizeUnits([{kind: "file", fileId: destination.id}], UPLOAD_TITLE, description);
       throw new Error(refusal);
     }
     // The account's own answer, reported with no subresource: so of the folder the call named.
