@@ -1152,7 +1152,7 @@ export default function AdminPage() {
                       )
                     })}
                   </div>
-                ) : (
+                ) : vendor.resources.length > 0 && (
                   <p className="text-xs text-kumo-subtle px-3 py-1">
                     {vendor.resources.length} resource{vendor.resources.length === 1 ? '' : 's'} hidden while disabled.
                   </p>

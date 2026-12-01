@@ -4,7 +4,7 @@
 import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RpcStub } from 'capnweb'
-import type { AiChatMessage, AiChatMetadata, Overseer } from '@gadgets/workshop-shared/api'
+import type { AiChatMessage, AiChatMetadata, Overseer, ServerConfig } from '@gadgets/workshop-shared/api'
 
 // Covers an agent's request for the admin connection as the chat shows it: only the workspace's
 // owner, as a deployment admin, is offered to set it up; anyone else is told so and may deny it.
@@ -64,6 +64,7 @@ vi.mock('./AuthContext', () => {
 
 import { makeOverseer, makeTestRoot } from './action-test-harness'
 import ChatInterface from './ChatInterface'
+import { ServerConfigContext } from './ServerConfigContext'
 
 const testRoot = makeTestRoot()
 
@@ -97,7 +98,7 @@ const request = (vendorId: string, vendorName: string): AiChatMessage => ({
 })
 
 async function renderRequest(message: AiChatMessage, ownsWorkspace: boolean,
-                             overseer: object = {}) {
+                             overseer: object = {}, serverConfig: Partial<ServerConfig> | null = null) {
   const server = makeOverseer()
   Object.assign(server.overseer as object, {
     getChatMessage: async () => null,
@@ -110,6 +111,7 @@ async function renderRequest(message: AiChatMessage, ownsWorkspace: boolean,
     ...overseer,
   })
   await testRoot.render(
+    <ServerConfigContext.Provider value={serverConfig as ServerConfig | null}>
     <ChatInterface
       workspaceId="workspace"
       overseer={server.overseer as RpcStub<Overseer>}
@@ -123,7 +125,8 @@ async function renderRequest(message: AiChatMessage, ownsWorkspace: boolean,
       onDiscardConsoleLogs={() => {}}
       onOpenGadget={() => {}} onOpenFocus={() => {}}
       outputOfWorkpiece={() => undefined}
-    />,
+    />
+    </ServerConfigContext.Provider>,
   )
   await server.resolveSubscription()
   await server.resolvePendingQuery({ entries: [] })
@@ -155,6 +158,17 @@ describe('a request for the admin connection', () => {
       expect(button('Set up')).toBeUndefined()
       expect(button('Deny')).toBeDefined()
     })
+
+  it('offers no one to set it up while the deployment has it turned off, and keeps Deny', async () => {
+    auth.isAdmin = true
+    await renderRequest(request('deployment-admin', 'Deployment admin'), true, {},
+        { adminConnectionEnabled: false })
+
+    await vi.waitFor(() => expect(document.body.textContent)
+        .toContain('The admin connection is turned off for this deployment.'))
+    expect(button('Set up')).toBeUndefined()
+    expect(button('Deny')).toBeDefined()
+  })
 
   it('creates the admin connection for the request, which accepts it in the same call', async () => {
     auth.isAdmin = true

@@ -26,6 +26,7 @@ import {
 import { ResourceDescription, SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
 import { ResourceConfiguratorFrame } from '@gadgets/workshop-shared/gatekeeper'
 import { useAuthenticatedApi } from './AuthContext'
+import { useServerConfig } from './ServerConfigContext'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import ResourceConfiguratorHost from './ResourceConfiguratorHost'
 import { disposeConfiguratorFrame } from './disposeConfiguratorFrame'
@@ -350,7 +351,8 @@ export default function GatekeeperModal({
   }, [])
 
   const siteName = useSiteName()
-  const offersAdmin = isAdmin && ownsWorkspace
+  // Left out while the deployment has it turned off (ServerConfig.adminConnectionEnabled).
+  const offersAdmin = isAdmin && ownsWorkspace && useServerConfig()?.adminConnectionEnabled !== false
   const allConnections = useMemo(() => [
     ...platformConnectionTypes(siteName, offersAdmin),
     ...vendors.flatMap(connectionsForVendor),

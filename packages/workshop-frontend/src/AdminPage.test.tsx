@@ -82,3 +82,39 @@ it.each([
     vi.unstubAllGlobals()
   }
 })
+
+it('turns the admin connection on and off from its row, which has no resource types to hide', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const row = { vendorId: 'deployment-admin', displayName: 'Deployment admin (read-only Admin API)',
+    enabled: false, autoProvisions: false, resources: [] } satisfies AdminResourceVendor
+  const settings: AdminSettingsView = {
+    signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, siteName: '',
+    instanceInstructions: '',
+    announcement: '', banner: { text: '', color: 'neutral' }, accentColor: '', formats: [],
+    restrictedWebFetchHosts: [], restrictedWebFetchApprovals: false,
+    adminWorkspaceAccess: { effective: 'metadata', chosen: 'metadata', max: 'metadata' },
+    adminAuditRetentionDays: { effective: 30, chosen: 30, min: 30 },
+    resourceVendors: [row],
+  }
+  const setGatekeeperMode = vi.fn<AdminApi['setGatekeeperMode']>(async () => {})
+  getAdminApi.mockResolvedValue({
+    getSettings: async () => settings, setGatekeeperMode, getUpdateStatus: async () => null,
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => { root.render(<AdminPage />) })
+    const header = [...container.querySelectorAll<HTMLElement>('[role="button"]')]
+      .find(element => element.textContent?.includes('Deployment admin'))!
+    expect(header.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false')
+    expect(container.textContent).not.toContain('hidden while disabled')
+
+    await act(async () => { header.click() })
+    expect(setGatekeeperMode).toHaveBeenCalledWith('deployment-admin', 'enabled')
+  } finally {
+    await act(async () => { root.unmount() })
+    container.remove()
+    vi.unstubAllGlobals()
+  }
+})

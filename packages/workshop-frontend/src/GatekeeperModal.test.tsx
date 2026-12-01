@@ -7,9 +7,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RpcStub } from 'capnweb'
 import type {
   AiChatAuthorInfo, AuthenticatedApi, ConnectedAccountsSubscriber, ConnectFlowStart, ModelKind,
+  ServerConfig,
 } from '@gadgets/workshop-shared/api'
 import type { SupportedResource } from '@gadgets/workshop-shared/gatekeeper'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
+import { ServerConfigContext } from './ServerConfigContext'
 
 const testState = vi.hoisted(() => ({
   /** The confirmed signed-in user, if any. */
@@ -509,6 +511,21 @@ describe('GatekeeperModal admin connection', () => {
       await vi.waitFor(() => expect(document.body.textContent).toContain('Service catalog'))
       expect(offered()).toBe(shown)
     })
+
+  it('is left out while the deployment has the admin connection turned off', async () => {
+    testState.isAdmin = true
+    testState.authenticatedApi = authenticatedApi({})
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => root!.render(
+      <ServerConfigContext.Provider value={{ adminConnectionEnabled: false } as ServerConfig}>
+        <GatekeeperModal open ownsWorkspace onClose={() => {}} onCreated={() => Promise.resolve()}
+          getOverseer={() => { throw new Error('not called') }} />
+      </ServerConfigContext.Provider>))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Service catalog'))
+    expect(offered()).toBe(false)
+  })
 
   it('opens on the admin connection for its request and adds it through the overseer', async () => {
     testState.isAdmin = true
