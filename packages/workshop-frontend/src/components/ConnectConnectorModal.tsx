@@ -1,5 +1,5 @@
 import { Dialog, Switch } from '@cloudflare/kumo'
-import { X, ShieldCheck } from '@phosphor-icons/react'
+import { ArrowsClockwise, WarningCircle, X, ShieldCheck } from '@phosphor-icons/react'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AccountDescription,
@@ -28,6 +28,8 @@ interface ConnectConnectorModalProps {
   onConfirm?: (resourceTypeIds?: string[]) => void
   accountDescription?: AccountDescription
   credentialsValid?: boolean
+  reconnecting?: boolean
+  onReconnect?: () => void
   disconnecting?: boolean
   onDisconnect?: () => void
   grantedResourceTypeIds?: string[]
@@ -52,6 +54,8 @@ export default function ConnectConnectorModal({
   onConfirm,
   accountDescription,
   credentialsValid = true,
+  reconnecting = false,
+  onReconnect,
   disconnecting = false,
   onDisconnect,
   grantedResourceTypeIds,
@@ -155,6 +159,8 @@ export default function ConnectConnectorModal({
     accountDescription?.uniqueName ??
     'Connected'
 
+  const canReconnect = isManage && !autoProvisions && Boolean(onReconnect)
+
   const headerTitle = isManage
     ? vendorDescription.displayName
     : `Connect ${vendorDescription.displayName}`
@@ -168,12 +174,15 @@ export default function ConnectConnectorModal({
         aria-hidden
       />
       <span className="truncate">
-        {credentialsValid
-          ? accountDescription?.uniqueName
-            ? `${accountDisplayName} / ${accountDescription.uniqueName}`
-            : accountDisplayName
-          : 'Credentials expired; reconnect from the Gatekeepers page'}
+        {accountDescription?.uniqueName
+          ? `${accountDisplayName} / ${accountDescription.uniqueName}`
+          : accountDisplayName}
       </span>
+      {!credentialsValid && (
+        <span className="shrink-0 font-medium text-kumo-danger">
+          · Credentials expired
+        </span>
+      )}
     </div>
   ) : (
     vendorDescription.tagline && (
@@ -183,7 +192,7 @@ export default function ConnectConnectorModal({
     )
   )
 
-  const busy = connecting || disconnecting
+  const busy = connecting || disconnecting || reconnecting
 
   // Resource icon helper shared by every resource row.
   function resourceIcon(resource?: SupportedResource) {
@@ -245,6 +254,21 @@ export default function ConnectConnectorModal({
         </div>
 
         <div className="new-gatekeeper-scroll-balanced min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {isManage && !credentialsValid && (
+            <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-kumo-danger/30 bg-kumo-danger-tint/40 px-3.5 py-3 text-[12px] leading-[17px] tracking-[-0.2px]">
+              <WarningCircle size={16} weight="fill" className="mt-0.5 shrink-0 text-kumo-danger" />
+              <div className="min-w-0">
+                <p className="m-0 font-medium text-kumo-danger">
+                  This connection has expired.
+                </p>
+                <p className="mt-0.5 mb-0 text-kumo-subtle">
+                  Reconnect to restore access for all Gadgets using this account without having to
+                  disconnect and re-add them.
+                </p>
+              </div>
+            </div>
+          )}
+
           {vendorDescription.description && (
             <p className="text-[13px] leading-[19px] font-normal tracking-[-0.25px] text-kumo-default">
               {vendorDescription.description}
@@ -340,6 +364,13 @@ export default function ConnectConnectorModal({
             <div className="mt-5 rounded-lg border border-kumo-line bg-kumo-elevated px-4 py-3 text-[12px] leading-[17px] font-normal tracking-[-0.2px] text-kumo-subtle">
               This account can be used by Gadgets you connect it to. Shared users must have the
               required permissions before they can access those connected resources.
+              {canReconnect && credentialsValid && (
+                <>
+                  {' '}Need to update or expand what {vendorDescription.displayName} shares? Use{' '}
+                  <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize
+                  in place without breaking existing Gadgets.
+                </>
+              )}
             </div>
           )}
         </div>
@@ -353,6 +384,15 @@ export default function ConnectConnectorModal({
             <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
               {pendingTypeIds.length} resource{pendingTypeIds.length === 1 ? '' : 's'} to add
             </p>
+          ) : isManage ? (
+            <WorkshopButton
+              tone="danger"
+              onClick={handleDisconnect}
+              disabled={busy}
+              className="!h-9"
+            >
+              Disconnect
+            </WorkshopButton>
           ) : !isManage && granular && noneSelected ? (
             <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
               Select at least one resource to continue.
@@ -401,19 +441,22 @@ export default function ConnectConnectorModal({
                   <>
                     <Dialog.Close
                       render={(props) => (
-                        <WorkshopButton {...props} className="!h-9">
+                        <WorkshopButton {...props} disabled={busy} className="!h-9">
                           Close
                         </WorkshopButton>
                       )}
                     />
-                    <WorkshopButton
-                      tone="danger"
-                      onClick={handleDisconnect}
-                      disabled={disconnecting}
-                      className="!h-9"
-                    >
-                      Disconnect
-                    </WorkshopButton>
+                    {canReconnect && (
+                      <WorkshopButton
+                        tone={credentialsValid ? 'secondary' : 'primary'}
+                        onClick={onReconnect}
+                        disabled={busy}
+                        className="!h-9"
+                      >
+                        <ArrowsClockwise size={14} weight="bold" />
+                        {reconnecting ? 'Opening...' : 'Reconnect'}
+                      </WorkshopButton>
+                    )}
                   </>
                 )}
               </>
