@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { APPROVAL_READ_MAX_MS } from "../../src/drive-api";
 import type { DriveBindingScope } from "../../src/drive-session";
 import type { DriveAccess, DriveEntry, GoogleDriveFolderSession } from "../../src/drive-types";
 import {
@@ -504,7 +505,9 @@ class DriveProvider {
     if (hold) {
       this.#holds.delete(call);
       hold.reached = true;
-      await until(() => hold.released);
+      // As a fetch does, a held request fails once its signal aborts.
+      await until(() => hold.released || request.signal.aborted);
+      if (request.signal.aborted) throw request.signal.reason;
     }
     if (this.rejected.has(token)) return driveError({ status: 401, reason: "authError" });
     if (url.pathname === "/batch/drive/v3") {
@@ -2654,6 +2657,28 @@ describe("copies", () => {
     expect(made.value).toMatchObject({ id: "copy-1", parentId: "inner" });
     expect(made.value).not.toHaveProperty("pending");
     expect(listed((await drive.callIn(["inner"], "list")).value)).toEqual(["nested-doc", "copy-1"]);
+  });
+
+  // The identity read is the first thing a fenced approval asks of Drive, while it holds the
+  // binding's decisions: Google stalling it leaves the copy waiting, not every decision after it.
+  it("leaves a copy waiting when Google does not say in time which account is connected", async () => {
+    provider.files.set("report", report());
+    let drive = binding();
+    let queued = await drive.queued("copyFile", "report", { folderId: "elsewhere" });
+    let timeout = AbortSignal.timeout.bind(AbortSignal);
+    let shortened = vi.spyOn(AbortSignal, "timeout")
+      .mockImplementation(ms => timeout(ms === APPROVAL_READ_MAX_MS ? 50 : ms));
+    onTestFinished(() => shortened.mockRestore());
+    let identity = provider.hold("GET /drive/v3/about");
+    onTestFinished(identity.release);
+
+    expect(await drive.apply(queued.actionId)).toBe(
+      "Google Drive did not say in time which account is connected, so nothing was changed. " +
+      "Approving it again tries once more.");
+    expect(provider.writes).toEqual([]);
+
+    expect(await drive.apply(queued.actionId)).toBeNull();
+    expect(sent("POST /drive/v3/files/report/copy")).toHaveLength(1);
   });
 
   it("reads a waiting copy as the file it is a copy of", async () => {

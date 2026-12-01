@@ -76,9 +76,9 @@ import {
   planShare, planUnshare, planUpdate, readPermissions, SHARE_PENDING, toAccessEntries,
 } from "./drive-sharing";
 import {
-  actorFence, driveAccessCap, isPendingId, proveTarget, readOnlyRefusal, shownFileName, writeAttempts,
-  writeRefusal, WRITE_CONNECTION_REFUSED, WRITES_GRANT_MISSING, type DriveActor,
-  type DriveWriteTargetPayload, type QueuedWrite,
+  actorFence, driveAccessCap, isPendingId, proveTarget, readForApproval, readOnlyRefusal,
+  shownFileName, writeAttempts, writeRefusal, WRITE_CONNECTION_REFUSED, WRITES_GRANT_MISSING,
+  type DriveActor, type DriveWriteTargetPayload, type QueuedWrite,
 } from "./drive-writes";
 import {
   CONVERSION_FAILED, pdfConverter, pdfUpload, releasedAtEnd, TranscriptionRefusal,
@@ -2324,6 +2324,11 @@ const SEND_IN_DOUBT_OTHER_ACCOUNT =
   "Reconnect as the account that queued it and approve it again, which first checks the file. " +
   "Or check the file on Google Drive, then reject this to clear it.";
 
+/** Said of an approval Google did not tell in time which account is connected. */
+const IDENTITY_UNANSWERED =
+  "Google Drive did not say in time which account is connected, so nothing was changed. " +
+  "Approving it again tries once more.";
+
 /**
  * Where an exact-file binding keeps which editor its file is, if any, as its describe() last read
  * it: its catalog lists only that editor's kinds, and is answered without asking Google.
@@ -2451,10 +2456,10 @@ export class GoogleDriveGatekeeperImpl
     return boundProps(this.ctx.props, "driveFolder");
   }
 
-  /** The Google account `api`'s token is for, asked of Drive. */
-  async #identity(api: DriveApi): Promise<DriveActor> {
+  /** The Google account `api`'s token is for, asked of Drive, given up on when `signal` aborts. */
+  async #identity(api: DriveApi, signal?: AbortSignal): Promise<DriveActor> {
     try {
-      return await api.getAccountIdentity();
+      return await api.getAccountIdentity(signal);
     } catch (error) {
       // A token with no Drive scope: the account does not hold the grant, and that is what to say.
       if (isInsufficientScope(error)) throw new Error(WRITES_GRANT_MISSING, { cause: error });
@@ -2681,13 +2686,17 @@ export class GoogleDriveGatekeeperImpl
   /**
    * The Google account connected now, read from the token the account stores and refreshed if
    * Google no longer accepts it; the token that answered is the one the rest of the approval uses.
-   * The caller clears `#approvalToken` when the approval ends.
+   * The read has the approval's read deadline, as it holds the binding's decisions; past it, the
+   * approval fails having changed nothing. The caller clears `#approvalToken` when the approval
+   * ends.
    */
   async #pinApprovalAccount(): Promise<DriveActor> {
     await this.#getAccessToken({ reloadStored: true });
     let verified: string | undefined;
-    let actor = await this.#identity(
-      new DriveApi(async opts => (verified = await this.#getAccessToken(opts))));
+    let api = new DriveApi(async opts => (verified = await this.#getAccessToken(opts)));
+    let actor = await readForApproval(signal => this.#identity(api, signal), error => {
+      throw new Error(IDENTITY_UNANSWERED, { cause: error });
+    });
     this.#approvalToken = verified;
     return actor;
   }

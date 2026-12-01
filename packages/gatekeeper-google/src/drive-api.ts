@@ -1857,10 +1857,12 @@ export class DriveApi {
    * tells the account by it; the address is only asked for, so an answer without one is not a
    * failure.
    */
-  async getAccountIdentity(): Promise<{ permissionId: string; emailAddress?: string }> {
+  async getAccountIdentity(
+    signal?: AbortSignal,
+  ): Promise<{ permissionId: string; emailAddress?: string }> {
     // `about.get` takes no `supportsAllDrives`: the account is the same in every drive.
     let body = await this.#getUnknown(
-      "/about", new URLSearchParams({ fields: "user(permissionId,emailAddress)" }));
+      "/about", new URLSearchParams({ fields: "user(permissionId,emailAddress)" }), signal);
     let user = isRecord(body) ? body.user : undefined;
     if (!isRecord(user) || typeof user.permissionId !== "string" || !user.permissionId) {
       throw new Error("Invalid Google Drive account identity response");
