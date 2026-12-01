@@ -92,6 +92,19 @@
           "200": { "description": "OK", "content": { "image/png": { "schema": { "type": "string", "format": "binary" } } } }
         }
       }
+    },
+    "/users/{username}/keys/{kind}": {
+      "get": {
+        "operationId": "users/list-keys",
+        "tags": ["users"],
+        "parameters": [
+          { "name": "username", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "kind", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/key-kind" } }
+        ],
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "string" } } } } }
+        }
+      }
     }
   },
   "components": {
@@ -102,6 +115,7 @@
       }
     },
     "schemas": {
+      "key-kind": { "type": "string", "enum": ["ssh", "gpg"] },
       "simple-user": {
         "type": "object",
         "required": ["id", "login"],

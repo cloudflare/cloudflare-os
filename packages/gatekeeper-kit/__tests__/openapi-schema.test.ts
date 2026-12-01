@@ -329,6 +329,7 @@ describe("gatekeeper-openapi-schema", { timeout: 30_000 }, () => {
       ["issues/upload", "POST", "/repos/{owner}/{repo}/issues/{issue_number}/attachments", "issues"],
       ["users/get", "GET", "/users/{username}", "users"],
       ["users/avatar", "GET", "/users/{username}/avatar", "users"],
+      ["users/list-keys", "GET", "/users/{username}/keys/{kind}", "users"],
     ]);
     expect(lines.every(line => Object.keys(line).join() === "operationId,method,path,tag,summary")).toBe(true);
 
@@ -795,6 +796,52 @@ describe("gatekeeper-openapi-schema", { timeout: 30_000 }, () => {
     expect(said.status, said.stderr).toBe(0);
   });
 
+  it("declares each path parameter with its comment: required, and of the strings listed for it or any string or number", () => {
+    const dir = tempDir();
+    const parameter = (name: string, schema: object, rest = {}) => ({ name, in: "path", required: true, schema, ...rest });
+    const spec = {
+      openapi: "3.0.3",
+      info: { title: "Packages", version: "1" },
+      paths: { "/{owner}/{kind}/{visibility}/{level}/{version}/{flag}/{token}": {
+        parameters: [parameter("owner", { type: "string" }, { description: "The account that owns the package." })],
+        get: {
+          operationId: "packages/get",
+          parameters: [
+            parameter("kind", { $ref: "#/components/schemas/kind" }),
+            parameter("visibility", { oneOf: [{ $ref: "#/components/schemas/visibility" }, { type: "string", enum: ["internal"] }] }),
+            parameter("level", { type: "integer", enum: [1, 2] }),
+            parameter("version", { type: "integer" }, { required: false }),
+            parameter("flag", { type: "boolean", enum: [true] }),
+            parameter("token", { type: "string", "x-forge-sensitive": true }),
+          ],
+          responses: { 204: { description: "Done." } },
+        },
+      } },
+      components: { schemas: {
+        // A path has no way to send the `null`, so the name that allows it is not used.
+        kind: { type: "string", enum: ["npm", "maven"], nullable: true },
+        visibility: { type: "string", enum: ["public", "private"] },
+      } },
+    };
+    writeFileSync(join(dir, "spec.json"), JSON.stringify(spec));
+    const out = join(dir, "out");
+    const result = generate(join(dir, "spec.json"), out);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readTree(out)["index.d.ts"]).toContain([
+      "      pathParams: {",
+      "        /** The account that owns the package. */",
+      "        owner: string | number;",
+      '        kind: "npm" | "maven";',
+      '        visibility: Visibility | "internal";',
+      "        level: string | number;",
+      "        version: string | number;",
+      "        flag: string | number;",
+      "        /** A secret: keep it out of logs and errors. */",
+      "        token: string | number;",
+      "      };",
+    ].join("\n"));
+  });
+
   it("refuses two groups that would be one file, and leaves the output as it was", () => {
     const dir = tempDir();
     const operation = (operationId: string, tags?: string[]) => ({ operationId, tags, responses: { 204: { description: "Done." } } });
@@ -865,7 +912,8 @@ async function typeChecks(owner: string, repo: string) {
     path: { owner, repo, issue_number: 1 },
   });
   const { data: user } = await users.get("/users/{username}", { path: { username: "octocat" } });
-  void [number, login, created, deleted, user.id];
+  const { data: keys } = await users.get("/users/{username}/keys/{kind}", { path: { username: "octocat", kind: "ssh" } });
+  void [number, login, created, deleted, user.id, keys];
 
   // @ts-expect-error a request leaves out readOnly fields
   const input: IssueInput = { title: "Hi", number: 1 };
@@ -876,5 +924,7 @@ async function typeChecks(owner: string, repo: string) {
   await issues.post("/repos/{owner}/{repo}/issues/{issue_number}/attachments");
   // @ts-expect-error the state is an enum
   await issues.get("/repos/{owner}/{repo}/issues", { path: { owner, repo }, query: { state: "all" } });
+  // @ts-expect-error and so is the kind of key, in the path
+  await users.get("/users/{username}/keys/{kind}", { path: { username: "octocat", kind: "rsa" } });
 }
 void typeChecks;

@@ -11,21 +11,24 @@ export type Method = "get" | "post" | "put" | "delete" | "patch";
  * One provider operation, declared as a type only.
  *
  * Write `path` exactly as the OpenAPI document does, with `{name}` placeholders, which the client
- * fills from the call's `path` object. A call takes `query`, `headers` and `body` only when the
- * operation declares them. `query` and `headers` are required when they have required members. A
- * declared `body` is required unless its type includes `undefined`, because sending `{}` differs
- * from sending nothing. `response` is the parsed JSON body of a 2xx reply. The client trusts the
- * schema and validates nothing at runtime.
+ * fills from the call's `path` object. A placeholder takes a string or a number, unless
+ * `pathParams` gives it a narrower type, such as the few values the document allows. `pathParams`
+ * need not name every placeholder, and a name the path lacks is ignored. A call takes `query`,
+ * `headers` and `body` only when the operation declares them. `query` and `headers` are required
+ * when they have required members. A declared `body` is required unless its type includes
+ * `undefined`, because sending `{}` differs from sending nothing. `response` is the parsed JSON
+ * body of a 2xx reply. The client trusts the schema and validates nothing at runtime.
  *
  * A query array is sent as one `name=value` pair per element, which is OpenAPI's default (exploded)
  * form. Declare a parameter that takes the comma-separated form as a `string`, and join the values
  * yourself.
  *
- * Declare `query` and `headers` as object literal types, not interfaces, because an interface does
- * not satisfy an index signature.
+ * Declare `pathParams`, `query` and `headers` as object literal types, not interfaces, because an
+ * interface does not satisfy an index signature.
  */
 export interface Operation {
   readonly path: `/${string}`;
+  readonly pathParams?: { readonly [name: string]: string | number };
   readonly query?: { readonly [name: string]: QueryValue | undefined };
   readonly headers?: { readonly [name: string]: string | undefined };
   readonly body?: unknown;
@@ -54,10 +57,19 @@ type Under<P extends string> = P extends `${string}/` ? `${P}${string}` : P | `$
 type FixedIn<P extends string, Scope extends string> =
   Scope extends unknown ? P extends Under<Scope> ? keyof PathParams<Scope> : never : never;
 
-type PathField<P extends string, Scope extends string> =
-  Exclude<keyof PathParams<P>, FixedIn<P, Scope>> extends never
+/**
+ * The `pathParams` of operation `O`. Not distributive: that form is instantiated for every
+ * operation of a schema, half again the cost of checking a call over a large one.
+ */
+type Declared<O> = [O] extends [{ readonly pathParams: infer D }] ? D : {};
+
+/** `K` is the parameters of the operation's path that `Scope` leaves to the call. */
+type PathField<O extends Operation, Scope extends string, P extends string = O["path"],
+  K extends keyof PathParams<P> = Exclude<keyof PathParams<P>, FixedIn<P, Scope>>> =
+  [K] extends [never]
     ? { readonly path?: never }
-    : { readonly path: Omit<PathParams<P>, FixedIn<P, Scope>> };
+    // Intersected, so that a declared parameter keeps its comment and is required all the same.
+    : { readonly path: Pick<PathParams<P> & Declared<O>, K> };
 
 type Field<O, K extends "query" | "headers" | "body"> =
   K extends keyof O
@@ -73,7 +85,7 @@ type Field<O, K extends "query" | "headers" | "body"> =
  * fills itself.
  */
 export type OperationInit<O extends Operation, Scope extends string = never> =
-  PathField<O["path"], Scope> & Field<O, "query"> & Field<O, "headers"> & Field<O, "body">;
+  PathField<O, Scope> & Field<O, "query"> & Field<O, "headers"> & Field<O, "body">;
 
 type InitArgs<O extends Operation, Scope extends string> =
   {} extends OperationInit<O, Scope> ? [init?: OperationInit<O, Scope>] : [init: OperationInit<O, Scope>];
@@ -135,6 +147,16 @@ type Within<S extends Schema, P extends string> = {
  */
 export type ScopedClient<S extends Schema, P extends Leading<PathOf<S>>, Scope extends string = never> =
   Client<Within<S, P>, Scope | P>;
+
+/**
+ * What every operation of `S` under the prefix `K` takes for its path parameter `N`: a string or a
+ * number, within what each of them declares.
+ */
+type Fixable<S extends Schema, K extends string, N extends PropertyKey,
+  O = OperationAt<S, keyof S, Under<K>>> =
+  // Inferred from a parameter, where the operations' types intersect.
+  (O extends unknown ? (value: (Record<N, string | number> & Declared<O>)[N]) => void : never) extends
+    (value: infer V) => void ? V : never;
 
 /** Settings for {@link createOpenAPIClient}. */
 export type OpenAPIClientOptions = {
@@ -211,14 +233,14 @@ export function createOpenAPIClient<const S extends Schema>(options: OpenAPIClie
  * so that code holding the result can neither name another one nor call outside the prefixes.
  *
  * A prefix is the start of a schema path up to the end of a segment, written as in the schema, and
- * comes with a value for each of its parameters. The result's calls leave those parameters out of
- * paths under that prefix; a parameter of the same name in a path under another prefix is the
- * caller's to pass. The types are a convenience and the checks made on each call are the boundary:
- * the result throws for a path outside every prefix, and for a call that passes another value for
- * a fixed parameter. Nothing checks the method, or that the schema has the path: a schema is only a
- * type, so the result sends any method to any path under a prefix, and is no way to grant
- * read-only access. It reads `scope` once, when it is made. Scoping the result again narrows it
- * further.
+ * comes with a value for each of its parameters, one that every operation under the prefix takes
+ * for it. The result's calls leave those parameters out of paths under that prefix; a parameter of
+ * the same name in a path under another prefix is the caller's to pass. The types are a
+ * convenience and the checks made on each call are the boundary: the result throws for a path
+ * outside every prefix, and for a call that passes another value for a fixed parameter. Nothing
+ * checks the method, or that the schema has the path: a schema is only a type, so the result sends
+ * any method to any path under a prefix, and is no way to grant read-only access. It reads `scope`
+ * once, when it is made. Scoping the result again narrows it further.
  *
  * This covers paths only. Where an operation takes the organization or project in its query or
  * body, pass the fixed value there in the gatekeeper's own code.
@@ -235,7 +257,7 @@ export function createOpenAPIClient<const S extends Schema>(options: OpenAPIClie
  */
 export function scopeTo<S extends Schema, Scope extends string, const P extends Leading<PathOf<S>>>(
   client: Client<S, Scope>,
-  scope: { readonly [K in P]: PathParams<K> },
+  scope: { readonly [K in P]: { readonly [N in keyof PathParams<K>]: Fixable<S, K, N> } },
 ): ScopedClient<S, P, Scope> {
   const prefixes = Object.entries<Readonly<Record<string, unknown>>>(scope).map(([prefix, values]) => {
     // Without a prototype, here and for the merged parameters below, so that a parameter named

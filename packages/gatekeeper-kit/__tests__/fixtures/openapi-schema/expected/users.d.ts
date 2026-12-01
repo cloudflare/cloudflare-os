@@ -8,6 +8,8 @@ import type { SimpleUser } from "./index.d.js";
  * - GET /users/{username}/avatar (users/avatar): its 200 response is not JSON (image/png).
  */
 
+export type KeyKind = "ssh" | "gpg";
+
 /**
  * The `users` operations, as a schema for `createOpenAPIClient` from
  * `@gadgets/gatekeeper-kit/http`.
@@ -17,7 +19,19 @@ export type UsersApi = {
     /** `users/get` */
     {
       path: "/users/{username}";
+      pathParams: {
+        username: string | number;
+      };
       response: SimpleUser;
+    },
+    /** `users/list-keys` */
+    {
+      path: "/users/{username}/keys/{kind}";
+      pathParams: {
+        username: string | number;
+        kind: KeyKind;
+      };
+      response: string[];
     },
   ];
 };

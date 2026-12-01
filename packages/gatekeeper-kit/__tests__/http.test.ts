@@ -345,3 +345,31 @@ async function scopeTypeChecks(api: Client<Api>, org: string, id: string) {
   void reads.post;
 }
 void scopeTypeChecks;
+
+type Packages = {
+  get: [{
+    path: "/orgs/{org}/packages/{kind}/{name}";
+    pathParams: { kind: "npm" | "maven"; name?: "left-pad"; version: "1" | "2" };
+    response: User;
+  }];
+};
+
+async function pathParamTypeChecks(api: Client<Packages>, org: string) {
+  const path = "/orgs/{org}/packages/{kind}/{name}";
+  // An undeclared parameter takes a string or a number, as every parameter of a schema without `pathParams` does.
+  await api.get(path, { path: { org: 1, kind: "npm", name: "left-pad" } });
+  // @ts-expect-error a declared parameter takes only what its declaration allows
+  await api.get(path, { path: { org, kind: "gem", name: "left-pad" } });
+  // @ts-expect-error a declared parameter is required, though its declaration is optional
+  await api.get(path, { path: { org, kind: "npm" } });
+  // @ts-expect-error a declaration the path has no placeholder for is no parameter
+  await api.get(path, { path: { org, kind: "npm", name: "left-pad", version: "1" } });
+
+  const scoped = scopeTo(api, { "/orgs/{org}/packages/{kind}": { org, kind: "npm" } });
+  await scoped.get(path, { path: { name: "left-pad" } });
+  // @ts-expect-error a declared parameter the scope leaves to the call is still checked
+  await scoped.get(path, { path: { name: "right-pad" } });
+  // @ts-expect-error a scope fixes a declared parameter to a value its declaration allows
+  scopeTo(api, { "/orgs/{org}/packages/{kind}": { org, kind: "gem" } });
+}
+void pathParamTypeChecks;

@@ -100,7 +100,7 @@ import {
 | `./oauth-client` | OAuth 2.0 token-endpoint client, PKCE, and refresh adapter. | A gatekeeper exchanges, refreshes, or revokes OAuth 2.0 tokens. |
 | `./preview-oauth` | Signed OAuth state and stable-to-preview callback relay. | Preview Workers share one callback registered with the OAuth provider. |
 | `./endpoint` | User-supplied provider endpoint normalization, and agent-supplied path-segment encoding (`pathSegment`, `pathSegments`). | A user enters a self-hosted provider URL, or an agent-supplied id goes into a request path. |
-| `./http` | `createOpenAPIClient`: a typed JSON client over a type-only schema of verbatim OpenAPI paths, with `{name}` placeholders filled from a required `path` object. A call resolves to the reply's parsed body with its status and headers. `scopeTo` narrows a client to the paths under given prefixes and fixes each prefix's path parameters. | A gatekeeper calls a JSON REST API and wants each operation's path, query, headers, body and response checked at compile time. |
+| `./http` | `createOpenAPIClient`: a typed JSON client over a type-only schema of verbatim OpenAPI paths, with `{name}` placeholders filled from a required `path` object, each a string or a number unless the operation's `pathParams` narrows it. A call resolves to the reply's parsed body with its status and headers. `scopeTo` narrows a client to the paths under given prefixes and fixes each prefix's path parameters, to values its operations take. | A gatekeeper calls a JSON REST API and wants each operation's path, query, headers, body and response checked at compile time. |
 | `./http-errors` | HTTP access-error classification and ACL probes. | A verifier distinguishes no access from provider failure. |
 | `./response-body` | Strict byte-capped body decoding, and `readTextPrefix` for error excerpts. | A gatekeeper reads any provider response body, or a connect form posted to a route that reads the body before checking the nonce. |
 | `./ci` | CI job logs: streaming with bounded memory through a caller-supplied line normaliser (with `stripAnsi` and `applyCarriageReturns` to compose it from), numbered paging with tail and search, and a chunked TTL cache for finished logs (`CiLogCache`). And `AppliedPushLog` with `CI_START_WINDOW_MS`: a pruned, capped record of when this gatekeeper's pushes made each commit a head. | A gatekeeper exposes a CI job's log to agents, supplying only its provider's markup rules as the normaliser, or tells CI that has not started on a commit yet from a commit with no CI. |
@@ -121,6 +121,9 @@ style other than its location's default, cannot be in a schema: they are listed 
 file, and one that `--operations` names fails the run. A model with `readOnly` fields also gets an
 `<Model>Input` type without them, which request bodies use. A query parameter named `name[]`, the
 bracket convention for arrays, takes an array even where the document declares a single value.
+An operation's `pathParams` holds each of its path's parameters, with its comment: one the document
+limits to listed strings takes only those, and any other takes a string or a number, whatever type
+the document gives it, since the path carries either as text.
 
 ```sh
 gatekeeper-openapi-schema <spec file or https URL> --out src/openapi \

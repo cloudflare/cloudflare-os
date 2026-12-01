@@ -258,9 +258,17 @@ class Printer {
     }
     lines.push([`  path: ${JSON.stringify(method.path)};`]);
 
+    const path: Field[] = [];
     const query: Field[] = [];
     for (const field of parameters(method)) {
-      if (method.location(field)?.in === "query") query.push(field);
+      const where = method.location(field)?.in;
+      if (where === "path") path.push(field);
+      if (where === "query") query.push(field);
+    }
+    if (path.length > 0) {
+      // Each one required, whatever the document says: the path is not whole without it.
+      const fields = path.flatMap(field => this.#field(field, this.#pathValue(field.type), true));
+      lines.push(...wrapObject("  pathParams: ", fields));
     }
     if (query.length > 0) {
       const fields: Block = [];
@@ -346,11 +354,20 @@ class Printer {
     return elem && (exploded ? this.type({ ...type, elem }, "request") : [["string"]]);
   }
 
-  #field(field: Field, value: Block): Block {
+  /**
+   * A path parameter's type: the strings the document limits it to, or else any string or number,
+   * since the path takes either as text whatever type the document declares.
+   */
+  #pathValue(type: Type): Block {
+    const value = sendable(type);
+    return value && literals(value) ? this.type(value, "request") : [["string | number"]];
+  }
+
+  #field(field: Field, value: Block, required = field.required): Block {
     const doc = [field.description.trim(), field.sensitive && "A secret: keep it out of logs and errors."];
     return [
       ...indent(docLines(doc.filter(Boolean).join("\n\n"), field.deprecated)),
-      ...indent(wrap(`${key(field.wireName)}${field.required ? "" : "?"}: `, value, ";")),
+      ...indent(wrap(`${key(field.wireName)}${required ? "" : "?"}: `, value, ";")),
     ];
   }
 
@@ -457,6 +474,23 @@ function sendable(type: Type, known = new Map<Model, Type | undefined>()): Type 
     }
     default:
       return undefined;
+  }
+}
+
+/**
+ * Whether `type` is only listed strings.
+ * It is one `sendable` passed, so no model in it holds itself.
+ */
+function literals(type: Type): boolean {
+  switch (type.kind) {
+    case "enum":
+      return type.values.every(value => typeof value === "string");
+    case "union":
+      return type.members.every(member => literals(member));
+    case "model":
+      return literals(type.model.type);
+    default:
+      return false;
   }
 }
 

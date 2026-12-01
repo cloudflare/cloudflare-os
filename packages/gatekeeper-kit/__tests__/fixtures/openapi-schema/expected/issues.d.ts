@@ -37,6 +37,10 @@ export type IssuesApi = {
     /** List issues (`issues/list`) */
     {
       path: "/repos/{owner}/{repo}/issues";
+      pathParams: {
+        owner: string | number;
+        repo: string | number;
+      };
       query: {
         state?: "open" | "closed";
         labels?: readonly string[];
@@ -50,6 +54,10 @@ export type IssuesApi = {
     /** Create an issue (`issues/create`) */
     {
       path: "/repos/{owner}/{repo}/issues";
+      pathParams: {
+        owner: string | number;
+        repo: string | number;
+      };
       headers: {
         "X-Request-Id": string;
       };
@@ -61,6 +69,11 @@ export type IssuesApi = {
     /** `issues/delete` */
     {
       path: "/repos/{owner}/{repo}/issues/{issue_number}";
+      pathParams: {
+        owner: string | number;
+        repo: string | number;
+        issue_number: string | number;
+      };
       response: undefined;
     },
   ];
