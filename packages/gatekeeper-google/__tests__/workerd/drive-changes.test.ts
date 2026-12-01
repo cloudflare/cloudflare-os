@@ -3000,6 +3000,24 @@ describe("copies", () => {
       .not.toContain("drive/file/report");
   });
 
+  // The session's own path is proved in the batch that proves the copy's file, so a folder moved
+  // out of the binding while that batch is asked no longer holds the copy.
+  it("refuses a waiting copy's entry once its folder leaves the binding while its file is proved", async () => {
+    provider.files.set("report", report());
+    let drive = binding(FOLDER);
+    await drive.queued("copyFile", "report", { folderId: "inner" });
+    let stall = provider.stallNext("batch", "report");
+
+    let shown = drive.callIn(["inner"], "getEntry", "copy-1");
+
+    await settlesWhile(stall, async () => {
+      provider.files.get("inner")!.parents = ["elsewhere"];
+    });
+    let { value, error } = await shown;
+    expect(value).toBeUndefined();
+    expect(error).toBe(OUTSIDE);
+  });
+
   // A folder's last check of a read, once its download has begun, is several Drive requests: a
   // copy rejected meanwhile is no longer read as the file it would have copied.
   it("refuses a read of a copy rejected while a folder's session proves its file after the download", async () => {

@@ -1442,8 +1442,9 @@ export class DriveFolderSessionCore extends DriveCoreBase {
    * read here does, and the file it is a copy of. One that goes anywhere else is outside this
    * folder ({@link shows}), as the copy once made would be, and so is one whose file has left the
    * folder it was queued from: both are refused with `refuse`, before anything is reported. The
-   * saved path is proved first, and `beforeReport` is awaited once every check has passed, before
-   * the entry is reported, and throws to refuse it.
+   * saved path is proved in the batch that proves the file, so that neither proof is older than
+   * the other, and `beforeReport` is awaited once every check has passed, before the entry is
+   * reported, and throws to refuse it.
    */
   async simulatedEntry(
     simulated: SimulatedEntry, refuse: () => never = outsideScope,
@@ -1451,8 +1452,7 @@ export class DriveFolderSessionCore extends DriveCoreBase {
   ): Promise<DriveEntry> {
     let {entry, sourceId} = simulated;
     if (!this.shows(simulated)) refuse();
-    await this.#readLocation();
-    if (!(await this.#withSources([simulated])).length) refuse();
+    if (!(await this.#withSources([simulated], this.#location)).length) refuse();
     await beforeReport?.();
     await this.authorizeUnits(
       [this.#folderObservation(), {kind: "file", fileId: sourceId}],
@@ -1465,22 +1465,28 @@ export class DriveFolderSessionCore extends DriveCoreBase {
    * Those of `shown` whose file is still a live direct child of the folder it was queued from,
    * on a saved path that still leads there from the bound root, proved in one batch: a copy of a
    * file that has left this binding is not shown, as the file is not. The file need not be in the
-   * folder the copy goes into.
+   * folder the copy goes into. Given `location`, the batch proves it too, refusing all of `shown`
+   * as outside the scope when it no longer leads from the bound root.
    */
-  async #withSources(shown: readonly SimulatedEntry[]): Promise<SimulatedEntry[]> {
+  async #withSources(
+    shown: readonly SimulatedEntry[], location?: FolderLocation,
+  ): Promise<SimulatedEntry[]> {
     if (!shown.length) return [];
-    let ids = [...new Set(shown.flatMap(({sourceId, sourceFolderIds}) =>
-      [...(sourceFolderIds ?? []), sourceId]))];
+    let ids = [...new Set([
+      ...location ? [...location.folderIds, ...Object.values(location.shortcuts ?? {})] : [],
+      ...shown.flatMap(({sourceId, sourceFolderIds}) => [...(sourceFolderIds ?? []), sourceId]),
+    ])];
     let read = await this.api.getScopeNodes(ids);
     let nodes = new Map(ids.map((id, index) => [id, read[index]]));
+    // Handed the nodes already read, a location check can only refuse.
+    let fromBatch = async (asked: readonly string[]) => asked.map(id => nodes.get(id));
+    if (location) await readFolderLocation(location, fromBatch);
     let kept: SimulatedEntry[] = [];
     for (let simulated of shown) {
       let {sourceId, sourceFolderIds} = simulated;
       if (!sourceFolderIds || sourceFolderIds[0] !== this.#rootId()) continue;
-      // Handed the nodes already read, the location check can only refuse.
-      let path = await readFolderLocation(
-        {folderIds: sourceFolderIds}, async asked => asked.map(id => nodes.get(id)),
-      ).catch(() => undefined);
+      let path = await readFolderLocation({folderIds: sourceFolderIds}, fromBatch)
+        .catch(() => undefined);
       let source = nodes.get(sourceId);
       let folder = path?.at(-1);
       if (source && folder && isDirectChild(source, folder)) kept.push(simulated);
