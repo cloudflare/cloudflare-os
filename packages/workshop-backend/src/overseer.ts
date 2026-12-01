@@ -78,7 +78,7 @@ import {
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
-import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME, EARLIER_MESSAGES_BINDING_NAME } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -11420,7 +11420,8 @@ class OverseerImpl implements AgentHooks {
   // was focused on, live connection requests, created gadgets, the arguments of delivered agent
   // calls). Every name is stamped on its message when it is claimed, so this is a plain scan.
   // Callers that already hold the chat's messages may pass them to skip the listing. Always
-  // includes the automatic env.GIT's name, so no new chat binding takes (and shadows) it.
+  // includes the automatic env.GIT's name, so no new chat binding takes (and shadows) it, and
+  // the name the file tools read the chat's earlier messages under.
   chatScopeNames(chatId: number, chatMessages?: Iterable<AiChatMessage>): Set<string> {
     let context = this.getChatAgentContext(chatId);
     let taken: Set<string>;
@@ -11439,7 +11440,7 @@ class OverseerImpl implements AgentHooks {
       taken = new Set(Object.keys(this.defaultBindingList()));
     }
     if (context.scratch !== undefined) taken.add(context.scratch.bindingName);
-    taken.add(GIT_BINDING_NAME);
+    taken.add(GIT_BINDING_NAME).add(EARLIER_MESSAGES_BINDING_NAME);
     for (let msg of chatMessages ?? this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
       if (msg.type === "message") {
         for (let capsule of msg.capsules ?? []) {
@@ -11613,15 +11614,19 @@ class OverseerImpl implements AgentHooks {
       }
 
       // A new seed never takes the automatic env.GIT's name, which a chat binding would shadow
-      // (see getEnvForAgent). The name can still arrive from before it was reserved -- a legacy
-      // gadget binding in the default list, or an old spawner's frozen env -- so such an entry is
-      // renamed rather than dropped, keeping its target reachable. (A chat seeded before the
-      // reservation keeps its GIT binding: a seed entry is never renamed.)
-      let isSeedNameTaken = (name: string) => name in seed || name === GIT_BINDING_NAME;
-      if (GIT_BINDING_NAME in seed) {
-        let target = seed[GIT_BINDING_NAME];
-        delete seed[GIT_BINDING_NAME];
-        seed[fallbackBindingName(GIT_BINDING_NAME, isSeedNameTaken)] = target;
+      // (see getEnvForAgent), nor the name the file tools read the chat's earlier messages under.
+      // Either can still arrive from before it was reserved -- a legacy gadget binding in the
+      // default list, or an old spawner's frozen env -- so such an entry is renamed rather than
+      // dropped, keeping its target reachable. (A chat seeded before the reservation keeps its
+      // binding: a seed entry is never renamed.)
+      let reserved = [GIT_BINDING_NAME, EARLIER_MESSAGES_BINDING_NAME];
+      let isSeedNameTaken = (name: string) => name in seed || reserved.includes(name);
+      for (let name of reserved) {
+        if (name in seed) {
+          let target = seed[name];
+          delete seed[name];
+          seed[fallbackBindingName(name, isSeedNameTaken)] = target;
+        }
       }
 
       // Fold the ambient resources into the seed, each named by its gatekeeper's suggested
@@ -11652,7 +11657,8 @@ class OverseerImpl implements AgentHooks {
     //   logic into one place. Ideally, there shouldn't be logic outside of agent.ts that is
     //   interpreting tool semantics at all (though making that true will require more refactoring
     //   than just this).
-    let taken = new Set([...Object.keys(seedMap), GIT_BINDING_NAME]);  // (see chatScopeNames)
+    let taken = new Set(  // (see chatScopeNames)
+        [...Object.keys(seedMap), GIT_BINDING_NAME, EARLIER_MESSAGES_BINDING_NAME]);
     let nameByTarget = new Map<WorkpieceId, string>();
     for (let [name, target] of Object.entries(seedMap)) {
       if (!nameByTarget.has(target)) nameByTarget.set(target, name);
