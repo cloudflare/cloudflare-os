@@ -479,7 +479,8 @@ is offered while the owner is a deployment admin). `Overseer.newAdminGatekeeper(
 place it is added, and refuses anyone but such an owner: a collaborator cannot add it, an admin or
 not, since it reads as the owner. Set up for an agent's request, it accepts the request in the same
 call (`acceptRequestId`), as the connection is published and before the restart of "build"
-collaborators' sessions that publishing it schedules.
+collaborators' sessions that publishing it schedules; when that restart is pending, the restarted
+workspace resumes the agent's turn as it wakes.
 
 **What it serves.** A session is an `AdminBinding` (in `api.ts`, a `Pick` of `AdminApi`): the
 seven reads `getSettings()`, `listUsers()`, `listWorkspaces()`, `inspectWorkspace()`,
@@ -502,7 +503,10 @@ not list it among what a recipient must pass. A blueprint leaves it out, a spawn
 it included. A spawned agent's chat is never given it (`assertAdminConnectionAllowed()` refuses a
 capsule, a request and its acceptance there, and no spawner may bind it): its calls back into a
 gadget reach collaborators verified only against what the spawner binds. Nor is a turn whose
-initiator is neither the owner nor a deployment admin, which could not resume holding it.
+initiator is neither the owner nor a deployment admin, which could not resume holding it; a new
+message's capsule is judged by the turn it starts, its sender's. While the workspace holds the
+connection, a call through a `self` such a turn kept runs no turn either: it would replay the chat's
+history, the connection's reads included, on that initiator's model.
 
 **What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
 carry `via: "gatekeeper"`, the owner as the admin, and a reason the Workshop writes, naming the
@@ -514,7 +518,9 @@ Admin API's rules (`validateAdminAccessReason()`), and the arguments stay in tha
 observations. The records do not say which chat the call came from.
 
 **Limits.** While a workspace holds the connection, only deployment admins can open it, so the
-picker says so. Deleting its binding from a gadget's Connections tab removes the connection itself;
+picker says so. Deleting its binding from a gadget's Connections tab removes the connection itself, and the
+confirmation says that collaborators who are not deployment admins can then open the workspace
+again, chats and gadget data that hold what it read included;
 one bound to no gadget, only to a chat, is removed only through the API
 (`GatekeeperClient.remove()`). There is no deployment-wide switch to turn it off: it is not a vendor, so the admin
 Gatekeepers panel does not list it. An admin demoted while admitted keeps that admission until
