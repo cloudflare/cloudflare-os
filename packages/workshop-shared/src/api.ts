@@ -576,6 +576,13 @@ const RESERVED_WORDS = new Set([
 ]);
 
 /**
+ * The name the agent's `readFile` and `grep` tools take in place of a workpiece's to read the
+ * messages a chat's compactions summarized, one file per message. No binding can take the name
+ * (see validateBindingName), and no other tool accepts it, so the files cannot be written.
+ */
+export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
+
+/**
  * Validates a binding name, throwing a descriptive Error if it is unacceptable. This is the one
  * shared validator applied at every chokepoint that writes a binding name (gadget binding edges,
  * the workspace default binding list, chat binding maps, spawner env configs, and the agent
@@ -588,7 +595,7 @@ const RESERVED_WORDS = new Set([
  * members -- or worse, mutate the prototype chain.
  *
  * ALL_CAPS_WITH_UNDERSCORES is style guidance only (recommended in tool descriptions and used by
- * generated names), not enforced here.
+ * generated names), not enforced here. EARLIER_MESSAGES_BINDING_NAME is refused.
  */
 export function validateBindingName(name: string): void {
   if (!IDENTIFIER_REGEX.test(name)) {
@@ -602,6 +609,9 @@ export function validateBindingName(name: string): void {
   if (name === "prototype" || name in Object.prototype) {
     throw new Error(
         `Invalid binding name "${name}": this name collides with a built-in object property.`);
+  }
+  if (name === EARLIER_MESSAGES_BINDING_NAME) {
+    throw new Error(`Invalid binding name "${name}": this name is reserved.`);
   }
 }
 
