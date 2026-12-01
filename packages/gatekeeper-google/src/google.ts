@@ -3139,43 +3139,40 @@ export class GoogleDriveSessionImpl extends RpcTarget
     let { entry, sourceId } = shown.waiting;
     // Only an ordinary copy is the file it is a copy of until it is made: a conversion is not.
     if (isPendingId(entry.id)) throw new Error(COPY_WAITING);
-    return this.#readWaiting(entry.id, options, () => this.#openRead(sourceId, options, entry.id));
+    return this.#readWaiting(entry.id, options, stillWaiting =>
+      this.#openRead(sourceId, options, { id: entry.id, stillWaiting }));
   }
 
   /**
-   * Reads waiting file `fileId` with `open`, which opens what it would hold, then names it again
-   * ({@link #named}). An approval may have made it while `open` opened, or sent it with Drive's
-   * answer lost, and what `open` opened changed since, so that its bytes, or its failure, say
-   * nothing of the file made: then that file is read instead. The queue is read only once `open`
-   * is done, never across Drive's answer, which could keep every approval waiting; and what `open`
-   * opened is handed over only after, since the check waits out any decision in progress, which
-   * its stream's idle wait must not count.
+   * Reads waiting file `fileId` with `open`, which opens what it would hold and, before it reports
+   * the read, calls the `stillWaiting` it is given, which names `fileId` again ({@link #named}) and
+   * throws once it no longer waits. An approval may have made it while `open` opened, or sent it
+   * with Drive's answer lost, and what `open` opened changed since, so that its bytes, or its
+   * failure, say nothing of the file made: then that file is read, and reported, instead. The
+   * queue is read only once Drive has answered, never across its answer, which could keep every
+   * approval waiting; and what `open` opened is handed over only after, since the check waits out
+   * any decision in progress, which its stream's idle wait must not count.
    */
   async #readWaiting(
-    fileId: string, options: DriveFileReadOptions, open: () => Promise<OpenedFileRead>,
+    fileId: string, options: DriveFileReadOptions,
+    open: (stillWaiting: () => Promise<void>) => Promise<OpenedFileRead>,
   ): Promise<DriveFileBytes> {
-    let [outcome] = await Promise.allSettled([open()]);
-    let cancel = async () => {
-      if (outcome.status === "fulfilled") await outcome.value.source?.cancel().catch(() => {});
-    };
-    let named = await this.#named(fileId).catch(async (error: unknown) => {
-      await cancel();
-      throw error;
-    });
-    if ("waiting" in named) {
-      if (outcome.status === "rejected") throw outcome.reason;
-      return handOver(outcome.value);
-    }
-    await cancel();
+    let [outcome] = await Promise.allSettled([open(async () => {
+      if (!("waiting" in await this.#named(fileId))) throw new Error(FILE_CHANGED);
+    })]);
+    if (outcome.status === "fulfilled") return handOver(outcome.value);
+    let named = await this.#named(fileId);
+    if ("waiting" in named) throw outcome.reason;
     return handOver(await this.#openRead(named.fileId, options));
   }
 
   /**
-   * Opens a read of Drive file `fileId`, or, given `copyId`, of the bytes the copy it is waiting
-   * for would hold, for {@link handOver} to hand over.
+   * Opens a read of Drive file `fileId`, or, given `copy`, of the bytes the copy it is waiting for
+   * would hold, for {@link handOver} to hand over: reported only while `copy` still waits.
    */
   async #openRead(
-    fileId: string, options: DriveFileReadOptions, copyId?: string,
+    fileId: string, options: DriveFileReadOptions,
+    copy?: { id: string; stillWaiting: () => Promise<void> },
   ): Promise<OpenedFileRead> {
     let range = fileReadRange(options);
     // The stream needs no queue of its own, so this reads through the session's, as getEntry.
@@ -3201,20 +3198,24 @@ export class GoogleDriveSessionImpl extends RpcTarget
         if (current.modifiedTime !== file.modifiedTime) throw new Error(FILE_CHANGED);
       },
     })(async () => {
-      if (length === 0) return undefined;
-      let answer = await this.#driveApi.downloadRange(file.id, offset, length)
-        .catch((error: unknown) => { throw fileReadError(error); });
-      opened = answer.content;
-      // Another size, or a range that ends inside the file, means bytes from another revision
-      // than the one described.
-      if ((answer.fileSize ?? size) !== size || (answer.length ?? length) < length) {
-        throw new Error(FILE_CHANGED);
+      if (length > 0) {
+        let answer = await this.#driveApi.downloadRange(file.id, offset, length)
+          .catch((error: unknown) => { throw fileReadError(error); });
+        opened = answer.content;
+        // Another size, or a range that ends inside the file, means bytes from another revision
+        // than the one described.
+        if ((answer.fileSize ?? size) !== size || (answer.length ?? length) < length) {
+          throw new Error(FILE_CHANGED);
+        }
       }
+      // Before the read is reported, so that a download given up for the copy made meanwhile
+      // reports nothing.
+      await copy?.stillWaiting();
       return opened;
     }, () => ({
       title: "Read file from Google Drive",
       description: `Read ${length} bytes of Drive file ${file.id}, from byte ${offset}` +
-        (copyId === undefined ? "." : `, for ${copyId}, a copy of it waiting for approval.`),
+        (copy === undefined ? "." : `, for ${copy.id}, a copy of it waiting for approval.`),
     })).catch(async (error: unknown) => {
       // A read refused after Drive began its answer still holds the download open.
       await opened?.cancel().catch(() => undefined);

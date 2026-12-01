@@ -2928,7 +2928,12 @@ describe("copies", () => {
         provider.files.get("report")!.content = content;
         return outcome;
       })).toBeNull();
-      expect((await reading).value).toMatchObject({ text: "hello copy" });
+      let read = await reading;
+      expect(read.value).toMatchObject({ text: "hello copy" });
+      // Only the bytes handed over are reported, not those of the download given up for them.
+      let reported = read.reports.flatMap(({ subresources }) => subresources ?? []);
+      expect(reported).toContain("drive/content/copy-1");
+      expect(reported).not.toContain("drive/content/report");
     });
 
   // The page was fetched while the copy waited, and the proof of its file read once it was made
