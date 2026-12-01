@@ -4825,20 +4825,21 @@ function ChatInterface({
   // wires it into a gadget itself if that gadget's code needs it).
   const handleConnectionCreated = async (
       gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId, created: CreatedConnection) => {
-    const accept = connectionAcceptRef.current;
-    if (!accept) {
+    // The request the creation started for, which the picker may since have been reopened past.
+    const requestId = created.requestId;
+    if (requestId === undefined) {
       gk[Symbol.dispose]();
       return;
     }
-    setProcessingConnections((prev) => new Set(prev).add(accept.requestId));
+    setProcessingConnections((prev) => new Set(prev).add(requestId));
     try {
       // The admin connection accepted its request as it was created (see GatekeeperModal's
       // connectionRequestId); any other is accepted here.
       const kind = await created.creationSpec.then((spec) => spec.type, () => undefined);
       if (kind !== "admin") {
-        await overseer.acceptConnectionRequest(accept.requestId, { gatekeeperId: id });
+        await overseer.acceptConnectionRequest(requestId, { gatekeeperId: id });
       }
-      setConnectionAccept(null);
+      if (connectionAcceptRef.current?.requestId === requestId) setConnectionAccept(null);
     } catch (err) {
       console.error("Failed to finalize connection:", err);
       toasts.add({ title: "Failed to add connection", variant: "error" });
@@ -4846,7 +4847,7 @@ function ChatInterface({
       gk[Symbol.dispose]();
       setProcessingConnections((prev) => {
         const next = new Set(prev);
-        next.delete(accept.requestId);
+        next.delete(requestId);
         return next;
       });
     }

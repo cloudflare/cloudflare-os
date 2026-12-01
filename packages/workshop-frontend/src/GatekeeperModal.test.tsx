@@ -512,6 +512,45 @@ describe('GatekeeperModal admin connection', () => {
       expect(offered()).toBe(shown)
     })
 
+  it('hands a creation finished after the modal moved on to the request it started for, closing nothing', async () => {
+    testState.isAdmin = true
+    testState.authenticatedApi = authenticatedApi({})
+    const gatekeeper = { [Symbol.dispose]() {} }
+    const finish = Promise.withResolvers<typeof gatekeeper>()
+    const newAdminGatekeeper = vi.fn<() => Promise<typeof gatekeeper>>(() =>
+      Object.assign(finish.promise, {
+        getId: () => finish.promise.then(() => 7),
+        describe: () => finish.promise.then(() => ({ title: 'Deployment admin', url: 'http://deployment-admin.local/' })),
+        getCreationSpec: () => finish.promise.then(() => ({ type: 'admin' })),
+      }))
+    const onCreated = vi.fn<(gk: unknown, id: number, created: CreatedConnection) => Promise<void>>(
+      () => Promise.resolve())
+    const onClose = vi.fn<() => void>()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    const modal = (requestId: string) => (
+      <GatekeeperModal open ownsWorkspace initialVendorId="deployment-admin" connectionRequestId={requestId}
+        onClose={onClose} onCreated={onCreated}
+        getOverseer={() => ({ newAdminGatekeeper }) as never} />)
+    await act(async () => root!.render(modal('1:first')))
+    const create = await vi.waitFor(() => {
+      const button = [...document.body.querySelectorAll('button')]
+        .find(candidate => candidate.textContent === 'Create connection')
+      expect(button).toBeDefined()
+      return button!
+    })
+    await act(async () => create.click())
+
+    // Reopened for another request before the first creation finishes.
+    await act(async () => root!.render(modal('1:second')))
+    await act(async () => finish.resolve(gatekeeper))
+
+    await vi.waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(onCreated.mock.calls[0]![2].requestId).toBe('1:first')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('is not offered to set up an agent\'s request for another connection', async () => {
     testState.isAdmin = true
     await renderModal({ ownsWorkspace: true, connectionRequestId: '1:request', initialVendorId: 'gone' })

@@ -55,6 +55,11 @@ import { AuthPopupCancelledError } from './features/native-app/authPopup'
 export interface CreatedConnection {
   description: Promise<ResourceDescription>
   creationSpec: Promise<GatekeeperCreationSpec>
+  /**
+   * The agent's request the modal was set up for when the creation started (connectionRequestId),
+   * which a creation still in flight once the modal is reopened for another must not answer.
+   */
+  requestId?: string
 }
 
 // What `read` resolves to, pulled now; a rejection is left to whoever awaits it.
@@ -355,6 +360,9 @@ export default function GatekeeperModal({
   // is read again as the picker opens, since an admin may have changed it since the page loaded;
   // and when the picker sets up an agent's request for anything else, which it cannot answer.
   const adminConnectionEnabled = useServerConfig()?.adminConnectionEnabled !== false
+  // The request the modal is set up for now, which a creation started for another reads.
+  const connectionRequestIdRef = useRef(connectionRequestId)
+  connectionRequestIdRef.current = connectionRequestId
   const refreshServerConfig = useRefreshServerConfig()
   useEffect(() => {
     if (open) refreshServerConfig()
@@ -786,6 +794,7 @@ export default function GatekeeperModal({
   const handOff = async (created: RpcPromise<GatekeeperClient<any>>, spec?: GatekeeperCreationSpec) => {
     const id = pulled(async () => await created.getId())
     const connection: CreatedConnection = {
+      requestId: connectionRequestId,
       description: pulled(async () => await created.describe()),
       creationSpec: spec ? Promise.resolve(spec)
         : pulled(async (): Promise<GatekeeperCreationSpec> => await created.getCreationSpec()),
@@ -797,7 +806,8 @@ export default function GatekeeperModal({
       gatekeeper[Symbol.dispose]()
       throw err
     }
-    onClose()
+    // Not once the modal was reopened for another request, whose dialog this would close.
+    if (connectionRequestIdRef.current === connection.requestId) onClose()
   }
 
   const handleCreateAiModel = async () => {
