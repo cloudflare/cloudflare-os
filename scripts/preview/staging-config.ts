@@ -68,8 +68,15 @@ export interface PreviewOverrides {
   browser?: BindingDecl;
   /** Artifacts binding (closed beta). */
   artifacts?: BindingDecl;
+  /** Flagship binding. */
+  flagship?: FlagshipBinding[];
   /** Passed through untouched from the committed config. */
   unsafe?: unknown;
+}
+
+/** A Flagship binding: the app a worker reads feature flags from, in its own account. */
+interface FlagshipBinding extends BindingDecl {
+  app_id: string;
 }
 
 /**
@@ -89,6 +96,8 @@ export interface StagingConfig extends WranglerConfig {
   d1_databases?: BindingDecl[];
   /** Workers AI binding, injected for the backend. */
   ai?: BindingDecl;
+  /** Flagship binding, injected for the backend. */
+  flagship?: FlagshipBinding[];
   /** Passed through untouched from the committed config. */
   unsafe?: unknown;
   /** The per-preview overrides. */
@@ -402,6 +411,9 @@ function applyGatekeeper(
   }
 }
 
+/** The previews account's Flagship app, `cloudflare-os-previews`. */
+const PREVIEW_FLAGSHIP_APP_ID = "8170e8cf-962d-42f6-bd18-24cb351e51ab";
+
 function applyBackend(
   config: StagingConfig,
   { baseUrl, gatekeepers }: PreviewContext,
@@ -419,6 +431,9 @@ function applyBackend(
     not_found_handling: "single-page-application",
     run_worker_first: ["/*"],
   };
+  // The Flagship app the `workshop-app` UI flag is read from (feature-flags.ts), in the previews
+  // account: apps are per account, so internal deployments' app cannot be bound here.
+  config.flagship = [{ binding: "FLAGS", app_id: PREVIEW_FLAGSHIP_APP_ID }];
   config.services = backendGatekeeperServices(gatekeepers, baseUrl);
   // The origin is the only value the backend needs that is safe to write down here: ADMINS and the
   // Cloudflare Access pair are uploaded as *secrets* instead, out of band, because Wrangler prints
@@ -438,6 +453,7 @@ function applyBackend(
     worker_loaders: previewResourceBindings(config.worker_loaders),
     ai: config.ai,
     ...(config.browser ? { browser: config.browser } : {}),
+    flagship: config.flagship,
   };
 }
 
