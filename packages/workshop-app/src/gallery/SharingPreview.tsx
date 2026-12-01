@@ -74,6 +74,8 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     people
       .filter(({ profile, addedBy }) => profile.id === id || (addedBy.length > 0 && addedBy.every((edge) => edge.type === 'user' && edge.sharer === id)))
       .map(({ profile, addedBy, access }) => ({ profile, addedBy, oldAccess: access, newAccess: null }))
+  const linkFor = (grant: CollaboratorGrant): ShareLinkInfo =>
+    ({ linkId: 'link', created: new Date(), createdBy: viewer, default: true, ...(grant === 'workspace' ? {} : { role: 'use' as const, gadgetId: grant.gadgetId, mode: grant.mode }) })
   const overseer = {
     getMetadata: () => later(() => {
       if (failing) throw new Error('The workspace couldn’t be reached.')
@@ -97,13 +99,18 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     }),
     listShareLinks: () => later(() => (own ? [own] : [])),
     createShareLink: (grant: CollaboratorGrant) => later(() => {
-      own = { linkId: 'link', created: new Date(), createdBy: viewer, default: true, ...(grant === 'workspace' ? {} : { role: 'use' as const, gadgetId: grant.gadgetId }) }
+      own = linkFor(grant)
       return { key: 'preview-key', linkId: 'link' }
     }),
     newShareLinkKey: () => later(() => ({ key: 'preview-key' })),
     revokeShareLink: () => later(() => {
       own = undefined
       return []
+    }),
+    previewRevokeShareLink: () => later(() => []),
+    changeDefaultShareLink: (_linkId: string, grant: CollaboratorGrant) => later(() => {
+      own = linkFor(grant)
+      return { key: 'preview-key', linkId: 'link', affected: [] }
     }),
     onRpcBroken: () => {},
     [Symbol.dispose]: () => {},

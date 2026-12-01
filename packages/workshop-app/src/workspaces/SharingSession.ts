@@ -19,6 +19,8 @@ type Calls =
   | 'createShareLink'
   | 'newShareLinkKey'
   | 'revokeShareLink'
+  | 'previewRevokeShareLink'
+  | 'changeDefaultShareLink'
 
 /** The part of a workspace's Overseer that sharing uses, and the lease that must be disposed. */
 export type SharingOverseer = Pick<Overseer, Calls> & Disposable & {
@@ -270,8 +272,9 @@ export class SharingSession {
    * Sets what the viewer's own link gives: nothing ("off"), or what is shared, a gadget for its
    * use or only a view. Turned off, it stops letting anyone in, but whoever already came in by it
    * keeps what it gave them: they are listed with the rest and taken off one at a time, never all
-   * at once by a switch. Changed from one to the other, the new link is made before the old one is
-   * turned off, so that there is never none.
+   * at once by a switch. Changed from one to the other, the server swaps the old link for the new
+   * one in one step (`changeDefaultShareLink`), keeping everyone who came in by the old one, so a
+   * failure leaves the old link as it was rather than two of them.
    */
   async setLink(access: GadgetAccess | 'off') {
     const snapshot = this.#snapshot
@@ -282,13 +285,21 @@ export class SharingSession {
     if (access === (link.status === 'on' ? link.access : 'off')) return
     const overseer = this.#require()
     const run = this.#run
-    if (access !== 'off') {
+    if (link.status !== 'on') {
+      if (access === 'off') return
       const { key, linkId } = await overseer.createShareLink(grantOf(sharing.target, access), undefined, { default: true })
       if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, url: withShareKey(sharing.page, key) } })
+      return
     }
-    if (link.status !== 'on') return
-    await overseer.revokeShareLink(link.linkId, 'everyone')
-    if (run === this.#run && access === 'off') this.#update({ link: { status: 'off' } })
+    if (access === 'off') {
+      await overseer.revokeShareLink(link.linkId, 'everyone')
+      if (run === this.#run) this.#update({ link: { status: 'off' } })
+    } else {
+      // The change takes a list, not "everyone": whoever the old link would leave narrower keeps it.
+      const keep = (await overseer.previewRevokeShareLink(link.linkId)).map(({ profile }) => profile.id)
+      const { key, linkId } = await overseer.changeDefaultShareLink(link.linkId, grantOf(sharing.target, access), keep)
+      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, url: withShareKey(sharing.page, key) } })
+    }
     await this.#reloadPeople()
   }
 }

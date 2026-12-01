@@ -35,6 +35,8 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
     createShareLink: vi.fn<Overseer['createShareLink']>(async () => ({ key: 'fresh', linkId: 'new' })),
     newShareLinkKey: vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'again' })),
     revokeShareLink: vi.fn<Overseer['revokeShareLink']>(async () => []),
+    previewRevokeShareLink: vi.fn<Overseer['previewRevokeShareLink']>(async () => lost),
+    changeDefaultShareLink: vi.fn<Overseer['changeDefaultShareLink']>(async () => ({ key: 'swapped', linkId: 'new', affected: [] })),
     onRpcBroken: (callback: (error: unknown) => void) => { broken = callback },
     [Symbol.dispose]: vi.fn<() => void>(),
   } satisfies SharingOverseer
@@ -191,16 +193,26 @@ describe('SharingSession', () => {
     expect(overseer.newShareLinkKey).not.toHaveBeenCalled()
   })
 
-  it('changes what the link gives by making the new one before turning the old one off', async () => {
+  it('changes what the link gives in one step on the server, keeping everyone who came in by it', async () => {
     const { overseer } = fakeOverseer({ own: 'old' })
     const session = new SharingSession(sharing(overseer, BUDGET))
     session.start()
     await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', access: 'use' } }))
     await session.setLink('view')
-    expect(overseer.createShareLink).toHaveBeenCalledWith({ gadgetId: 3, mode: 'view' }, undefined, { default: true })
-    expect(overseer.createShareLink.mock.invocationCallOrder[0]).toBeLessThan(overseer.revokeShareLink.mock.invocationCallOrder[0])
-    expect(overseer.revokeShareLink).toHaveBeenCalledWith('old', 'everyone')
-    expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'new', access: 'view' } })
+    expect(overseer.changeDefaultShareLink).toHaveBeenCalledWith('old', { gadgetId: 3, mode: 'view' }, ['grace'])
+    expect(overseer.createShareLink).not.toHaveBeenCalled()
+    expect(overseer.revokeShareLink).not.toHaveBeenCalled()
+    expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'new', access: 'view', url: `${PAGE}#share=swapped` } })
+  })
+
+  it('leaves the old link as it was when the change is refused', async () => {
+    const { overseer } = fakeOverseer({ own: 'old' })
+    overseer.changeDefaultShareLink.mockRejectedValueOnce(new Error('refused'))
+    const session = new SharingSession(sharing(overseer, BUDGET))
+    session.start()
+    await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', access: 'use' } }))
+    await expect(session.setLink('view')).rejects.toThrow('refused')
+    expect(session.getSnapshot()).toMatchObject({ link: { status: 'on', linkId: 'old', access: 'use' } })
   })
 
   it('says why it could not be read, and is safe to stop before anything arrives', async () => {
