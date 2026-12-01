@@ -22,6 +22,14 @@ export const UI_VARIANT_COOKIE = "cfos-ui";
 /** The value of `UI_VARIANT_COOKIE` that asks for the new UI. */
 export const NEXT_UI_VARIANT = "next";
 
+/**
+ * The name the new UI gives the frames it hosts gatekeeper apps in, which a frame reads as its own
+ * `window.name` on load. A gatekeeper app that ships its old design beside its new one (the
+ * Context Library's Skills app) draws the new one only under this name, so it follows whichever
+ * Workshop UI the user is in. A hint for which design to draw, not a permission.
+ */
+export const NEXT_UI_FRAME_NAME = "cfos-ui-next";
+
 type UiFeatureFlag = (typeof UI_FEATURE_FLAGS)[number];
 
 /** Valid keys accepted by `useUiFeatureFlag()`. */

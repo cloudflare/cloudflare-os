@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import type { RpcStub } from 'capnweb'
 import { isHexColor } from '@gadgets/workshop-shared/api'
+import { NEXT_UI_FRAME_NAME } from '@gadgets/workshop-shared/feature-flags'
 import type { GatekeeperUiFrame, GatekeeperUserSelectionReceiver } from '@gadgets/workshop-shared/gatekeeper'
 import type { GatekeeperAppTheme } from '@gadgets/workshop-shared/theme'
 import { useApi } from '@/rpc/ApiContext'
@@ -129,6 +130,8 @@ export const GatekeeperAppFrame = ({ frame, gatekeeperId, title, onOpenWorkspace
         key={loaded.key}
         ref={iframeRef}
         srcDoc={frame.iframeHtml}
+        // Tells an app that ships its old design beside its new one to draw the new one, as this UI is.
+        name={NEXT_UI_FRAME_NAME}
         // Its own scripts, and the dialog its page asks before it is left with changes unsaved. No
         // origin, so it reaches nothing of the app's, and its page's policy lets it reach nothing else.
         sandbox="allow-scripts allow-modals"

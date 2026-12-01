@@ -21,13 +21,9 @@ import {
   type UserSelectionReceiver,
 } from './bridge'
 import { applyAppTheme } from './theme'
-import './styles.css'
+import styles from './styles.css?inline'
 import ErrorBoundary from './ErrorBoundary'
 import { installErrorReporting, reportIssue } from './error-reporting'
-
-installErrorReporting()
-// The frame has no settings of its own, so it moves as the system asks.
-watchMotionLevel()
 
 // The only capability the iframe exposes back to the host: a receiver for theme pushes.
 class AppIframe extends RpcTarget implements GatekeeperAppThemeReceiver {
@@ -46,9 +42,15 @@ interface HostCapability extends RpcTarget {
   selectUsers(receiver: UserSelectionReceiver): Promise<void>
 }
 
-function main() {
+/** Draws the new design in this frame, as `boot.ts` decides; see `NEXT_UI_FRAME_NAME`. */
+export function startApp() {
   const root = document.getElementById('root')
   if (!root) throw new Error('missing #root')
+  // Its own styles, put in only now: both designs ship in this page, and the other's must not apply.
+  document.head.append(Object.assign(document.createElement('style'), { textContent: styles }))
+  installErrorReporting()
+  // The frame has no settings of its own, so it moves as the system asks.
+  watchMotionLevel()
 
   const { port1, port2 } = new MessageChannel()
   // Opaque-origin iframes can't name their parent origin. The parent accepts this handshake only from
@@ -81,5 +83,3 @@ function main() {
     </ContextApiProvider></ErrorBoundary>,
   )
 }
-
-main()

@@ -48,3 +48,9 @@ private data by its own generated `accountId`). The account exposes the agent re
 and the Workshop's shared components and tokens from `@gadgets/ui`) bundled by `build-app.ts` into
 `src/generated/app.txt`. It opens on the user's skills and collections, with every collection's
 documents, settings and Git tokens from its page; `app/skills/README.md` describes it.
+
+Until the new Workshop UI (`workshop-app`) is everyone's, the bundle also holds the Skills app's
+old design in `app-classic/`, which the old UI's frame gets. `app/boot.ts` picks one on load by the
+frame's `window.name`, which the new UI's frame sets to `NEXT_UI_FRAME_NAME`; each design puts in
+its own styles when started. Changes to the old design are for its users of the old UI only;
+delete `app-classic/` and `boot.ts`'s choice with the old UI.
