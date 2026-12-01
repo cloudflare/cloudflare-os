@@ -18,13 +18,14 @@ import {
   ADMIN_ACCESS_ERROR_CODES, createAdminAccessError,
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
-  type AdminChatAttachment, type AdminChatState, type AdminGatekeeperInfo, type AdminInspectOptions,
+  type AdminChatState, type AdminGatekeeperInfo, type AdminInspectOptions,
   type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
   type AdminUserConnectedAccount, type AdminUserDescription, type AdminUserDiagnostics,
   type AdminUserModels, type AdminUserPage, type AdminUserQuery, type AdminUserSessions,
   type AdminUserView, type AdminUserWorkspace, type AdminWorkspaceDescription,
   type AdminWorkspaceDiagnostics, type AdminWorkspacePage, type AdminWorkspaceQuery,
-  type AdminWorkspaceView, type AiChatMetadata, type BlueprintGadgetSummary, type CollaboratorGrant,
+  type AdminWorkspaceView, type AiChatMetadata, type BlueprintGadgetSummary, type ChatAttachmentInfo,
+  type CollaboratorGrant,
   type CommitInfo, type ObserverBindingNeed, type ShareLinkInfo, type TreeNode, type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import type {
@@ -340,7 +341,7 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
         {Chat: chatId}, view => view.getChatState(chatId));
   }
 
-  listChatAttachments(chatId: number): Promise<AdminChatAttachment[]> {
+  listChatAttachments(chatId: number): Promise<ChatAttachmentInfo[]> {
     return this.#read("list a chat's attachments", "List a chat's attachments, without their bytes",
         {Chat: chatId}, view => view.listChatAttachments(chatId));
   }

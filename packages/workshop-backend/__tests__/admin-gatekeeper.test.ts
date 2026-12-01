@@ -519,3 +519,41 @@ describe("a spawned agent's chat", () => {
     expect(await ask(3)).toMatchObject({requested: true});
   }));
 });
+
+describe("background reads of a workspace holding the admin connection", () => {
+  it("check what it read since as each collaborator, through the Workshop's verifier", () =>
+      withFacet(async (_facet, impl) => {
+    let [connection] = [...impl.storage.gatekeepers.list()];
+    impl.ownerId = "owner-user";
+    impl.ownerProfileId = "owner@example.test";
+    let collaborator = (id: string) => impl.storage.collaborators.put({
+      profile: {type: "user", id, name: id},
+      addedBy: [{type: "user", sharer: "owner@example.test", created: new Date(0), role: "build"}],
+    });
+    collaborator(ADMIN);
+    collaborator("carol@example.test");
+    let watermark = impl.storage.nextActionId.get() - 1;
+    for (let profileId of [ADMIN, "carol@example.test"]) {
+      impl.storage.observers.put({profileId, observerId: `obs-${profileId}`, accountChoices: {
+        [connection.id]: {accountId: null, verifiedThroughActionId: watermark},
+      }});
+    }
+    // A read recorded since both were admitted.
+    let id = impl.storage.nextActionId.get();
+    impl.storage.nextActionId.put(id + 1);
+    impl.storage.actions.put({
+      id, gatekeeperId: connection.id, caller: {from: "user"}, createdAt: new Date(0),
+      state: "approved", type: "observation",
+      description: {title: "List users", description: "", subresources: [GLOBAL_SUBRESOURCE_ID]},
+    });
+
+    let mayRead = async (profileId: string) => impl.mayReadChatState(`${profileId}-user`,
+        profileId, impl.chatStateReaders(await impl.getSharingManager()));
+    expect(await mayRead(ADMIN)).toBe(true);
+    expect(impl.storage.observers.get(ADMIN).accountChoices[connection.id])
+        .toMatchObject({accountId: null, verifiedThroughActionId: id});
+    expect(await mayRead("carol@example.test")).toBe(false);
+    expect(impl.storage.observers.get("carol@example.test").accountChoices[connection.id])
+        .toMatchObject({accountId: null, denied: true});
+  }));
+});
