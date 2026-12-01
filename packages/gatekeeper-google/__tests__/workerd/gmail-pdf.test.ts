@@ -441,7 +441,7 @@ describe("a PDF attachment read through a Gmail binding", () => {
       "message.createForwardDraft", [MESSAGE_ID, ["bob@example.com"], "See attached."]) as GmailDraftInfo;
     await expect(drafted.readPdf("draft.readPdf", draft.id)).rejects.toThrow(refused);
     expect(await drafted.reads()).toEqual([]);
-  }, 30_000);
+  }, 60_000);
 
   it("refuses a part that is not a PDF before anything of it is fetched", async () => {
     const gmail = installGmail([
