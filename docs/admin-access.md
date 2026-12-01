@@ -497,7 +497,9 @@ admission, before the connection has read anything too, so no one else is admitt
 it, and nothing that relies on that admission (unread previews, a spawned agent's call back into a
 gadget) reaches them. They choose no account for it, a refusal is final, and the Share dialog does
 not list it among what a recipient must pass. A blueprint leaves it out, a spawner's reference to
-it included.
+it included. A spawned agent's chat is never given it (`assertAdminConnectionAllowed()` refuses a
+capsule, a request and its acceptance there): its calls back into a gadget reach collaborators
+verified only against what the spawner binds.
 
 **What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
 carry `via: "gatekeeper"`, the owner as the admin, and a reason the Workshop writes, naming the
