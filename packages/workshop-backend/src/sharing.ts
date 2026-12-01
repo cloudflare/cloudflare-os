@@ -279,6 +279,17 @@ export class SharingManager {
   }
 
   /**
+   * Whether anyone but the owner can open the workspace now, or could by redeeming a link. A
+   * collaborator record with no live path from the owner does not count (see LAZY REVOCATION
+   * MODEL). A link counts even if its creator has lost "build", since re-adding them revives it,
+   * but not once `ownerInvitesOnly` is set, when no link can be redeemed again.
+   */
+  isShared(): boolean {
+    return this.computeEffectiveAccess().size > 0 ||
+        (!this.ownerInvitesOnly() && this.listShareLinkRecords().length > 0);
+  }
+
+  /**
    * Redeem a raw share key on behalf of a user opening the gadget. If the key exists, ensures the
    * user is a collaborator with the `shareKey` edges for its link -- one for the workspace, or one
    * per gadget it grants -- adding those missing, or creating the collaborator record if they're

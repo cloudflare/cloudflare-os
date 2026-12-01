@@ -163,6 +163,31 @@ describe("authorization", () => {
     seedCollaborator(storage, "a", [{ type: "user", sharer: OWNER, created: new Date() }]);
     expect(mgr.getEffectiveAccess("a")).toEqual(BUILD);
   });
+
+  it("isShared counts live access and live links, not records that grant nothing", async () => {
+    let { storage, mgr, flags } = makeManagerWithFlag();
+    expect(mgr.isShared()).toBe(false);
+
+    // Dana's only edge is from Bob, who has no access himself.
+    seedCollaborator(storage, "bob", []);
+    seedCollaborator(storage, "dana", [userEdge("bob")]);
+    expect(mgr.isShared()).toBe(false);
+
+    seedCollaborator(storage, "viewer", [gadgetEdge(OWNER, 2)]);
+    expect(mgr.isShared()).toBe(true);
+    mgr.removeCollaborator(owner, "viewer", []);
+    expect(mgr.isShared()).toBe(false);
+
+    let { linkId } = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 2 } });
+    expect(mgr.isShared()).toBe(true);
+    mgr.revokeShareLink(owner, linkId, []);
+    expect(mgr.isShared()).toBe(false);
+
+    // A link nobody can redeem any more is not a way in.
+    await mgr.createShareLink({ caller: owner, grant: "workspace" });
+    flags.ownerInvitesOnly = true;
+    expect(mgr.isShared()).toBe(false);
+  });
 });
 
 describe("accessIncludesGadget", () => {
