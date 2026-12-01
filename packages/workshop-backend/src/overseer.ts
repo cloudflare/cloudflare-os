@@ -6681,7 +6681,8 @@ class OverseerImpl implements AgentHooks {
   // The owner's rules for the workspace's always-available connections (see
   // autoApprovalAccountId()), each named by the connection it holds for here. The owner's
   // account is asked only when the workspace has such a connection.
-  async accountAutoApprovals(): Promise<{gatekeeperId: WorkpieceId, actionKind: ActionKind}[]> {
+  async accountAutoApprovals()
+      : Promise<{gatekeeperId: WorkpieceId, actionKind: ActionKind, alwaysAvailable: true}[]> {
     let connections = [...this.storage.gatekeepers.list()].flatMap(({id, creationSpec}) =>
         creationSpec?.type === "ambient" ? [{gatekeeperId: id, accountId: creationSpec.accountId}] : []);
     if (connections.length === 0) return [];
@@ -6689,7 +6690,7 @@ class OverseerImpl implements AgentHooks {
         () => this.ownerUserDo().listAccountAutoApprovals(), this.logger);
     return connections.flatMap(({gatekeeperId, accountId}) => rules
         .filter(rule => rule.accountId === accountId)
-        .map(({actionKind}) => ({gatekeeperId, actionKind})));
+        .map(({actionKind}) => ({gatekeeperId, actionKind, alwaysAvailable: true})));
   }
 
   // Blocks other messages and agent turns for this chat until the returned object is disposed.
@@ -13069,6 +13070,7 @@ class OverseerImpl implements AgentHooks {
     if (!this.#sharingManager) {
       this.#sharingManager = new SharingManager(
           this.storage, await this.getOwnerProfileId(), () => this.storage.ownerInvitesOnly.get(),
+          () => this.storage.ownerPrivateData.get() === "held",
           gadgetId => this.isShareableGadget(gadgetId));
     }
     return this.#sharingManager;
@@ -14943,7 +14945,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   // List the enabled auto-approval rules.
   async listAutoApprovedActionKinds()
-      : Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind }>> {
+      : Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind; alwaysAvailable?: true }>> {
     return [
       ...this.impl.workspaceAutoApprovals().map(({gatekeeperId, actionKind}) =>
           ({gatekeeperId, actionKind})),
@@ -15811,6 +15813,19 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         () => retryOnDoReset(() => this.#owner.whoami(), this.impl.logger));
   }
 
+  async discloseOwnerPrivateData(): Promise<void> {
+    if (!this.isOwner) {
+      throw new Error("Only the workspace's owner can share the data that is private to them.");
+    }
+    let by = await this.#getClientProfile();
+    let storage = this.impl.storage;
+    if (storage.ownerPrivateData.get() !== "held") return;
+    storage.transaction(() => {
+      storage.ownerPrivateData.put("disclosed");
+      storage.ownerPrivateDisclosure.put({by, at: new Date()});
+    });
+  }
+
   async updateShareLink(linkId: string, note?: string): Promise<void> {
     (await this.impl.getSharingManager())
         .updateShareLink(this.#sharingCaller(), linkId, note);
@@ -16051,7 +16066,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
       : Promise<void> { this.#deny(); }
   async removeAutoApprovedActionKind(_gatekeeperId: WorkpieceId, _tag: string): Promise<void> { this.#deny(); }
   async listAutoApprovedActionKinds()
-      : Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind }>> {
+      : Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind; alwaysAvailable?: true }>> {
     this.#deny();
   }
   async acceptConnectionRequest(_requestId: string, _result: {gatekeeperId: number}): Promise<void> { this.#deny(); }
@@ -16152,6 +16167,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   }
   async newShareLinkKey(_linkId: string): Promise<{ key: string }> { this.#deny(); }
   async listShareLinks(): Promise<ShareLinkInfo[]> { this.#deny(); }
+  async discloseOwnerPrivateData(): Promise<void> { this.#deny(); }
   async updateShareLink(_linkId: string, _note?: string): Promise<void> { this.#deny(); }
   async revokeShareLink(_linkId: string, _keepUsers: string[] | "everyone")
       : Promise<AffectedCollaborator[]> {

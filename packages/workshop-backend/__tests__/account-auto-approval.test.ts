@@ -161,7 +161,7 @@ describe("a rule for an always-available connection", () => {
           { id, autoApproved: true, resolvedBy: OWNER, alwaysAvailable: true })));
       expect([...impl.storage.autoApproveTags.list()]).toEqual([]);
       expect(await client.listAutoApprovedActionKinds())
-          .toEqual([{ gatekeeperId: CONNECTION, actionKind: SAVE_KIND }]);
+          .toEqual([{ gatekeeperId: CONNECTION, actionKind: SAVE_KIND, alwaysAvailable: true }]);
       expect(await client.listPreApprovableActions()).toEqual([expect.objectContaining({
         gatekeeperId: CONNECTION, actionKind: SAVE_KIND, alreadyEnabled: true, alwaysAvailable: true,
       })]);
@@ -200,7 +200,7 @@ describe("a rule for an always-available connection", () => {
 
       await owner.setAutoApprovedActionKind(CONNECTION, SAVE_KIND);
       await expect(bob.removeAutoApprovedActionKind(CONNECTION, SAVE_KIND.tag)).rejects.toThrow();
-      let rule = { gatekeeperId: CONNECTION, actionKind: SAVE_KIND };
+      let rule = { gatekeeperId: CONNECTION, actionKind: SAVE_KIND, alwaysAvailable: true };
       expect(await bob.listAutoApprovedActionKinds()).toEqual([rule]);
 
       // A rule for an ordinary connection stays any member's to set.

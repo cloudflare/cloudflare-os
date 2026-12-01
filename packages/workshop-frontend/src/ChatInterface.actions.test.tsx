@@ -109,21 +109,19 @@ function renderChat(
   } = {},
 ) {
   return testRoot.render(
-    <ChatInterface
-      workspaceId="workspace"
-      overseer={overseer}
-      restricted={props.restricted}
-      selectedChatId={props.selectedChatId ?? null}
-      onNavigateToChat={props.onNavigateToChat ?? (() => {})}
-      pendingConsoleLogCount={0}
-      consoleLogPreview=""
-      consoleLogSeverity="info"
-      onConsumeConsoleLogs={() => ''}
-      onDiscardConsoleLogs={() => {}}
-      onOpenGadget={() => {}} onOpenFocus={() => {}}
-      outputOfWorkpiece={() => undefined}
-      paneFocus={props.paneFocus}
-    />,
+    <ChatInterface isOwner workspaceId="workspace"
+    overseer={overseer}
+    restricted={props.restricted}
+    selectedChatId={props.selectedChatId ?? null}
+    onNavigateToChat={props.onNavigateToChat ?? (() => {})}
+    pendingConsoleLogCount={0}
+    consoleLogPreview=""
+    consoleLogSeverity="info"
+    onConsumeConsoleLogs={() => ''}
+    onDiscardConsoleLogs={() => {}}
+    onOpenGadget={() => {}} onOpenFocus={() => {}}
+    outputOfWorkpiece={() => undefined}
+    paneFocus={props.paneFocus} />,
   )
 }
 

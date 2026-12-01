@@ -36,7 +36,7 @@ async function renderPending(
 ): Promise<HTMLElement> {
   const server = makeOverseer()
   await view.render(
-    <ActivityNotifications overseer={server.overseer} onViewActivity={() => {}} restricted={restricted} />,
+    <ActivityNotifications isOwner overseer={server.overseer} onViewActivity={() => {}} restricted={restricted} />,
   )
   await server.resolveSubscription()
   await server.resolvePendingQuery({

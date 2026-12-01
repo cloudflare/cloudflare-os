@@ -229,6 +229,27 @@ The policy lives in the Overseer, which passes it into `SharingManager` as a hoo
 
 **Residual:** the observation that sets the flag is delivered to the gatekeeper's caller before the restart lands (~100ms later), so a session held by someone who is about to lose access stays live for that window.
 
+### Owner-private data
+
+A gatekeeper marks a read or an action `ownerPrivate` when it concerns data private to the workspace's owner (`ObservationDescription.ownerPrivate`, `ActionDescription.ownerPrivate`; Memory is the first user). The Overseer allows either only when all of these hold (`OverseerImpl.ownerPrivateRefusal`):
+
+- the caller is a chat's agent or a person's slash command, never a gadget or a hook;
+- the chat is one a person started, not an agent's run;
+- for an agent, the chat's turn is running and a person's message started it, not a gadget's callback;
+- nobody else can open the workspace: no collaborator has effective access, whatever their role, and no share link is live. A collaborator record with no live path from the owner does not count. A link counts until it is revoked, except under `ownerInvitesOnly`, when no link can be redeemed.
+
+A read also needs a chat to mark, so a person's session outside any chat may submit such an action and may not make such a read. A refusal is one sentence, the same for a read and an action, and writes nothing: no audit record, no action id.
+
+An allowed read marks its chat (`AiChatMetadata.holdsOwnerPrivateData`) and sets the workspace's `ownerPrivateData` to `"held"`, in the transaction that writes the audit record. So does loading an agent memory into a chat. Submitting an action marks nothing. Neither mark is ever cleared: removing the connection or deleting the chat leaves the workspace `"held"`, because the action log keeps what the chat's actions showed.
+
+While `ownerPrivateData` is `"held"`, nothing newly grants `build`. `SharingManager` takes the state as a second hook beside `ownerInvitesOnly` and checks it right before the write in `addCollaborator`, `createShareLink`, `newShareLinkKey` and `redeemShareKey`. A refused redemption carries `OPEN_WORKSPACE_ERROR_CODES.ownerPrivateDataHeld`. A `use` grant of a gadget still passes: its holder opens neither the chats nor the action log, though a gadget can hold text the agent copied into it. A removal that keeps people (`keepUsers`) is not checked, since it restores only access they held in the same synchronous step.
+
+The owner lifts the hold with `Overseer.discloseOwnerPrivateData()`, which moves `"held"` to `"disclosed"` and records who disclosed and when. A `build` member then reads every marked chat, and every Memory action in the activity log, including those of chats since deleted and of entries since removed. A chat given such data after a disclosure sets `"held"` again; that needs an unshared workspace, so no `build` member exists at that moment.
+
+**Invite to workspace** asks the owner first. A build invite or link made while the state is `"held"` waits behind a confirmation that lists the marked chats by title and names the activity log's Memory actions; on confirmation the dialog calls `discloseOwnerPrivateData()` and then makes the grant. Someone who is not the owner is offered no way to add people while the state is `"held"`. **Share gadget** grants as before and shows a notice once the workspace is marked.
+
+Only the owner can approve an `ownerPrivate` action (`Overseer.approveAction`).
+
 ### Terminating live sessions on revocation or scope growth
 
 Authorization is only checked at `open()` and `getGadget()`, so a session that is *already* open is not re-checked per message. Without intervention, a collaborator who was just removed or narrowed could keep using their live session until something else disconnected them. To close this gap, `removeCollaborator`/`revokeShareLink` (and `authorizeObservation`, when setting `ownerInvitesOnly` revokes access) proactively restart the gadget's Overseer DO via `ctx.abort()` whenever the change actually narrowed someone's access (i.e. the returned `AffectedCollaborator[]` is non-empty; pure no-op removals don't restart). Aborting forcibly disconnects every client; each reconnects and re-runs `open()`, which re-evaluates the now-changed permission graph -- sending removed users to the terminal access-denied page and handing narrowed users their reduced capability (the editor swaps to the `use` view automatically based on `metadata.role`, and a `use` shell lists only the gadgets still held). Since removals are rare (and DOs restart unpredictably anyway, so reconnects are already cheap), the disruption is acceptable. A narrowed collaborator's cached Outputs index is narrowed to the gadgets they still hold through the same journal as their role and the rest of the workspace listing (`pendingUserUpdates`), even when the role stays the same, and retried from the alarm until their User DO has taken it. Their outputs are read when sent, under their access as it stands then, and every send carries the workspace's listing revision, which each delivery pass advances; their User DO takes outputs only from a revision newer than any it has taken, so outputs read under their wider access before the narrowing cannot land after it, even from a push that timed out but was still in flight. A collaborator re-admitted after removal starts their listing at the revision current when `open()` re-checked their access, so nothing read before that lands either.

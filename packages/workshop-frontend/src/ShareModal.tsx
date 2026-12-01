@@ -281,8 +281,14 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
   const containsRestrictedData = metadata.containsRestrictedData === true
   // The server refuses share links and non-owner invites once this is set; hide those controls.
   const ownerInvitesOnly = metadata.ownerInvitesOnly === true
-  const canInvite = !ownerInvitesOnly || isOwner
-  const canUseShareLinks = !ownerInvitesOnly
+  // The workspace holds data private to its owner that the owner has not agreed to share (see
+  // WorkspaceMetadata.ownerPrivateData). Until they do, the server gives nobody "build", which is
+  // what the workspace's dialog grants: the owner is asked first, and nobody else is offered a
+  // grant at all. A gadget's dialog grants "use", which the server still allows.
+  const privateDataHeld = gadgetId === undefined && metadata.ownerPrivateData === 'held'
+  const ownerMustShareFirst = privateDataHeld && !isOwner
+  const canInvite = (!ownerInvitesOnly || isOwner) && !ownerMustShareFirst
+  const canUseShareLinks = !ownerInvitesOnly && !ownerMustShareFirst
   const directoryQuery = addUsername.trim()
   // What the composer and the custom-link composer give, in a gadget's dialog. A "Can view" picked
   // before the deployment forbade views is kept, and sends nothing until "Can use" is picked, so
@@ -403,6 +409,49 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
   // Freshly-minted share URLs, kept only in memory for the life of this modal session so repeat
   // Copy clicks on the same link re-use the URL.
   const copiedUrlsRef = useRef<Map<string, string>>(new Map())
+
+  // A "build" grant the owner asked for while `privateDataHeld`, waiting for them to agree to
+  // share that data. Wrapped, because a function cannot be a state value itself.
+  const [pendingBuildGrant, setPendingBuildGrant] = useState<{ run: () => Promise<void> } | null>(null)
+  const [disclosing, setDisclosing] = useState(false)
+  // The chats that hold the data, by title, for the owner to see what they are about to share.
+  // Null until listed, and when the list could not be read.
+  const [privateChatTitles, setPrivateChatTitles] = useState<string[] | null>(null)
+  useEffect(() => {
+    if (!open || !privateDataHeld || !isOwner) return
+    let cancelled = false
+    overseer.listChats({ kind: 'chats' }).then(chats => {
+      if (cancelled) return
+      setPrivateChatTitles(chats.filter(chat => chat.holdsOwnerPrivateData).map(chat => chat.title))
+    }, (error: unknown) => {
+      logRpcFailure('Failed to list the chats that hold private data:', error)
+    })
+    return () => { cancelled = true }
+  }, [open, privateDataHeld, isOwner, overseer])
+
+  // Makes a "build" grant now, or holds it until the owner has agreed to share their private data.
+  const grantBuild = (grant: () => Promise<void>) => {
+    if (privateDataHeld) setPendingBuildGrant({ run: grant })
+    else void grant()
+  }
+
+  const handleConfirmDisclosure = async () => {
+    if (!pendingBuildGrant || disclosing) return
+    setDisclosing(true)
+    try {
+      await overseer.discloseOwnerPrivateData()
+    } catch (err: unknown) {
+      toasts.add({
+        title: err instanceof Error && err.message ? err.message : 'Failed to share your private data.',
+        variant: 'error',
+      })
+      return
+    } finally {
+      setDisclosing(false)
+    }
+    setPendingBuildGrant(null)
+    await pendingBuildGrant.run()
+  }
 
   // Focus the link-name field when the composer opens, without scrolling the sticky region
   // (autoFocus would jump the scroll position and shift layout).
@@ -720,7 +769,7 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
     if (event.key === 'Enter') {
       event.preventDefault()
       if (typedRecipient) stageRecipient(typedRecipient)
-      else if (directoryQuery === '' && staged.length > 0) void handleInvite()
+      else if (directoryQuery === '' && staged.length > 0) grantBuild(() => handleInvite())
       return
     }
     if (event.key === 'Backspace' && addUsername === '' && staged.length > 0 && !adding) {
@@ -1259,16 +1308,61 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
             </div>
           </div>
         )}
+        {/* Above the pages, not inside one: a link is created on the Advanced page. */}
+        {pendingBuildGrant && (
+          <div role="group" aria-label="Share your private data" className="shrink-0 px-4 pb-3 sm:px-6">
+            <div className="flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5">
+              <div className="grid h-6 w-6 shrink-0 place-items-center text-kumo-warning">
+                <ShieldWarning size={18} weight="duotone" />
+              </div>
+              <div className="min-w-0 flex-1 text-[12px] leading-[18px] tracking-[-0.1px] text-kumo-default">
+                <p>
+                  Members can read everything in this workspace. That includes data that is
+                  private to you:
+                </p>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  {privateChatTitles === null ? (
+                    <li>The chats that were given it</li>
+                  ) : privateChatTitles.map((title, index) => (
+                    <li key={index} className="break-words">
+                      The chat <span className="font-medium">{title}</span>
+                    </li>
+                  ))}
+                  <li>
+                    Memory actions in this workspace’s activity log, including ones from deleted
+                    chats and entries you have since removed
+                  </li>
+                </ul>
+              </div>
+            </div>
+            {/* On the dialog's own surface: the confirm's color does not read against the tint. */}
+            <div className="mt-1.5 flex justify-end">
+              <InlineConfirm
+                label="Share it and continue"
+                busy={disclosing}
+                busyLabel="Sharing…"
+                tone="brand"
+                onConfirm={() => void handleConfirmDisclosure()}
+                onCancel={() => setPendingBuildGrant(null)}
+              />
+            </div>
+          </div>
+        )}
         <div
           className={`chat-panel min-h-0 flex-1 overscroll-contain px-4 pb-6 sm:px-6 ${shownSubpage ? 'hidden' : ''} ${directoryOpen ? 'overflow-hidden' : 'overflow-y-auto'}`}
           onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
         >
-          {(containsRestrictedData || ownerInvitesOnly) && (
+          {(containsRestrictedData || ownerInvitesOnly || ownerMustShareFirst) && (
             <div className="mb-3 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5">
               <div className="grid h-6 w-6 shrink-0 place-items-center text-kumo-warning">
                 <ShieldWarning size={18} weight="duotone" />
               </div>
-              {ownerInvitesOnly ? (
+              {ownerMustShareFirst ? (
+                <p className="text-[12px] leading-[18px] tracking-[-0.1px] text-kumo-default">
+                  This workspace holds data that is private to its owner, so only the owner can
+                  add people.
+                </p>
+              ) : ownerInvitesOnly ? (
                 <p className="text-[12px] leading-[18px] tracking-[-0.1px] text-kumo-default">
                   This workspace has read data from a connection that doesn’t allow share links, so
                   only the owner can add people. People the owner invites are asked to verify their
@@ -1282,6 +1376,18 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
                   open it. Anything the workspace has already saved is visible to everyone who can.
                 </p>
               )}
+            </div>
+          )}
+          {gadgetId !== undefined && metadata.ownerPrivateData !== undefined && (
+            <div role="note" aria-label="Private data in this workspace" className="mb-3 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5">
+              <div className="grid h-6 w-6 shrink-0 place-items-center text-kumo-warning">
+                <ShieldWarning size={18} weight="duotone" />
+              </div>
+              <p className="text-[12px] leading-[18px] tracking-[-0.1px] text-kumo-default">
+                A chat in this workspace was given data that is private to{' '}
+                {isOwner ? 'you' : 'its owner'}. People who use this gadget can’t open the chats
+                or the activity log, but the gadget can hold text the agent copied into it.
+              </p>
             </div>
           )}
           {canInvite && (
@@ -1366,7 +1472,7 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
                 // Keep the visible result highlighted until the click handler chooses it.
                 if (directoryOpen) event.preventDefault()
               }}
-              onClick={() => void handleInvite(typedRecipient)}
+              onClick={() => grantBuild(() => handleInvite(typedRecipient))}
               disabled={!canSubmitInvite || adding}
             >
               {adding ? 'Inviting…' : inviteCount > 1 ? `Invite ${inviteCount} people` : 'Invite'}
@@ -1516,7 +1622,7 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
                         value={myLinkAccess ?? 'none'}
                         onValueChange={(value: GadgetAccess | 'none') => {
                           if (value === myLinkAccess || (value === 'none' && !myDefaultLink)) return
-                          if (!myDefaultLink) void handleEnableDefaultLink(value as GadgetAccess)
+                          if (!myDefaultLink) grantBuild(() => handleEnableDefaultLink(value as GadgetAccess))
                           else void handleStartRevokeShareLink(myDefaultLink.linkId, value === 'none' ? undefined : value)
                         }}
                       >
@@ -1624,7 +1730,7 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
                       ref={linkNameRef}
                       value={newLinkNote}
                       onChange={(e) => setNewLinkNote(e.target.value)}
-                      onKeyDown={(e) => { if (!isImeComposing(e) && e.key === 'Enter') handleCreateShareLink() }}
+                      onKeyDown={(e) => { if (!isImeComposing(e) && e.key === 'Enter') grantBuild(handleCreateShareLink) }}
                       placeholder="Name this link (optional)…"
                       aria-label="Share link name (optional)"
                       className="h-9 min-w-0 flex-1 border-0 bg-transparent p-0 text-[14px] leading-5 tracking-[-0.25px] text-kumo-default outline-none placeholder:text-kumo-inactive"
@@ -1651,7 +1757,7 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
                         </DropdownMenu.Content>
                       </DropdownMenu>
                     )}
-                    <WorkshopButton tone="primary" className="shrink-0 !rounded-xl" onClick={handleCreateShareLink} disabled={creatingLink || newLinkAccessForbidden}>
+                    <WorkshopButton tone="primary" className="shrink-0 !rounded-xl" onClick={() => grantBuild(handleCreateShareLink)} disabled={creatingLink || newLinkAccessForbidden}>
                       {creatingLink ? 'Creating…' : 'Create link'}
                     </WorkshopButton>
                     <WorkshopIconButton aria-label="Cancel creating link" onClick={() => setShowLinkComposer(false)}>

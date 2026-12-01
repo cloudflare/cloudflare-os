@@ -37,7 +37,7 @@ interface ActivityProps {
   // Whether the viewer owns the workspace. An always-available connection's rule is its owner's,
   // so nobody else is offered a way to change one, or to approve a request that writes the
   // owner's private data.
-  isOwner?: boolean
+  isOwner: boolean
   view: ActivityView
   onViewChange: (view: ActivityView) => void
   // Shared with the chat: a rule changed here has to reach the tray's own list.
@@ -154,7 +154,7 @@ function ActivityNotice({ icon, title, description, children }: {
 export default function Activity({
   overseer,
   restricted,
-  isOwner = false,
+  isOwner,
   view,
   onViewChange,
   autoApproval,

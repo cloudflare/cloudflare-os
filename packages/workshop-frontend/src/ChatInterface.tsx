@@ -2441,7 +2441,7 @@ interface ChatInterfaceProps {
   // Latched actions are never auto-approved, so the always-approve affordance is hidden.
   restricted?: boolean;
   // Whether the viewer owns the workspace: see `AutoApprovalRules.isOwner`.
-  isOwner?: boolean;
+  isOwner: boolean;
   selectedChatId: number | null;
   // The chat whose code the host's code view shows, when that isn't the selected chat: the
   // Workshop shows a spawned agent's chat over the chat the user works in, whose code it keeps

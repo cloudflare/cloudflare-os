@@ -202,6 +202,19 @@ Three of these give less than their names promise:
   why an action still waited: `describe()` reports `containsRestrictedData`, and `listActions()`
   keeps each action's `autoApprovable` verdict and kind, with `autoApproved` on one a rule
   applied.
+- **A rule for an always-available connection is not a workspace's.** Such a connection is one
+  account of the workspace's owner in every workspace they own, so its rules are the owner's,
+  kept with that account, in force in all of those workspaces, and set by the owner alone.
+  `listAutoApprovals()` leaves them out, along with any rule a workspace stored for such a
+  connection, which applies nothing. They are listed with the account, by the user view's
+  `listConnectedAccounts()` (`autoApprovedActionKinds`). `listActions()` marks each action of
+  such a connection `alwaysAvailable`, and an applied one names the owner as `resolvedBy`. The
+  deployment suspends these rules with **Allow automatic approval for always-available
+  connections** on the admin Access tab (`AdminApi.setAccountAutoApproval`,
+  `AdminConfig.accountAutoApproval`, on by default): while it is off the rules stay stored and
+  listed, and each action they cover waits for the workspace's owner, including one queued before
+  the switch was turned off. The setting is read from the `AdminSettings` object when an action
+  is about to apply, not from its KV mirror.
 
 An admin read never reaches a connection, and reads only what the workspace stores:
 
@@ -351,7 +364,7 @@ The view offers seven reads:
 | --- | --- | --- |
 | `describe()` | The user's profile, when the account was created, the last login it told the directory of (to within an hour), whether the user is a deployment admin, whether the account has a password and has finished onboarding, and how many of each thing it holds, with the view's expiry | Nothing |
 | `listWorkspaces()` | The workspaces the account lists, in id order: those the user owns, provisional ones included, and those of other users that they have opened as a collaborator, each with its title, cost, notification mute and times, and a shared one with its owner and the user's role in it | Nothing |
-| `listConnectedAccounts()` | Each connected account, in id order: its id, its vendor, whether it was auto-provisioned, when its credentials are expected to expire, and whether its gatekeeper has reported them expired | What its gatekeeper says of each account (its description): its names, avatar, granted resource types and what it provides |
+| `listConnectedAccounts()` | Each connected account, in id order: its id, its vendor, whether it was auto-provisioned, when its credentials are expected to expire, whether its gatekeeper has reported them expired, and the kinds of action the user lets it apply with no person (see [Inspection](#inspection)) | What its gatekeeper says of each account (its description): its names, avatar, granted resource types and what it provides |
 | `listModels()` | The models the user added (id, display name, provider, model name, and whether it overrides the provider's API URL), and the ids of the models they chose as preferred and for quick tasks | Nothing |
 | `listSessions()` | How many sign-in sessions the account holds, and the latest `ADMIN_LIST_MAX_LIMIT` (200) of them, latest first: when each was created and when it expires, and for a device session staged for a handoff, when that handoff lapses | Nothing |
 | `listBlueprints()` | The blueprints the account holds, the user's own (published from a workspace, or imported) and then those in their library (uploaded, or added by id): each one's title, version and release time, the workspace a published one came from, and whether one of the user's own is featured | Each blueprint's id, which is a share link to its code |
@@ -649,7 +662,7 @@ read nothing the level withholds:
 | `listObservers()` | The collaborators holding an observer record, with their account choices | Nothing |
 | `listObserverRequirements()` | The connections a grant's recipient would have to pass | Nothing |
 | `listShareLinks()` | Each link's id, note, creator, role, gadget or gadgets, and whether it is its creator's default link | Nothing: the listing holds no key that redeems a link |
-| `listAutoApprovals()` | Each rule's connection, kind of action and who turned it on | Nothing |
+| `listAutoApprovals()` | Each workspace rule's connection, kind of action and who turned it on | The owner's rules for always-available connections, which the user view lists |
 | `listBlueprints()` | Each published blueprint's title, description, version and code date | Each `id`, and `screenshotUrl`, which holds the id |
 | `getDiagnostics()` | Counts, the chats with an agent turn recorded, the storage's version and size, times and who is present | Nothing |
 

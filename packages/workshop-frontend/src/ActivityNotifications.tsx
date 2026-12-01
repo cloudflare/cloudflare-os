@@ -26,7 +26,7 @@ interface ActivityNotificationsProps {
   restricted?: boolean
   // Whether the viewer owns the workspace. Nobody else is offered Approve on a request that
   // writes the owner's private data; Activity says why.
-  isOwner?: boolean
+  isOwner: boolean
 }
 
 const PREVIEW_LIMIT = 3
@@ -35,7 +35,7 @@ export default function ActivityNotifications({
   overseer,
   onViewActivity,
   restricted,
-  isOwner = false,
+  isOwner,
 }: ActivityNotificationsProps) {
   const [open, setOpen] = useState(false)
   const [processing, setProcessing] = useState<Set<number>>(new Set())

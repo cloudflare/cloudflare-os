@@ -754,6 +754,7 @@ export const OPEN_WORKSPACE_ERROR_CODES = {
   workspaceNotFound: "WORKSPACE_NOT_FOUND",
   workspaceAccessDenied: "WORKSPACE_ACCESS_DENIED",
   shareLinksDisabled: "SHARE_LINKS_DISABLED",
+  ownerPrivateDataHeld: "OWNER_PRIVATE_DATA_HELD",
 } as const;
 
 /** An expected failure code from `AuthenticatedApi.openWorkspace()`. */
@@ -766,6 +767,9 @@ const openWorkspaceErrors = codedErrorFamily<OpenWorkspaceErrorCode>({
   [OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled]:
       "Share links are disabled for this workspace because it contains sensitive data. " +
       "The owner must add each person directly.",
+  [OPEN_WORKSPACE_ERROR_CODES.ownerPrivateDataHeld]:
+      "This workspace holds data that is private to its owner. Nobody else can be given full " +
+      "access until the owner agrees to share it.",
 });
 
 /** Creates an expected `openWorkspace()` error with a machine-readable code. */
@@ -5340,9 +5344,12 @@ export interface Overseer extends RpcTarget {
 
   /**
    * List the currently-enabled auto-approval rules: the workspace's, and the owner's rules for
-   * the workspace's always-available connections.
+   * the workspace's always-available connections, each of those marked `alwaysAvailable` (see
+   * `PreApprovableAction.alwaysAvailable`), since only the owner can remove one.
    */
-  listAutoApprovedActionKinds(): Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind }>>;
+  listAutoApprovedActionKinds(): Promise<Array<{
+    gatekeeperId: WorkpieceId; actionKind: ActionKind; alwaysAvailable?: true;
+  }>>;
 
   /**
    * List the auto-approvable action kinds offered by gatekeepers bound in this workspace, and by
@@ -5884,6 +5891,15 @@ export interface Overseer extends RpcTarget {
 
   /** List active share links (for management UI). */
   listShareLinks(): Promise<ShareLinkInfo[]>;
+
+  /**
+   * Let "build" members read the owner's private data this workspace holds (see
+   * `WorkspaceMetadata.ownerPrivateData`): moves "held" to "disclosed", after which "build" can
+   * be granted again. A builder then reads every chat marked `holdsOwnerPrivateData`, and every
+   * action the activity log records, including those of chats since deleted. Owner only. Does
+   * nothing unless the state is "held". A chat given such data afterwards makes it "held" again.
+   */
+  discloseOwnerPrivateData(): Promise<void>;
 
   /**
    * Update a share link's management metadata. The raw secrets are not available after creation;
