@@ -147,7 +147,7 @@ function installGmail(parts: Part[] = [], raw?: string) {
       }
       return wrap({
         id: draft && gmail.addedPart ? REWRITTEN_ID : MESSAGE_ID, threadId: "def456", internalDate: "1",
-        labelIds: ["INBOX"],
+        labelIds: ["INBOX"], ...(draft && gmail.addedPart ? {sizeEstimate: gmail.addedPart} : {}),
         payload: {
           mimeType: "multipart/mixed",
           headers: [
