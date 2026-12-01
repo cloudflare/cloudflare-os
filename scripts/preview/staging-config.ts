@@ -112,6 +112,8 @@ interface PreviewContext {
   baseUrl: string;
   /** Every gatekeeper package name, sorted. */
   gatekeepers: string[];
+  /** The target account's Flagship app the backend reads UI flags from, if one is configured. */
+  flagshipAppId?: string;
 }
 
 /** The repository root. */
@@ -411,12 +413,9 @@ function applyGatekeeper(
   }
 }
 
-/** The previews account's Flagship app, `cloudflare-os-previews`. */
-const PREVIEW_FLAGSHIP_APP_ID = "8170e8cf-962d-42f6-bd18-24cb351e51ab";
-
 function applyBackend(
   config: StagingConfig,
-  { baseUrl, gatekeepers }: PreviewContext,
+  { baseUrl, gatekeepers, flagshipAppId }: PreviewContext,
 ): void {
   // Injected rather than read from wrangler.jsonc, mirroring what manifest-lib.ts hardcodes for
   // every deployed backend (webFetch's toMarkdown conversion depends on it).
@@ -431,9 +430,11 @@ function applyBackend(
     not_found_handling: "single-page-application",
     run_worker_first: ["/*"],
   };
-  // The Flagship app the `workshop-app` UI flag is read from (feature-flags.ts), in the previews
-  // account: apps are per account, so internal deployments' app cannot be bound here.
-  config.flagship = [{ binding: "FLAGS", app_id: PREVIEW_FLAGSHIP_APP_ID }];
+  // The Flagship app the `workshop-app` UI flag is read from (feature-flags.ts). Apps are per
+  // account, so it is deployment configuration named alongside the account (see resolveTarget);
+  // without one the binding is left out and the backend serves its default flags.
+  if (flagshipAppId) config.flagship = [{ binding: "FLAGS", app_id: flagshipAppId }];
+  else delete config.flagship;
   config.services = backendGatekeeperServices(gatekeepers, baseUrl);
   // The origin is the only value the backend needs that is safe to write down here: ADMINS and the
   // Cloudflare Access pair are uploaded as *secrets* instead, out of band, because Wrangler prints
@@ -453,7 +454,7 @@ function applyBackend(
     worker_loaders: previewResourceBindings(config.worker_loaders),
     ai: config.ai,
     ...(config.browser ? { browser: config.browser } : {}),
-    flagship: config.flagship,
+    ...(config.flagship ? { flagship: config.flagship } : {}),
   };
 }
 
@@ -485,18 +486,21 @@ export function buildPreviewConfigs({
   packages,
   accountId,
   workersDevHost,
+  flagshipAppId,
 }: {
   previewName: string;
   packages: readonly PackageConfig[];
   accountId: string;
   workersDevHost: string;
+  /** The target account's Flagship app for the backend's UI flags; omitted, no binding. */
+  flagshipAppId?: string;
 }): Map<string, StagingConfig> {
   if (!accountId || !workersDevHost) {
     throw new Error("buildPreviewConfigs needs both accountId and workersDevHost");
   }
   const baseUrl = routerPreviewUrl(previewName, workersDevHost);
   const gatekeepers = packages.map((pkg) => pkg.name).filter(isGatekeeperPackage).toSorted();
-  const context: PreviewContext = { baseUrl, gatekeepers };
+  const context: PreviewContext = { baseUrl, gatekeepers, flagshipAppId };
   const configs = new Map<string, StagingConfig>();
 
   for (const pkg of packages) {
@@ -564,15 +568,20 @@ function assertBucketNamesFit(configs: Map<string, StagingConfig>): void {
  * gatekeeper's BASE_URL is derived from the host — setting one without the other would bake one
  * account's hostnames into another account's workers.
  *
+ * The account's Flagship app, which the backend reads UI flags from, rides along for the same
+ * reason (apps belong to one account), but is optional: without it the backend gets no binding.
+ *
  * The environment is read in the parameter defaults rather than the body so that
- * env-passthrough.test.ts, whose discovery is textual, can see both names.
+ * env-passthrough.test.ts, whose discovery is textual, can see every name.
  */
 export function resolveTarget({
   accountId = process.env.CLOUDFLARE_ACCOUNT_ID,
   workersDevHost = process.env.PREVIEW_WORKERS_DEV_HOST,
-}: { accountId?: string; workersDevHost?: string } = {}): {
+  flagshipAppId = process.env.PREVIEW_FLAGSHIP_APP_ID,
+}: { accountId?: string; workersDevHost?: string; flagshipAppId?: string } = {}): {
   accountId: string;
   workersDevHost: string;
+  flagshipAppId?: string;
 } {
   if (!accountId || !workersDevHost) {
     const missing = [
@@ -582,7 +591,7 @@ export function resolveTarget({
     throw new Error(`${missing.join(" and ")} must be set: together they name the Cloudflare ` +
         "account previews deploy to, and this repository deliberately hardcodes no default");
   }
-  return { accountId, workersDevHost };
+  return { accountId, workersDevHost, ...(flagshipAppId ? { flagshipAppId } : {}) };
 }
 
 /** The Cloudflare Access application that authenticates a preview. */
@@ -853,13 +862,14 @@ export function generatePreviewConfigs(options: {
   packages: DeployablePackage[];
 } {
   const previewName = options.previewName ?? resolvePreviewName();
-  const { accountId, workersDevHost } = resolveTarget();
+  const { accountId, workersDevHost, flagshipAppId } = resolveTarget();
   const packages = readDeployablePackages(PACKAGES_DIR);
   const configs = buildPreviewConfigs({
     previewName,
     packages,
     accountId,
     workersDevHost,
+    flagshipAppId,
   });
 
   for (const pkg of packages) {

@@ -64,6 +64,21 @@ describe("serveWorkshopPage", () => {
     expect(response.headers.get("Vary")).toBeNull();
   });
 
+  it("serves the new UI's page for a template id with a dot in it", async () => {
+    let { body, response } = await serve("/library/templates/format.document",
+        { accept: HTML, cookie: NEXT_COOKIE });
+    expect(body).toBe("/next");
+    expect(response.headers.get("Vary")).toBe("Cookie");
+  });
+
+  it("serves the old UI's page for a native sign-in handoff, cookie or not", async () => {
+    for (let param of ["cfos_native_state=s", "cfos_native_key=k"]) {
+      let { body, response } = await serve(`/?${param}`, { accept: HTML, cookie: NEXT_COOKIE });
+      expect(body).toBe("/");
+      expect(response.headers.get("Vary")).toBe("Cookie");
+    }
+  });
+
   it("passes a request that is not for HTML through untouched", async () => {
     let { body, response } = await serve("/workspace/abc", { accept: "*/*", cookie: NEXT_COOKIE });
     expect(body).toBe("/workspace/abc");
