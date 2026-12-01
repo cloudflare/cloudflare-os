@@ -9450,6 +9450,19 @@ class OverseerImpl implements AgentHooks {
           return;
         }
 
+        // While the workspace holds the admin connection, no turn runs, new or resumed, for an
+        // initiator who could not hold it (see adminConnectionRefusal()): the turn would replay
+        // the chat's history, the connection's reads included, on their model, and could drive a
+        // gadget bound to it. A `self` or spawner a non-owner's turn kept outlives that turn. A
+        // spawned agent's chat never holds it (see assertAdminConnectionAllowed()).
+        if (this.storage.chatMeta.get(chatId)?.spawnerName === undefined &&
+            !this.#mayRunWithAdminConnection(initiatorUserId, initiator) &&
+            [...this.storage.gatekeepers.list()].some(gk => gk.creationSpec?.type === "admin")) {
+          failure = {message: "The agent did not run: while the workspace holds the admin " +
+              "connection, only its owner's and deployment admins' turns run."};
+          return;
+        }
+
         // Enforce the optional free-tier usage limit before starting the turn, and resolve whether
         // it bills the owner's own gateway.
         // When the Cloudflare limits flow is disabled, checkUsageAndBalance() always allows.
@@ -9771,18 +9784,6 @@ class OverseerImpl implements AgentHooks {
         // The spawner has no model: the calls sit in the chat for a human to pick up.
         return;
       }
-      // A `self` that a turn kept outlives its turn, so while the workspace holds the admin
-      // connection, a call through one runs no turn for an initiator who could not hold it: the
-      // turn would replay the chat's history, the connection's reads included, on their model. A
-      // spawned agent's chat never holds it (see assertAdminConnectionAllowed()).
-      if (meta.spawnerName === undefined && !this.#mayRunWithAdminConnection(initiatorUserId, author) &&
-          [...this.storage.gatekeepers.list()].some(gk => gk.creationSpec?.type === "admin")) {
-        this.postAgentErrorMessage(chatId, author, "No agent was started for these calls: while " +
-            "the workspace holds the admin connection, only its owner's and deployment admins' " +
-            "turns run.");
-        return;
-      }
-
       meta.activeAgent = userMeta.aiModel.profile;
       meta.lastActive = this.getChatTimestamp();
       this.storage.chatMeta.put(meta);

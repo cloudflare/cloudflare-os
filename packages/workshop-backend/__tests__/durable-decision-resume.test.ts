@@ -503,6 +503,39 @@ describe("decision handoff using the existing execution row", () => {
     expect(requests()).toBe(0);
   });
 
+  it("recovers no turn whose initiator could not hold the admin connection the workspace holds", async () => {
+    // A collaborator with a model of their own, who is no deployment admin.
+    const collaborator = env.TEST_USER.getByName(crypto.randomUUID());
+    await runInDurableObject(collaborator, instance => {
+      instance["storage"].profile.put({...USER, id: "collaborator@example.test"});
+      instance["storage"].aiModels.put(MODEL);
+    });
+    for (const [initiatorUserId, refused] of
+        [[collaborator.id.toString(), true], [undefined, false]] as const) {
+      const requests = inference(), s = await scenario("connection", true);
+      await s.visit(impl => {
+        decide(impl, "connection");
+        impl.storage.gatekeepers.put({id: 40, class: {} as any, creationSpec: {type: "admin"}});
+        // A turn a gadget started for someone who is neither the owner nor a deployment admin.
+        if (initiatorUserId) {
+          impl.storage.activeAgents.put({...impl.storage.activeAgents.get(CHAT)!, initiatorUserId,
+            initiator: {type: "gadget", id: "collaborator@example.test", name: "Resume"},
+            callbackInitiated: true});
+        }
+      });
+      await reset(s.stub);
+      await s.visit(async impl => {
+        await impl.waitForAllAgentsToComplete();
+        const errors = [...impl.storage.chats.list()].filter(m => m.type === "error");
+        expect(errors.some(m => m.type === "error" && m.message.includes(
+            "only its owner's and deployment admins' turns run"))).toBe(refused);
+        expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
+      });
+      expect(requests()).toBe(refused ? 0 : 1);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("recovers a final response with steers it never read by answering them", async () => {
     const requests = inference(), s = await scenario("connection", true);
     await s.visit(impl => {
