@@ -7,7 +7,9 @@ import {
   type Message,
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import type { AiChatAuthorInfo, AiChatMessage, AiChatMetadata } from "@gadgets/workshop-shared/api";
+import {
+  EARLIER_MESSAGES_BINDING_NAME, type AiChatAuthorInfo, type AiChatMessage, type AiChatMetadata,
+} from "@gadgets/workshop-shared/api";
 import { runAgent, type AgentHooks } from "../src/agent.js";
 import { AgentTurnError, zeroUsage } from "../src/ai-invoke.js";
 import { getModel } from "../src/ai-models.js";
@@ -285,6 +287,9 @@ describe("Anthropic compaction in a chat", () => {
     await claudeTurn();
     expect(bodies).toHaveLength(1);
     expect(bodies[0]?.compaction).toBeDefined();
+    // The block replaces the summary message and its note, so the summary is asked to say where
+    // the summarized messages are kept.
+    expect(JSON.stringify(bodies[0]?.compaction)).toContain(EARLIER_MESSAGES_BINDING_NAME);
     const summarized = JSON.stringify(bodies[0]?.messages);
     expect(summarized).toContain("Add tags.");
     expect(summarized).not.toContain("Added a Tag entity.");
