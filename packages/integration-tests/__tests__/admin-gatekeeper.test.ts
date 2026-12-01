@@ -6,7 +6,7 @@ import {
 import { loadAllChatHistory } from "../src/agent-session.js";
 import type { Harness } from "../src/harness.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
-import { waitFor, waitForIdleChat } from "../src/rpc-client.js";
+import { connect, waitFor, waitForIdleChat } from "../src/rpc-client.js";
 import {
   addAdminConnection, adminApiOf, agentTurn, auditRecords, codeResults, codeStep,
   collaboratorIds, connectionKinds, GRACE, HEIDI, isRestricted, newMember, newUser, newWorkspace,
@@ -55,6 +55,7 @@ const NOT_PERMITTED = "could not confirm that you are permitted to observe all o
 
 /** A turn's code that lists one user through the connection. */
 const READ = `await attempt("users", () => env.ADMIN.listUsers({ limit: 1 }));`;
+const TURNED_OFF = "The admin connection is turned off for this deployment.";
 /** What READ records when the read is answered. */
 const ANSWERED = { users: { value: expect.objectContaining({ users: [expect.anything()] }) } };
 
@@ -244,6 +245,35 @@ it("is added when an agent asks for it and the owner sets it up, in one call tha
       .find(message => message.type === "connectionRequest"))
       .toMatchObject({ state: "accepted", gatekeeperId: id });
   expect((await codeResults(ws, chatId)).at(-1)).toEqual(ANSWERED);
+});
+
+it("reads nothing and is added nowhere while a deployment admin has it turned off", async () => {
+  const triage = await newWorkspace(suite, owner, "Triage, switched off");
+  const connection = await addAdminConnection(triage.ws);
+  const first = await agentTurn(owner, triage.ws, READ, { connection });
+  expect(await first.results()).toEqual(ANSWERED);
+  const row = async () => (await admin.getSettings()).resourceVendors
+      .find(vendor => vendor.vendorId === ADMIN_CONNECTION_ID);
+  expect(await row()).toMatchObject({ enabled: true });
+
+  using publicApi = connect(harness.url);
+  await admin.setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled");
+  try {
+    expect(await row()).toMatchObject({ enabled: false });
+    expect((await publicApi.getServerConfig()).adminConnectionEnabled).toBe(false);
+    // The connection the workspace holds opens no session, and no other can be added.
+    const off = await agentTurn(owner, triage.ws, READ, { chatId: first.chatId });
+    expect(await off.results()).toEqual({ users: { error: expect.stringContaining(TURNED_OFF) } });
+    const other = await newWorkspace(suite, owner, "Triage, none added");
+    await expect(other.ws.newAdminGatekeeper()).rejects.toThrow(TURNED_OFF);
+    expect(await connectionKinds(admin, other.id)).toEqual([]);
+  } finally {
+    await admin.setGatekeeperMode(ADMIN_CONNECTION_ID, "enabled");
+  }
+
+  expect((await publicApi.getServerConfig()).adminConnectionEnabled).toBe(true);
+  const on = await agentTurn(owner, triage.ws, READ, { chatId: first.chatId });
+  expect(await on.results()).toEqual(ANSWERED);
 });
 
 // Last: each redeploy ends every session the cases above opened.
