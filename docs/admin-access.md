@@ -48,7 +48,7 @@ checks on every call (see [Writes](#writes)).
 - **Writes**, while the deployment's `ADMIN_WORKSPACE_WRITES` is `on`:
   `writeWorkspace(workspaceId, action, args, reason)`.
 
-Each record's `via` (`AdminVia`) comes from the session's User-Agent: `"cli"` when the `/api`
+A session's `via` (`AdminVia`) comes from its User-Agent: `"cli"` when the `/api`
 upgrade names `cf-os api` (`cf-os-api/<version>`), `"api"` for any other client, the Workshop's
 admin panel included. A client can send any User-Agent, so it labels records and grants nothing.
 The third value, `"gatekeeper"`, is no client's claim: the Workshop sets it on the capability the
