@@ -3022,6 +3022,60 @@ describe("copies", () => {
       .not.toContain("drive/content/report");
   });
 
+  // Drive asked whether a send whose answer was lost made the copy, a rejection that comes
+  // meanwhile is not missed: the read is no longer of the file it would have copied.
+  it("refuses a read of a copy rejected while Drive is asked whether its lost send made it", async () => {
+    provider.files.set("report", report());
+    let drive = binding();
+    let queued = await drive.queued("copyFile", "report", { folderId: "elsewhere" });
+    provider.nextWrite = "lost";
+    expect(await drive.apply(queued.actionId)).toBe(UNCONFIRMED_COPY);
+    // The send made nothing after all.
+    provider.files.delete("copy-1");
+    let download = provider.stallNext("download");
+
+    let reading = drive.call("readFile", "copy-1");
+
+    await vi.waitFor(() => expect(download.reached).toBe(true));
+    // Drive's answer to the check before the read is reported, held until the copy is rejected.
+    let answered = globalThis.fetch;
+    let asking = Promise.withResolvers<void>();
+    let answer = Promise.withResolvers<void>();
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      let url = new URL(new Request(input, init).url);
+      if (url.pathname === "/drive/v3/files/copy-1" && !url.searchParams.has("alt")) {
+        asking.resolve();
+        await answer.promise;
+      }
+      return answered(input, init);
+    });
+    download.released = true;
+    await asking.promise;
+    // Through a stub of its own: the test runs on in the gatekeeper's context.
+    expect(await binding(ACCOUNT, "write", drive.facet).reject(queued.actionId)).toBeNull();
+    answer.resolve();
+
+    let read = await reading;
+    expect(read.value).toBeUndefined();
+    expect(read.error).toBe("The requested Drive file is unavailable to the connected account.");
+    expect(read.reports.flatMap(({ subresources }) => subresources ?? []))
+      .not.toContain("drive/content/report");
+  });
+
+  // A shared drive's copy is the drive's, which the account no longer sees once it leaves the
+  // drive. Its ID, which the call named only by its alias, is not reported.
+  it("reports no ID for a made copy's alias once the account cannot see the copy", async () => {
+    let drive = binding();
+    let queued = await drive.queued("copyFile", "doc-1", { folderId: "elsewhere" });
+    expect(await drive.apply(queued.actionId)).toBeNull();
+    provider.files.delete("native-1");
+
+    let shown = await drive.call("getEntry", `pending:${queued.actionId}`);
+
+    expect(shown.error).toBe("The requested Drive file is unavailable to the connected account.");
+    expect(shown.observations).toEqual(["Check whether the connected account can access a Drive file."]);
+  });
+
   // A pending ID no copy this session shows waits under names none at once: waiting on an
   // approval that is running, which may take as long as Drive does, would also say by its timing
   // that a copy waits outside the session.

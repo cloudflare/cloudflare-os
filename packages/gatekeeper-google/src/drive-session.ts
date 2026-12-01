@@ -1316,8 +1316,9 @@ export class DriveSessionCore extends DriveCoreBase {
       // A missing OAuth scope is an account-wide failure, not an invisible-file result.
       if (isInsufficientScope(error)) throw error;
       if (this.#scope.kind === "account" && isFileInvisible(error)) {
+        // Not the ID, which the gatekeeper may have resolved itself, as a made copy's alias.
         await this.authorizeAccountRelative("Check Google Drive file access",
-          `Check whether the connected account can access Drive file ${fileId}.`);
+          "Check whether the connected account can access a Drive file.");
         // Do not expose the provider's file-specific reason through the RPC error's cause.
         // eslint-disable-next-line preserve-caught-error
         throw new Error("The requested Drive file is unavailable to the connected account.");

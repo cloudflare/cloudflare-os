@@ -3591,10 +3591,12 @@ export class GoogleDriveSessionImpl extends RpcTarget
       return waiting && { waiting, sent: this.#writes.attempted(waiting.actionId) };
     });
     if (!settled) return { fileId };
-    // Asked of Drive only after a send, and outside the gate, since Drive's answer could keep
-    // every approval waiting.
-    if (settled.sent && await this.#core.holds(fileId)) return { fileId };
-    return { waiting: settled.waiting };
+    if (!settled.sent) return { waiting: settled.waiting };
+    // Asked of Drive outside the gate, since Drive's answer could keep every approval waiting; the
+    // queue is read again once it answers, so that a copy decided meanwhile no longer waits.
+    if (await this.#core.holds(fileId)) return { fileId };
+    let waiting = await this.#writes.waiting(async pending => pendingCopy(fileId, pending));
+    return waiting ? { waiting } : { fileId };
   }
 
   /**

@@ -496,7 +496,7 @@ describe("Drive native sessions", () => {
     expect(events).toEqual(["authorize"]);
     expect(authorizations).toEqual([{
       title: "Check Google Drive file access",
-      description: "Check whether the connected account can access Drive file file-1.",
+      description: "Check whether the connected account can access a Drive file.",
       subresources: [],
     }]);
   });
@@ -1969,7 +1969,7 @@ describe("Drive comment listing", () => {
     expect(listComments).not.toHaveBeenCalled();
     expect(authorizations).toEqual([{
       title: "Check Google Drive file access",
-      description: "Check whether the connected account can access Drive file file-1.",
+      description: "Check whether the connected account can access a Drive file.",
       subresources: [],
     }]);
   });
@@ -2588,7 +2588,7 @@ describe("Drive move targets", () => {
       new Error("The requested Drive file is unavailable to the connected account."));
     expect(authorizations).toEqual([{
       title: "Check Google Drive file access",
-      description: "Check whether the connected account can access Drive file gone.",
+      description: "Check whether the connected account can access a Drive file.",
       subresources: [],
     }]);
   });
