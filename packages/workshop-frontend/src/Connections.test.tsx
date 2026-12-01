@@ -79,8 +79,8 @@ const isOn = () => hookSwitch(TITLE).getAttribute('aria-checked') === 'true'
 
 // What the modal pulled along with a connection it created.
 const CREATED = {
-  description: { title: 'Docs', url: 'https://example.com/doc', snippet: '', suggestedBindingName: 'DOCS', tsType: 'Docs' },
-  creationSpec: { type: 'gatekeeper' as const, vendorId: 'google', typeUrlPattern: 'https://example.com/*' },
+  description: Promise.resolve({ title: 'Docs', url: 'https://example.com/doc', snippet: '', suggestedBindingName: 'DOCS', tsType: 'Docs' }),
+  creationSpec: Promise.resolve({ type: 'gatekeeper' as const, vendorId: 'google', typeUrlPattern: 'https://example.com/*' }),
 }
 
 it("names a hook's switch after the hook, which says whether it is on", async () => {
@@ -236,7 +236,9 @@ it('removes the admin connection itself by its id when its binding is deleted, d
   const confirm = () => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete')
 
   await click(deleteButtons()[0])
-  expect(document.body.textContent).toContain('The connection will be removed from the whole workspace.')
+  expect(document.body.textContent).toContain('The connection will be removed from the whole workspace. ' +
+    'Collaborators who are not deployment admins can then open it again, including chats and gadget data ' +
+    'that hold what it read.')
   await click(confirm())
   expect(removed).toEqual([3])
   expect(unbind).not.toHaveBeenCalled()

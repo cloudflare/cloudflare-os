@@ -70,8 +70,9 @@ type UseComposerResourcesOptions = {
    */
   onError: (title: string, description?: string, configure?: () => void) => void;
   /**
-   * Removes connection `id`, made in the attach modal but not attached, through the current
-   * session: the one it was made in may have been ended by the restart making it can schedule.
+   * Removes connection `id`, made in the attach modal but not attached, by its id through the
+   * current session: the one it was made in may have been ended by the restart making it can
+   * schedule.
    */
   removeConnection: (id: WorkpieceId) => Promise<void>;
 };
@@ -316,12 +317,14 @@ export const useComposerResources = ({
   };
 
   const attachCreated = async (gatekeeper: RpcStub<GatekeeperClient<any>>,
-                               gatekeeperId: WorkpieceId,
-                               { description, creationSpec }: CreatedConnection) => {
+                               gatekeeperId: WorkpieceId, connection: CreatedConnection) => {
     const target = attachTargetRef.current;
     let inserted = false;
     try {
       if (!target) return;
+      const [description, creationSpec] =
+        await Promise.all([connection.description, connection.creationSpec]);
+      if (attachTargetRef.current !== target) return;
       const vendorId = creationSpec.type === "gatekeeper" ? creationSpec.vendorId : undefined;
       const capsule = { gatekeeperId, description, vendorId };
       const result = target.type === "url"
@@ -347,12 +350,15 @@ export const useComposerResources = ({
       if (attachTargetRef.current !== target) return;
       throw error;
     } finally {
-      gatekeeper[Symbol.dispose]();
       if (!inserted) {
-        await removeConnection(gatekeeperId).catch((error: unknown) => {
-          console.error("Failed to remove unused resource connection:", error);
-        });
+        // Through the session it was made in while that lasts, else by its id.
+        await gatekeeper.remove()
+          .catch(() => removeConnection(gatekeeperId))
+          .catch((error: unknown) => {
+            console.error("Failed to remove unused resource connection:", error);
+          });
       }
+      gatekeeper[Symbol.dispose]();
     }
   };
 

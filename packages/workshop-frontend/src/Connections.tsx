@@ -326,9 +326,9 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                           <p className="truncate text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-danger">
                             Delete {gk.resourceTitle}?
                           </p>
-                          <p className="truncate text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
+                          <p className={`${deleteTarget?.removesConnection ? '' : 'truncate '}text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle`}>
                             {deleteTarget?.removesConnection
-                              ? 'The connection will be removed from the whole workspace.'
+                              ? 'The connection will be removed from the whole workspace. Collaborators who are not deployment admins can then open it again, including chats and gadget data that hold what it read.'
                               : <>The binding <span className="font-mono">{gk.name}</span> will be removed from this gadget.</>}
                           </p>
                         </div>

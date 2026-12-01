@@ -104,7 +104,7 @@ vi.mock('./ResourceConfiguratorHost', async () => {
   return { default: ResourceConfiguratorHost }
 })
 
-import GatekeeperModal from './GatekeeperModal'
+import GatekeeperModal, { type CreatedConnection } from './GatekeeperModal'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -541,8 +541,10 @@ describe('GatekeeperModal admin connection', () => {
 
     expect(newAdminGatekeeper).toHaveBeenCalledTimes(1)
     // What it is comes with the creation, before any restart it schedules.
-    expect(onCreated).toHaveBeenCalledWith(gatekeeper, 7,
-      { description, creationSpec: { type: 'admin' } })
+    expect(onCreated).toHaveBeenCalledWith(gatekeeper, 7, expect.anything())
+    const created = onCreated.mock.calls[0]![2] as CreatedConnection
+    expect(await created.description).toEqual(description)
+    expect(await created.creationSpec).toEqual({ type: 'admin' })
   })
 })
 

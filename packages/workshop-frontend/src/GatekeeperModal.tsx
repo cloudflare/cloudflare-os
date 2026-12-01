@@ -47,10 +47,20 @@ import { openConnectWindow } from './connectHandoff'
 import { getStoredSelectedModel } from './modelSelection'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
 
-/** What a connection the modal created is, pulled with its creation (see onCreated). */
+/**
+ * What a connection the modal created is, pulled with its creation for a caller that needs it (see
+ * onCreated). The modal waits for neither, so a caller that needs only the id never fails on them.
+ */
 export interface CreatedConnection {
-  description: ResourceDescription
-  creationSpec: GatekeeperCreationSpec
+  description: Promise<ResourceDescription>
+  creationSpec: Promise<GatekeeperCreationSpec>
+}
+
+// What `read` resolves to, pulled now; a rejection is left to whoever awaits it.
+const pulled = <T,>(read: () => Promise<T>): Promise<T> => {
+  const result = read()
+  result.catch(() => {})
+  return result
 }
 
 export interface GatekeeperModalProps {
@@ -758,11 +768,14 @@ export default function GatekeeperModal({
   // commits whenever a "build" collaborator is live, and a separate round trip from a distant
   // client arrives after that.
   const handOff = async (created: RpcPromise<GatekeeperClient<any>>) => {
-    const [gatekeeper, id, description, creationSpec] = await Promise.all([
-      created, created.getId(), created.describe(), created.getCreationSpec(),
-    ])
+    const id = pulled(async () => await created.getId())
+    const connection: CreatedConnection = {
+      description: pulled(async () => await created.describe()),
+      creationSpec: pulled(async (): Promise<GatekeeperCreationSpec> => await created.getCreationSpec()),
+    }
+    const gatekeeper = await created
     try {
-      await onCreated(gatekeeper, id, { description, creationSpec })
+      await onCreated(gatekeeper, await id, connection)
     } catch (err) {
       gatekeeper[Symbol.dispose]()
       throw err

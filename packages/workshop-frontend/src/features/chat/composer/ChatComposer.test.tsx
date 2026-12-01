@@ -58,7 +58,7 @@ async function handOff(gatekeeper: {
   getId(): Promise<number>; describe(): Promise<unknown>; getCreationSpec(): Promise<unknown>;
 }) {
   await testState.gatekeeperModalProps!.onCreated(gatekeeper, await gatekeeper.getId(), {
-    description: await gatekeeper.describe(), creationSpec: await gatekeeper.getCreationSpec(),
+    description: gatekeeper.describe(), creationSpec: gatekeeper.getCreationSpec(),
   });
 }
 

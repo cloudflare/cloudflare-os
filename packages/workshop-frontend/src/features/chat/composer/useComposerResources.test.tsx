@@ -141,8 +141,10 @@ describe("useComposerResources", () => {
   const attach = (harness: Awaited<ReturnType<typeof renderHarness>>,
                   gatekeeper: RpcStub<GatekeeperClient<any>>) =>
     harness.controls.resources.attachCreated(gatekeeper, 7, {
-      description,
-      creationSpec: { type: "gatekeeper", vendorId: "vendor", typeUrlPattern: "https://example.com/*" },
+      description: Promise.resolve(description),
+      creationSpec: Promise.resolve({
+        type: "gatekeeper", vendorId: "vendor", typeUrlPattern: "https://example.com/*",
+      }),
     });
 
   it("commits and disposes a resource created from the active URL", async () => {
@@ -357,15 +359,16 @@ describe("useComposerResources", () => {
     expect(harness.onError).not.toHaveBeenCalled();
   });
 
-  it("removes the connection through the current session when the modal was closed first", async () => {
+  it("removes the connection by its id through the current session once the one it was made in has ended", async () => {
     const gatekeeper = createdGatekeeper();
+    gatekeeper.remove.mockRejectedValue(new Error("RPC session was shut down"));
     const harness = await renderHarness(async () => null);
     act(() => harness.controls.resources.openAttachModal(0));
     act(() => harness.controls.resources.closeAttachModal());
     await act(async () => attach(harness, gatekeeper.stub));
 
     expect(gatekeeper.dispose).toHaveBeenCalledOnce();
-    expect(gatekeeper.remove).not.toHaveBeenCalled();
+    expect(gatekeeper.remove).toHaveBeenCalledOnce();
     expect(harness.removeConnection).toHaveBeenCalledWith(7);
     expect(harness.onConnectionCreated).not.toHaveBeenCalled();
     expect(harness.onError).not.toHaveBeenCalled();
@@ -525,7 +528,8 @@ describe("useComposerResources", () => {
     await act(async () => attach(harness, gatekeeper.stub));
 
     expect(harness.controls.draft.document).toEqual(emptyDocument("See nothing"));
-    expect(harness.removeConnection).toHaveBeenCalledWith(7);
+    expect(gatekeeper.remove).toHaveBeenCalledOnce();
+    expect(harness.removeConnection).not.toHaveBeenCalled();
     expect(gatekeeper.dispose).toHaveBeenCalledOnce();
     expect(harness.onConnectionCreated).not.toHaveBeenCalled();
     expect(harness.onError).toHaveBeenLastCalledWith(
