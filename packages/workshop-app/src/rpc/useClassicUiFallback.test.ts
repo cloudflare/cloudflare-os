@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_UI_FEATURE_FLAGS, NEXT_UI_VARIANT, UI_VARIANT_COOKIE } from '@gadgets/workshop-shared/feature-flags'
-import { classicUiFallbackNeeded } from './useClassicUiFallback'
+import { classicUiFallbackNeeded, switchToClassicUi } from './useClassicUiFallback'
 
 const OFF = { ...DEFAULT_UI_FEATURE_FLAGS, 'workshop-app': false }
 const ON = { ...DEFAULT_UI_FEATURE_FLAGS, 'workshop-app': true }
@@ -22,5 +22,27 @@ describe('classicUiFallbackNeeded', () => {
   it('stays without the cookie, as on a preview', () => {
     expect(classicUiFallbackNeeded({ flags: OFF, read: true }, 'a=b')).toBe(false)
     expect(classicUiFallbackNeeded({ flags: OFF, read: true }, '')).toBe(false)
+  })
+})
+
+describe('switchToClassicUi', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const switchFrom = (pathname: string, search: string, hash: string) => {
+    const replace = vi.fn<(url: string) => void>()
+    vi.stubGlobal('document', { cookie: '' })
+    vi.stubGlobal('window', { location: { pathname, search, hash, replace } })
+    switchToClassicUi()
+    return replace.mock.calls[0]?.[0]
+  }
+
+  it('carries a share link’s key to the classic page, which redeems it from there', () => {
+    expect(switchFrom('/workspace/ws1', '?open=0', '#share=k3y')).toBe('/workspace/ws1?w=0#share=k3y')
+  })
+
+  it('leaves any other fragment behind', () => {
+    expect(switchFrom('/workspace/ws1', '?open=0', '#section')).toBe('/workspace/ws1?w=0')
   })
 })

@@ -71,6 +71,22 @@ describe("serveWorkshopPage", () => {
     expect(response.headers.get("Vary")).toBe("Cookie");
   });
 
+  it("serves the new UI's page for a Skills document link ending in a file's extension", async () => {
+    for (let file of ["config.json", "README.md", "logo.svg"]) {
+      let { body } = await serve(`/apps/context/collections/c1/files/docs/${file}`,
+          { accept: HTML, cookie: NEXT_COOKIE });
+      expect(body).toBe("/next");
+    }
+  });
+
+  it("passes a file in an asset directory through untouched", async () => {
+    for (let path of ["/assets/index-abc.js", "/next-assets/index-abc.css", "/pdfjs/cmaps/Adobe.bcmap"]) {
+      let { body, response } = await serve(path, { accept: HTML, cookie: NEXT_COOKIE });
+      expect(body).toBe(path);
+      expect(response.headers.get("Vary")).toBeNull();
+    }
+  });
+
   it("serves the old UI's page for a native sign-in handoff, cookie or not", async () => {
     for (let param of ["cfos_native_state=s", "cfos_native_key=k"]) {
       let { body, response } = await serve(`/?${param}`, { accept: HTML, cookie: NEXT_COOKIE });

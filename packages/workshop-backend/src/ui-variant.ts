@@ -8,20 +8,20 @@ const NEXT_UI_PAGE = "/next";
 // UI's page confirms and completes that handoff, so it is drawn for one whatever the cookie says.
 const NATIVE_HANDOFF_PARAMS = ["cfos_native_state", "cfos_native_key"];
 
-// The extensions of the files the Workshop's assets hold (both UIs' builds, their `public/`
-// directories and pdf.js's resources). A path ending in one is a file; any other path, dotted or
-// not, is an app route, since app routes carry ids with dots in them, such as the template
-// `/library/templates/format.document`. A new kind of file in the assets needs its extension here.
-const ASSET_EXTENSIONS = new Set([
-  "bcmap", "css", "html", "icc", "ico", "js", "json", "map", "mjs", "pfb", "png", "svg", "ttf",
-  "txt", "wasm", "webmanifest", "webp", "woff", "woff2",
-]);
+// Where the Workshop's assets keep their files: both UIs' builds put their chunks, icons and
+// pdf.js's resources in these directories, and their `public/` files (`favicon.svg`, `sw.js`, the
+// manifest) at the top level. Any other path, dotted or not, is an app route, whose last segment
+// may be an id or a user's file name with a dot in it, such as the template
+// `/library/templates/format.document` or a Skills document at
+// `/apps/context/collections/<id>/files/config.json`. A new asset directory needs adding here.
+const ASSET_DIRECTORIES = new Set(["assets", "next-assets", "pdfjs", "icons"]);
 
 /**
  * Serves a request from the Workshop's assets, where the backend serves the pages itself. A page
  * (a GET or HEAD for HTML at a path that is not an asset file) is the new UI's when the request
- * carries `UI_VARIANT_COOKIE` and is not a native sign-in handoff, and the old UI's otherwise. Both UIs read the same API, which
- * authorizes on its own, so a hand-set cookie only changes which page is drawn.
+ * carries `UI_VARIANT_COOKIE` and is not a native sign-in handoff, and the old UI's otherwise.
+ * Both UIs read the same API, which authorizes on its own, so a hand-set cookie only changes which
+ * page is drawn.
  */
 export async function serveWorkshopPage(req: Request, assets: Fetcher): Promise<Response> {
   if (!isPageRequest(req)) return assets.fetch(req);
@@ -37,9 +37,9 @@ export async function serveWorkshopPage(req: Request, assets: Fetcher): Promise<
 function isPageRequest(req: Request): boolean {
   if (req.method !== "GET" && req.method !== "HEAD") return false;
   if (!req.headers.get("Accept")?.includes("text/html")) return false;
-  let lastSegment = new URL(req.url).pathname.split("/").pop() ?? "";
-  let dot = lastSegment.lastIndexOf(".");
-  return dot < 0 || !ASSET_EXTENSIONS.has(lastSegment.slice(dot + 1).toLowerCase());
+  let [first = "", ...rest] = new URL(req.url).pathname.split("/").filter(Boolean);
+  if (rest.length === 0) return !first.includes(".");
+  return !ASSET_DIRECTORIES.has(first);
 }
 
 function isNativeHandoff(req: Request): boolean {
