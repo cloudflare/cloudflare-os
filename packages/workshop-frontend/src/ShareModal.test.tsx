@@ -1699,6 +1699,27 @@ describe('ShareModal', () => {
       expect(newShareLinkKey).not.toHaveBeenCalled()
     })
 
+    it('shows the default another tab made when creating one is refused, then changes it', async () => {
+      const shareLinks: ShareLinkInfo[] = []
+      const refusal = 'You already have a default link to this with different access. Change that link instead.'
+      const createShareLink = vi.fn<Overseer['createShareLink']>(async () => {
+        shareLinks.push({ ...MY_DEFAULT, role: 'use', gadgetId: 0 })
+        throw new Error(refusal)
+      })
+      const changeDefaultShareLink = vi.fn<Overseer['changeDefaultShareLink']>(
+        async () => ({ key: 'secret', linkId: 'link-view', affected: [] }))
+      const rendered = await renderGadget(fakeOverseer({ shareLinks, createShareLink, changeDefaultShareLink }))
+
+      await chooseLinkAccess(rendered, 'Can view')
+      expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ title: refusal, variant: 'error' }))
+      expect(linkAccess(rendered)).toBe('Can use')
+
+      // Retrying now changes the link it shows rather than creating another.
+      await chooseLinkAccess(rendered, 'Can view')
+      expect(createShareLink).toHaveBeenCalledTimes(1)
+      expect(changeDefaultShareLink).toHaveBeenCalledWith(MY_DEFAULT.linkId, { gadgetId: 0, mode: 'view' }, [])
+    })
+
     it('copies the plain workspace URL while the link is off and others are in the workspace', async () => {
       const newShareLinkKey = vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'fresh' }))
       const rendered = await render(fakeOverseer({ collaborators: [BUILD_MEMBER], newShareLinkKey }))

@@ -853,13 +853,14 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
     setCreatingDefaultLink(true)
     try {
       await createDefaultLink(access)
-      await loadData()
     } catch (err: unknown) {
       toasts.add({
         title: err instanceof Error && err.message ? err.message : 'Failed to turn on link sharing.',
         variant: 'error',
       })
     } finally {
+      // Even on failure: another tab may have made the default this one refused to duplicate.
+      await loadData()
       setCreatingDefaultLink(false)
     }
   }
