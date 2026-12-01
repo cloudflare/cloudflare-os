@@ -17,5 +17,5 @@
     "allowImportingTsExtensions": true,
     "types": ["vite/client"]
   },
-  "include": ["app", "app-classic"]
+  "include": ["app"]
 }

@@ -61,7 +61,7 @@ import { json } from "@codemirror/lang-json";
 import { yaml } from "@codemirror/lang-yaml";
 import { tags as t } from "@lezer/highlight";
 import type { Extension } from "@codemirror/state";
-import { useContextApi, usePresentWhileOpen, useResolvedThemeMode } from "./bridge";
+import { useAppLocation, useContextApi, usePresentWhileOpen, useResolvedThemeMode } from "./bridge";
 import {
   CollectionIconPicker,
   DEFAULT_COLLECTION_ICON,
@@ -71,8 +71,10 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { COLLECTION_ROLE_LABELS } from "./skills/collectionRole";
 import { ShareCollectionDialog } from "./skills/ShareCollectionDialog";
-import { useSkillsState } from "./skills/useSkills";
+import { SkillsNavigatorPage } from "./skills/SkillsNavigatorPage";
 import { fileToBase64, readUploadFile } from "./uploadFiles";
+import { reportIssue } from "./error-reporting";
+import { contextPath, parseContextPath } from "./navigation";
 
 function baseName(path: string): string {
   const i = path.lastIndexOf("/");
@@ -427,6 +429,59 @@ function DeletePermanentlyDescription({
       ) : null}
       . This cannot be undone.
     </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Main page
+// ---------------------------------------------------------------------------
+
+export default function ContextLibraryPage() {
+  // The Workshop owns the URL: the selection is whatever the host's committed path names, and
+  // selecting something asks the host to navigate there.
+  const { path, navigate } = useAppLocation();
+  const go = useCallback(
+    (collectionId: string | null, documentPath: string | null, replace = false) => {
+      navigate(contextPath(collectionId, documentPath), { replace })
+        .catch((error: unknown) => reportIssue("context.navigate", error));
+    },
+    [navigate],
+  );
+
+  // The first path arrives right after the handshake.
+  if (path === null) return null;
+  const view = parseContextPath(path);
+
+  if (view.kind === "invalid") {
+    return (
+      <UnavailablePage
+        title="This page doesn't exist"
+        detail="Check the link and try again."
+        onBack={() => go(null, null, true)}
+      />
+    );
+  }
+
+  if (view.kind === "collection") {
+    const { collectionId } = view;
+    return (
+      <div className="h-full bg-kumo-base">
+        <CollectionEditor
+          key={collectionId}
+          collectionId={collectionId}
+          selectedPath={view.documentPath}
+          onSelectPath={(documentPath, replace) => go(collectionId, documentPath, replace)}
+          onBack={(replace) => go(null, null, replace)}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <SkillsNavigatorPage
+      onSelectSkill={(collectionId, manifestPath) => go(collectionId, manifestPath)}
+      onOpenCollection={(collectionId) => go(collectionId, null)}
+    />
   );
 }
 
@@ -1549,6 +1604,40 @@ function FileView({
 // Collection Editor (file manager + document editor)
 // ---------------------------------------------------------------------------
 
+// A full-pane "can't show this" state with the way back to the library.
+function UnavailablePage({
+  title,
+  detail,
+  onBack,
+}: {
+  title: string;
+  detail: string;
+  onBack: () => void;
+}) {
+  return (
+    <div className="h-full bg-kumo-base px-5 py-4 sm:px-8">
+      <div className="mx-auto max-w-[520px]">
+        <button
+          onClick={onBack}
+          className="press -ml-1 mb-4 inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[13px] font-medium tracking-[-0.25px] text-kumo-subtle transition-colors hover:text-kumo-default"
+        >
+          <CaretLeft size={14} />
+          Context &amp; Skills
+        </button>
+        <div className="rounded-xl border border-kumo-line bg-kumo-base px-5 py-10 text-center shadow-[0_1px_2px_rgba(20,17,16,0.03)]">
+          <BookOpen size={32} className="mx-auto mb-3 text-kumo-subtle" />
+          <p className="m-0 text-[15px] leading-5 font-medium tracking-[-0.25px] text-kumo-default">
+            {title}
+          </p>
+          <p className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
+            {detail}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // Read-only until permissions load, so edit controls never flash to viewers.
 const NO_PERMISSIONS: ContextCollectionPermissions = {
   canEdit: false,
@@ -1557,32 +1646,20 @@ const NO_PERMISSIONS: ContextCollectionPermissions = {
   canDelete: false,
 };
 
-/**
- * Everything in one collection, skills or not, as a tree of folders and documents beside the one
- * that is open (`selectedPath`), with the collection's details, its settings and Git tokens, and
- * sharing. `onBack` returns to the page it was opened from, which `backLabel` names; `onGone` is
- * for when the collection was deleted or left from here, so there is no page of it to go back to.
- */
-export function CollectionEditor({
+// Selection is the host's URL. `replace` swaps the current history entry instead of pushing one,
+// for when the old target no longer exists (renamed, moved, deleted, or left).
+function CollectionEditor({
   collectionId,
   selectedPath,
   onSelectPath,
-  backLabel,
   onBack,
-  onGone,
 }: {
   collectionId: string;
   selectedPath: string | null;
-  /** `replace` is for a host that keeps history, which this app's own navigation does not. */
   onSelectPath: (path: string | null, replace?: boolean) => void;
-  backLabel: string;
-  onBack: () => void;
-  onGone: () => void;
+  onBack: (replace?: boolean) => void;
 }) {
   const context = useContextApi();
-  const skillState = useSkillsState();
-  // Shared from the collection as the skills list it, whose sharing it changes.
-  const listed = skillState.status === "ready" ? skillState.collections.find(({ id }) => id === collectionId) : undefined;
   const toasts = useKumoToastManager();
   const [docs, setDocs] = useState<ContextDocumentSummary[]>([]);
   const [metadata, setMetadata] = useState<ContextCollectionMetadata | null>(
@@ -1935,26 +2012,11 @@ export function CollectionEditor({
   // The collection is gone (deleted by an admin) or no longer accessible.
   if (!loading && !metadata) {
     return (
-      <div className="h-full bg-kumo-base px-5 py-4 sm:px-8">
-        <div className="mx-auto max-w-[520px]">
-          <button
-            onClick={onBack}
-            className="press -ml-1 mb-4 inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[13px] font-medium tracking-[-0.25px] text-kumo-subtle transition-colors hover:text-kumo-default"
-          >
-            <CaretLeft size={14} />
-            {backLabel}
-          </button>
-          <div className="rounded-xl border border-kumo-line bg-kumo-base px-5 py-10 text-center shadow-[0_1px_2px_rgba(20,17,16,0.03)]">
-            <BookOpen size={32} className="mx-auto mb-3 text-kumo-subtle" />
-            <p className="m-0 text-[15px] leading-5 font-medium tracking-[-0.25px] text-kumo-default">
-              This collection is no longer available
-            </p>
-            <p className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-              It may have been deleted.
-            </p>
-          </div>
-        </div>
-      </div>
+      <UnavailablePage
+        title="This collection is unavailable"
+        detail="It may have been deleted, or you may no longer have access."
+        onBack={() => onBack(true)}
+      />
     );
   }
 
@@ -1969,7 +2031,7 @@ export function CollectionEditor({
           collectionId={collectionId}
           onClose={() => setSettingsOpen(false)}
           onUpdated={loadDocs}
-          onDeleted={onGone}
+          onDeleted={() => onBack(true)}
         />
       )}
 
@@ -1982,16 +2044,12 @@ export function CollectionEditor({
         />
       )}
 
-      {listed && (
+      {shareOpen && metadata && (
         <ShareCollectionDialog
-          collection={listed}
-          open={shareOpen}
-          onOpenChange={(open) => {
-            setShareOpen(open);
-            // Who has it labels the overview.
-            if (!open) void loadDocs();
-          }}
-          onLeft={onGone}
+          collection={{ id: collectionId, title: metadata.title }}
+          onChanged={() => void loadDocs()}
+          onLeft={() => onBack(true)}
+          onClose={() => setShareOpen(false)}
         />
       )}
 
@@ -2061,7 +2119,7 @@ export function CollectionEditor({
             className="press -ml-1 inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[13px] font-medium tracking-[-0.25px] text-kumo-subtle transition-colors hover:text-kumo-default"
           >
             <CaretLeft size={14} />
-            {backLabel}
+            Context &amp; Skills
           </button>
         </div>
           {metadata && (
