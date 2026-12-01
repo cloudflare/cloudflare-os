@@ -78,7 +78,7 @@ describe("authorizeObservation's containsRestrictedData and ownerInvitesOnly fla
       expect(impl.storage.containsRestrictedData.get()).toBe(false);
 
       held.resolve();
-      await expect(observation).resolves.toBeUndefined();
+      await expect(observation).resolves.toEqual(expect.any(Number));
 
       // Delivery: the flag and the record landed together.
       expect(impl.storage.containsRestrictedData.get()).toBe(true);

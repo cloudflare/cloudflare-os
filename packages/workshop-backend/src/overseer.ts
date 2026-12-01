@@ -17163,8 +17163,9 @@ class SlashCommandAuthorizerImpl extends NativeRpcTarget implements SlashCommand
     this.#end = impl.sessionWatchers.newQueue();
   }
 
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
-    await this.impl.authorizeObservation(this.gatekeeperId, description, this.caller);
+  authorizeObservation(description: ObservationDescription): Promise<void> {
+    return this.impl.authorizeObservation(this.gatekeeperId, description, this.caller)
+        .then(() => {});
   }
 
   async submitAction(action: number, description: ActionDescription): Promise<void> {
@@ -17280,10 +17281,11 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
     this.#end = impl.sessionWatchers.newQueue();
   }
 
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
+  authorizeObservation(description: ObservationDescription): Promise<void> {
     if (this.hookId !== undefined) requireLiveHook(this.impl, this.hookId);
-    await this.impl.authorizeObservation(
-        this.gatekeeperId, description, this.caller, this.executionId, this.hookId);
+    return this.impl.authorizeObservation(
+        this.gatekeeperId, description, this.caller, this.executionId, this.hookId)
+        .then(() => {});
   }
 
   async getGitCache(): Promise<GitCache> {
