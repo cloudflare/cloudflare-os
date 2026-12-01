@@ -9773,6 +9773,9 @@ class OverseerImpl implements AgentHooks {
         for (let call of dropped) this.storage.pendingAgentCalls.deleteRecord(call);
         this.postAgentErrorMessage(chatId, author, `${dropped.length} call(s) through \`self\` ` +
             "were dropped: the workspace now holds the admin connection, and its chats take none.");
+        // The drain ran in place of the turn's resumption (see #finishAgentTurn()), which a
+        // decision made meanwhile is still owed; it defers itself if a restart is pending.
+        this.resumeAgentAfterDecision(chatId);
         return;
       }
 

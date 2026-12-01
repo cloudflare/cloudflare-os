@@ -536,6 +536,24 @@ describe("decision handoff using the existing execution row", () => {
     }
   });
 
+  it("resumes an accepted decision after dropping the self calls queued meanwhile", async () => {
+    const requests = inference(), s = await scenario("connection");
+    await s.visit(async impl => {
+      decide(impl, "connection");
+      impl.storage.gatekeepers.put({id: 40, class: {} as any, creationSpec: {type: "admin"}});
+      // A call recorded while the turn was finishing, which its teardown drains first.
+      impl.storage.pendingAgentCalls.put({chatId: CHAT, callId: 1, methodName: "ping", args: ["x"],
+        argsSummary: "x", initiatorUserId: s.user.id.toString(), initiatorModelId: MODEL.profile.id});
+      impl.drainPendingAgentCalls(CHAT);
+      await vi.waitFor(() => expect([...impl.storage.pendingAgentCalls.list()]).toEqual([]));
+      await impl.waitForAllAgentsToComplete();
+      const log = [...impl.storage.chats.list()];
+      expect(log.filter(m => m.type === "agentCallback")).toEqual([]);
+      expect(log.filter(m => m.type === "agentNudge")).toHaveLength(1);
+    });
+    expect(requests()).toBe(1);
+  });
+
   it("recovers a final response with steers it never read by answering them", async () => {
     const requests = inference(), s = await scenario("connection", true);
     await s.visit(impl => {
