@@ -77,6 +77,8 @@ type DeferredEdits<Registry extends ItemRegistry> = {
   /** The document as the composition started, which the edits below were made from. */
   readonly base: BillowDocument<Registry>;
   document: BillowDocument<Registry>;
+  /** The document after each edit, in order, so the composition is mapped through each in turn. */
+  readonly steps: BillowDocument<Registry>[];
   selection: ModelRange;
   /** False until an edit is asked for; a composition with none is left as it was. */
   changed: boolean;
@@ -414,6 +416,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
   ): void {
     this.documentController.reserveIds(next);
     deferred.document = next;
+    deferred.steps.push(next);
     deferred.selection = selection;
     deferred.changed = true;
     if (history === "reset" || deferred.history === "preserve") deferred.history = history;
@@ -647,6 +650,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     if (!this.isValidDocument(updatedDocument)) return false;
     if (deferred) {
       deferred.document = updatedDocument;
+      deferred.steps.push(updatedDocument);
       deferred.changed = true;
       deferred.itemUpdates.push(updateDocument);
       return true;
@@ -1330,6 +1334,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
       base: snapshot.document,
       document: snapshot.document,
       selection: snapshot.selection,
+      steps: [],
       changed: false,
       history: "preserve",
       placement: "preserve",
@@ -1379,14 +1384,14 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
   /**
    * Makes the edits asked for during a composition, now that the document holds what it
    * committed (or is as it was, when nothing was). They were made from `deferred.base`, so the
-   * composed change is made on them too (`rebaseDocumentChange`), and their selection is moved
+   * composed change is mapped through each of them (`rebaseDocumentChange`), and their selection is moved
    * past the composed text. If the two together fail `validateDocument`, the edits are dropped:
    * what was composed has already been adopted and reported, and stays.
    */
   private applyDeferredEdits(deferred: DeferredEdits<Registry>): void {
     if (!deferred.changed) return;
     const committed = this.document;
-    const rebased = rebaseDocumentChange(deferred.base, committed, deferred.document);
+    const rebased = rebaseDocumentChange(deferred.base, committed, deferred.steps);
     const next = this.documentController.normalize(rebased.document);
     if (!this.isValidDocument(next)) return;
     const end = documentLength(next);

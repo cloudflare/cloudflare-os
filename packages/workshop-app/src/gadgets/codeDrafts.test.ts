@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { CodeFile } from './gadgetCode'
 import {
-  changeCount, checkName, CodeDrafts, conflictsWith, copyName, draftEdits, editedLine, fileOffers, listDraft, livePaths, rebase, resolveRenamePath,
+  changeCount, checkName, CodeDrafts, conflictsWith, copyName, draftEdits, draftKey, editedLine, fileOffers, listDraft, livePaths, rebase, resolveRenamePath,
   restoreFile, toChange, withFile, type DraftBefore, type DraftedFile,
 } from './codeDrafts'
 
@@ -189,6 +189,13 @@ describe('editedLine', () => {
     let many = two
     for (const name of ['a', 'b', 'c']) many = withFile(many, 'c1', name, ABSENT, '')!
     expect(editedLine(many)).toBe('Edited client.ts, styles.css, a, and 2 other files')
+  })
+})
+
+describe('draftKey', () => {
+  it('keeps one account’s draft of a gadget apart from another’s', () => {
+    expect(draftKey('u1', 'w1', 3)).toBe(draftKey('u1', 'w1', 3))
+    expect(draftKey('u1', 'w1', 3)).not.toBe(draftKey('u2', 'w1', 3))
   })
 })
 

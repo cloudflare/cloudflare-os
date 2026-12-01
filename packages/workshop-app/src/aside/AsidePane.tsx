@@ -268,7 +268,7 @@ export const AsidePane = (props: AsidePaneProps) => {
           enabled={readsCode}
           // On a narrow screen what is beside a chat covers it.
           chatInSight={props.placement === 'beside' && !narrow}
-          restricted={listed?.containsRestrictedData === true}
+          restricted={listed?.containsRestrictedData}
         />
       )}
     </>

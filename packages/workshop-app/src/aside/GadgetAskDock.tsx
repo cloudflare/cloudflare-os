@@ -24,8 +24,8 @@ type DockProps = {
   enabled: boolean
   /** It is shown beside the chat it is shown from, which asks what it asks from there. */
   chatInSight: boolean
-  /** The workspace has read sensitive data. */
-  restricted: boolean
+  /** The workspace has read sensitive data; undefined until it says, and taken as so meanwhile. */
+  restricted: boolean | undefined
   /** Something else floats over the foot of the pane (`PaneStatus`), which the dock stands above. */
   raised?: boolean
 }
@@ -126,7 +126,7 @@ const Dock = ({ gadget, title, restricted, raised, asks, asked, agents, vendors 
           <GadgetAsk
             gadgetTitle={title}
             groups={shown}
-            restricted={restricted}
+            restricted={restricted !== false}
             folded={folded}
             onFoldedChange={(fold) => {
               if (fold) foldedGadgets.add(key)

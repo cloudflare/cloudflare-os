@@ -37,8 +37,9 @@ export const useGadgetConnection = (output: AsideOutput | undefined, { onEscape,
   const waiting = useAccessWaiting()
   // The API the connection opens the workspace with, read when it connects.
   const latestApi = useRef(api)
-  // Whether the viewer builds in each workspace, read when it connects: whoever does is never
-  // view only, and is not asked about it. Read again when its page asks to show a run.
+  // Whether the viewer builds in each workspace, as its owner (listed with no role) or anyone it
+  // was shared with to build, read when it connects: whoever does is never view only, and is not
+  // asked about it. Read again when its page asks to show a run.
   const workspaces = useWorkspaces()
   const latestWorkspaces = useRef(workspaces)
   useLayoutEffect(() => {
@@ -46,7 +47,8 @@ export const useGadgetConnection = (output: AsideOutput | undefined, { onEscape,
   }, [workspaces])
   const builds = (workspaceId: string) => {
     const listed = latestWorkspaces.current
-    return listed.status === 'ready' && listed.workspaces.find(({ id }) => id === workspaceId)?.role === 'build'
+    const workspace = listed.status === 'ready' ? listed.workspaces.find(({ id }) => id === workspaceId) : undefined
+    return workspace !== undefined && workspace.role !== 'use'
   }
   const key = output?.type === 'gadget' ? `${output.workspaceId}/${output.workpieceId}/${output.chatId}` : undefined
   const [current, setCurrent] = useState<{ key?: string; connection?: GadgetConnection }>({})

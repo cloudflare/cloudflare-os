@@ -1327,7 +1327,7 @@ grouped by kind and resource, named by the resource's title, with Don't allow, O
 Always allow (Undo for eight seconds). Always allow only sets the rule: the workspace's own drain
 applies what waits of the kind, in order, each leaving the dock as it lands, and none behind
 another waiting on the connection until that is decided. Once the workspace has read restricted
-data every ask is its own group, and more than one is never approved at once, the latch read again
+data, or until it says whether it has, every ask is its own group, and more than one is never approved at once, the latch read again
 before each approval. `gadgets/GadgetAsks.ts` (tested) keeps them live, holding
 arrivals back a second, as a rule may let them through, and reads the gadget's bindings again
 when something from outside any chat, or from the chat it is shown from, comes through a
@@ -1777,7 +1777,8 @@ refused and waits to be sent again, and what was on its way only once the server
 take it. A page of the history that could not be had is read again a while later.
 
 On the gadget's own page it is as kept, and is edited as `plans/code-editing.md` designs it: a
-draft per gadget (`gadgets/codeDrafts`, tested, kept for the tab's life, a `beforeunload` warning
+draft per gadget and account (`gadgets/codeDrafts`, tested, kept for the tab's life, so another
+account signed in in the same tab finds none of the last one's, a `beforeunload` warning
 while any is left) that is saved or discarded by hand, never on its own. Each file of it is dotted
 in the tree and quick open, and the status line counts it beside Discard (which asks) and Save.
 Saving (`gadgets/saveCode`, tested) reads the head first and stops, naming the files, where someone

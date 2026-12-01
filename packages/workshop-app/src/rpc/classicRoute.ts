@@ -54,8 +54,9 @@ export const classicRoute = (pathname: string, search: string): string => {
 
   const template = /^\/library\/templates\/([^/]+)$/.exec(path)
   if (template) return `/blueprint/${template[1]}`
-  const app = /^\/apps\/([^/]+)$/.exec(path)
-  if (app) return `/gatekeepers/${app[1]}`
+  // A gatekeeper's app, and a place in it after that, which the app is opened at there too.
+  const app = /^\/apps\/([^/]+)(\/.*)?$/.exec(path)
+  if (app) return `/gatekeepers/${app[1]}${app[2] ?? ''}`
   // A chat, and its settings. A new chat and an agent are the workspace's page.
   const chat = /^\/workspace\/([^/]+)\/chat\/([^/]+)(?:\/settings)?$/.exec(path)
   if (chat) return workspacePage(chat[1]!, chat[2], query.open)

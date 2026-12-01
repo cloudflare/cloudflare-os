@@ -34,6 +34,9 @@ describe('classicRoute', () => {
     expect(classicRoute('/library/templates', '')).toBe('/blueprints')
     expect(classicRoute('/library/templates/abc', '')).toBe('/blueprint/abc')
     expect(classicRoute('/apps/context', '')).toBe('/gatekeepers/context')
+    expect(classicRoute('/apps/context/collections/c1/files/docs/config.json', '')).toBe(
+      '/gatekeepers/context/collections/c1/files/docs/config.json',
+    )
     expect(classicRoute('/connections', '?open=github')).toBe('/gatekeepers')
     expect(classicRoute('/workspaces', '')).toBe('/workspaces')
     expect(classicRoute('/settings', '?section=preferences')).toBe('/profile')

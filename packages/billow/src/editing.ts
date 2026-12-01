@@ -202,24 +202,34 @@ export function mapRange(range: ModelRange, change: DocumentChange, assoc: -1 | 
 }
 
 /**
- * Merges two changes made from the same `base`: what an IME committed (`composed`) and what the
- * editor was asked to make meanwhile (`edited`). The composed change is made on `edited`, and the
- * result says where it landed there. Where the two changed the same positions, the composed text
- * goes beside the edit's replacement (after it, when it started inside what the edit replaced),
- * so neither is lost.
+ * Merges what an IME committed on `base` (`composed`) with the edits the editor was asked to make
+ * meanwhile: `edits` holds the document after each of them, in order, the first made on `base`.
+ * The composed change is mapped through each edit in turn, so text that one edit left alone
+ * between others still counts as untouched, then made on the last document; the result says
+ * where it landed there. Where an edit changed the positions the composition did, the composed
+ * text goes beside its replacement (after it, when it started inside what the edit replaced), so
+ * neither is lost.
  */
 export function rebaseDocumentChange<Registry extends ItemRegistry>(
   base: BillowDocument<Registry>,
   composed: BillowDocument<Registry>,
-  edited: BillowDocument<Registry>,
+  edits: readonly BillowDocument<Registry>[],
 ): { document: BillowDocument<Registry>; change: DocumentChange } {
+  const edited = edits.at(-1) ?? base;
   const composition = documentChange(base, composed);
   if (composition.from === composition.to && composition.length === 0) {
     return { document: edited, change: composition };
   }
-  const edit = documentChange(base, edited);
-  const from = mapPosition(composition.from, edit, 1);
-  const to = Math.max(from, mapPosition(composition.to, edit, -1));
+  let from = composition.from;
+  let to = composition.to;
+  let previous = base;
+  for (const next of edits) {
+    const edit = documentChange(previous, next);
+    const start = mapPosition(from, edit, 1);
+    to = Math.max(start, mapPosition(to, edit, -1));
+    from = start;
+    previous = next;
+  }
   const inserted = sliceDocument(composed, { anchor: composition.from, focus: composition.from + composition.length });
   return {
     document: replaceDocumentRange(edited, { anchor: from, focus: to }, inserted),

@@ -233,7 +233,7 @@ export const editedLine = (draft: CodeDraft) => {
 }
 
 /**
- * The drafts of every gadget, by `draftKey`, for as long as the app is open: flipping back to a
+ * The drafts of every gadget, by `draftKey` (the account's own), for as long as the app is open: flipping back to a
  * gadget, going to another page or opening it elsewhere finds its draft as it was. Observable per
  * draft (`subscribe`/`get`, for `useSyncExternalStore`).
  */
@@ -269,8 +269,11 @@ export class CodeDrafts {
   }
 }
 
-/** Which gadget a draft is of. */
-export const draftKey = (workspaceId: string, gadgetId: number) => `${workspaceId}/${gadgetId}`
+/**
+ * Which gadget a draft is of, and whose: another account signed in in the same tab, as after a
+ * session ends, finds none of the drafts of the one before.
+ */
+export const draftKey = (userId: string, workspaceId: string, gadgetId: number) => `${userId}/${workspaceId}/${gadgetId}`
 
 // Asks before the tab is closed or reloaded.
 const leaving = (event: BeforeUnloadEvent) => event.preventDefault()

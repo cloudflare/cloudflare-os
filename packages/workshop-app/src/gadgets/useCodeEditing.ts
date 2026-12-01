@@ -43,9 +43,9 @@ const beforeOf = (read: { kind: string; text?: string } | undefined): DraftBefor
  * before the save in between.
  */
 export const useCodeEditing = ({ workspaceId, gadget, commitId, comparing }: UseCodeEditingOptions) => {
-  const { api } = useApi()
+  const { api, user } = useApi()
   const notice = useConnectionNotice()
-  const key = draftKey(workspaceId, gadget.id)
+  const key = draftKey(user.id, workspaceId, gadget.id)
   const draft = useSyncExternalStore(codeDrafts.subscribe, () => codeDrafts.get(key))
   // Kept only in this page, so nothing that would reload it does so while there are edits unsaved.
   useUnsentWork(changeCount(draft) > 0)

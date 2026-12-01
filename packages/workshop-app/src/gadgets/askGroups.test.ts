@@ -24,6 +24,9 @@ const ask = (id: number, change: Partial<Ask> = {}, description: Partial<Ask['de
   },
 })
 
+/** The workspace has said it has read no restricted data. */
+const open = { restricted: false }
+
 describe('isAskOf', () => {
   const scope = { gadgetId: 7, agents: new Map([[12, 'Researcher']]) }
   const shownFrom = { ...scope, chat: { chatId: 5, targets: targetsOf([{ target: 3 }, { target: 9 }]) } }
@@ -64,7 +67,7 @@ describe('agentsOf', () => {
 
 describe('askGroups', () => {
   it('puts one kind through one connection together, where its first was asked', () => {
-    const groups = askGroups([ask(4), ask(2, { gatekeeperId: 5 }), ask(1)])
+    const groups = askGroups([ask(4), ask(2, { gatekeeperId: 5 }), ask(1)], open)
     expect(groups.map(({ key, asks }) => [key, asks.map(({ id }) => id)])).toEqual([
       ['3:append', [1, 4]],
       ['5:append', [2]],
@@ -73,7 +76,7 @@ describe('askGroups', () => {
   })
 
   it('asks a creation, or one with no kind, on its own', () => {
-    const groups = askGroups([ask(1, { creation: true }), ask(2, { creation: true }), ask(3, {}, { actionKind: undefined, autoApprovable: false }), ask(4, {}, { actionKind: undefined, autoApprovable: false })])
+    const groups = askGroups([ask(1, { creation: true }), ask(2, { creation: true }), ask(3, {}, { actionKind: undefined, autoApprovable: false }), ask(4, {}, { actionKind: undefined, autoApprovable: false })], open)
     expect(groups.map(({ key }) => key)).toEqual(['action:1', 'action:2', 'action:3', 'action:4'])
     expect(groups.map(({ creation }) => creation)).toEqual([true, true, undefined, undefined])
     expect(groups[2].allowable).toBeUndefined()
@@ -87,29 +90,35 @@ describe('askGroups', () => {
     ])
   })
 
+  it('asks each on its own, and allows none for good, until the workspace says whether it read restricted data', () => {
+    const groups = askGroups([ask(2), ask(1)], { restricted: undefined })
+    expect(groups.map(({ key }) => key)).toEqual(['action:1', 'action:2'])
+    expect(groups.every(({ allowable }) => allowable === undefined)).toBe(true)
+  })
+
   it('allows a kind for good only where every one of it may be, and never once the workspace read restricted data', () => {
-    expect(askGroups([ask(1), ask(2, {}, { autoApprovable: false })])[0].allowable).toBeUndefined()
+    expect(askGroups([ask(1), ask(2, {}, { autoApprovable: false })], open)[0].allowable).toBeUndefined()
     expect(askGroups([ask(1)], { restricted: true })[0].allowable).toBeUndefined()
   })
 })
 
 describe('askTitle and askDetail', () => {
   it('names it by its kind, else by what the one is', () => {
-    expect(askTitle(askGroups([ask(1)])[0])).toBe('Append to document')
-    expect(askTitle(askGroups([ask(1, {}, { actionKind: undefined })])[0])).toBe('Append line 1')
+    expect(askTitle(askGroups([ask(1)], open)[0])).toBe('Append to document')
+    expect(askTitle(askGroups([ask(1, {}, { actionKind: undefined })], open)[0])).toBe('Append line 1')
   })
 
   it('says where and how many, and when only once that was a while ago', () => {
-    const [group] = askGroups([ask(1), ask(2)])
+    const [group] = askGroups([ask(1), ask(2)], open)
     expect(askDetail(group, new Map(), NOW)).toBe('Q3 notes · 2 changes')
-    const [earlier] = askGroups([ask(1, { createdAt: new Date('2026-11-17T12:00:00Z') })])
+    const [earlier] = askGroups([ask(1, { createdAt: new Date('2026-11-17T12:00:00Z') })], open)
     expect(askDetail(earlier, new Map(), NOW)).toBe('Q3 notes · asked 3 hours ago')
-    const [lastWeek] = askGroups([ask(1, { resourceTitle: '', createdAt: new Date('2026-11-13T12:00:00Z') })])
+    const [lastWeek] = askGroups([ask(1, { resourceTitle: '', createdAt: new Date('2026-11-13T12:00:00Z') })], open)
     expect(askDetail(lastWeek, new Map(), NOW)).toBe('Asked Friday')
   })
 
   it('says which of its agents asks', () => {
-    const [group] = askGroups([ask(1, { chatId: 12 })])
+    const [group] = askGroups([ask(1, { chatId: 12 })], open)
     expect(askDetail(group, new Map([[12, 'Researcher']]), NOW)).toBe('From Researcher · Q3 notes')
     expect(askDetail(group, new Map([[12, undefined]]), NOW)).toBe('From its agent · Q3 notes')
   })

@@ -63,9 +63,10 @@ export type AskGroup = {
  * The asks as they are put to the user: those of one kind through one connection together, each
  * group where its first was made. A creation, or one with no kind, is asked on its own, as is
  * every one once the workspace has read restricted data: each is then read for it and decided
- * by itself.
+ * by itself. Until the workspace says whether it has (`restricted` undefined), it is taken to have.
  */
-export const askGroups = (asks: readonly Ask[], { restricted = false }: { restricted?: boolean } = {}): AskGroup[] => {
+export const askGroups = (asks: readonly Ask[], { restricted: said }: { restricted: boolean | undefined }): AskGroup[] => {
+  const restricted = said !== false
   const groups = new Map<string, Ask[]>()
   for (const ask of asks.toSorted((a, b) => a.id - b.id)) {
     const tag = ask.description.actionKind?.tag

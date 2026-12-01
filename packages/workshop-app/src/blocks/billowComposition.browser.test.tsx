@@ -100,3 +100,17 @@ it('makes an edit asked for during a composition that is cancelled on the draft 
   expect(shown()).toBe('PlanHello me ')
   expect(editor.getSelection()).toEqual({ anchor: 10, focus: 10 })
 })
+
+it('replaces what was selected when edits on either side of it are made meanwhile', async () => {
+  open(['Hello world!'])
+  editor.setSelection({ anchor: 6, focus: 11 })
+  await compose('にほん')
+  // Two edits, each leaving `world` alone: a pill put at the start, then a note at the end.
+  expect(editor.replaceRange({ anchor: 0, focus: 0 }, [pill('a', 'Plan')], { anchor: 1, focus: 1 })).toBe(true)
+  expect(editor.replaceRange({ anchor: 13, focus: 13 }, [' note'], { anchor: 18, focus: 18 })).toBe(true)
+  expect(editor.getDocument()).toEqual([pill('a', 'Plan'), 'Hello world! note'])
+
+  await commit('日本')
+  expect(editor.getDocument()).toEqual([pill('a', 'Plan'), 'Hello 日本! note'])
+  expect(shown()).toBe('PlanHello 日本! note')
+})

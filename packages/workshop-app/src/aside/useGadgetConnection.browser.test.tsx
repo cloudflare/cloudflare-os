@@ -43,11 +43,11 @@ const Probe = ({ handlers }: { handlers: GadgetConnectionHandlers }) => {
   return null
 }
 
-// The workspace's runs, one of which the page names, and the viewer's role there.
-const mount = async (role: 'build' | 'use', handlers: GadgetConnectionHandlers) => {
+// The workspace's runs, one of which the page names, and the viewer's role there, none for its owner.
+const mount = async (role: 'build' | 'use' | undefined, handlers: GadgetConnectionHandlers) => {
   const overseer = { listChats: async () => [{ id: 4 }, { id: 9, chatToken: 'tok-a' }], [Symbol.dispose]: () => {} }
   const session = { api: { openWorkspace: () => overseer }, user: { type: 'user', id: 'u1', name: 'U' }, userChanged: () => {}, reconnecting: false } as unknown as ApiSession
-  const workspaces = { state: { status: 'ready', workspaces: [{ id: 'w1', role }] } } as unknown as WorkspacesContextValue
+  const workspaces = { state: { status: 'ready', workspaces: [role === undefined ? { id: 'w1' } : { id: 'w1', role }] } } as unknown as WorkspacesContextValue
   await act(async () => root.render(
     <ApiContext value={session}>
       <WorkspacesContext value={workspaces}><Probe handlers={handlers} /></WorkspacesContext>
@@ -63,6 +63,12 @@ describe('a page asking to show one of its runs', () => {
     await open('tok-a', new AbortController().signal)
     expect(onOpenAgentChat).toHaveBeenCalledWith({ workspaceId: 'w1', workpieceId: 7, chatId: 9 })
     await expect(open('tok-b', new AbortController().signal)).rejects.toThrow('No such chat.')
+  })
+
+  it('goes to the run’s chat for its workspace’s owner, listed with no role', async () => {
+    const onOpenAgentChat = vi.fn<NonNullable<GadgetConnectionHandlers['onOpenAgentChat']>>()
+    await (await mount(undefined, { onEscape: () => {}, shown: () => true, onOpenAgentChat }))('tok-a', new AbortController().signal)
+    expect(onOpenAgentChat).toHaveBeenCalledWith({ workspaceId: 'w1', workpieceId: 7, chatId: 9 })
   })
 
   it('does nothing for whoever only uses it, while it is hidden, or once its page has gone', async () => {

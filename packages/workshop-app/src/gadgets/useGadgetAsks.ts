@@ -14,10 +14,11 @@ const loading = () => LOADING
  * builds in its workspace; nothing for anyone else (`enabled`), or for an output that is not a
  * gadget. Shown from a chat that is in sight (`chatInSight`, beside it), what it asks from that
  * chat is the chat's to show, and left out here. Once the workspace has read restricted data
- * (`restricted`, as it is when each approval goes), no more than one is approved at once. A new
+ * (`restricted`, as it is when each approval goes, and until it says: undefined), no more than one is
+ * approved at once. A new
  * API, from a new connection, opens its workspace again, keeping what is shown meanwhile.
  */
-export const useGadgetAsks = (output: AsideOutput | undefined, { enabled, chatInSight, restricted }: { enabled: boolean; chatInSight: boolean; restricted: boolean }) => {
+export const useGadgetAsks = (output: AsideOutput | undefined, { enabled, chatInSight, restricted }: { enabled: boolean; chatInSight: boolean; restricted: boolean | undefined }) => {
   const { api } = useApi()
   const notice = useConnectionNotice()
   const latestApi = useRef(api)
@@ -36,7 +37,7 @@ export const useGadgetAsks = (output: AsideOutput | undefined, { enabled, chatIn
     const asks = gadget && new GadgetAsks(() => latestApi.current.openWorkspace(gadget.workspaceId), gadget.workpieceId, {
       chatId: gadget.chatId,
       connection: notice ?? undefined,
-      restricted: () => latestRestricted.current,
+      restricted: () => latestRestricted.current !== false,
     })
     setCurrent({ key, asks })
   }
