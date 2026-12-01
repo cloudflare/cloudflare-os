@@ -38,13 +38,17 @@ interface ConnectionsProps {
   onHasGatekeepersChange?: (hasGatekeepers: boolean) => void
   // Whether the user owns the workspace (see GatekeeperModal's ownsWorkspace).
   ownsWorkspace?: boolean
+  // Whether the gadget is still a draft of a chat. It is offered no admin connection: discarding
+  // the draft removes its bindings, and the connection, workspace-wide, would be left with no row
+  // to delete it from.
+  draftGadget?: boolean
 }
 
 /**
  * Auto-approval rules live in Activity because they apply across the workspace, while this view is
  * scoped to one gadget.
  */
-export default function Connections({ overseer, gadget, chatId, authenticatedApi, onConnectionsChange, isVisible, onHasGatekeepersChange, ownsWorkspace }: ConnectionsProps) {
+export default function Connections({ overseer, gadget, chatId, authenticatedApi, onConnectionsChange, isVisible, onHasGatekeepersChange, ownsWorkspace, draftGadget }: ConnectionsProps) {
   const [bindings, setBindings] = useState<GadgetBindingInfo[]>([])
   // Identity of the gadget this tab is showing, needed to offer it to agent spawners.
   const [gadgetInfo, setGadgetInfo] = useState<{ id: WorkpieceId; title: string } | null>(null)
@@ -514,7 +518,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         onClose={() => setIsNewConnectionModalVisible(false)}
         getOverseer={() => overseer}
         spawnerEnvCandidates={spawnerEnvCandidates}
-        ownsWorkspace={ownsWorkspace}
+        ownsWorkspace={ownsWorkspace && !draftGadget}
         onCreated={async (gk, gatekeeperId, created) => {
           gk[Symbol.dispose]()
           // The admin connection is bound to the gadget itself, not as a draft of the open chat:

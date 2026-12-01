@@ -2520,6 +2520,7 @@ export default function GadgetEditor() {
                   isVisible={activeTab === 'connections'}
                   onHasGatekeepersChange={setHasBindings}
                   ownsWorkspace={metadata !== null && !metadata.owner}
+                  draftGadget={selectedGadgetSummary?.chatId !== undefined}
                 />
               ) : (
                 <NoGadgetPlaceholder height="100%" />

@@ -194,6 +194,23 @@ it('binds the admin connection to the gadget itself, not as a draft of the open 
   expect(gadget.bindWithSuggestedName).toHaveBeenLastCalledWith(10, 1)
 })
 
+it("offers the admin connection for no draft gadget, whose discard would leave it undeletable", async () => {
+  const { overseer } = workspace()
+  await view.render(
+    <Connections overseer={overseer as never} gadget={gadgetStub(async () => 'X') as never} chatId={1}
+      authenticatedApi={{ listGatekeeperVendors: async () => [] } as never} ownsWorkspace draftGadget />,
+  )
+  await act(async () => {})
+  expect(modal.props?.ownsWorkspace).toBe(false)
+
+  await view.render(
+    <Connections overseer={overseer as never} gadget={gadgetStub(async () => 'X') as never} chatId={1}
+      authenticatedApi={{ listGatekeeperVendors: async () => [] } as never} ownsWorkspace />,
+  )
+  await act(async () => {})
+  expect(modal.props?.ownsWorkspace).toBe(true)
+})
+
 it.each([
   ['a missing chat', new Error('No such chat: 1')],
   // Reset downstream of a healthy session (the vendor's describe()): no reconnect follows.
