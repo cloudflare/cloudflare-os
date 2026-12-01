@@ -477,7 +477,9 @@ connection "Deployment admin"). They add it from the connection picker, or set i
 asks for it (`requestConnection` with `vendorId: "deployment-admin"`, `ADMIN_CONNECTION_ID`, which
 is offered while the owner is a deployment admin). `Overseer.newAdminGatekeeper()` is the one
 place it is added, and refuses anyone but such an owner: a collaborator cannot add it, an admin or
-not, since it reads as the owner.
+not, since it reads as the owner. Set up for an agent's request, it accepts the request in the same
+call (`acceptRequestId`), as the connection is published and before the restart of "build"
+collaborators' sessions that publishing it schedules.
 
 **What it serves.** A session is an `AdminBinding` (in `api.ts`, a `Pick` of `AdminApi`): the
 seven reads `getSettings()`, `listUsers()`, `listWorkspaces()`, `inspectWorkspace()`,
