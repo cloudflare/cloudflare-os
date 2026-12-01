@@ -50,6 +50,57 @@ spawner's name (`spawnerName`), and a run not started by a gadget has no gadget 
 `listAgentSpawners()` lists each spawner with every gadget bound to it, leaving out bindings
 still provisional to any chat but the one asked about.
 
+## Agent memory, earlier messages and capture
+
+Design record: `plans/memory.md`. Everything here is under the `ownerPrivate` rule
+(`OverseerImpl.ownerPrivateRefusal`): a chat a person started, on a turn that person started, in
+a workspace nobody else can open.
+
+**Memory in a chat.** An always-available connection's catalog may carry `memoryRevision`.
+`prepareChatBindings` takes it from the raw catalog into `SeedBindingInfo.memoryRevision` (a
+string, `null` when the catalog loaded without one, absent when it did not load). It never enters
+the normalized catalog, which the agent is shown. Where the agent writes `catalogChange`
+(`runAgentPass` in `agent.ts`, after the `/compact` and skipped-turn returns), it compares that
+revision with the newest `memory` message among the rows the request replays, and calls
+`recordAgentMemory` when they differ. The Overseer checks the rule, calls `readAgentMemory()`,
+bounds the result (`normalizeAgentMemory`), and in one synchronous step checks the rule again,
+appends the `memory` message and, if it has entries, calls `markOwnerPrivate`. A refusal or a
+failed read writes nothing, and the next pass asks again. With no revision it appends a message
+with no revision and no entries, in any chat, unless the connection only awaits a restart.
+
+Replay shows the first `memory` message of a binding that a request replays whole, and a later
+one as what changed (`formatAgentMemory`). So a request after a compaction holds the whole list:
+from a kept message, or from a new one written because the kept rows hold none. A `memory`
+message is the newest row when written, so each request is a prefix of the next.
+`buildSummaryPrompt` skips them; Anthropic's native compaction sends the prefix as it was, and
+is asked to leave Memory out.
+
+**Earlier messages.** Each compaction writes the `message` and `agentCallback` rows it
+summarizes as files (`earlierMessageFiles`) in a git commit on top of the previous checkpoint's,
+and names it in `CompactionCheckpoint.earlierMessagesCommit`. `readFile` and `grep` read that
+commit when `workpiece` is `EARLIER_MESSAGES`, a name `validateBindingName` refuses, so no
+binding has it and no other tool resolves it. The files hold no `memory` rows and no file
+content from `writeFile` or `editFile`, so a revert's refold leaves the commit alone. A read of
+them replays from its stamped blob and a search from its recorded output, and a revert elides
+neither. The `<prior_conversation>` note names the files; on the Anthropic native path, where
+the block replaces that message, the summary is asked to end with the same sentence.
+
+**Capture.** `captureAgentMemory` starts with each turn and the turn waits for it, because the
+action it leads to is allowed only while the turn's `ActiveAgentRecord` exists. It runs when the
+chat has a `memory` message with a revision, the rule allows the turn, the turn is not
+`/compact`, and the person has written `MEMORY_CAPTURE_EVERY_USER_MESSAGES` messages since
+`AiChatAgentContext.memoryCapture.through`. It sends those messages and the entries of the
+chat's newest `memory` message to the owner's quick model, drops any item whose quote is not in
+the messages (`parseMemoryCapture`), and calls `proposeAgentMemory`. Unlike title generation, its
+request uses the turn's gateway routing and is added to the chat's prompt tokens and cost. A
+failed pass is logged and leaves `through` unchanged. `memoryCapture` is set when the chat's
+first `memory` message is written, so a chat with none is never scanned.
+
+**Slash commands.** A provider's `invoke` gets a `SlashCommandAuthorizer`, which can submit
+actions and cannot bind a hook. `#commitPreparedChatMessage` writes the actions after the
+`slashCommand` row. `newChat` generates no title when the command submitted an `ownerPrivate`
+action: the title is the only place a command's arguments leave the chat.
+
 ## Auto-provisioned gatekeepers
 
 A gatekeeper may declare `VendorDescription.autoProvisionsAccount`: it can mint a connected account
