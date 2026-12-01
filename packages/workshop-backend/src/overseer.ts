@@ -8746,10 +8746,11 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Whether a turn initiated by `initiator` (user object `initiatorUserId`) may hold the admin
-  // connection: the owner's, or a deployment admin's own.
+  // connection: the owner's, or a deployment admin's, directly or through a gadget's work on their
+  // behalf (a "gadget" author's id is that user's, see gadgetAuthorFor()).
   #mayRunWithAdminConnection(initiatorUserId: string, initiator: AiChatAuthorInfo): boolean {
     return initiatorUserId === this.ownerId ||
-        (initiator.type === "user" && isDeploymentAdmin(this.env, initiator.id));
+        (initiator.type !== "agent" && isDeploymentAdmin(this.env, initiator.id));
   }
 
   #validateCapsules(chatId: number, capsules: CapsuleSpecifier[] | undefined,

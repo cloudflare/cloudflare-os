@@ -289,10 +289,17 @@ describe("durable agent calls", () => {
       message: expect.stringContaining("only its owner's and deployment admins' turns run") });
     expect(impl.storage.chatMeta.get(CHAT_ID).activeAgent).toBeUndefined();
 
-    // The owner's still runs.
+    // The owner's still runs, and so does a deployment admin's (fakeUsers resolves every user to
+    // OWNER's profile, here made an admin's).
     await deliver(impl, "fromOwner", []);
     await waitFor(() => started.length === 1);
     expect(started).toEqual([OWNER_USER_ID]);
+    // startAgent is stubbed, so the owner's turn never clears its chat's busy mark.
+    impl.storage.chatMeta.put({ ...impl.storage.chatMeta.get(CHAT_ID), activeAgent: undefined });
+    impl.env = { ...impl.env, ADMINS: [OWNER.id] };
+    await impl.deliverAgentCallback(CHAT_ID, "fromAnAdmin", [], "admin-user-do", "m");
+    await waitFor(() => started.length === 2);
+    expect(started).toEqual([OWNER_USER_ID, "admin-user-do"]);
   }));
 
   it("a model that no longer resolves is final: the calls are appended with an error, no agent",
