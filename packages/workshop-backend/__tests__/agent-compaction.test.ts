@@ -244,6 +244,22 @@ describe("the estimate of an unmeasured chat", () => {
     expect(searched).toBeLessThan(14_624 * 1.3);
     expect(estimateProjectionTokens([{message: reply}])).toBeLessThan(200);
   });
+
+  // The kept content goes back in place of the reply's text and thinking. A client tool call
+  // is kept without its arguments, which come from the reply's own block.
+  it("counts the text and thinking of a reply that holds kept content once", () => {
+    let providerContent = JSON.stringify([{type: "text", text: "x".repeat(4_000)}]);
+    let estimate = (content: AssistantMessage["content"]) =>
+        estimateProjectionTokens([{message: {...assistantMessage(content), providerContent}}]);
+    let short = estimate([{type: "text", text: "x"}]);
+
+    expect(estimate([
+      {type: "thinking", thinking: "y".repeat(4_000)}, {type: "text", text: "x".repeat(4_000)},
+    ])).toBe(short);
+    expect(estimate([{
+      type: "toolCall", id: "c1", name: "writeFile", arguments: {content: "z".repeat(4_000)},
+    }])).toBeGreaterThan(short + 1_000);
+  });
 });
 
 describe("compaction boundary", () => {

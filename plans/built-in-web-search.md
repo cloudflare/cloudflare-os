@@ -216,7 +216,8 @@ Each names the alternative we reject and why.
    `meta.totalTokens` read `usage.totalTokens`, and such a count would compact a chat with room
    left. Such a response counts as unmeasured, and the estimate that already covers unmeasured
    chats takes over until the next response that ran no search. For that estimate, kept content
-   weighs its bytes divided by 2 (5 samples: 2% under to 25% over). The `usage` pi reports is not
+   weighs its bytes divided by 2 (5 samples: 2% under to 25% over), in place of the reply's text
+   and thinking, which it holds. The `usage` pi reports is not
    changed, because it is what the provider bills. Kept content goes back to the model that
    produced it and to no other. So a size that another model measured is too small for the model
    that is sent the content, and too large for a model that is not. A pass after a model switch
