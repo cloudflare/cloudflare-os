@@ -297,7 +297,7 @@ export const ShareCollectionDialog = ({
     >
       <Dialog
         aria-describedby={undefined}
-        className="top-[8%]! flex max-h-[84dvh] w-[min(560px,calc(100vw-32px))]! translate-y-0! flex-col bg-kumo-base p-0"
+        className="flex flex-col p-0 sm:w-[560px]"
         size="sm"
       >
         <div className="flex shrink-0 items-start justify-between gap-4 px-4 pb-2 pt-5 sm:px-6">
