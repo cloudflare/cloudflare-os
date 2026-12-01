@@ -12934,6 +12934,7 @@ class OverseerImpl implements AgentHooks {
     if (!this.#sharingManager) {
       this.#sharingManager = new SharingManager(
           this.storage, await this.getOwnerProfileId(), () => this.storage.ownerInvitesOnly.get(),
+          () => this.storage.ownerPrivateData.get() === "held",
           gadgetId => this.isShareableGadget(gadgetId));
     }
     return this.#sharingManager;
@@ -15676,6 +15677,19 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         () => retryOnDoReset(() => this.#owner.whoami(), this.impl.logger));
   }
 
+  async discloseOwnerPrivateData(): Promise<void> {
+    if (!this.isOwner) {
+      throw new Error("Only the workspace's owner can share the data that is private to them.");
+    }
+    let by = await this.#getClientProfile();
+    let storage = this.impl.storage;
+    if (storage.ownerPrivateData.get() !== "held") return;
+    storage.transaction(() => {
+      storage.ownerPrivateData.put("disclosed");
+      storage.ownerPrivateDisclosure.put({by, at: new Date()});
+    });
+  }
+
   async updateShareLink(linkId: string, note?: string): Promise<void> {
     (await this.impl.getSharingManager())
         .updateShareLink(this.#sharingCaller(), linkId, note);
@@ -16017,6 +16031,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   }
   async newShareLinkKey(_linkId: string): Promise<{ key: string }> { this.#deny(); }
   async listShareLinks(): Promise<ShareLinkInfo[]> { this.#deny(); }
+  async discloseOwnerPrivateData(): Promise<void> { this.#deny(); }
   async updateShareLink(_linkId: string, _note?: string): Promise<void> { this.#deny(); }
   async revokeShareLink(_linkId: string, _keepUsers: string[] | "everyone")
       : Promise<AffectedCollaborator[]> {

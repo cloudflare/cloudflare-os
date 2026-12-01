@@ -274,6 +274,8 @@ describe("agent memory in a chat", () => {
     say(impl, "Hello.");
     await turn(impl, reply());
 
+    // The chat holds the memory, so the owner discloses before the workspace can be shared.
+    impl.storage.ownerPrivateData.put("disclosed");
     await (await impl.getSharingManager()).createShareLink(
         {caller: {profileId: OWNER.id, isOwner: true}, grant: "workspace"});
     account.revision = undefined;

@@ -17,6 +17,7 @@ import type { OverseerDurableObject } from "../src/overseer.js";
 import type { AgentSpawnerBinding } from "../src/agent-spawner-binding";
 import { OVERSEER_STORAGE_VERSION } from "../src/storage-schema/overseer-migrations";
 import type { GatekeeperCaller } from "../src/storage-schema/overseer-storage";
+import { openFakeOverseer } from "./fixtures.js";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -26,6 +27,7 @@ declare module "cloudflare:workers" {
 
 const OWNER_USER_ID = "owner-user-do";
 const OWNER: AiChatAuthorInfo = { type: "user", id: "owner@example.com", name: "Owner" };
+const BOB: AiChatAuthorInfo = { type: "user", id: "bob@example.com", name: "Bob" };
 const OWNER_CALLER = { profileId: OWNER.id, isOwner: true };
 
 // The chat a person started, and the connection the private data is read through.
@@ -51,9 +53,12 @@ async function withWorkspace(fn: (impl: any, client: Overseer) => Promise<void>)
     impl.ownerId = OWNER_USER_ID;
     impl.users = {
       idFromString: (id: string) => id,
+      idFromName: (name: string) => name,
       get: () => ({
         id: OWNER_USER_ID, whoami: async () => OWNER, messageArrived: async () => {},
         getChatContext: async () => ({ profile: OWNER }), recordSharedWorkspaceOpen: async () => {},
+        // Whoever the owner invites has an account.
+        whoamiIfExists: async () => BOB,
       }),
     };
     impl.wrapUserDo = (user: unknown) => user;
@@ -311,5 +316,56 @@ describe("who counts as having access", () => {
 
     await impl.authorizeObservation(CONNECTION, READ, AGENT);
     expect(trace(impl)).toMatchObject({ workspace: "held", chats: [CHAT] });
+  }));
+});
+
+describe("a workspace that holds the owner's private data", () => {
+  it("gives nobody build until the owner discloses, and holds again once a chat is given more",
+      () => withWorkspace(async (impl, client) => {
+    impl.storage.gadgets.put({
+      type: "gadget", id: 100, title: "Gadget", created: new Date(0), bindingName: "GADGET",
+      bindings: {},
+    });
+    await impl.authorizeObservation(CONNECTION, READ, AGENT);
+
+    await expect(client.addCollaborator(BOB.id, "workspace")).rejects.toThrow();
+    await expect(client.createShareLink("workspace")).rejects.toThrow();
+    expect(await client.listCollaborators()).toEqual([]);
+    expect(await client.listShareLinks()).toEqual([]);
+
+    await client.discloseOwnerPrivateData();
+    expect(await client.getMetadata()).toMatchObject({ ownerPrivateData: "disclosed" });
+    expect(impl.storage.ownerPrivateDisclosure.get()).toMatchObject({ by: OWNER });
+    let { linkId } = await client.createShareLink("workspace");
+    await client.revokeShareLink(linkId, []);
+
+    // The disclosure covered what the workspace held then, not what a chat is given after it.
+    seedChat(impl, 2);
+    seedTurn(impl, 2);
+    await impl.authorizeObservation(CONNECTION, READ, { from: "agent", chatId: 2 });
+    expect(await client.getMetadata()).toMatchObject({ ownerPrivateData: "held" });
+    await expect(client.addCollaborator(BOB.id, "workspace")).rejects.toThrow();
+
+    // A gadget can still be shared: its user sees neither the chats nor the action log.
+    expect(await client.addCollaborator(BOB.id, { gadgetId: 100 }))
+        .toMatchObject({ access: { role: "use", gadgetIds: [100] } });
+  }));
+
+  it("is disclosed by the owner only", () => withWorkspace(async (impl, owner) => {
+    await impl.authorizeObservation(CONNECTION, READ, AGENT);
+    // A member who is not the owner, over a view of the real storage (the fake client writes a
+    // few members onto the storage it is given).
+    let bob = await openFakeOverseer(Object.create(impl.storage), {
+      ownerId: OWNER_USER_ID, userId: "bob-user-do",
+      impl: {
+        logger: impl.logger,
+        users: { idFromString: (id: string) => id, get: () => ({
+          whoami: async () => BOB, recordSharedWorkspaceOpen: async () => {},
+        }) },
+      },
+    });
+
+    await expect(bob.discloseOwnerPrivateData()).rejects.toThrow();
+    expect(await owner.getMetadata()).toMatchObject({ ownerPrivateData: "held" });
   }));
 });

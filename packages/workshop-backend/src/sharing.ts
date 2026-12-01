@@ -189,6 +189,13 @@ export class SharingManager {
    * direct owner grants once it is set. Grants call it after their last await, right before the
    * storage write, so an observation that sets the flag mid-call cannot slip a grant through.
    *
+   * `ownerPrivateHeld` reports whether the workspace holds its owner's private data that the
+   * owner has not disclosed (the Overseer's `ownerPrivateData` is "held"; see
+   * `ObservationDescription.ownerPrivate`). While it does, nothing newly grants "build": a
+   * builder reads every chat and the whole action log. Each such grant calls it as it calls
+   * `ownerInvitesOnly`, right before its write. Removals that keep people (#reRootKeptUsers)
+   * do not: they restore only access those people held in the same synchronous step.
+   *
    * `gadgetExists` reports whether a gadget can be shared: it exists and is no longer provisional
    * to a chat. A grant naming a gadget that doesn't confers nothing, and none can be made.
    */
@@ -196,6 +203,7 @@ export class SharingManager {
       private storage: SharingStorage,
       private ownerProfileId: string,
       private ownerInvitesOnly: () => boolean,
+      private ownerPrivateHeld: () => boolean,
       private gadgetExists: (gadgetId: WorkpieceId) => boolean) {}
 
   // Throw if share links are disabled by `ownerInvitesOnly`. Redemption refusals surface
@@ -204,6 +212,15 @@ export class SharingManager {
   #requireShareLinksAllowed(opts?: { redeeming: boolean }): void {
     if (this.ownerInvitesOnly()) {
       let error = createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled);
+      throw opts?.redeeming ? error : new Error(error.message);
+    }
+  }
+
+  // Throw if `granted` is "build" while `ownerPrivateHeld`. A redemption's refusal carries the
+  // `ownerPrivateDataHeld` open-workspace code, as #requireShareLinksAllowed's does.
+  #requireBuildAllowed(granted: CollaboratorAccess, opts?: { redeeming: boolean }): void {
+    if (granted.role === "build" && this.ownerPrivateHeld()) {
+      let error = createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.ownerPrivateDataHeld);
       throw opts?.redeeming ? error : new Error(error.message);
     }
   }
@@ -353,14 +370,17 @@ export class SharingManager {
       let missing = edges.filter(edge => !held.some(
           e => e.type === "shareKey" && e.keyId === linkId && e.gadgetId === edge.gadgetId));
       if (missing.length > 0) {
+        this.#requireBuildAllowed(ceiling, { redeeming: true });
         held.push(...missing);
         this.storage.collaborators.put(existing);
       }
     } else {
       // New collaborator -- need full profile from their user DO. The RPC may race an observation
-      // setting ownerInvitesOnly, so check again right before the write.
+      // setting ownerInvitesOnly or marking the owner's private data, so check right before the
+      // write.
       let profile = await opts.fetchProfile();
       this.#requireShareLinksAllowed({ redeeming: true });
+      this.#requireBuildAllowed(ceiling, { redeeming: true });
       this.storage.collaborators.put({ profile, addedBy: edges });
     }
   }
@@ -406,6 +426,7 @@ export class SharingManager {
     }
 
     let fields = this.#sharedGrantFields(opts.caller, opts.grant);
+    this.#requireBuildAllowed(ceilingOf(fields));
 
     let record = this.storage.collaborators.get(opts.profile.id) ??
         {profile: opts.profile, addedBy: []};
@@ -549,6 +570,7 @@ export class SharingManager {
 
     let { key, hash } = await this.#mintKey();
     this.#requireShareLinksAllowed();
+    this.#requireBuildAllowed(ceilingOf(fields));
 
     // Looked up after the await, right before the write, so that concurrent calls cannot both
     // create the caller's default link: the later one becomes a copy of the earlier.
@@ -606,6 +628,7 @@ export class SharingManager {
 
     let { key, hash } = await this.#mintKey();
     this.#requireShareLinksAllowed();
+    this.#requireBuildAllowed(ceiling);
     this.storage.shareKeys.put({ id: hash, alias: link.id });
     return { key };
   }
