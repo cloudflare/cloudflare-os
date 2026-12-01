@@ -7,21 +7,15 @@ import { RpcTarget, newMessagePortRpcSession } from 'capnweb'
 import type { RpcStub } from 'capnweb'
 import type { ContextApi } from '../src/context-types'
 import type {
-  GatekeeperAppNavigation,
-  GatekeeperAppPathReceiver,
-} from '@gadgets/workshop-shared/gatekeeper-app'
-import type {
   GatekeeperAppTheme,
-  GatekeeperAppThemeHost,
   GatekeeperAppThemeReceiver,
 } from '@gadgets/workshop-shared/theme'
-import ContextLibraryPage from './ContextLibraryPage'
+import { MotionProvider, watchMotionLevel } from '@gadgets/ui'
+import ContextApp from './ContextApp'
 import {
-  AppLocationProvider,
   ContextApiProvider,
   PresentationProvider,
   SelectUsersProvider,
-  createAppLocation,
   type PresentAck,
   type SelectUsers,
   type UserSelectionReceiver,
@@ -32,29 +26,22 @@ import ErrorBoundary from './ErrorBoundary'
 import { installErrorReporting, reportIssue } from './error-reporting'
 
 installErrorReporting()
+// The frame has no settings of its own, so it moves as the system asks.
+watchMotionLevel()
 
-// The capability the iframe exposes back to the host: receivers for theme and path pushes.
-class AppIframe extends RpcTarget implements GatekeeperAppThemeReceiver, GatekeeperAppPathReceiver {
-  readonly #onPath: (path: string) => void
-
-  constructor(onPath: (path: string) => void) {
-    super()
-    this.#onPath = onPath
-  }
-
+// The only capability the iframe exposes back to the host: a receiver for theme pushes.
+class AppIframe extends RpcTarget implements GatekeeperAppThemeReceiver {
   setTheme(theme: GatekeeperAppTheme): void {
     applyAppTheme(theme)
   }
-
-  setPath(path: string): void {
-    this.#onPath(path)
-  }
 }
 
-interface HostCapability extends GatekeeperAppNavigation, GatekeeperAppThemeHost {
+interface HostCapability extends RpcTarget {
   readonly ui: RpcStub<ContextApi>
   // Grow the iframe to a full-viewport overlay for app-level modals (`true`) or restore it (`false`).
   setPresenting(active: boolean): Promise<PresentAck>
+  // Returns the current theme and calls back on `receiver` whenever it changes.
+  subscribeTheme(receiver: GatekeeperAppThemeReceiver): Promise<GatekeeperAppTheme>
   // Opens the Workshop's person picker, delivering each pick to `receiver`; see SelectUsers.
   selectUsers(receiver: UserSelectionReceiver): Promise<void>
 }
@@ -67,14 +54,10 @@ function main() {
   // Opaque-origin iframes can't name their parent origin. The parent accepts this handshake only from
   // this frame + null origin; the message only transfers a private port.
   window.parent.postMessage({ type: 'handshake' }, '*', [port2])
-  // The host is only asked to navigate after render, by which point `host` is initialized.
-  const appLocation = createAppLocation((path, options) => host.navigatePath(path, options))
-  const iframe = new AppIframe(path => appLocation.setPath(path))
+  const iframe = new AppIframe()
   const host = newMessagePortRpcSession<HostCapability>(port1, iframe)
   // The initial theme comes back from the call; later changes arrive via iframe.setTheme().
   host.subscribeTheme(iframe).then(applyAppTheme).catch(() => {})
-  // The current path and every later one arrive via iframe.setPath().
-  host.subscribePath(iframe).catch(error => reportIssue('context.subscribe-path', error))
 
   const selectUsers: SelectUsers = (receiver) => host.selectUsers(receiver)
 
@@ -84,17 +67,17 @@ function main() {
     }),
   }).render(
     <ErrorBoundary><ContextApiProvider value={host.ui}>
-      <AppLocationProvider value={appLocation}>
-        <SelectUsersProvider value={selectUsers}>
-          <PresentationProvider setPresenting={(active) => host.setPresenting(active)}>
+      <SelectUsersProvider value={selectUsers}>
+        <PresentationProvider setPresenting={(active) => host.setPresenting(active)}>
+          <MotionProvider>
             <TooltipProvider>
               <Toasty>
-                <ContextLibraryPage />
+                <ContextApp />
               </Toasty>
             </TooltipProvider>
-          </PresentationProvider>
-        </SelectUsersProvider>
-      </AppLocationProvider>
+          </MotionProvider>
+        </PresentationProvider>
+      </SelectUsersProvider>
     </ContextApiProvider></ErrorBoundary>,
   )
 }
