@@ -568,6 +568,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       accentColor: config.accentColor,
       restrictedWebFetchHosts: config.restrictedWebFetchHosts,
       restrictedWebFetchApprovals: config.restrictedWebFetchApprovals,
+      accountAutoApproval: config.accountAutoApproval,
       resourceVendors: await this.#listResourceConfig(config, adminUserId),
       formats: await this.#listFormatConfig(config),
       gatewayModels: this.#listGatewayModels(config),
@@ -1380,6 +1381,11 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   async setRestrictedWebFetchApprovals(enabled: boolean): Promise<void> {
     await this.admin.updateAdminConfig(
         { restrictedWebFetchApprovals: enabled }, this.#actor("setRestrictedWebFetchApprovals"));
+  }
+
+  async setAccountAutoApproval(enabled: boolean): Promise<void> {
+    await this.admin.updateAdminConfig(
+        { accountAutoApproval: enabled }, this.#actor("setAccountAutoApproval"));
   }
 
   setResourceEnabled(vendorId: string, urlPattern: string, enabled: boolean): Promise<void> {

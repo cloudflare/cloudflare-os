@@ -424,6 +424,7 @@ export function normalizeAdminConfig(p: Partial<AdminConfig>): AdminConfig {
     ambientGatekeeperModes,
     restrictedWebFetchHosts: strings(p.restrictedWebFetchHosts),
     restrictedWebFetchApprovals: p.restrictedWebFetchApprovals === true,
+    accountAutoApproval: p.accountAutoApproval !== false,
     formats: parseFormats(p.formats),
     modelModes,
     addedProviders: Array.isArray(p.addedProviders)

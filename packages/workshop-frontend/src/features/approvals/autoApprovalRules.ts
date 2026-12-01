@@ -9,21 +9,34 @@ export interface AutoApprovalRules {
    * surface may claim that anything will apply on its own.
    */
   restricted: boolean
+  /**
+   * Whether the viewer owns the workspace. An always-available connection's rule is its owner's
+   * and applies in all of their workspaces, so only they can change it; and only they can
+   * approve a request that writes their private data. Absent counts as not the owner.
+   */
+  isOwner?: boolean
+  /**
+   * Whether the deployment has suspended the rules of always-available connections
+   * (`ServerConfig.accountAutoApproval`). They stay listed and apply nothing.
+   */
+  accountRulesSuspended?: boolean
 }
 
 /** What the rules are evaluated against: any request, pending or not. */
-type Candidate = Pick<PendingChange, 'gatekeeperId' | 'description'>
+type Candidate = Pick<PendingChange, 'gatekeeperId' | 'description' | 'alwaysAvailable'>
 
 /**
  * Whether a rule could cover this request at all: the gatekeeper marked it auto-approvable, it
- * carries a kind to key a rule on, and the workspace is not latched into restricted mode.
+ * carries a kind to key a rule on, the workspace is not latched into restricted mode, and, for
+ * an always-available connection, the deployment has not suspended such rules.
  *
  * Whether one actually does takes the rule list. This is what can still be said when that list
  * is missing — a list nobody could read is not a list that says no.
  */
 export function couldBeAutoApproved(entry: Candidate, rules: AutoApprovalRules): boolean {
   return !rules.restricted && entry.description.autoApprovable === true &&
-    entry.description.actionKind !== undefined
+    entry.description.actionKind !== undefined &&
+    !(entry.alwaysAvailable === true && rules.accountRulesSuspended === true)
 }
 
 /**
@@ -31,9 +44,10 @@ export function couldBeAutoApproved(entry: Candidate, rules: AutoApprovalRules):
  *
  * A client-side mirror of the kernel's `autoApprovalRule()`, which is *the* authority; this copy
  * exists only to explain why a request is still waiting, and never decides anything. Keep its
- * four conditions in step with that function: the gatekeeper's own `autoApprovable` verdict, an
- * action kind to key a rule on, a rule enabled for that kind on that connection, and no
- * restricted-data latch — which disables every rule at once.
+ * conditions in step with that function: the gatekeeper's own `autoApprovable` verdict, an
+ * action kind to key a rule on, a rule enabled for that kind on that connection, no
+ * restricted-data latch — which disables every rule at once — and no suspension of an
+ * always-available connection's rule.
  */
 export function isAutoApproved(entry: Candidate, rules: AutoApprovalRules): boolean {
   return couldBeAutoApproved(entry, rules) &&
@@ -47,12 +61,24 @@ export function isAutoApproved(entry: Candidate, rules: AutoApprovalRules): bool
  * else stays a manual gate with the rule on, so the button would grant a standing permission and
  * leave the request sitting there. Offered only when no rule covers it yet, read from the rule
  * list itself: a request still being pending says nothing about that, since the drain stops at
- * the first manual gate and leaves covered requests queued behind it.
+ * the first manual gate and leaves covered requests queued behind it. And only to someone the
+ * kernel lets set the rule: an always-available connection's is its owner's alone.
  */
 export function canOfferAlwaysApprove(entry: Candidate, rules: AutoApprovalRules): boolean {
   const kind = entry.description.actionKind
-  return !rules.restricted && entry.description.autoApprovable === true && kind !== undefined &&
-    !rules.isEnabled(entry.gatekeeperId, kind.tag)
+  return couldBeAutoApproved(entry, rules) && kind !== undefined &&
+    !rules.isEnabled(entry.gatekeeperId, kind.tag) &&
+    (entry.alwaysAvailable !== true || rules.isOwner === true)
+}
+
+/**
+ * Whether the viewer may approve this request. The kernel lets only the workspace's owner approve
+ * one that writes their private data (`ActionDescription.ownerPrivate`).
+ */
+export function canApprove(
+  entry: Pick<PendingChange, 'description'>, rules: Pick<AutoApprovalRules, 'isOwner'>,
+): boolean {
+  return rules.isOwner === true || entry.description.ownerPrivate !== true
 }
 
 /**

@@ -4,7 +4,7 @@ import type { VendorBranding } from '../../useVendorBranding'
 import { formatRelativeTime } from '../../utils/formatRelativeTime'
 import { BulkResolveButtons } from './BulkResolveButtons'
 import { PendingChangeGroupRow, type PendingChangeActions } from './PendingChangeGroupRow'
-import type { AutoApprovalRules } from './autoApprovalRules'
+import { canApprove, type AutoApprovalRules } from './autoApprovalRules'
 import {
   countFromElsewhere, pendingChangeEntries, type PendingChange, type PendingChangeGroup,
 } from './pendingChangeGroups'
@@ -104,8 +104,11 @@ export const PendingChangesTray = ({
 
   const all = pendingChangeEntries(groups)
   // A creation needs an account chosen for it, and nothing queued behind it can apply until it
-  // does, so its group is decided one request at a time.
-  const bulkable = groups.filter(group => !group.hasCreation)
+  // does, so its group is decided one request at a time. So is a group holding a request the
+  // viewer may not approve, which an apply-all would stop at.
+  const inBulk = (group: PendingChangeGroup) =>
+    !group.hasCreation && group.entries.every(entry => canApprove(entry, rules))
+  const bulkable = groups.filter(inBulk)
   const bulkableEntries = pendingChangeEntries(bulkable)
   // While restricted, RESTRICTED_APPROVAL_COPY asks the approver to read every request in full.
   // Bulk apply would be the first path around that, and around the latch that already disables
@@ -214,7 +217,7 @@ export const PendingChangesTray = ({
               onToggle={() => setOpenGroupId(current =>
                 current === group.gatekeeperId ? null : group.gatekeeperId)}
               actions={decisions}
-              bulk={!ready || group.hasCreation || rules.restricted ? undefined : {
+              bulk={!ready || !inBulk(group) || rules.restricted ? undefined : {
                 onApplyAll: () => runBulk(group.entries, 'approve'),
                 onDiscardAll: () => runBulk(group.entries, 'deny'),
                 disabled: busy,

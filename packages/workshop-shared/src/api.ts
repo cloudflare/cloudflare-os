@@ -1891,6 +1891,8 @@ export type AdminSettingsView = {
    * allow, in a workspace that has observed restricted data.
    */
   restrictedWebFetchApprovals: boolean;
+  /** Whether account auto-approval rules apply (see AdminApi.setAccountAutoApproval). */
+  accountAutoApproval: boolean;
   /** Every bound gatekeeper and its resource types, with enabled state (not hidden when disabled). */
   resourceVendors: AdminResourceVendor[];
   /** The blueprints promoted as standard output formats, in menu order (including disabled ones). */
@@ -2231,7 +2233,7 @@ export const ADMIN_SETTING_METHODS = [
   "setUpdateChecksEnabled", "setUpdateCheckIntervalMinutes", "setUpdateMinimumAgeHours",
   "setUpdateNoticeSnoozeHours", "setRestrictedWebFetchHosts", "setRestrictedWebFetchApprovals",
   "setAdminWorkspaceAccess", "setAdminAuditRetentionDays", "setGatewayProviderOrder",
-  "setGatewayModelOrder", "setSnapshotSharingEnabled",
+  "setGatewayModelOrder", "setSnapshotSharingEnabled", "setAccountAutoApproval",
 ] as const satisfies readonly (keyof AdminApi)[];
 
 /** One of ADMIN_SETTING_METHODS. */
@@ -2571,6 +2573,15 @@ export interface AdminApi {
 
   /** Set `AdminSettingsView.restrictedWebFetchApprovals`. */
   setRestrictedWebFetchApprovals(enabled: boolean): Promise<void>;
+
+  /**
+   * Let people's auto-approval rules for always-available connections apply, or suspend them. Such
+   * a rule is kept with its owner's account and holds in every workspace they own (see
+   * Overseer.setAutoApprovedActionKind()). While suspended, the rules stay stored and apply
+   * nothing: each action they cover waits for its workspace's owner, including one queued before
+   * the suspension. On by default.
+   */
+  setAccountAutoApproval(enabled: boolean): Promise<void>;
 
   /**
    * Enable or disable a single gatekeeper resource type, keyed by vendor ID + stable resource type ID.
@@ -3172,6 +3183,9 @@ export type AdminObserver = {
  * `autoApprovable` (ActionDescription.autoApprovable), and never once the workspace has read
  * restricted data (`containsRestrictedData`, which describe() reports): the rule then stays
  * stored, and listed here, while every action waits for a manual approval.
+ *
+ * A rule for an always-available connection is not the workspace's and is not listed here: it is
+ * its owner's, kept with their account (AdminUserConnectedAccount.autoApprovedActionKinds).
  */
 export type AdminAutoApproval = {
   /** The connection the rule is on. */
@@ -3297,13 +3311,14 @@ export interface AdminWorkspaceView extends RpcTarget {
    * and never a key that redeems it. */
   listShareLinks(): Promise<ShareLinkInfo[]>;
 
-  /** The auto-approval rules, each with its connection, its kind of action and who turned it on.
-   * A rule is a member's opt-in and applies nothing alone (see AdminAutoApproval): an action is
-   * applied without a manual approval only when its author also marked it `autoApprovable`, and
-   * never once the workspace has read restricted data (`containsRestrictedData`, which
-   * describe() reports), when every action waits whatever the rules say. listActions() shows
-   * each action's `description.autoApprovable` and `description.actionKind`, and `autoApproved`
-   * on one a rule applied. */
+  /** The workspace's auto-approval rules, each with its connection, its kind of action and who
+   * turned it on. A rule is a member's opt-in and applies nothing alone (see AdminAutoApproval):
+   * an action is applied without a manual approval only when its author also marked it
+   * `autoApprovable`, and never once the workspace has read restricted data
+   * (`containsRestrictedData`, which describe() reports), when every action waits whatever the
+   * rules say. listActions() shows each action's `description.autoApprovable` and
+   * `description.actionKind`, and `autoApproved` on one a rule applied, which for an
+   * always-available connection was its owner's account rule and is not listed here. */
   listAutoApprovals(): Promise<AdminAutoApproval[]>;
 
   /** The published blueprints, as Overseer.listBlueprints() lists them. Each `id` is "" and
@@ -3395,6 +3410,11 @@ export type AdminUserConnectedAccount = {
   credentialExpiresAt?: Date;
   /** Whether its gatekeeper has reported its credentials expired. */
   credentialsExpired: boolean;
+  /** The kinds of action the user lets this account apply with no person, in every workspace
+   * they own (see Overseer.setAutoApprovedActionKind()). Only an always-available connection's
+   * account has any, and they apply nothing while the deployment suspends them
+   * (AdminSettingsView.accountAutoApproval). Absent when the user has enabled none. */
+  autoApprovedActionKinds?: ActionKind[];
 };
 
 /** A model a user added to their account, as AdminUserView.listModels() lists it. Its API token
@@ -3641,6 +3661,13 @@ export type ServerConfig = {
    * AdminApi.setSnapshotSharingEnabled). When false the share UI offers only live use.
    */
   snapshotSharingEnabled: boolean;
+
+  /**
+   * Whether auto-approval rules for always-available connections apply (see
+   * AdminApi.setAccountAutoApproval). When false the UI says such a rule is suspended and offers
+   * no new one.
+   */
+  accountAutoApproval: boolean;
 
   /**
    * Site name shown next to the top-bar logo (admin-configurable). Empty falls back to
@@ -4821,6 +4848,12 @@ export type ActionLogEntry = {
    * which the resource is created.
    */
   creation?: true;
+
+  /**
+   * True for an action of an always-available connection. The auto-approval rule that covers it
+   * is its owner's, not the workspace's (see Overseer.setAutoApprovedActionKind()).
+   */
+  alwaysAvailable?: true;
 } | {
   type: "observation";
   description: ObservationDescription;
@@ -5236,7 +5269,8 @@ export interface Overseer extends RpcTarget {
   /**
    * Approve an action that is currently in the "pending" state. The action will be performed on
    * approval. Approving a creation (see ActionLogEntry.creation) requires `creation`: how the
-   * approver chose to make it.
+   * approver chose to make it. Only the workspace's owner can approve an action that writes their
+   * private data (`ActionDescription.ownerPrivate`).
    */
   approveAction(id: number, creation?: CreationApproval): Promise<void>;
 
@@ -5287,6 +5321,11 @@ export interface Overseer extends RpcTarget {
    * Auto-approval rules are workspace-wide per gatekeeper: approving an action kind approves it
    * no matter which gadget invokes it.
    *
+   * A rule for an always-available connection is its owner's instead. That connection is the same
+   * account in every workspace the owner has, so the rule is kept with the account, applies in
+   * all of those workspaces, and only the owner can enable or remove it. The deployment admin can
+   * suspend such rules (`ServerConfig.accountAutoApproval`).
+   *
    * Once the workspace has read restricted data (`WorkspaceMetadata.containsRestrictedData`), rules
    * are stored but never fire: every action pends for manual approval.
    */
@@ -5294,16 +5333,21 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Remove the auto-approval rule for `tag` on the given gatekeeper; matching actions then
-   * require manual approval again.
+   * require manual approval again. For an always-available connection this removes the owner's
+   * rule for every workspace they own, and only the owner can.
    */
   removeAutoApprovedActionKind(gatekeeperId: WorkpieceId, tag: string): Promise<void>;
 
-  /** List the currently-enabled auto-approval rules. */
+  /**
+   * List the currently-enabled auto-approval rules: the workspace's, and the owner's rules for
+   * the workspace's always-available connections.
+   */
   listAutoApprovedActionKinds(): Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind }>>;
 
   /**
-   * List the auto-approvable action kinds offered by gatekeepers bound in this workspace. Each
-   * entry identifies its connection and reports whether a matching auto-approval rule is enabled.
+   * List the auto-approvable action kinds offered by gatekeepers bound in this workspace, and by
+   * its always-available connections. Each entry identifies its connection and reports whether a
+   * matching auto-approval rule is enabled.
    */
   listPreApprovableActions(): Promise<PreApprovableAction[]>;
 
@@ -7971,6 +8015,12 @@ export type PreApprovableAction = {
 
   /** Vendor of the gatekeeper holding this connection. Absent for vendorless gatekeepers. */
   vendorId?: string;
+
+  /**
+   * Set for an always-available connection, whose rule is its owner's: it applies in every
+   * workspace they own, and only they can change it (see Overseer.setAutoApprovedActionKind()).
+   */
+  alwaysAvailable?: true;
 };
 
 // =======================================================================================

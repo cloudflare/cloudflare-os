@@ -12,6 +12,11 @@ export interface AutoApprovalEntry {
   enabled: boolean
   /** Keep orphaned rules visible so a standing grant never becomes impossible to revoke. */
   orphaned: boolean
+  /**
+   * The connection is always-available, so the rule is the workspace owner's: it applies in all
+   * of their workspaces and only they can change it (`PreApprovableAction.alwaysAvailable`).
+   */
+  alwaysAvailable: boolean
 }
 
 export function autoApprovalKey(entry: { gatekeeperId: number; actionKind: ActionKind }): string {
@@ -72,7 +77,9 @@ export function useAutoApproval(overseer: RpcStub<Overseer> | null) {
 
   const entries = useMemo((): AutoApprovalEntry[] => {
     const byKey = new Map<string, AutoApprovalEntry>()
+    const alwaysAvailable = new Set<number>()
     for (const action of catalog) {
+      if (action.alwaysAvailable) alwaysAvailable.add(action.gatekeeperId)
       byKey.set(autoApprovalKey(action), {
         gatekeeperId: action.gatekeeperId,
         resourceTitle: action.resourceTitle,
@@ -80,6 +87,7 @@ export function useAutoApproval(overseer: RpcStub<Overseer> | null) {
         actionKind: action.actionKind,
         enabled: action.alreadyEnabled,
         orphaned: false,
+        alwaysAvailable: action.alwaysAvailable === true,
       })
     }
     for (const rule of rules) {
@@ -93,6 +101,7 @@ export function useAutoApproval(overseer: RpcStub<Overseer> | null) {
           actionKind: rule.actionKind,
           enabled: true,
           orphaned: true,
+          alwaysAvailable: alwaysAvailable.has(rule.gatekeeperId),
         })
       }
     }
