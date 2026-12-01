@@ -4718,14 +4718,15 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
 
   /**
    * The parts of Gmail's listing of the draft's current revision that may be an applied upload:
-   * the one under its key first, then every other part of its size. None is proof that it is the
+   * the one under its key first, then the others of its size, those with its filename and type
+   * ahead, and whether the revision is too large to be read whole. None is proof that it is the
    * upload: the listing's order can differ from the MIME order that keys follow, and a write
    * whose outcome is not yet recorded, or another mail client's, leaves the keys naming an
    * earlier revision. A part's bytes are the upload's only once they have the upload's digest.
    */
   async #listedUpload(
       logicalId: string, attachment: GmailDraftAttachmentState, signal?: AbortSignal):
-      Promise<{providerId: string; candidates: GmailAttachmentSnapshot[]}> {
+      Promise<{providerId: string; candidates: GmailAttachmentSnapshot[]; oversized: boolean}> {
     const gone = (cause?: unknown) => new Error("This draft attachment is no longer available.", {cause});
     const providerId = this.#ctx.store.getDraft(logicalId)?.providerId;
     if (!providerId || !attachment.contentDigest) throw gone();
@@ -4735,25 +4736,31 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     });
     const resource = this.#ctx.store.getDraft(logicalId);
     if (resource?.status !== "active" || resource.providerId !== providerId) throw gone();
-    const sized = enumerateGmailAttachments(full.message.id, full.message.payload)
-      .map((part, index) => ({part, keyed:
-        providerAttachmentIdentity(resource, full.message.id, index).key === attachment.key}))
-      .filter(({part}) => part.info.size === attachment.info.size);
-    return {providerId, candidates: [...sized.filter(({keyed}) => keyed),
-      ...sized.filter(({keyed}) => !keyed)].map(({part}) => part)};
+    const rank = (part: GmailAttachmentSnapshot, index: number) =>
+      providerAttachmentIdentity(resource, full.message.id, index).key === attachment.key ? 0
+        : part.info.filename === attachment.info.filename &&
+          part.info.mimeType === attachment.info.mimeType ? 1 : 2;
+    const candidates = enumerateGmailAttachments(full.message.id, full.message.payload)
+      .map((part, index) => ({part, rank: rank(part, index)}))
+      .filter(({part}) => part.info.size === attachment.info.size)
+      .toSorted((a, b) => a.rank - b.rank).map(({part}) => part);
+    return {providerId, candidates,
+      oversized: (full.message.sizeEstimate ?? 0) > MAX_GMAIL_DRAFT_MIME_BYTES};
   }
 
   /**
    * The bytes Gmail holds for an upload whose write applied, all of them checked against the
    * upload's digest before any is given. Each listed candidate is fetched alone, in turn; only
-   * when none is the upload is it looked for, by that digest, in the draft's MIME. For a PDF
-   * read, `timed`, each of Gmail's answers is given up once it stops arriving.
+   * when none is the upload is it looked for, by that digest, in the draft's MIME, which is not
+   * fetched once FULL reports it too large. For a PDF read, `timed`, each of Gmail's answers is
+   * given up once it stops arriving.
    */
   async #appliedUpload(
       logicalId: string, attachment: GmailDraftAttachmentState, timed = false): Promise<ArrayBuffer> {
     const {api} = this.#ctx;
     const answered = <T>(ask: (signal?: AbortSignal) => Promise<T>) => timed ? wholeOrStall(ask) : ask();
-    const {providerId, candidates} = await answered(signal => this.#listedUpload(logicalId, attachment, signal));
+    const {providerId, candidates, oversized} =
+      await answered(signal => this.#listedUpload(logicalId, attachment, signal));
     for (const listed of candidates) {
       // Gmail destroys a draft's message when the draft is written, so a part listed just before
       // a write is gone: the upload is then looked for in the draft as it now is.
@@ -4765,6 +4772,10 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       if (content && await digestBytes(new Uint8Array(content)) === attachment.contentDigest) {
         return content;
       }
+    }
+    if (oversized) {
+      throw new Error(
+        `This Gmail draft exceeds the ${MAX_GMAIL_DRAFT_MIME_BYTES}-byte safe modification limit.`);
     }
     const {message} = await answered(signal => api.getDraft(providerId, signal));
     assertSafeDraftSize(message);

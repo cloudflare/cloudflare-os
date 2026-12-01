@@ -395,7 +395,9 @@ describe("a PDF attachment read through a Gmail binding", () => {
   });
 
   it("reads an applied draft upload's text after another mail client adds a part too large to read the draft whole", async () => {
-    const gmail = installGmail([pdfPart(TEXT_PDF)]);
+    // A part of the upload's size listed ahead of it, which its filename puts behind it.
+    const other = {filename: "other.pdf", mimeType: "application/pdf", bytes: new Uint8Array(TEXT_PDF.byteLength)};
+    const gmail = installGmail([other, pdfPart(TEXT_PDF)]);
     const binding = await gmailBinding();
     const draft = await binding.run("session.createDraft", [{
       to: ["bob@example.com"], subject: "Scans", text: "Attached.",
@@ -406,9 +408,11 @@ describe("a PDF attachment read through a Gmail binding", () => {
     await binding.run("draft.update", [draft.id, {text: "Queued before the other client's edit"}]);
 
     gmail.addedPart = 26 * 1024 * 1024;
+    const opened = gmail.opened.length;
 
     expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
       .toBe("### Page 1\nCover sheet of the ledger\n");
+    expect(gmail.opened).toHaveLength(opened + 1);
   });
 
   it("refuses a part over the upload limit that a forward copied from its source, on the pending message and the draft", async () => {
