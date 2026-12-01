@@ -104,7 +104,7 @@ import { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
   useSlashCommandChoice, type OverseerSource,
 } from "./components/chat/slash-command-catalog";
-import GatekeeperModal from "./GatekeeperModal";
+import GatekeeperModal, { type CreatedConnection } from "./GatekeeperModal";
 import { GatekeeperIcon } from "./components/GatekeeperIcon";
 import { formatOf, FORMAT_ICONS } from "./components/format/formats";
 import { FormatMiniature } from "./components/format/FormatVisuals";
@@ -4823,7 +4823,8 @@ function ChatInterface({
   // The gatekeeper is bound into no gadget; finalizing the request surfaces it to the agent as a
   // binding in the chat's env, under the name the agent chose when it made the request (the agent
   // wires it into a gadget itself if that gadget's code needs it).
-  const handleConnectionCreated = async (gk: RpcStub<GatekeeperClient<any>>) => {
+  const handleConnectionCreated = async (
+      gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId, created: CreatedConnection) => {
     const accept = connectionAcceptRef.current;
     if (!accept) {
       gk[Symbol.dispose]();
@@ -4832,12 +4833,10 @@ function ChatInterface({
     setProcessingConnections((prev) => new Set(prev).add(accept.requestId));
     try {
       // The admin connection accepted its request as it was created (see GatekeeperModal's
-      // connectionRequestId).
-      if (accept.vendorId !== ADMIN_CONNECTION_ID) {
-        const id = await gk.getId();
-        await overseer.acceptConnectionRequest(accept.requestId, {
-          gatekeeperId: id,
-        });
+      // connectionRequestId); any other is accepted here.
+      const kind = await created.creationSpec.then((spec) => spec.type, () => undefined);
+      if (kind !== "admin") {
+        await overseer.acceptConnectionRequest(accept.requestId, { gatekeeperId: id });
       }
       setConnectionAccept(null);
     } catch (err) {

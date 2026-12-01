@@ -159,6 +159,19 @@ describe('a request for the admin connection', () => {
       expect(button('Deny')).toBeDefined()
     })
 
+  it('offers nothing else to set it up with while the deployment has it turned off', async () => {
+    auth.isAdmin = true
+    await renderRequest(request('deployment-admin', 'Deployment admin'), true, {},
+        { adminConnectionEnabled: false })
+    await vi.waitFor(() => expect(button('Set up')).toBeDefined())
+    await act(async () => { button('Set up')!.click() })
+
+    await vi.waitFor(() => expect(document.body.textContent)
+        .toContain('The admin connection is turned off for this deployment.'))
+    expect(document.body.querySelector('input[placeholder^="Search services"]')).toBeNull()
+    expect(button('Create connection')).toBeUndefined()
+  })
+
   it('creates the admin connection for the request, which accepts it in the same call', async () => {
     auth.isAdmin = true
     const gatekeeper = { getId: async () => 7, [Symbol.dispose]: () => {} }

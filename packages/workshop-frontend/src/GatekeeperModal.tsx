@@ -361,6 +361,10 @@ export default function GatekeeperModal({
   }, [open, refreshServerConfig])
   const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled &&
     (connectionRequestId === undefined || initialVendorId === ADMIN_CONNECTION_ID)
+  // Set up for an agent's request for the admin connection while the deployment has it turned
+  // off: nothing else answers that request, so the picker offers nothing.
+  const adminRequestUnavailable = connectionRequestId !== undefined &&
+    initialVendorId === ADMIN_CONNECTION_ID && !adminConnectionEnabled
   const allConnections = useMemo(() => [
     ...platformConnectionTypes(siteName, offersAdmin),
     ...vendors.flatMap(connectionsForVendor),
@@ -952,7 +956,12 @@ export default function GatekeeperModal({
           />
         </div>
 
-        {selectedConnection ? (
+        {adminRequestUnavailable ? (
+          <div className="px-5 py-8 text-center text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
+            The admin connection is turned off for this deployment. A deployment admin can turn it
+            on from the Admin page&rsquo;s gatekeepers.
+          </div>
+        ) : selectedConnection ? (
           <div ref={scrollRef} className="new-gatekeeper-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
             <div ref={scrollContentRef}>
               <button
@@ -1086,7 +1095,7 @@ export default function GatekeeperModal({
           </div>
         )}
 
-        {selectedConnection && (
+        {selectedConnection && !adminRequestUnavailable && (
           <div ref={footerRef} className="shrink-0 flex items-center justify-between gap-3 border-t border-kumo-line px-5 py-3">
             <div />
             <div className="flex shrink-0 items-center gap-2">
