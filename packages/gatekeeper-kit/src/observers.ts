@@ -225,15 +225,27 @@ export function escapeObservationValue(value: string): string {
  * those new to the binding, since the Workshop records them per chat or gadget; `[]` says nothing
  * restricts the read. An owner-only read stays on `withholdFromObservers` until the binding
  * reports an id its oracle grants only to the owner.
+ *
+ * An `ownerPrivate` scope marks the read `ObservationDescription.ownerPrivate`: data private to
+ * the workspace's owner. The Workshop's rule for that mark is the whole check. It authorizes the
+ * read only while nobody else can open the workspace, and admits a builder afterwards only once
+ * the owner discloses. So the strategy takes no part and the read reports no subresource: an id
+ * only the owner's verifier satisfies would keep a disclosed builder out for good, and
+ * `withholdFromObservers` would fence the binding the same way.
  */
 export type ObservationScope =
   | { kind: "baseline" }
   | { kind: "collections"; ids: readonly string[] }
   | { kind: "withholdFromObservers" }
-  | { kind: "subresources"; ids: readonly string[] };
+  | { kind: "subresources"; ids: readonly string[] }
+  | { kind: "ownerPrivate" };
 
-/** Observation text, which the gate completes with derived exclusions or the scope's subresources. */
-export type ObservationInput = Omit<ObservationDescription, "excludeObservers" | "subresources">;
+/**
+ * Observation text, which the gate completes with derived exclusions, the scope's subresources, or
+ * the owner-private mark.
+ */
+export type ObservationInput =
+  Omit<ObservationDescription, "excludeObservers" | "subresources" | "ownerPrivate">;
 
 /**
  * Authorizes observations for an existing binding: through its legacy observer strategy, or for a
@@ -311,7 +323,7 @@ export class ObservationGate implements Disposable {
 
   /**
    * Authorizes a read: through the strategy, committing its prepared observer state, or for a
-   * `subresources` scope with the Workshop alone.
+   * `subresources` or `ownerPrivate` scope with the Workshop alone.
    * @param input Observation description without derived exclusions or subresources.
    * @param scope Data scope disclosed by the read.
    * @returns A promise that resolves after authorization commits.
@@ -322,6 +334,10 @@ export class ObservationGate implements Disposable {
       // settle, and a failure propagates as it came. Deduplicated here because the Workshop's
       // limits count ids before it deduplicates them.
       await this.#authorizer.authorizeObservation({ ...input, subresources: [...new Set(scope.ids)] });
+      return;
+    }
+    if (scope.kind === "ownerPrivate") {
+      await this.#authorizer.authorizeObservation({ ...input, ownerPrivate: true });
       return;
     }
     const check = await this.#prepare(scope);
@@ -344,7 +360,8 @@ export class ObservationGate implements Disposable {
    * @param scope Data scope disclosed by the read.
    * @returns Prepared observer state.
    */
-  async #prepare(scope: Exclude<ObservationScope, { kind: "subresources" }>): Promise<ObservationCheck> {
+  async #prepare(
+      scope: Exclude<ObservationScope, { kind: "subresources" | "ownerPrivate" }>): Promise<ObservationCheck> {
     switch (scope.kind) {
       case "baseline":
         return NOTHING_TO_RESOLVE;

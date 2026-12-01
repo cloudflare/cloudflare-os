@@ -662,6 +662,7 @@ describe("defineActions", () => {
     retainApplied?: boolean;
     afterResolve?: (host: Host, outcome: ResolveOutcome) => void | Promise<void>;
     claimBeforeApply?: boolean;
+    ownerPrivate?: boolean;
     fence?: FencePolicy;
     maxPending?: number;
     /** Share one journal between two binds, which is how a dead activation is simulated. */
@@ -677,6 +678,7 @@ describe("defineActions", () => {
         autoApprovable: true,
         delivery: "continue-with-simulation",
         claimBeforeApply: overrides.claimBeforeApply,
+        ownerPrivate: overrides.ownerPrivate,
         describe: overrides.describe ?? (() => presentation),
         apply: overrides.apply ?? (async (payload, target) => void target.ran.push(payload.sql)),
         reject: overrides.reject
@@ -918,6 +920,19 @@ describe("defineActions", () => {
     expect(waiting!.awaitDecision).toBe(true);
     // Absent, not `undefined`: the field is a hint the overseer reads as a declaration.
     expect(Object.hasOwn(simulating!, "awaitDecision")).toBe(false);
+  });
+
+  it("marks an action owner-private when its kind declares it, and puts no key when it does not", async () => {
+    const submitAction = submitSpy();
+    const queue = fakeQueue(submitAction);
+
+    await bind({ ownerPrivate: true }).actions.submit(queue, "execute", { sql: "one" });
+    await bind().actions.submit(queue, "execute", { sql: "two" });
+
+    const [marked, unmarked] = submitAction.mock.calls.map(([, sent]) => sent);
+    expect(marked!.ownerPrivate).toBe(true);
+    // Absent, not `false`: the overseer refuses a marked action for most callers.
+    expect(Object.hasOwn(unmarked!, "ownerPrivate")).toBe(false);
   });
 
   it("applies a record the overseer resolved before it was marked pending", async () => {
