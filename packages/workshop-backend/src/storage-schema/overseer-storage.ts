@@ -1486,6 +1486,16 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // collaborators (enforced by SharingManager).
       ownerInvitesOnly: singleton(false),
 
+      // Present once a chat here was given data private to the owner (see
+      // `ObservationDescription.ownerPrivate`): "held" until the owner discloses it, "disclosed"
+      // after, and "held" again once a chat is next given such data. While "held", nobody is
+      // granted "build" (enforced by SharingManager). Never absent again: deleting the chat or
+      // the connection leaves the data in the action log.
+      ownerPrivateData: <"held" | "disclosed" | undefined>undefined,
+
+      // Who last moved ownerPrivateData from "held" to "disclosed", and when.
+      ownerPrivateDisclosure: <{by: AiChatAuthorInfo, at: Date} | undefined>undefined,
+
       // A random string, created on the workspace's first agent turn, that leads the
       // project-specific part of the agent's system prompt, so nobody without that prompt can
       // probe a shared prompt cache for it (see runAgentPass).

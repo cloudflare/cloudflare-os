@@ -132,7 +132,7 @@ import { collectSlashCommands, invokeSlashCommand } from "./slash-commands";
 import { createWorkshopLogger, obsContext } from "./observability";
 import { traceAgentTurn, traceToolApproval } from "./agent-tracing";
 import { isLoopLimitError, retryOnDoReset, shouldRetryAfterReset, wrapDoStubForTelemetry } from "./do-retry";
-import type { CreationApproval, GadgetExportFormat } from "@gadgets/workshop-shared/api";
+import { isAgentRun, type CreationApproval, type GadgetExportFormat } from "@gadgets/workshop-shared/api";
 import {
   assertChatAttachmentSize,
   CHAT_ATTACHMENT_SIGNATURE_BYTES,
@@ -203,6 +203,13 @@ async function boundedUserUpdate<T>(request: Promise<T>,
 const MAX_BACKGROUND_CHECK_PAGES = 20;
 
 export const AGENT_RUNNING_ERROR_MESSAGE = "Agent is running, wait for it to finish.";
+
+// Why an `ownerPrivate` read or action was refused. One sentence for every case, so a refusal
+// tells its caller nothing about the data. It reaches the agent as its tool error.
+const OWNER_PRIVATE_REFUSED =
+    "This was blocked because it reads or writes data private to the workspace's owner. That is " +
+    "allowed only in a chat a person started, on a turn that person's message started, while " +
+    "the workspace is shared with nobody: no collaborator and no share link.";
 
 let CODE_MODE_HARNESS =
 `import { WorkerEntrypoint, restore } from "cloudflare:workers";
@@ -6980,12 +6987,59 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
+  // Why an `ownerPrivate` read or action is refused for `caller` right now, or undefined if it is
+  // allowed (see ObservationDescription.ownerPrivate). Synchronous, so that the decision and the
+  // write it permits are one step; the caller must have awaited getSharingManager() once before.
+  //
+  // An agent caller needs its chat's turn to be running and not started by a callback: a session
+  // kept past its turn acts on nobody's request. A read needs a chat to mark, so a person's
+  // session outside any chat may only submit an action.
+  ownerPrivateRefusal(caller: GatekeeperCaller, kind: "read" | "action"): string | undefined {
+    let sharing = this.#sharingManager;
+    if (!sharing) throw new Error("ownerPrivateRefusal() needs getSharingManager() awaited first.");
+    if (caller.from !== "agent" && caller.from !== "user") return OWNER_PRIVATE_REFUSED;
+    let {chatId} = caller;
+    if (chatId === undefined) {
+      if (kind === "read") return OWNER_PRIVATE_REFUSED;
+    } else {
+      let meta = this.storage.chatMeta.get(chatId);
+      if (!meta || isAgentRun(meta) || this.storage.chatContext.get(chatId)?.spawnerConfig) {
+        return OWNER_PRIVATE_REFUSED;
+      }
+      if (caller.from === "agent" &&
+          this.storage.activeAgents.get(chatId)?.callbackInitiated !== false) {
+        return OWNER_PRIVATE_REFUSED;
+      }
+    }
+    return sharing.isShared() ? OWNER_PRIVATE_REFUSED : undefined;
+  }
+
+  // Marks the chat as holding the owner's private data and latches the workspace "held" (see
+  // `ownerPrivateData` in overseer-storage.ts). Call inside the transaction that records what the
+  // chat was given, in the same synchronous step in which ownerPrivateRefusal() allowed it.
+  markOwnerPrivate(chatId: number): void {
+    let meta = this.getChatMetaOrThrow(chatId);
+    if (!meta.holdsOwnerPrivateData) {
+      meta.holdsOwnerPrivateData = true;
+      this.storage.chatMeta.put(meta);
+    }
+    if (this.storage.ownerPrivateData.get() !== "held") this.storage.ownerPrivateData.put("held");
+  }
+
   // `executionId` is an agent session's originating execution (see ApprovalQueueImpl). A hook
   // firing's `hookId` is revalidated at the synchronous commit point, after any policy lookup or
   // observer verification has awaited.
   async authorizeObservation(gatekeeperId: number, description: ObservationDescription,
                              caller: GatekeeperCaller, executionId?: string,
                              hookId?: number): Promise<void> {
+    // Refused before anything else runs, so that a refusal has no effect at all. The commit
+    // below decides again: sharing, or the turn, may change while the checks between await.
+    if (description.ownerPrivate) {
+      await this.getSharingManager();
+      let refusal = this.ownerPrivateRefusal(caller, "read");
+      if (refusal !== undefined) throw new Error(refusal);
+    }
+
     // Forward exclusion: the gatekeeper may name observers who must not see this observation. Since
     // v1 has no per-thread hiding, the only way to let such an observation proceed is if no named
     // observer could reach it -- either they have lost access in the sharing graph, or this
@@ -7006,6 +7060,8 @@ class OverseerImpl implements AgentHooks {
     await this.observerLedger.authorizeObservation(
         gatekeeperId, description, caller, executionId, subresources => {
       if (hookId !== undefined) requireLiveHook(this, hookId);
+      let refusal = description.ownerPrivate ? this.ownerPrivateRefusal(caller, "read") : undefined;
+      if (refusal !== undefined) throw new Error(refusal);
       let baseline = sharing && !this.storage.ownerInvitesOnly.get()
           ? sharing.computeEffectiveAccess() : undefined;
 
@@ -7017,6 +7073,10 @@ class OverseerImpl implements AgentHooks {
         }
         if (description.ownerInvitesOnly) {
           this.storage.ownerInvitesOnly.put(true);
+        }
+        // (A caller allowed an ownerPrivate read has a chat.)
+        if (description.ownerPrivate && "chatId" in caller && caller.chatId !== undefined) {
+          this.markOwnerPrivate(caller.chatId);
         }
 
         let actionId = this.storage.nextActionId.get();
@@ -7649,6 +7709,14 @@ class OverseerImpl implements AgentHooks {
   async submitAction(gatekeeperId: number, action: number | "create",
                      description: ActionDescription, caller: GatekeeperCaller)
       : Promise<void> {
+    // Refused before an action id is spent, and first, so that nothing below awaits. Queuing
+    // marks nothing (see ActionDescription.ownerPrivate).
+    if (description.ownerPrivate) {
+      await this.getSharingManager();
+      let refusal = this.ownerPrivateRefusal(caller, "action");
+      if (refusal !== undefined) throw new Error(refusal);
+    }
+
     // An in-flight facet RPC can outlive removeGatekeeper, and a pending action on a removed
     // connection could never be approved or rejected (both dereference the facet).
     let gatekeeper = this.storage.gatekeepers.get(gatekeeperId);
@@ -13920,6 +13988,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       totalCost: this.impl.storage.totalCost.get(),
       containsRestrictedData: this.impl.storage.containsRestrictedData.get(),
       ownerInvitesOnly: this.impl.storage.ownerInvitesOnly.get(),
+      ownerPrivateData: this.impl.storage.ownerPrivateData.get(),
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
       storageBytes: this.impl.reportedStorageBytes(),
@@ -13946,6 +14015,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       totalCost: this.impl.storage.totalCost.get(),
       containsRestrictedData: this.impl.storage.containsRestrictedData.get(),
       ownerInvitesOnly: this.impl.storage.ownerInvitesOnly.get(),
+      ownerPrivateData: this.impl.storage.ownerPrivateData.get(),
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
       storageBytes: this.impl.reportedStorageBytes(),
@@ -13976,6 +14046,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         callback(metadata).catch(unsubscribe);
       }
     };
+    let ownerPrivateDataSubscriber = {
+      update(value: "held" | "disclosed" | undefined) {
+        metadata.ownerPrivateData = value;
+        callback(metadata).catch(unsubscribe);
+      }
+    };
     let storageSubscriber = (value: number | undefined) => {
       metadata.storageBytes = value;
       callback(metadata).catch(unsubscribe);
@@ -13986,6 +14062,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       this.impl.storage.totalCost.unsubscribe(costSubscriber);
       this.impl.storage.containsRestrictedData.unsubscribe(restrictedDataSubscriber);
       this.impl.storage.ownerInvitesOnly.unsubscribe(ownerInvitesOnlySubscriber);
+      this.impl.storage.ownerPrivateData.unsubscribe(ownerPrivateDataSubscriber);
       this.impl.storageBytesSubscribers.delete(storageSubscriber);
       callback[Symbol.dispose]();
     };
@@ -13994,6 +14071,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.storage.totalCost.subscribe(costSubscriber);
     this.impl.storage.containsRestrictedData.subscribe(restrictedDataSubscriber);
     this.impl.storage.ownerInvitesOnly.subscribe(ownerInvitesOnlySubscriber);
+    this.impl.storage.ownerPrivateData.subscribe(ownerPrivateDataSubscriber);
     this.impl.storageBytesSubscribers.add(storageSubscriber);
 
     callback(metadata).catch(unsubscribe);
