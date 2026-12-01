@@ -5845,8 +5845,10 @@ export interface Overseer extends RpcTarget {
    * to the same target giving `grant` instead, e.g. a gadget's view rather than its use, in one
    * step: the old link is revoked as `revokeShareLink(linkId, keepUsers)` revokes it, so its keys
    * stop working and `previewRevokeShareLink` previews who loses access. Returns the new link's
-   * first key and id, as `createShareLink` does, and the users whose access actually narrowed.
-   * Throws, changing nothing, unless `linkId` is the caller's live default link to the target of
+   * first key and id, as `createShareLink` does, and the users whose access actually narrowed. A
+   * caller left with a second default from before defaults were limited to one per target gets a
+   * key to that one instead, if it gives `grant`. Throws, changing nothing, unless `linkId` is the
+   * caller's live default link to the target of `grant`, or if their other default doesn't give
    * `grant`.
    */
   changeDefaultShareLink(linkId: string, grant: CollaboratorGrant, keepUsers: string[])

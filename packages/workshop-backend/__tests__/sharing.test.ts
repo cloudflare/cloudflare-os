@@ -1003,6 +1003,39 @@ describe("default share links", () => {
     }
     expect(mgr.listShareLinkRecords()).toEqual(before);
   });
+
+  it("leaves one default when changing one of a pair left from before the limit", async () => {
+    let { storage, mgr } = makeManager();
+    for (let [id, mode] of [["legacy-use", undefined], ["legacy-view", "view"]] as const) {
+      storage.shareKeys.put({
+        id, created: new Date(), createdBy: OWNER, role: "use", gadgetId: 1, mode, default: true,
+      });
+    }
+
+    let changed = await mgr.changeDefaultShareLink(
+        { caller: owner, linkId: "legacy-view", grant: { gadgetId: 1 }, keepUsers: [] });
+    expect(changed.linkId).toBe("legacy-use");
+    expect(mgr.listShareLinkRecords().map(record => record.id)).toEqual(["legacy-use"]);
+    await mgr.redeemShareKey(
+        { rawKey: changed.key, profileId: "a", fetchProfile: async () => profile("a") });
+    expect(mgr.getEffectiveAccess("a")).toEqual(only(1));
+  });
+
+  it("changes nothing if revoking the old default fails", async () => {
+    let { storage, mgr } = makeManager();
+    let old = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 }, default: true });
+    let put = storage.shareKeys.put.bind(storage.shareKeys);
+    vi.spyOn(storage.shareKeys, "put").mockImplementation(record => {
+      if (record.alias === undefined && record.revoked) throw new Error("storage failed");
+      put(record);
+    });
+
+    await expect(mgr.changeDefaultShareLink({
+      caller: owner, linkId: old.linkId, grant: { gadgetId: 1, mode: "view" }, keepUsers: [],
+    })).rejects.toThrow("storage failed");
+    expect(mgr.listShareLinkRecords().map(record => record.id)).toEqual([old.linkId]);
+    expect(link(storage, old.linkId).revoked).toBeFalsy();
+  });
 });
 
 describe("newShareLinkKey", () => {

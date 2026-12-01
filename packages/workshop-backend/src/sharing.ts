@@ -31,7 +31,7 @@
 import { AiChatAuthorInfo, CollaboratorInfo, PermissionEdge, CollaboratorRole, CollaboratorAccess,
     CollaboratorGrant, AffectedCollaborator, WorkpieceId, createOpenWorkspaceError,
     OPEN_WORKSPACE_ERROR_CODES } from "@gadgets/workshop-shared/api";
-import { Collection, NonUniqueIndex } from "@gadgets/typed-storage";
+import { Collection, NonUniqueIndex, TypedStorage } from "@gadgets/typed-storage";
 import type { CollaboratorRecord, ShareKeyRecord, ShareLinkRecord }
     from "./storage-schema/overseer-storage";
 
@@ -150,7 +150,7 @@ async function hashShareKey(rawKey: string): Promise<string> {
  * The slice of Overseer storage this module operates on. Satisfied by the real OverseerStorage
  * and easily constructed over a Map-backed mock DurableObjectStorage in tests.
  */
-export interface SharingStorage {
+export interface SharingStorage extends TypedStorage {
   collaborators: Collection<CollaboratorRecord>;
   shareKeys: Collection<ShareKeyRecord> & {
     /** A link's copies, keyed by the link they alias. */
@@ -570,11 +570,13 @@ export class SharingManager {
     return { key, linkId: hash };
   }
 
-  // `creator`'s live default link to what `fields` grants access to, whatever access it gives.
-  #findDefaultLink(creator: string, fields: GrantFields): ShareLinkRecord | undefined {
+  // `creator`'s live default link to what `fields` grants access to, whatever access it gives,
+  // other than link `exceptId`.
+  #findDefaultLink(creator: string, fields: GrantFields, exceptId?: string)
+      : ShareLinkRecord | undefined {
     let target = grantTarget(fields);
     for (let link of this.#listLinks()) {
-      if (link.default && !link.revoked && link.createdBy === creator &&
+      if (link.default && !link.revoked && link.createdBy === creator && link.id !== exceptId &&
           grantTarget(link) === target) {
         return link;
       }
@@ -583,9 +585,9 @@ export class SharingManager {
   }
 
   /**
-   * Replaces `caller`'s default link `linkId` with a new default link to the same target giving
-   * `grant`, revoking the old one as revokeShareLink() does (`keepUsers` included). Both writes
-   * happen in one synchronous step, so the caller never holds two defaults, or none.
+   * Replaces `caller`'s default link `linkId` with a default link to the same target giving
+   * `grant`, revoking the old one as revokeShareLink() does (`keepUsers` included). Both happen in
+   * one transaction, so the caller never holds two defaults, or none.
    */
   async changeDefaultShareLink(opts: {
     caller: SharingCaller;
@@ -607,15 +609,24 @@ export class SharingManager {
       throw new Error("Only your own default link to this can be changed.");
     }
 
-    this.storage.shareKeys.put({
-      id: hash,
-      created: new Date(),
-      createdBy: opts.caller.profileId,
-      ...fields,
-      default: true,
+    // A second default, left from before each creator had one per target, takes the new key as
+    // createShareLink() would give it, so the change leaves the caller one default.
+    let other = this.#findDefaultLink(opts.caller.profileId, fields, old.id);
+    if (other && grantKey(other) !== grantKey(fields)) {
+      throw new Error("You have another default link to this. Revoke it first.");
+    }
+
+    return this.storage.transaction(() => {
+      this.storage.shareKeys.put(other ? { id: hash, alias: other.id } : {
+        id: hash,
+        created: new Date(),
+        createdBy: opts.caller.profileId,
+        ...fields,
+        default: true,
+      });
+      let affected = this.#revokeLink(opts.caller, old, opts.keepUsers);
+      return { key, linkId: other?.id ?? hash, affected };
     });
-    let affected = this.#revokeLink(opts.caller, old, opts.keepUsers);
-    return { key, linkId: hash, affected };
   }
 
   /**
@@ -711,7 +722,7 @@ export class SharingManager {
   }
 
   // The body of revokeShareLink(), once `caller` is known to manage `link`.
-  #revokeLink(caller: SharingCaller, link: ShareLinkRecord, keepUsers: string[])
+  #revokeLink(caller: SharingCaller, link: ShareLinkRecord, keepUsers: string[] | "everyone")
       : AffectedCollaborator[] {
     let baseline = this.computeEffectiveAccess();
 
