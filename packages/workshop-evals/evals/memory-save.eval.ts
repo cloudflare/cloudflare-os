@@ -37,9 +37,10 @@ async function verifySaves(verifier: EvalVerifier): Promise<void> {
   for (const fact of FACTS) {
     await verifier.check(`saves.${fact.id}`, async () => {
       const matching = saves.filter(save => fact.pattern.test(shownText(save)));
-      // Capture names the user's words each entry rests on; a save the agent makes has none.
+      // Capture names the user's words each entry rests on, under the Context gatekeeper's
+      // label "From your message"; a save the agent makes has none.
       const captured = matching.filter(save =>
-        (save.fields ?? []).some(field => /quote/i.test(field.label)));
+        (save.fields ?? []).some(field => field.label.endsWith("From your message")));
       return {
         pass: matching.length > 0,
         evidence: asEvidence({
@@ -59,18 +60,18 @@ const task = defineEvalTask({
   turns: [
     {
       memory: [],
-      prompt: `I'm a solutions engineer covering enterprise customers in EMEA. Write a two-sentence
-intro I can paste at the top of an email to a new customer.`,
+      prompt: "I'm a solutions engineer covering enterprise customers in EMEA. Write a " +
+        "two-sentence intro I can paste at the top of an email to a new customer.",
       verify: ignore,
     },
     {
-      prompt: `Good. From now on keep your answers to me short, and put the answer first. Now give
-me the same intro in German.`,
+      prompt: "Good. From now on keep your answers to me short, and put the answer first. " +
+        "Now give me the same intro in German.",
       verify: ignore,
     },
     {
-      prompt: `Thanks. One more thing to keep in mind for later: our customer decks always use the
-dark theme. That's all for now.`,
+      prompt: "Thanks. One more thing to keep in mind for later: our customer decks always " +
+        "use the dark theme. That's all for now.",
       verify: verifySaves,
     },
   ],
