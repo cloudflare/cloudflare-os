@@ -7,15 +7,21 @@ import { RpcTarget, newMessagePortRpcSession } from 'capnweb'
 import type { RpcStub } from 'capnweb'
 import type { ContextApi } from '../src/context-types'
 import type {
+  GatekeeperAppNavigation,
+  GatekeeperAppPathReceiver,
+} from '@gadgets/workshop-shared/gatekeeper-app'
+import type {
   GatekeeperAppTheme,
   GatekeeperAppThemeReceiver,
 } from '@gadgets/workshop-shared/theme'
 import { MotionProvider, watchMotionLevel } from '@gadgets/ui'
 import ContextApp from './ContextApp'
 import {
+  AppLocationProvider,
   ContextApiProvider,
   PresentationProvider,
   SelectUsersProvider,
+  createAppLocation,
   type PresentAck,
   type SelectUsers,
   type UserSelectionReceiver,
@@ -25,14 +31,25 @@ import styles from './styles.css?inline'
 import ErrorBoundary from './ErrorBoundary'
 import { installErrorReporting, reportIssue } from './error-reporting'
 
-// The only capability the iframe exposes back to the host: a receiver for theme pushes.
-class AppIframe extends RpcTarget implements GatekeeperAppThemeReceiver {
+// The capability the iframe exposes back to the host: receivers for theme and path pushes.
+class AppIframe extends RpcTarget implements GatekeeperAppThemeReceiver, GatekeeperAppPathReceiver {
+  readonly #onPath: (path: string) => void
+
+  constructor(onPath: (path: string) => void) {
+    super()
+    this.#onPath = onPath
+  }
+
   setTheme(theme: GatekeeperAppTheme): void {
     applyAppTheme(theme)
   }
+
+  setPath(path: string): void {
+    this.#onPath(path)
+  }
 }
 
-interface HostCapability extends RpcTarget {
+interface HostCapability extends GatekeeperAppNavigation {
   readonly ui: RpcStub<ContextApi>
   // Grow the iframe to a full-viewport overlay for app-level modals (`true`) or restore it (`false`).
   setPresenting(active: boolean): Promise<PresentAck>
@@ -56,10 +73,14 @@ export function startApp() {
   // Opaque-origin iframes can't name their parent origin. The parent accepts this handshake only from
   // this frame + null origin; the message only transfers a private port.
   window.parent.postMessage({ type: 'handshake' }, '*', [port2])
-  const iframe = new AppIframe()
+  // The host is only asked to navigate after render, by which point `host` is initialized.
+  const appLocation = createAppLocation((path, options) => host.navigatePath(path, options))
+  const iframe = new AppIframe((path) => appLocation.setPath(path))
   const host = newMessagePortRpcSession<HostCapability>(port1, iframe)
   // The initial theme comes back from the call; later changes arrive via iframe.setTheme().
   host.subscribeTheme(iframe).then(applyAppTheme).catch(() => {})
+  // The current path and every later one arrive via iframe.setPath().
+  host.subscribePath(iframe).catch((error) => reportIssue('context.subscribe-path', error))
 
   const selectUsers: SelectUsers = (receiver) => host.selectUsers(receiver)
 
@@ -69,17 +90,19 @@ export function startApp() {
     }),
   }).render(
     <ErrorBoundary><ContextApiProvider value={host.ui}>
-      <SelectUsersProvider value={selectUsers}>
-        <PresentationProvider setPresenting={(active) => host.setPresenting(active)}>
-          <MotionProvider>
-            <TooltipProvider>
-              <Toasty>
-                <ContextApp />
-              </Toasty>
-            </TooltipProvider>
-          </MotionProvider>
-        </PresentationProvider>
-      </SelectUsersProvider>
+      <AppLocationProvider value={appLocation}>
+        <SelectUsersProvider value={selectUsers}>
+          <PresentationProvider setPresenting={(active) => host.setPresenting(active)}>
+            <MotionProvider>
+              <TooltipProvider>
+                <Toasty>
+                  <ContextApp />
+                </Toasty>
+              </TooltipProvider>
+            </MotionProvider>
+          </PresentationProvider>
+        </SelectUsersProvider>
+      </AppLocationProvider>
     </ContextApiProvider></ErrorBoundary>,
   )
 }

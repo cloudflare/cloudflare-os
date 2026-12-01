@@ -12,7 +12,7 @@ const made = async () => {
   const backend = new MemorySkillsBackend(() => NOW)
   const store = new SkillStore(backend)
   await store.reload()
-  let id = await store.add({ name: 'Weekly report', description: 'How the team writes it.', tag: 'Reports' })
+  let id = await store.add({ name: 'Weekly report', description: 'How the team writes it.', newCollection: 'Reports' })
   await store.open(id)
   return {
     store,
@@ -27,13 +27,25 @@ const skillFiles = (name: string) => [{ path: `${name}/SKILL.md`, contentType: '
 const metadata = (body: string) => parseYaml(/^---\n([\s\S]*?)\n---\n/.exec(body)![1])
 
 describe('SkillStore', () => {
-  it('adds a skill with a SKILL.md that says what it is, under a name in lowercase with hyphens, in the collection its tag names', async () => {
+  it('adds a skill with a SKILL.md that says what it is, under a name in lowercase with hyphens, in a collection made for it', async () => {
     const { skill, manifest, id } = await made()
     expect(skill()).toMatchObject({ name: 'Weekly report', description: 'How the team writes it.', tag: 'Reports', source: { kind: 'mine' }, updated: NOW })
     expect(skill().files!.map(({ path }) => path)).toEqual([MANIFEST])
     expect(id()).toMatch(/\/weekly-report\/SKILL\.md$/)
     expect(metadata(manifest())).toEqual({ name: 'weekly-report', description: 'How the team writes it.' })
     expect(manifest()).toContain('# Weekly report')
+  })
+
+  it('makes a private collection for a skill added to a new one, even where one of the user’s own, shared, is called the same', async () => {
+    const backend = new MemorySkillsBackend(() => NOW)
+    const team = backend.seed({ title: 'Team', source: 'private', membership: { role: 'owner', shared: true } }, [])
+    const store = new SkillStore(backend)
+    await store.reload()
+    const id = await store.add({ name: 'Checklist', description: 'What to check.', newCollection: 'Team' })
+    const { collectionId } = store.get(id)!
+    expect(collectionId).not.toBe(team)
+    expect(store.collection(collectionId)).toMatchObject({ title: 'Team', shared: false, source: { kind: 'mine' } })
+    expect(await backend.listContextDocuments(team)).toEqual([])
   })
 
   it('renames and describes a skill in its SKILL.md too, keeping its instructions, however often', async () => {
@@ -70,6 +82,46 @@ describe('SkillStore', () => {
     const { store, id, skill } = await made()
     await store.saveFile(id(), MANIFEST, '---\nname: weekly-report\ndescription: Another line about it.\n---\n\nBody')
     expect(skill()).toMatchObject({ name: 'Weekly report', description: 'Another line about it.' })
+  })
+
+  it('keeps a skill whose SKILL.md no longer says what it must, with why, so that it can be put right', async () => {
+    const { store, id, skill } = await made()
+    await store.putFiles(id(), [{ path: 'checklist.md', contentType: 'text/markdown', body: 'Two' }])
+    await store.saveFile(id(), MANIFEST, 'No frontmatter at all.')
+    expect(skill()).toMatchObject({ name: 'Weekly report', problem: 'Skill frontmatter is invalid.' })
+    expect(skill().files!.map(({ path }) => path)).toEqual([MANIFEST, 'checklist.md'])
+    await store.saveFile(id(), MANIFEST, '---\nname: weekly-report\ndescription: Fixed.\n---\n\nBody')
+    expect(skill()).toMatchObject({ description: 'Fixed.', problem: undefined })
+  })
+
+  it('reads a skill of more files than the Workshop lets an app have waiting, a few at a time', async () => {
+    const backend = new MemorySkillsBackend(() => NOW)
+    const collectionId = backend.seed({ title: 'Big', source: 'private', membership: { role: 'owner', shared: false } }, [
+      ...skillFiles('big'),
+      ...Array.from({ length: 128 }, (_, index) => ({ path: `big/file-${String(index).padStart(3, '0')}.md`, contentType: 'text/markdown', body: `File ${index}` })),
+    ])
+    // As the Workshop's limit on an app's calls refuses them past 128 waiting at once.
+    let waiting = 0
+    let most = 0
+    const read = backend.getContextDocument
+    backend.getContextDocument = async (...args) => {
+      if (waiting >= 128) throw new Error('Too many calls waiting.')
+      waiting += 1
+      most = Math.max(most, waiting)
+      try {
+        // Still waiting while the rest of a burst is asked for.
+        await Promise.resolve()
+        return await read(...args)
+      } finally {
+        waiting -= 1
+      }
+    }
+    const store = new SkillStore(backend)
+    await store.reload()
+    const id = `${collectionId}/big/${MANIFEST}`
+    await store.open(id)
+    expect(store.get(id)!.files).toHaveLength(129)
+    expect(most).toBeLessThanOrEqual(16)
   })
 
   it('puts files in a skill, SKILL.md first and the rest by path, each in place of one at its path', async () => {
@@ -121,6 +173,21 @@ describe('SkillStore', () => {
     moved(await store.setTag(id(), ' '))
     expect(skill().tag).toBeUndefined()
     expect(store.getSnapshot()).toMatchObject({ status: 'ready', skills: [{ name: 'Weekly report' }] })
+  })
+
+  it('files a skill in a folder under another tag at the top of that collection, which has none of its folders', async () => {
+    const backend = new MemorySkillsBackend(() => NOW)
+    const from = backend.seed({ title: 'Team', source: 'private', membership: { role: 'owner', shared: false } }, [
+      { path: `team/checklist/${MANIFEST}`, contentType: 'text/markdown', body: '---\nname: checklist\ndescription: What to check.\n---\n' },
+      { path: 'team/checklist/notes.md', contentType: 'text/markdown', body: 'Notes' },
+    ])
+    const store = new SkillStore(backend)
+    await store.reload()
+    const moved = await store.setTag(`${from}/team/checklist/${MANIFEST}`, 'Elsewhere')
+    expect(moved).toMatch(/^collection-\d+\/checklist\/SKILL\.md$/)
+    expect(store.get(moved)).toMatchObject({ name: 'Checklist', tag: 'Elsewhere' })
+    await store.open(moved)
+    expect(store.get(moved)!.files!.map(({ path }) => path)).toEqual([MANIFEST, 'notes.md'])
   })
 
   it('lists whose each skill is, by the collection it is in', async () => {

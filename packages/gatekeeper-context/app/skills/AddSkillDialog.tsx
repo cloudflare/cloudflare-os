@@ -6,10 +6,10 @@ import { submitOnEnter } from './submitOnEnter'
 
 /**
  * A skill as it is written here: what it is called, what it is for, and the collection it goes
- * into: one there is (`collectionId`), or one made for it by its name (`tag`), or, with neither,
- * the user's first, My skills.
+ * into: one there is (`collectionId`), or a new one made for it by the name typed (`newCollection`),
+ * or, with neither, the user's first, My skills.
  */
-export type NewSkill = { name: string; description: string; tag?: string; collectionId?: string }
+export type NewSkill = { name: string; description: string; collectionId?: string; newCollection?: string }
 
 /** One of the user's own collections, which a skill can be written into. */
 export type SkillCollectionChoice = { id: string; title: string }
@@ -47,7 +47,8 @@ const AddSkillForm = ({ collections = [], into, onAdd }: Pick<AddSkillDialogProp
     setProblem(undefined)
     setPending(true)
     try {
-      const place = collection === NEW ? { tag: newTitle.trim() } : collection ? { collectionId: collection } : {}
+      // A new one is made for it even where another is called the same: that one may be shared.
+      const place = collection === NEW ? { newCollection: newTitle.trim() } : collection ? { collectionId: collection } : {}
       await onAdd({ name: name.trim(), description: description.trim(), ...place })
     } catch (error) {
       setProblem(messageOf(error))

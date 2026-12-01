@@ -29,4 +29,13 @@ describe('navigate', () => {
     expect(previousView(stack)).toEqual({ ...skill, id: 'c2/report/SKILL.md' })
     expect(navigate(stack, { type: 'home' })).toEqual(START)
   })
+
+  it('goes to the page the Workshop’s address names: back to it where it is on the way back, over the first page otherwise', () => {
+    const stack = go({ type: 'open', view: collection }, { type: 'open', view: { ...skill, tab: 'files' } })
+    expect(navigate(stack, { type: 'arrive', view: skill })).toBe(stack)
+    expect(navigate(stack, { type: 'arrive', view: collection })).toEqual([{ page: 'home' }, collection])
+    expect(navigate(stack, { type: 'arrive', view: { page: 'home' } })).toEqual(START)
+    const documents = { page: 'documents', collectionId: 'c2', path: 'guides/a.md' } as const
+    expect(navigate(stack, { type: 'arrive', view: documents })).toEqual([{ page: 'home' }, documents])
+  })
 })

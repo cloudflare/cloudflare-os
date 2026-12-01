@@ -10,10 +10,15 @@ tokens and deletion are, as before.
 
 ## Pages and the way back
 
-The app runs in a sandboxed `srcdoc` frame whose location is the Workshop's, so it has no addresses:
-each page is a view on a stack (`skillsNavigation.ts`, plain and tested), the way back pops it, and
-the back button is named after the page under it. A skill that is renamed or filed under another
-collection gets another id, and every view of it follows (`moved`). A collection that is deleted or
+The app runs in a sandboxed `srcdoc` frame whose location is the Workshop's: each page is a view on
+a stack (`skillsNavigation.ts`, plain and tested), the way back pops it, and the back button is
+named after the page under it. The Workshop's address says which page is showing, by the paths in
+`navigation.ts` (those of a collection and of a document in it are the old design's too), through
+its navigation bridge (`useAppLocation()` in `bridge.ts`): the app puts the page it goes to in place
+of the address, and goes to the page an address names when it changes (a link, the Workshop's Back
+button), over the first page, or back to it where it is on the way back. A skill that is renamed or
+filed under another collection gets another id, and every view of it follows (`moved`); its page is
+another one, so it is moved only with nothing unsaved in its files. A collection that is deleted or
 left goes back to the first page. Leaving the Documents page reads the skills again, as they may
 have been changed there.
 
@@ -25,14 +30,16 @@ app's `ContextApi`. Every collection the user can read is listed in one call
 it; its skills are flat, the collection as the tag, but for the user's own first one (`My skills`),
 which is no tag. A skill is a `SKILL.md` the Context Library names (`skillName`), with the files in
 its folder, but for those of a skill in a folder within it. A `SKILL.md` whose frontmatter does not
-parse is no skill, and is listed only among the collection's documents.
+parse is listed all the same, named after its folder, with why the Context Library says it is not a
+skill (`skillError`), so that it can be put right on its page.
 
-Changing a skill's collection moves it, files and all, to the user's collection of that name, made
-for it where there is none: one call (`moveContextSkillToCollection`) copies its files, descriptions
-included, into the other collection at once and then deletes it here; repeating a move that failed
-between the two completes it, and the collection made for it stays if the move fails. A rename
-moves it to a folder of the new name (`renameContextSkill`). A skill's files are read once it is
-opened. Auto-use is not kept anywhere, so it lasts the visit, as does the title a skill was given
+Changing a skill's collection moves it, files and all, to the top of the user's collection of that
+name, made for it where there is none: one call (`moveContextSkillToCollection`) copies its files,
+descriptions included, into the other collection at once and then deletes it here; repeating a move
+that failed between the two completes it, and the collection made for it stays if the move fails. A
+rename moves it to a folder of the new name (`renameContextSkill`). A skill's files are read once it
+is opened, a few at a time, as the Workshop refuses an app's calls past 128 waiting at once.
+Auto-use is not kept anywhere, so it lasts the visit, as does the title a skill was given
 here while its name is still made from it. The app is not told the user's name, so their own skills
 are drawn as "You".
 
@@ -58,8 +65,9 @@ the same (`submitOnEnter`).
 
 ## Adding skills
 
-A skill is written (`AddSkillDialog`) into one of the user's own collections, or a new one named
-there, or added from files: each Markdown file chosen is a skill, and a folder with a `SKILL.md` is
+A skill is written (`AddSkillDialog`) into one of the user's own collections, or a new private one
+made for it by the name typed there, even where another is called the same, or added from files:
+each Markdown file chosen is a skill, and a folder with a `SKILL.md` is
 one with everything in it (`prepareSkillUploads`). Supporting files are written after the manifest,
 one at a time, as there is no call that makes a whole bundle at once. Folders are chosen with the
 `webkitdirectory` file input; Chrome's directory APIs fail in the opaque-origin frame. A file can't

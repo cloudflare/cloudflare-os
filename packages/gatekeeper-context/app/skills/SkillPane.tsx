@@ -1,11 +1,12 @@
 import { useRef, useState, type ChangeEvent } from 'react'
 import { CaretLeftIcon, FolderSimpleIcon, LightningIcon, UploadSimpleIcon, type Icon } from '@phosphor-icons/react'
-import { Button, ConfirmMenu, DropdownMenu, ENOUGH, EditableTitle, FilePreviewCard, HeaderBubble, ListGroup, ListToolbar, Markdown, NoMatches, PageLayout, SettingField, SettingRow, SettingsGroup, Tabs, Tag, useListView, useNarrowScreen, type TabsTab } from '@gadgets/ui'
+import { Banner, Button, ConfirmMenu, DropdownMenu, ENOUGH, EditableTitle, FilePreviewCard, HeaderBubble, ListGroup, ListToolbar, Markdown, NoMatches, PageLayout, SettingField, SettingRow, SettingsGroup, Tabs, Tag, useListView, useNarrowScreen, type TabsTab } from '@gadgets/ui'
 import { SkillFileRow } from './SkillFileRow'
 import { isTextContentType } from '../../src/context-types'
 import { skillFileList } from './skillFileList'
 import { readableMarkdown, SkillFileView } from './SkillFileView'
 import { fileKind, fileName, fileSize, formatFileSize, isMarkdownPath, MANIFEST, readUploadFiles, type SkillFile } from './skillFiles'
+import { skillNameFromTitle } from './skillName'
 import { sourceLabel } from './skillList'
 import type { SkillTab } from './skillsNavigation'
 import { SkillStore } from './SkillStore'
@@ -198,9 +199,13 @@ export const SkillPane = ({ skillId, tab, onTabChange, file: showingPath, onOpen
     const id = await run()
     if (id !== skill.id) onMoved(id)
   }
+  // Moved, it is another page, which would not have what was typed; and what was typed in its
+  // `SKILL.md` names it as it was. So it is saved or given up first.
+  const unsavedFirst = 'Save or discard what you changed in its files first.'
 
   const rename = (title: string) => {
     if (!SkillStore.canBeCalled(title)) return setProblem('A skill’s name needs letters or numbers in it, and can’t be longer than 64 characters.')
+    if (anyUnsaved && skillNameFromTitle(title) !== skillNameFromTitle(skill.name)) return setProblem(`Couldn’t rename it: ${unsavedFirst}`)
     void change('rename it', moving(() => skillStore.rename(skill.id, title)))
   }
 
@@ -257,6 +262,15 @@ export const SkillPane = ({ skillId, tab, onTabChange, file: showingPath, onOpen
             </p>
           )}
         </div>
+        {/* Until its SKILL.md says what it must, the assistant can't load it; it is put right there. */}
+        {skill.problem && (
+          <Banner
+            tone="warning"
+            title="The assistant can’t use this skill until its SKILL.md is fixed"
+            description={skill.problem}
+            action={editable ? { label: 'Edit SKILL.md', onSelect: () => onOpenFile(MANIFEST) } : undefined}
+          />
+        )}
         <Tabs<PageTab>
           value={showing ? `file:${showing.path}` : tab}
           onValueChange={(next) => (next.startsWith('file:') ? onOpenFile(next.slice('file:'.length)) : onTabChange(next as SkillTab))}
@@ -290,9 +304,10 @@ export const SkillPane = ({ skillId, tab, onTabChange, file: showingPath, onOpen
                 draft={drafts[file.path]}
                 onDraftChange={(draft) => setDraft(file.path, draft)}
                 onSave={(body) => {
-                  // What was typed stays until it is kept.
+                  // What was typed stays until it is kept, and what was typed while it was being
+                  // kept stays after, as it was not.
                   void change('save it', () => skillStore.saveFile(skill.id, file.path, body)).then((saved) => {
-                    if (saved) setDraft(file.path, undefined)
+                    if (saved) setDrafts(({ [file.path]: draft, ...rest }) => (draft === undefined || draft === body ? rest : { ...rest, [file.path]: draft }))
                   })
                 }}
               />
@@ -357,6 +372,7 @@ export const SkillPane = ({ skillId, tab, onTabChange, file: showingPath, onOpen
                     optional
                     placeholder="My skills"
                     onSave={async (tag) => {
+                      if (anyUnsaved && (tag.trim() || undefined) !== skill.tag) return { saved: false, problem: unsavedFirst }
                       try {
                         await moving(() => skillStore.setTag(skill.id, tag))()
                         return { saved: true }

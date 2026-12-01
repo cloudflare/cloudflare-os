@@ -33,6 +33,12 @@ export type Skill = {
   /** Whose it is: the user's own, somebody's who shared it with them, or the deployment's, for everyone. */
   source: { kind: 'mine' } | { kind: 'shared'; by: string } | { kind: 'organization' }
   updated: Date
+  /**
+   * Why its `SKILL.md` is not a skill the assistant can load, as the Context Library says, where it
+   * is not: its frontmatter does not parse, or does not say what it must. It is listed all the same,
+   * named after its folder, so that it can be put right where it was written.
+   */
+  problem?: string
   /** The assistant may load it on its own, when a request matches what it is for. */
   autoUse: boolean
   /**
@@ -65,8 +71,12 @@ export type SkillCollection = {
   updated: Date
 }
 
-/** A skill as it is written from nothing: what it is called, what it is for, and a tag or a collection to put it in, if any. */
-export type WrittenSkill = { name: string; description: string; tag?: string; collectionId?: string }
+/**
+ * A skill as it is written from nothing: what it is called, what it is for, and where it goes: a
+ * collection there is (`collectionId`), a new one of the user's own made for it by the name given
+ * (`newCollection`), or, with neither, the user's first, My skills.
+ */
+export type WrittenSkill = { name: string; description: string; collectionId?: string; newCollection?: string }
 
 /** The skills, as far as they have been read. */
 export type SkillsState =
@@ -104,6 +114,9 @@ const MARKDOWN = 'text/markdown'
 const LOADING: SkillsState = { status: 'loading' }
 const NONE: Skill[] = []
 const NO_COLLECTIONS: SkillCollection[] = []
+// How many of a skill's files are read at once: the Workshop refuses an app's calls past a limit
+// (128 waiting at once), and a skill can hold more files than that.
+const READS_AT_ONCE = 16
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -182,13 +195,21 @@ const RANK = { mine: 0, shared: 1, organization: 2 } as const
 export const collectionOrder = (a: SkillCollection, b: SkillCollection) =>
   RANK[a.source.kind] - RANK[b.source.kind] || Number(b.untagged) - Number(a.untagged) || a.title.localeCompare(b.title)
 
-/** The skills a collection's documents make, each with the paths of its files, within its folder. */
+/**
+ * The skills a collection's documents make, each with the paths of its files, within its folder: a
+ * `SKILL.md` the Context Library names, and one it says is not right (`skillError`), to be put right.
+ */
 const skillsIn = (documents: ContextDocumentSummary[]) => {
-  const manifests = documents.filter((document) => document.skillName !== undefined && (document.path === MANIFEST || document.path.endsWith(`/${MANIFEST}`)))
+  const manifests = documents.filter(({ path, skillName, skillError }) =>
+    (path === MANIFEST || path.endsWith(`/${MANIFEST}`)) && (skillName !== undefined || skillError !== undefined))
   const manifestPaths = manifests.map(({ path }) => path)
   // A skill in a folder of its own within another has its files to itself.
   return manifests.map((manifest) => ({ manifest, folder: manifest.path.slice(0, -MANIFEST.length), files: skillFilesOf(manifest.path, manifestPaths, documents) }))
 }
+
+/** The name a skill goes by: what its `SKILL.md` says, or where that does not parse, its folder's. */
+const metadataNameOf = (manifest: ContextDocumentSummary) =>
+  manifest.skillName ?? (skillNameFromTitle(manifest.path.split('/').at(-2) ?? '') || 'untitled-skill')
 
 /**
  * The user's skills and their files, and what can be done to them, kept in the Context Library
@@ -277,11 +298,17 @@ export class SkillStore {
     if (!place) return
     const listed = skillsIn(await this.#backend.listContextDocuments(place.collectionId)).find(({ manifest }) => manifest.path === place.path)
     if (!listed) return
-    const files = await Promise.all(listed.files.map(async ({ path }) => {
-      const document = await this.#backend.getContextDocument(place.collectionId, path)
-      return document && { path: path.slice(place.folder.length), contentType: document.contentType, body: document.body }
-    }))
-    this.#files.set(id, inOrder(files.flatMap((file) => file ?? [])))
+    // A few at a time, so that a skill of many files does not run past what the Workshop lets an
+    // app have waiting, which would refuse some of them, and leave none read.
+    const files: SkillFile[] = []
+    for (let start = 0; start < listed.files.length; start += READS_AT_ONCE) {
+      const read = await Promise.all(listed.files.slice(start, start + READS_AT_ONCE).map(async ({ path }) => {
+        const document = await this.#backend.getContextDocument(place.collectionId, path)
+        return document ? [{ path: path.slice(place.folder.length), contentType: document.contentType, body: document.body }] : []
+      }))
+      files.push(...read.flat())
+    }
+    this.#files.set(id, inOrder(files))
     this.#update()
   }
 
@@ -290,10 +317,14 @@ export class SkillStore {
     return isValidSkillName(skillNameFromTitle(title))
   }
 
-  /** Adds a skill written from nothing, with a `SKILL.md` that says what it is, in the collection its tag names. Gives its id. */
-  async add({ name, description, tag, collectionId: into }: WrittenSkill): Promise<string> {
+  /**
+   * Adds a skill written from nothing, with a `SKILL.md` that says what it is. A new collection is
+   * made for it, private, whatever else is called the same, as everyone a collection is shared with
+   * would have it. Gives its id.
+   */
+  async add({ name, description, collectionId: into, newCollection }: WrittenSkill): Promise<string> {
     const metadataName = this.#nameFor(name)
-    const collectionId = into ?? await this.#collectionFor(tag)
+    const collectionId = into ?? (newCollection === undefined ? await this.#collectionFor(undefined) : await this.addCollection(newCollection, ''))
     const path = `${metadataName}/${MANIFEST}`
     await this.#backend.createContextSkill(collectionId, path, { description, body: manifestOf(metadataName, description, `# ${name}\n\n`) })
     const id = `${collectionId}/${path}`
@@ -370,7 +401,8 @@ export class SkillStore {
     const place = this.#place(id)
     const into = await this.#collectionFor(tag?.trim() || undefined)
     if (into === place.collectionId) return id
-    const path = await this.#backend.moveContextSkillToCollection(place.collectionId, place.path, into, parentOf(place.folder).replace(/\/$/, ''))
+    // Into the other collection's top: it may have none of the folders this one is in.
+    const path = await this.#backend.moveContextSkillToCollection(place.collectionId, place.path, into, '')
     const moved = `${into}/${path}`
     this.#forget(id, moved)
     await this.reload()
@@ -545,13 +577,14 @@ export class SkillStore {
     const id = `${info.id}/${manifest.path}`
     return {
       id,
-      name: titleFor(manifest.skillName!, this.#titles.get(id)),
+      name: titleFor(metadataNameOf(manifest), this.#titles.get(id)),
       description: manifest.description,
       tag: isUntagged(info) ? undefined : info.title,
       collectionId: info.id,
       editable,
       source: sourceOf(info, by),
       updated: new Date(manifest.lastUpdated),
+      problem: manifest.skillName === undefined ? manifest.skillError : undefined,
       autoUse: this.#autoUse.get(id) ?? true,
       files: this.#files.get(id),
     }

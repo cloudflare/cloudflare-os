@@ -1,6 +1,8 @@
-// Where the app is, and how it got there. It has no address to keep this in: it runs in a sandboxed
-// `srcdoc` frame, whose location the Workshop owns, so each page is a view on a stack, and the way
-// back is the one under it.
+import { pathOf } from '../navigation'
+
+// Where the app is, and how it got there. It runs in a sandboxed `srcdoc` frame, whose location the
+// Workshop owns, so each page is a view on a stack, and the way back is the one under it. The
+// Workshop's address says which page is showing (`navigation.ts`), and goes to the page it names.
 
 /** What a skill's page shows beneath its name, when not one of its files. */
 export type SkillTab = 'preview' | 'files' | 'settings'
@@ -32,6 +34,11 @@ export type NavigationAction =
   | { type: 'home' }
   /** A skill was renamed or filed elsewhere, which gives it another id: every page of it follows. */
   | { type: 'moved'; from: string; to: string }
+  /**
+   * The Workshop's address names another page, as from a link or its Back button: the way back
+   * goes to the one under it where it is on the way back already, and otherwise to the first.
+   */
+  | { type: 'arrive'; view: SkillsView }
 
 export const START: Navigation = [{ page: 'home' }]
 
@@ -50,6 +57,12 @@ export const navigate = (stack: Navigation, action: NavigationAction): Navigatio
       return START
     case 'moved':
       return stack.map((view) => (view.page === 'skill' && view.id === action.from ? { ...view, id: action.to } : view))
+    case 'arrive': {
+      // Any tab of it, as the address does not say which. The first page is always on the way back.
+      const at = stack.findLastIndex((view) => pathOf(view) === pathOf(action.view))
+      if (at >= 0) return at === stack.length - 1 ? stack : stack.slice(0, at + 1)
+      return [...START, action.view]
+    }
   }
 }
 

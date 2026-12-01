@@ -1,11 +1,13 @@
-import { useEffect, useReducer, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import { FolderOpenIcon, LightningIcon, StackIcon, type Icon } from '@phosphor-icons/react'
-import { useContextApi } from './bridge'
+import { useAppLocation, useContextApi } from './bridge'
 import { CollectionEditor } from './ContextLibraryPage'
+import { reportIssue } from './error-reporting'
+import { pathOf, viewAt } from './navigation'
 import { CollectionPane } from './skills/CollectionPane'
 import { SkillPane } from './skills/SkillPane'
 import { SkillsHome } from './skills/SkillsHome'
-import { currentView, navigate, previousView, START, type SkillsView } from './skills/skillsNavigation'
+import { currentView, navigate, previousView, START, type NavigationAction, type SkillsView } from './skills/skillsNavigation'
 import { SkillStore, type SkillsState } from './skills/SkillStore'
 import { SkillStoreContext, useSkillStore, useSkillsState } from './skills/useSkills'
 
@@ -26,10 +28,50 @@ const backTo = (view: SkillsView, state: SkillsState): { label: string; icon: Ic
   }
 }
 
+/**
+ * Keeps the Workshop's address and the page showing together: the page it names when it goes
+ * somewhere (a link to one, its Back button), and the page the app goes to in place of the one it
+ * was at, as a page's own way back is the app's. Until the address first arrives nothing is said
+ * of the page, so that a link to one is not put over by the first.
+ */
+const useWorkshopAddress = (here: string, dispatch: (action: NavigationAction) => void) => {
+  const { path, navigate: goTo } = useAppLocation()
+  // The addresses asked for that the Workshop has not come back with yet, in order, and what was
+  // seen the last time, to tell which of the two moved.
+  const asked = useRef<string[]>([])
+  const seen = useRef<string | null>(null)
+  useEffect(() => {
+    const ask = (to: string) => {
+      asked.current.push(to)
+      goTo(to, { replace: true }).catch((error: unknown) => {
+        asked.current = asked.current.filter((other) => other !== to)
+        reportIssue('context.navigate', error)
+      })
+    }
+    if (path === null) return
+    if (path !== seen.current) {
+      seen.current = path
+      const at = asked.current.indexOf(path)
+      if (at < 0) {
+        asked.current = []
+        const view = viewAt(path)
+        // An address that names no page is the first page's.
+        if (!view) ask('/')
+        dispatch({ type: 'arrive', view: view ?? START[0] })
+        return
+      }
+      // What was asked for, coming back, and what was asked for before it, which it is past.
+      asked.current = asked.current.slice(at + 1)
+    }
+    if (here !== path && here !== asked.current.at(-1)) ask(here)
+  }, [path, here, goTo, dispatch])
+}
+
 const Pages = ({ viewer }: { viewer: ViewerInfo | undefined }) => {
   const state = useSkillsState()
   const [stack, dispatch] = useReducer(navigate, START)
   const view = currentView(stack)
+  useWorkshopAddress(pathOf(view), dispatch)
   const back = backTo(previousView(stack) ?? START[0], state)
   const onBack = () => dispatch({ type: 'back' })
   const openSkill = (id: string) => dispatch({ type: 'open', view: { page: 'skill', id, tab: 'preview' } })
@@ -41,7 +83,8 @@ const Pages = ({ viewer }: { viewer: ViewerInfo | undefined }) => {
     case 'skill':
       return (
         <SkillPane
-          // Its own page, so that why one could not be read is not said of the next.
+          // Its own page, so that why one could not be read is not said of the next. A move gives
+          // it another, which is why it can only be moved with nothing unsaved in it.
           key={view.id}
           skillId={view.id}
           tab={view.tab}

@@ -13,7 +13,8 @@ import { isValidSkillName } from './skillName'
 import { readSkillUploadSource } from './skillUpload'
 import type { SkillsBackend } from './SkillStore'
 
-type Collection = { info: EnabledCollectionInfo; documents: Map<string, ContextDocument>; members: ContextCollectionMember[]; everyoneCanView: boolean }
+// Kept as the real one keeps them, with why a `SKILL.md` is not a skill, which its listing says.
+type Collection = { info: EnabledCollectionInfo; documents: Map<string, ContextDocument & { skillError?: string }>; members: ContextCollectionMember[]; everyoneCanView: boolean }
 
 /** What the viewer may do with a collection, from their role in it, as the Context Library works it out for someone who is not an admin. */
 const permissionsOf = ({ info }: Collection): ContextCollectionPermissions => {
@@ -34,7 +35,7 @@ const skillNameOf = (path: string, body: string) => {
 /**
  * The Context Library's management API in memory, for the tests to read skills from. It keeps
  * documents as the real one does, by path in each collection, and makes a `SKILL.md` a skill as
- * it does, by the name in its frontmatter.
+ * it does, by the name in its frontmatter, or lists why it is not one (`skillError`).
  */
 export class MemorySkillsBackend implements SkillsBackend {
   readonly #collections = new Map<string, Collection>()
@@ -81,6 +82,7 @@ export class MemorySkillsBackend implements SkillsBackend {
       contentType,
       body,
       ...(skillName === undefined ? {} : { skillName }),
+      ...(isManifest(path) && skillName === undefined ? { skillError: 'Skill frontmatter is invalid.' } : {}),
       lastUpdated,
     })
   }
@@ -145,6 +147,7 @@ export class MemorySkillsBackend implements SkillsBackend {
     const manifest = from.documents.get(manifestPath)
     if (!manifest?.skillName) throw new Error('It’s no longer there.')
     const folder = manifestPath.slice(0, -MANIFEST.length)
+    if (directoryPath && ![...to.documents.keys()].some((path) => path.startsWith(`${directoryPath}/`))) throw new Error(`Directory not found: ${directoryPath}`)
     const moved = `${directoryPath ? `${directoryPath}/` : ''}${folder ? folder.split('/').at(-2) : manifest.skillName}/`
     if ([...to.documents.keys()].some((path) => path.startsWith(moved))) throw new Error('A skill is already there.')
     const skills = [...from.documents.values()].filter(({ skillName }) => skillName !== undefined).map(({ path }) => path)
