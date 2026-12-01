@@ -122,8 +122,9 @@ import {
   chatRequestIds, pendingChangeGroups, type PendingChange,
 } from "./features/approvals/pendingChangeGroups";
 import {
-  canOfferAlwaysApprove, type AutoApprovalRules,
+  canApprove, canOfferAlwaysApprove, type AutoApprovalRules,
 } from "./features/approvals/autoApprovalRules";
+import { useServerConfig } from "./ServerConfigContext";
 import { useBulkResolve } from "./features/approvals/useBulkResolve";
 import { useActionOutcomes } from "./features/approvals/useActionOutcomes";
 import { AgentListRow } from "./features/chat/agents/AgentListRow";
@@ -2415,6 +2416,8 @@ interface ChatInterfaceProps {
   // True once the workspace has read restricted data (WorkspaceMetadata.containsRestrictedData).
   // Latched actions are never auto-approved, so the always-approve affordance is hidden.
   restricted?: boolean;
+  // Whether the viewer owns the workspace: see `AutoApprovalRules.isOwner`.
+  isOwner?: boolean;
   selectedChatId: number | null;
   // The chat whose code the host's code view shows, when that isn't the selected chat: the
   // Workshop shows a spawned agent's chat over the chat the user works in, whose code it keeps
@@ -2649,6 +2652,7 @@ function ChatInterface({
   workspaceId,
   overseer,
   restricted,
+  isOwner,
   selectedChatId,
   codeChatId: codeChatIdProp,
   returnChatId,
@@ -4605,7 +4609,7 @@ function ChatInterface({
   // Pending "always approve this type" confirmation, opened from a pending action card.
   const [autoApproveConfirm, setAutoApproveConfirm] = useState<
     { actionId: number; gatekeeperId: number; resourceTitle: string;
-      actionKind: ActionKind; actionLabel: string } | null
+      actionKind: ActionKind; actionLabel: string; allWorkspaces: boolean } | null
   >(null);
 
   // Enable auto-approval of an action tag on its connection (gated by the confirm dialog). The
@@ -4665,13 +4669,16 @@ function ChatInterface({
     });
   }, [autoApproveReload, refreshAutoApproval, forgetOptimisticTags]);
 
+  const accountRulesSuspended = useServerConfig()?.accountAutoApproval === false;
   const autoApprovalRules: AutoApprovalRules = useMemo(() => ({
     // A rule enabled in this session counts before the catalog is re-read, so the affordance
     // disappears on the click rather than a round trip later.
     isEnabled: (gatekeeperId, tag) =>
       enabledRuleKeys.has(`${gatekeeperId}:${tag}`) || isTagAutoApproved(gatekeeperId, tag),
     restricted: restricted === true,
-  }), [enabledRuleKeys, isTagAutoApproved, restricted]);
+    isOwner,
+    accountRulesSuspended,
+  }), [enabledRuleKeys, isTagAutoApproved, restricted, isOwner, accountRulesSuspended]);
 
   // The pending snapshot pages in, and a run that trusted a partial one could apply a later
   // request while earlier ones on the same connection were still out of sight.
@@ -4712,6 +4719,7 @@ function ChatInterface({
         resourceTitle: entry.resourceTitle,
         actionKind: entry.description.actionKind,
         actionLabel: entry.description.title,
+        allWorkspaces: entry.alwaysAvailable === true,
       });
     },
     onManageRules: () => onViewActivity?.("auto"),
@@ -5413,14 +5421,17 @@ function ChatInterface({
     // stops at, and offering a rule that exists would do nothing.
     const autoApproveTarget =
       log.gatekeeperId !== undefined && log.description.actionKind !== undefined &&
-      canOfferAlwaysApprove(
-        { gatekeeperId: log.gatekeeperId, description: log.description }, autoApprovalRules)
+      canOfferAlwaysApprove({
+        gatekeeperId: log.gatekeeperId, description: log.description,
+        alwaysAvailable: log.alwaysAvailable,
+      }, autoApprovalRules)
         ? {
             actionId: msg.actionId,
             gatekeeperId: log.gatekeeperId,
             resourceTitle: log.resourceTitle,
             actionKind: log.description.actionKind,
             actionLabel: log.description.title,
+            allWorkspaces: log.alwaysAvailable === true,
           }
         : undefined;
 
@@ -5464,13 +5475,19 @@ function ChatInterface({
           disabled={decisionLocked}
           describedBy={describedBy}
         />
-        <ResolveButton
-          tone="approve"
-          variant={isBlocking ? "filled" : "quiet"}
-          onClick={() => void resolveAction(log, "approve")}
-          disabled={decisionLocked}
-          describedBy={describedBy}
-        />
+        {canApprove(log, autoApprovalRules) ? (
+          <ResolveButton
+            tone="approve"
+            variant={isBlocking ? "filled" : "quiet"}
+            onClick={() => void resolveAction(log, "approve")}
+            disabled={decisionLocked}
+            describedBy={describedBy}
+          />
+        ) : (
+          <span className="px-1 text-[11.5px] leading-4 text-kumo-inactive">
+            Only the workspace owner can approve this
+          </span>
+        )}
       </>
     ) : null;
 
@@ -7114,6 +7131,7 @@ function ChatInterface({
           open
           actionLabel={autoApproveConfirm.actionLabel}
           resourceTitle={autoApproveConfirm.resourceTitle}
+          allWorkspaces={autoApproveConfirm.allWorkspaces}
           isProcessing={processingActions.has(autoApproveConfirm.actionId)}
           onOpenChange={(open) => {
             if (!open) setAutoApproveConfirm(null);

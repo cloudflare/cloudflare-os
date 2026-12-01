@@ -45,7 +45,8 @@ export function ReviewRequest({
   showResource?: boolean
   onToggle: () => void
   decide: {
-    onApprove: () => void
+    /** Absent when the viewer may not approve this request: only the workspace's owner can. */
+    onApprove?: () => void
     onReject: () => void
     onAlwaysApprove?: () => void
   }
@@ -114,9 +115,17 @@ export function ReviewRequest({
             <AlwaysApproveButton onClick={decide.onAlwaysApprove} disabled={processing} />
           )}
           <ResolveButton tone="deny" onClick={decide.onReject} disabled={processing} describedBy={describedBy} />
-          <ResolveButton tone="approve" onClick={decide.onApprove} disabled={processing} describedBy={describedBy} />
+          {decide.onApprove && (
+            <ResolveButton tone="approve" onClick={decide.onApprove} disabled={processing} describedBy={describedBy} />
+          )}
         </div>
       </div>
+
+      {!decide.onApprove && (
+        <p className="m-0 mt-1.5 text-[11.5px] leading-4 tracking-[-0.1px] text-kumo-inactive">
+          Only the workspace owner can approve this. It changes data that is private to them.
+        </p>
+      )}
 
       {restricted && <RestrictedApprovalNotice id={noticeId} className="mt-2 max-w-2xl" />}
 
