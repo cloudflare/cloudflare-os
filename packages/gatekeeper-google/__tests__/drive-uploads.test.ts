@@ -42,7 +42,8 @@ const CANNOT_EDIT =
 const NO_CHECKSUM =
   "Google Drive reports no content checksum for the file of that name in that folder, so its " +
   "content cannot be replaced here. Upload it under another name.";
-const NOT_CONVERTED = "Google Drive did not convert this upload into the type asked for";
+const NOT_CONVERTED =
+  "Google Drive did not confirm that this upload was converted into the type asked for";
 const NO_FOLDER = "That folder is no longer in this connection's scope, so nothing was uploaded.";
 const FOLDER_IN_TRASH = "That folder is in the trash, so nothing was uploaded into it.";
 const CANNOT_UPLOAD = "The connected account can no longer add files to that folder.";
@@ -414,7 +415,10 @@ function throughDrive(
   return requests;
 }
 
-/** Drive's answers to an upload session, which holds each chunk sent before the last. */
+/**
+ * Drive's answers to an upload session, which holds each chunk sent before the last, and makes
+ * file `made`: a Google Doc, as the converted uploads sent through it ask for.
+ */
 function session(made: string) {
   return (method: string, range: string | null): Response => {
     if (method === "POST" || method === "PATCH") return new Response(null, { headers: { Location: SESSION } });
@@ -422,7 +426,7 @@ function session(made: string) {
     let [, last, total] = /^bytes \d+-(\d+)\/(\d+|\*)$/.exec(range) ?? [];
     return total === "*"
       ? new Response(null, { status: 308, headers: { Range: `bytes=0-${last}` } })
-      : new Response(JSON.stringify({ id: made }));
+      : Response.json({ id: made, mimeType: GOOGLE_DOC_MIME_TYPE });
   };
 }
 
@@ -807,10 +811,13 @@ describe("Drive converted upload sends", () => {
     expect(lost.made.size).toBe(0);
   });
 
-  it("fails a converted upload Google Drive kept as another type than asked for, recording nothing", async () => {
+  it.each([
+    ["another type", { mimeType: DOCX }],
+    ["no type", {}],
+  ] as const)("fails a converted upload Google Drive answers with %s, recording nothing", async (_, type) => {
     let sent = harness();
     sent.api.upload.mockImplementationOnce(async (...args) =>
-      ({ ...(await sent.upload(...args))!, mimeType: DOCX }));
+      ({ id: (await sent.upload(...args))!.id, ...type }));
     let id = await sent.submit("uploadConverted", await sent.converted("docx"));
     expect(await sent.apply(id)).toBe(NOT_CONVERTED);
     expect(sent.journal.get(id)?.state).toBe("failed");
@@ -821,7 +828,7 @@ describe("Drive converted upload sends", () => {
     found.uploadThenAnswer(unconfirmed());
     let again = await found.submit("uploadConverted", await found.converted("docx"));
     expect(await found.apply(again)).toBe(UNCONFIRMED_CONVERTED);
-    found.api.findByToken.mockResolvedValue({ id: "N1", mimeType: DOCX });
+    found.api.findByToken.mockResolvedValue({ id: "N1", ...type });
     expect(await found.apply(again)).toBe(NOT_CONVERTED);
     expect(found.journal.get(again)?.state).toBe("failed");
     expect(found.made.size).toBe(0);
@@ -1286,7 +1293,7 @@ describe("Drive upload scope at the request that makes the file", () => {
   // Drive may say it holds every byte of the file and not yet that it made it: what follows only
   // asks, so a proof that fails then cannot undo it.
   it.each([
-    ["made it", () => new Response(JSON.stringify({ id: "N1" })), null],
+    ["made it", () => Response.json({ id: "N1", mimeType: GOOGLE_DOC_MIME_TYPE }), null],
     ["will not say", () => new Response("{}", { status: 403 }), UNCONFIRMED_CONVERTED],
   ] as const)("proves nothing again once Drive holds every byte of an upload, and asks whether it %s", async (_, probe, outcome) => {
     let { api, journal, nodes, submit, apply, converted } = harness(AT_A);

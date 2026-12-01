@@ -284,8 +284,9 @@ const REPLACED_BY_OTHER =
   "That file's content is now neither what it held when this was queued nor this upload, so " +
   "whether this replacement was made cannot be told. Check the file's version history.";
 
-/** Said when Drive kept a converted upload as another type than the one it was to become. */
-const NOT_CONVERTED = "Google Drive did not convert this upload into the type asked for";
+/** Said when Drive does not answer that a converted upload became the type it was to become. */
+const NOT_CONVERTED =
+  "Google Drive did not confirm that this upload was converted into the type asked for";
 
 /** What Drive refuses an upload for, and what the approver is told. */
 const UPLOAD_REFUSALS: readonly RefusalRow[] = [
@@ -679,8 +680,8 @@ function uploadReserved(
  * Makes one approved converted upload, with its token, and records the file it made. A look
  * searches for the token in the corpus of the folder the upload goes into, for as long as
  * lookForToken allows; not finding it leaves the upload unconfirmed and is never followed by a
- * send. A file Drive kept as another type than asked for is not the one queued, so it fails the
- * upload rather than being recorded.
+ * send. A file Drive does not answer as the type asked for, another type or none, cannot be told
+ * to be the one queued, so it fails the upload rather than being recorded.
  */
 async function uploadConverted(
   host: DriveUploadsHost, id: number, payload: DriveUploadActions["uploadConverted"],
@@ -717,9 +718,9 @@ async function uploadConverted(
     unconfirmed: UNCONFIRMED_CONVERTED,
     logFields: made => ({ fileId: made.id }),
   });
-  if (made.mimeType !== undefined && made.mimeType !== mimeType) {
+  if (made.mimeType !== mimeType) {
     // The file Drive made stays, as any upload a rejection leaves does; nothing approves this again.
-    logger.warn("Google Drive kept a converted upload as another type than was asked for", {
+    logger.warn("Google Drive did not confirm a converted upload's type", {
       event: "drive.uploads.type.mismatch", actionId: id, actionKind: "uploadConverted",
       fileId: made.id, outcome: "failed",
     });
