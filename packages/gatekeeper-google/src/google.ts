@@ -2686,14 +2686,15 @@ export class GoogleDriveGatekeeperImpl
   /**
    * The Google account connected now, read from the token the account stores and refreshed if
    * Google no longer accepts it; the token that answered is the one the rest of the approval uses.
-   * The read has the approval's read deadline, as it holds the binding's decisions; past it, the
-   * approval fails having changed nothing. The caller clears `#approvalToken` when the approval
-   * ends.
+   * The read, the reload of the stored token it starts from included, has the approval's read
+   * deadline, as it holds the binding's decisions; past it, the approval fails having changed
+   * nothing. The caller clears `#approvalToken` when the approval ends.
    */
   async #pinApprovalAccount(): Promise<DriveActor> {
-    await this.#getAccessToken({ reloadStored: true });
     let verified: string | undefined;
-    let api = new DriveApi(async opts => (verified = await this.#getAccessToken(opts)));
+    // The request's first token, asked with no options, is the stored one; a retry asks its own.
+    let api = new DriveApi(async opts =>
+      (verified = await this.#getAccessToken(opts ?? { reloadStored: true })));
     let actor = await readForApproval(signal => this.#identity(api, signal), error => {
       throw new Error(IDENTITY_UNANSWERED, { cause: error });
     });
