@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import {
-  ADMIN_ACCESS_ERROR_CODES, DEFAULT_ADMIN_VIEW_LIFETIME_SECONDS, UNRESOLVED_GATEKEEPER_USER_ID,
+  ADMIN_ACCESS_ERROR_CODES, DEFAULT_ADMIN_VIEW_LIFETIME_SECONDS, UNRESOLVED_GATEKEEPER_TARGET,
   createAdminAccessError, getAdminAccessErrorCode,
   type AdminAccessRecord, type AdminUserAccessRecord, type AdminVia,
 } from "@gadgets/workshop-shared/api";
@@ -185,6 +185,20 @@ describe("AdminApiImpl.inspectWorkspace", () => {
       expect(record.workspaceOwner).toBe("");
     });
 
+    it("names an unlisted id an agent gave through the admin connection by no one", async () => {
+      const listed = workspaceId();
+      const { mint, callsTo } = offDeployment(
+          (id: string) => id === listed ? { title: "Plan", ownerId: "ada" } : null);
+      const unlisted = workspaceId();
+      const api = mint(ADMIN, "gatekeeper");
+      for (const id of [unlisted, listed]) {
+        expect(getAdminAccessErrorCode(await rejection(api.inspectWorkspace(id, REASON))))
+            .toBe(ADMIN_ACCESS_ERROR_CODES.accessOff);
+      }
+      expect(callsTo("audit", "append").map(call => (call.args[0] as AdminAccessRecord).workspaceId))
+          .toEqual([UNRESOLVED_GATEKEEPER_TARGET, listed]);
+    });
+
     it("fails with the audit log's own error when the refusal cannot be recorded", async () => {
       const { mint, callsTo } = offDeployment(() => ({ title: "Plan", ownerId: "ada" }), () => {
         throw new Error("audit log unavailable");
@@ -340,7 +354,7 @@ describe("AdminApiImpl.inspectUser", () => {
           .toBe(ADMIN_ACCESS_ERROR_CODES.accessOff);
       const [record] = callsTo("audit", "append")[0]!.args as [AdminUserAccessRecord];
       expect(record).toMatchObject(
-          { userId: UNRESOLVED_GATEKEEPER_USER_ID, via: "gatekeeper",
+          { userId: UNRESOLVED_GATEKEEPER_TARGET, via: "gatekeeper",
             refused: ADMIN_ACCESS_ERROR_CODES.accessOff });
     });
 

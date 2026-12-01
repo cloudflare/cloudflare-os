@@ -14903,7 +14903,8 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
       // deployment-wide row and so refuse every investigation of this workspace.
       workspaceTitle: cutAdminAuditText(impl.storage.title.get(), MAX_ADMIN_AUDIT_ARG_LENGTH),
       method,
-      args: redactAdminAuditArgs(args),
+      // An agent chose a gatekeeper call's arguments (see AdminAccessRecord.args).
+      args: this.#terms.via === "gatekeeper" ? {} : redactAdminAuditArgs(args),
       reason: this.#reason,
       access: refused ? "off" : "metadata",
       ...(refused ? {refused} : {}),

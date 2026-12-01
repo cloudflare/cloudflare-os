@@ -153,16 +153,6 @@ export function auditReason(workspaceId: string): string {
   return `Opened through the admin connection of workspace ${workspaceId}`;
 }
 
-/**
- * `id`, refused unless it is a commit id: an argument of a view's call is recorded in the
- * deployment's audit log, so none may carry anything else.
- */
-function commitId(id: string): string {
-  if (!/^[0-9a-f]{40}$/.test(id)) {
-    throw new TypeError(`Not a commit id: ${JSON.stringify(id.slice(0, 64))}`);
-  }
-  return id;
-}
 
 /** What an observation of one read says: its title, its prose, and the arguments it was given. */
 type Read = {title: string, intro: string, args?: Record<string, unknown>};
@@ -355,18 +345,17 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
 
   getCommitLog(fromCommit: string, depth?: number): Promise<CommitInfo[]> {
     return this.#read("read a commit log", "Read the history of a stored commit",
-        {Commit: fromCommit, Depth: depth}, view => view.getCommitLog(commitId(fromCommit), depth));
+        {Commit: fromCommit, Depth: depth}, view => view.getCommitLog(fromCommit, depth));
   }
 
-  listFilesAtCommit(commit: string): Promise<TreeNode[]> {
+  listFilesAtCommit(commitId: string): Promise<TreeNode[]> {
     return this.#read("list files at a commit", "List the files at a stored commit",
-        {Commit: commit}, view => view.listFilesAtCommit(commitId(commit)));
+        {Commit: commitId}, view => view.listFilesAtCommit(commitId));
   }
 
   listChangedPaths(fromCommit: string, toCommit: string): Promise<string[]> {
     return this.#read("list changed paths", "List the paths that differ between two commits",
-        {From: fromCommit, To: toCommit},
-        view => view.listChangedPaths(commitId(fromCommit), commitId(toCommit)));
+        {From: fromCommit, To: toCommit}, view => view.listChangedPaths(fromCommit, toCommit));
   }
 
   listPendingChanges(chatId: number): Promise<AdminPendingChange[]> {

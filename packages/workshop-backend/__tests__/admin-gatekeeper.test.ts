@@ -302,18 +302,6 @@ describe("what a session hands the audit log", () => {
     expect(queue.observations[0]!.fields?.find(field => field.label === "Reason")?.value)
         .toBe("Looking into a report");
   }));
-
-  it("is never a commit argument that is no commit id", () =>
-      withSession(async ({session, queue, views}) => {
-    using view = await session.inspectWorkspace("workspace-1", "a check") as Callable;
-    let commit = "c".repeat(40);
-    for (let [name, args] of [["getCommitLog", ["secret text"]],
-        ["listFilesAtCommit", [commit.toUpperCase()]], ["listChangedPaths", [commit, "x"]]] as const) {
-      expect(await rejection(view[name](...args)), name).toBeInstanceOf(TypeError);
-    }
-    expect(views[0]!.calls).toEqual([]);
-    expect(queue.observations).toHaveLength(1);
-  }));
 });
 
 describe("what a session serves", () => {

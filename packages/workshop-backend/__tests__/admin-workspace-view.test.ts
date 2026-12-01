@@ -643,6 +643,19 @@ describe("opening an admin view", () => {
     });
   }));
 
+  it("records no argument of a call through the admin connection, read or refused", () =>
+      withWorkspace(async ws => {
+    let view = await open(ws, { via: "gatekeeper" });
+    await view.getChatState(4_000_000_001).catch(() => {});
+    await view.listChatAttachments(4_000_000_002);
+    await view.getCommitLog("0123456789abcdef".repeat(2) + "01234567").catch(() => {});
+    let records = await deploymentRecords(ws);
+    expect(records.map(r => [r.method, r.via, r.args])).toStrictEqual([
+      ["inspectWorkspace", "gatekeeper", {}], ["getChatState", "gatekeeper", {}],
+      ["listChatAttachments", "gatekeeper", {}], ["getCommitLog", "gatekeeper", {}],
+    ]);
+  }));
+
   it("records an open while the setting is off as refused",
       () => withWorkspace(async ws => {
     ws.config.adminWorkspaceAccess = "off";

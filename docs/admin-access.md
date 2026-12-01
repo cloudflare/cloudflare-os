@@ -501,14 +501,12 @@ it included.
 
 **What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
 carry `via: "gatekeeper"`, the owner as the admin, and a reason the Workshop writes, naming the
-workspace that holds the connection (`auditReason()`). The agent's own reason, and anything else it
-writes, stays in that workspace's observations: the log is every admin's to read, and the
-agent's text could carry what the workspace has read. For the same reason a view's commit
-arguments must be commit ids, and an `inspectUser()` refused before it reached an account records
-`UNRESOLVED_GATEKEEPER_USER_ID` as its target rather than the id the agent gave. The agent's
-reason is still held to the Admin API's rules (`validateAdminAccessReason()`). The records do not say which chat the call came from. Listings of users and workspaces, settings and the audit log itself leave no audit
-record, as for any admin: their only trace is the observation in the activity of the workspace
-that called.
+workspace that holds the connection (`auditReason()`). Since the log is every admin's to read,
+and what an agent writes could carry what its workspace has read, they keep no value it chose
+beyond the target it resolved: no call's arguments, and for an inspection refused before it
+resolved its target, `UNRESOLVED_GATEKEEPER_TARGET` in place of the id the agent gave. The agent's reason, held to the
+Admin API's rules (`validateAdminAccessReason()`), and the arguments stay in that workspace's
+observations. The records do not say which chat the call came from.
 
 **Limits.** There is no deployment-wide switch to turn it off: it is not a vendor, so the admin
 Gatekeepers panel does not list it. An admin demoted while admitted keeps that admission until

@@ -1752,12 +1752,13 @@ export type DeploymentUpdateStatus = {
 export type AdminVia = "api" | "cli" | "gatekeeper";
 
 /**
- * The AdminUserAccessRecord.userId of an inspectUser() refused before it reached an account, when
- * the open came through the admin connection: the id an agent gave was never resolved, and the
- * audit log, which every admin reads, carries no text an agent wrote. No canonical user id has
- * parentheses or spaces.
+ * The target an audit record names for an inspection through the admin connection (`via`
+ * "gatekeeper") refused before it resolved one: the AdminUserAccessRecord.userId of an
+ * inspectUser(), and the AdminAccessRecord.workspaceId of an inspectWorkspace() of an id the
+ * directory does not list. The id an agent gave was never resolved, and the audit log, which every
+ * admin reads, carries nothing an agent chose. No canonical id has parentheses or spaces.
  */
-export const UNRESOLVED_GATEKEEPER_USER_ID = "(unresolved, through the admin connection)";
+export const UNRESOLVED_GATEKEEPER_TARGET = "(unresolved, through the admin connection)";
 
 /** How many records one page of an admin listing (AdminApi.listUsers(), listWorkspaces(),
  * listAdminAudit()) holds when the caller gives no `limit`. */
@@ -2010,7 +2011,8 @@ export type AdminAccessRecord = {
   /** The call's arguments by name: only those it declares, an absent optional one left out, each
    * string cut to MAX_ADMIN_AUDIT_ARG_LENGTH. The open records `expiresAt` (ISO 8601), and
    * listObserverRequirements() its grant as `grant: "workspace"` or the gadget's `gadgetId`. No
-   * view method takes content, so none is recorded. */
+   * view method takes content, so none is recorded. Empty for a call through the admin connection
+   * (`via` "gatekeeper"): an agent chose them, and they stay in its workspace's activity. */
   args: Record<string, string | number>;
   /** The reason the admin gave when opening the view. */
   reason: string;
@@ -2040,7 +2042,7 @@ export type AdminUserAccessRecord = Pick<AdminAccessRecord,
    * AdminAccessRecord.workspaceOwner keeps an owner: whole while at most
    * MAX_ADMIN_AUDIT_ARG_LENGTH characters, else its start, "…#" and a digest of the whole id. For
    * an open refused before it reached the account, the id the admin gave, kept the same way, or
-   * UNRESOLVED_GATEKEEPER_USER_ID when the open came through the admin connection (`via`
+   * UNRESOLVED_GATEKEEPER_TARGET when the open came through the admin connection (`via`
    * "gatekeeper"), whose agent's text the log must not carry. */
   userId: string;
   /** "inspectUser" for the open, else the view method called. */
@@ -2706,8 +2708,8 @@ export interface AdminApi {
  *   workspace or of a user's account, and each call on one are also recorded in the deployment's
  *   audit log, as made through the admin connection; a listing, a setting and the audit log itself
  *   leave no record there. The `reason` an inspection is given stays in this workspace's activity:
- *   the audit log records the view as opened through this workspace's admin connection instead.
- * - A view's commit arguments must be commit ids (40 lowercase hexadecimal characters).
+ *   the audit log records the view as opened through this workspace's admin connection instead,
+ *   and keeps no call's arguments.
  * - The first read marks this workspace as holding restricted data. From then on nothing in it is
  *   applied without a person, and web fetches reach only the hosts the deployment trusts.
  * - A view stops answering when its lifetimeSeconds runs out, and when the code that opened it
