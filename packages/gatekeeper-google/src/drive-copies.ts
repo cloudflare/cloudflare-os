@@ -15,7 +15,8 @@
  */
 
 import {
-  ActionApplyError, type ActionDefinition, type JournalEntry, type TaggedAction,
+  ActionApplyError, ActionOutcomeUnknownError, type ActionDefinition, type JournalEntry,
+  type TaggedAction,
 } from "@gadgets/gatekeeper-kit/actions";
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
@@ -527,13 +528,14 @@ async function copyNative(
     logFields: copy => ({ copyFileId: copy.id }),
   });
   if (made.mimeType !== undefined && made.mimeType !== mimeType) {
-    // The file Drive made stays, as any copy a rejection leaves does; nothing approves this again.
+    // The file Drive made stays, as any copy a rejection leaves does, so the outcome is recorded as
+    // unknown, which nothing approves again, and its marker stays as any unknown outcome's does
+    // until the user rejects it.
     logger.warn("Google Drive made a copy of another type than was asked for", {
       event: "drive.copies.type.mismatch", actionId: id, actionKind: "copyNative", fileId,
       copyFileId: made.id, outcome: "failed",
     });
-    host.attempts.delete(id);
-    throw new ActionApplyError(DIFFERENT_TYPE);
+    throw new ActionOutcomeUnknownError(DIFFERENT_TYPE);
   }
   // Before the action set retires the record, so that `pending:<n>` never names nothing between.
   host.madeCopies.put(id, made.id);

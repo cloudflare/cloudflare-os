@@ -427,13 +427,16 @@ describe("Drive copy sends", () => {
     expect(made.get(id)).toBe("N1");
   });
 
+  // Drive made a file, which an unknown outcome keeps on record until the user rejects it.
   it("fails a native copy Google Drive made of another type than asked for, recording nothing", async () => {
     let sent = harness();
     sent.api.copyFile.mockResolvedValueOnce({ id: "N1", mimeType: DOCX });
     let id = await sent.submit("copyNative", nativeIntoB());
     expect(await sent.apply(id)).toBe(DIFFERENT_TYPE);
-    expect(sent.journal.get(id)?.state).toBe("failed");
+    expect(sent.journal.get(id)).toMatchObject({ state: "failed", outcome: "unknown" });
     expect(sent.made.size).toBe(0);
+    // Its marker stays, as any unknown outcome's does, until the user rejects it.
+    expect(sent.attempts.has(id)).toBe(true);
 
     // The same when a look finds it after a lost answer.
     let found = harness();
@@ -442,8 +445,9 @@ describe("Drive copy sends", () => {
     expect(await found.apply(again)).toBe(UNCONFIRMED_NATIVE_COPY);
     found.api.findCopy.mockResolvedValue({ id: "N1", mimeType: DOCX });
     expect(await found.apply(again)).toBe(DIFFERENT_TYPE);
-    expect(found.journal.get(again)?.state).toBe("failed");
+    expect(found.journal.get(again)).toMatchObject({ state: "failed", outcome: "unknown" });
     expect(found.made.size).toBe(0);
+    expect(found.attempts.has(again)).toBe(true);
   });
 
   it("gives up on a native copy's send at Drive's write deadline, then looks for it rather than sending again", async () => {
@@ -567,8 +571,8 @@ describe("Drive copy checks at apply", () => {
   });
 
   // Drive copies the file as it is, so a copy approved before an edit queued ahead of it would
-  // leave that edit out. An edit is refused while a copy of its file waits, but may take a lower
-  // ID than one queued at the same moment.
+  // leave that edit out. A copy is refused while edits of its file wait, but an edit queued at the
+  // same moment may take a lower ID.
   it.each([
     ["an ordinary copy", (copies: Harness) => copies.submit("copyFile", intoB())],
     ["a native copy", (copies: Harness) => copies.submit("copyNative", nativeIntoB())],
