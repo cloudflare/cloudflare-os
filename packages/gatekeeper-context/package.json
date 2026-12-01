@@ -24,7 +24,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@cloudflare/kumo": "^2.17.0",
+    "@cloudflare/kumo": "^2.19.0",
     "@cloudflare/vitest-plugin": "catalog:",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-javascript": "^6.2.5",

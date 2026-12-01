@@ -10,7 +10,7 @@
     "test:run:browser": "vitest run -c vitest.browser.config.ts"
   },
   "dependencies": {
-    "@cloudflare/kumo": "^2.17.0",
+    "@cloudflare/kumo": "^2.19.0",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-cpp": "^6.0.3",
     "@codemirror/lang-css": "^6.3.1",
