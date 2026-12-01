@@ -159,6 +159,7 @@ import { UiBlockCard, type UiBlockCardProps } from "./features/chat/UiBlockCard"
 import type { FileSnapshots } from "./features/chat/inlineFiles";
 import { FileLink } from "./features/chat/FileLink";
 import { FileImage, type FileImageLayout } from "./features/chat/FileImage";
+import { MemoryRow } from "./features/chat/MemoryRow";
 import { parseInlineHtmlBlocks } from "@gadgets/workshop-shared/inline-html-blocks";
 import { BlueprintProposalNotice } from "./features/blueprint-updates/BlueprintProposalNotice";
 import { appliedBlueprintMerges } from "./features/blueprint-updates/blueprintProposal";
@@ -1731,6 +1732,14 @@ type ChatDisplayEntry =
       sequence: number;
     }
   | {
+      // What the agent was given of the owner's Memory (see the "memory" message). `changed`
+      // says the rows above already show that memory, so this one records a change to it.
+      type: "memory";
+      key: string;
+      memory: Extract<AiChatMessage, {type: "memory"}>;
+      changed: boolean;
+    }
+  | {
       type: "message";
       key: string;
       message: AiChatMessage;
@@ -1966,6 +1975,8 @@ export function buildChatDisplayEntries(
   messages = messages.filter(msg => msg.type !== "catalogChange");
   const result: ChatDisplayEntry[] = [];
   let lastAgentAuthorId: string | null = null;
+  // Which bindings' memories the rows so far have shown the agent holding.
+  const memoryShown = new Set<string>();
   const messageKey = (msg: AiChatMessage) =>
     answers.keys?.get(msg.sequence) ?? `msg-${msg.chatId}-${msg.sequence}`;
 
@@ -2073,6 +2084,19 @@ export function buildChatDisplayEntries(
         });
         i++;
       }
+      continue;
+    }
+
+    if (msg.type === "memory") {
+      result.push({
+        type: "memory",
+        key: `memory-${msg.chatId}-${msg.sequence}`,
+        memory: msg,
+        changed: memoryShown.has(msg.bindingName),
+      });
+      if (msg.revision === undefined) memoryShown.delete(msg.bindingName);
+      else memoryShown.add(msg.bindingName);
+      i++;
       continue;
     }
 
@@ -2247,7 +2271,7 @@ const EARLIER_PAGE_PREFETCH_PX = 600;
 function isPureWorkRowEntry(entry: ChatDisplayEntry): boolean {
   if (entry.type === "workRun") return true;
   if (entry.type === "modelChange" || entry.type === "compactionBoundary" ||
-      entry.type === "compactionCut") return false;
+      entry.type === "compactionCut" || entry.type === "memory") return false;
   const m = entry.message;
   return (
     m.type === "action" ||
@@ -6176,6 +6200,14 @@ function ChatInterface({
                                 Switched to {entry.author.name}
                               </span>
                             </div>
+                          </div>
+                        );
+                      }
+
+                      if (entry.type === "memory") {
+                        return (
+                          <div key={entry.key} className={`${entryTopClass} max-w-[860px] py-1`}>
+                            <MemoryRow memory={entry.memory} changed={entry.changed} />
                           </div>
                         );
                       }

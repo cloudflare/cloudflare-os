@@ -20,7 +20,7 @@ import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeC
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   requireTextFiles, type FileContent, type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import { type AgentCatalog, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
-import type { SlashCommandAuthorizer } from "@gadgets/workshop-shared/gatekeeper";
+import type { AgentMemory, SlashCommandAuthorizer } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
   RpcTarget as NativeRpcTarget, restore,
@@ -120,7 +120,7 @@ import { recordAnalytics } from "./analytics";
 import { reportIssue } from "@gadgets/observability/error-reporting";
 import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from "./analytics";
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
-import { normalizeAgentCatalog } from "./agent-catalog";
+import { normalizeAgentCatalog, normalizeAgentMemory, type AgentMemoryMessage } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
@@ -476,6 +476,12 @@ type PreparedScratchWorktree = {
 // shape to call it — same optional-method-on-a-stub pattern as user.ts's SingletonAccountStub.
 type CatalogGatekeeperFacet =
     Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "getAgentCatalog">>>;
+
+// readAgentMemory and proposeAgentMemory are optional on Gatekeeper too. A gatekeeper whose
+// catalog reports a `memoryRevision` implements both, and is viewed through the same kind of
+// derived shape.
+type MemoryGatekeeperFacet = Fetcher<Gatekeeper<any> &
+    Required<Pick<Gatekeeper<any>, "readAgentMemory" | "proposeAgentMemory">>>;
 
 function defaultBlueprintBindingTitle(record: GatekeeperRecord, bindingName?: string): string {
   return record.resourceTitle || bindingName || "Connection";
@@ -10361,6 +10367,12 @@ class OverseerImpl implements AgentHooks {
     // AiChatAgentContext.alwaysAvailableResources for how a change reaches the agent). Not an
     // observation: the catalog reaches every chat automatically, so by contract it holds nothing
     // that needs observer verification.
+    //
+    // A catalog also says which state the resource's agent memory is in, or by omission that it
+    // keeps none (see AgentCatalog.memoryRevision). That is taken from the catalog as it arrived
+    // and kept out of the normalized one, which the agent is shown and which is compared for
+    // changes.
+    let memoryRevisions = new Map<number, string | null>();
     let catalogs = new Map(await Promise.all(ambientIds
         .filter(id => this.gatekeeperUsable(id) && !this.#catalogless.has(id))
         .map(async (gatekeeperId): Promise<[number, AgentCatalog | null]> => {
@@ -10373,6 +10385,7 @@ class OverseerImpl implements AgentHooks {
             let facet = await this.getGatekeeperFacet(gatekeeperId) as unknown as
                 CatalogGatekeeperFacet;
             let catalog = await facet.getAgentCatalog();
+            memoryRevisions.set(gatekeeperId, catalog?.memoryRevision ?? null);
             if (!catalog) {
               this.#catalogless.add(gatekeeperId);
               return [gatekeeperId, null];
@@ -10417,6 +10430,8 @@ class OverseerImpl implements AgentHooks {
       let info: SeedBindingInfo =
           {name, target, title: gk.resourceTitle || "(untitled resource)", isGadget: false};
       if (ambientSet.has(target)) info.catalog = catalogs.get(target) ?? null;
+      let memoryRevision = memoryRevisions.get(target);
+      if (memoryRevision !== undefined) info.memoryRevision = memoryRevision;
       result.push(info);
     }
 
@@ -10434,6 +10449,73 @@ class OverseerImpl implements AgentHooks {
     }
 
     return result;
+  }
+
+  // AgentHooks implementation (see the interface doc). The memory is the owner's private data,
+  // so it is read under the `ownerPrivate` rule: decided before the read, so that a chat the
+  // rule refuses costs the gatekeeper nothing, and again in the synchronous step that writes the
+  // message, since sharing or the turn can change while the read awaits. The message is the
+  // record of the read, so no observation is written. A memory with entries marks the chat and
+  // the workspace in that same step; an empty one gave the chat nothing and marks nothing.
+  async recordAgentMemory(chatId: number, author: AiChatAuthorInfo, bindingName: string,
+                          revision: string | undefined)
+      : Promise<(AgentMemoryMessage & {sequence: number}) | undefined> {
+    let target = this.getChatAgentContext(chatId).bindings?.[bindingName];
+    let record = target === undefined ? undefined : this.storage.gatekeepers.get(target);
+    let append = (memory: AgentMemoryMessage) => {
+      let sequence = this.nextChatSequencePeek(chatId);
+      this.addChatMessages(chatId, author, [memory]);
+      return {...memory, sequence};
+    };
+
+    if (revision === undefined) {
+      // A connection blocked pending a restart is left out of the pass, which says nothing
+      // about its memory. A removed one, or one whose catalog now reports none, has none. The
+      // message holds no private text, so any chat may be told.
+      if ((record && !this.gatekeeperUsable(record.id)) || !this.storage.chatMeta.get(chatId)) {
+        return undefined;
+      }
+      return append({type: "memory", bindingName, instructions: "", entries: []});
+    }
+
+    // Only an always-available connection has a memory to give: it is its owner's account.
+    if (record?.creationSpec?.type !== "ambient" || !this.gatekeeperUsable(record.id)) {
+      return undefined;
+    }
+    let caller: GatekeeperCaller = {from: "agent", chatId};
+    await this.getSharingManager();
+    if (this.ownerPrivateRefusal(caller, "read") !== undefined) return undefined;
+
+    let memory: AgentMemory | null;
+    try {
+      let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
+      memory = await facet.readAgentMemory();
+      // The gatekeeper's output is untrusted, so it is bounded before it is stored or shown.
+      if (memory) memory = normalizeAgentMemory(memory);
+    } catch (error) {
+      reportIssue("overseer.memory-fallback", error, {
+        handled: true,
+        attributes: {
+          ...obsContext.get(), gadgetId: this.ctx.id.toString(), gatekeeperId: record.id,
+        },
+      });
+      this.logger.warn("failed to read agent memory", {
+        event: "agent.memory.read.failed",
+        gatekeeperId: record.id, resourceTitle: record.resourceTitle, error,
+      });
+      // The next pass reads it again, so one failure costs this pass's memory and no more.
+      return undefined;
+    }
+    // Turned off since the catalog was read: the next pass's catalog says so.
+    if (!memory) return undefined;
+
+    let {revision: read, instructions, entries} = memory;
+    return this.ctx.storage.transactionSync(() => {
+      if (this.ownerPrivateRefusal(caller, "read") !== undefined) return undefined;
+      let message = append({type: "memory", bindingName, revision: read, instructions, entries});
+      if (entries.length > 0) this.markOwnerPrivate(chatId);
+      return message;
+    });
   }
 
   async listSlashCommands(): Promise<SlashCommandChoice[]> {

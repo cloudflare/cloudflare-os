@@ -26,7 +26,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import { AccountDescription, ActionKind, ActionDescription, AgentCatalog, AvatarImage, GatekeeperUiFrame, GatekeeperUserSelection, ObservationDescription, ResourceDescription, ResourceConfiguratorFrame, SupportedResource, VendorDescription, HookDescription } from "./gatekeeper.js";
 import type { BytesRef, CodeChange } from "./code-change.js";
-import type { GitOid } from "./gatekeeper.js";
+import type { AgentMemoryEntry, GitOid } from "./gatekeeper.js";
 import type { UiFeatureFlags } from "./feature-flags.js";
 
 export const SERVICE_SALT = new Uint8Array([
@@ -6693,6 +6693,28 @@ export type AiChatMessageBody = {
 
   /** Each changed or new resource, as it is now. */
   resources: AlwaysAvailableResource[];
+} | {
+  /**
+   * The agent memory of an always-available resource (see `Gatekeeper.readAgentMemory()`), as the
+   * Workshop gave it to the model. Like "catalogChange", the agent writes it before the model
+   * request that first sees it, so no earlier request changes: once when the chat may first hold
+   * its owner's private data, again whenever the memory has changed, and after a compaction
+   * whose kept messages hold none. A message with entries marks the chat
+   * (`AiChatMetadata.holdsOwnerPrivateData`). Clients show it as one line that opens to the list.
+   */
+  type: "memory";
+
+  /** The always-available binding the memory came from, by its name in this chat. */
+  bindingName: string;
+
+  /** The state `entries` is. Absent: the memory is no longer available, and `entries` is empty. */
+  revision?: string;
+
+  /** How the agent adds and removes entries, as the resource states it. */
+  instructions: string;
+
+  /** The whole memory as it is now. */
+  entries: AgentMemoryEntry[];
 } | {
   /**
    * Indicates that the agent run ended with an error (e.g. LLM API failure, server

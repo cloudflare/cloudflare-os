@@ -290,6 +290,7 @@ describe("Anthropic compaction in a chat", () => {
     // The block replaces the summary message and its note, so the summary is asked to say where
     // the summarized messages are kept.
     expect(JSON.stringify(bodies[0]?.compaction)).toContain(EARLIER_MESSAGES_BINDING_NAME);
+    expect(JSON.stringify(bodies[0]?.compaction)).not.toContain("Memory");
     const summarized = JSON.stringify(bodies[0]?.messages);
     expect(summarized).toContain("Add tags.");
     expect(summarized).not.toContain("Added a Tag entity.");
@@ -322,6 +323,35 @@ describe("Anthropic compaction in a chat", () => {
     const summary = contexts[0]?.messages.find(message => message.role === "user");
     expect(summary?.content).toContain("<prior_conversation");
     expect(summary?.content).toContain(BLOCK.content);
+  }));
+
+  // Anthropic summarizes the prefix as it was sent, which holds the owner's Memory. The request
+  // after the boundary loads the list again, so the summary is asked to leave it out.
+  it("asks the summary to leave out a Memory the summarized messages hold", () => withImpl(async impl => {
+    impl.storage.chatMeta.put(
+        { id: CHAT_ID, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+    post(impl, OWNER, "Plan a recipe app.");
+    const loaded = impl.nextChatSequence(CHAT_ID);
+    impl.storage.chats.put({
+      chatId: CHAT_ID, sequence: loaded, timestamp: new Date(loaded), author: AGENT,
+      type: "memory", bindingName: "CONTEXT", revision: "1", instructions: "",
+      entries: [{ key: "diet", text: "They are vegetarian.", updated: new Date(0) }],
+    });
+    post(impl, AGENT, "Recipe, Ingredient and Step.");
+    post(impl, OWNER, "Add tags.");
+    post(impl, AGENT, "Added a Tag entity.");
+    const compact = impl.nextChatSequence(CHAT_ID);
+    impl.storage.chats.put({
+      chatId: CHAT_ID, sequence: compact, timestamp: new Date(compact), author: OWNER,
+      type: "slashCommand", request: { id: { builtin: true, commandId: "compact" }, args: "" },
+    });
+
+    const { handle, bodies, respond } = claude();
+    respond(...SUMMARY_EVENTS);
+    await runAgent(impl, handle, CHAT_ID, AGENT, new AbortController().signal,
+        OWNER, { provider: "anthropic", model: "claude-sonnet-5-5", apiToken: "" });
+    expect(JSON.stringify(bodies[0]?.messages)).toContain("They are vegetarian.");
+    expect(JSON.stringify(bodies[0]?.compaction)).toContain("Memory");
   }));
 });
 

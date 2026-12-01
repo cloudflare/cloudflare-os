@@ -24,8 +24,8 @@ import { RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { createTwoFilesPatch, OMIT_HEADERS } from "diff";
 import { webFetch as webFetchImpl, WebFetchEnv, formatWebFetchResult } from "./web-fetch";
 import {
-  findCatalogChanges, formatAlwaysAvailableResourcesPrompt, formatCatalogChange,
-  seenAlwaysAvailableResources,
+  findCatalogChanges, formatAgentMemory, formatAlwaysAvailableResourcesPrompt,
+  formatCatalogChange, seenAgentMemory, seenAlwaysAvailableResources, type AgentMemoryMessage,
 } from "./agent-catalog";
 import { formatInstanceInstructions } from "./admin-config";
 import type { AiGatewayLogRoute } from "./ai-gateway";
@@ -205,6 +205,15 @@ export type SeedBindingInfo = {
    * when the gatekeeper provides none). Such entries get their own system-prompt section.
    */
   catalog?: AgentCatalog | null;
+
+  /**
+   * For an always-available resource whose catalog loaded this pass: the revision the catalog
+   * reports for the agent memory the resource keeps (AgentCatalog.memoryRevision), or null if it
+   * reports none. Absent when the catalog did not load, which says nothing about the memory.
+   * Carried beside the catalog and never in it: the catalog is what the agent is shown and what
+   * is compared for changes.
+   */
+  memoryRevision?: string | null;
 };
 
 /** The always-available entries of a chat's seed binding layer. */
@@ -631,6 +640,21 @@ export interface AgentHooks {
    * caller's replay blind to the new names until the next turn.
    */
   prepareChatBindings(chatId: number, chatMessages: AiChatMessage[]): Promise<SeedBindingInfo[]>;
+
+  /**
+   * Appends the "memory" message that brings the chat's copy of an always-available resource's
+   * agent memory up to date, and returns it with its sequence, or returns undefined if it wrote
+   * nothing. `revision` is what the resource's catalog reports this pass (see
+   * SeedBindingInfo.memoryRevision).
+   *
+   * With a revision, the memory is read and recorded, provided the chat may hold its owner's
+   * private data (ObservationDescription.ownerPrivate); a chat that may not, and a read that
+   * fails, write nothing, so the next pass asks again. Without one, the message says the memory
+   * is gone, unless the resource's connection is only waiting for a restart.
+   */
+  recordAgentMemory(chatId: number, author: AiChatAuthorInfo, bindingName: string,
+                    revision: string | undefined)
+      : Promise<(AgentMemoryMessage & {sequence: number}) | undefined>;
 
   /**
    * Run one executeCode tool call. `worktreeTurn` is the turn's worktree state (see
@@ -2465,6 +2489,17 @@ async function runAgentPass(
     modelMessages.push(...makeReplayObservation(sequence, text, handle.model, timestamp));
   };
 
+  // Tells the model what an agent memory holds (see the "memory" message): all of it for the
+  // first such message of its binding this request replays, and after that what changed since
+  // the one before. A message that changes nothing the model is shown tells it nothing.
+  let replayMemory = (sequence: number, memory: AgentMemoryMessage, timestamp: number) => {
+    let text = formatAgentMemory(
+        memory, seenAgentMemory(chatMessages, memory.bindingName, sequence));
+    if (text !== "") {
+      modelMessages.push(...makeReplayObservation(sequence, text, handle.model, timestamp));
+    }
+  };
+
   // Rebuild the code the compacted prefix left behind: first the checkpoint's pins establish
   // their base trees, then the composed proposed change applies on top. (A pre-conversion
   // checkpoint carries neither -- its retired Yjs fields are ignored; the conversion boundary
@@ -3322,6 +3357,10 @@ async function runAgentPass(
         replayCatalogChange(msg.sequence, msg.resources, msgTimestamp);
         break;
 
+      case "memory":
+        replayMemory(msg.sequence, msg, msgTimestamp);
+        break;
+
       case "action":
       case "useGadget":
       case "error":
@@ -3337,6 +3376,7 @@ async function runAgentPass(
       modelMessageSources.push({
         sequence: msg.sequence,
         canCut: modelMessageSources.length === modelMessageStart,
+        ...(msg.type === "memory" ? {memory: true} : {}),
       });
     }
   }
@@ -4858,13 +4898,19 @@ async function runAgentPass(
           let keptFrom = projection.findIndex(({sequence}) =>
             sequence !== undefined && sequence >= compactedTo);
           // Anthropic's block takes the place of the summary message, and of its note with it,
-          // so here the summary itself has to name the earlier messages.
+          // so here the summary itself has to name the earlier messages. The request is the
+          // prefix as it was sent, Memory included, which the request after the boundary loads
+          // afresh, so the summary is asked to leave it out.
+          let summarizesMemory = chatMessages.some(message =>
+              message.type === "memory" && message.sequence < compactedTo);
           let {summary, block} = await requestAnthropicCompaction(
               handle, stream,
               {messages: [leadingSystemMessage, ...modelMessages.slice(0, keptFrom)]},
-              earlierMessages === undefined ? COMPACTION_SYSTEM_PROMPT
-                  : `${COMPACTION_SYSTEM_PROMPT}\n\nEnd the handoff with this sentence: ` +
-                    EARLIER_MESSAGES_NOTE,
+              COMPACTION_SYSTEM_PROMPT +
+                  (summarizesMemory ? "\n\nLeave out the entries of the user's Memory, which " +
+                      "is loaded again after the handoff." : "") +
+                  (earlierMessages === undefined ? ""
+                      : `\n\nEnd the handoff with this sentence: ${EARLIER_MESSAGES_NOTE}`),
               {maxTokens: maxOutputTokens, signal: abortSignal});
           written = {summary, anthropicCompactionBlock: block};
         } else {
@@ -4953,6 +4999,26 @@ async function runAgentPass(
     let sequence = hooks.nextChatSequencePeek(chatId);
     hooks.addChatMessages(chatId, author, [{type: "catalogChange", resources: catalogChanges}]);
     replayCatalogChange(sequence, catalogChanges, Date.now());
+  }
+
+  // Bring the model's copy of each agent memory up to date, under the catalogs' rule: the record
+  // is the newest, and is written after the returns above. A resource whose catalog loaded says
+  // which state its memory is in, or that it keeps none. One with no seed this pass is gone or
+  // only awaits a restart, which the Overseer tells apart. While the revision is the one the
+  // model last saw, nothing is asked.
+  let memoryBindings = new Set(chatMessages.flatMap(message =>
+      message.type === "memory" ? [message.bindingName] : []));
+  for (let seed of seedBindings) {
+    if (typeof seed.memoryRevision === "string") memoryBindings.add(seed.name);
+  }
+  for (let name of memoryBindings) {
+    let seed = seedBindings.find(seed => seed.name === name);
+    // Its catalog did not load, which says nothing about its memory.
+    if (seed !== undefined && seed.memoryRevision === undefined) continue;
+    let revision = seed?.memoryRevision ?? undefined;
+    if (revision === seenAgentMemory(chatMessages, name, Infinity)?.revision) continue;
+    let memory = await hooks.recordAgentMemory(chatId, author, name, revision);
+    if (memory !== undefined) replayMemory(memory.sequence, memory, Date.now());
   }
 
   // The model's context is built and nothing below reads the stored rows, so release them: they

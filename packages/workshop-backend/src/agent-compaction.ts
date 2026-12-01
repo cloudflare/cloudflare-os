@@ -228,6 +228,13 @@ export type CompactionProjectionMessage = {
    * opens on a user or assistant message.
    */
   canCut?: boolean;
+
+  /**
+   * Set on the messages of a "memory" record. The summarizer is not given them: the request
+   * after the boundary loads the memory afresh, and a summary would keep the owner's private
+   * list where no later change to the memory reaches it.
+   */
+  memory?: boolean;
 };
 
 function projectionMessageWeight(message: Message): number {
@@ -279,8 +286,8 @@ export function buildSummaryPrompt(
   // An earlier summary arrives as a `user` message with no sequence, so it is kept and the new
   // summary supersedes it. (The coding-agent system prompt is not in the projection at all; the
   // summarizer uses its own.)
-  for (let {message, sequence} of projection) {
-    if (sequence !== undefined && sequence >= compactedTo) continue;
+  for (let {message, sequence, memory} of projection) {
+    if (memory || (sequence !== undefined && sequence >= compactedTo)) continue;
     let text = flattenModelMessage(message);
     if (!text) continue;
     let role = message.role === "assistant" ? "assistant" as const : "user" as const;
