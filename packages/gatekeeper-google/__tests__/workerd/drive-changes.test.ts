@@ -2873,6 +2873,33 @@ describe("copies", () => {
     expect(shown).toEqual([[expect.not.objectContaining({ pending: true })]]);
   });
 
+  // Copies queued and decided as fast as the page is read would otherwise keep it read for good.
+  it("reads a folder's last page a few times at most while copies into it keep being decided", async () => {
+    provider.files.set("report", report());
+    let drive = binding();
+    let waiting = await drive.queued("copyFile", "report", { folderId: "elsewhere", name: "copy 0" });
+    let stall = provider.stallNext("listing");
+    let settled = false;
+    let listing = drive.call("list", { directParentId: "elsewhere" });
+    void listing.finally(() => { settled = true; });
+
+    let rounds = 0;
+    while (rounds < 5) {
+      await vi.waitFor(() => expect(stall.reached || settled).toBe(true));
+      if (settled) break;
+      rounds++;
+      // Another copy is queued, and the one before it decided, while each page is read.
+      let next = await drive.queued("copyFile", "report", { folderId: "elsewhere", name: `copy ${rounds}` });
+      expect(await drive.apply(waiting.actionId)).toBeNull();
+      waiting = next;
+      let reading = stall;
+      stall = provider.stallNext("listing");
+      reading.released = true;
+    }
+    await listing;
+    expect(rounds).toBe(3);
+  });
+
   it("lists a copy Drive made under its reserved ID while the action waits once, as Drive's", async () => {
     provider.files.set("report", report());
     let drive = binding();

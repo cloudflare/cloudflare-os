@@ -2860,6 +2860,12 @@ const THROUGH_SHORTCUT =
   "This folder was opened through a shortcut, so its files can be read here but not changed, " +
   "commented on, shared, listed for who they are shared with, or moved.";
 
+/**
+ * How many times a listing's last page is read while copies into its folder are decided, before
+ * it is answered as last read.
+ */
+const LAST_PAGE_FETCHES = 3;
+
 /** Refuses a `pending:` ID that names no copy this session can see. */
 function namesNoCopy(): never {
   throw new Error(NAMES_NO_COPY);
@@ -2959,17 +2965,20 @@ export class GoogleDriveSessionImpl extends RpcTarget
         let copies = () => this.#writes.waiting(async pending => pendingCopiesInto(folderId, pending));
         let ids = (entries: SimulatedEntry[]) => entries.map(({ entry }) => entry.id);
         let before = ids(await copies());
-        for (;;) {
+        for (let fetched = 1; ; fetched++) {
           let page = await fetch();
           if (page.nextPageToken !== undefined) return { page, shown: [] };
           let after = await copies();
           let shown = await prove(after);
           // A copy waiting before the page and after the proof of what it shows waited throughout,
           // so neither holds it made. One decided meanwhile may or may not be on the page, or
-          // proved, so both are read again: each time takes a decision of a copy that was
-          // waiting, so this ends.
+          // proved, so both are read again, a few times at most: copies queued and decided as
+          // fast as the page is read would keep this going, and one listing may miss or repeat
+          // one of them, as one made by anyone else as it is paged may be.
           let now = ids(await copies());
-          if ([...before, ...ids(after)].every(id => now.includes(id))) return { page, shown };
+          if (fetched >= LAST_PAGE_FETCHES || [...before, ...ids(after)].every(id => now.includes(id))) {
+            return { page, shown };
+          }
           before = now;
         }
       }
