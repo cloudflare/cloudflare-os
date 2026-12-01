@@ -538,6 +538,12 @@ describe("a spawned agent's chat", () => {
     for (let chatId of [1, 3]) {
       expect(() => impl.assertAdminConnectionAllowed(chatId, connection.id)).not.toThrow();
     }
+    // Nor a turn a call through the chat's `self` started, which could not resume with it.
+    impl.storage.activeAgents.put({chatId: 4, initiatorUserId: "owner", modelId: "m",
+      initiator: {type: "gadget", id: ADMIN, name: "Triage"}, callbackInitiated: true});
+    impl.storage.chatMeta.put({id: 4, title: "Chat", started: new Date(4), lastActive: new Date(4)});
+    expect(() => impl.assertAdminConnectionAllowed(4, connection.id))
+        .toThrow("started by a call through the chat's `self`");
     // A new message's capsule is judged by the turn it starts, its sender's, not the one paused.
     expect(() => impl.assertAdminConnectionAllowed(2, connection.id,
         {initiatorUserId: "owner", initiator: {type: "user", id: ADMIN, name: "Owner"}})).not.toThrow();

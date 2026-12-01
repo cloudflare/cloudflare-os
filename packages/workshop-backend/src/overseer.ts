@@ -1024,7 +1024,7 @@ type ChatStateReaders = {
 };
 
 // Who initiated an agent turn: its user object and author, as ActiveAgentRecord holds them.
-type TurnInitiator = {initiatorUserId: string, initiator: AiChatAuthorInfo};
+type TurnInitiator = {initiatorUserId: string, initiator: AiChatAuthorInfo, callbackInitiated?: boolean};
 
 class OverseerImpl implements AgentHooks {
   public storage: OverseerStorage;
@@ -8743,11 +8743,26 @@ class OverseerImpl implements AgentHooks {
       return "A spawned agent's chat can't be given the admin connection.";
     }
     turn ??= this.storage.activeAgents.get(chatId);
-    if (!turn || this.#mayRunWithAdminConnection(turn.initiatorUserId, turn.initiator)) {
-      return undefined;
+    if (!turn) return undefined;
+    // It could not resume with the connection either (see #refusesSelfCalls()).
+    if (turn.callbackInitiated) {
+      return "This turn was started by a call through the chat's `self`, so it can't be given " +
+          "the admin connection.";
     }
+    if (this.#mayRunWithAdminConnection(turn.initiatorUserId, turn.initiator)) return undefined;
     return "This turn was started by someone who is not a deployment admin, so it can't be " +
         "given the admin connection.";
+  }
+
+  // Whether chat `chatId` takes no call through its `self`: while the workspace holds the admin
+  // connection, in any chat but a spawned agent's, which never holds it (see
+  // assertAdminConnectionAllowed()). A gadget can keep a chat's `self` and be used by someone who
+  // could not hold the connection, and nothing tells who made a call through it, so such a call
+  // neither runs a turn nor reaches the chat's history, which a later turn holding the connection
+  // would replay.
+  #refusesSelfCalls(chatId: number): boolean {
+    return this.storage.chatMeta.get(chatId)?.spawnerName === undefined &&
+        [...this.storage.gatekeepers.list()].some(gk => gk.creationSpec?.type === "admin");
   }
 
   // Whether a turn initiated by `initiator` (user object `initiatorUserId`) may hold the admin
@@ -9453,12 +9468,10 @@ class OverseerImpl implements AgentHooks {
         // While the workspace holds the admin connection, no turn runs, new or resumed, for an
         // initiator who could not hold it (see adminConnectionRefusal()): the turn would replay
         // the chat's history, the connection's reads included, on their model, and could drive a
-        // gadget bound to it. Nor does a call through a chat's `self`: a gadget can keep one and
-        // be used by someone who could not, and nothing tells who made the call. A spawned agent's
-        // chat never holds it (see assertAdminConnectionAllowed()).
-        if (this.storage.chatMeta.get(chatId)?.spawnerName === undefined &&
-            (callbackInitiated || !this.#mayRunWithAdminConnection(initiatorUserId, initiator)) &&
-            [...this.storage.gatekeepers.list()].some(gk => gk.creationSpec?.type === "admin")) {
+        // gadget bound to it. Nor does one a call through the chat's `self` started, resumed after
+        // the connection was added (see #refusesSelfCalls()).
+        if (this.#refusesSelfCalls(chatId) &&
+            (callbackInitiated || !this.#mayRunWithAdminConnection(initiatorUserId, initiator))) {
           failure = {message: callbackInitiated
               ? "The agent did not run: while the workspace holds the admin connection, a call " +
                 "through `self` starts no turn in its chats."
@@ -9631,6 +9644,11 @@ class OverseerImpl implements AgentHooks {
 
     let meta = this.storage.chatMeta.get(chatId);
     if (!meta) throw new Error("No such chatId: " + chatId);
+    // Refused before anything is recorded (see #refusesSelfCalls()).
+    if (this.#refusesSelfCalls(chatId)) {
+      throw new Error("This chat takes no call through `self` while the workspace holds the " +
+          "admin connection.");
+    }
 
     let callId = this.storage.nextAgentCallId.get();
     try {
@@ -9747,6 +9765,16 @@ class OverseerImpl implements AgentHooks {
       let meta = this.storage.chatMeta.get(chatId);
       if (!meta) return;  // deleted meanwhile; deleteChat removed the calls too
       if (meta.activeAgent) return;
+
+      // Calls recorded before the workspace gained the admin connection are dropped, arguments
+      // and all, rather than reaching the history (see #refusesSelfCalls()).
+      if (this.#refusesSelfCalls(chatId)) {
+        let dropped = Array.from(this.storage.pendingAgentCalls.list({prefix: chatKeyPrefix(chatId)}));
+        for (let call of dropped) this.storage.pendingAgentCalls.deleteRecord(call);
+        this.postAgentErrorMessage(chatId, author, `${dropped.length} call(s) through \`self\` ` +
+            "were dropped: the workspace now holds the admin connection, and its chats take none.");
+        return;
+      }
 
       // Move every recorded call into the chat log. No awaits from here to the turn start, so a
       // crash cannot leave a call half-delivered, and a call recorded after this point waits for
