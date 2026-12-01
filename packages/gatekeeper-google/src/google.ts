@@ -3197,20 +3197,19 @@ export class GoogleDriveSessionImpl extends RpcTarget
       unchanged: current => {
         if (current.modifiedTime !== file.modifiedTime) throw new Error(FILE_CHANGED);
       },
+      // Once the read's last check has passed, so that a download given up for the copy decided
+      // meanwhile reports nothing.
+      ...(copy ? { beforeReport: copy.stillWaiting } : {}),
     })(async () => {
-      if (length > 0) {
-        let answer = await this.#driveApi.downloadRange(file.id, offset, length)
-          .catch((error: unknown) => { throw fileReadError(error); });
-        opened = answer.content;
-        // Another size, or a range that ends inside the file, means bytes from another revision
-        // than the one described.
-        if ((answer.fileSize ?? size) !== size || (answer.length ?? length) < length) {
-          throw new Error(FILE_CHANGED);
-        }
+      if (length === 0) return undefined;
+      let answer = await this.#driveApi.downloadRange(file.id, offset, length)
+        .catch((error: unknown) => { throw fileReadError(error); });
+      opened = answer.content;
+      // Another size, or a range that ends inside the file, means bytes from another revision
+      // than the one described.
+      if ((answer.fileSize ?? size) !== size || (answer.length ?? length) < length) {
+        throw new Error(FILE_CHANGED);
       }
-      // Before the read is reported, so that a download given up for the copy made meanwhile
-      // reports nothing.
-      await copy?.stillWaiting();
       return opened;
     }, () => ({
       title: "Read file from Google Drive",

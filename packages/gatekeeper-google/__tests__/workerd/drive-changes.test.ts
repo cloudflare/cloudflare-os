@@ -2982,6 +2982,28 @@ describe("copies", () => {
       expect(value).not.toHaveProperty("pending");
     });
 
+  // A folder's last check of a read, once its download has begun, is several Drive requests: a
+  // copy rejected meanwhile is no longer read as the file it would have copied.
+  it("refuses a read of a copy rejected while a folder's session proves its file after the download", async () => {
+    provider.files.set("report", report());
+    let drive = binding(FOLDER);
+    let queued = await drive.queued("copyFile", "report");
+    let download = provider.stallNext("download");
+
+    let reading = drive.call("readFile", "copy-1");
+
+    await vi.waitFor(() => expect(download.reached).toBe(true));
+    // The folder's path, read again once the download has begun.
+    let proof = provider.stallNext("batch", ROOT);
+    download.released = true;
+    expect(await settlesWhile(proof, () => drive.reject(queued.actionId))).toBeNull();
+    let read = await reading;
+    expect(read.value).toBeUndefined();
+    expect(read.error).toBe(OUTSIDE);
+    expect(read.reports.flatMap(({ subresources }) => subresources ?? []))
+      .not.toContain("drive/content/report");
+  });
+
   // A pending ID no copy this session shows waits under names none at once: waiting on an
   // approval that is running, which may take as long as Drive does, would also say by its timing
   // that a copy waits outside the session.

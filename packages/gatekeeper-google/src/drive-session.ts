@@ -190,6 +190,11 @@ export type NativeReadOptions = {
    * and throws to refuse a read of a file that has changed since it was opened.
    */
   unchanged?: (file: DriveFile) => void;
+  /**
+   * Awaited once every check of the read has passed and before it is reported, and throws to
+   * refuse it: the last moment its caller can give the read up unreported.
+   */
+  beforeReport?: () => Promise<void>;
 };
 
 /**
@@ -1129,10 +1134,12 @@ export class DriveSessionCore extends DriveCoreBase {
    * openNativeFile() already reported its Drive metadata.
    */
   nativeRead(
-    fileId: string, expectedMimeType: string, {content}: NativeReadOptions = {},
+    fileId: string, expectedMimeType: string, {content, beforeReport}: NativeReadOptions = {},
   ): NativeRead {
-    return unguardedNativeRead(
-      this.authorize, [nativeSubresource(fileId, expectedMimeType, content)]);
+    return unguardedNativeRead(async observation => {
+      await beforeReport?.();
+      await this.authorize(observation);
+    }, [nativeSubresource(fileId, expectedMimeType, content)]);
   }
 
   /** Validate and authorize one file whose comments are about to be read or written. */
@@ -1707,7 +1714,8 @@ export class DriveFolderSessionCore extends DriveCoreBase {
    * which reports the folder it listed and the child it found there as well as the file it read.
    */
   nativeRead(
-    fileId: string, expectedMimeType: string, {content, unchanged}: NativeReadOptions = {},
+    fileId: string, expectedMimeType: string,
+    {content, unchanged, beforeReport}: NativeReadOptions = {},
   ): NativeRead {
     let subresources = fileSubresourceIds([
       this.#folderObservation(), {kind: "file", fileId},
@@ -1722,6 +1730,7 @@ export class DriveFolderSessionCore extends DriveCoreBase {
       await requireCurrent();
       let value = await fetch();
       await requireCurrent();
+      await beforeReport?.();
       await this.authorize({...observe(value), subresources});
       return value;
     };
