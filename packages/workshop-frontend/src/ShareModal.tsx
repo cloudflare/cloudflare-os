@@ -283,9 +283,9 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
   const ownerInvitesOnly = metadata.ownerInvitesOnly === true
   // The workspace holds data private to its owner that the owner has not agreed to share (see
   // WorkspaceMetadata.ownerPrivateData). Until they do, the server gives nobody "build", which is
-  // what the workspace's dialog grants, so the owner is asked first. Nobody else can be looking:
-  // the data is held only while the workspace has no other member. A gadget's dialog grants
-  // "use", which the server still allows.
+  // what the workspace's dialog grants, so the owner is asked first. Nobody else sees this
+  // dialog then: the data is held only while the owner alone has "build". A gadget's dialog
+  // grants "use", which the server still allows.
   const privateDataHeld = gadgetId === undefined && metadata.ownerPrivateData === 'held'
   const canInvite = !ownerInvitesOnly || isOwner
   const canUseShareLinks = !ownerInvitesOnly
@@ -1311,7 +1311,7 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
         {/* Above the pages, not inside one: a link is created on the Advanced page. */}
         {pendingBuildGrant && (
           <div role="group" aria-label="Share your private data" className="shrink-0 px-4 pb-3 sm:px-6">
-            <div className="flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5">
+            <div role="alert" className="flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5">
               <div className="grid h-6 w-6 shrink-0 place-items-center text-kumo-warning">
                 <ShieldWarning size={18} weight="duotone" />
               </div>

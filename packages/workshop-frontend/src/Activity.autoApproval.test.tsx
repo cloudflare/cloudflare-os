@@ -63,10 +63,13 @@ async function mount() {
     outside = channel.changed
     rerender = () => tick(n => n + 1)
     return (
-      <Activity isOwner overseer={overseer}
-      view="auto"
-      onViewChange={() => {}}
-      autoApproval={channel} />
+      <Activity
+        isOwner
+        overseer={overseer}
+        view="auto"
+        onViewChange={() => {}}
+        autoApproval={channel}
+      />
     )
   }
 

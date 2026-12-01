@@ -156,25 +156,28 @@ async function renderProposalChat(options: {
   })
 
   await testRoot.render(
-    <ChatInterface isOwner workspaceId="workspace"
-    overseer={server.overseer as RpcStub<Overseer>}
-    selectedChatId={CHAT_ID}
-    onNavigateToChat={() => {}}
-    chatContent={options.content && {
-      chatId: CHAT_ID,
-      read: () => {
-        const content = options.content!()
-        return content && ((gadgetId, path) => requireTextContent(content.get(gadgetId)?.get(path)))
-      },
-      hasLocalEdits: options.hasLocalEdits ?? (() => false),
-    }}
-    pendingConsoleLogCount={0}
-    consoleLogPreview=""
-    consoleLogSeverity="info"
-    onConsumeConsoleLogs={() => ''}
-    onDiscardConsoleLogs={() => {}}
-    onOpenGadget={() => {}} onOpenFocus={() => {}}
-    outputOfWorkpiece={() => undefined} />,
+    <ChatInterface
+      isOwner
+      workspaceId="workspace"
+      overseer={server.overseer as RpcStub<Overseer>}
+      selectedChatId={CHAT_ID}
+      onNavigateToChat={() => {}}
+      chatContent={options.content && {
+        chatId: CHAT_ID,
+        read: () => {
+          const content = options.content!()
+          return content && ((gadgetId, path) => requireTextContent(content.get(gadgetId)?.get(path)))
+        },
+        hasLocalEdits: options.hasLocalEdits ?? (() => false),
+      }}
+      pendingConsoleLogCount={0}
+      consoleLogPreview=""
+      consoleLogSeverity="info"
+      onConsumeConsoleLogs={() => ''}
+      onDiscardConsoleLogs={() => {}}
+      onOpenGadget={() => {}} onOpenFocus={() => {}}
+      outputOfWorkpiece={() => undefined}
+    />,
   )
   await server.resolveSubscription()
   await server.resolvePendingQuery({ entries: [] })

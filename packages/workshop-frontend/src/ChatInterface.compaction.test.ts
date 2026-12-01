@@ -345,19 +345,20 @@ describe("catalog changes", () => {
 });
 
 // The reader sees what the agent was given of the owner's Memory (see AiChatMessageBody
-// "memory"): a row of its own, between the work around it, which says whether the rows above
-// already showed that memory.
+// "memory"): a row of its own, between the work around it, which says whether the memory differs
+// from the one the rows above showed.
 describe("agent memory", () => {
   const memory = (sequence: number, revision: string) => message(sequence, {
     type: "memory", bindingName: "CONTEXT", revision, instructions: "", entries: [],
   });
 
-  it("gets a row of its own, marked as a change once the rows above show the memory", () => {
+  it("gets a row of its own, marked as a change only when the rows above show another revision", () => {
+    // The second row is the same list, given whole again after a compaction.
     const entries = buildChatDisplayEntries([
-      memory(1, "a"), work(2), memory(3, "b"), work(4),
+      memory(1, "a"), work(2), memory(3, "a"), memory(4, "b"), work(5),
     ], new Map());
 
     expect(entries.map(entry => entry.type === "memory" ? entry.changed : entry.type))
-      .toEqual([false, "workRun", true, "workRun"]);
+      .toEqual([false, "workRun", false, true, "workRun"]);
   });
 });

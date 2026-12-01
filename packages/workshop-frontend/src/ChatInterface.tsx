@@ -1976,8 +1976,8 @@ export function buildChatDisplayEntries(
   messages = messages.filter(msg => msg.type !== "catalogChange");
   const result: ChatDisplayEntry[] = [];
   let lastAgentAuthorId: string | null = null;
-  // Which bindings' memories the rows so far have shown the agent holding.
-  const memoryShown = new Set<string>();
+  // The revision of each binding's memory that the rows so far have shown the agent holding.
+  const memoryShown = new Map<string, string>();
   const messageKey = (msg: AiChatMessage) =>
     answers.keys?.get(msg.sequence) ?? `msg-${msg.chatId}-${msg.sequence}`;
 
@@ -2093,9 +2093,10 @@ export function buildChatDisplayEntries(
         type: "memory",
         key: `memory-${msg.chatId}-${msg.sequence}`,
         memory: msg,
-        changed: memoryShown.has(msg.bindingName),
+        // The same revision again is the list given whole after a compaction, not a change.
+        changed: (memoryShown.get(msg.bindingName) ?? msg.revision) !== msg.revision,
       });
-      memoryShown.add(msg.bindingName);
+      memoryShown.set(msg.bindingName, msg.revision);
       i++;
       continue;
     }
