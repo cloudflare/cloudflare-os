@@ -541,8 +541,7 @@ function fallbackBindingName(base: string, isTaken: (name: string) => boolean): 
       validateBindingName(candidate);
       if (!isTaken(candidate)) return candidate;
     } catch {
-      // Invalid despite sanitization; a suffix always fixes it. (Defensive: sanitized ALL_CAPS
-      // names don't currently hit any validateBindingName rejection, which are all lowercase.)
+      // Invalid despite sanitization, or reserved; a suffix always fixes it.
     }
     candidate = `${sanitized}_${i}`;
   }
@@ -3775,8 +3774,9 @@ class OverseerImpl implements AgentHooks {
   }
 
   // AgentHooks implementation: the grep tool's scan (see scanWorkpieceForGrep).
-  grepWorkpiece(turn: WorktreeTurnAccess, workpieceId: WorkpieceId, base: string | undefined,
-                pattern: RegExp, path: string | undefined, maxChars: number): Promise<GrepScan> {
+  grepWorkpiece(turn: WorktreeTurnAccess, workpieceId: WorkpieceId | undefined,
+                base: string | undefined, pattern: RegExp, path: string | undefined,
+                maxChars: number): Promise<GrepScan> {
     return scanWorkpieceForGrep(this.gitCache, turn, workpieceId, base, path, pattern, maxChars);
   }
 
@@ -10760,6 +10760,24 @@ class OverseerImpl implements AgentHooks {
       })],
       measuredTokens: this.getChatMetaOrThrow(chatId).totalTokens ?? 0,
     };
+  }
+
+  // AgentHooks implementation: the commit a checkpoint keeps its summarized messages in (see
+  // CompactionCheckpoint.earlierMessagesCommit). The tree is `parent`'s with `files` added, so
+  // a compaction writes only the files of the messages it summarizes. Only the checkpoint names
+  // the commit. It is no worktree's head, so nothing writes to it.
+  async commitEarlierMessages(files: ReadonlyMap<string, string>, parent: string | undefined,
+                              author: AiChatAuthorInfo): Promise<string | undefined> {
+    if (files.size === 0) return parent;
+    let options = {
+      author: commitIdentityForAuthor(author),
+      message: "Store earlier chat messages",
+      timestamp: new Date(),
+    };
+    return parent === undefined
+        ? await this.gitCache.writeFilesAsCommit(files, {...options, parents: []})
+        : await this.gitCache.writeChangedFilesAsCommit(
+            files, {...options, parents: [parent], treeBase: parent});
   }
 
   // Publishes a checkpoint: stores it and points the chat at it. `runAgent` produces the checkpoint,
