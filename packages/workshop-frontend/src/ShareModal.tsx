@@ -1310,8 +1310,8 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
         )}
         {/* Above the pages, not inside one: a link is created on the Advanced page. */}
         {pendingBuildGrant && (
-          <div className="shrink-0 px-4 sm:px-6">
-            <div role="group" aria-label="Share your private data" className="mb-3 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5">
+          <div role="group" aria-label="Share your private data" className="shrink-0 px-4 pb-3 sm:px-6">
+            <div className="flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5">
               <div className="grid h-6 w-6 shrink-0 place-items-center text-kumo-warning">
                 <ShieldWarning size={18} weight="duotone" />
               </div>
@@ -1333,17 +1333,18 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
                     chats and entries you have since removed
                   </li>
                 </ul>
-                <div className="mt-1.5 -ml-2.5">
-                  <InlineConfirm
-                    label="Share it and continue"
-                    busy={disclosing}
-                    busyLabel="Sharing…"
-                    tone="brand"
-                    onConfirm={() => void handleConfirmDisclosure()}
-                    onCancel={() => setPendingBuildGrant(null)}
-                  />
-                </div>
               </div>
+            </div>
+            {/* On the dialog's own surface: the confirm's color does not read against the tint. */}
+            <div className="mt-1.5 flex justify-end">
+              <InlineConfirm
+                label="Share it and continue"
+                busy={disclosing}
+                busyLabel="Sharing…"
+                tone="brand"
+                onConfirm={() => void handleConfirmDisclosure()}
+                onCancel={() => setPendingBuildGrant(null)}
+              />
             </div>
           </div>
         )}
