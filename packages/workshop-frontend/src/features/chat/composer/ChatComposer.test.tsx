@@ -20,7 +20,7 @@ const testState = vi.hoisted(() => ({
   closeToast: vi.fn<(toastId?: string) => void>(),
   gatekeeperModalProps: undefined as undefined | {
     open: boolean;
-    onCreated: (gatekeeper: unknown) => Promise<void>;
+    onCreated: (gatekeeper: unknown, id: number, created: unknown) => Promise<void>;
     initialVendorId?: string;
     initialResourceUrl?: string;
     initialResourceUrlPattern?: string;
@@ -52,6 +52,15 @@ vi.mock("../../../CapsuleOverlay", async (importOriginal) => ({
     return null;
   },
 }));
+
+// The modal's hand-off of a connection it created, with what it pulled along with the creation.
+async function handOff(gatekeeper: {
+  getId(): Promise<number>; describe(): Promise<unknown>; getCreationSpec(): Promise<unknown>;
+}) {
+  await testState.gatekeeperModalProps!.onCreated(gatekeeper, await gatekeeper.getId(), {
+    description: await gatekeeper.describe(), creationSpec: await gatekeeper.getCreationSpec(),
+  });
+}
 
 vi.mock("../../../GatekeeperModal", () => ({
   default: (props: typeof testState.gatekeeperModalProps) => {
@@ -275,7 +284,7 @@ describe("ChatComposer", () => {
       [Symbol.dispose]: vi.fn<() => void>(),
     };
     await act(async () => {
-      await testState.gatekeeperModalProps!.onCreated(gatekeeper);
+      await handOff(gatekeeper);
       await new Promise(requestAnimationFrame);
     });
     expect(textarea.value).toContain("Project");
@@ -906,7 +915,7 @@ describe("ChatComposer", () => {
       [Symbol.dispose]: vi.fn<() => void>(),
     };
     await act(async () => {
-      await testState.gatekeeperModalProps!.onCreated(gatekeeper);
+      await handOff(gatekeeper);
       await new Promise(requestAnimationFrame);
     });
 
@@ -1001,7 +1010,7 @@ describe("ChatComposer", () => {
       [Symbol.dispose]: vi.fn<() => void>(),
     };
     await act(async () => {
-      await testState.gatekeeperModalProps!.onCreated(gatekeeper);
+      await handOff(gatekeeper);
       await new Promise(requestAnimationFrame);
     });
 

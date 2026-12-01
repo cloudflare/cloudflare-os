@@ -290,6 +290,10 @@ export const ChatComposer = ({
     scanAt: scanForResourceUrl,
   } = useComposerResources({
     createCapsuleGatekeeper,
+    removeConnection: async (id) => {
+      using connection = (await getOverseer()).getGatekeeperById(id);
+      await connection.remove();
+    },
     getDocumentSnapshot,
     commitDocumentEdit,
     capsuleTokenText: (description, vendorId) =>

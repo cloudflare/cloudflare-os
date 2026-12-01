@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { RpcStub } from "capnweb";
-import type { GatekeeperClient } from "@gadgets/workshop-shared/api";
+import type { GatekeeperClient, WorkpieceId } from "@gadgets/workshop-shared/api";
+import type { CreatedConnection } from "../../../GatekeeperModal";
 import type { ResourceDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { normalizeResourceUrl } from "../../../resourceMatching";
 import { rpcFailureDescription } from "../../../rpcErrors";
@@ -68,6 +69,11 @@ type UseComposerResourcesOptions = {
    * the attach modal on that URL, whose capsule then replaces it.
    */
   onError: (title: string, description?: string, configure?: () => void) => void;
+  /**
+   * Removes connection `id`, made in the attach modal but not attached, through the current
+   * session: the one it was made in may have been ended by the restart making it can schedule.
+   */
+  removeConnection: (id: WorkpieceId) => Promise<void>;
 };
 
 const currentResourceUrl = (
@@ -136,6 +142,7 @@ export const useComposerResources = ({
   onConnectionCreated,
   onSelectionRequest,
   onError,
+  removeConnection,
 }: UseComposerResourcesOptions) => {
   const [activeUrl, setActiveUrl] = useState<ActiveResourceUrl | null>(null);
   const [attachModal, setAttachModal] = useState<{
@@ -308,17 +315,13 @@ export const useComposerResources = ({
     setAttachModal(null);
   };
 
-  const attachCreated = async (gatekeeper: RpcStub<GatekeeperClient<any>>) => {
+  const attachCreated = async (gatekeeper: RpcStub<GatekeeperClient<any>>,
+                               gatekeeperId: WorkpieceId,
+                               { description, creationSpec }: CreatedConnection) => {
     const target = attachTargetRef.current;
     let inserted = false;
     try {
-      if (!target || attachTargetRef.current !== target) return;
-      const [gatekeeperId, description, creationSpec] = await Promise.all([
-        gatekeeper.getId(),
-        gatekeeper.describe(),
-        gatekeeper.getCreationSpec(),
-      ]);
-      if (!target || attachTargetRef.current !== target) return;
+      if (!target) return;
       const vendorId = creationSpec.type === "gatekeeper" ? creationSpec.vendorId : undefined;
       const capsule = { gatekeeperId, description, vendorId };
       const result = target.type === "url"
@@ -344,8 +347,12 @@ export const useComposerResources = ({
       if (attachTargetRef.current !== target) return;
       throw error;
     } finally {
-      if (!inserted) await removeUnusedGatekeeper(gatekeeper);
       gatekeeper[Symbol.dispose]();
+      if (!inserted) {
+        await removeConnection(gatekeeperId).catch((error: unknown) => {
+          console.error("Failed to remove unused resource connection:", error);
+        });
+      }
     }
   };
 

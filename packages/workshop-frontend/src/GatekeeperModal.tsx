@@ -19,10 +19,11 @@ import {
   AgentSpawnerConfig,
   AiChatAuthorInfo,
   GatekeeperClient,
+  GatekeeperCreationSpec,
   Overseer,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
-import { SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
+import { ResourceDescription, SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
 import { ResourceConfiguratorFrame } from '@gadgets/workshop-shared/gatekeeper'
 import { useAuthenticatedApi } from './AuthContext'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
@@ -46,6 +47,12 @@ import { openConnectWindow } from './connectHandoff'
 import { getStoredSelectedModel } from './modelSelection'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
 
+/** What a connection the modal created is, pulled with its creation (see onCreated). */
+export interface CreatedConnection {
+  description: ResourceDescription
+  creationSpec: GatekeeperCreationSpec
+}
+
 export interface GatekeeperModalProps {
   open: boolean
   onClose: () => void
@@ -55,11 +62,12 @@ export interface GatekeeperModalProps {
    */
   getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>
   /**
-   * Called after the gatekeeper is successfully created, with its id. The caller decides what to
-   * do with the stub (e.g. assign a binding name, or insert a capsule). The modal awaits this
-   * callback and shows a loading state while it runs.
+   * Called after the gatekeeper is successfully created, with its id and what it is, pulled with
+   * the creation. The caller decides what to do with the stub (e.g. assign a binding name, or
+   * insert a capsule). The modal awaits this callback and shows a loading state while it runs.
    */
-  onCreated: (gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId) => Promise<void>
+  onCreated: (gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId,
+              created: CreatedConnection) => Promise<void>
   /**
    * Workpieces offered as env entries when creating an agent spawner (see AgentSpawnerConfig.env),
    * normally the gadget the spawner is being created for plus that gadget's own bindings. All are
@@ -745,13 +753,16 @@ export default function GatekeeperModal({
     }
   }
 
-  // The id is pipelined onto the creation and pulled with it: creating a vendor connection
-  // restarts the workspace about 100 ms after it commits whenever a "build" collaborator is live,
-  // and a separate getId() round trip from a distant client arrives after that.
+  // The id, description and spec are pipelined onto the creation and pulled with it: creating a
+  // connection collaborators are verified against restarts the workspace about 100 ms after it
+  // commits whenever a "build" collaborator is live, and a separate round trip from a distant
+  // client arrives after that.
   const handOff = async (created: RpcPromise<GatekeeperClient<any>>) => {
-    const [gatekeeper, id] = await Promise.all([created, created.getId()])
+    const [gatekeeper, id, description, creationSpec] = await Promise.all([
+      created, created.getId(), created.describe(), created.getCreationSpec(),
+    ])
     try {
-      await onCreated(gatekeeper, id)
+      await onCreated(gatekeeper, id, { description, creationSpec })
     } catch (err) {
       gatekeeper[Symbol.dispose]()
       throw err

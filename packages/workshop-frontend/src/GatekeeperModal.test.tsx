@@ -513,9 +513,15 @@ describe('GatekeeperModal admin connection', () => {
   it('opens on the admin connection for its request and adds it through the overseer', async () => {
     testState.isAdmin = true
     const gatekeeper = { [Symbol.dispose]() {} }
+    const description = { title: 'Deployment admin', url: 'http://deployment-admin.local/' }
     const newAdminGatekeeper = vi.fn<() => Promise<typeof gatekeeper>>(() =>
-      Object.assign(Promise.resolve(gatekeeper), { getId: () => Promise.resolve(7) }))
-    const onCreated = vi.fn<(gk: unknown, id: number) => Promise<void>>(() => Promise.resolve())
+      Object.assign(Promise.resolve(gatekeeper), {
+        getId: () => Promise.resolve(7),
+        describe: () => Promise.resolve(description),
+        getCreationSpec: () => Promise.resolve({ type: 'admin' }),
+      }))
+    const onCreated = vi.fn<(gk: unknown, id: number, created: unknown) => Promise<void>>(
+      () => Promise.resolve())
     await renderModal({
       ownsWorkspace: true,
       initialVendorId: 'deployment-admin',
@@ -534,7 +540,9 @@ describe('GatekeeperModal admin connection', () => {
     await act(async () => create.click())
 
     expect(newAdminGatekeeper).toHaveBeenCalledTimes(1)
-    expect(onCreated).toHaveBeenCalledWith(gatekeeper, 7)
+    // What it is comes with the creation, before any restart it schedules.
+    expect(onCreated).toHaveBeenCalledWith(gatekeeper, 7,
+      { description, creationSpec: { type: 'admin' } })
   })
 })
 

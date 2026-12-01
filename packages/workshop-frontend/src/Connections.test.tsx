@@ -77,6 +77,12 @@ async function renderConnections(
 
 const isOn = () => hookSwitch(TITLE).getAttribute('aria-checked') === 'true'
 
+// What the modal pulled along with a connection it created.
+const CREATED = {
+  description: { title: 'Docs', url: 'https://example.com/doc', snippet: '', suggestedBindingName: 'DOCS', tsType: 'Docs' },
+  creationSpec: { type: 'gatekeeper' as const, vendorId: 'google', typeUrlPattern: 'https://example.com/*' },
+}
+
 it("names a hook's switch after the hook, which says whether it is on", async () => {
   await renderConnections(workspace().overseer)
 
@@ -164,7 +170,7 @@ it.each([
 
   await renderConnections(overseer, { gadget: dying, chatId: 1, onConnectionsChange })
   // Resolving is what closes the modal rather than leaving it to create a second connection.
-  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9)).resolves.toBeUndefined())
+  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9, CREATED)).resolves.toBeUndefined())
 
   // A chat switch while the old session goes down must not spend the retry on it.
   await renderConnections(overseer, { gadget: dying, chatId: 2, onConnectionsChange })
@@ -188,7 +194,7 @@ it.each([
 
   await renderConnections(overseer, { gadget: failing, chatId: 1 })
   // Rejecting keeps the modal open with the error.
-  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9)).rejects.toBe(failure))
+  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9, CREATED)).rejects.toBe(failure))
 
   await renderConnections(overseer, { gadget: reconnected, chatId: 1 })
   expect(reconnected.bindWithSuggestedName).not.toHaveBeenCalled()

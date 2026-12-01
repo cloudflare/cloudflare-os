@@ -160,7 +160,11 @@ describe('a request for the admin connection', () => {
     auth.isAdmin = true
     const gatekeeper = { getId: async () => 7, [Symbol.dispose]: () => {} }
     const newAdminGatekeeper = vi.fn<(acceptRequestId?: string) => unknown>(() =>
-      Object.assign(Promise.resolve(gatekeeper), { getId: () => Promise.resolve(7) }))
+      Object.assign(Promise.resolve(gatekeeper), {
+        getId: () => Promise.resolve(7),
+        describe: () => Promise.resolve({ title: 'Deployment admin', url: 'http://deployment-admin.local/' }),
+        getCreationSpec: () => Promise.resolve({ type: 'admin' }),
+      }))
     const acceptConnectionRequest = vi.fn<() => Promise<void>>(async () => {})
     await renderRequest(request('deployment-admin', 'Deployment admin'), true,
         { newAdminGatekeeper, acceptConnectionRequest })
