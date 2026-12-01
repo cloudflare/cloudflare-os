@@ -409,6 +409,16 @@ function applyBackend(
   // Injected rather than read from wrangler.jsonc, mirroring what manifest-lib.ts hardcodes for
   // every deployed backend (webFetch's toMarkdown conversion depends on it).
   config.ai = { binding: "WORKERS_AI" };
+  // Both Workshop UIs (workshop-app's `build:workshop-assets`), served by the backend itself, which
+  // picks the page by the cookie the `workshop-app` UI flag sets and clears
+  // (workshop-backend/src/ui-variant.ts), as internal deployments do. The worker runs first for
+  // every path so pages reach it; the router has no assets and forwards everything here.
+  config.assets = {
+    binding: "ASSETS",
+    directory: "../workshop-app/dist-workshop",
+    not_found_handling: "single-page-application",
+    run_worker_first: ["/*"],
+  };
   config.services = backendGatekeeperServices(gatekeepers, baseUrl);
   // The origin is the only value the backend needs that is safe to write down here: ADMINS and the
   // Cloudflare Access pair are uploaded as *secrets* instead, out of band, because Wrangler prints
@@ -436,20 +446,16 @@ function applyRouter(config: StagingConfig, { gatekeepers }: PreviewContext): vo
   // reached through it. See routerPreviewUrl.
   config.workers_dev = true;
   config.preview_urls = true;
-  // Both UIs, with the worker first for every path, so the router picks the page by the cookie
-  // the `workshop-app` UI flag sets and clears (serveAssets in packages/router/src/index.ts).
-  if (config.assets) {
-    config.assets.directory = "../workshop-app/dist-workshop";
-    config.assets.run_worker_first = ["/*"];
-  }
+  // No assets: every request goes on to the backend, which serves both Workshop UIs, as internal
+  // deployments do (see applyBackend).
+  delete config.assets;
   config.services = [
     { binding: "WORKSHOP_BACKEND", service: "workshop-backend" },
     ...routerGatekeeperServices(gatekeepers),
   ];
   config.previews = {
     observability: previewObservability(config),
-    // Patched with preview_ids for the backend and every gatekeeper by preview.ts. Static
-    // assets are not a `previews` key — the preview inherits the top-level `assets` stanza.
+    // Patched with preview_ids for the backend and every gatekeeper by preview.ts.
     services: structuredClone(config.services),
   };
 }

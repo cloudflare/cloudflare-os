@@ -220,9 +220,9 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-// Codegen, the frontend bundle the router serves, and each gatekeeper's SPA bundle, then both
-// Workshop UIs in the one directory the router serves (workshop-app's `build:workshop-assets`; see
-// applyRouter in staging-config.ts). Vite+ caches per task, so this is cheap on a warm tree.
+// Codegen, both Workshop UIs and each gatekeeper's SPA bundle, then the two UIs in the one
+// directory the backend serves (workshop-app's `build:workshop-assets`; see applyBackend in
+// staging-config.ts). Vite+ caches per task, so this is cheap on a warm tree.
 //
 // Whether the UI signs in through Cloudflare Access or with a password is a build-time flag
 // (workshop-frontend/src/useAuth.ts), so a preview needs the same one build-release.ts sets:
