@@ -9578,6 +9578,8 @@ class OverseerImpl implements AgentHooks {
         // (see ownerPrivateRefusal).
         await this.captureAgentMemory(
             chatId, aiModel.profile, initiator, byokRouting, controller.signal);
+        // A stop during the pass is a stop of the turn.
+        controller.signal.throwIfAborted();
         finished = true;
         turnLogger.debug("agent run finished", {
           event: "agent.run.finished", outcome: "ok",
@@ -10500,11 +10502,7 @@ class OverseerImpl implements AgentHooks {
       // its per-chat storage: deleteChat is the single cleanup point (see its comment) and
       // removes chatMeta, so a missing chatMeta means the chat is gone.
       if (this.storage.chatMeta.get(chatId)) {
-        // `context` was read before the awaits above. A capture pass runs beside this one and
-        // may have moved its place since (see captureAgentMemory), so that field is taken as
-        // stored.
-        let {memoryCapture} = this.getChatAgentContext(chatId);
-        this.storage.chatContext.put(memoryCapture ? {...context, memoryCapture} : context);
+        this.storage.chatContext.put(context);
       }
     }
 
@@ -10570,7 +10568,8 @@ class OverseerImpl implements AgentHooks {
         }
       }
       this.addChatMessages(chatId, author, [message]);
-      this.storage.chatContext.put({...context, memoryCapture: {memory: sequence, through}});
+      this.storage.chatContext.put(
+          {...context, memoryCapture: {...context.memoryCapture, memory: sequence, through}});
       if (message.entries.length > 0) this.markOwnerPrivate(chatId);
       return {...message, sequence};
     });
@@ -10610,7 +10609,8 @@ class OverseerImpl implements AgentHooks {
 
       // The person's own words: no slash command's expansion, and nobody else's message. What
       // they wrote before the agent last changed the memory is left out: the agent had it in
-      // view and saved what it chose to, and the pass would propose that a second time.
+      // view and saved what it chose to. A pass that read those messages proposed the agent's
+      // saves a second time, in three runs of three (2026-12-01).
       let messages: string[] = [];
       let count = 0;
       let through = place.through;
@@ -10618,9 +10618,11 @@ class OverseerImpl implements AgentHooks {
         prefix: chatKeyPrefix(chatId), start: chatKey(chatId, place.through + 1),
       })) {
         if (row.type === "action") {
+          // (The last pass's own proposal is no save of the agent's.)
           let action = this.storage.actions.get(row.actionId);
           if (action?.type === "action" && action.gatekeeperId === record.id &&
-              action.caller.from === "agent" && action.description.ownerPrivate) {
+              action.caller.from === "agent" && action.description.ownerPrivate &&
+              action.id !== place.proposed) {
             messages = [];
           }
         } else if (row.type === "message" && row.author.type === "user" &&
@@ -10633,18 +10635,19 @@ class OverseerImpl implements AgentHooks {
         }
       }
       if (count < MEMORY_CAPTURE_EVERY_USER_MESSAGES) return;
-      let read = () => {
+      let read = (proposed = place.proposed) => {
         let latest = this.getChatAgentContext(chatId);
         if (latest.memoryCapture && this.storage.chatMeta.get(chatId)) {
           this.storage.chatContext.put(
-              {...latest, memoryCapture: {...latest.memoryCapture, through}});
+              {...latest, memoryCapture: {...latest.memoryCapture, through, proposed}});
         }
       };
       if (messages.length === 0) return read();
 
-      // The memory may have been turned off since the chat was last given it.
+      // The memory may have been turned off since the chat was last given it. What the person
+      // wrote meanwhile is not read once it is on again.
       let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
-      if ((await facet.getAgentCatalog())?.memoryRevision === undefined) return;
+      if ((await facet.getAgentCatalog())?.memoryRevision === undefined) return read();
       let quick = await this.#getNamingQuickModel();
       if (!quick) return;
 
@@ -10676,7 +10679,9 @@ class OverseerImpl implements AgentHooks {
         try {
           await facet.proposeAgentMemory(queue, proposals);
         } catch {
-          // The messages are read all the same: asked about again, they would be billed again
+          // A turn stopped or a workspace shared meanwhile leaves the messages for a later pass.
+          if (signal.aborted || this.ownerPrivateRefusal(caller, "action") !== undefined) return;
+          // Otherwise they are read all the same: asked about again, they would be billed again
           // and refused again (by a full memory, say). The refusal may quote the memory, so it
           // is not logged.
           this.logger.warn("memory capture proposal refused", {
@@ -10690,6 +10695,7 @@ class OverseerImpl implements AgentHooks {
         if (waiting) waiting.actions = waiting.actions.filter(id => !unwritten.includes(id));
         this.addChatMessages(
             chatId, author, unwritten.map(actionId => ({type: "action", actionId})));
+        return read(queue.proposed);
       }
 
       read();
@@ -17450,10 +17456,11 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
 
 // The queue a capture pass hands the memory's gatekeeper (see OverseerImpl.captureAgentMemory),
 // which keeps the records of what was read and submitted through it, in order, for the pass to
-// write into the chat.
+// write into the chat, and which of them is the action it proposed.
 @validateRpc()
 class MemoryCaptureQueue extends ApprovalQueueImpl {
   readonly recordIds: number[] = [];
+  proposed?: number;
 
   override async authorizeObservation(description: ObservationDescription): Promise<void> {
     this.recordIds.push(
@@ -17461,8 +17468,9 @@ class MemoryCaptureQueue extends ApprovalQueueImpl {
   }
 
   override async submitAction(action: number, description: ActionDescription): Promise<void> {
-    this.recordIds.push(
-        await this.impl.submitAction(this.gatekeeperId, action, description, this.caller));
+    this.proposed =
+        await this.impl.submitAction(this.gatekeeperId, action, description, this.caller);
+    this.recordIds.push(this.proposed);
   }
 }
 

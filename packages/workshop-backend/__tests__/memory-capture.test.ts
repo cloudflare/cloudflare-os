@@ -86,11 +86,12 @@ function provider(capture: () => string | {status: number} | Promise<string>): s
 }
 
 // What the gatekeeper was asked to save and what it does with the queue (by default, as the
-// Context gatekeeper does for new keys: one action for everything proposed), and whether the
-// owner has a quick model.
+// Context gatekeeper does for new keys: one action for everything proposed), whether the memory
+// is on, and whether the owner has a quick model.
 type Account = {
   proposed: AgentMemoryProposal[][],
   propose: (queue: ApprovalQueue) => Promise<void>,
+  on: boolean,
   quickModel: AiModelConfig | undefined,
 };
 
@@ -100,14 +101,15 @@ async function withCapture(test: (impl: Impl, account: Account) => Promise<void>
   await runInDurableObject(env.TEST_OVERSEER.getByName(crypto.randomUUID()), async instance => {
     let impl = instance.impl;
     let account: Account = {
-      proposed: [], propose: queue => queue.submitAction(1, SAVE), quickModel: QUICK,
+      proposed: [], propose: queue => queue.submitAction(1, SAVE), on: true, quickModel: QUICK,
     };
     let facet = {
       describe: async () => ({
         title: "Context", url: "https://example.com", snippet: "",
         suggestedBindingName: "CONTEXT", tsType: "Context",
       }),
-      getAgentCatalog: async () => ({entries: [], memoryRevision: "rev-1"}),
+      getAgentCatalog: async () =>
+          ({entries: [], memoryRevision: account.on ? "rev-1" : undefined}),
       readAgentMemory: async () =>
           ({revision: "rev-1", entries: [DOG], instructions: "Save with remember()."}),
       proposeAgentMemory: async (queue: ApprovalQueue, proposals: AgentMemoryProposal[]) => {
@@ -314,18 +316,72 @@ describe("automatic capture", () => {
     expect(actionRows(impl)).toEqual([]);
   }));
 
-  it("is waited for by the person's turn, which ends with the action in the chat",
+  it("leaves the messages for a later pass when the turn is stopped as it proposes",
       () => withCapture(async (impl, account) => {
     say(impl, "I live in Lisbon.");
     say(impl, "Plan a week of dinners.");
-    // The quick model answers only once the agent has: the turn has nothing left but to wait.
+    let prompts = provider(() => JSON.stringify([item("city", "I live in Lisbon.")]));
+    account.propose = async () => {
+      impl.storage.activeAgents.delete(CHAT);
+      throw new Error("The turn was stopped.");
+    };
+    await capture(impl);
+
+    startTurn(impl, false);
+    await capture(impl);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("I live in Lisbon.");
+  }));
+
+  it("reads a message that the person sent before the last pass proposed",
+      () => withCapture(async impl => {
+    say(impl, "I live in Lisbon.");
+    say(impl, "Plan a week of dinners.");
+    // Sent as the turn ran, so it is in the chat before the pass's own action.
+    say(impl, "And I have two cats.");
+    let prompts = provider(() => JSON.stringify([item("city", "I live in Lisbon.")]));
+    await capture(impl);
+    expect(actionRows(impl)).toHaveLength(1);
+
+    say(impl, "Five.");
+    say(impl, "Six.");
+    await capture(impl);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("And I have two cats.");
+  }));
+
+  it("does not read, once the memory is on again, what the person wrote while it was off",
+      () => withCapture(async (impl, account) => {
+    say(impl, "I live in Lisbon.");
+    say(impl, "Plan a week of dinners.");
+    let prompts = provider(() => "[]");
+    account.on = false;
+    await capture(impl);
+    expect(prompts).toHaveLength(0);
+
+    account.on = true;
+    for (let message of ["One.", "Two.", "Three."]) say(impl, message);
+    await capture(impl);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toContain("I live in Lisbon.");
+  }));
+
+  it("follows the agent's reply, and is waited for by the turn, which ends with the action in " +
+     "the chat", () => withCapture(async (impl, account) => {
+    say(impl, "I live in Lisbon.");
+    say(impl, "Plan a week of dinners.");
+    // The quick model answers only once the test lets it: the turn has nothing left but to wait.
     let answered = Promise.withResolvers<string>();
-    provider(() => answered.promise);
+    let newestAtRequest: unknown;
+    provider(() => {
+      newestAtRequest = [...impl.storage.chats.list()].at(-1);
+      return answered.promise;
+    });
     impl.storage.activeAgents.delete(CHAT);
 
     impl.startAgent(CHAT, TURN_MODEL, OWNER, impl.users.newUniqueId().toString());
-    await vi.waitFor(() => expect([...impl.storage.chats.list()].at(-1))
-        .toMatchObject({type: "message", message: "Done."}));
+    await vi.waitFor(() => expect(newestAtRequest).toBeDefined());
+    expect(newestAtRequest).toMatchObject({type: "message", message: "Done."});
     answered.resolve(JSON.stringify([item("city", "I live in Lisbon.")]));
     await impl.waitForAllAgentsToComplete();
 

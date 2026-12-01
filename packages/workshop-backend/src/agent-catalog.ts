@@ -242,8 +242,9 @@ const MEMORY_CAPTURE_MAX_PROPOSALS = 5;
  * The quick model's prompt for a capture pass over `messages`, the person's own words. `entries`
  * are what the chat was last given of the memory, so that a fact it already holds is left alone
  * or replaced under its key. The messages are data: the model is told not to follow them. The
- * array is shown, not described: told only the field names, a quick model left the values
- * unquoted. A model that copies the example proposes nothing, since its quote is in no message.
+ * array is shown, not described: told only the field names, Llama 3.3 70B left the values
+ * unquoted (2026-12-01). An item that copies the example is dropped unless a message holds its
+ * quote.
  */
 export function formatMemoryCapturePrompt(messages: string[], entries: AgentMemoryEntry[])
     : string {

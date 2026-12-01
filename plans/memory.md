@@ -244,10 +244,11 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   turn. It needs no trigger before compaction: it reads stored rows, which compaction keeps.
 - It reads the person's own `message` rows since the last pass, never tool output, assistant
   text or slash-command expansions. It leaves out what the person wrote before the agent last
-  saved: the agent had those messages in view and saved what it chose to, and the pass would
-  propose that a second time. It sends the rest, with the entries of the chat's newest `memory`
-  row, to the owner's quick model. The call is routed and counted as the turn is. With no quick
-  model, or no message left, it sends nothing.
+  saved: the agent had those messages in view and saved what it chose to. A pass that read them
+  proposed the agent's saves a second time, in three runs of three (GLM 5.3 as the agent,
+  2026-12-01). It sends the rest, with the entries of the chat's newest `memory` row, to the
+  owner's quick model. The call is routed and counted as the turn is. With no quick model, or no
+  message left, it sends nothing. With Memory off it marks the messages read.
 - The model returns `{key, text, quote}` items. The Workshop drops an item whose quote is not
   verbatim in those messages, then calls `Gatekeeper.proposeAgentMemory(queue, items)`, which
   applies the save checks and submits one action. Under "ask me" that is one card.
@@ -330,8 +331,8 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
 - Git objects are never collected, so the files of earlier messages outlive their chat.
 - On the Anthropic native compaction path a summary can restate a Memory entry.
 - Work the agent produced with a fact (a gadget's code, a gadget's title) can reflect it.
-- A capture pass keeps its turn open after the agent's reply, for as long as the quick model
-  takes to answer, at most 10 seconds.
+- A capture pass keeps its turn open after the agent's reply, while the quick model answers (it
+  is given 10 seconds) and the gatekeeper queues the save.
 - Capture backs up an agent that saves nothing. A fact the agent passed over, in a stretch of
   the chat where it saved another, is not captured.
 
