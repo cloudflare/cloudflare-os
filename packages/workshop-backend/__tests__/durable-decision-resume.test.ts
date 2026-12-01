@@ -536,14 +536,15 @@ describe("decision handoff using the existing execution row", () => {
     }
   });
 
-  it("resumes an accepted decision after dropping the self calls queued meanwhile", async () => {
+  it("resumes an accepted decision after dropping the self calls queued meanwhile, asking their user nothing", async () => {
     const requests = inference(), s = await scenario("connection");
     await s.visit(async impl => {
       decide(impl, "connection");
       impl.storage.gatekeepers.put({id: 40, class: {} as any, creationSpec: {type: "admin"}});
       // A call recorded while the turn was finishing, which its teardown drains first.
+      // Its user cannot even be named, so nothing that asks them can run.
       impl.storage.pendingAgentCalls.put({chatId: CHAT, callId: 1, methodName: "ping", args: ["x"],
-        argsSummary: "x", initiatorUserId: s.user.id.toString(), initiatorModelId: MODEL.profile.id});
+        argsSummary: "x", initiatorUserId: "unavailable-user", initiatorModelId: MODEL.profile.id});
       impl.drainPendingAgentCalls(CHAT);
       await vi.waitFor(() => expect([...impl.storage.pendingAgentCalls.list()]).toEqual([]));
       await impl.waitForAllAgentsToComplete();

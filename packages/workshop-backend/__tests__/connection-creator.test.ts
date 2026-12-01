@@ -286,6 +286,17 @@ describe("the admin connection", () => {
     expect([...impl.storage.gatekeepers.list()]).toEqual([]);
   }));
 
+  it("answers its own request only: another connection cannot accept it", () =>
+      withClient(OWNER_USER_ID, async (impl, client) => {
+    admins(impl, OWNER.id);
+    let requestId = requestIt(impl);
+    let other = await impl.addGatekeeper({} as any, CONNECTION_SPEC, OWNER_USER_ID);
+    await expect(client.acceptConnectionRequest(requestId, { gatekeeperId: await other.getId() }))
+        .rejects.toThrow("A request for the admin connection can only be accepted with it.");
+
+    expect(requestOf(impl, requestId)).toMatchObject({ state: "pending" });
+  }));
+
   it("is removed again when its request is settled while it is made", () =>
       withClient(OWNER_USER_ID, async (impl, client) => {
     admins(impl, OWNER.id);

@@ -9729,12 +9729,35 @@ class OverseerImpl implements AgentHooks {
     return drain;
   }
 
+  // Drops chat `chatId`'s queued calls when it takes none through its `self` (see
+  // #refusesSelfCalls()), arguments and all, from local state alone, and runs the resume check
+  // the drain stood in for (see #finishAgentTurn()), which a decision made meanwhile is owed and
+  // which defers itself if a restart is pending. Whether it dropped them; false, leaving them for
+  // a later drain, while a turn runs or a message is being prepared. The drop is told under
+  // `author`, else under the agent whose turn waits on a decision, as a turn's errors are.
+  #dropRefusedSelfCalls(chatId: number, author?: AiChatAuthorInfo): boolean {
+    if (!this.#refusesSelfCalls(chatId)) return false;
+    let meta = this.storage.chatMeta.get(chatId);
+    if (!meta || meta.activeAgent || this.isPreparingChatMessage(chatId)) return false;
+    let dropped = Array.from(this.storage.pendingAgentCalls.list({prefix: chatKeyPrefix(chatId)}));
+    for (let call of dropped) this.storage.pendingAgentCalls.deleteRecord(call);
+    let teller = author ?? this.#decisionWait(chatId)?.agent;
+    if (dropped.length > 0 && teller) {
+      this.postAgentErrorMessage(chatId, teller, `${dropped.length} call(s) through \`self\` ` +
+          "were dropped: the workspace now holds the admin connection, and its chats take none.");
+    }
+    this.resumeAgentAfterDecision(chatId);
+    return true;
+  }
+
   async #drainPendingAgentCalls(chatId: number): Promise<void> {
     let author: AiChatAuthorInfo | undefined;
     try {
       let [first] = Array.from(this.storage.pendingAgentCalls.list(
           {prefix: chatKeyPrefix(chatId), limit: 1}));
       if (!first) return;
+      // Before the calls' user is asked for anything, which may be unavailable.
+      if (this.#dropRefusedSelfCalls(chatId)) return;
 
       // Resolve the model and profile from the initiator of the first call, so if several calls
       // are delivered in one turn it is charged to that one. A model that can't be resolved
@@ -9766,18 +9789,8 @@ class OverseerImpl implements AgentHooks {
       if (!meta) return;  // deleted meanwhile; deleteChat removed the calls too
       if (meta.activeAgent) return;
 
-      // Calls recorded before the workspace gained the admin connection are dropped, arguments
-      // and all, rather than reaching the history (see #refusesSelfCalls()).
-      if (this.#refusesSelfCalls(chatId)) {
-        let dropped = Array.from(this.storage.pendingAgentCalls.list({prefix: chatKeyPrefix(chatId)}));
-        for (let call of dropped) this.storage.pendingAgentCalls.deleteRecord(call);
-        this.postAgentErrorMessage(chatId, author, `${dropped.length} call(s) through \`self\` ` +
-            "were dropped: the workspace now holds the admin connection, and its chats take none.");
-        // The drain ran in place of the turn's resumption (see #finishAgentTurn()), which a
-        // decision made meanwhile is still owed; it defers itself if a restart is pending.
-        this.resumeAgentAfterDecision(chatId);
-        return;
-      }
+      // Again, for a connection added while the user was asked.
+      if (this.#dropRefusedSelfCalls(chatId, author)) return;
 
       // Move every recorded call into the chat log. No awaits from here to the turn start, so a
       // crash cannot leave a call half-delivered, and a call recorded after this point waits for
@@ -14900,6 +14913,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let msg = this.#findConnectionRequest(requestId);
     if (msg.state !== "pending") {
       throw new Error(`Connection request is not pending: ${requestId}`);
+    }
+    // A request for the admin connection is answered by nothing else, which would mark it
+    // Connected without the binding the agent asked for.
+    if (msg.vendorId === ADMIN_CONNECTION_ID &&
+        this.impl.storage.gatekeepers.get(gatekeeperId)?.creationSpec?.type !== "admin") {
+      throw new Error("A request for the admin connection can only be accepted with it.");
     }
     this.impl.assertAdminConnectionAllowed(msg.chatId, gatekeeperId);
     if (approver && !this.impl.storage.activeAgents.get(msg.chatId)) {
