@@ -96,6 +96,8 @@ export const CollectionPane = ({ collectionId, tab, onTabChange, onOpenSkill, sk
 
   const { permissions } = collection
   const editable = permissions.canEdit
+  // Skills are added here to one the user may edit, but for one kept in Git, which is changed through Git.
+  const addable = editable && !collection.inGit
   const access = collectionAccess(collection)
   const role = collection.source.kind === 'shared' && collection.role ? ROLE_LABELS[collection.role] : undefined
   const shown = list.order.arrange(list.narrow(skills), ENOUGH.list).flatMap(({ entries }) => entries)
@@ -188,7 +190,7 @@ export const CollectionPane = ({ collectionId, tab, onTabChange, onOpenSkill, sk
                   noun="skills"
                   search={search}
                   order={order}
-                  action={editable
+                  action={addable
                     ? (
                         <DropdownMenu label="Add skill" caret triggerVariant="primary" align="end" inPlace>
                           <DropdownMenu.Item icon={PencilSimpleIcon} onSelect={() => setWriting(true)}>Write a skill</DropdownMenu.Item>
@@ -209,8 +211,8 @@ export const CollectionPane = ({ collectionId, tab, onTabChange, onOpenSkill, sk
                 tinted
                 icon={StackIcon}
                 title="No skills in it yet"
-                description={editable ? 'The skills added here are shared with whoever has this collection.' : 'The skills its owner adds show here.'}
-                actions={editable
+                description={addable ? 'The skills added here are shared with whoever has this collection.' : collection.inGit ? 'Its skills are added through Git.' : 'The skills its owner adds show here.'}
+                actions={addable
                   ? [
                       { label: 'Write a skill', icon: PencilSimpleIcon, variant: 'primary', onClick: () => setWriting(true) },
                       { label: 'Upload files', icon: UploadSimpleIcon, onClick: () => filesRef.current?.click() },

@@ -136,9 +136,9 @@ export const SkillLibrary = ({ onOpenSkill, skillHref }: SkillLibraryProps) => {
       <AddSkillDialog
         open={writing}
         onOpenChange={setWriting}
-        // Their own, which they can write in; their first (My skills) first.
+        // Their own, which they can write in, but for those kept in Git; their first (My skills) first.
         collections={state.status === 'ready'
-          ? state.collections.filter(({ source }) => source.kind === 'mine').toSorted((a, b) => Number(b.untagged) - Number(a.untagged)).map(({ id, title }) => ({ id, title }))
+          ? state.collections.filter(({ source, inGit }) => source.kind === 'mine' && !inGit).toSorted((a, b) => Number(b.untagged) - Number(a.untagged)).map(({ id, title }) => ({ id, title }))
           : []}
         onAdd={async (skill) => {
           const id = await skillStore.add(skill)

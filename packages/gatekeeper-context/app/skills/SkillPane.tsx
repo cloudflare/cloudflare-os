@@ -152,9 +152,11 @@ export const SkillPane = ({ skillId, tab, onTabChange, file: showingPath, onOpen
     )
   }
 
-  const mine = skill.source.kind === 'mine'
-  // Changed by whoever may edit its collection: theirs, or one shared with them to edit.
+  // Changed by whoever may edit its collection: theirs, or one shared with them to edit, but for
+  // one kept in Git, which is changed through Git.
   const { editable } = skill
+  // Filed under another of the user's own collections by moving it, which takes writing it here.
+  const movable = skill.source.kind === 'mine' && editable
   const collection = skillStore.collection(skill.collectionId)
   // None until they have been read, which the tabs that list them say.
   const skillFiles = skill.files ?? []
@@ -362,9 +364,9 @@ export const SkillPane = ({ skillId, tab, onTabChange, file: showingPath, onOpen
             )}
           </Tabs.Panel>
           <Tabs.Panel value="settings" className="flex flex-col gap-12">
-            {(mine || onOpenCollection) && (
+            {(movable || onOpenCollection) && (
               <SettingsGroup title="Skill details">
-                {mine && (
+                {movable && (
                   <SettingField
                     title="Collection"
                     description="The collection it’s kept in. Another name moves it there, making that collection if you have none by it."

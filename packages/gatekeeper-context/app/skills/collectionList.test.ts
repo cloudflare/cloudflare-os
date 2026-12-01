@@ -10,6 +10,7 @@ const collection = (rest: Partial<SkillCollection> = {}): SkillCollection => ({
   role: 'owner',
   shared: false,
   permissions: { canEdit: true, canShare: true, canManageOwners: true, canDelete: true },
+  inGit: false,
   untagged: false,
   skillCount: 0,
   updated: new Date(2026, 10, 17),

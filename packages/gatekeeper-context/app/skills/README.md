@@ -29,16 +29,22 @@ app's `ContextApi`. Every collection the user can read is listed in one call
 (`listSkillCollections`), each with its documents, the user's permissions and the owner who shared
 it; its skills are flat, the collection as the tag, but for the user's own first one (`My skills`),
 which is no tag. A skill is a `SKILL.md` the Context Library names (`skillName`), with the files in
-its folder, but for those of a skill in a folder within it. A `SKILL.md` whose frontmatter does not
-parse is listed all the same, named after its folder, with why the Context Library says it is not a
-skill (`skillError`), so that it can be put right on its page.
+its folder, but for those of a skill in a folder within it (`skillFilesOf`, which the Context Library
+goes by too where it moves or deletes a skill). A `SKILL.md` whose frontmatter does not parse is
+listed all the same, as a skill of its own, named after its folder, with why the Context Library
+says it is not a skill (`skillError`), so that it can be put right on its page. A collection kept in
+Git (`contentSource`) is changed only through Git, so its skills are read only here, and none is
+added to or moved into it, whatever the user's permissions.
 
 Changing a skill's collection moves it, files and all, to the top of the user's collection of that
-name, made for it where there is none: one call (`moveContextSkillToCollection`) copies its files,
-descriptions included, into the other collection at once and then deletes it here; repeating a move
-that failed between the two completes it, and the collection made for it stays if the move fails. A
-rename moves it to a folder of the new name (`renameContextSkill`). A skill's files are read once it
-is opened, a few at a time, as the Workshop refuses an app's calls past 128 waiting at once.
+name, made for it where there is none, and refused where two of theirs are called that, before
+anything is copied: one call (`moveContextSkillToCollection`) copies its files, descriptions
+included, into the other collection, a few at a time, lists them there all at once, and then
+deletes the skill here, unless it was changed in the meantime, which leaves it here and says so;
+repeating a move that failed between the two completes it, and the collection made for it stays if
+the move fails. A rename moves it to a folder of the new name (`renameContextSkill`). A skill's
+files are read once it is opened, a few at a time, as the Workshop refuses an app's calls past 128
+waiting at once.
 Auto-use is not kept anywhere, so it lasts the visit, as does the title a skill was given
 here while its name is still made from it. The app is not told the user's name, so their own skills
 are drawn as "You".

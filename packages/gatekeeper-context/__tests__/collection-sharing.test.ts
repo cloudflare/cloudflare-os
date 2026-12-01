@@ -814,11 +814,11 @@ async function putSkill(collectionId: string, directory = "weekly") {
   });
 }
 
-/** Every document of a collection as stored, by key, but for when it was written. */
+/** Every document of a collection as stored, by key, but for when it was written and which write it is. */
 async function storedDocuments(collectionId: string) {
   return runInDurableObject(collection(collectionId), (_instance, state) =>
-    [...state.storage.kv.list<{ lastUpdated: Date }>({ prefix: "documents:" })]
-      .map(([key, { lastUpdated: _lastUpdated, ...record }]) => ({ key, ...record })));
+    [...state.storage.kv.list<{ lastUpdated: Date; revision?: string }>({ prefix: "documents:" })]
+      .map(([key, { lastUpdated: _lastUpdated, revision: _revision, ...record }]) => ({ key, ...record })));
 }
 
 async function documentCount(collectionId: string) {
@@ -858,6 +858,7 @@ describe("listSkillCollections", () => {
         documents: await alice.listContextDocuments(entry.id),
         permissions: await alice.getContextCollectionPermissions(entry.id),
         ...(owner ? { owner } : {}),
+        contentSource: (await alice.getContextCollectionMetadata(entry.id))!.content.source,
       };
     }));
 
@@ -981,13 +982,13 @@ describe("moveContextSkillToCollection", () => {
     await collection(from).share("bob", [{ accountId: "alice", displayName: "Alice" }], "editor");
     let to = await createCollection("alice");
     let destination = collection(to);
-    let importSkill: ContextCollectionDurableObject["importContextSkill"];
+    let commitImport: ContextCollectionDurableObject["commitContextSkillImport"];
     await runInDurableObject(destination, (target: ContextCollectionDurableObject) => {
       let prototype = Object.getPrototypeOf(target);
-      importSkill = prototype.importContextSkill;
-      prototype.importContextSkill = async function (
-          this: ContextCollectionDurableObject, ...args: Parameters<typeof importSkill>) {
-        let result = await importSkill.apply(this, args);
+      commitImport = prototype.commitContextSkillImport;
+      prototype.commitContextSkillImport = async function (
+          this: ContextCollectionDurableObject, ...args: Parameters<typeof commitImport>) {
+        let result = await commitImport.apply(this, args);
         if (this === target) await collection(from).setMemberRole("bob", "alice", "viewer");
         return result;
       };
@@ -997,7 +998,7 @@ describe("moveContextSkillToCollection", () => {
         .rejects.toThrow("Collection not found or you don't have access.");
     } finally {
       await runInDurableObject(destination, (target: ContextCollectionDurableObject) => {
-        Object.getPrototypeOf(target).importContextSkill = importSkill;
+        Object.getPrototypeOf(target).commitContextSkillImport = commitImport;
       });
     }
     expect(await storedDocuments(from)).toHaveLength(3);
@@ -1042,6 +1043,164 @@ describe("moveContextSkillToCollection", () => {
     ]);
     expect((await storedDocuments(from)).map(doc => doc.key).toSorted()).toEqual([
       "documents:weekly/internal/SKILL.md", "documents:weekly/internal/notes.md",
+    ]);
+  });
+
+  it("leaves the source as it was when the skill is changed after its copy landed", async () => {
+    let from = await createCollection("alice");
+    let to = await createCollection("alice");
+    await putSkill(from);
+    let destination = collection(to);
+    let commitImport: ContextCollectionDurableObject["commitContextSkillImport"];
+    await runInDurableObject(destination, (target: ContextCollectionDurableObject) => {
+      let prototype = Object.getPrototypeOf(target);
+      commitImport = prototype.commitContextSkillImport;
+      prototype.commitContextSkillImport = async function (
+          this: ContextCollectionDurableObject, ...args: Parameters<typeof commitImport>) {
+        let result = await commitImport.apply(this, args);
+        // Saved in the source as the move goes on to delete it there.
+        if (this === target) {
+          await collection(from).putContextDocument("weekly/notes.md", {
+            description: "Notes on the numbers.", body: "Start with costs.",
+          });
+        }
+        return result;
+      };
+    });
+    try {
+      await expect(api("alice", []).moveContextSkillToCollection(from, "weekly/SKILL.md", to, ""))
+        .rejects.toThrow("The skill changed while it was being moved (weekly/notes.md)");
+    } finally {
+      await runInDurableObject(destination, (target: ContextCollectionDurableObject) => {
+        Object.getPrototypeOf(target).commitContextSkillImport = commitImport;
+      });
+    }
+    expect((await storedDocuments(from)).map(doc => doc.key).toSorted()).toEqual([
+      "documents:weekly/SKILL.md", "documents:weekly/logo.png", "documents:weekly/notes.md",
+    ]);
+    expect((await collection(from).getContextDocument("weekly/notes.md"))?.body).toBe("Start with costs.");
+    expect(await documentCount(from)).toBe(3);
+    expect((await collection(to).getContextDocument("weekly/notes.md"))?.body).toBe("Start with revenue.");
+  });
+
+  it("refuses a move when a file is added to the skill after its copy landed", async () => {
+    let from = await createCollection("alice");
+    let to = await createCollection("alice");
+    await putSkill(from);
+    let destination = collection(to);
+    let commitImport: ContextCollectionDurableObject["commitContextSkillImport"];
+    await runInDurableObject(destination, (target: ContextCollectionDurableObject) => {
+      let prototype = Object.getPrototypeOf(target);
+      commitImport = prototype.commitContextSkillImport;
+      prototype.commitContextSkillImport = async function (
+          this: ContextCollectionDurableObject, ...args: Parameters<typeof commitImport>) {
+        let result = await commitImport.apply(this, args);
+        if (this === target) {
+          await collection(from).putContextDocument("weekly/later.md", { description: "", body: "Later." });
+        }
+        return result;
+      };
+    });
+    try {
+      await expect(api("alice", []).moveContextSkillToCollection(from, "weekly/SKILL.md", to, ""))
+        .rejects.toThrow("The skill changed while it was being moved (weekly/later.md)");
+    } finally {
+      await runInDurableObject(destination, (target: ContextCollectionDurableObject) => {
+        Object.getPrototypeOf(target).commitContextSkillImport = commitImport;
+      });
+    }
+    expect(await documentCount(from)).toBe(4);
+  });
+
+  it("moves a skill of more than one call can carry a few files at a time, listing none until all have arrived", async () => {
+    let from = await createCollection("alice");
+    let to = await createCollection("alice");
+    let source = collection(from);
+    await source.createContextSkill("big/SKILL.md", { description: "", body: manifest("big") });
+    // 20 files of nearly the most one can hold: more than the 32 MiB of one Durable Object call.
+    let files = Array.from({ length: 20 }, (_, i) => `big/part-${String(i).padStart(2, "0")}.txt`);
+    for (let [i, path] of files.entries()) {
+      await source.putContextDocument(path, { description: "", body: String(i % 10).repeat(1_790_000) });
+    }
+    let destination = collection(to);
+    let listedWhileStaging: number[] = [];
+    let stageImport: ContextCollectionDurableObject["stageContextSkillImport"];
+    await runInDurableObject(destination, (target: ContextCollectionDurableObject) => {
+      let prototype = Object.getPrototypeOf(target);
+      stageImport = prototype.stageContextSkillImport;
+      prototype.stageContextSkillImport = async function (
+          this: ContextCollectionDurableObject, ...args: Parameters<typeof stageImport>) {
+        let result = stageImport.apply(this, args);
+        if (this === target) listedWhileStaging.push((await this.listContextDocuments()).length);
+        return result;
+      };
+    });
+    try {
+      expect(await api("alice", []).moveContextSkillToCollection(from, "big/SKILL.md", to, ""))
+        .toBe("big/SKILL.md");
+    } finally {
+      await runInDurableObject(destination, (target: ContextCollectionDurableObject) => {
+        Object.getPrototypeOf(target).stageContextSkillImport = stageImport;
+      });
+    }
+    expect(listedWhileStaging.length).toBeGreaterThan(1);
+    expect(listedWhileStaging.every(count => count === 0)).toBe(true);
+    expect([await documentCount(from), await documentCount(to)]).toEqual([0, 21]);
+    expect((await collection(to).getContextDocument("big/part-19.txt"))?.body).toBe("9".repeat(1_790_000));
+    // The staged copies went with the commit.
+    expect(await runInDurableObject(destination, (_instance, state) =>
+      [...state.storage.kv.list({ prefix: "skillImport" })].length)).toBe(0);
+  });
+
+  it("leaves an invalid skill nested in the moved one at the source", async () => {
+    let from = await createCollection("alice");
+    let to = await createCollection("alice");
+    await putSkill(from);
+    await collection(from).putContextDocument("weekly/draft/SKILL.md", { description: "", body: "No frontmatter." });
+    await collection(from).putContextDocument("weekly/draft/notes.md", { description: "", body: "Draft." });
+
+    await api("alice", []).moveContextSkillToCollection(from, "weekly/SKILL.md", to, "");
+
+    expect((await storedDocuments(to)).map(doc => doc.key).toSorted()).toEqual([
+      "documents:weekly/SKILL.md", "documents:weekly/logo.png", "documents:weekly/notes.md",
+    ]);
+    expect((await storedDocuments(from)).map(doc => doc.key).toSorted()).toEqual([
+      "documents:weekly/draft/SKILL.md", "documents:weekly/draft/notes.md",
+    ]);
+  });
+});
+
+describe("deleteContextSkill", () => {
+  it("deletes the skill's own files, keeping a valid and an invalid skill nested in it", async () => {
+    let id = await createCollection("alice");
+    let skills = collection(id);
+    await putSkill(id);
+    await skills.putContextDocument("weekly/internal/SKILL.md", { description: "", body: manifest("internal") });
+    await skills.putContextDocument("weekly/internal/notes.md", { description: "", body: "Inner." });
+    await skills.putContextDocument("weekly/draft/SKILL.md", { description: "", body: "No frontmatter." });
+    await skills.putContextDocument("weekly/draft/notes.md", { description: "", body: "Draft." });
+
+    await api("alice", []).deleteContextSkill(id, "weekly/SKILL.md");
+
+    expect((await storedDocuments(id)).map(doc => doc.key).toSorted()).toEqual([
+      "documents:weekly/draft/SKILL.md", "documents:weekly/draft/notes.md",
+      "documents:weekly/internal/SKILL.md", "documents:weekly/internal/notes.md",
+    ]);
+    expect(await documentCount(id)).toBe(4);
+  });
+
+  it("deletes a top-level skill with its supporting files, keeping the skills within it", async () => {
+    let id = await createCollection("alice");
+    let skills = collection(id);
+    await skills.createContextSkill("SKILL.md", { description: "", body: manifest("weekly") });
+    await skills.putContextDocument("reference.md", { description: "", body: "Ref." });
+    await skills.putContextDocument("other/SKILL.md", { description: "", body: manifest("other") });
+    await skills.putContextDocument("other/notes.md", { description: "", body: "Other." });
+
+    await api("alice", []).deleteContextSkill(id, "SKILL.md");
+
+    expect((await storedDocuments(id)).map(doc => doc.key).toSorted()).toEqual([
+      "documents:other/SKILL.md", "documents:other/notes.md",
     ]);
   });
 });

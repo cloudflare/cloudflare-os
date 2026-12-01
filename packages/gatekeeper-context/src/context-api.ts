@@ -23,6 +23,27 @@ import { obsContext } from "./observability.js";
 
 const NOT_FOUND = "Collection not found or you don't have access.";
 
+// The most of a skill's files a move sends in one Durable Object call, well under the 32 MiB a
+// call can carry; a file is at most MAX_DOCUMENT_BODY_BYTES, so each fits in one.
+const SKILL_MOVE_CHUNK_BYTES = 8 * 1024 * 1024;
+
+// `files` in order, a run at a time of at most `budget` bytes in all, but for a larger file alone.
+function chunksOf<T extends { size: number }>(files: T[], budget: number): T[][] {
+  let chunks: T[][] = [];
+  let bytes = 0;
+  for (let file of files) {
+    let last = chunks.at(-1);
+    if (last && bytes + file.size <= budget) {
+      last.push(file);
+      bytes += file.size;
+    } else {
+      chunks.push([file]);
+      bytes = file.size;
+    }
+  }
+  return chunks;
+}
+
 const logger = obsContext.createLogger({
   component: "gatekeeper.context", vendorId: VENDOR_ID,
 });
@@ -251,12 +272,18 @@ export class ContextApiImpl extends RpcTarget implements ContextApi {
     }
     // Each step checks the caller's grant where it reads or writes, as one may be revoked mid-move.
     let source = this.#collection(fromCollectionId);
+    let destination = this.#collection(toCollectionId);
     let skill = await source.exportContextSkill(this.accountId, this.isAdmin, manifestPath);
-    let movedPath = await this.#collection(toCollectionId)
-      .importContextSkill(this.accountId, this.isAdmin, directoryPath, skill);
-    let folder = manifestPath.slice(0, -"SKILL.md".length);
-    await source.deleteMovedContextSkill(
-      this.accountId, this.isAdmin, skill.records.map(record => folder + record.path));
+    // The files are sent a few at a time, as all of them could be more than one call can carry, and
+    // the destination lists none of them until it has every one.
+    let importId = crypto.randomUUID();
+    for (let files of chunksOf(skill.files, SKILL_MOVE_CHUNK_BYTES)) {
+      let records = await source.readContextSkillFiles(this.accountId, this.isAdmin, manifestPath, files);
+      await destination.stageContextSkillImport(this.accountId, this.isAdmin, importId, records);
+    }
+    let movedPath = await destination.commitContextSkillImport(
+      this.accountId, this.isAdmin, importId, directoryPath, skill.name, skill.files.map(file => file.path));
+    await source.deleteMovedContextSkill(this.accountId, this.isAdmin, manifestPath, skill.files);
     return movedPath;
   }
 

@@ -8,7 +8,7 @@ import type {
   ContextSkillCollection,
   EnabledCollectionInfo,
 } from '../../src/context-types'
-import { skillFilesOf } from '../../src/context-types'
+import { isSkillManifestDocument, skillFilesOf } from '../../src/context-types'
 import { MANIFEST, type SkillFile } from './skillFiles'
 import { humanizeSkillName, isValidSkillName, skillNameFromTitle } from './skillName'
 import { readSkillUploadSource, writeSkillUploadMetadata, type SkillUploadCandidate } from './skillUpload'
@@ -28,7 +28,7 @@ export type Skill = {
   tag?: string
   /** The collection it is kept in (`SkillCollection.id`). */
   collectionId: string
-  /** The user may change it: its collection is theirs, or was shared with them to edit. */
+  /** The user may change it: its collection is theirs, or was shared with them to edit, and is not kept in Git (`SkillCollection.inGit`). */
   editable: boolean
   /** Whose it is: the user's own, somebody's who shared it with them, or the deployment's, for everyone. */
   source: { kind: 'mine' } | { kind: 'shared'; by: string } | { kind: 'organization' }
@@ -64,6 +64,11 @@ export type SkillCollection = {
   shared: boolean
   /** What the user may do with it, as the Context Library says. */
   permissions: ContextCollectionPermissions
+  /**
+   * Its documents are kept in Git, and changed only by pushing to it: nothing in it is written
+   * here, so its skills are read only, whatever the user may do with it otherwise.
+   */
+  inGit: boolean
   /** It is the user's own first one, whose skills have no tag. */
   untagged: boolean
   /** How many skills are in it. */
@@ -166,7 +171,10 @@ const placeOf = (id: string) => {
 
 const parentOf = (folder: string) => folder.replace(/[^/]+\/$/, '')
 
-/** A collection of the user's own, which they may write to. */
+/** A collection as the store knows it: as listed, with where its documents are changed. */
+type KnownCollection = EnabledCollectionInfo & Pick<ContextSkillCollection, 'contentSource'>
+
+/** A collection of the user's own, which they may write to, unless it is kept in Git. */
 const isOwn = (info: EnabledCollectionInfo) => info.source === 'private' && info.membership?.role === 'owner'
 
 /** Whose a collection is: the user's own, somebody's who shared it with them (by the name they had then), or the organization's. */
@@ -176,14 +184,15 @@ const sourceOf = (info: EnabledCollectionInfo, by: string | undefined): Skill['s
 /** The user's own collection that their untagged skills are in. */
 const isUntagged = (info: EnabledCollectionInfo) => isOwn(info) && info.title === UNTAGGED
 
-const collectionOf = (info: EnabledCollectionInfo, by: string | undefined, permissions: ContextCollectionPermissions, skillCount: number): SkillCollection => ({
+const collectionOf = (info: ContextSkillCollection, by: string | undefined, skillCount: number): SkillCollection => ({
   id: info.id,
   title: info.title,
   description: info.description,
   source: sourceOf(info, by),
   role: info.membership?.role,
   shared: info.membership?.shared ?? false,
-  permissions,
+  permissions: info.permissions,
+  inGit: info.contentSource === 'git',
   untagged: isUntagged(info),
   skillCount,
   updated: new Date(info.lastUpdated),
@@ -196,16 +205,13 @@ export const collectionOrder = (a: SkillCollection, b: SkillCollection) =>
   RANK[a.source.kind] - RANK[b.source.kind] || Number(b.untagged) - Number(a.untagged) || a.title.localeCompare(b.title)
 
 /**
- * The skills a collection's documents make, each with the paths of its files, within its folder: a
- * `SKILL.md` the Context Library names, and one it says is not right (`skillError`), to be put right.
+ * The skills a collection's documents make, each with the paths of its files, within its folder:
+ * every `SKILL.md` the Context Library reads as one, which names it, or says it is not right
+ * (`skillError`), to be put right. Each one is a skill of its own, whose folder is not its
+ * parent's, as the Context Library has them where it moves or deletes a skill (`skillFilesOf`).
  */
-const skillsIn = (documents: ContextDocumentSummary[]) => {
-  const manifests = documents.filter(({ path, skillName, skillError }) =>
-    (path === MANIFEST || path.endsWith(`/${MANIFEST}`)) && (skillName !== undefined || skillError !== undefined))
-  const manifestPaths = manifests.map(({ path }) => path)
-  // A skill in a folder of its own within another has its files to itself.
-  return manifests.map((manifest) => ({ manifest, folder: manifest.path.slice(0, -MANIFEST.length), files: skillFilesOf(manifest.path, manifestPaths, documents) }))
-}
+const skillsIn = (documents: ContextDocumentSummary[]) =>
+  documents.filter(isSkillManifestDocument).map((manifest) => ({ manifest, folder: manifest.path.slice(0, -MANIFEST.length), files: skillFilesOf(manifest.path, documents) }))
 
 /** The name a skill goes by: what its `SKILL.md` says, or where that does not parse, its folder's. */
 const metadataNameOf = (manifest: ContextDocumentSummary) =>
@@ -229,7 +235,7 @@ export class SkillStore {
   #state: SkillsState = LOADING
   readonly #listeners = new Set<() => void>()
   readonly #backend: SkillsBackend
-  #collections: EnabledCollectionInfo[] = []
+  #collections: KnownCollection[] = []
   #run = 0
   // What is known here that the Context Library does not say: the files read of each skill, the
   // title each was given, and whether it may be loaded on its own, by its id.
@@ -276,8 +282,8 @@ export class SkillStore {
       if (run !== this.#run) return
       const read = listed.map((info) => {
         const by = sharedBy(info)
-        const skills = skillsIn(info.documents).map(({ manifest }) => this.#skillOf(info, manifest, by, info.permissions.canEdit))
-        return { skills, collection: collectionOf(info, by, info.permissions, skills.length) }
+        const skills = skillsIn(info.documents).map(({ manifest }) => this.#skillOf(info, manifest, by, info.permissions.canEdit && info.contentSource !== 'git'))
+        return { skills, collection: collectionOf(info, by, skills.length) }
       })
       this.#collections = listed
       this.#publish({
@@ -395,12 +401,18 @@ export class SkillStore {
 
   /**
    * Files a skill under `tag`, or under nothing, which moves it, files and all, to the user's
-   * collection of that name, made for it where they have none. Gives its id from then on.
+   * collection of that name, made for it where they have none. Refused, before anything is
+   * copied, where more than one of the user's own is called that, as which was meant can't be
+   * told, and where the one called that is kept in Git. Gives its id from then on.
    */
   async setTag(id: string, tag: string | undefined): Promise<string> {
     const place = this.#place(id)
-    const into = await this.#collectionFor(tag?.trim() || undefined)
-    if (into === place.collectionId) return id
+    const title = tag?.trim() || undefined
+    const named = this.#collections.filter((info) => isOwn(info) && info.title === (title ?? UNTAGGED))
+    if (named.some((info) => info.id === place.collectionId)) return id
+    if (named.length > 1) throw new Error(`You have ${named.length} collections called “${title ?? UNTAGGED}”. Rename one of them first, so that it’s clear which one the skill goes in.`)
+    if (named[0]?.contentSource === 'git') throw new Error(`“${title ?? UNTAGGED}” is kept in Git, so skills are put in it through Git.`)
+    const into = await this.#collectionFor(title)
     // Into the other collection's top: it may have none of the folders this one is in.
     const path = await this.#backend.moveContextSkillToCollection(place.collectionId, place.path, into, '')
     const moved = `${into}/${path}`
@@ -563,13 +575,13 @@ export class SkillStore {
     return place
   }
 
-  /** The user's own collection that `tag` names, or for none, the one untagged skills are in; made for it where there is none. */
+  /** The user's own collection that `tag` names, or for none, the one untagged skills are in, which is not kept in Git; made for it where there is none. */
   async #collectionFor(tag: string | undefined) {
     const title = tag ?? UNTAGGED
-    const own = this.#collections.find((info) => isOwn(info) && info.title === title)
+    const own = this.#collections.find((info) => isOwn(info) && info.title === title && info.contentSource !== 'git')
     if (own) return own.id
     const made = await this.#backend.createContextCollection(title, tag === undefined ? 'Skills I wrote for the assistant.' : '', 'private')
-    this.#collections = [...this.#collections, { id: made.id, title, description: made.description, source: 'private', lastUpdated: made.lastUpdated, membership: { role: 'owner', shared: false } }]
+    this.#collections = [...this.#collections, { id: made.id, title, description: made.description, source: 'private', lastUpdated: made.lastUpdated, membership: { role: 'owner', shared: false }, contentSource: 'web' }]
     return made.id
   }
 

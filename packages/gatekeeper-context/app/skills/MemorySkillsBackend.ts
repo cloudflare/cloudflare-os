@@ -13,8 +13,9 @@ import { isValidSkillName } from './skillName'
 import { readSkillUploadSource } from './skillUpload'
 import type { SkillsBackend } from './SkillStore'
 
-// Kept as the real one keeps them, with why a `SKILL.md` is not a skill, which its listing says.
-type Collection = { info: EnabledCollectionInfo; documents: Map<string, ContextDocument & { skillError?: string }>; members: ContextCollectionMember[]; everyoneCanView: boolean }
+// Kept as the real one keeps them, with why a `SKILL.md` is not a skill, which its listing says,
+// and where its documents are changed (`contentSource`): a Git-backed one refuses every write here.
+type Collection = { info: EnabledCollectionInfo; contentSource: 'web' | 'git'; documents: Map<string, ContextDocument & { skillError?: string }>; members: ContextCollectionMember[]; everyoneCanView: boolean }
 
 /** What the viewer may do with a collection, from their role in it, as the Context Library works it out for someone who is not an admin. */
 const permissionsOf = ({ info }: Collection): ContextCollectionPermissions => {
@@ -43,12 +44,13 @@ export class MemorySkillsBackend implements SkillsBackend {
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
-  /** A collection put there as it is, with whose it is. */
-  seed(info: Omit<EnabledCollectionInfo, 'id' | 'lastUpdated' | 'description'>, documents: Array<Pick<ContextDocument, 'path' | 'body' | 'contentType'> & { lastUpdated?: Date }>, owner?: string) {
+  /** A collection put there as it is, with whose it is, and kept in Git where it says so. */
+  seed({ contentSource = 'web', ...info }: Omit<EnabledCollectionInfo, 'id' | 'lastUpdated' | 'description'> & { contentSource?: 'web' | 'git' }, documents: Array<Pick<ContextDocument, 'path' | 'body' | 'contentType'> & { lastUpdated?: Date }>, owner?: string) {
     const id = `collection-${(this.#made += 1)}`
     const role = info.membership?.role
     const collection: Collection = {
       info: { ...info, id, description: '', lastUpdated: this.now() },
+      contentSource,
       documents: new Map(),
       members: [
         ...(owner ? [{ memberId: 'owner', role: 'owner' as const, displayName: owner, isViewer: false }] : []),
@@ -95,16 +97,17 @@ export class MemorySkillsBackend implements SkillsBackend {
     documents: await this.listContextDocuments(collection.info.id),
     permissions: permissionsOf(collection),
     owner: collection.info.membership ? collection.members.find(({ role, isViewer }) => role === 'owner' && !isViewer) : undefined,
+    contentSource: collection.contentSource,
   })))
 
   getContextDocument = async (collectionId: string, path: string) => this.#collections.get(collectionId)?.documents.get(path) ?? null
 
   putContextDocument = async (collectionId: string, path: string, document: { description: string; body: string; contentType?: string }) => {
-    this.#put(this.#collection(collectionId), path, document)
+    this.#put(this.#writable(collectionId), path, document)
   }
 
   createContextSkill = async (collectionId: string, path: string, document: { description: string; body: string; contentType?: string }) => {
-    const collection = this.#collection(collectionId)
+    const collection = this.#writable(collectionId)
     const folder = path.slice(0, -MANIFEST.length)
     if ([...collection.documents.keys()].some((other) => other.startsWith(folder))) throw new Error('A skill is already there.')
     if (!skillNameOf(path, document.body)) throw new Error('Skill frontmatter is invalid.')
@@ -112,17 +115,16 @@ export class MemorySkillsBackend implements SkillsBackend {
   }
 
   deleteContextDocument = async (collectionId: string, path: string) => {
-    this.#collection(collectionId).documents.delete(path)
+    this.#writable(collectionId).documents.delete(path)
   }
 
   deleteContextSkill = async (collectionId: string, manifestPath: string) => {
-    const { documents } = this.#collection(collectionId)
-    const folder = manifestPath.slice(0, -MANIFEST.length)
-    for (const path of documents.keys()) if (path.startsWith(folder)) documents.delete(path)
+    const { documents } = this.#writable(collectionId)
+    for (const { path } of skillFilesOf(manifestPath, [...documents.values()])) documents.delete(path)
   }
 
   renameContextSkill = async (collectionId: string, manifestPath: string, newName: string) => {
-    const collection = this.#collection(collectionId)
+    const collection = this.#writable(collectionId)
     const folder = manifestPath.slice(0, -MANIFEST.length)
     const moved = `${folder.replace(/[^/]+\/$/, '')}${newName}/`
     // Taken out first, as what is put back under the new name would otherwise be come to again.
@@ -142,16 +144,15 @@ export class MemorySkillsBackend implements SkillsBackend {
   /** Copies a skill's documents as they are kept to another collection, then deletes them here, as the real one does in one call. */
   moveContextSkillToCollection = async (fromCollectionId: string, manifestPath: string, toCollectionId: string, directoryPath: string) => {
     if (fromCollectionId === toCollectionId) throw new Error('A skill is moved within its collection with moveContextSkill().')
-    const from = this.#editable(fromCollectionId)
-    const to = this.#editable(toCollectionId)
+    const from = this.#writable(fromCollectionId)
+    const to = this.#writable(toCollectionId)
     const manifest = from.documents.get(manifestPath)
     if (!manifest?.skillName) throw new Error('It’s no longer there.')
     const folder = manifestPath.slice(0, -MANIFEST.length)
     if (directoryPath && ![...to.documents.keys()].some((path) => path.startsWith(`${directoryPath}/`))) throw new Error(`Directory not found: ${directoryPath}`)
     const moved = `${directoryPath ? `${directoryPath}/` : ''}${folder ? folder.split('/').at(-2) : manifest.skillName}/`
     if ([...to.documents.keys()].some((path) => path.startsWith(moved))) throw new Error('A skill is already there.')
-    const skills = [...from.documents.values()].filter(({ skillName }) => skillName !== undefined).map(({ path }) => path)
-    const documents = skillFilesOf(manifestPath, skills, [...from.documents.values()])
+    const documents = skillFilesOf(manifestPath, [...from.documents.values()])
     for (const document of documents) {
       const path = `${moved}${document.path.slice(folder.length)}`
       to.documents.set(path, { ...document, path })
@@ -217,6 +218,13 @@ export class MemorySkillsBackend implements SkillsBackend {
   #editable(collectionId: string) {
     const collection = this.#collection(collectionId)
     if (!permissionsOf(collection).canEdit) throw new Error('Collection not found or you don’t have access.')
+    return collection
+  }
+
+  /** One whose documents the viewer may change here: they may edit it, and it is not kept in Git. */
+  #writable(collectionId: string) {
+    const collection = this.#editable(collectionId)
+    if (collection.contentSource === 'git') throw new Error('Git-based collections are read-only. All changes must be made through git.')
     return collection
   }
 

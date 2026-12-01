@@ -307,3 +307,65 @@ describe('MemorySkillsBackend.moveContextSkillToCollection', () => {
     expect(await paths(backend, from)).toEqual(['weekly/internal/SKILL.md', 'weekly/internal/notes.md'])
   })
 })
+
+describe('SkillStore over collections it must not mistake', () => {
+  const owned = (shared = false) => ({ source: 'private', membership: { role: 'owner', shared } }) as const
+  const manifestOf = (name: string) => `---\nname: ${name}\ndescription: About ${name}.\n---\n`
+  const file = (path: string, body = 'Text.') => ({ path, contentType: 'text/markdown', body })
+
+  it('lists the skills of a collection kept in Git as read only, which no skill is added to or moved into', async () => {
+    const backend = new MemorySkillsBackend(() => NOW)
+    const git = backend.seed({ ...owned(), title: 'Mirrored', contentSource: 'git' }, [file('weekly/SKILL.md', manifestOf('weekly'))])
+    const web = backend.seed({ ...owned(), title: 'Drafts' }, [file('status/SKILL.md', manifestOf('status'))])
+    const store = new SkillStore(backend)
+    await store.reload()
+    expect(store.collection(git)).toMatchObject({ inGit: true, permissions: { canEdit: true } })
+    expect(store.get(`${git}/weekly/SKILL.md`)).toMatchObject({ editable: false })
+    expect(store.collection(web)).toMatchObject({ inGit: false })
+    expect(store.get(`${web}/status/SKILL.md`)).toMatchObject({ editable: true })
+    await expect(store.setTag(`${web}/status/SKILL.md`, 'Mirrored')).rejects.toThrow('“Mirrored” is kept in Git')
+    expect(await backend.listContextDocuments(git)).toHaveLength(1)
+  })
+
+  it('refuses to move a skill by a name two of the user’s own collections have, before copying anything', async () => {
+    const backend = new MemorySkillsBackend(() => NOW)
+    const from = backend.seed({ ...owned(), title: 'Drafts' }, [file('status/SKILL.md', manifestOf('status'))])
+    const shared = backend.seed({ ...owned(true), title: 'Team' }, [])
+    const mine = backend.seed({ ...owned(), title: 'Team' }, [])
+    const store = new SkillStore(backend)
+    await store.reload()
+    await expect(store.setTag(`${from}/status/SKILL.md`, 'Team')).rejects.toThrow('You have 2 collections called “Team”')
+    expect(await backend.listContextDocuments(from)).toHaveLength(1)
+    expect([...await backend.listContextDocuments(shared), ...await backend.listContextDocuments(mine)]).toEqual([])
+    expect(store.collections).toHaveLength(3)
+  })
+
+  it('keeps a skill in one of two collections called the same where it is filed under that name again', async () => {
+    const backend = new MemorySkillsBackend(() => NOW)
+    backend.seed({ ...owned(true), title: 'Team' }, [])
+    const mine = backend.seed({ ...owned(), title: 'Team' }, [file('status/SKILL.md', manifestOf('status'))])
+    const store = new SkillStore(backend)
+    await store.reload()
+    expect(await store.setTag(`${mine}/status/SKILL.md`, 'Team')).toBe(`${mine}/status/SKILL.md`)
+  })
+
+  it('deletes a skill’s own files, keeping a skill within it, whether its SKILL.md is right or not', async () => {
+    const backend = new MemorySkillsBackend(() => NOW)
+    const id = backend.seed({ ...owned(), title: 'Drafts' }, [
+      file('weekly/SKILL.md', manifestOf('weekly')), file('weekly/notes.md'),
+      file('weekly/internal/SKILL.md', manifestOf('internal')), file('weekly/internal/notes.md'),
+      file('weekly/draft/SKILL.md', 'No frontmatter.'), file('weekly/draft/notes.md'),
+    ])
+    const store = new SkillStore(backend)
+    await store.reload()
+    await store.open(`${id}/weekly/SKILL.md`)
+    // What the dialog says is deleted with it.
+    expect(store.get(`${id}/weekly/SKILL.md`)!.files!.map(({ path }) => path)).toEqual([MANIFEST, 'notes.md'])
+    expect(store.get(`${id}/weekly/draft/SKILL.md`)).toMatchObject({ problem: 'Skill frontmatter is invalid.' })
+    await store.remove(`${id}/weekly/SKILL.md`)
+    expect((await backend.listContextDocuments(id)).map(({ path }) => path).toSorted()).toEqual([
+      'weekly/draft/SKILL.md', 'weekly/draft/notes.md', 'weekly/internal/SKILL.md', 'weekly/internal/notes.md',
+    ])
+    expect(store.skills.map(({ id: skill }) => skill).toSorted()).toEqual([`${id}/weekly/draft/SKILL.md`, `${id}/weekly/internal/SKILL.md`])
+  })
+})

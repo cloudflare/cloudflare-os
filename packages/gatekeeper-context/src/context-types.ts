@@ -99,15 +99,26 @@ export function decodeDocId(docId: string): {collectionId: string; path: string}
 }
 
 /**
- * The documents a skill's files are: those within its SKILL.md's folder (everything, for a
- * top-level SKILL.md) but those of another skill in a folder of its own within it.
- * `skillManifestPaths` are the paths of the collection's skills' SKILL.md files.
+ * Whether a document is a skill's SKILL.md, whether or not its frontmatter is valid: a text file of
+ * that name. Each one is a skill of its own, as the Skills app lists it, so it bounds any skill
+ * around it (see skillFilesOf()).
  */
-export function skillFilesOf<T extends { path: string }>(
-    manifestPath: string, skillManifestPaths: readonly string[], documents: readonly T[]): T[] {
+export function isSkillManifestDocument({ path, contentType }: { path: string; contentType?: string }): boolean {
+  return (path === "SKILL.md" || path.endsWith("/SKILL.md"))
+    && isTextContentType(contentType ?? DEFAULT_DOCUMENT_CONTENT_TYPE);
+}
+
+/**
+ * The documents a skill's files are: those within its SKILL.md's folder (everything, for a
+ * top-level SKILL.md) but those of another skill in a folder of its own within it, valid or not
+ * (isSkillManifestDocument()). `documents` holds at least every document within that folder.
+ */
+export function skillFilesOf<T extends { path: string; contentType?: string }>(
+    manifestPath: string, documents: readonly T[]): T[] {
   let folder = manifestPath.slice(0, -"SKILL.md".length);
-  let nested = skillManifestPaths
-    .map(path => path.slice(0, -"SKILL.md".length))
+  let nested = documents
+    .filter(isSkillManifestDocument)
+    .map(({ path }) => path.slice(0, -"SKILL.md".length))
     .filter(other => other !== folder && other.startsWith(folder));
   return documents.filter(({ path }) =>
     path.startsWith(folder) && !nested.some(other => path.startsWith(other)));
@@ -285,6 +296,12 @@ export type ContextSkillCollection = EnabledCollectionInfo & {
    * the order getContextCollectionSharing() lists members. Absent when there is no such owner.
    */
   owner?: ContextCollectionMember;
+  /**
+   * Where its documents are changed: `web`, through this API, or `git`, only by pushing to its Git
+   * mirror, which is why a Git-backed collection refuses every document write here, edit rights
+   * or not.
+   */
+  contentSource: ContextCollectionContent["source"];
 };
 
 // ---------------------------------------------------------------------------
@@ -437,7 +454,10 @@ export interface ContextApi extends RpcTarget {
     description: string; body: string; contentType?: string;
   }): Promise<void>;
   deleteContextDocument(collectionId: string, path: string): Promise<void>;
-  /** Atomically deletes a skill and its supporting files. */
+  /**
+   * Atomically deletes a skill and its supporting files: those skillFilesOf() gives it, so not a
+   * skill in a folder of its own within it.
+   */
   deleteContextSkill(collectionId: string, manifestPath: string): Promise<void>;
   /** Atomically deletes a document path and every document below it. */
   deleteContextDocumentTree(collectionId: string, path: string): Promise<void>;
@@ -445,12 +465,15 @@ export interface ContextApi extends RpcTarget {
   /** Atomically moves a skill and its supporting files within its collection. */
   moveContextSkill(collectionId: string, manifestPath: string, directoryPath: string): Promise<void>;
   /**
-   * Moves a skill and its supporting files, descriptions and content types included, to another
-   * collection, into `directoryPath` (`""` for the top level) under its directory's name. Needs
-   * edit rights on both collections; the destination must be web-managed and have no skill
-   * directory of that name. A move within one collection is moveContextSkill(). Repeating a move
-   * whose copy landed but whose source was not yet deleted completes it. Resolves to the skill's
-   * manifest path in the destination.
+   * Moves a skill and its supporting files (those skillFilesOf() gives it), descriptions and
+   * content types included, to another collection, into `directoryPath` (`""` for the top level)
+   * under its directory's name. Needs edit rights on both collections; the destination must be
+   * web-managed and have no skill directory of that name. The files are copied a few at a time,
+   * held aside in the destination until the last has arrived, and then all listed there at once.
+   * The source is deleted only where it is still what was copied; a skill changed during the move
+   * is left where it was, and the move rejects. A move within one collection is
+   * moveContextSkill(). Repeating a move whose copy landed but whose source was not yet deleted
+   * completes it. Resolves to the skill's manifest path in the destination.
    */
   moveContextSkillToCollection(
     fromCollectionId: string, manifestPath: string, toCollectionId: string, directoryPath: string,

@@ -10,7 +10,7 @@ import {
   ContextDocument, ContextDocumentSummary,
   ContextGitTokenCreateResult, ContextGitTokenList,
   DEFAULT_DOCUMENT_CONTENT_TYPE, DEFAULT_GIT_BRANCH, MAX_DOCUMENT_BODY_BYTES,
-  contentTypeFromPath, isTextContentType, skillFilesOf, VENDOR_ID,
+  contentTypeFromPath, isSkillManifestDocument, isTextContentType, skillFilesOf, VENDOR_ID,
 } from "./context-types.js";
 import {
   type CollectionAccess, canReadCollection, collectionPermissions,
@@ -112,6 +112,9 @@ type ContextRecord = {
   // Git-backed collections: the blob hash of `body`, so a sync skips files whose hash is unchanged.
   // Records synced before it was kept have none until the next sync works it out from `body`.
   gitBlobHash?: string;
+  // Made anew each time the document is written, so a skill move can tell whether what it copied is
+  // still what is here. Records written before it was kept have none until they are next written.
+  revision?: string;
 };
 
 function contextRecord(document: ContextDocument): ContextRecord & { body: Uint8Array } {
@@ -139,12 +142,40 @@ function sameStoredBody(left: string | Uint8Array, right: string | Uint8Array): 
 /** A skill's document as its collection stores it, its path relative to the skill's directory. */
 export type ContextSkillRecord = Pick<ContextRecord, "path" | "description" | "contentType" | "body">;
 
-/** A skill as exportContextSkill() reads it for importContextSkill(). */
+/** One of a skill's files as exportContextSkill() lists it: which write of it it is, and its size. */
+export type ContextSkillFile = {
+  /** Relative to the skill's directory. */
+  path: string;
+  /** The stored record's `revision`, or null for one written before revisions were kept. */
+  revision: string | null;
+  /** About what its record takes to send: its body's bytes and the rest of it as JSON. */
+  size: number;
+};
+
+/**
+ * A skill as exportContextSkill() lists it, for its files to be read a few at a time
+ * (readContextSkillFiles()) into another collection (stageContextSkillImport()).
+ */
 export type ContextSkillExport = {
   /** The skill's directory name: its own directory's, or its manifest name for a top-level SKILL.md. */
   name: string;
-  records: ContextSkillRecord[];
+  files: ContextSkillFile[];
 };
+
+// A skill being moved into this collection (stageContextSkillImport()), and when its first files
+// arrived.
+type SkillImportRecord = { importId: string; startedAt: Date };
+
+// A file of a skill being moved into this collection, held aside until its move commits it.
+type StagedSkillFileRecord = ContextSkillRecord & {
+  // `${importId}/${path}`, so one import's files are listed by their prefix.
+  key: string;
+  importId: string;
+};
+
+// How long a skill import's staged files are kept: those of a move that stopped before committing
+// them are discarded by the next import begun after that.
+const STAGED_SKILL_IMPORT_TTL_MS = 60 * 60_000;
 
 /** What getSkillListing() gives a reader: the parts of `ContextSkillCollection` read here. */
 export type SkillListing = {
@@ -152,6 +183,7 @@ export type SkillListing = {
   documents: ContextDocumentSummary[];
   permissions: ContextCollectionPermissions;
   owner?: ContextCollectionMember;
+  contentSource: ContextCollectionContent["source"];
 };
 
 // Old records that predate git-based collections won't have `content` set in storage.
@@ -196,6 +228,10 @@ function makeContextCollectionStorage(storage: DurableObjectStorage) {
       // Git-backed collections: files a sync has read, held until every file of its commit has been
       // read and they replace `documents` together. A sync that stops part way keeps what it read.
       gitStaged: collection<ArtifactContextDocument>()({ primaryKey: "path" }),
+      // Skills being moved here from another collection, and their files, until each move commits
+      // them.
+      skillImports: collection<SkillImportRecord>()({ primaryKey: "importId" }),
+      skillImportFiles: collection<StagedSkillFileRecord>()({ primaryKey: "key" }),
     },
     singletons: {
       // Sharing domain for cross-DO references.
@@ -423,6 +459,7 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
       documents: await this.listContextDocuments(),
       permissions: collectionPermissions(access, isAdmin),
       ...(owner ? { owner } : {}),
+      contentSource: this.getMetadata().content.source,
     };
   }
 
@@ -664,13 +701,10 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
     });
   }
 
-  // Undefined for documents that are not text SKILL.md files. The error is one of
-  // parseSkillManifest's fixed validation messages, never document content.
+  // Undefined for documents that are not text SKILL.md files (isSkillManifestDocument()). The error
+  // is one of parseSkillManifest's fixed validation messages, never document content.
   #readAgentSkill(record: ContextRecord): AgentSkillParse | undefined {
-    if (!isSkillManifestPath(record.path) ||
-        !isTextContentType(record.contentType ?? DEFAULT_DOCUMENT_CONTENT_TYPE)) {
-      return undefined;
-    }
+    if (!isSkillManifestDocument(record)) return undefined;
     try {
       return {
         manifest: parseSkillManifest(
@@ -703,9 +737,9 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
     return skill;
   }
 
-  // Save a document and update its skill entry together.
+  // Save a document, as a new revision of it, and update its skill entry together.
   #putDocument(record: ContextRecord): AgentSkillParse | undefined {
-    this.storage.documents.put(record);
+    this.storage.documents.put({ ...record, revision: crypto.randomUUID() });
     return this.#updateSkillIndex(record);
   }
 
@@ -936,35 +970,51 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
     this.#assertWebWritable();
     validateDocumentPath(manifestPath);
     if (!isSkillManifestPath(manifestPath)) throw new Error("Skill manifest filename must be SKILL.md.");
-    let manifest = this.storage.documents.get(manifestPath);
-    if (!manifest) throw new Error(`Document not found: ${manifestPath}`);
+    if (!this.storage.documents.get(manifestPath)) throw new Error(`Document not found: ${manifestPath}`);
+    await this.#deleteContextDocuments(this.#skillRecords(manifestPath).map(record => record.path));
+  }
 
+  // The stored records of the skill whose SKILL.md is at `manifestPath`, as skillFilesOf() has them.
+  #skillRecords(manifestPath: string): ContextRecord[] {
     let directory = dirName(manifestPath);
-    let paths = directory
-      ? [...this.storage.documents.list({ prefix: directory + "/" })].map(record => record.path)
-      : [manifestPath];
-    if (!paths.includes(manifestPath)) throw new Error(`Document not found: ${manifestPath}`);
-    await this.#deleteContextDocuments(paths);
+    return skillFilesOf(manifestPath, [...this.storage.documents.list(
+      directory ? { prefix: directory + "/" } : undefined)]);
   }
 
   /**
-   * Delete the files a move copied from here, as exportContextSkill() listed them (`paths`), once
-   * `actorId` is found to still be able to edit, with no await between the check and the delete.
-   * Files already gone are skipped.
+   * Delete the skill a move copied from here, once `actorId` is found to still be able to edit,
+   * with no await between the check and the delete. `files` are those exportContextSkill() listed:
+   * the skill is deleted only while its files are still exactly those, each the revision that was
+   * copied. Otherwise it was changed during the move, and is left as it is, the move rejected.
    */
-  async deleteMovedContextSkill(actorId: string, isAdmin: boolean, paths: string[]): Promise<void> {
+  async deleteMovedContextSkill(
+      actorId: string, isAdmin: boolean, manifestPath: string, files: ContextSkillFile[]): Promise<void> {
     this.#assertWebWritable();
     this.#assertActorCanEdit(actorId, isAdmin);
-    for (let path of paths) validateDocumentPath(path);
-    await this.#deleteContextDocuments(paths.filter(path => this.storage.documents.get(path)));
+    validateDocumentPath(manifestPath);
+    if (!isSkillManifestPath(manifestPath)) throw new Error("Skill manifest filename must be SKILL.md.");
+    let folder = manifestPath.slice(0, -"SKILL.md".length);
+    let copied = new Map(files.map(file => [folder + file.path, file.revision]));
+    await this.#deleteContextDocuments([...copied.keys()], () => {
+      let current = this.#skillRecords(manifestPath);
+      let changed = current.find(record => copied.get(record.path) !== (record.revision ?? null))
+        ?? (current.length === copied.size ? undefined : { path: manifestPath });
+      if (changed) {
+        throw new Error(`The skill changed while it was being moved (${changed.path}), so it was `
+          + "left here; the other collection has a copy of it from before the change.");
+      }
+    });
   }
 
   #assertActorCanEdit(actorId: string, isAdmin: boolean): void {
     if (!collectionPermissions(this.getAccess(actorId), isAdmin).canEdit) throw new Error(NOT_FOUND);
   }
 
-  async #deleteContextDocuments(paths: string[]): Promise<void> {
+  // Delete documents in one transaction, after `assertCurrent` (which throws to delete nothing)
+  // within it.
+  async #deleteContextDocuments(paths: string[], assertCurrent?: () => void): Promise<void> {
     this.storage.transaction(() => {
+      assertCurrent?.();
       for (let documentPath of paths) this.#deleteDocument(documentPath);
 
       let meta = this.getMetadata();
@@ -1132,9 +1182,10 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
   }
 
   /**
-   * A skill's files as stored (those of skillFilesOf(), so not those of a skill within it), for
-   * importContextSkill() in another collection, if `actorId` can edit here. Refuses a git-based
-   * collection, which a move could not then delete the skill from.
+   * A skill's files as stored (those of skillFilesOf(), so not those of a skill within it), each
+   * by its revision and size, for readContextSkillFiles() to read a few at a time into another
+   * collection, if `actorId` can edit here. Refuses a git-based collection, which a move could not
+   * then delete the skill from.
    */
   exportContextSkill(actorId: string, isAdmin: boolean, manifestPath: string): ContextSkillExport {
     this.#assertWebWritable();
@@ -1146,56 +1197,142 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
     let skill = parseSkillManifest(
       manifestPath, decodeStoredContextBody(manifest.contentType, manifest.body));
     let directory = dirName(manifestPath);
-    this.#ensureSkillIndex();
-    let records = skillFilesOf(
-      manifestPath,
-      [...this.storage.skillIndex.list()].map(entry => entry.path),
-      [...(directory ? this.storage.documents.list({ prefix: directory + "/" }) : this.storage.documents.list())]);
     let prefixLength = directory ? directory.length + 1 : 0;
     return {
       name: directory ? baseName(directory) : skill.name,
-      records: records.map(record => ({
+      files: this.#skillRecords(manifestPath).map(record => ({
         path: record.path.slice(prefixLength),
-        description: record.description,
-        contentType: record.contentType ?? DEFAULT_DOCUMENT_CONTENT_TYPE,
-        body: record.body,
+        revision: record.revision ?? null,
+        size: contextRecordSize(record),
       })),
     };
   }
 
   /**
-   * Store an exported skill in `directoryPath` (`""` for the top level), in a directory of its
-   * name, each record as exported, in one transaction. Refuses an occupied skill directory, a
-   * parent that doesn't exist or is inside another skill, and a git-based collection. A skill
-   * directory holding exactly these records already is an earlier import of them, and succeeds.
-   * Returns the skill's manifest path.
+   * Some of the files exportContextSkill() listed of the skill at `manifestPath`, as stored, if
+   * `actorId` can still edit here. Rejects where one is gone or another revision than was listed:
+   * the skill changed, and the move is to begin again.
    */
-  async importContextSkill(
-      actorId: string, isAdmin: boolean, directoryPath: string, skill: ContextSkillExport): Promise<string> {
+  readContextSkillFiles(
+      actorId: string, isAdmin: boolean, manifestPath: string, files: ContextSkillFile[]): ContextSkillRecord[] {
+    this.#assertWebWritable();
+    this.#assertActorCanEdit(actorId, isAdmin);
+    validateDocumentPath(manifestPath);
+    let folder = manifestPath.slice(0, -"SKILL.md".length);
+    return files.map(file => {
+      let record = this.storage.documents.get(folder + file.path);
+      if (!record || (record.revision ?? null) !== file.revision) {
+        throw new Error(`The skill changed while it was being moved (${folder + file.path}), so it was left here.`);
+      }
+      return {
+        path: file.path,
+        description: record.description,
+        contentType: record.contentType ?? DEFAULT_DOCUMENT_CONTENT_TYPE,
+        body: record.body,
+      };
+    });
+  }
+
+  /**
+   * Hold some of the files of a skill being moved here aside, unlisted, under `importId` (one per
+   * move), for commitContextSkillImport() to list them all at once, if `actorId` can edit here.
+   * Refuses a git-based collection. An import's first files discard those of any other import
+   * that was never committed and has been kept longer than STAGED_SKILL_IMPORT_TTL_MS.
+   */
+  stageContextSkillImport(
+      actorId: string, isAdmin: boolean, importId: string, records: ContextSkillRecord[]): void {
+    this.#assertWebWritable();
+    this.#assertActorCanEdit(actorId, isAdmin);
+    let now = new Date();
+    for (let record of records) {
+      validateDocumentPath(record.path);
+      this.#assertRecordSize({ ...record, name: baseName(record.path), lastUpdated: now });
+    }
+    this.storage.transaction(() => {
+      if (!this.storage.skillImports.get(importId)) {
+        for (let started of Array.from(this.storage.skillImports.list())) {
+          if (now.valueOf() - started.startedAt.valueOf() > STAGED_SKILL_IMPORT_TTL_MS) {
+            this.#discardSkillImport(started.importId);
+          }
+        }
+        this.storage.skillImports.put({ importId, startedAt: now });
+      }
+      for (let record of records) {
+        this.storage.skillImportFiles.put({ ...record, key: `${importId}/${record.path}`, importId });
+      }
+    });
+  }
+
+  #discardSkillImport(importId: string): void {
+    // Read the keys before deleting from the same storage collection.
+    for (let key of Array.from(this.storage.skillImportFiles.listKeys({ prefix: `${importId}/` }))) {
+      this.storage.skillImportFiles.delete(key);
+    }
+    this.storage.skillImports.delete(importId);
+  }
+
+  /**
+   * List the files stageContextSkillImport() held aside under `importId` in `directoryPath` (`""`
+   * for the top level), in a directory named `name`, in one transaction, once every one of
+   * `paths` (those the move sent, relative to that directory) has arrived. Refuses an occupied
+   * skill directory, a parent that doesn't exist or is inside another skill, and a git-based
+   * collection. A skill directory holding exactly these records already is an earlier import of
+   * them, and succeeds. The staged files are discarded either way. Returns the skill's manifest
+   * path.
+   */
+  async commitContextSkillImport(
+      actorId: string, isAdmin: boolean, importId: string, directoryPath: string, name: string,
+      paths: string[]): Promise<string> {
+    let committed;
+    try {
+      committed = this.#commitSkillImport(actorId, isAdmin, importId, directoryPath, name, paths);
+    } catch (err) {
+      this.storage.transaction(() => this.#discardSkillImport(importId));
+      throw err;
+    }
+    if (committed.published) await this.#propagate();
+    return committed.manifestPath;
+  }
+
+  #commitSkillImport(
+      actorId: string, isAdmin: boolean, importId: string, directoryPath: string, name: string,
+      paths: string[]): { manifestPath: string; published: boolean } {
     this.#assertWebWritable();
     this.#assertActorCanEdit(actorId, isAdmin);
     if (directoryPath) validateDocumentPath(directoryPath);
-    let directory = joinPath(directoryPath, skill.name);
+    let directory = joinPath(directoryPath, name);
     validateDocumentPath(directory);
-    let records = skill.records.map(record => ({ ...record, path: joinPath(directory, record.path) }));
+    let staged = [...this.storage.skillImportFiles.list({ prefix: `${importId}/` })];
+    let sent = new Set(paths);
+    if (staged.length !== sent.size || !staged.every(file => sent.has(file.path))) {
+      throw new Error("Not all of the skill's files arrived, so it was left where it was.");
+    }
+    let records = staged.map(({ path, description, contentType, body }) =>
+      ({ path: joinPath(directory, path), description, contentType, body }));
     for (let record of records) validateDocumentPath(record.path);
     let manifestPath = joinPath(directory, "SKILL.md");
     let manifest = records.find(record => record.path === manifestPath);
     if (!manifest) throw new Error(`Document not found: ${manifestPath}`);
     parseSkillManifest(manifestPath, decodeStoredContextBody(manifest.contentType, manifest.body));
 
-    let existing = [...this.storage.documents.list({ prefix: directory + "/" })];
-    let occupant = this.storage.documents.get(directory);
-    if (occupant || existing.length > 0) {
-      let imported = new Map(records.map(record => [record.path, record]));
-      let isEarlierImport = !occupant && existing.length === imported.size
-        && existing.every(stored => {
-          let record = imported.get(stored.path);
-          return !!record && record.description === stored.description
-            && record.contentType === stored.contentType && sameStoredBody(record.body, stored.body);
-        });
-      if (isEarlierImport) return manifestPath;
-      throw new Error(`Skill directory already exists: ${directory}`);
+    let imported = new Map(records.map(record => [record.path, record]));
+    let occupied = !!this.storage.documents.get(directory);
+    let isEarlierImport = !occupied;
+    let existingCount = 0;
+    // Compared one stored document at a time, as the staged copies are in memory already.
+    for (let stored of this.storage.documents.list({ prefix: directory + "/" })) {
+      occupied = true;
+      existingCount++;
+      let record = imported.get(stored.path);
+      isEarlierImport &&= !!record && record.description === stored.description
+        && record.contentType === stored.contentType && sameStoredBody(record.body, stored.body);
+    }
+    if (occupied) {
+      if (!isEarlierImport || existingCount !== imported.size) {
+        throw new Error(`Skill directory already exists: ${directory}`);
+      }
+      this.storage.transaction(() => this.#discardSkillImport(importId));
+      return { manifestPath, published: false };
     }
     this.#assertSkillParent(directoryPath, "move");
 
@@ -1204,13 +1341,13 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
       for (let record of records) {
         this.#putDocument({ ...record, name: baseName(record.path), lastUpdated: now });
       }
+      this.#discardSkillImport(importId);
       let meta = this.getMetadata();
       meta.documentCount += records.length;
       meta.lastUpdated = now;
       this.storage.metadata.put(meta);
     });
-    await this.#propagate();
-    return manifestPath;
+    return { manifestPath, published: true };
   }
 
   async renameContextSkill(manifestPath: string, newName: string): Promise<void> {
