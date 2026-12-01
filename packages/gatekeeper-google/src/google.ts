@@ -279,6 +279,12 @@ const TOKEN_MINT_TIMEOUT_MS = 20 * 1000;
 const AUTH_CODE_EXCHANGE_TIMEOUT_MS = 30 * 1000;
 const TOKEN_REVOKE_TIMEOUT_MS = 10 * 1000;
 
+/**
+ * The longest an upload's Drive reads wait, all told, between keeping its bytes and queueing it:
+ * until it is queued there is no action to reject, so nothing else could free them.
+ */
+const HELD_UPLOAD_READ_MAX_MS = 30 * 1000;
+
 // How long a permanent mint failure suppresses further attempts. Long enough to absorb the burst a
 // revoke produces (every outstanding token 401s at once, so callers arrive within milliseconds),
 // short enough that the account recovers on its own once the cause is fixed — an admin lifting a
@@ -3746,9 +3752,11 @@ export class GoogleDriveSessionImpl extends RpcTarget
         replacedVersion(await this.#driveApi.getContentVersion(replacing.id));
       let contentType = uploadContentType(name, content, options.mimeType, replacing?.mimeType);
       file = await captureUpload(this.#writes.uploads, bytes);
+      let deadline = AbortSignal.timeout(HELD_UPLOAD_READ_MAX_MS);
       if (conversion) {
         requireConvertible(file);
-        let refused = await importLimitRefusal(this.#driveApi, file.size, conversion.mimeType);
+        let refused = await importLimitRefusal(
+          this.#driveApi, file.size, conversion.mimeType, undefined, deadline);
         if (refused !== undefined) throw new Error(refused);
       }
       let base = {
@@ -3763,7 +3771,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
             kind: "uploadConverted",
             payload: { ...base, convertTo: options.convertTo, token: generateToken() },
           }
-          : { kind: "uploadFile", payload: { ...base, fileId: await this.#driveApi.generateFileId() } };
+          : { kind: "uploadFile", payload: { ...base, fileId: await this.#driveApi.generateFileId(deadline) } };
       // Asked again as it is queued: reading the bytes and reserving an ID take time, in which
       // another call may have queued the same name.
       let id = await this.#writes.submit(

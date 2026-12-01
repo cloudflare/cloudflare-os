@@ -3928,6 +3928,35 @@ describe("uploads", () => {
     expect(await heldBytes(held)).toEqual([]);
   });
 
+  // Until the call queues the upload there is nothing to reject, so a reservation Drive never
+  // answers must not hold the bytes it kept.
+  it("lets an upload's bytes go once Drive does not reserve its ID in time", async () => {
+    let drive = binding();
+    let answered = globalThis.fetch;
+    let reserving = Promise.withResolvers<void>();
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new URL(new Request(input, init).url).pathname !== "/drive/v3/files/generateIds") {
+        return answered(input, init);
+      }
+      reserving.resolve();
+      return new Promise<never>((_, reject) =>
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+    });
+    // The held reads' 30-second deadline is taken in hand; every other timeout runs as usual.
+    let deadline = new AbortController();
+    let timeout = AbortSignal.timeout.bind(AbortSignal);
+    let spy = vi.spyOn(AbortSignal, "timeout")
+      .mockImplementation(ms => ms === 30_000 ? deadline.signal : timeout(ms));
+    onTestFinished(() => spy.mockRestore());
+
+    let queued = drive.call("uploadFile", "notes.txt", "kept", { folderId: "elsewhere" });
+    await reserving.promise;
+    deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
+
+    expect((await queued).error).toBeDefined();
+    expect(await heldBytes(binding(ACCOUNT, "write", drive.facet))).toEqual([]);
+  });
+
   it("shows an upload on a folder binding only in the session of the folder it goes into", async () => {
     let drive = binding(FOLDER);
 

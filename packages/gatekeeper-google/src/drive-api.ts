@@ -1408,9 +1408,13 @@ export class DriveApi {
     return parseDriveFile(await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params));
   }
 
-  /** An ID Drive reserves for a file this account creates, which makes the create safe to resend. */
-  async generateFileId(): Promise<string> {
-    let body = await this.#getUnknown("/files/generateIds", new URLSearchParams({ count: "1", space: "drive" }));
+  /**
+   * An ID Drive reserves for a file this account creates, which makes the create safe to resend,
+   * given up on when `signal` aborts.
+   */
+  async generateFileId(signal?: AbortSignal): Promise<string> {
+    let body = await this.#getUnknown(
+      "/files/generateIds", new URLSearchParams({ count: "1", space: "drive" }), signal);
     let id = isRecord(body) && Array.isArray(body.ids) ? body.ids[0] : undefined;
     if (typeof id !== "string") throw new Error("Invalid Google Drive generated ID response");
     return id;
