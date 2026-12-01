@@ -209,6 +209,14 @@ export type AgentCatalog = {
   entries: AgentCatalogEntry[];
   /** True if entries were dropped to fit the caps, so the agent knows the list is partial. */
   truncated?: boolean;
+  /**
+   * Present when this gatekeeper keeps an agent memory that is turned on (see
+   * `Gatekeeper.readAgentMemory()`). It names the memory's current state: it changes whenever an
+   * entry does and never repeats, so the Workshop reads the memory again only when this differs
+   * from the revision it last gave the chat. It reveals nothing else and is never shown to the
+   * agent.
+   */
+  memoryRevision?: string;
 };
 
 /**
@@ -242,6 +250,52 @@ export function boundAgentCatalog(entries: AgentCatalogEntry[]): AgentCatalog {
     truncated: entries.length > AGENT_CATALOG_MAX_ENTRIES,
   };
 }
+
+// An agent memory is a short list of facts about a connected account's owner, which the Workshop
+// loads into that person's own chats (see Gatekeeper.readAgentMemory()). Unlike the catalog it is
+// private to the owner, so it never reaches a chat another person can open.
+
+/** One fact in an agent memory. */
+export type AgentMemoryEntry = {
+  /** The entry's name, unique in the memory. Saving under the same key replaces the entry. */
+  key: string;
+  /** The fact, as plain text. */
+  text: string;
+  /** When the entry was last written. */
+  updated: Date;
+};
+
+/** An agent memory as `Gatekeeper.readAgentMemory()` returns it. */
+export type AgentMemory = {
+  /** The state this is, as `AgentCatalog.memoryRevision` named it when it was read. */
+  revision: string;
+  /** Every entry. The Workshop shows them oldest first. */
+  entries: AgentMemoryEntry[];
+  /**
+   * How the agent adds and removes entries through the session, in a sentence or two. The
+   * Workshop shows it above the entries, after naming the binding.
+   */
+  instructions: string;
+};
+
+/** One save the Workshop drew from the owner's own chat messages; see `proposeAgentMemory()`. */
+export type AgentMemoryProposal = {
+  key: string;
+  text: string;
+  /** The owner's words the save rests on, verbatim. Provenance for the approver, not authority. */
+  quote: string;
+};
+
+/**
+ * Hard caps the Workshop enforces on any agent memory it loads into a chat, whatever the
+ * gatekeeper returns. A gatekeeper should use them as its own limits, so that what it stores is
+ * what a chat is given.
+ */
+export const AGENT_MEMORY_MAX_ENTRIES = 100;
+export const AGENT_MEMORY_MAX_KEY_LENGTH = 64;
+export const AGENT_MEMORY_MAX_ENTRY_LENGTH = 500;
+export const AGENT_MEMORY_MAX_LENGTH = 8000;
+export const AGENT_MEMORY_MAX_INSTRUCTIONS_LENGTH = 600;
 
 /** Describes a connected user account on an external service, for display purposes. */
 export type AccountDescription = {
@@ -1195,6 +1249,25 @@ export interface Gatekeeper<Session> extends DurableObject {
   getAgentCatalog?(): Promise<AgentCatalog | null>;
 
   /**
+   * Optional: the agent memory of the account this gatekeeper belongs to, for a gatekeeper whose
+   * catalog reports a `memoryRevision`. The Workshop calls it only for an always-available
+   * connection, and only to load the memory into a chat that may hold the owner's private data
+   * (see `ObservationDescription.ownerPrivate`, whose conditions it applies itself). The chat
+   * message the Workshop writes is the record of the read, so the gatekeeper authorizes no
+   * observation here. Return null if the memory has been turned off since the catalog was read.
+   */
+  readAgentMemory?(): Promise<AgentMemory | null>;
+
+  /**
+   * Optional, with `readAgentMemory()`: queue saves the Workshop drew from the owner's own chat
+   * messages. Apply the checks a save through the session gets, drop a proposal that would change
+   * nothing, and submit what remains to `queue` as one `ownerPrivate` action, or nothing if none
+   * remains.
+   */
+  proposeAgentMemory?(
+    queue: RpcStub<ApprovalQueue>, proposals: AgentMemoryProposal[]): Promise<void>;
+
+  /**
    * Informs the gatekeeper that a new user is being added to the Gadget with the potential to see
    * all data that was read from this Gatekeeper in the past.
    *
@@ -1783,6 +1856,23 @@ export type ObservationDescription = {
    * `excludeObservers` must cover it, as they did before this field existed.
    */
   subresources?: string[];
+
+  /**
+   * If true, this observation reveals data private to the workspace's owner, which no other
+   * person may see unless the owner discloses it. The Workshop authorizes it only for a chat a
+   * person started (not an agent run), on a turn a person started, while nobody else has access
+   * to the workspace: no collaborator and no share link. It refuses every other caller: a gadget,
+   * a hook, a spawned agent, a turn a callback started.
+   *
+   * An authorized observation marks the chat (`AiChatMetadata.holdsOwnerPrivateData`) and the
+   * workspace (`WorkspaceMetadata.ownerPrivateData`). Neither mark is ever cleared, since the
+   * chat's history keeps the data. While the workspace is marked, nobody is granted "build"
+   * access until the owner discloses (`Overseer.discloseOwnerPrivateData()`).
+   *
+   * To reveal nothing to a caller the Workshop would refuse, authorize this observation, or
+   * submit an `ownerPrivate` action, before any behavior that depends on the private data.
+   */
+  ownerPrivate?: boolean;
 }
 
 /** The language a `text` action field is written in, named so the approver knows how it is read. */
@@ -1974,6 +2064,15 @@ export type ActionDescription = {
    * rules are stored under it, so a tag is never renamed. `actionKind.label` is shown in the UI.
    */
   actionKind?: ActionKind;
+
+  /**
+   * If true, this action writes data private to the workspace's owner. The Workshop refuses to
+   * queue it wherever it would refuse an `ownerPrivate` observation (see
+   * `ObservationDescription.ownerPrivate`), and only the owner can approve it. Queuing it does
+   * not mark the chat: an action whose description shows existing private data must follow an
+   * `ownerPrivate` observation.
+   */
+  ownerPrivate?: boolean;
 }
 
 /**

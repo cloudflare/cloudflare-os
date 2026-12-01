@@ -4287,6 +4287,15 @@ export type WorkspaceMetadata = {
   ownerInvitesOnly?: boolean;
 
   /**
+   * Present once a chat in the workspace was given data private to the owner (see
+   * `ObservationDescription.ownerPrivate`): "held" until the owner discloses it
+   * (`Overseer.discloseOwnerPrivateData()`), "disclosed" after. While it is "held" nobody can be
+   * granted "build" access. It never becomes absent again, and a later chat given such data makes
+   * it "held" again.
+   */
+  ownerPrivateData?: "held" | "disclosed";
+
+  /**
    * Various objects in the API specify a gadgetId, but make the property optional. When omitted,
    * the default gadget ID should be assumed. This is largely for backwards compatibility with
    * records that were stored before workspaces could have multiple gadgets.
@@ -5917,6 +5926,12 @@ export type AiChatMetadata = {
    * it was recorded.
    */
   spawnedByGadgetId?: WorkpieceId;
+
+  /**
+   * Set once this chat was given data private to the workspace's owner (see
+   * `ObservationDescription.ownerPrivate`). Never cleared: the chat's history keeps the data.
+   */
+  holdsOwnerPrivateData?: true;
 
   /**
    * Present while the agent's turn is stopped on a decision only a user can make: an action it
