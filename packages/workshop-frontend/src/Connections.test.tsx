@@ -194,28 +194,34 @@ it.each([
   expect(reconnected.bindWithSuggestedName).not.toHaveBeenCalled()
 })
 
-it('removes the admin connection itself when its binding is deleted, and only unbinds any other', async () => {
-  const remove = vi.fn<() => Promise<void>>(async () => {})
+it('removes the admin connection itself by its id when its binding is deleted, draft or not, and only unbinds any other', async () => {
+  const removed: number[] = []
   const unbind = vi.fn<(name: string) => Promise<void>>(async () => {})
-  const specs: Record<string, object> = {
-    ADMIN: { type: 'admin' },
-    LLM: { type: 'aiModel', modelId: 'm', provider: 'anthropic', modelName: 'm' },
+  const specs: Record<number, object> = {
+    3: { type: 'admin' },
+    4: { type: 'aiModel', modelId: 'm', provider: 'anthropic', modelName: 'm' },
   }
+  const { overseer } = workspace()
+  Object.assign(overseer, {
+    getGatekeeperById: (id: number) => Object.assign(Promise.resolve(), {
+      getCreationSpec: async () => specs[id],
+      remove: async () => { removed.push(id) },
+      [Symbol.dispose]: () => {},
+    }),
+  })
+  // The admin binding is a draft of the open chat, which no lookup by name finds, and a name can
+  // be bound anew before the deletion is confirmed: the row's target is what is read and removed.
   const gadget = {
     getId: async () => 'triage',
     getTitle: async () => 'Triage',
     listBindings: async () => [
-      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin' },
+      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin', chatId: 1 },
       { name: 'LLM', target: 4, resourceTitle: 'Model' },
     ],
-    getBinding: async (name: string) => ({
-      getCreationSpec: async () => specs[name],
-      remove,
-      [Symbol.dispose]: () => {},
-    }),
+    getBinding: async () => { throw new Error('looked up by name') },
     unbind,
   }
-  await renderConnections(workspace().overseer, { gadget })
+  await renderConnections(overseer, { gadget, chatId: 1 })
   const click = async (button: Element | undefined) => {
     if (!button) throw new Error('No such button')
     await act(async () => { (button as HTMLElement).click() })
@@ -226,12 +232,12 @@ it('removes the admin connection itself when its binding is deleted, and only un
   await click(deleteButtons()[0])
   expect(document.body.textContent).toContain('The connection will be removed from the whole workspace.')
   await click(confirm())
-  expect(remove).toHaveBeenCalledTimes(1)
+  expect(removed).toEqual([3])
   expect(unbind).not.toHaveBeenCalled()
 
   await click(deleteButtons()[1])
   expect(document.body.textContent).toContain('will be removed from this gadget.')
   await click(confirm())
   expect(unbind).toHaveBeenCalledWith('LLM')
-  expect(remove).toHaveBeenCalledTimes(1)
+  expect(removed).toEqual([3])
 })

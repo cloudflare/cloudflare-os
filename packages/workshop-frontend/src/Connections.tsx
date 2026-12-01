@@ -58,7 +58,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   // workspace. While it exists only deployment admins can open the workspace, and it has no other
   // place to be removed from.
   const [deleteTarget, setDeleteTarget] = useState<{
-    name: string; resourceTitle: string; removesConnection: boolean
+    name: string; resourceTitle: string; target: WorkpieceId; removesConnection: boolean
   } | null>(null)
   const [deleteHookTarget, setDeleteHookTarget] = useState<{ id: number; title: string } | null>(null)
   const [togglingHooks, setTogglingHooks] = useState<Set<number>>(new Set())
@@ -224,32 +224,28 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     setEditValue('')
   }
 
+  // Read by the binding's target, which a draft binding has too and which a later binding of the
+  // same name cannot change.
   const handleDeleteStart = async (binding: GadgetBindingInfo) => {
     let removesConnection = false
     try {
-      const target = await gadget.getBinding(binding.name)
-      try {
-        removesConnection = (await target?.getCreationSpec())?.type === 'admin'
-      } finally {
-        target?.[Symbol.dispose]()
-      }
+      using connection = overseer.getGatekeeperById(binding.target)
+      removesConnection = (await connection.getCreationSpec())?.type === 'admin'
     } catch (err) {
       console.error('Failed to read the connection:', err)
     }
-    setDeleteTarget({ name: binding.name, resourceTitle: binding.resourceTitle, removesConnection })
+    setDeleteTarget({
+      name: binding.name, resourceTitle: binding.resourceTitle, target: binding.target,
+      removesConnection,
+    })
   }
 
   const handleDeleteConfirm = async () => {
     if (!deleteTarget) return
     try {
-      const target = deleteTarget.removesConnection
-        ? await gadget.getBinding(deleteTarget.name) : null
-      if (target) {
-        try {
-          await target.remove()
-        } finally {
-          target[Symbol.dispose]()
-        }
+      if (deleteTarget.removesConnection) {
+        using connection = overseer.getGatekeeperById(deleteTarget.target)
+        await connection.remove()
       } else {
         await gadget.unbind(deleteTarget.name)
       }

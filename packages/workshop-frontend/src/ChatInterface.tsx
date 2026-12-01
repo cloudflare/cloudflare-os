@@ -6967,7 +6967,9 @@ function ChatInterface({
                   {/* Remount all transient composer state when the conversation changes. */}
                   <ChatComposer
                     key={`${workspaceId}:${selectedChatId}`}
-                    ownsWorkspace={ownsWorkspace}
+                    // A spawned agent's chat is refused the admin connection (see the
+                    // Overseer's assertAdminConnectionAllowed()), so it is not offered there.
+                    ownsWorkspace={ownsWorkspace && currentChatMetadata?.spawnerName === undefined}
                     chatKey={selectedChatId}
                     createCapsuleGatekeeper={(accountId, url) =>
                       overseer.newGatekeeper(accountId, url)
