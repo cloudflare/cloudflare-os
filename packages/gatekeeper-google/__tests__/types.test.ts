@@ -754,7 +754,7 @@ const stamped: DriveCommentReply = { id: "r", author: { displayName: "A", me: fa
         "DriveCommentOptions", "DriveSuggestEditOptions", "DriveCommentWrites",
         "DriveShareRole",
         "DriveRole", "DriveGrantee", "DriveShareOptions", "DriveAccess", "DriveSharing",
-        "GoogleDriveSession", "GoogleDriveFileSession", "GoogleDriveFolderSession",
+        "DriveRenames", "GoogleDriveSession", "GoogleDriveFileSession", "GoogleDriveFolderSession",
       ]);
     expect(duplicates(topLevelNames(driveWriteBundle()))).toEqual([]);
     expect(compileAgentTypes(driveWriteBundle() + `
@@ -905,9 +905,31 @@ const mixedWithDomain: DriveGrantee = { type: "domain", domain: "example.com", e
 `)).toEqual([]);
   });
 
-  it("gives a read-only Drive session no sharing and no move, and a folder scope its parent", () => {
+  it("declares a rename once, for every read and write Drive session", () => {
+    const writeTypes = source("drive-types.d.ts");
+    expect(writeTypes.split("rename(fileId: string, name: string): Promise<void>;")).toHaveLength(2);
+    expect(compileAgentTypes(driveWriteBundle() + `
+declare const drive: GoogleDriveSession;
+declare const file: GoogleDriveFileSession;
+declare const folder: GoogleDriveFolderSession;
+async function use(): Promise<void> {
+  await drive.rename("file-1", "Budget 2027");
+  await file.rename("file-1", "Budget 2027");
+  await folder.rename("child-1", "Archive");
+  const scope = await folder.getScope();
+  if (scope.kind === "folder") await folder.rename(scope.folderId, "Finance");
+  const renames: DriveRenames = folder;
+}
+// @ts-expect-error A rename takes a name and nothing else.
+drive.rename("file-1", "Budget 2027", { keepRevision: true });
+// @ts-expect-error A rename names the file it renames.
+file.rename("Budget 2027");
+`)).toEqual([]);
+  });
+
+  it("gives a read-only Drive session no sharing, no move and no rename, and a folder scope its parent", () => {
     const readTypes = source("drive-read-types.d.ts");
-    expect(readTypes).not.toMatch(/^\s+(listAccess|share|updateAccess|unshare|move)\(/m);
+    expect(readTypes).not.toMatch(/^\s+(listAccess|share|updateAccess|unshare|move|rename)\(/m);
     expect(compileAgentTypes(driveReadBundle() + `
 declare const drive: GoogleDriveReadSession;
 declare const folder: GoogleDriveFolderReadSession;
@@ -925,6 +947,10 @@ drive.move("file-1", "folder-9");
 folder.unshare("file-1", "1");
 // @ts-expect-error A read-only folder binding has no move().
 folder.move("file-1", "folder-9");
+// @ts-expect-error A read-only binding has no rename().
+drive.rename("file-1", "Budget 2027");
+// @ts-expect-error A read-only folder binding has no rename().
+folder.rename("file-1", "Budget 2027");
 `)).toEqual([]);
   });
 
@@ -1039,6 +1065,27 @@ async function readCsv(): Promise<string> {
 }
 // @ts-expect-error The content is a stream, not the bytes themselves.
 const held: DriveFileBytes = { mimeType: "text/csv", size: 1, modifiedTime: new Date(), offset: 0, length: 1, content: new Uint8Array(1) };
+`), account).toEqual([]);
+    }
+  });
+
+  it("exports a native file from both Drive sessions, to the formats it names", () => {
+    for (const [bundle, account, folder] of [
+      [driveReadBundle, "GoogleDriveReadSession", "GoogleDriveFolderReadSession"],
+      [driveWriteBundle, "GoogleDriveSession", "GoogleDriveFolderSession"],
+    ] as const) {
+      expect(compileAgentTypes(bundle() + `
+declare const drive: ${account};
+declare const folder: ${folder};
+declare const worktree: { writeBytes(path: string, content: ReadableStream<Uint8Array>): Promise<void> };
+async function save(): Promise<string> {
+  const doc = await drive.exportFile("doc-1", "docx");
+  await worktree.writeBytes("report.docx", doc.content);
+  const sheet = await folder.exportFile("sheet-1", "csv");
+  return sheet.mimeType + sheet.modifiedTime.toISOString() + await new Response(sheet.content).text();
+}
+// @ts-expect-error Only the formats Google exports to are named.
+void drive.exportFile("doc-1", "doc");
 `), account).toEqual([]);
     }
   });

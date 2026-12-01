@@ -861,7 +861,7 @@ function CollectionSettingsModal({
       onOpenChangeComplete={onOpenChangeComplete}
     >
       <Dialog
-        className="z-[1000]! w-[min(480px,calc(100vw-32px))]! overflow-visible bg-kumo-base p-0 top-[14%]! translate-y-0!"
+        className="z-[1000]! p-0 sm:w-[480px]"
         size="sm"
       >
         {mode === "edit" ? (
@@ -1060,7 +1060,7 @@ function GitTokenManagementModal({
       onOpenChangeComplete={onOpenChangeComplete}
     >
       <Dialog
-        className="z-[1000]! w-[min(560px,calc(100vw-32px))]! overflow-visible bg-kumo-base p-0 top-[14%]! translate-y-0!"
+        className="z-[1000]! p-0 sm:w-[560px]"
         size="sm"
       >
         <ModalHeader
@@ -2068,7 +2068,7 @@ function CollectionEditor({
         }}
       >
         <Dialog
-          className="z-[1000]! w-[min(440px,calc(100vw-32px))]! bg-kumo-base p-0 top-[16%]! translate-y-0!"
+          className="z-[1000]! p-0 sm:w-[440px]"
           size="sm"
         >
           <ModalHeader

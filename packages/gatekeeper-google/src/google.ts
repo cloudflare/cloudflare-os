@@ -47,7 +47,7 @@ import {
   DRIVE_ACTIONS, type DriveAction, type DriveActions, type DriveQueue,
 } from "./drive-actions";
 import {
-  DriveFileEditors, editorOfMimeType, editorOfTag, type DriveEditorName,
+  DriveFileEditors, editedFile, editorOfMimeType, editorOfTag, type DriveEditorName,
 } from "./drive-editors";
 import {
   checkSuggestion, composeComment, composeReply, composeResolve, requireQuote, savedDoc,
@@ -64,6 +64,9 @@ import {
   hasPendingMove, MOVE_DESTINATION_WAITING, MOVE_PENDING, MOVE_WAITING,
 } from "./drive-moves";
 import {
+  hasPendingRename, newFileName, RENAME_PENDING, RENAME_SAME_NAME, RENAME_TRASHED,
+} from "./drive-renames";
+import {
   ACCESS_WAITING_CHANGE, ACCESS_WAITING_REMOVE, CHANGE_PENDING, checkAccessName, checkShare,
   hasPendingChange, hasPendingShare, overlayPendingAccess, pendingAccess, pendingAccessRefusal,
   planShare, planUnshare, planUpdate, readPermissions, SHARE_PENDING, toAccessEntries,
@@ -77,7 +80,9 @@ import {
   CONVERSION_FAILED, pdfConverter, pdfUpload, releasedAtEnd, TranscriptionRefusal,
   type PdfConverter, type PdfRangeReader, type PdfRead,
 } from "./drive-pdf";
-import { downloadableFile, exactRange, fileReadRange, FILE_CHANGED } from "./drive-file-read";
+import {
+  downloadableFile, exactRange, exportMimeType, fileReadRange, FILE_CHANGED, idleTimed,
+} from "./drive-file-read";
 import { driveObserverTracker, type DriveObservation } from "./drive-observers";
 import {
   DOCS_SUBRESOURCE_NAMESPACE, DRIVE_SUBRESOURCE_NAMESPACE, parseFileSubresource,
@@ -86,15 +91,16 @@ import {
 } from "./file-subresources";
 import { outsideScope, readFolderRoot, type FolderLocation } from "./drive-folder-scope";
 import {
-  DriveFolderSessionCore, DriveSessionCore, GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE,
-  GOOGLE_SLIDES_MIME_TYPE, MOVE_INTO_ITSELF, MOVE_SINGLE_FILE, PDF_MIME_TYPE,
-  requireDriveBindingScope, type DriveBindingScope, type DriveCore,
+  driveModifiedTime, DriveFolderSessionCore, DriveSessionCore, GOOGLE_DOC_MIME_TYPE,
+  GOOGLE_SHEET_MIME_TYPE, GOOGLE_SLIDES_MIME_TYPE, MOVE_INTO_ITSELF, MOVE_SINGLE_FILE,
+  PDF_MIME_TYPE, requireDriveBindingScope, type DriveBindingScope, type DriveCore,
   type DriveFolderSessionCoreOptions, type DriveWriteTarget, type NativeRead,
   type NativeReadOptions,
 } from "./drive-session";
 import type {
   DocSuggestion, DriveAccess, DriveComment, DriveCommentOptions, DriveCommentReply, DriveEntry,
-  DriveFileBytes, DriveFileReadOptions, DriveGrantee, DriveListOptions, DrivePdfText, DriveScope,
+  DriveExport, DriveExportFormat, DriveFileBytes, DriveFileReadOptions, DriveGrantee,
+  DriveListOptions, DrivePdfText, DriveScope,
   DriveSessionSearchQuery, DriveShareOptions, DriveShareRole,
   DriveSuggestEditOptions, GoogleDriveFolderReadSession, GoogleDriveFolderSession,
   GoogleDriveReadSession, GoogleDriveSession,
@@ -2474,7 +2480,7 @@ export class GoogleDriveGatekeeperImpl
     // The title is where a connection's level is said to people and to the agent.
     let titled = (title: string) => write ? `${title} (read and write)` : title;
     if (scope.kind === "account") {
-      let reads = "find files anywhere this Google account can read in Drive, read native Google Docs, Sheets and Slides, read PDFs' text with readPdf() and any other file's bytes with readFile()";
+      let reads = "find files anywhere this Google account can read in Drive, read native Google Docs, Sheets and Slides and export them with exportFile(), read PDFs' text with readPdf() and any other file's bytes with readFile()";
       return {
         url: GOOGLE_DRIVE_RESOURCE.urlPattern,
         title: titled("Google Drive Account"),
@@ -2490,7 +2496,7 @@ export class GoogleDriveGatekeeperImpl
       // Validated here too, so a hand-built resource URL fails at connect rather than minting a
       // presentable binding whose every call then refuses.
       let folder = await readFolderRoot(scope.folderId, id => api.getFile(id));
-      let reads = "list and search direct children, navigate child folders, follow shortcuts among them to files and folders elsewhere in Drive for reading, read native Google Docs, Sheets and Slides, read PDFs' text with readPdf() and any other file's bytes with readFile()";
+      let reads = "list and search direct children, navigate child folders, follow shortcuts among them to files and folders elsewhere in Drive for reading, read native Google Docs, Sheets and Slides and export them with exportFile(), read PDFs' text with readPdf() and any other file's bytes with readFile()";
       return {
         // The natural browser URL, not the internal `_resource` selector the grant is keyed on.
         url: `https://drive.google.com/drive/folders/${encodeURIComponent(scope.folderId)}`,
@@ -2509,8 +2515,8 @@ export class GoogleDriveGatekeeperImpl
       url: `https://drive.google.com/file/d/${encodeURIComponent(scope.fileId)}/view`,
       title: titled(file.name),
       snippet: write
-        ? `Read and write: read metadata and, when native, Google Doc, Sheet or Slides content, with readPdf() a PDF's text, or with readFile() the bytes of any other file, from Drive file "${file.name}", queue edits to it when it is a Google Docs, Sheets or Slides file, read and queue comments on it, and change who it is shared with`
-        : `Read-only: read metadata and, when native, Google Doc, Sheet or Slides content, with readPdf() a PDF's text, or with readFile() the bytes of any other file, and comments, from Drive file "${file.name}"`,
+        ? `Read and write: read metadata and, when native, Google Doc, Sheet or Slides content or with exportFile() an export of it, with readPdf() a PDF's text, or with readFile() the bytes of any other file, from Drive file "${file.name}", queue edits to it when it is a Google Docs, Sheets or Slides file, read and queue comments on it, and change who it is shared with`
+        : `Read-only: read metadata and, when native, Google Doc, Sheet or Slides content or with exportFile() an export of it, with readPdf() a PDF's text, or with readFile() the bytes of any other file, and comments, from Drive file "${file.name}"`,
       suggestedBindingName: "GOOGLE_DRIVE_FILE",
       tsType: write ? "GoogleDriveFileSession" : "GoogleDriveReadSession",
     };
@@ -2547,6 +2553,9 @@ export class GoogleDriveGatekeeperImpl
       access: this.#writes ? "write" : "read",
       writeRefusal: () => this.#writeRefusal(),
       actor: () => this.#actor(),
+      useStoredToken: async () => {
+        await this.#getAccessToken({ reloadStored: true });
+      },
       submit: (queue, kind, payload, fence) =>
         this.#actions.submit(queue, kind, payload, fence ? { fence } : undefined),
       undecided: read => this.#reads.read(() => read(this.#journal.listUndecided())),
@@ -2554,6 +2563,7 @@ export class GoogleDriveGatekeeperImpl
       // so it waits as much as an undecided write does. Reads wait behind a running approval, so
       // none sees the claim that approval holds.
       waiting: read => this.#reads.read(() => read(this.#journal.listPending())),
+      queued: () => this.#journal.listPending(),
     };
     return new GoogleDriveSessionImpl(
       this.#api,
@@ -2604,11 +2614,18 @@ export class GoogleDriveGatekeeperImpl
       let settled = record === undefined || record.state === "failed" ||
         this.#journal.wasApplied(actionId);
       if (!record?.fence || settled) {
+        // A rename is checked and made as the account connected now, under one verified token,
+        // as a fenced write is below: a reconnect does not revoke the token this object kept of
+        // the one before it, and one meanwhile cannot split the scope proof from the change. A
+        // comment keeps the token it has: whether an earlier send of it landed is read by its
+        // author, which Drive answers relative to whoever asks.
+        if (!settled && record?.action.kind === "renameFile") await this.#pinApprovalAccount();
         this.#adoptOrphanedClaim(actionId);
         let [comment] = record ? commentEntries([{ id: actionId, ...record }]) : [];
         try {
           await this.#actions.apply(actionId);
         } finally {
+          this.#approvalToken = undefined;
           // Also for a send that failed, which may have landed: the snapshot held of a Doc
           // commented on builds no edit after it.
           if (comment) {
@@ -2624,12 +2641,8 @@ export class GoogleDriveGatekeeperImpl
       // request Google refuses is never sent again under other credentials. The read itself starts
       // from the token the account stores now and may refresh it, as a token Google stopped
       // accepting before its recorded expiry needs: the fence then checks whatever answered.
-      await this.#getAccessToken({ reloadStored: true });
       try {
-        let verified: string | undefined;
-        let actor = await this.#identity(
-          new DriveApi(async opts => (verified = await this.#getAccessToken(opts))));
-        this.#approvalToken = verified;
+        let actor = await this.#pinApprovalAccount();
         if (record.fence.generation !== actor.permissionId &&
             this.#attempts.get(actionId) !== undefined) {
           // The kit would fail it for good and say to submit again. An earlier send may have
@@ -2647,6 +2660,20 @@ export class GoogleDriveGatekeeperImpl
         this.#approvalToken = undefined;
       }
     });
+  }
+
+  /**
+   * The Google account connected now, read from the token the account stores and refreshed if
+   * Google no longer accepts it; the token that answered is the one the rest of the approval uses.
+   * The caller clears `#approvalToken` when the approval ends.
+   */
+  async #pinApprovalAccount(): Promise<DriveActor> {
+    await this.#getAccessToken({ reloadStored: true });
+    let verified: string | undefined;
+    let actor = await this.#identity(
+      new DriveApi(async opts => (verified = await this.#getAccessToken(opts))));
+    this.#approvalToken = verified;
+    return actor;
   }
 
   /**
@@ -2745,6 +2772,28 @@ function fileReadError(error: unknown): unknown {
   // Only a file that shrank since its size was read refuses a range inside that size.
   if (error instanceof DriveApiRequestError && error.status === 416) return new Error(FILE_CHANGED);
   return error;
+}
+
+/** Said of an export of a file with edits this binding queued that are still waiting. */
+const EXPORT_EDITS_WAITING =
+  "That file has changes waiting for approval, which an export would leave out: Google Drive " +
+  "exports the file as it is on Drive. Export it once they are decided.";
+
+/** Said of an export Google refuses for its size. */
+const EXPORT_TOO_LARGE =
+  "Google Drive exports at most 10 MB, and this file is larger in that format. Export it to a " +
+  "leaner one, such as md or txt rather than pdf, or csv for one sheet of a spreadsheet.";
+
+/** A failed export as an export reports it. */
+function fileExportError(error: unknown): unknown {
+  if (lacksFileContentAccess(error)) return new Error(contentAccessMissing("Drive files"));
+  return error;
+}
+
+/** Whether `error` is Google's refusal of an export over its 10 MB limit. */
+function exportTooLarge(error: unknown): boolean {
+  return error instanceof DriveApiRequestError && error.status === 403 &&
+    error.reason === "exportSizeLimitExceeded";
 }
 
 /** The same refusal for a comment listing, which needs the same access. */
@@ -3079,6 +3128,60 @@ export class GoogleDriveSessionImpl extends RpcTarget
     return {mimeType, size, modifiedTime, offset, length, content};
   }
 
+  async exportFile(fileId: string, format: DriveExportFormat): Promise<DriveExport> {
+    // As readFile(): the stream needs no queue of its own.
+    let core = this.#core;
+    let file = await core.openFile(fileId, "file");
+    let {nativeMimeType, mimeType} = exportMimeType(file, format);
+    this.#refuseEditsWaiting(file.id);
+    let modifiedTime = driveModifiedTime(file);
+    let opened: ReadableStream<Uint8Array> | undefined;
+    // An export is the file's content, so it needs leave to download as readFile() does, and a
+    // folder binding refuses one of a file that changed since it was opened, as readFile() does.
+    let outcome = await core.nativeRead(file.id, nativeMimeType, {
+      content: true,
+      unchanged: current => {
+        if (current.modifiedTime !== file.modifiedTime) throw new Error(FILE_CHANGED);
+      },
+    })(async (): Promise<{ content: ReadableStream<Uint8Array> } | { refusal: Error }> => {
+      // Asked again as Drive is asked for the export: a folder binding has proved the file again
+      // with Drive requests since, in which time another call may have queued an edit to it.
+      this.#refuseEditsWaiting(file.id);
+      try {
+        opened = await this.#driveApi.openExport(file.id, mimeType);
+      } catch (error) {
+        // How large the export is is a fact about the file's content, so Google's refusal of its
+        // size is said only once the read is authorized, as the export itself would be.
+        if (exportTooLarge(error)) return { refusal: new Error(EXPORT_TOO_LARGE) };
+        throw fileExportError(error);
+      }
+      return { content: opened };
+    }, () => ({
+      title: "Export file from Google Drive",
+      description: `Export Drive file ${file.id} as ${format}.`,
+    })).catch(async (error: unknown) => {
+      await opened?.cancel().catch(() => undefined);
+      throw error;
+    });
+    if ("refusal" in outcome) throw outcome.refusal;
+    return {mimeType, modifiedTime, content: idleTimed(outcome.content)};
+  }
+
+  /**
+   * Refuses an export of `fileId` while edits this binding queued to it still wait. The queue is
+   * read as it stands, not after an approval that is running, which may be of any other file.
+   */
+  #refuseEditsWaiting(fileId: string): void {
+    // Drive exports the file as Google has it. A writable binding's own reads show its edits still
+    // waiting as if made, so an export without them would pass for one of the file as read. A
+    // read-only binding's show none, even of edits queued before the deployment kept Drive
+    // read-only, so its export is the file as they read it.
+    if (this.#writes.access !== "write") return;
+    if (this.#writes.queued().some(({ action }) => editedFile(action)?.target.fileId === fileId)) {
+      throw new Error(EXPORT_EDITS_WAITING);
+    }
+  }
+
   async listComments(fileId: string): Promise<Cursor<DriveComment>> {
     return this.#withQueue(async (queue, core) => {
       let { fileId: id } = await core.commentTarget(fileId);
@@ -3254,6 +3357,36 @@ export class GoogleDriveSessionImpl extends RpcTarget
       ...(target.toMyDrive ? { toMyDrive: true as const } : {}),
       ...(target.folderIds ? { folderIds: target.folderIds } : {}),
     }, actorFence(actor));
+  }
+
+  async rename(fileId: string, name: string): Promise<void> {
+    await this.#requireWritable();
+    let toName = newFileName(name);
+    // A move waiting for a folder on the saved path, which says nothing of the file, is refused
+    // before the file is read and reported.
+    let path = this.#core.pathFolderIds;
+    if (path) {
+      await this.#refuseQueued(pending => hasPendingMove(path, pending) ? MOVE_WAITING : undefined);
+    }
+    // The file is read for the card as the account connected now; the rename is not fenced to it.
+    await this.#writes.useStoredToken();
+    let target = await this.#core.renameTarget(fileId);
+    if (target.trashed) throw new Error(RENAME_TRASHED);
+    if (target.name === toName) throw new Error(RENAME_SAME_NAME);
+    // A write waiting for this file was reported with it when it was queued. The path is asked
+    // again, for a move of one of its folders queued while the file was read.
+    await this.#refuseQueued(pending => {
+      if (path && hasPendingMove([...path, target.fileId], pending)) return MOVE_WAITING;
+      return hasPendingRename(target.fileId, pending) ? RENAME_PENDING : undefined;
+    });
+    await this.#writes.submit(this.#approvalQueue, "renameFile", {
+      fileId: target.fileId,
+      ...(target.folderIds ? { folderIds: target.folderIds } : {}),
+      ...(target.self ? { self: true as const } : {}),
+      ...(target.isFolder ? { isFolder: true as const } : {}),
+      fromName: target.name,
+      toName,
+    });
   }
 
   /**
@@ -3605,6 +3738,10 @@ class UncreatedDriveFolderSessionImpl extends RpcTarget
     throw new Error(UNCREATED_FOLDER);
   }
 
+  async exportFile(_fileId: string, _format: DriveExportFormat): Promise<DriveExport> {
+    throw new Error(UNCREATED_FOLDER);
+  }
+
   // A folder not created yet holds no file to read or write comments on, share or move. Its agent
   // types are the read-only ones, so the writes are here only for the session's declared shape.
   async listComments(_fileId: string): Promise<Cursor<DriveComment>> {
@@ -3650,6 +3787,10 @@ class UncreatedDriveFolderSessionImpl extends RpcTarget
   }
 
   async move(_fileId: string, _folderId: string): Promise<void> {
+    throw new Error(UNCREATED_FOLDER);
+  }
+
+  async rename(_fileId: string, _name: string): Promise<void> {
     throw new Error(UNCREATED_FOLDER);
   }
 
