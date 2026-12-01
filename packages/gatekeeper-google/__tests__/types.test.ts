@@ -950,7 +950,7 @@ async function use(): Promise<void> {
   await folder.copyFile("file-1", options);
   const exported: DriveEntry = await drive.copyFile("file-1", { convertTo: "pdf" });
   await folder.copyFile("file-1", { convertTo: "xlsx", name: "Budget.xlsx" });
-  const uploaded: DriveEntry = await drive.uploadFile("notes.txt", "hi");
+  const uploaded: DriveEntry = await drive.uploadFile("notes.txt", "hi", { folderId: "root" });
   await drive.uploadFile("photo.png", new Uint8Array([1]), { folderId: "root", mimeType: "image/png" });
   await folder.uploadFile("Plan.docx", new ReadableStream<Uint8Array>(), { convertTo: "document" });
   await folder.uploadFile("notes.txt", "again", { folderId: "child-folder", overwrite: true });
@@ -969,8 +969,12 @@ drive.copyFile("file-1", { convertTo: "exe" });
 file.uploadFile("notes.txt", "hi");
 // @ts-expect-error A read-only binding cannot upload.
 readOnly.uploadFile("notes.txt", "hi");
+// @ts-expect-error An account binding has no folder to upload into unless one is named.
+drive.uploadFile("notes.txt", "hi");
+// @ts-expect-error An account binding has no folder to upload into unless one is named.
+drive.uploadFile("notes.txt", "hi", { mimeType: "text/plain" });
 // @ts-expect-error An upload converts only into a Google Doc, Sheet or Slides presentation.
-drive.uploadFile("notes.txt", "hi", { convertTo: "pdf" });
+drive.uploadFile("notes.txt", "hi", { folderId: "root", convertTo: "pdf" });
 `)).toEqual([]);
   });
 

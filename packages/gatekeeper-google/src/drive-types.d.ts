@@ -415,10 +415,13 @@ export interface GoogleDriveSession
    *
    * `content` is the file's bytes: a string, uploaded as UTF-8, or a `Uint8Array`, each of at most
    * 25 MB (26,214,400 bytes), or a `ReadableStream<Uint8Array>` of at most 100 MB (104,857,600
-   * bytes), which is read to its end before this returns. The bytes are kept until the user
-   * decides on the upload, then discarded; uploads waiting at once keep at most 1 GB between them,
-   * past which this fails until some are decided. With `convertTo`, it also fails past the size
-   * Google converts into that type.
+   * bytes), which is read to its end before this returns. A call's arguments are refused past
+   * 32 MiB before this runs, and a string holding any character past U+00FF, such as a curly quote
+   * or an emoji, counts two bytes a character there: pass text over 16 MB as
+   * `new TextEncoder().encode(text)`, or as a stream. The bytes are kept until the user decides on
+   * the upload, then discarded; uploads waiting at once keep at most 1 GB between them, past which
+   * this fails until some are decided. With `convertTo`, it also fails past the size Google
+   * converts into that type.
    *
    * Fails when a file named `name` is already in the folder, unless `overwrite: true` is passed to
    * replace that file's content; choose another name otherwise. Fails whatever `overwrite` is when
@@ -444,7 +447,7 @@ export interface GoogleDriveSession
    */
   uploadFile(
     name: string, content: string | Uint8Array | ReadableStream<Uint8Array>,
-    options?: DriveUploadOptions,
+    options: DriveUploadOptions & { folderId: string },
   ): Promise<DriveEntry>;
 }
 
