@@ -368,6 +368,8 @@ export type ChatMembershipRaw = {
   name?: string;
   state?: string;
   role?: string;
+  /** `INTERNAL` when the Workspace organization that owns the space manages the member's account. */
+  affiliation?: string;
   member?: ChatUserRaw;
   groupMember?: { name?: string };
 };
@@ -792,9 +794,9 @@ export class ChatApi {
    * a Chat app; and with no full match, it offers group chats without whoever blocks the connected
    * user or is blocked by them. So each match is checked, every page of them.
    */
-  async findGroupChat(users: readonly string[]): Promise<{ spaceName: string; ids: string[] } | null> {
-    // A person an email address resolved to in one match is the same person in the next.
-    const resolved = new Map<string, string>();
+  async findGroupChat(
+    users: readonly string[], self: string,
+  ): Promise<{ spaceName: string; ids: string[] } | null> {
     let pageToken: string | undefined;
     do {
       const params = new URLSearchParams({ pageSize: "30", ...(pageToken ? { pageToken } : {}) });
@@ -808,7 +810,7 @@ export class ChatApi {
       for (const { name } of page.spaces ?? []) {
         if (name === undefined) continue;
         const spaceName = `spaces/${chatSpaceId(name)}`;
-        const ids = await this.onlyIn(spaceName, users, resolved);
+        const ids = await this.onlyIn(spaceName, users, self);
         if (ids) return { spaceName, ids };
       }
       pageToken = page.nextPageToken;
@@ -818,35 +820,54 @@ export class ChatApi {
 
   /**
    * The `users/{user}` ids of `users`, each a `users/{user}` id or email address, if they and the
-   * connected user are everyone in `spaceName`.
+   * connected user `self` are everyone in `spaceName`. An email address counts only for someone
+   * Google says the organization that owns the conversation manages, and only in a conversation
+   * that Google says it manages `self` in too: an address at the organization's domain can belong
+   * to a personal Google account. An address that resolves to `self` is returned as such, for the
+   * caller to refuse.
    */
-  async onlyIn(
-    spaceName: string, users: readonly string[], resolved = new Map<string, string>(),
-  ): Promise<string[] | null> {
-    const present = await this.audienceIn(spaceName);
-    if (present.size !== users.length + 1) return null;
+  async onlyIn(spaceName: string, users: readonly string[], self: string): Promise<string[] | null> {
+    const before = await this.audienceIn(spaceName);
+    if (before.size !== users.length + 1) return null;
     const ids = new Set<string>();
+    const names = users.map(chatUserName);
     // One at a time, as Chat allows 15 reads a second per space.
-    for (const user of users.map(chatUserName)) {
-      const id = resolved.get(user) ?? await this.idIn(spaceName, user, present);
-      if (id === undefined || !present.has(id)) return null;
-      resolved.set(user, id);
-      ids.add(id);
+    for (const user of names) {
+      // A `users/{user}` id is its own membership's; only an email address needs looking up.
+      const person = user.includes("@") ? await this.residentIn(spaceName, user) : { id: user, internal: true };
+      if (person === undefined || !person.internal || !before.has(person.id)) return null;
+      ids.add(person.id);
     }
     // Two references to one person would leave room for someone else.
-    return ids.size === users.length ? [...ids] : null;
+    if (ids.size !== users.length) return null;
+    if (!names.some(user => user.includes("@"))) return [...ids];
+    // Someone may have joined during the lookups.
+    const now = await this.audienceIn(spaceName);
+    if (now.size !== users.length + 1 || [...ids].some(id => !now.has(id))) return null;
+    if (ids.has(self)) return [...ids];
+    return (await this.residentIn(spaceName, self))?.internal ? [...ids] : null;
   }
 
   /**
-   * The `users/{user}` id that `user`, a `users/{user}` id or email address, has among `present`,
-   * the audience of `spaceName`, or undefined when they aren't in it. A `users/{user}` id is its
-   * own membership's; only an email address needs looking up.
+   * The `users/{user}` id of the person `user`, a `users/{user}` id or email address, names in
+   * `spaceName`, or undefined when they aren't in it; and whether Google says the Workspace
+   * organization that owns the conversation manages their account.
    */
-  async idIn(spaceName: string, user: string, present: ReadonlySet<string>): Promise<string | undefined> {
-    const name = chatUserName(user);
-    const id = present.has(name) || !name.includes("@")
-      ? name : personIn(await this.getMembership(spaceName, name));
-    return id !== undefined && present.has(id) ? id : undefined;
+  async residentIn(spaceName: string, user: string): Promise<{ id: string; internal: boolean } | undefined> {
+    const spaceId = chatSpaceId(spaceName);
+    // A person's membership ID is their user ID, or their email address as its alias.
+    const member = chatUserName(user).slice("users/".length);
+    let raw: ChatMembershipRaw;
+    try {
+      raw = await this.#request<ChatMembershipRaw>(
+        "members.get", `/spaces/${spaceId}/members/${encodeURIComponent(member)}`);
+    } catch (error) {
+      // 404 is "not a member".
+      if (isChatUserNotFound(error)) return undefined;
+      throw error;
+    }
+    const id = personIn(chatMembershipFromRaw(raw) ?? null);
+    return id === undefined ? undefined : { id, internal: raw.affiliation === "INTERNAL" };
   }
 
   /**

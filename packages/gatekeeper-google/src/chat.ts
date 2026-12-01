@@ -844,7 +844,7 @@ async function queueDirectMessage(
   // posting. A send to a direct message doesn't, though a Chat app can be added to one.
   const existing: { spaceName: string; ids?: string[] } | null = users.length === 1
     ? await ctx.api.findDirectMessage(users[0]).then(dm => dm && { spaceName: dm.id })
-    : await ctx.api.findGroupChat(users);
+    : await ctx.api.findGroupChat(users, ctx.self.id);
   // Your own email address resolves to you, which would leave the group chat's last place to someone unnamed.
   if (existing?.ids?.includes(ctx.self.id)) throw new Error(LEAVE_YOURSELF_OUT);
   await observe(ctx, "Find a Google Chat conversation", existing
@@ -954,7 +954,7 @@ async function openConversation(
   }
   // spaces.setup returns an existing direct message itself, but would add a second group chat. A
   // group chat the lookup finds has exactly these people already.
-  const found = ids.length > 1 ? await api.findGroupChat(ids) : null;
+  const found = ids.length > 1 ? await api.findGroupChat(ids, self) : null;
   // An alias that resolves to you would leave your own place to someone not named, such as a Chat
   // app that joined while the send awaited approval.
   const you = found ? found.ids.indexOf(self) : -1;
@@ -969,26 +969,47 @@ async function openConversation(
   store.clearAttempt(actionId);
   // Google leaves out of a group chat anyone who blocks the caller, and a replayed setup returns the
   // group as it is now, so posting could reach other people than were approved.
-  const present = await api.audienceIn(spaceName);
   const missing: typeof members = [];
+  const outside: typeof members = [];
   // An email alias names whoever Chat resolves it to, who may be someone also named by id, or you:
   // Google drops a repeated membership, so the approved number of places would leave one for anyone.
   const resolved = new Map<string, typeof members>();
   // One at a time, as Chat allows 15 reads a second per space.
   for (const member of members) {
-    const id = await api.idIn(spaceName, member.id, present);
-    if (id === undefined) missing.push(member);
-    else resolved.set(id, [...resolved.get(id) ?? [], member]);
+    const person = member.id.includes("@")
+      ? await api.residentIn(spaceName, member.id) : { id: member.id, internal: true };
+    if (person === undefined) {
+      missing.push(member);
+      continue;
+    }
+    // An address at the organization's domain can belong to a personal Google account.
+    if (!person.internal) outside.push(member);
+    resolved.set(person.id, [...resolved.get(person.id) ?? [], member]);
   }
+  // Read after the lookups, which anyone could join during.
+  const present = await api.audienceIn(spaceName);
+  for (const [id, named] of resolved) {
+    if (present.has(id)) continue;
+    missing.push(...named);
+    resolved.delete(id);
+  }
+  // Google's word that an alias is in the organization means yours only in a conversation it owns.
+  const unvouched = missing.length === 0 && outside.length === 0 && members.some(member => member.id.includes("@")) &&
+    !(await api.residentIn(spaceName, self))?.internal;
   const repeated = [...resolved].filter(([id, named]) => id !== self && named.length > 1);
-  if (missing.length === 0 && repeated.length === 0 && !resolved.has(self) &&
-      present.size === resolved.size + 1) {
+  if (missing.length === 0 && outside.length === 0 && !unvouched && repeated.length === 0 &&
+      !resolved.has(self) && present.size === resolved.size + 1) {
     return spaceName;
   }
   // Replaying its setup would return this same conversation.
   store.settleSetupWith(people);
   throw new Error(`${missing.length > 0
     ? `Google Chat left ${peopleNames(missing)} out of the new conversation, perhaps because they block you`
+    : outside.length > 0
+    ? `Google Chat says your Google Workspace organization doesn't manage ${peopleNames(outside)}, perhaps a ` +
+      "personal Google account at your organization's domain"
+    : unvouched
+    ? "Google Chat didn't confirm that your Google Workspace organization owns the new conversation"
     : resolved.has(self)
     ? `${peopleNames(resolved.get(self)!)} turned out to be you, so the conversation isn't the one approved`
     : repeated.length > 0
@@ -1006,7 +1027,7 @@ async function hasExactly(
   api: ChatApi, spaceName: string, self: string, ids: readonly string[],
 ): Promise<boolean> {
   // An alias that resolves to you would leave your own place to someone not named.
-  const found = await api.onlyIn(spaceName, ids);
+  const found = await api.onlyIn(spaceName, ids, self);
   return found !== null && !found.includes(self);
 }
 

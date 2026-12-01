@@ -133,6 +133,17 @@ function chatBackend() {
     directoryReasons: [] as string[],
     /** The query of every directory search. */
     directorySearches: [] as string[],
+    /**
+     * Personal Google accounts, which Chat resolves an email alias to but the directory never
+     * lists, and which Chat reports the organization doesn't manage.
+     */
+    personalAccounts: [] as Array<{id: string; email: string}>,
+    /** The user ID of the account a setup adds as the conversation's creator. */
+    self: "subject-a",
+    /** User IDs whose membership Chat reports the organization owning the space doesn't manage. */
+    externalMembers: [] as string[],
+    /** Runs once, as Chat reads a membership by email alias, then clears. */
+    onAliasRead: undefined as (() => void) | undefined,
     /** External shared contacts, which only a directory search for domain contacts returns. */
     externalContacts: [] as Array<{id: string; name: string; email: string}>,
     /** Group chats findGroupChats returns, a page at a time; each has `members` unless in `otherMembers`. */
@@ -153,6 +164,9 @@ function chatBackend() {
     const end = start + Math.min(Number(url.searchParams.get("pageSize")), state.pageSize);
     return {items: items.slice(start, end), ...(end < items.length ? {nextPageToken: String(end)} : {})};
   };
+  /** The user ID Chat resolves an email alias to; anything else is its own. */
+  const resolveAlias = (member: string) =>
+    [...state.directory, ...state.personalAccounts].find(person => person.email === member)?.id ?? member;
   const fetchImpl = async (url: URL, init: RequestInit): Promise<Response> => {
     const method = (init.method ?? "GET").toUpperCase();
     if (url.hostname === "oauth2.googleapis.com" && url.pathname === "/token") {
@@ -219,9 +233,9 @@ function chatBackend() {
         // Chat names everyone by user ID, however the request named them.
         const ids = members.map(member => {
           const email = member.slice("users/".length);
-          return `users/${state.directory.find(person => person.email === email)?.id ?? email}`;
+          return `users/${resolveAlias(email)}`;
         });
-        state.members = ["users/subject-a", ...ids.filter(member => !state.setupOmits.includes(member))]
+        state.members = [`users/${state.self}`, ...ids.filter(member => !state.setupOmits.includes(member))]
           .map(member => joined(member.slice("users/".length)));
       }
       if (state.setupFailure) return json({}, state.setupFailure);
@@ -249,9 +263,15 @@ function chatBackend() {
     if (url.pathname.startsWith(`/v1/spaces/${SPACE_ID}/members/`)) {
       // A person's email address stands in for their user ID.
       const member = decodeURIComponent(url.pathname.split("/").at(-1)!);
-      const id = state.directory.find(person => person.email === member)?.id ?? member;
+      const id = resolveAlias(member);
+      if (member.includes("@") && state.onAliasRead) {
+        const onAliasRead = state.onAliasRead;
+        state.onAliasRead = undefined;
+        onAliasRead();
+      }
       const membership = state.members.find(item => item.name === `${SPACE_NAME}/members/${id}`);
-      return membership ? json(membership) : json({}, 404);
+      if (!membership) return json({}, 404);
+      return json({...membership, affiliation: state.externalMembers.includes(id) ? "EXTERNAL" : "INTERNAL"});
     }
     if (url.pathname === `/v1/spaces/${SPACE_ID}/messages`) {
       if (method === "GET") {
@@ -1766,6 +1786,7 @@ describe("Starting Google Chat conversations", () => {
       backend.state.groupChats = [SPACE_NAME];
       backend.state.members = ["100", BOB.id, CAROL.id].map(joined);
     }
+    backend.state.self = "100";
     const userInfo = () => ({sub: "100", name: "Ada", email: "Ada@Example.com", ...(hd ? {hd} : {})});
     return {backend, chat: chatHarness(backend, userInfo, "account")};
   };
@@ -2029,6 +2050,77 @@ describe("Starting Google Chat conversations", () => {
     expect(backend.state.creates).toEqual([]);
     expect(backend.state.setups).toEqual([]);
     await chat.rejectAction(1);
+  });
+
+  // An address at the organization's domain can belong to a personal Google account, so only
+  // Google's word that the organization manages the person counts.
+  const MALLORY = {id: "900", email: "mallory@example.com"};
+  const withPersonalAccount = (options?: {groupChat?: boolean}) => {
+    const fixture = accountChat(options);
+    fixture.backend.state.personalAccounts.push(MALLORY);
+    fixture.backend.state.externalMembers.push(MALLORY.id);
+    return fixture;
+  };
+
+  it.each([
+    ["the directory is refused", 403, [BOB.email, MALLORY.email]],
+    ["it is a users/{email} alias", 0, [`users/${MALLORY.email}`]],
+  ])("posts nothing when an address at the organization's domain is a personal account, when %s",
+    async (_case, status, people) => {
+      const {backend, chat} = withPersonalAccount();
+      backend.state.directoryFailure = status;
+      using account = await chat.account();
+      using _message = (await account.sendDirectMessage(people, "hi")).message;
+      await expect(chat.applyAction(1))
+        .rejects.toThrow(/organization doesn't manage mallory@example\.com.*nothing was posted/);
+      expect(backend.state.creates).toEqual([]);
+      await chat.rejectAction(1);
+    });
+
+  it("doesn't count a group chat Google's lookup finds when an email alias there is a personal account", async () => {
+    const {backend, chat} = withPersonalAccount({groupChat: true});
+    backend.state.members = ["100", BOB.id, MALLORY.id].map(joined);
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage(
+      [`users/${BOB.email}`, `users/${MALLORY.email}`], "hi")).message;
+    expect((await chat.readQueue()).submissions[0].description)
+      .toMatchObject({actionKind: {tag: "chatStartConversation"}});
+    await expect(chat.applyAction(1)).rejects.toThrow(/doesn't manage mallory@example\.com/);
+    expect(backend.state.creates).toEqual([]);
+    await chat.rejectAction(1);
+  });
+
+  it("posts nothing by email alias unless Google says your organization owns the conversation", async () => {
+    const {backend, chat} = accountChat();
+    backend.state.externalMembers.push("100");
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([`users/${BOB.email}`], "hi")).message;
+    await expect(chat.applyAction(1))
+      .rejects.toThrow(/didn't confirm that your Google Workspace organization owns the new conversation/);
+    expect(backend.state.creates).toEqual([]);
+    await chat.rejectAction(1);
+  });
+
+  // Resolving an alias is a round trip each, so who's there is read again after them.
+  it("posts nothing when someone joins a new group chat while its email aliases are looked up", async () => {
+    const {backend, chat} = accountChat();
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage(
+      [`users/${BOB.email}`, `users/${CAROL.email}`], "hi both")).message;
+    backend.state.onAliasRead = () => backend.state.members.push(CHAT_APP);
+    await expect(chat.applyAction(1)).rejects.toThrow(/Someone who wasn't approved.*nothing was posted/);
+    expect(backend.state.creates).toEqual([]);
+    await chat.rejectAction(1);
+  });
+
+  it("doesn't count a group chat Google's lookup finds when someone joins it while its aliases are looked up", async () => {
+    const {backend, chat} = accountChat({groupChat: true});
+    backend.state.onAliasRead = () => backend.state.members.push(CHAT_APP);
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage(
+      [`users/${BOB.email}`, `users/${CAROL.email}`], "hi both")).message;
+    expect((await chat.readQueue()).submissions[0].description)
+      .toMatchObject({actionKind: {tag: "chatStartConversation"}});
   });
 
   it.each([
