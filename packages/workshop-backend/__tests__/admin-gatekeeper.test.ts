@@ -513,10 +513,15 @@ describe("a spawned agent's chat", () => {
     for (let chatId of [1, 3]) {
       expect(() => impl.assertAdminConnectionAllowed(chatId, connection.id)).not.toThrow();
     }
-    let ask = (chatId: number) => impl.requestConnection(chatId,
-        {vendorId: "deployment-admin", reason: "Audit", bindingName: "ADMIN"});
-    expect(await ask(2)).toMatchObject({requested: false});
+    let ask = (chatId: number, vendorId = "deployment-admin") => impl.requestConnection(chatId,
+        {vendorId, reason: "Audit", bindingName: "ADMIN"});
+    expect(await ask(2)).toEqual({requested: false, message: "Cannot request the admin " +
+        "connection: This turn was started by someone who is not a deployment admin, so it can't " +
+        "be given the admin connection. Do not request it again in this turn."});
     expect(await ask(3)).toMatchObject({requested: true});
+    // Nor is it listed among the connections the refused turn may request.
+    expect((await ask(2, "nope")).message).not.toContain("deployment-admin");
+    expect((await ask(3, "nope")).message).toContain("agent-spawner, deployment-admin");
   }));
 });
 

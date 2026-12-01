@@ -195,8 +195,10 @@ describe("AdminApiImpl.inspectWorkspace", () => {
         expect(getAdminAccessErrorCode(await rejection(api.inspectWorkspace(id, REASON))))
             .toBe(ADMIN_ACCESS_ERROR_CODES.accessOff);
       }
-      expect(callsTo("audit", "append").map(call => (call.args[0] as AdminAccessRecord).workspaceId))
-          .toEqual([UNRESOLVED_GATEKEEPER_TARGET, listed]);
+      let records = callsTo("audit", "append").map(call => call.args[0] as AdminAccessRecord);
+      expect(records.map(record => record.workspaceId)).toEqual([UNRESOLVED_GATEKEEPER_TARGET, listed]);
+      // Nor does it keep the lifetime the agent asked for (see AdminAccessRecord.args).
+      expect(records.map(record => record.args)).toEqual([{}, {}]);
     });
 
     it("fails with the audit log's own error when the refusal cannot be recorded", async () => {
@@ -356,6 +358,7 @@ describe("AdminApiImpl.inspectUser", () => {
       expect(record).toMatchObject(
           { userId: UNRESOLVED_GATEKEEPER_TARGET, via: "gatekeeper",
             refused: ADMIN_ACCESS_ERROR_CODES.accessOff });
+      expect(record.args).toEqual({});
     });
 
     it("fails with the audit log's own error when the refusal cannot be recorded", async () => {

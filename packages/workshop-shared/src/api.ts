@@ -5242,10 +5242,16 @@ export interface Overseer extends RpcTarget {
    * owner (an `AdminBinding`). Each read is recorded as an observation of
    * restricted data, and the Admin API records its views' calls in the deployment's audit log as
    * made through the admin connection. A collaborator is verified as themselves, with no account
-   * to choose: only a deployment admin can open what it read. Refused unless the caller is the
-   * workspace's owner and a deployment admin now.
+   * to choose: while the workspace holds it, only deployment admins can open the workspace.
+   * Refused unless the caller is the workspace's owner and a deployment admin now.
+   *
+   * With `acceptRequestId`, also accepts that pending request of an agent for the admin connection
+   * (see acceptConnectionRequest()), in the same call: adding the connection restarts the sessions
+   * of "build" collaborators, which a separate accept could arrive after. When the request is not
+   * pending, is for another connection or comes from a chat that can't hold it, the call is
+   * refused and the workspace keeps no connection.
    */
-  newAdminGatekeeper(): Promise<GatekeeperClient<any>>;
+  newAdminGatekeeper(acceptRequestId?: string): Promise<GatekeeperClient<any>>;
 
   /**
    * List the workspace's agent spawners, each with what it is (its name and model) and every

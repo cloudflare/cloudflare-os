@@ -19,7 +19,7 @@ import { UserDurableObject } from './user.js';
 import type { UserDirectoryDurableObject } from './user-directory.js';
 import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
-import { type AdminSettingActor, type AdminViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, validateAdminAccessReason } from './admin-access.js';
+import { type AdminSettingActor, type AdminViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason } from './admin-access.js';
 import { isDeploymentAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
@@ -1586,7 +1586,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
         via: this.via, workspaceOwner: listing.ownerId,
         workspaceId: unresolved ? UNRESOLVED_GATEKEEPER_TARGET : id.toString(),
         workspaceTitle: listing.title, method: "inspectWorkspace",
-        args: { expiresAt: expiresAt.toISOString() }, reason: trimmedReason, access: "off",
+        args: redactAdminAuditArgs({ expiresAt: expiresAt.toISOString() }, this.via),
+        reason: trimmedReason, access: "off",
         refused: ADMIN_ACCESS_ERROR_CODES.accessOff,
       });
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.accessOff);
@@ -1651,7 +1652,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
         kind: "user", at: new Date(), admin: this.adminUserId, sessionId: this.#sessionId,
         via: this.via, method: "inspectUser",
         userId: this.via === "gatekeeper" ? UNRESOLVED_GATEKEEPER_TARGET : userId,
-        args: { expiresAt: expiresAt.toISOString() }, reason: trimmedReason, access: "off",
+        args: redactAdminAuditArgs({ expiresAt: expiresAt.toISOString() }, this.via),
+        reason: trimmedReason, access: "off",
         refused: ADMIN_ACCESS_ERROR_CODES.accessOff,
       });
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.accessOff);
