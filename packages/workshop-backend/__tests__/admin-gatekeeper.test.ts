@@ -513,6 +513,12 @@ describe("a spawned agent's chat", () => {
     for (let chatId of [1, 3]) {
       expect(() => impl.assertAdminConnectionAllowed(chatId, connection.id)).not.toThrow();
     }
+    // A new message's capsule is judged by the turn it starts, its sender's, not the one paused.
+    expect(() => impl.assertAdminConnectionAllowed(2, connection.id,
+        {initiatorUserId: "owner", initiator: {type: "user", id: ADMIN, name: "Owner"}})).not.toThrow();
+    expect(() => impl.assertAdminConnectionAllowed(3, connection.id, {initiatorUserId: "carol-user",
+      initiator: {type: "user", id: "carol@example.test", name: "Carol"}}))
+        .toThrow("started by someone who is not a deployment admin");
     let ask = (chatId: number, vendorId = "deployment-admin") => impl.requestConnection(chatId,
         {vendorId, reason: "Audit", bindingName: "ADMIN"});
     expect(await ask(2)).toEqual({requested: false, message: "Cannot request the admin " +

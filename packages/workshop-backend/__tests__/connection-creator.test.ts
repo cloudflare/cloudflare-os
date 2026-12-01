@@ -208,8 +208,11 @@ describe("the admin connection", () => {
       author: { type: "agent", id: "some-model", name: "Model" }, type: "connectionRequest",
       requestId, vendorId: "deployment-admin", vendorName: "Deployment admin",
       reason: "To read the audit log", state: "pending", bindingName: "ADMIN", ...overrides });
-    // The resumed turn is another suite's.
-    impl.resumeAgentAfterDecision = () => {};
+    // The resumed turn is another suite's; the resumptions are recorded.
+    impl.resumed = [];
+    impl.resumeAgentAfterDecision = (chatId: number, decisionId: string) => {
+      impl.resumed.push([chatId, decisionId]);
+    };
     return requestId;
   }
   const requestOf = (impl: any, requestId: string) => [...impl.storage.chats.list()]
@@ -232,6 +235,19 @@ describe("the admin connection", () => {
     let { id } = onlyRecord(impl);
     expect(atRestart).toMatchObject([{ state: "accepted", gatekeeperId: id }]);
     expect(requestOf(impl, requestId)).toMatchObject({ state: "accepted", gatekeeperId: id });
+    // Not resumed in this instance, which would refuse its reads until the restart: the
+    // restarted workspace resumes it.
+    expect(impl.resumed).toEqual([]);
+  }));
+
+  it("resumes the request's turn at once when adding it restarts nothing", () =>
+      withClient(OWNER_USER_ID, async (impl, client) => {
+    admins(impl, OWNER.id);
+    let requestId = requestIt(impl);
+    await client.newAdminGatekeeper(requestId);
+
+    expect(requestOf(impl, requestId)).toMatchObject({ state: "accepted" });
+    expect(impl.resumed).toEqual([[CHAT_ID, requestId]]);
   }));
 
   it.each([

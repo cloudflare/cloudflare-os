@@ -271,6 +271,30 @@ describe("durable agent calls", () => {
     expect(impl.storage.chatMeta.get(CHAT_ID).activeAgent).toBeUndefined();
   }));
 
+  it("while the workspace holds the admin connection, runs no turn for a call a non-owner's turn made",
+      () => freshImpl(async impl => {
+    seedChat(impl);
+    fakeUsers(impl);
+    impl.storage.gatekeepers.put({ id: 40, resourceTitle: "Deployment admin", class: {} as never,
+      creationSpec: { type: "admin" } });
+    let started: string[] = [];
+    impl.startAgent = (_chatId: number, _model: unknown, _author: unknown, initiatorUserId: string) => {
+      started.push(initiatorUserId);
+    };
+
+    await impl.deliverAgentCallback(CHAT_ID, "fromCarol", [], "carol-user-do", "m");
+    await waitFor(() => pendingCalls(impl).length === 0);
+    expect(started).toEqual([]);
+    expect(messages(impl).at(-1)).toMatchObject({ type: "error",
+      message: expect.stringContaining("only its owner's and deployment admins' turns run") });
+    expect(impl.storage.chatMeta.get(CHAT_ID).activeAgent).toBeUndefined();
+
+    // The owner's still runs.
+    await deliver(impl, "fromOwner", []);
+    await waitFor(() => started.length === 1);
+    expect(started).toEqual([OWNER_USER_ID]);
+  }));
+
   it("a model that no longer resolves is final: the calls are appended with an error, no agent",
       () => freshImpl(async impl => {
     seedChat(impl);

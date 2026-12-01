@@ -1023,6 +1023,9 @@ type ChatStateReaders = {
   sharing: SharingManager, throughActionId: number, gatekeepers(): GatekeeperRecord[] | undefined,
 };
 
+// Who initiated an agent turn: its user object and author, as ActiveAgentRecord holds them.
+type TurnInitiator = {initiatorUserId: string, initiator: AiChatAuthorInfo};
+
 class OverseerImpl implements AgentHooks {
   public storage: OverseerStorage;
   readonly logger: ReturnType<typeof createWorkshopLogger>;
@@ -8721,28 +8724,36 @@ class OverseerImpl implements AgentHooks {
   // against what the spawner binds (#gadgetReach), not against what the chat was given. Nor to a
   // turn whose initiator could not resume holding it: one who is neither the owner nor a deployment
   // admin is refused admission wherever it reaches (AdminGatekeeper.addObserver()).
-  assertAdminConnectionAllowed(chatId: number, gatekeeperId: WorkpieceId): void {
+  // `turn` is the turn that will hold it, when that is a new one: a message's sender's.
+  assertAdminConnectionAllowed(chatId: number, gatekeeperId: WorkpieceId, turn?: TurnInitiator): void {
     if (this.storage.gatekeepers.get(gatekeeperId)?.creationSpec?.type !== "admin") return;
-    let refusal = this.adminConnectionRefusal(chatId);
+    let refusal = this.adminConnectionRefusal(chatId, turn);
     if (refusal) throw new Error(refusal);
   }
 
   // Why chat `chatId` may not hold the admin connection (see assertAdminConnectionAllowed()), or
-  // undefined when it may.
-  adminConnectionRefusal(chatId: number): string | undefined {
+  // undefined when it may: judged by `turn`, else the chat's recorded turn.
+  adminConnectionRefusal(chatId: number, turn?: TurnInitiator): string | undefined {
     if (this.storage.chatMeta.get(chatId)?.spawnerName !== undefined) {
       return "A spawned agent's chat can't be given the admin connection.";
     }
-    let turn = this.storage.activeAgents.get(chatId);
-    if (!turn || turn.initiatorUserId === this.ownerId ||
-        (turn.initiator.type === "user" && isDeploymentAdmin(this.env, turn.initiator.id))) {
+    turn ??= this.storage.activeAgents.get(chatId);
+    if (!turn || this.#mayRunWithAdminConnection(turn.initiatorUserId, turn.initiator)) {
       return undefined;
     }
     return "This turn was started by someone who is not a deployment admin, so it can't be " +
         "given the admin connection.";
   }
 
-  #validateCapsules(chatId: number, capsules: CapsuleSpecifier[] | undefined): void {
+  // Whether a turn initiated by `initiator` (user object `initiatorUserId`) may hold the admin
+  // connection: the owner's, or a deployment admin's own.
+  #mayRunWithAdminConnection(initiatorUserId: string, initiator: AiChatAuthorInfo): boolean {
+    return initiatorUserId === this.ownerId ||
+        (initiator.type === "user" && isDeploymentAdmin(this.env, initiator.id));
+  }
+
+  #validateCapsules(chatId: number, capsules: CapsuleSpecifier[] | undefined,
+                    turn: TurnInitiator | undefined): void {
     for (let capsule of capsules ?? []) {
       let gadget = this.storage.gadgets.get(capsule.gatekeeperId);
       if (gadget) {
@@ -8759,7 +8770,7 @@ class OverseerImpl implements AgentHooks {
         throw new Error(`Chat message references workpiece ${capsule.gatekeeperId}, which does ` +
             `not exist.`);
       } else {
-        this.assertAdminConnectionAllowed(chatId, capsule.gatekeeperId);
+        this.assertAdminConnectionAllowed(chatId, capsule.gatekeeperId, turn);
       }
     }
   }
@@ -8796,8 +8807,9 @@ class OverseerImpl implements AgentHooks {
       formats: MessageFormatRef[] | undefined,
       focus: MessageFocus | undefined,
       scratchWorktree?: PreparedScratchWorktree,
-      attachmentSourceCommit?: string): void {
-    this.#validateCapsules(chatId, capsules);
+      attachmentSourceCommit?: string, turn?: TurnInitiator): void {
+    // The turn the message starts, if any, is the one its capsules are judged by.
+    this.#validateCapsules(chatId, capsules, turn);
     let stampedFocus = this.#stampFocus(chatId, focus);
     // Format references describe the text the user wrote, which for a slash command is its
     // arguments, what the transcript shows, not the message the provider expanded them into.
@@ -8894,7 +8906,10 @@ class OverseerImpl implements AgentHooks {
 
       this.#commitPreparedChatMessage(
           chatId, timestamp, userMeta.profile, prepared, capsules, canonicalAttachments, formats,
-          focus, scratchWorktree, scratchWorktree?.commitId);
+          focus, scratchWorktree, scratchWorktree?.commitId,
+          prepared.message !== undefined && userMeta.aiModel
+              ? {initiatorUserId: clientUser.id.toString(), initiator: userMeta.profile}
+              : undefined);
     });
 
     if (prepared.message !== undefined && userMeta.aiModel) {
@@ -9000,7 +9015,10 @@ class OverseerImpl implements AgentHooks {
         this.storage.chatMeta.put(meta);
         this.#commitPreparedChatMessage(
             chatId, meta.lastActive, userMeta.profile, prepared, capsules, canonicalAttachments,
-            formats, focus, preparedScratchWorktree, attachmentSourceCommit);
+            formats, focus, preparedScratchWorktree, attachmentSourceCommit,
+            runsAgentTurn && userMeta.aiModel
+                ? {initiatorUserId: clientUser.id.toString(), initiator: userMeta.profile}
+                : undefined);
         if (scratchWorktree && attachmentFiles.size) {
           this.#appendWorkspaceAttachments(chatId, scratchWorktree, attachmentChanges, userMeta.profile);
         }
@@ -9745,6 +9763,17 @@ class OverseerImpl implements AgentHooks {
       }
       if (!userMeta.aiModel) {
         // The spawner has no model: the calls sit in the chat for a human to pick up.
+        return;
+      }
+      // A `self` that a turn kept outlives its turn, so while the workspace holds the admin
+      // connection, a call through one runs no turn for an initiator who could not hold it: the
+      // turn would replay the chat's history, the connection's reads included, on their model. A
+      // spawned agent's chat never holds it (see assertAdminConnectionAllowed()).
+      if (meta.spawnerName === undefined && !this.#mayRunWithAdminConnection(initiatorUserId, author) &&
+          [...this.storage.gatekeepers.list()].some(gk => gk.creationSpec?.type === "admin")) {
+        this.postAgentErrorMessage(chatId, author, "No agent was started for these calls: while " +
+            "the workspace holds the admin connection, only its owner's and deployment admins' " +
+            "turns run.");
         return;
       }
 
@@ -14480,11 +14509,18 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let profile = await this.#getClientProfile();
     // The request is accepted as the connection is published, before the restart that publishing
     // it can schedule ends this session. A request settled meanwhile removes the connection again.
+    // The turn resumes here unless that restart is pending, whose instance would refuse its reads;
+    // the restarted workspace then resumes it (see resumeAgentAfterDecision()).
+    let accepted: {id: number, chatId: number} | undefined;
     let result = await this.impl.addGatekeeper(
         this.impl.ctx.exports.AdminGatekeeper({props}), {type: "admin"},
         this.clientUserId, this.#mintedCapabilityHolder(), undefined, profile,
-        acceptRequestId === undefined ? undefined
-            : id => this.#acceptConnectionRequest(acceptRequestId, id, profile));
+        acceptRequestId === undefined ? undefined : id => {
+          accepted = {id, chatId: this.#acceptConnectionRequest(acceptRequestId, id, profile, false)};
+        });
+    if (accepted && this.impl.gatekeeperUsable(accepted.id)) {
+      this.impl.resumeAgentAfterDecision(accepted.chatId, acceptRequestId);
+    }
     await this.recordConnectionCreated(result, "admin");
     return result;
   }
@@ -14808,11 +14844,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.#acceptConnectionRequest(requestId, result.gatekeeperId, approver);
   }
 
-  // Accepts connection request `requestId` with connection `gatekeeperId`, synchronously.
-  // `approver` is the caller's profile, adopted as the turn's initiator when the request's turn has
-  // no execution row.
-  #acceptConnectionRequest(
-      requestId: string, gatekeeperId: number, approver: AiChatAuthorInfo | undefined): void {
+  // Accepts connection request `requestId` with connection `gatekeeperId`, synchronously, and
+  // resumes its turn unless `resume` is false; returns the request's chat. `approver` is the
+  // caller's profile, adopted as the turn's initiator when the request's turn has no execution row.
+  #acceptConnectionRequest(requestId: string, gatekeeperId: number,
+                           approver: AiChatAuthorInfo | undefined, resume = true): number {
     let msg = this.#findConnectionRequest(requestId);
     if (msg.state !== "pending") {
       throw new Error(`Connection request is not pending: ${requestId}`);
@@ -14833,7 +14869,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     msg.timestamp = this.impl.getChatTimestamp();
     this.impl.storage.chats.put(msg);  // fires the subscriber update() → re-delivers the card
 
-    this.impl.resumeAgentAfterDecision(msg.chatId, requestId);
+    if (resume) this.impl.resumeAgentAfterDecision(msg.chatId, requestId);
+    return msg.chatId;
   }
 
   async denyConnectionRequest(requestId: string): Promise<void> {
