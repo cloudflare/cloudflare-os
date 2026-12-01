@@ -54,7 +54,12 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const [editingBinding, setEditingBinding] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
   const [isNewConnectionModalVisible, setIsNewConnectionModalVisible] = useState(false)
-  const [deleteTarget, setDeleteTarget] = useState<{ name: string; resourceTitle: string } | null>(null)
+  // `removesConnection`: the binding is to the admin connection, whose deletion removes it from the
+  // workspace. While it exists only deployment admins can open the workspace, and it has no other
+  // place to be removed from.
+  const [deleteTarget, setDeleteTarget] = useState<{
+    name: string; resourceTitle: string; removesConnection: boolean
+  } | null>(null)
   const [deleteHookTarget, setDeleteHookTarget] = useState<{ id: number; title: string } | null>(null)
   const [togglingHooks, setTogglingHooks] = useState<Set<number>>(new Set())
   const [annotationTarget, setAnnotationTarget] = useState<GadgetBindingInfo | null>(null)
@@ -219,10 +224,35 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     setEditValue('')
   }
 
+  const handleDeleteStart = async (binding: GadgetBindingInfo) => {
+    let removesConnection = false
+    try {
+      const target = await gadget.getBinding(binding.name)
+      try {
+        removesConnection = (await target?.getCreationSpec())?.type === 'admin'
+      } finally {
+        target?.[Symbol.dispose]()
+      }
+    } catch (err) {
+      console.error('Failed to read the connection:', err)
+    }
+    setDeleteTarget({ name: binding.name, resourceTitle: binding.resourceTitle, removesConnection })
+  }
+
   const handleDeleteConfirm = async () => {
     if (!deleteTarget) return
     try {
-      await gadget.unbind(deleteTarget.name)
+      const target = deleteTarget.removesConnection
+        ? await gadget.getBinding(deleteTarget.name) : null
+      if (target) {
+        try {
+          await target.remove()
+        } finally {
+          target[Symbol.dispose]()
+        }
+      } else {
+        await gadget.unbind(deleteTarget.name)
+      }
       await loadGatekeepers()
       onConnectionsChange?.()
     } catch (err) {
@@ -287,7 +317,9 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                             Delete {gk.resourceTitle}?
                           </p>
                           <p className="truncate text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-                            The binding <span className="font-mono">{gk.name}</span> will be removed from this gadget.
+                            {deleteTarget?.removesConnection
+                              ? 'The connection will be removed from the whole workspace.'
+                              : <>The binding <span className="font-mono">{gk.name}</span> will be removed from this gadget.</>}
                           </p>
                         </div>
                         <WorkshopButton
@@ -376,7 +408,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                           <Tooltip content="Delete connection" asChild>
                             <WorkshopIconButton
                               danger
-                              onClick={() => setDeleteTarget({ name: gk.name, resourceTitle: gk.resourceTitle })}
+                              onClick={() => void handleDeleteStart(gk)}
                               aria-label="Delete connection"
                             >
                               <Trash size={14} />

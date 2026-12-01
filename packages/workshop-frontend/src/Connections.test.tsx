@@ -193,3 +193,45 @@ it.each([
   await renderConnections(overseer, { gadget: reconnected, chatId: 1 })
   expect(reconnected.bindWithSuggestedName).not.toHaveBeenCalled()
 })
+
+it('removes the admin connection itself when its binding is deleted, and only unbinds any other', async () => {
+  const remove = vi.fn<() => Promise<void>>(async () => {})
+  const unbind = vi.fn<(name: string) => Promise<void>>(async () => {})
+  const specs: Record<string, object> = {
+    ADMIN: { type: 'admin' },
+    LLM: { type: 'aiModel', modelId: 'm', provider: 'anthropic', modelName: 'm' },
+  }
+  const gadget = {
+    getId: async () => 'triage',
+    getTitle: async () => 'Triage',
+    listBindings: async () => [
+      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin' },
+      { name: 'LLM', target: 4, resourceTitle: 'Model' },
+    ],
+    getBinding: async (name: string) => ({
+      getCreationSpec: async () => specs[name],
+      remove,
+      [Symbol.dispose]: () => {},
+    }),
+    unbind,
+  }
+  await renderConnections(workspace().overseer, { gadget })
+  const click = async (button: Element | undefined) => {
+    if (!button) throw new Error('No such button')
+    await act(async () => { (button as HTMLElement).click() })
+  }
+  const deleteButtons = () => [...document.querySelectorAll('button[aria-label="Delete connection"]')]
+  const confirm = () => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete')
+
+  await click(deleteButtons()[0])
+  expect(document.body.textContent).toContain('The connection will be removed from the whole workspace.')
+  await click(confirm())
+  expect(remove).toHaveBeenCalledTimes(1)
+  expect(unbind).not.toHaveBeenCalled()
+
+  await click(deleteButtons()[1])
+  expect(document.body.textContent).toContain('will be removed from this gadget.')
+  await click(confirm())
+  expect(unbind).toHaveBeenCalledWith('LLM')
+  expect(remove).toHaveBeenCalledTimes(1)
+})
