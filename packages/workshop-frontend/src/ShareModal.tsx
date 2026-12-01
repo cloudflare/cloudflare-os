@@ -283,12 +283,12 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
   const ownerInvitesOnly = metadata.ownerInvitesOnly === true
   // The workspace holds data private to its owner that the owner has not agreed to share (see
   // WorkspaceMetadata.ownerPrivateData). Until they do, the server gives nobody "build", which is
-  // what the workspace's dialog grants: the owner is asked first, and nobody else is offered a
-  // grant at all. A gadget's dialog grants "use", which the server still allows.
+  // what the workspace's dialog grants, so the owner is asked first. Nobody else can be looking:
+  // the data is held only while the workspace has no other member. A gadget's dialog grants
+  // "use", which the server still allows.
   const privateDataHeld = gadgetId === undefined && metadata.ownerPrivateData === 'held'
-  const ownerMustShareFirst = privateDataHeld && !isOwner
-  const canInvite = (!ownerInvitesOnly || isOwner) && !ownerMustShareFirst
-  const canUseShareLinks = !ownerInvitesOnly && !ownerMustShareFirst
+  const canInvite = !ownerInvitesOnly || isOwner
+  const canUseShareLinks = !ownerInvitesOnly
   const directoryQuery = addUsername.trim()
   // What the composer and the custom-link composer give, in a gadget's dialog. A "Can view" picked
   // before the deployment forbade views is kept, and sends nothing until "Can use" is picked, so
@@ -418,7 +418,7 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
   // Null until listed, and when the list could not be read.
   const [privateChatTitles, setPrivateChatTitles] = useState<string[] | null>(null)
   useEffect(() => {
-    if (!open || !privateDataHeld || !isOwner) return
+    if (!open || !privateDataHeld) return
     let cancelled = false
     overseer.listChats({ kind: 'chats' }).then(chats => {
       if (cancelled) return
@@ -427,7 +427,7 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
       logRpcFailure('Failed to list the chats that hold private data:', error)
     })
     return () => { cancelled = true }
-  }, [open, privateDataHeld, isOwner, overseer])
+  }, [open, privateDataHeld, overseer])
 
   // Makes a "build" grant now, or holds it until the owner has agreed to share their private data.
   const grantBuild = (grant: () => Promise<void>) => {
@@ -1352,17 +1352,12 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
           className={`chat-panel min-h-0 flex-1 overscroll-contain px-4 pb-6 sm:px-6 ${shownSubpage ? 'hidden' : ''} ${directoryOpen ? 'overflow-hidden' : 'overflow-y-auto'}`}
           onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
         >
-          {(containsRestrictedData || ownerInvitesOnly || ownerMustShareFirst) && (
+          {(containsRestrictedData || ownerInvitesOnly) && (
             <div className="mb-3 flex items-start gap-2.5 rounded-2xl bg-kumo-warning-tint px-3 py-2.5">
               <div className="grid h-6 w-6 shrink-0 place-items-center text-kumo-warning">
                 <ShieldWarning size={18} weight="duotone" />
               </div>
-              {ownerMustShareFirst ? (
-                <p className="text-[12px] leading-[18px] tracking-[-0.1px] text-kumo-default">
-                  This workspace holds data that is private to its owner, so only the owner can
-                  add people.
-                </p>
-              ) : ownerInvitesOnly ? (
+              {ownerInvitesOnly ? (
                 <p className="text-[12px] leading-[18px] tracking-[-0.1px] text-kumo-default">
                   This workspace has read data from a connection that doesn’t allow share links, so
                   only the owner can add people. People the owner invites are asked to verify their

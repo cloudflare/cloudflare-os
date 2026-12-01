@@ -1671,11 +1671,9 @@ async function replaySharing(steps: Step[]) {
   }
 }
 
-// While the owner's private data is held, nothing newly grants "build"; once the owner discloses
-// (the flag drops), every grant passes again.
+// While the owner's private data is held, nobody is given "build"; once the owner discloses (the
+// flag drops), the grant passes again.
 describe("ownerPrivateHeld", () => {
-  const HELD = { code: OPEN_WORKSPACE_ERROR_CODES.ownerPrivateDataHeld };
-
   it("refuses a build invite, lets a gadget invite through, and passes after disclosure", () => {
     let { flags, mgr } = makeManagerWithFlag();
     flags.ownerPrivateHeld = true;
@@ -1695,88 +1693,18 @@ describe("ownerPrivateHeld", () => {
     expect(mgr.getEffectiveAccess("a")).toEqual(BUILD);
   });
 
-  it("refuses a build link and a fresh key for one, but not a gadget's", async () => {
+  it("refuses a build link, lets a gadget's through, and passes after disclosure", async () => {
     let { flags, mgr } = makeManagerWithFlag();
-    let build = await mgr.createShareLink({ caller: owner, grant: "workspace" });
     flags.ownerPrivateHeld = true;
 
     await expect(mgr.createShareLink({ caller: owner, grant: "workspace" })).rejects.toThrow();
-    await expect(mgr.newShareLinkKey(
-        { caller: owner, linkId: build.linkId, requireViewSharing: allowViews })).rejects.toThrow();
-    expect(mgr.listShareLinkRecords().map(link => link.id)).toEqual([build.linkId]);
-
-    let gadget = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 } });
-    await mgr.newShareLinkKey(
-        { caller: owner, linkId: gadget.linkId, requireViewSharing: allowViews });
+    expect(mgr.listShareLinkRecords()).toEqual([]);
+    await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 } });
+    expect(mgr.listShareLinkRecords()).toHaveLength(1);
 
     flags.ownerPrivateHeld = false;
     await mgr.createShareLink({ caller: owner, grant: "workspace" });
-    await mgr.newShareLinkKey(
-        { caller: owner, linkId: build.linkId, requireViewSharing: allowViews });
-    expect(mgr.listShareLinkRecords()).toHaveLength(3);
-  });
-
-  it("refuses redeeming a build link, with a code, for someone new or with only a gadget",
-      async () => {
-    let { storage, flags, mgr } = makeManagerWithFlag();
-    let { key } = await mgr.createShareLink({ caller: owner, grant: "workspace" });
-    seedCollaborator(storage, "viewer", [gadgetEdge(OWNER, 1)]);
-    flags.ownerPrivateHeld = true;
-
-    let fetched = 0;
-    await expect(mgr.redeemShareKey({
-      rawKey: key, profileId: "newbie",
-      fetchProfile: async () => { fetched++; return profile("newbie"); },
-    })).rejects.toMatchObject(HELD);
-    expect(storage.collaborators.get("newbie")).toBeUndefined();
-    await expect(mgr.redeemShareKey({
-      rawKey: key, profileId: "viewer", fetchProfile: async () => profile("viewer"),
-    })).rejects.toMatchObject(HELD);
-    expect(mgr.getEffectiveAccess("viewer")).toEqual(only(1));
-
-    flags.ownerPrivateHeld = false;
-    await mgr.redeemShareKey({
-      rawKey: key, profileId: "newbie", fetchProfile: async () => profile("newbie"),
-    });
-    expect(mgr.getEffectiveAccess("newbie")).toEqual(BUILD);
-    // Opening again with the key writes nothing, so it is never refused.
-    flags.ownerPrivateHeld = true;
-    await mgr.redeemShareKey({
-      rawKey: key, profileId: "newbie", fetchProfile: async () => profile("newbie"),
-    });
-  });
-
-  it("persists nothing when the data becomes held during the profile fetch", async () => {
-    let { storage, flags, mgr } = makeManagerWithFlag();
-    let { key } = await mgr.createShareLink({ caller: owner, grant: "workspace" });
-
-    await expect(mgr.redeemShareKey({
-      rawKey: key, profileId: "newbie",
-      fetchProfile: async () => { flags.ownerPrivateHeld = true; return profile("newbie"); },
-    })).rejects.toMatchObject(HELD);
-    expect(storage.collaborators.get("newbie")).toBeUndefined();
-  });
-
-  it("lets a gadget's link be redeemed", async () => {
-    let { flags, mgr } = makeManagerWithFlag();
-    let { key } = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 2 } });
-    flags.ownerPrivateHeld = true;
-
-    await mgr.redeemShareKey({
-      rawKey: key, profileId: "newbie", fetchProfile: async () => profile("newbie"),
-    });
-    expect(mgr.getEffectiveAccess("newbie")).toEqual(only(2));
-  });
-
-  it("still lets a removal keep the access people already had", () => {
-    let { storage, flags, mgr } = makeManagerWithFlag();
-    seedCollaborator(storage, "a", [userEdge(OWNER)]);
-    seedCollaborator(storage, "b", [userEdge("a")]);
-    flags.ownerPrivateHeld = true;
-
-    mgr.removeCollaborator(owner, "a", ["b"]);
-    expect(mgr.getEffectiveAccess("a")).toBeUndefined();
-    expect(mgr.getEffectiveAccess("b")).toEqual(BUILD);
+    expect(mgr.listShareLinkRecords()).toHaveLength(2);
   });
 });
 

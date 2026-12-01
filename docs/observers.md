@@ -194,7 +194,7 @@ gives the admin access to anything in the workspace. Its compensating controls a
 | Access resolution / permission graph | `packages/workshop-backend/src/sharing.ts` (`getEffectiveAccess`, `computeEffectiveAccess`) |
 | `containsRestrictedData` enforcement | `overseer.ts` (`authorizeObservation` sets `containsRestrictedData`; `authorizeFetch`, `submitAction`) |
 | `ownerInvitesOnly` enforcement | `overseer.ts` (`authorizeObservation` sets `ownerInvitesOnly` and restarts the workspace if anyone lost access); `sharing.ts` (`computeEffectiveAccess` counts only direct owner grants; the `ownerInvitesOnly` hook in `redeemShareKey`, `addCollaborator`, `createShareLink`, `newShareLinkKey`) |
-| `ownerPrivate` enforcement | `overseer.ts` (`ownerPrivateRefusal`, decided in `authorizeObservation` before the ledger and again at its commit, and in `submitAction`; `markOwnerPrivate`; `discloseOwnerPrivateData`); `sharing.ts` (`isShared`; the `ownerPrivateHeld` hook in `redeemShareKey`, `addCollaborator`, `createShareLink`, `newShareLinkKey`) |
+| `ownerPrivate` enforcement | `overseer.ts` (`ownerPrivateRefusal`, decided in `authorizeObservation` before the ledger and again at its commit, and in `submitAction`; `markOwnerPrivate`; `discloseOwnerPrivateData`); `sharing.ts` (`isShared`; the `ownerPrivateHeld` hook in `addCollaborator` and `createShareLink`) |
 | Observation recording | `overseer.ts` `authorizeObservation()`; `ApprovalQueueImpl` |
 | Gatekeeper storage record | `overseer-storage.ts` `GatekeeperRecord` (has `creationSpec.vendorId`) |
 | `GatekeeperCreationSpec` | `packages/workshop-shared/src/api.ts` |

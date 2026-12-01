@@ -145,10 +145,10 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 - `held` is set by a marked chat. `Overseer.discloseOwnerPrivateData()` (owner only) moves `held`
   to `disclosed`. A later mark moves it back to `held`; that needs an unshared workspace, so no
   `build` collaborator exists then.
-- `SharingManager` takes a second hook beside `ownerInvitesOnly`. Every path that newly grants
-  `build` checks it right before its write: `addCollaborator`, `createShareLink`,
-  `newShareLinkKey`, `redeemShareKey`. The re-root paths restore only access people already had
-  and are not checked.
+- `SharingManager` takes a second hook beside `ownerInvitesOnly`. `addCollaborator` and
+  `createShareLink` check it right before their writes. Redeeming a link and copying one need no
+  check: the state becomes `held` only while no link is live, and no link that gives `build` is
+  created until the owner discloses.
 - `WorkspaceMetadata.ownerPrivateData` carries the state, from both `getMetadata` and
   `subscribeToMetadata`. `AiChatMetadata.holdsOwnerPrivateData` reaches clients as stored.
 - `ShareModal`: when the state is `held` and the grant is `build`, the dialog names the marked
@@ -294,8 +294,8 @@ Each proves one invariant through a public interface.
 - A private read is refused in a shared workspace, in a spawned chat, on a callback turn and for a
   gadget caller, and leaves no record. An allowed read marks the chat, and the mark survives
   `removeGatekeeper`.
-- `addCollaborator`, `createShareLink` and `redeemShareKey` are each refused for `build` while the
-  latch is `held`, and pass after a disclosure. A `use` grant passes.
+- `addCollaborator` and `createShareLink` are each refused for `build` while the latch is `held`,
+  and pass after a disclosure. A `use` grant passes.
 - The admin suspends account rules while a save is queued behind a manual gate; the save does not
   apply. A workspace rule does not apply an action of an ambient connection. A `build`
   collaborator cannot approve an `ownerPrivate` action.

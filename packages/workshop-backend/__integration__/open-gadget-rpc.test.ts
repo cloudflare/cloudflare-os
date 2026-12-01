@@ -28,9 +28,6 @@ const EXPECTED_MESSAGES: Record<OpenWorkspaceErrorCode, string> = {
   [OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled]:
       "Share links are disabled for this workspace because it contains sensitive data. " +
       "The owner must add each person directly.",
-  [OPEN_WORKSPACE_ERROR_CODES.ownerPrivateDataHeld]:
-      "This workspace holds data that is private to its owner. Nobody else can be given full " +
-      "access until the owner agrees to share it.",
 };
 
 function username(prefix: string): string {

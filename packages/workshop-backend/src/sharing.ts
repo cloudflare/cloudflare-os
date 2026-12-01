@@ -191,10 +191,11 @@ export class SharingManager {
    *
    * `ownerPrivateHeld` reports whether the workspace holds its owner's private data that the
    * owner has not disclosed (the Overseer's `ownerPrivateData` is "held"; see
-   * `ObservationDescription.ownerPrivate`). While it does, nothing newly grants "build": a
-   * builder reads every chat and the whole action log. Each such grant calls it as it calls
-   * `ownerInvitesOnly`, right before its write. Removals that keep people (#reRootKeptUsers)
-   * do not: they restore only access those people held in the same synchronous step.
+   * `ObservationDescription.ownerPrivate`). While it does, nobody is given "build": a builder
+   * reads every chat and the whole action log. addCollaborator() and createShareLink() check it
+   * right before their writes, as they check `ownerInvitesOnly`. Redeeming a link and copying
+   * one need no check: the data becomes held only while isShared() is false, so no link is live
+   * then, and none that gives "build" is created until the owner discloses.
    *
    * `gadgetExists` reports whether a gadget can be shared: it exists and is no longer provisional
    * to a chat. A grant naming a gadget that doesn't confers nothing, and none can be made.
@@ -216,12 +217,12 @@ export class SharingManager {
     }
   }
 
-  // Throw if `granted` is "build" while `ownerPrivateHeld`. A redemption's refusal carries the
-  // `ownerPrivateDataHeld` open-workspace code, as #requireShareLinksAllowed's does.
-  #requireBuildAllowed(granted: CollaboratorAccess, opts?: { redeeming: boolean }): void {
+  // Throw if `granted` is "build" while `ownerPrivateHeld`.
+  #requireBuildAllowed(granted: CollaboratorAccess): void {
     if (granted.role === "build" && this.ownerPrivateHeld()) {
-      let error = createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.ownerPrivateDataHeld);
-      throw opts?.redeeming ? error : new Error(error.message);
+      throw new Error(
+          "This workspace holds data that is private to its owner. Nobody else can be given " +
+          "full access until the owner agrees to share it.");
     }
   }
 
@@ -370,17 +371,14 @@ export class SharingManager {
       let missing = edges.filter(edge => !held.some(
           e => e.type === "shareKey" && e.keyId === linkId && e.gadgetId === edge.gadgetId));
       if (missing.length > 0) {
-        this.#requireBuildAllowed(ceiling, { redeeming: true });
         held.push(...missing);
         this.storage.collaborators.put(existing);
       }
     } else {
       // New collaborator -- need full profile from their user DO. The RPC may race an observation
-      // setting ownerInvitesOnly or marking the owner's private data, so check right before the
-      // write.
+      // setting ownerInvitesOnly, so check again right before the write.
       let profile = await opts.fetchProfile();
       this.#requireShareLinksAllowed({ redeeming: true });
-      this.#requireBuildAllowed(ceiling, { redeeming: true });
       this.storage.collaborators.put({ profile, addedBy: edges });
     }
   }
@@ -628,7 +626,6 @@ export class SharingManager {
 
     let { key, hash } = await this.#mintKey();
     this.#requireShareLinksAllowed();
-    this.#requireBuildAllowed(ceiling);
     this.storage.shareKeys.put({ id: hash, alias: link.id });
     return { key };
   }

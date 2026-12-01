@@ -14,11 +14,6 @@ describe("open gadget errors", () => {
       "Share links are disabled for this workspace because it contains sensitive data. " +
           "The owner must add each person directly.",
     ],
-    [
-      OPEN_WORKSPACE_ERROR_CODES.ownerPrivateDataHeld,
-      "This workspace holds data that is private to its owner. Nobody else can be given full " +
-          "access until the owner agrees to share it.",
-    ],
   ] as const)(
     "creates an enumerable %s code with a readable message",
     (code, message) => {

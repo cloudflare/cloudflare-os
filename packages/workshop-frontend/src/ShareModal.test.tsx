@@ -2174,15 +2174,6 @@ describe('ShareModal', () => {
       expect(disclosure(rendered)).not.toBeNull()
     })
 
-    it('offers a member who is not the owner no way to add people', async () => {
-      const rendered = await render(
-        recordingOverseer().overseer, fakeAuthenticatedApi(),
-        { ...HELD, owner: { type: 'user', id: 'olga@cloudflare.com', name: 'Olga' } })
-
-      expect(rendered.querySelector('input[aria-label="Search people"]')).toBeNull()
-      expect(linkAccess(rendered)).toBeUndefined()
-    })
-
     it('shares a gadget without asking, with a notice about what a gadget can hold', async () => {
       const { overseer, calls } = recordingOverseer()
       const rendered = await render(overseer, fakeAuthenticatedApi(), HELD, { target: GADGET_TARGET })
