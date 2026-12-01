@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { cn } from '@cloudflare/kumo/utils'
+import { getSnapshotSharingErrorCode, SNAPSHOT_SHARING_ERROR_CODES } from '@gadgets/workshop-shared/api'
 import { AlertCircleIcon, InboxIcon, NotepadTextDashedIcon, SquareLock01Icon } from '@/components/icons'
 import { FileView } from '@/blocks/FileView'
 import { GadgetFrame } from '@/blocks/GadgetFrame'
@@ -131,8 +132,11 @@ export const AsidePane = (props: AsidePaneProps) => {
   const readsCode = gadget !== undefined && listed !== undefined && listed.role !== 'use'
   const title = snapshot.title ?? (fileState.status === 'ready' ? fileState.file.name : item.title)
   // Exported by whoever can use it, as the backend lets them, with the chat's changes where it is
-  // shown from one; saved to their accounts by whoever builds where it is.
-  const exports = useGadgetExports(gadget, title, { saves: readsCode })
+  // shown from one; saved to their accounts by whoever builds where it is. A snapshot, for whoever
+  // may only view it, has nothing of the live gadget's to export.
+  const exports = useGadgetExports(snapshot.viewOnly ? undefined : gadget, title, { saves: readsCode })
+  // Why taking the snapshot again did not go, until it is put away.
+  const [refreshProblem, setRefreshProblem] = useState<string>()
   // Its code, shown in its place, over it: the gadget keeps running under it, so that going back is
   // to it as it was, and the code, opened again, is at the file it was left at. Kept by the item it
   // is of, so that another starts as itself.
@@ -289,6 +293,15 @@ export const AsidePane = (props: AsidePaneProps) => {
     people: snapshot.people,
     link,
     onReload: connection?.reload,
+    snapshot: connection && snapshot.viewOnly && {
+      takenAt: snapshot.viewOnly.refreshedAt && formatActivity(snapshot.viewOnly.refreshedAt),
+      onRefresh: () => {
+        setRefreshProblem(undefined)
+        connection.refreshSnapshot().catch((error: unknown) => setRefreshProblem(getSnapshotSharingErrorCode(error) === SNAPSHOT_SHARING_ERROR_CODES.disabled
+          ? 'An administrator turned off gadget snapshot sharing.'
+          : error instanceof Error ? error.message : String(error)))
+      },
+    },
     fullScreen,
     onFullScreenChange: narrow ? undefined : onFullScreenChange,
     pointerNearTop: pointer.near,
@@ -307,6 +320,7 @@ export const AsidePane = (props: AsidePaneProps) => {
   const exported = (
     <>
       {exports.status && <PaneStatus {...exports.status} />}
+      {refreshProblem && <PaneStatus tone="failed" title="Couldn’t refresh the snapshot" description={refreshProblem} onDismiss={() => setRefreshProblem(undefined)} />}
       {share}
       {exports.dialogs}
     </>

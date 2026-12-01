@@ -1,6 +1,6 @@
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { RpcTarget, type RpcStub } from 'capnweb'
-import { useRouterState } from '@tanstack/react-router'
+import { useMatch, useRouterState } from '@tanstack/react-router'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES,
   createAccessConfirmationError,
@@ -172,7 +172,10 @@ export const ObserverAccessProvider = ({ children, viewing: shown }: {
   // are. Those are refused as not asked, as an open with nothing to ask is; so is what the user
   // cancelled, until they ask again. The overseer refuses the open with the code it is answered.
   const viewing = useRef<string | undefined>(undefined)
-  const addressed = useRouterState({ select: ({ location }) => viewedWorkspace(location.pathname) })
+  // A new chat in a workspace is home with it chosen (`?workspace=`, as the page has it), which
+  // its first message opens.
+  const newChatIn = useMatch({ from: '/_app/', shouldThrow: false, select: ({ search }) => search.workspace })
+  const addressed = useRouterState({ select: ({ location }) => viewedWorkspace(location.pathname) }) ?? newChatIn
   viewing.current = shown ?? addressed
   const ask = useCallback((what: string, workspaceId: string, gadgetId: number | undefined, needs: ObserverBindingNeed[]) => new Promise<ObserverAccountChoice[]>((resolve, reject) => {
     const key = askingKey(workspaceId, needs)

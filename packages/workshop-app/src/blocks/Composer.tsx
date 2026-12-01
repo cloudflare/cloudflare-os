@@ -4,6 +4,7 @@ import { BillowEditor, type BillowEditorHandle } from '@gadgets/billow/react'
 import { ArrowUp02Icon, StopIcon } from '@/components/icons'
 import { Button } from '@gadgets/ui'
 import { useHandler } from '@/hooks/useHandler'
+import { useUnsentWork } from '@/hooks/unsentWork'
 import { byRecentUse, recordCommandUse } from '@/prefs/recentCommands'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { ComposerAddMenu, type ComposerAddActions } from './ComposerAddMenu'
@@ -33,10 +34,12 @@ export type ComposerHandle = {
   /**
    * Adds a connection to the draft, as a pill at its start with its others: one chosen from the
    * add menu, once it is made; or, given `replacing`, for the first of those words in the
-   * draft, which go, as a link made a connection is no longer written out. One the draft has by
-   * that key is changed where it is.
+   * draft, which go, as a link made a connection is no longer written out. Where those words are
+   * no longer there, as when the link was deleted while its connection was being made, it is not
+   * added: the draft no longer asks for it. One the draft has by that key is changed where it is.
+   * Returns whether the draft has it.
    */
-  addConnection: (connection: ComposerConnection, replacing?: string) => void
+  addConnection: (connection: ComposerConnection, replacing?: string) => boolean
   /** Adds `text` to the end of the draft, as its own paragraph, such as the logs a gadget wrote. */
   appendToDraft: (text: string) => void
 }
@@ -63,8 +66,11 @@ export type ComposerProps = {
    * while it is going.
    */
   onSend: (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[]) => boolean | Promise<boolean>
-  /** What the draft starts with, such as a message that did not go from a composer that has since gone. */
-  initialDraft?: { text: string; files: readonly File[]; command?: ComposerCommand }
+  /**
+   * What the draft starts with, such as a message that did not go from a composer that has since
+   * gone, with the connections it was given.
+   */
+  initialDraft?: { text: string; files: readonly File[]; command?: ComposerCommand; connections?: readonly ComposerConnection[] }
   /**
    * The skills and commands the draft can be sent with, offered in the add menu, which a `/` or
    * an `@` typed at the start of a word opens too: one chosen is a
@@ -141,9 +147,9 @@ const formatKey = (format: DraftFormat | undefined) => format && `${format.templ
 export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading, onCommandsWanted, format, problem, stop, addActions, endSlot, links, addMenuInPlace, autoFocus, ref }: ComposerProps) => {
   const editor = useRef<BillowEditorHandle<DraftRegistry>>(null)
   // The connections this draft was given, by their keys: one cut from it is had back as it was.
-  const given = useRef(new Map<string, ComposerConnection>())
+  const [given] = useState(() => new Map(initialDraft?.connections?.map((connection) => [connection.key, connection])))
   const findCommand = useHandler((key: string) => commands.find((command) => command.key === key))
-  const [registry] = useState(() => createDraftRegistry({ command: findCommand, connection: (key) => given.current.get(key) }))
+  const [registry] = useState(() => createDraftRegistry({ command: findCommand, connection: (key) => given.get(key) }))
   // Names for the draft's pills, the editor's own included. Not `crypto.randomUUID()`, which a
   // page that is not served securely does not have.
   const [newId] = useState(() => {
@@ -152,14 +158,16 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
     return () => `pill-${draft}-${(made += 1)}`
   })
   const asPill = (pill: NewDraftPill) => ({ type: 'item', id: newId(), ...pill }) as DraftPill
-  const [opensWith] = useState(() => draftOf({ text: initialDraft?.text, command: initialDraft?.command, format: format?.value }, newId))
+  const [opensWith] = useState(() => draftOf({ ...initialDraft, format: format?.value }, newId))
   // The draft as its editor has it, which says each change.
   const [draft, setDraft] = useState(opensWith)
   const words = draftWords(draft)
   const pills = draftPills(draft)
   const removalHint = useId()
-  // The skill or command the draft goes with, once chosen, and the connections it gives the chat.
+  // The skill or command the draft goes with, once chosen, the format it starts with, and the
+  // connections it gives the chat.
   const command = draftCommand(draft)?.data
+  const startsAs = draftFormat(draft)?.data
   const ready = draftConnections(draft)
   // The links that wait on something, each a line over the draft: one made is a pill in it.
   const waiting = links ? links.lines.filter(({ pending, problem: failed, ask }) => pending || failed || ask) : []
@@ -170,6 +178,8 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
   const [stopping, setStopping] = useState(false)
   if (stopping && !stop) setStopping(false)
   const { attachments, addFiles, removeAttachment, clearAttachments } = useComposerAttachments(initialDraft?.files)
+  // What a reload would lose: its words, its files and the connections made for it, or a message on its way.
+  useUnsentWork(words !== '' || attachments.length > 0 || ready.length > 0 || sending)
   const addDraftFiles = (files: FileList | File[]) => {
     if (!sending) addFiles(files)
   }
@@ -212,9 +222,10 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
   // does not, and goes as it was written.
   const connecting = waiting.some(({ pending }) => pending)
   const connectionsRefused = !!command && ready.length > 0
-  const canSteer = !!stop && !stopping && !!words && attachments.length === 0 && ready.length === 0 && !command
+  // Steering the agent takes words alone: whatever else the draft holds waits for it to finish.
+  const canSteer = !!stop && !stopping && !!words && attachments.length === 0 && ready.length === 0 && !command && !startsAs
   const canSend = !sending && !connecting && !filesRefused && !connectionsRefused &&
-    (stop ? canSteer : !!command || !!words || attachments.length > 0 || ready.length > 0 || draftFormat(draft) !== undefined)
+    (stop ? canSteer : !!command || !!words || attachments.length > 0 || ready.length > 0 || startsAs !== undefined)
   const showSend = !stop || canSteer
   // Why the draft cannot go as it is, where that is for what it holds rather than for want of words.
   const refusal = (() => {
@@ -222,6 +233,7 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
     const kind = command?.kind === 'skill' ? 'skill' : 'command'
     if (filesRefused || connectionsRefused) return `${filesRefused ? 'Files' : 'Connections'} can’t go with a ${kind}. Remove them, or the ${kind}.`
     if (command && stop) return `${command.title} can be used once the agent has finished.`
+    if (startsAs && stop) return `${startsAs.template ? 'Templates' : 'Formats'} can be used once the agent has finished.`
     return ready.length > 0 && stop ? 'Connections can be added once the agent has finished.' : undefined
   })()
   // Those chosen last first: with many skills, the + menu's few are those the user goes back to,
@@ -283,15 +295,21 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
   useImperativeHandle(ref, () => ({
     focus: () => editor.current?.focus(),
     addConnection: (connection, replacing) => {
-      given.current.set(connection.key, connection)
       const current = editor.current?.getDocument() ?? []
       const had = current.find((node) => typeof node !== 'string' && node.itemType === 'connection' && node.data.key === connection.key)
-      if (had && typeof had !== 'string') return change(false, (field) => field.updateItem(had.id, connection))
+      if (had && typeof had !== 'string') {
+        given.set(connection.key, connection)
+        change(false, (field) => field.updateItem(had.id, connection))
+        return true
+      }
       const pill = asPill({ itemType: 'connection', data: connection })
       // For what it was written as, where that is still there: whoever is writing carries on
       // where they are.
-      const written = replacing === undefined ? undefined : withPillForWords(current, pill, replacing)
-      change(replacing === undefined, (field) => apply(field, written ?? withPill(field.getDocument(), pill)))
+      const written = replacing === undefined ? withPill(current, pill) : withPillForWords(current, pill, replacing)
+      if (!written) return false
+      given.set(connection.key, connection)
+      change(replacing === undefined, (field) => apply(field, written))
+      return true
     },
     appendToDraft: append,
   }), [])
@@ -323,9 +341,13 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
       told.current = undefined
       const pill = draftFormat(current)
       if (formatKey(had) === startsKey) return
-      // Not a step to undo: it was not done in the draft.
+      // One chosen in place of the draft's is the one it had all along, so that undoing what was
+      // written since does not bring the other back; one chosen where it had none is a step of
+      // its own to undo. One taken away is not a step: it goes once the message that had it has
+      // gone, which leaves nothing to undo.
       change(false, () => {
-        if (starts) apply(field, withPill(current, asPill({ itemType: 'format', data: starts }), pill?.id), 'preserve')
+        if (starts && pill) field.updateItem(pill.id, starts)
+        else if (starts) apply(field, withPill(current, asPill({ itemType: 'format', data: starts })))
         else if (pill) apply(field, withoutPill(current, pill.id), 'preserve')
       })
       return

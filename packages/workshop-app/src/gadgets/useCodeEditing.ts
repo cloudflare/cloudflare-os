@@ -3,6 +3,7 @@ import type { CodeBrowserEditing, CodeBrowserSave } from '@/blocks/CodeBrowser'
 import { readEditChat, writeEditChat } from '@/prefs/editChats'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { useUnsentWork } from '@/hooks/unsentWork'
 import {
   changeCount, checkName, codeDrafts, copyName, draftEdits, draftKey, fileOffers, listDraft, livePaths, restoreFile, withFile,
   type DraftBefore, type DraftEdit, type DraftedFile,
@@ -46,6 +47,8 @@ export const useCodeEditing = ({ workspaceId, gadget, commitId, comparing }: Use
   const notice = useConnectionNotice()
   const key = draftKey(workspaceId, gadget.id)
   const draft = useSyncExternalStore(codeDrafts.subscribe, () => codeDrafts.get(key))
+  // Kept only in this page, so nothing that would reload it does so while there are edits unsaved.
+  useUnsentWork(changeCount(draft) > 0)
   const [save, setSave] = useState<CodeBrowserSave>()
   // A save that was kept, whose draft goes once the head shown is the one it was kept as.
   const [landed, setLanded] = useState<{ draftId: number; head?: string }>()
@@ -53,12 +56,13 @@ export const useCodeEditing = ({ workspaceId, gadget, commitId, comparing }: Use
   const open = () => api.openWorkspace(workspaceId)
 
   // Listing the files needs only what the draft did to each, which typing leaves as it was: kept
-  // as a string, so that the listing is made again only when that changes.
+  // as a string, so that the listing is made again only when that changes. A past version compared
+  // is listed as it was kept, with nothing of the draft.
   const marks = JSON.stringify([...draftEdits(draft)])
   const arrange = useMemo(() => {
     const edits = new Map(JSON.parse(marks) as Array<[string, DraftEdit]>)
-    return edits.size ? (files: CodeFile[]) => listDraft(files, edits) : undefined
-  }, [marks])
+    return edits.size && !comparing ? (files: CodeFile[]) => listDraft(files, edits) : undefined
+  }, [marks, comparing])
 
   const reached = landed !== undefined && (landed.head === undefined || landed.head === commitId)
   useEffect(() => {
@@ -93,11 +97,13 @@ export const useCodeEditing = ({ workspaceId, gadget, commitId, comparing }: Use
 
   /** The files listed, with what can be done to each, and the one shown as the draft has it. */
   const present = (files: CodeFilesState, shown: string | undefined, file: CodeFileState) => {
+    // A past version compared is shown as it was kept, which is what it is paired with its parent as.
+    if (comparing) return { files, file }
     const entry = shown === undefined ? undefined : draft?.files.get(shown)
     const shownFile: CodeFileState = !entry ? file
       : entry.after !== null ? { status: 'text', text: entry.after }
         : entry.before.kind === 'text' ? { status: 'text', text: entry.before.text } : file
-    if (comparing || files.status !== 'ready') return { files, file: shownFile }
+    if (files.status !== 'ready') return { files, file: shownFile }
     const listed = files.files as DraftedFile[]
     const readable = (each: DraftedFile) => (each.path === shown ? shownFile.status === 'text' : each.kind === 'file' || each.kind === 'executable')
     return {

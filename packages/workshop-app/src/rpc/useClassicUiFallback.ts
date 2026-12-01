@@ -1,5 +1,7 @@
 import { useEffect } from 'react'
 import { NEXT_UI_VARIANT, UI_VARIANT_COOKIE } from '@gadgets/workshop-shared/feature-flags'
+import { onceNoUnsentWork } from '@/hooks/unsentWork'
+import { classicRoute } from './classicRoute'
 import { useUiFeatureFlags, type FeatureFlagsState } from './FeatureFlagsContext'
 
 const NEXT_UI_COOKIE = `${UI_VARIANT_COOKIE}=${NEXT_UI_VARIANT}`
@@ -9,11 +11,13 @@ export const hasNextUiCookie = (cookies: string) => cookies.split(';').some((coo
 
 /**
  * Back to the old UI in this browser: clears the cookie the backend serves this app's page for, and
- * reloads. The old UI keeps the user there until they choose this one again from its own menu.
+ * goes to where the old UI shows what this page does (`classicRoute`), in place of this page, whose
+ * address the old UI may not have. The old UI keeps the user there until they choose this one again
+ * from its own menu.
  */
 export const switchToClassicUi = () => {
   document.cookie = `${NEXT_UI_COOKIE}; Path=/; Max-Age=0`
-  window.location.reload()
+  window.location.replace(classicRoute(window.location.pathname, window.location.search))
 }
 
 /**
@@ -26,12 +30,12 @@ export const classicUiFallbackNeeded = ({ flags, read }: Pick<FeatureFlagsState,
 
 /**
  * Sends a user the `workshop-app` flag is off for back to the old UI. The cookie is a hint anyone
- * can set; this is what makes the flag the authority.
+ * can set; this is what makes the flag the authority. The flag is read again on each reconnect,
+ * with the page left as it was, so the switch waits for anything unsent on it, such as a draft
+ * being written, to have gone (`unsentWork`).
  */
 export const useClassicUiFallback = () => {
   const { flags, read } = useUiFeatureFlags()
   const needed = classicUiFallbackNeeded({ flags, read }, document.cookie)
-  useEffect(() => {
-    if (needed) switchToClassicUi()
-  }, [needed])
+  useEffect(() => (needed ? onceNoUnsentWork(switchToClassicUi) : undefined), [needed])
 }

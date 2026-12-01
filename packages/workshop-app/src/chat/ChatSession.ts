@@ -12,6 +12,7 @@ import {
   type WorkEntry,
 } from './chatItems'
 import { agentKeyOf } from '@/automations/agents'
+import type { MessageFiles } from '@/blocks/AssistantMessage'
 import { answerParts } from './answerParts'
 import { ChatCode, NotSent } from './code/ChatCode'
 import type { StreamRow } from './code/changeStream'
@@ -20,6 +21,7 @@ import { proposedChanges, type ProposedChanges } from './proposedChanges'
 import { COMPACTING, THINKING, toolStatus, WRITING } from './statusWords'
 import { liveToolLabel, liveToolSections, toolIcon } from './toolCalls'
 import { messageOptions } from './messageOptions'
+import { messageFiles } from './messageFiles'
 import { readAttachment } from './readAttachment'
 import { uploadAttachments } from './uploadAttachments'
 import { ActionUpdates, ChatSubscriber, type ChatEvents } from './ChatSubscriber'
@@ -205,8 +207,15 @@ const MAX_HISTORY_PAGE_SIZE = 200
 const MAX_KEPT_ROWS = 500
 /** How long the code waits to read back again where a page could not be had, at first and at most. */
 const CODE_RETRY = { first: 2000, most: 60_000 }
-/** How many fetched files a session keeps, so a chat's tiles and what is opened share their bytes. */
+/** How many fetched files a session keeps for its tiles, and how many bytes of them all told. */
 const KEPT_ATTACHMENTS = 24
+const KEPT_ATTACHMENT_BYTES = 64 * 1024 * 1024
+/**
+ * The largest file read to draw a glimpse of on its tile, as the workspace's whole-file read
+ * (`getChatAttachmentContent`) is: one larger would take as much of the tab's memory to show an
+ * icon's worth of it.
+ */
+const THUMBNAIL_MOST_BYTES = 16 * 1024 * 1024
 /**
  * How long after a turn ends its changes are left before the user is asked to keep them: what the
  * turn last changed can be recorded a moment after it ends, and another turn can start at once on
@@ -278,8 +287,12 @@ export class ChatSession {
   // Formats seen while a createGadget call streamed. The durable call does not carry its format,
   // so this is what lets the card it becomes say what was made.
   #outputFormats = new Map<string, OutputFormat>()
-  // Files sent in the chat that were fetched, oldest first, by id.
-  #attachments = new Map<string, Promise<Uint8Array>>()
+  // Files sent in the chat that were fetched for their tiles, oldest first, by id, with how large
+  // each is (as its message says, until it is in).
+  #attachments = new Map<string, { loading: Promise<Uint8Array>; size: number }>()
+  // What each loaded reply can read of the files it pinned, made once for it, so that what draws
+  // them keeps what it read while the conversation is drawn again.
+  #messageFiles = new WeakMap<AiChatMessage, MessageFiles>()
   // The latest message the account was told the viewer has read.
   #markedRead = -1
   // How many show the conversation (`view()`), and the workspace's word that it is shown while they do.
@@ -744,21 +757,42 @@ export class ChatSession {
   }
 
   /**
-   * The bytes of a file sent in the chat, fetched once and kept for a while: its message's tile
-   * draws a glimpse of it, and the same bytes serve when it is opened. Read as its message has it
-   * (`readAttachment`); one whose message is not loaded is read as one from before files had
-   * blobs is. Fails, to be asked again, while the workspace cannot be reached.
+   * The bytes of a file sent in the chat, for its message's tile to draw a glimpse of: fetched once
+   * and kept for a while, within a budget (`KEPT_ATTACHMENT_BYTES`). A file larger than a glimpse
+   * is worth (`THUMBNAIL_MOST_BYTES`) is not read, and its tile keeps its icon; opening a file reads
+   * it by itself, whatever its size. Read as its message has it (`readAttachment`); one whose
+   * message is not loaded is read as one from before files had blobs is, which the workspace
+   * refuses when it is large. Fails, to be asked again, while the workspace cannot be reached.
    */
   attachmentContent = (id: string): Promise<Uint8Array> => {
     const known = this.#attachments.get(id)
-    if (known) return known
+    if (known) return known.loading
     const overseer = this.#overseer
     if (!overseer || this.options.connection?.down) return Promise.reject(new Error('The workspace can’t be reached right now.'))
-    const loading = readAttachment(overseer, this.chatId, this.#attachment(id) ?? { id, size: 0 })
-    this.#attachments.set(id, loading)
-    if (this.#attachments.size > KEPT_ATTACHMENTS) this.#attachments.delete(this.#attachments.keys().next().value!)
-    loading.catch(() => this.#attachments.delete(id))
+    const attachment = this.#attachment(id)
+    if (attachment && attachment.size > THUMBNAIL_MOST_BYTES) return Promise.reject(new Error('The file is too large to draw a glimpse of.'))
+    const loading = readAttachment(overseer, this.chatId, attachment ?? { id, size: 0 })
+    const kept = { loading, size: attachment?.size ?? 0 }
+    this.#attachments.set(id, kept)
+    this.#keepAttachmentsWithinBudget()
+    loading.then((bytes) => {
+      kept.size = bytes.byteLength
+      this.#keepAttachmentsWithinBudget()
+    }, () => {
+      if (this.#attachments.get(id) === kept) this.#attachments.delete(id)
+    })
     return loading
+  }
+
+  // Lets go of the files fetched longest ago until those kept are within the budget.
+  #keepAttachmentsWithinBudget() {
+    let bytes = 0
+    for (const { size } of this.#attachments.values()) bytes += size
+    for (const [id, { size }] of this.#attachments) {
+      if (this.#attachments.size <= KEPT_ATTACHMENTS && bytes <= KEPT_ATTACHMENT_BYTES) break
+      this.#attachments.delete(id)
+      bytes -= size
+    }
   }
 
   // A file sent in the chat, as its message has it, where that message is among those read.
@@ -768,6 +802,21 @@ export class ChatSession {
       if (found) return found
     }
     return undefined
+  }
+
+  /**
+   * The files a reply refers to by `worktree://`, read only as it pinned them (`messageFiles`).
+   * Nothing for a message that is not loaded, or pinned none.
+   */
+  messageFiles = (sequence: number): MessageFiles | undefined => {
+    const message = this.#messages.get(sequence)
+    if (message?.type !== 'message' || !message.embeds) return undefined
+    let files = this.#messageFiles.get(message)
+    if (!files) {
+      files = messageFiles(message.embeds, () => (this.options.connection?.down ? undefined : this.#overseer))
+      this.#messageFiles.set(message, files)
+    }
+    return files
   }
 
   /**

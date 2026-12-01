@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { Markdown } from './Markdown'
+import { Markdown, type MarkdownFiles } from './Markdown'
 
 const html = (markdown: string) => renderToStaticMarkup(createElement(Markdown, null, markdown))
 
@@ -25,5 +25,22 @@ describe('Markdown', () => {
 
     expect(html('![dot](data:image/png;base64,AAAA)')).toContain('<img src="data:image/png;base64,AAAA" alt="dot"/>')
     expect(html('![x](javascript:alert(1))')).not.toMatch(/<img|<a|javascript:/)
+  })
+
+  it('draws the files it refers to by `worktree://` as it is told, and only names them otherwise', () => {
+    const text = 'Here is [the report](worktree://out/q3%20report.csv "Q3") and ![a chart](worktree://out/chart.png)'
+    const files: MarkdownFiles = {
+      link: ({ source, title, children }) => createElement('button', { 'data-source': source, title }, children),
+      image: ({ source, alt }) => createElement('figure', { 'data-source': source }, alt),
+    }
+
+    const drawn = renderToStaticMarkup(createElement(Markdown, { files, children: text }))
+    expect(drawn).toContain('<button data-source="worktree://out/q3%20report.csv" title="Q3">the report</button>')
+    expect(drawn).toContain('<figure data-source="worktree://out/chart.png">a chart</figure>')
+
+    const bare = html(text)
+    expect(bare).not.toMatch(/worktree:|<img|<a /)
+    expect(bare).toContain('<span>the report</span>')
+    expect(bare).toContain('<span>a chart</span>')
   })
 })

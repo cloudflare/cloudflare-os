@@ -79,6 +79,9 @@ export class GadgetAsks {
   #failures = 0
   // By id, so that a delta that arrives before the listing does is kept, and only what is pending.
   #pending = new Map<number, Ask>()
+  // What was decided while the listing was read, which a page read before the decision still
+  // lists as pending; dropped once the listing is merged.
+  #settledWhileListing = new Set<number>()
   #held = new Map<number, ReturnType<typeof setTimeout>>()
   #targets: ReadonlySet<number> = new Set()
   #vendors: ReadonlyMap<number, string | undefined> = new Map()
@@ -110,6 +113,7 @@ export class GadgetAsks {
     }
     this.#gadget = overseer.getGadget(this.workpieceId)
     this.#pending = new Map()
+    this.#settledWhileListing = new Set()
     this.#listed = false
     this.#reading = {}
     // Subscribed before the listing, so that nothing slips between them.
@@ -183,6 +187,7 @@ export class GadgetAsks {
     if (entry.state !== 'pending') {
       clearTimeout(this.#held.get(entry.id))
       this.#held.delete(entry.id)
+      if (!this.#listed) this.#settledWhileListing.add(entry.id)
       if (this.#pending.delete(entry.id)) this.#publishReady()
       return
     }
@@ -217,8 +222,12 @@ export class GadgetAsks {
       } while (beforeId !== undefined)
       await reads
       if (run !== this.#run) return
-      // A delta that arrived meanwhile is newer than the listing.
-      for (const entry of listed) if (!this.#pending.has(entry.id)) this.#pending.set(entry.id, entry)
+      // A delta that arrived meanwhile is newer than the listing, whether it is still pending or
+      // was decided after the page that lists it was read.
+      for (const entry of listed) {
+        if (!this.#pending.has(entry.id) && !this.#settledWhileListing.has(entry.id)) this.#pending.set(entry.id, entry)
+      }
+      this.#settledWhileListing = new Set()
       this.#listed = true
       this.#failures = 0
       this.#publishReady()

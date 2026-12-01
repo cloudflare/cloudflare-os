@@ -109,6 +109,20 @@ export const inviteRefusal = (userId: string, target: ShareTarget, owner: AiChat
 const SHARE = 'share='
 
 /**
+ * The page a link to `target` lets people in to, given `page`, the one it is shared from. A
+ * gadget's is its workspace opened on it as the old Workshop names that
+ * (`/workspace/<id>?w=<gadget>`), which this app takes to the same (`legacyTarget`), so that the
+ * link works for whoever is served either. Its own page here (`/app/`, `/library/`) is unknown to
+ * the old one.
+ */
+export const sharedPage = (page: string, workspaceId: string, target: ShareTarget) => {
+  if (target.kind !== 'gadget') return page
+  const url = new URL(`/workspace/${encodeURIComponent(workspaceId)}`, page)
+  url.searchParams.set('w', String(target.gadgetId))
+  return url.href
+}
+
+/**
  * An address that lets whoever opens it in: `page`, with the link's key in its fragment, which a
  * browser never sends to a server.
  */

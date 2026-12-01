@@ -14,6 +14,9 @@ export type GatekeeperAppPaneProps = {
   title: string | undefined
   onOpenWorkspace: (target: AppWorkspaceTarget) => void
   onOpenPrompt: (prompt: string) => void
+  /** The app's own path, after its address in the Workshop's (`GatekeeperAppFrame`). */
+  path: string
+  onNavigatePath: (path: string, replace: boolean) => Promise<void>
 }
 
 // Held in an object: its API is a stub, which a state setter would take for an updater.
@@ -24,7 +27,7 @@ type Opened = { status: 'loading' } | { status: 'ready'; frame: GatekeeperUiFram
  * (`getGatekeeperApp()`) on each new connection, whose app replaces the last one's, and let go of
  * when the page is left. Says so where the user has no such app, as when its tool was turned off.
  */
-export const GatekeeperAppPane = ({ gatekeeperId, title, onOpenWorkspace, onOpenPrompt }: GatekeeperAppPaneProps) => {
+export const GatekeeperAppPane = ({ gatekeeperId, title, onOpenWorkspace, onOpenPrompt, path, onNavigatePath }: GatekeeperAppPaneProps) => {
   const { api, reconnecting } = useApi()
   const [opened, setOpened] = useState<Opened>({ status: 'loading' })
   // Bumped to try again after a failure.
@@ -55,7 +58,7 @@ export const GatekeeperAppPane = ({ gatekeeperId, title, onOpenWorkspace, onOpen
   }, [api, reconnecting, gatekeeperId, attempt])
 
   if (opened.status === 'ready') {
-    return <GatekeeperAppFrame frame={opened.frame} gatekeeperId={gatekeeperId} title={title ?? 'App'} onOpenWorkspace={onOpenWorkspace} onOpenPrompt={onOpenPrompt} />
+    return <GatekeeperAppFrame frame={opened.frame} gatekeeperId={gatekeeperId} title={title ?? 'App'} onOpenWorkspace={onOpenWorkspace} onOpenPrompt={onOpenPrompt} path={path} onNavigatePath={onNavigatePath} />
   }
   if (opened.status === 'missing') {
     return <PaneNotice icon={AppWindowIcon} title="This app isn’t here" description="It may have been turned off, or this deployment doesn’t have it." />

@@ -22,6 +22,10 @@ export type GatekeeperAppFrameProps = {
   onOpenWorkspace: (target: AppWorkspaceTarget) => void
   /** Starts a chat with `prompt` in the composer. */
   onOpenPrompt: (prompt: string) => void
+  /** The app's own path, after its address in the Workshop's: `/`, or where in it the user is. */
+  path: string
+  /** The app went to another path of its own, checked already, in place of this one where `replace` is set. */
+  onNavigatePath: (path: string, replace: boolean) => Promise<void>
 }
 
 // How long one listing of the workspaces serves the titles the app looks up: it asks for a page of
@@ -39,11 +43,11 @@ const readMode = () => (document.documentElement.dataset.mode === 'dark' ? 'dark
 /**
  * A gatekeeper's management app, filling what it is in: its page in a frame sandboxed with no
  * origin, which reaches only its gatekeeper, through what the Workshop relays to it
- * (`GatekeeperAppHost`), and the Workshop's own theme and accent colour, as they change. For a
- * dialog of its own it grows over the whole window, and the person picker it may ask for opens
- * over that.
+ * (`GatekeeperAppHost`), and the Workshop's own theme and accent colour, and the app's path in the
+ * Workshop's address, as they change. For a dialog of its own it grows over the whole window, and
+ * the person picker it may ask for opens over that.
  */
-export const GatekeeperAppFrame = ({ frame, gatekeeperId, title, onOpenWorkspace, onOpenPrompt }: GatekeeperAppFrameProps) => {
+export const GatekeeperAppFrame = ({ frame, gatekeeperId, title, onOpenWorkspace, onOpenPrompt, path, onNavigatePath }: GatekeeperAppFrameProps) => {
   const { api } = useApi()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [overlay, setOverlay] = useState(false)
@@ -54,9 +58,10 @@ export const GatekeeperAppFrame = ({ frame, gatekeeperId, title, onOpenWorkspace
   const accent = useServerConfig()?.accentColor
   const theme: GatekeeperAppTheme = { mode, accentColor: accent && isHexColor(accent) ? accent : null }
 
-  // The latest render's, read by the host as it is asked.
-  const latest = useRef({ api, theme, onOpenWorkspace, onOpenPrompt })
-  latest.current = { api, theme, onOpenWorkspace, onOpenPrompt }
+  // The latest render's, read by the host as it is asked: the path it starts at is the one there
+  // is when the app's page connects, and each change after is given it (below).
+  const latest = useRef({ api, theme, path, onOpenWorkspace, onOpenPrompt, onNavigatePath })
+  latest.current = { api, theme, path, onOpenWorkspace, onOpenPrompt, onNavigatePath }
   // Counts each frame given, which keys the page: a new one is loaded for each, even where its HTML
   // is the same, since the app hands over its port only once, as its page loads. Held in an object:
   // the frame's API is a stub, which a state setter would take for an updater.
@@ -102,11 +107,12 @@ export const GatekeeperAppFrame = ({ frame, gatekeeperId, title, onOpenWorkspace
       },
       openUserPicker: (receiver: RpcStub<GatekeeperUserSelectionReceiver>) => pickers.open(receiver),
       cancelUserPicker: () => pickers.cancel(),
+      navigatePath: (to, replace) => latest.current.onNavigatePath(to, replace),
     }
     const next = new GatekeeperAppSession(
       () => iframeRef.current?.contentWindow,
       gatekeeperId,
-      () => new GatekeeperAppHost(frame.ui, page, latest.current.theme),
+      () => new GatekeeperAppHost(frame.ui, page, latest.current.theme, latest.current.path),
     )
     session.current = next
     window.addEventListener('message', next.receive)
@@ -123,6 +129,9 @@ export const GatekeeperAppFrame = ({ frame, gatekeeperId, title, onOpenWorkspace
   useEffect(() => {
     session.current?.updateTheme({ mode, accentColor })
   }, [mode, accentColor])
+  useEffect(() => {
+    session.current?.updatePath(path)
+  }, [path])
 
   return (
     <>

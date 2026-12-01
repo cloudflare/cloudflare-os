@@ -68,20 +68,32 @@ export type MessageDetails = {
  * What led to a reply, above it, the way the thinking indicator shows its steps: rows with no fill
  * or outline, as wide as the conversation. Opens and closes with the message's details (their stage),
  * and keeps the reader's place as it does: what it grows above is pushed down, and the view goes with it,
- * so that the message stays where it was looked at (see `MessageScrollContext`).
+ * so that the message stays where it was looked at (see `MessageScrollContext`). Only its own opening
+ * and closing does that. A step opened or put away in it while it is open changes its height too, but
+ * the step stays where it was clicked: the message list's reading anchor keeps that place, and moving
+ * the view by the step's height as well would carry the step and what it opened off the top.
  */
 const MessageTrace = ({ ref, id, stage, shownAlready, children }: { ref: RefObject<HTMLDivElement | null>; id: string; stage: string; shownAlready?: boolean; children: ReactNode }) => {
   const scroll = useContext(MessageScrollContext)
+  const steps = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const element = ref.current!
+    const inner = steps.current!
     let height = element.getBoundingClientRect().height
+    // The steps' own height, which what is clipped of them does not change: it changes only with what
+    // is in them, and the trace's with that and with its opening and closing.
+    let stepsHeight = inner.getBoundingClientRect().height
     const watch = new ResizeObserver(() => {
       const next = element.getBoundingClientRect().height
+      const nextSteps = inner.getBoundingClientRect().height
       const change = next - height
+      const openingOrClosing = nextSteps === stepsHeight
       height = next
-      if (change) scroll?.keepPlace(change, element)
+      stepsHeight = nextSteps
+      if (change && openingOrClosing) scroll?.keepPlace(change, element)
     })
     watch.observe(element)
+    watch.observe(inner)
     return () => watch.disconnect()
   }, [ref, scroll])
   return (
@@ -91,7 +103,7 @@ const MessageTrace = ({ ref, id, stage, shownAlready, children }: { ref: RefObje
       <div>
         {/* The message list opens the row it arrives in from the steps' height, as they are there already
             (`MessageList`). */}
-        <div className="pt-1.5 pb-1"><div data-shown-already={shownAlready || undefined}>{children}</div></div>
+        <div ref={steps} className="pt-1.5 pb-1"><div data-shown-already={shownAlready || undefined}>{children}</div></div>
       </div>
     </div>
   )

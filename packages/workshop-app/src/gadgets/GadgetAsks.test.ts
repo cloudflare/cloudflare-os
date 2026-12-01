@@ -110,6 +110,21 @@ describe('GadgetAsks', () => {
     expect(overseer.listChats).toHaveBeenLastCalledWith({ kind: 'runs' })
   })
 
+  it('keeps out what was decided while a later page was read, though an earlier page lists it', async () => {
+    const { overseer, server } = fakeWorkspace()
+    const second = Promise.withResolvers<{ entries: Ask[] }>()
+    const firstPage = overseer.listActions
+    overseer.listActions = (options) => (options?.beforeId === undefined ? firstPage(options) : second.promise)
+    const asks = new GadgetAsks(() => overseer, 7)
+    asks.start()
+    await settle()
+    server().entry({ ...ask(1), state: 'approved' })
+    second.resolve({ entries: [ask(2, { gatekeeperId: 8 })] })
+    await settle()
+    const snapshot = asks.getSnapshot()
+    expect(snapshot.status === 'ready' && snapshot.pending.map(({ id }) => id)).toEqual([2])
+  })
+
   it('approves oldest first and denies newest first, only what still waits', async () => {
     const { overseer, calls } = fakeWorkspace({ pending: [ask(1), ask(2), ask(3)] })
     const asks = new GadgetAsks(() => overseer, 7)

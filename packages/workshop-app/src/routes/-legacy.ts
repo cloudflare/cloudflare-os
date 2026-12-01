@@ -22,15 +22,16 @@ const RENAMED: Record<string, string> = {
   '/unread': '/',
 }
 
-export const legacyTarget = (pathname: string, search: Record<string, unknown>): LegacyTarget | undefined => {
+/**
+ * The page an old address is now, without its fragment. A template's page, `/blueprint/<id>`, is
+ * still where it was, as it is read by whoever is signed out too.
+ */
+const legacyPage = (pathname: string, search: Record<string, unknown>): string | undefined => {
   const path = pathname.replace(/\/+$/, '') || '/'
-  if (RENAMED[path]) return { href: RENAMED[path] }
-  // A gatekeeper's app was at /gatekeepers/<id>.
-  const app = /^\/gatekeepers\/([^/]+)$/.exec(path)
-  if (app) return { href: `/apps/${app[1]}` }
-
-  const template = /^\/blueprint\/([^/]+)$/.exec(path)
-  if (template) return { href: `/library/templates/${template[1]}` }
+  if (RENAMED[path]) return RENAMED[path]
+  // A gatekeeper's app was at /gatekeepers/<id>, and a place in it after that, which the app is opened at.
+  const app = /^\/gatekeepers\/([^/]+)(\/.*)?$/.exec(path)
+  if (app) return `/apps/${app[1]}${app[2] ?? ''}`
 
   // A workspace was once at /gadget/<id>, and a chat in it was ?chat=, with ?w= the gadget shown
   // beside it. `showChat` only said to show the chat, which a chat's own page does.
@@ -40,7 +41,17 @@ export const legacyTarget = (pathname: string, search: Record<string, unknown>):
   const chat = id(search.chat)
   const open = id(search.w)
   const query = open === undefined ? '' : `?open=${open}`
-  if (chat !== undefined) return { href: `/workspace/${workspaceId}/chat/${chat}${query}` }
-  if (path.startsWith('/gadget/') || open !== undefined) return { href: `/workspace/${workspaceId}${query}` }
+  if (chat !== undefined) return `/workspace/${workspaceId}/chat/${chat}${query}`
+  if (path.startsWith('/gadget/') || open !== undefined) return `/workspace/${workspaceId}${query}`
   return undefined
+}
+
+/**
+ * Where `pathname` with `search` goes now. Its fragment (`hash`, without the `#`) goes with it:
+ * a shared link's key is there (`#share=<key>`), which the page it lands on lets the viewer in by.
+ */
+export const legacyTarget = (pathname: string, search: Record<string, unknown>, hash = ''): LegacyTarget | undefined => {
+  const page = legacyPage(pathname, search)
+  if (page === undefined) return undefined
+  return { href: hash ? `${page}#${hash}` : page }
 }

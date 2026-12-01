@@ -49,6 +49,11 @@ export class GatekeeperAppSession {
     this.#host?.updateTheme(theme)
   }
 
+  /** The app's path in the Workshop's address changed. */
+  updatePath(path: string) {
+    this.#host?.updatePath(path)
+  }
+
   /** Lets go of the frame, and of what the app held. */
   dispose() {
     this.#session?.[Symbol.dispose]()

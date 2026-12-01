@@ -17,7 +17,7 @@ import { ServiceLogo } from '@/components/ServiceLogo'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
-import { ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource, type ShareTarget } from './sharingRules'
+import { ACCESS_LABELS, canChange, covers, holdsOnlyView, inviteRefusal, protectedResources, sharedPage, shareStanding, snapshotFixPrompt, type GadgetAccess, type ProtectedResource, type ShareTarget } from './sharingRules'
 import { useInvite } from './useInvite'
 import { useRemoval } from './useRemoval'
 import { useSharing } from './useSharing'
@@ -28,7 +28,10 @@ export type ShareWorkspaceDialogProps = {
   workspaceId: string
   /** What the workspace is called, until its own metadata is read. */
   title: string
-  /** The page it is shared from, which Copy link copies and its link lets anyone in to. */
+  /**
+   * The page it is shared from, which Copy link copies and its link lets anyone in to; from a
+   * gadget, that gadget in its workspace, as both this app and the old one name it (`sharedPage`).
+   */
   page: string
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -61,7 +64,8 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   const { user } = useApi()
   const connection = useConnectionNotice()
   const config = useServerConfig()
-  const { snapshot, session } = useSharing(workspaceId, true, { page, target })
+  // A gadget's link is to it as both this app and the old one name it, which is served to whoever has not moved to this one.
+  const { snapshot, session } = useSharing(workspaceId, true, { page: sharedPage(page, workspaceId, target), target })
   // Why the last change to the link did not go through.
   const [problem, setProblem] = useState<string>()
   const [linkPending, setLinkPending] = useState(false)

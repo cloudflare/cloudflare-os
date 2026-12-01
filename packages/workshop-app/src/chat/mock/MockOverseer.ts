@@ -706,10 +706,10 @@ export class MockOverseer {
     return lease(() => this.#actionSubscribers.delete(subscriber))
   }
 
-  /** Kept by a made-up OID, until a message carries it. */
-  async uploadBlob(content: Uint8Array): Promise<GitOid> {
+  /** Kept by a made-up OID, until a message carries it. One that streams is read in full first. */
+  async uploadBlob(content: Uint8Array | { stream: ReadableStream<Uint8Array>; byteLength: number }): Promise<GitOid> {
     const oid = madeUpId('blob')
-    this.#blobs.set(oid, content)
+    this.#blobs.set(oid, content instanceof Uint8Array ? content : new Uint8Array(await new Response(content.stream).arrayBuffer()))
     return oid
   }
 

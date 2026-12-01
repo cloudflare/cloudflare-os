@@ -1,8 +1,9 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
 import type { GatekeeperUserSelectionReceiver } from '@gadgets/workshop-shared/gatekeeper'
+import type { GatekeeperAppNavigateOptions, GatekeeperAppNavigation, GatekeeperAppPathReceiver } from '@gadgets/workshop-shared/gatekeeper-app'
 import type { GatekeeperAppTheme, GatekeeperAppThemeReceiver } from '@gadgets/workshop-shared/theme'
 import { createRateLimitedCapability } from '@/connections/rateLimitedCapability'
-import { normalizeAppPrompt, parseAppWorkspaceTarget, type AppWorkspaceTarget } from './appNavigation'
+import { normalizeAppPrompt, parseAppPath, parseAppWorkspaceTarget, type AppWorkspaceTarget } from './appNavigation'
 
 // The Workshop's half of a gatekeeper's management app: what the app, in a frame sandboxed with
 // no origin, may ask of the page it is in, over the frame's port. Ported from `workshop-frontend`'s
@@ -35,6 +36,8 @@ export type AppHostPage = {
   openUserPicker: (receiver: RpcStub<GatekeeperUserSelectionReceiver>) => Promise<void>
   /** Closes the person picker, if it is open, without waiting on what is being given the app. */
   cancelUserPicker: () => void
+  /** Goes to another path of the app's own, in place of the one it is at where `replace` is set. */
+  navigatePath: (path: string, replace: boolean) => Promise<void>
 }
 
 // The most workspaces one lookup names, as many as a page of the app's.
@@ -43,23 +46,27 @@ const MAX_RESOLVED_WORKSPACES = 100
 /**
  * What a gatekeeper's app is given by the page it is in: its gatekeeper's API (`ui`), through
  * limits, as the app is not trusted to keep from flooding it; the theme, and each change to it;
- * growing over the window for a dialog of its own; going to a workspace, or starting a chat; the
- * titles of workspaces it already knows of; and the person picker. What it asks to go to is
- * checked here (`appNavigation`).
+ * its own path in the Workshop's address, and each change to it, and going to another; growing
+ * over the window for a dialog of its own; going to a workspace, or starting a chat; the titles of
+ * workspaces it already knows of; and the person picker. What it asks to go to is checked here
+ * (`appNavigation`).
  */
-export class GatekeeperAppHost extends RpcTarget {
+export class GatekeeperAppHost extends RpcTarget implements GatekeeperAppNavigation {
   readonly #ui: RpcStub<RpcTarget>
   readonly #disposeLimits: () => void
   readonly #page: AppHostPage
   #theme: GatekeeperAppTheme
   #themeReceiver: RpcStub<GatekeeperAppThemeReceiver> | undefined
+  // The app's path in the Workshop's address, and who in the app is told of it (`subscribePath`).
+  #path: string
+  #pathReceiver: RpcStub<GatekeeperAppPathReceiver> | undefined
   #presenting = false
   // A change of presentation is made once a frame, as the latest asked for.
   #pendingActive: boolean | undefined
   #pendingResolvers: ((ack: PresentAck) => void)[] = []
   #frameId: number | undefined
 
-  constructor(ui: unknown, page: AppHostPage, theme: GatekeeperAppTheme) {
+  constructor(ui: unknown, page: AppHostPage, theme: GatekeeperAppTheme, path: string) {
     super()
     const limited = createRateLimitedCapability(ui, {
       maxConcurrency: 8,
@@ -73,6 +80,7 @@ export class GatekeeperAppHost extends RpcTarget {
     this.#disposeLimits = limited.dispose
     this.#page = page
     this.#theme = theme
+    this.#path = path
   }
 
   /** The gatekeeper's own API for its app. */
@@ -142,6 +150,46 @@ export class GatekeeperAppHost extends RpcTarget {
     }
   }
 
+  /**
+   * The app's path, and each change to it from here on, given `receiver`, as the Workshop's
+   * Back and Forward move it without the frame being loaded again. The path it is at now goes the
+   * same way as the rest, not as what this call gives back: that is only sent once the app reads
+   * it, which a change pushed meanwhile would arrive ahead of.
+   */
+  subscribePath(receiver: RpcStub<GatekeeperAppPathReceiver>): void {
+    this.#pathReceiver?.[Symbol.dispose]()
+    // What is passed is let go of when the call returns.
+    this.#pathReceiver = receiver.dup()
+    this.updatePath(this.#path)
+  }
+
+  /**
+   * Goes to another path of the app's own, checked, as the app is not trusted, and put under its
+   * own address by the page, so that it can go nowhere else. Going to where it is does nothing.
+   */
+  navigatePath(path: string, options?: GatekeeperAppNavigateOptions): Promise<void> {
+    const target = parseAppPath(path)
+    if (target === this.#path) return Promise.resolve()
+    return this.#page.navigatePath(target, options?.replace === true)
+  }
+
+  /** The app's path in the Workshop's address changed: given the app, if it asked. */
+  updatePath(path: string) {
+    this.#path = path
+    const receiver = this.#pathReceiver
+    if (!receiver) return
+    const drop = () => {
+      if (this.#pathReceiver !== receiver) return
+      receiver[Symbol.dispose]()
+      this.#pathReceiver = undefined
+    }
+    try {
+      Promise.resolve(receiver.setPath(path)).catch(drop)
+    } catch {
+      drop()
+    }
+  }
+
   /** Grows the frame over the window for a dialog of the app's, or back, on the next frame. */
   setPresenting(active: boolean): Promise<PresentAck> {
     return new Promise((resolve) => {
@@ -169,6 +217,8 @@ export class GatekeeperAppHost extends RpcTarget {
     this.#page.cancelUserPicker()
     this.#themeReceiver?.[Symbol.dispose]()
     this.#themeReceiver = undefined
+    this.#pathReceiver?.[Symbol.dispose]()
+    this.#pathReceiver = undefined
     if (this.#frameId !== undefined) cancelAnimationFrame(this.#frameId)
     this.#frameId = undefined
     for (const resolve of this.#pendingResolvers) resolve({ rect: null, willResize: false })

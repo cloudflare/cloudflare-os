@@ -39,14 +39,23 @@ export type Reporter = Readonly<{
 const PER_WINDOW = 10
 const WINDOW_MS = 60_000
 
+// Pages whose address holds a bearer capability, each with the part that is it: a template's page
+// is at its blueprint's ID, which is its share link, and so was the old Workshop's, which the app
+// still answers until it moves on. The router reads paths without minding case.
+const BEARER_PATHS = [/^(\/+library\/+templates\/+)[^/]+/i, /^(\/+blueprint\/+)[^/]+/i]
+
 /**
  * The page's origin and path, or nothing where there is nothing safe to say. Read by the same
  * rules the backend checks it by (`normalizePageLocation`): a share link's fragment is a bearer
- * capability and an `href` keeps any credentials in it. Never throws, which would lose the report.
+ * capability and an `href` keeps any credentials in it. A path that holds one says which route it
+ * is instead. Never throws, which would lose the report.
  */
 const pageLocation = (): string => {
   try {
-    return normalizePageLocation(window.location.href) ?? ''
+    const location = normalizePageLocation(window.location.href)
+    if (!location) return ''
+    const { origin, pathname } = new URL(location)
+    return origin + BEARER_PATHS.reduce((path, pattern) => path.replace(pattern, (_, route: string) => `${route}$templateId`), pathname)
   } catch {
     return ''
   }
@@ -125,15 +134,17 @@ export const createReporter = (options: ReporterOptions): Reporter => {
 // decide anything by it.
 let reportedUserId: string | undefined
 
-// Not `crypto.randomUUID()` alone, which a page that is not served securely has none of.
+// `crypto.randomUUID()` is only on a page that is served securely; `getRandomValues` is on every one.
 const newSessionId = () => {
   try {
     const uuid = globalThis.crypto?.randomUUID?.()
     if (uuid) return uuid
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
+    return `session-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
   } catch {
-    // Only told apart from other tabs' by it, so it need not be unguessable.
+    // Only told apart from other tabs' by it, so a page with no `crypto` at all makes do with the time.
+    return `session-${Date.now().toString(36)}`
   }
-  return `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
 // The tab's, kept under the old app's key, so that the two tell one tab apart the same way.

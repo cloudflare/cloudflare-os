@@ -7,6 +7,12 @@ describe('linksIn', () => {
       .toEqual(['https://a.example/x', 'https://b.example/y'])
     expect(linksIn('nothing here, nor http://plain.example')).toEqual([])
   })
+
+  it('keeps the parentheses a link opens itself, and leaves out those that wrap it', () => {
+    expect(linksIn('See https://en.wikipedia.org/wiki/Mercury_(planet).')).toEqual(['https://en.wikipedia.org/wiki/Mercury_(planet)'])
+    expect(linksIn('(see https://en.wikipedia.org/wiki/Mercury_(planet))')).toEqual(['https://en.wikipedia.org/wiki/Mercury_(planet)'])
+    expect(linksIn('(https://a.example/x)https://b.example/y')).toEqual(['https://a.example/x', 'https://b.example/y'])
+  })
 })
 
 const typed = (text: string) => linkEndedAt(text, text.length)
@@ -16,6 +22,11 @@ describe('linkEndedAt', () => {
     expect(typed('Look at https://a.example/x ')).toBe('https://a.example/x')
     expect(typed('https://a.example/x\n')).toBe('https://a.example/x')
     expect(typed('Is it https://a.example/x? ')).toBe('https://a.example/x')
+  })
+
+  it('is the whole of a link with parentheses in it, as the message it is sent in draws it', () => {
+    expect(typed('Read https://en.wikipedia.org/wiki/Mercury_(planet) ')).toBe('https://en.wikipedia.org/wiki/Mercury_(planet)')
+    expect(typed('(https://a.example/x) ')).toBe('https://a.example/x')
   })
 
   it('is nothing while a link is being typed, or where a word that is not one ended', () => {
@@ -30,5 +41,9 @@ describe('splitLinks', () => {
   it('is the words with each link apart from them, in order', () => {
     expect(splitLinks('see https://www.google.com, then https://a.example/x')).toEqual([{ text: 'see ' }, { url: 'https://www.google.com' }, { text: ', then ' }, { url: 'https://a.example/x' }])
     expect(splitLinks('no links here')).toEqual([{ text: 'no links here' }])
+  })
+
+  it('draws a link with parentheses in it whole, apart from those around it', () => {
+    expect(splitLinks('(see https://en.wikipedia.org/wiki/Mercury_(planet))')).toEqual([{ text: '(see ' }, { url: 'https://en.wikipedia.org/wiki/Mercury_(planet)' }, { text: ')' }])
   })
 })

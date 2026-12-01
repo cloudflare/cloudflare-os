@@ -2,7 +2,9 @@ import { RpcTarget, newMessagePortRpcSession, type RpcStub } from 'capnweb'
 import {
   getAccessConfirmationErrorCode,
   getOpenWorkspaceErrorCode,
+  getSnapshotSharingErrorCode,
   OPEN_WORKSPACE_ERROR_CODES,
+  SNAPSHOT_SHARING_ERROR_CODES,
   type AiChatAuthorInfo,
   type AiChatMetadata,
   type AiChatSubscriber,
@@ -49,6 +51,11 @@ export type GadgetSnapshot = {
   commitId?: string
   /** The template it follows, and how much of it it has taken, where the workspace says (to whoever builds there). */
   upstream?: GadgetUpstream
+  /**
+   * It is a static snapshot, as the viewer may only view it (`mayBeViewOnly`), taken at
+   * `refreshedAt` once the workspace has said.
+   */
+  viewOnly?: { refreshedAt?: Date }
 }
 
 /** A stub, which says when what it reaches can no longer be reached, such as when it restarted. */
@@ -64,9 +71,19 @@ export type GadgetHandle = {
   connectToGadget(chatId?: number): Promise<Disposable & Breakable> & Disposable & Breakable
 } & Disposable & Breakable
 
+/** A static snapshot of a gadget, which can be taken again. */
+export type GadgetSnapshotHandle = GadgetHandle & {
+  getRefreshedAt(): Promise<Date>
+  /** Takes it again, as it is now, and says when. Its page's connection goes with the old copy. */
+  refresh(): Promise<Date>
+}
+
 /** The part of a workspace's Overseer the pane uses, and the lease that must be disposed. */
 export type GadgetOverseer = {
   getGadget(id: number): GadgetHandle
+  /** A static snapshot of the gadget, for whoever may only view it (`isViewOnly`). */
+  getGadgetSnapshot(id: number): GadgetSnapshotHandle
+  isViewOnly(id: number): Promise<boolean>
   subscribeToPresence(subscriber: Parameters<RpcStub<Overseer>['subscribeToPresence']>[0]): Promise<Disposable>
   subscribeToChat(subscriber: Parameters<RpcStub<Overseer>['subscribeToChat']>[0]): Promise<Disposable>
   subscribeToWorkpieces(subscriber: Parameters<RpcStub<Overseer>['subscribeToWorkpieces']>[0]): Promise<Disposable>
@@ -77,6 +94,14 @@ export type GadgetConnectionOptions = {
   chatId?: number
   /** What is shown is a snapshot of the gadget, which its page is told (`gadgetPage`). */
   renderMode?: 'snapshot'
+  /**
+   * Whether the viewer may be someone the gadget was shared with to view only, read each time it
+   * is opened: the workspace is then asked first (`isViewOnly`), and a gadget they may only view is
+   * opened as a static snapshot (`getGadgetSnapshot`), told so as with `renderMode`, without the
+   * chat's changes. Any other is opened live, verifying them as it always does: a live open that
+   * fails is never taken back to a snapshot. Left out, it is opened live without asking.
+   */
+  mayBeViewOnly?: () => boolean
   /** The signed-in user, who is not among the `people`. */
   viewerId?: string
   /** Escape was pressed in the gadget's page, which keeps its keys from the app. */
@@ -201,7 +226,8 @@ class HeadListener extends RpcTarget implements WorkpiecesSubscriber {
  * One gadget's UI, live: its code, loaded into a page for a sandboxed frame, and the page
  * connected to the gadget's server side once it asks. When its code changes, in the chat it is
  * shown with or by its head moving, it is loaded again, and the new page takes the old one's place
- * once it is there. Observable through `subscribe`/`getSnapshot` (for `useSyncExternalStore`).
+ * once it is there. Someone it was shared with to view only is shown a static snapshot of it
+ * instead (`mayBeViewOnly`). Observable through `subscribe`/`getSnapshot` (for `useSyncExternalStore`).
  */
 export class GadgetConnection {
   #listeners = new Set<() => void>()
@@ -210,6 +236,9 @@ export class GadgetConnection {
   #loads = 0
   #overseer: GadgetOverseer | undefined
   #gadget: GadgetHandle | undefined
+  // The gadget open, where it is a static snapshot of it (`mayBeViewOnly`), which is mainline
+  // only: the chat's changes are not in it.
+  #snapshotHandle: GadgetSnapshotHandle | undefined
   #subscriptions: Promise<Disposable>[] = []
   #refresh: ReturnType<typeof setTimeout> | undefined
   // The page's connection to the gadget's server side, and which handshake made it: one that is
@@ -303,9 +332,22 @@ export class GadgetConnection {
     if (this.#gadget) void this.#load(this.#run)
   }
 
+  /**
+   * Takes the snapshot shown again, as it is now, and starts its page over on the new copy, as the
+   * old one's connection went with it. Nothing for a gadget shown live. Rejects with why.
+   */
+  refreshSnapshot = async () => {
+    const snapshot = this.#snapshotHandle
+    const run = this.#run
+    if (!snapshot) return
+    const refreshedAt = await snapshot.refresh()
+    if (run !== this.#run) return
+    this.#publish({ viewOnly: { refreshedAt } })
+    this.reload()
+  }
+
   #open(run: number, quietly: boolean) {
     const overseer = (this.#overseer = this.open())
-    const gadget = (this.#gadget = overseer.getGadget(this.workpieceId))
     const changed = () => {
       if (run !== this.#run) return
       clearTimeout(this.#refresh)
@@ -328,9 +370,51 @@ export class GadgetConnection {
     ]
     // Each is extra: the gadget shows without them.
     for (const subscription of this.#subscriptions) subscription.catch(() => {})
-    void this.#load(run, quietly)
-    // Last, as either can be called at once, for a workspace that cannot be reached.
+    if (this.options.mayBeViewOnly?.()) {
+      // Asked on every open, as a share can change between one and the next. A gadget the viewer
+      // holds live is opened live alone: there is no taking it back to a snapshot if that fails.
+      if (!quietly) {
+        this.#unlink()
+        this.#publish({ ui: LOADING })
+      }
+      overseer.isViewOnly(this.workpieceId).then(
+        (viewOnly) => {
+          if (run !== this.#run) return
+          if (viewOnly) {
+            const snapshot = overseer.getGadgetSnapshot(this.workpieceId)
+            this.#opened(run, snapshot, quietly, snapshot)
+          } else {
+            this.#opened(run, overseer.getGadget(this.workpieceId), quietly)
+          }
+        },
+        (error: unknown) => {
+          if (run !== this.#run || this.options.connection?.down) return
+          this.#unlink()
+          this.#failed(error)
+        },
+      )
+    } else {
+      this.#opened(run, overseer.getGadget(this.workpieceId), quietly)
+    }
+    // Last, as it can be called at once, for a workspace that cannot be reached.
     overseer.onRpcBroken(() => this.#lost(run))
+  }
+
+  /** Run `run` has the gadget, live or, as `snapshot`, a static snapshot of it: its UI is loaded. */
+  #opened(run: number, gadget: GadgetHandle, quietly: boolean, snapshot?: GadgetSnapshotHandle) {
+    this.#gadget = gadget
+    this.#snapshotHandle = snapshot
+    if (snapshot) {
+      // When it was taken is extra: it shows without it.
+      this.#publish({ viewOnly: { refreshedAt: this.#snapshot.viewOnly?.refreshedAt } })
+      snapshot.getRefreshedAt().then((refreshedAt) => {
+        if (run === this.#run) this.#publish({ viewOnly: { refreshedAt } })
+      }, () => {})
+    } else if (this.#snapshot.viewOnly) {
+      this.#publish({ viewOnly: undefined })
+    }
+    void this.#load(run, quietly)
+    // After, as it can be called at once, for a gadget that cannot be reached.
     gadget.onRpcBroken(() => this.#lost(run))
   }
 
@@ -345,7 +429,7 @@ export class GadgetConnection {
     }
     this.#gadget?.[Symbol.dispose]()
     this.#overseer?.[Symbol.dispose]()
-    this.#gadget = this.#overseer = undefined
+    this.#gadget = this.#overseer = this.#snapshotHandle = undefined
   }
 
   #publish(snapshot: Partial<GadgetSnapshot>) {
@@ -375,7 +459,7 @@ export class GadgetConnection {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const bundle = await Promise.race([
-        this.#gadget!.getUiBundle(this.options.chatId),
+        this.#gadget!.getUiBundle(this.#snapshotHandle ? undefined : this.options.chatId),
         new Promise<never>((_, reject) => {
           const expire = () => {
             if (this.options.waitsOnViewer?.()) timer = setTimeout(expire, UI_TIMEOUT)
@@ -387,23 +471,32 @@ export class GadgetConnection {
       if (!current()) return
       this.#retryDelay = 0
       if (!bundle) this.#unlink()
-      const page = bundle && gadgetPage(bundle, this.options.renderMode)
+      const page = bundle && gadgetPage(bundle, this.options.renderMode ?? (this.#snapshotHandle ? 'snapshot' : undefined))
       if (page) this.#pathsByUrl = page.pathsByUrl
       this.#publish({ ui: page ? { status: 'ready', page: page.html, load } : { status: 'none' } })
     } catch (error) {
       // Still loading, or showing what it did, until the connection is back.
       if (!current() || this.options.connection?.down) return
       this.#unlink()
-      if (getAccessConfirmationErrorCode(error)) {
-        this.#publish({ ui: { status: 'unconfirmed' } })
-        return
-      }
-      const code = getOpenWorkspaceErrorCode(error)
-      const reason = code === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied ? 'refused' : code === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound ? 'gone' : undefined
-      this.#publish({ ui: { status: 'failed', message: messageOf(error), ...(reason ? { reason } : {}) } })
+      this.#failed(error)
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /** Says why the gadget could not be opened or its UI loaded. */
+  #failed(error: unknown) {
+    if (getAccessConfirmationErrorCode(error)) {
+      this.#publish({ ui: { status: 'unconfirmed' } })
+      return
+    }
+    if (getSnapshotSharingErrorCode(error) === SNAPSHOT_SHARING_ERROR_CODES.disabled) {
+      this.#publish({ ui: { status: 'failed', message: 'Viewing gadget snapshots is turned off on this deployment.' } })
+      return
+    }
+    const code = getOpenWorkspaceErrorCode(error)
+    const reason = code === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied ? 'refused' : code === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound ? 'gone' : undefined
+    this.#publish({ ui: { status: 'failed', message: messageOf(error), ...(reason ? { reason } : {}) } })
   }
 
   #received = (event: MessageEvent) => {
@@ -418,7 +511,7 @@ export class GadgetConnection {
     const run = this.#run
     // Not waited for: the page's first calls are pipelined on it, so that they go as soon as the
     // page makes them rather than a round trip later.
-    const server = this.#gadget!.connectToGadget(this.options.chatId)
+    const server = this.#gadget!.connectToGadget(this.#snapshotHandle ? undefined : this.options.chatId)
     let connected = false
     server.then(
       () => {

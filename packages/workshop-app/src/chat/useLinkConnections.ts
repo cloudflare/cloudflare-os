@@ -112,11 +112,14 @@ export const useLinkConnections = (
     }
   }
 
-  // The link is that connection from here on: it goes with the draft, as a pill in the link's stead.
-  const settle = (url: string, connection: AddedConnection, accountId: number) => {
+  // The link is that connection from here on: it goes with the draft, as a pill in the link's
+  // stead. One made by itself goes only where the link still is, as deleting it says it is not
+  // wanted; one chosen in the service's form is wanted whatever became of the link.
+  const settle = (url: string, connection: AddedConnection, accountId: number, chosen = false) => {
     added.current.set(keyOf(url), connection)
     change(url, { made: { accountId, title: connection.description.title } })
-    composer.current?.addConnection({ key: keyOf(url), title: connection.description.title, kind: connection.kind, service: connection.service, snippet: connection.description.snippet }, url)
+    const pill = { key: keyOf(url), title: connection.description.title, kind: connection.kind, service: connection.service, snippet: connection.description.snippet }
+    if (!composer.current?.addConnection(pill, url) && chosen) composer.current?.addConnection(pill)
   }
 
   const make = async (workspace: string, { link: { url }, standing }: Stood, accountId: number) => {
@@ -258,7 +261,7 @@ export const useLinkConnections = (
       resourceUrlPattern: choosing.standing.resource.urlPattern,
       resourceUrl: form.url,
       resource: choosing.standing.resource.title,
-      onConnect: async (accountId, resourceUrl) => settle(form.url, await connect(workspaceId, choosing.standing, accountId, resourceUrl), accountId),
+      onConnect: async (accountId, resourceUrl) => settle(form.url, await connect(workspaceId, choosing.standing, accountId, resourceUrl), accountId, true),
     } : undefined,
   }
 }

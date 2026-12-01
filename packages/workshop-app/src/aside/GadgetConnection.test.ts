@@ -41,7 +41,7 @@ afterEach(() => {
   roots.length = 0
 })
 
-const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' }), waitsOnViewer }: { bundle?: Promise<UiBundle | null>; waitsOnViewer?: () => boolean } = {}) => {
+const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' }), waitsOnViewer, viewOnly }: { bundle?: Promise<UiBundle | null>; waitsOnViewer?: () => boolean; viewOnly?: boolean } = {}) => {
   const disposed: string[] = []
   const servers: { [Symbol.dispose]: () => void }[] = []
   const lease = (name: string) => ({ [Symbol.dispose]: () => disposed.push(name) })
@@ -65,6 +65,8 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' 
   }
   const overseer: GadgetOverseer = {
     getGadget: vi.fn<GadgetOverseer['getGadget']>(() => gadget),
+    getGadgetSnapshot: vi.fn<GadgetOverseer['getGadgetSnapshot']>(() => ({ ...gadget, getRefreshedAt: async () => new Date(5), refresh: async () => new Date(9) })),
+    isViewOnly: vi.fn<GadgetOverseer['isViewOnly']>(async () => viewOnly === true),
     subscribeToPresence: async (subscriber) => {
       presence = subscriber as unknown as PresenceSubscriber
       return lease('presence')
@@ -82,7 +84,9 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' 
   const onEscape = vi.fn<() => void>()
   const onConsoleLog = vi.fn<(log: ConsoleLogEvent) => void>()
   const onPointerAt = vi.fn<(y: number) => void>()
-  const connection = new GadgetConnection(() => overseer, 41, { chatId: 3, viewerId: 'me', onEscape, onConsoleLog, onPointerAt, waitsOnViewer })
+  // Asked whether it is view only only where the test says what it is.
+  const mayBeViewOnly = viewOnly === undefined ? undefined : () => true
+  const connection = new GadgetConnection(() => overseer, 41, { chatId: 3, viewerId: 'me', onEscape, onConsoleLog, onPointerAt, waitsOnViewer, mayBeViewOnly })
   const frame = {} as Window
   connection.showIn(() => frame)
   /** The stub named `name` can no longer reach what it did, as when the workspace restarted. */
@@ -107,6 +111,44 @@ describe('GadgetConnection', () => {
     const ui = connection.getSnapshot().ui
     // Each module of the bundle is a data: URL in the page's import map.
     expect(ui.status === 'ready' && ui.page).toContain(btoa('render()\n//# sourceURL=client.js'))
+    connection.stop()
+  })
+
+  it('opens a gadget the viewer may only view as a static snapshot, without the chat’s changes, and any other live', async () => {
+    const viewer = setUp({ viewOnly: true })
+    viewer.connection.start()
+    await vi.waitFor(() => expect(viewer.connection.getSnapshot().ui.status).toBe('ready'))
+    expect(viewer.overseer.isViewOnly).toHaveBeenCalledWith(41)
+    expect(viewer.overseer.getGadgetSnapshot).toHaveBeenCalledWith(41)
+    expect(viewer.overseer.getGadget).not.toHaveBeenCalled()
+    expect(viewer.gadget.getUiBundle).toHaveBeenCalledWith(undefined)
+    const ui = viewer.connection.getSnapshot().ui
+    // Its page is told it is a snapshot.
+    expect(ui.status === 'ready' && ui.page).toContain(encodeURIComponent('globalThis.gadgetRenderMode = "snapshot";'))
+    await vi.waitFor(() => expect(viewer.connection.getSnapshot().viewOnly).toEqual({ refreshedAt: new Date(5) }))
+    // Taken again, its page starts over on the new copy.
+    await viewer.connection.refreshSnapshot()
+    expect(viewer.connection.getSnapshot().viewOnly).toEqual({ refreshedAt: new Date(9) })
+    expect(viewer.gadget.getUiBundle).toHaveBeenCalledTimes(2)
+    viewer.connection.stop()
+
+    const user = setUp({ viewOnly: false })
+    user.connection.start()
+    await vi.waitFor(() => expect(user.connection.getSnapshot().ui.status).toBe('ready'))
+    expect(user.overseer.getGadget).toHaveBeenCalledWith(41)
+    expect(user.overseer.getGadgetSnapshot).not.toHaveBeenCalled()
+    expect(user.gadget.getUiBundle).toHaveBeenCalledWith(3)
+    const live = user.connection.getSnapshot().ui
+    expect(live.status === 'ready' && live.page).not.toContain('gadgetRenderMode')
+    expect(user.connection.getSnapshot().viewOnly).toBeUndefined()
+    user.connection.stop()
+  })
+
+  it('keeps a gadget held live on the live path when verifying the viewer fails, rather than showing a snapshot', async () => {
+    const { connection, overseer } = setUp({ viewOnly: false, bundle: Promise.reject(createAccessConfirmationError(ACCESS_CONFIRMATION_ERROR_CODES.cancelled, { workspaceId: 'ws', gadgetId: 41 })) })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui).toEqual({ status: 'unconfirmed' }))
+    expect(overseer.getGadgetSnapshot).not.toHaveBeenCalled()
     connection.stop()
   })
 

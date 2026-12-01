@@ -1316,7 +1316,8 @@ describe('ChatSession', () => {
 
       await session.send('see these', 'model-1', files)
 
-      expect(fake.uploadBlob.mock.calls.map(([content]) => [...(content as Uint8Array)])).toEqual([[1, 2, 3], [...new TextEncoder().encode('notes')], [0]])
+      const uploaded = fake.uploadBlob.mock.calls.map(([content]) => content as { stream: ReadableStream<Uint8Array>; byteLength: number })
+      expect(await Promise.all(uploaded.map(async ({ stream }) => [...new Uint8Array(await new Response(stream).arrayBuffer())]))).toEqual([[1, 2, 3], [...new TextEncoder().encode('notes')], [0]])
       expect(fake.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'see these', 'model-1', {
         attachments: [
           { oid: 'oid-3', mimeType: 'image/png', name: 'chart.png' },
@@ -1342,8 +1343,9 @@ describe('ChatSession', () => {
       const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
       const session = await started(fake)
 
-      expect(await session.send('', 'model-1', [new File([new Uint8Array(4 * 1024 * 1024 + 1)], 'huge.bin')])).toBe(false)
-      expect(ready(session).sendError).toBe('huge.bin is larger than 4 MB, the most a file can be.')
+      const huge = Object.defineProperty(new File(['x'], 'huge.bin'), 'size', { value: 100 * 1024 * 1024 + 1 })
+      expect(await session.send('', 'model-1', [huge])).toBe(false)
+      expect(ready(session).sendError).toBe('huge.bin is larger than 100 MB, the most a file can be.')
 
       await session.send('', 'model-1', Array.from({ length: 6 }, (_, index) => new File(['x'], `${index}.txt`)))
       expect(ready(session).sendError).toBe('A message can carry up to 5 files.')
@@ -1744,6 +1746,69 @@ describe('ChatSession', () => {
       const session = await started(fake)
 
       expect(ready(session).notificationsRequireParticipation).toBe(true)
+    })
+  })
+
+  describe('files in the conversation', () => {
+    const MB = 1024 * 1024
+    const sent = (sequence: number, ...sizes: number[]): AiChatMessage => ({
+      ...userMessage(sequence, 'files'),
+      attachments: sizes.map((size, index) => ({ id: `a${sequence}-${index}`, oid: `o${sequence}-${index}`, mimeType: 'application/pdf', name: `${index}.pdf`, size })),
+    } as AiChatMessage)
+    // The workspace, giving each blob as large as its message says.
+    const sizedBlobs = (fake: ReturnType<typeof fakeOverseer>, ...messages: AiChatMessage[]) => {
+      const sizes = new Map(messages.flatMap((m) => (m.type === 'message' ? m.attachments ?? [] : []).map(({ oid, size }) => [oid!, size])))
+      fake.readBlob.mockImplementation(async (oid) => new Blob([new Uint8Array(sizes.get(oid) ?? 0)]).stream())
+    }
+
+    it('reads a file once for its tile, and not one too large to draw a glimpse of', async () => {
+      const history = sent(0, 3, 16 * MB + 1)
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: page(history) })
+      sizedBlobs(fake, history)
+      const session = await started(fake)
+
+      expect(await session.attachmentContent('a0-0')).toHaveLength(3)
+      expect(await session.attachmentContent('a0-0')).toHaveLength(3)
+      await expect(session.attachmentContent('a0-1')).rejects.toThrow('too large')
+
+      expect(fake.readBlob.mock.calls.map(([oid]) => oid)).toEqual(['o0-0'])
+    })
+
+    it('keeps no more of the files read for tiles than its budget, letting go of the oldest', async () => {
+      const history = sent(0, 15 * MB, 15 * MB, 15 * MB, 15 * MB, 15 * MB)
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: page(history) })
+      sizedBlobs(fake, history)
+      const session = await started(fake)
+
+      for (let index = 0; index < 5; index++) await session.attachmentContent(`a0-${index}`)
+      // Four of them are within it; the first had to go, and is read again.
+      await session.attachmentContent('a0-4')
+      await session.attachmentContent('a0-0')
+
+      expect(fake.readBlob.mock.calls.map(([oid]) => oid)).toEqual(['o0-0', 'o0-1', 'o0-2', 'o0-3', 'o0-4', 'o0-0'])
+    })
+
+    it('reads a reply’s files only as it pinned them', async () => {
+      const reply: AiChatMessage = { ...agentMessage(0, 'See ![it](worktree://out/a.png)'), embeds: { 'worktree://out/a.png': 'blob-a', 'worktree://out/gone.png': null } } as AiChatMessage
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: page(reply, agentMessage(1, 'no files')) })
+      fake.readBlob.mockImplementation(async () => new Blob([Uint8Array.of(0x89, 0x50, 0x4e, 0x47)]).stream())
+      const session = await started(fake)
+
+      expect(session.messageFiles(1)).toBeUndefined()
+      const files = session.messageFiles(0)!
+      // The same for the same message, so that what it drew keeps what it read.
+      expect(session.messageFiles(0)).toBe(files)
+      expect(files.has('worktree://out/a.png')).toBe(true)
+      expect(files.has('worktree://out/gone.png')).toBe(false)
+      expect(files.has('worktree://out/other.csv')).toBe(false)
+      expect(files.has('toString')).toBe(false)
+
+      const signal = new AbortController().signal
+      // What it is shown as is what its bytes say.
+      expect(await files.loadImage('worktree://out/a.png', signal)).toEqual({ content: Uint8Array.of(0x89, 0x50, 0x4e, 0x47), type: 'image/png' })
+      await expect(files.loadImage('worktree://out/gone.png', signal)).rejects.toThrow('isn’t available')
+      await expect(files.loadImage('worktree://out/other.png', signal)).rejects.toThrow('isn’t available')
+      expect(fake.readBlob.mock.calls.map(([oid]) => oid)).toEqual(['blob-a'])
     })
   })
 })

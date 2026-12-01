@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { animate, motion, useMotionValue, useMotionValueEvent, useTransform } from 'motion/react'
+import { Badge } from '@cloudflare/kumo'
 import { Button, DropdownMenu, HeaderBubble, motionTransition, useReducedMotion } from '@gadgets/ui'
 import {
   ArrowLeft02Icon, ArrowRight03Icon, Cancel01Icon, CodeIcon, CollapseIcon, Download01Icon, FileDownIcon,
@@ -61,6 +62,12 @@ export type SidePaneProps = Placement & {
   link?: string
   /** Loads the one shown again. */
   onReload?: () => void
+  /**
+   * The one shown, a gadget, is a static snapshot of it, as the viewer may only view it: said in
+   * the header, with when it was taken (`takenAt`, once known), and taken again from more in place
+   * of Reload.
+   */
+  snapshot?: { takenAt?: string; onRefresh: () => void }
   /** Saves the one shown to this device. */
   onDownload?: () => void
   /** What the one shown, a gadget, can be exported as and saved to, from more (`ExportItems`). */
@@ -162,7 +169,7 @@ const AWAY_AFTER = 1000
  * pull. Filling the window, the corners square off as the header goes.
  */
 export const SidePane = (props: SidePaneProps) => {
-  const { active, people = [], link, onReload, onDownload, exports, onOpenSettings, onViewCode, viewingCode = false, onInvite, template, onFullScreenChange, narrow = false, children } = props
+  const { active, people = [], link, onReload, snapshot, onDownload, exports, onOpenSettings, onViewCode, viewingCode = false, onInvite, template, onFullScreenChange, narrow = false, children } = props
   const fullScreen = !narrow && props.fullScreen === true
   const reduceMotion = useReducedMotion() ?? false
 
@@ -286,7 +293,14 @@ export const SidePane = (props: SidePaneProps) => {
                 <AvatarStack people={people} aria-label="Also here" />
               </HeaderBubble>
             )}
-            {active && (openPage || onReload || onDownload || exports || shareInMore || codeInMore || onOpenSettings) && (
+            {active && snapshot && (
+              <HeaderBubble origin="end" className="me-1.5">
+                <span title={snapshot.takenAt ? `Snapshot taken: ${snapshot.takenAt}` : undefined} className="inline-flex">
+                  <Badge variant="secondary">Snapshot</Badge>
+                </span>
+              </HeaderBubble>
+            )}
+            {active && (openPage || onReload || snapshot || onDownload || exports || shareInMore || codeInMore || onOpenSettings) && (
               <HeaderBubble origin="end">
                 <DropdownMenu icon={MoreHorizontalIcon} aria-label={active ? `More for ${active.title}` : 'More'} align="end">
                   {codeInMore && (viewingCode
@@ -298,7 +312,9 @@ export const SidePane = (props: SidePaneProps) => {
                     </DropdownMenu.Submenu>
                   )}
                   {openPage && <DropdownMenu.Item icon={LinkSquare02Icon} onSelect={openPage.onOpen}>{openPage.label}</DropdownMenu.Item>}
-                  {onReload && <DropdownMenu.Item icon={RedoIcon} onSelect={onReload}>Reload</DropdownMenu.Item>}
+                  {snapshot
+                    ? <DropdownMenu.Item icon={RedoIcon} onSelect={snapshot.onRefresh}>Refresh snapshot</DropdownMenu.Item>
+                    : onReload && <DropdownMenu.Item icon={RedoIcon} onSelect={onReload}>Reload</DropdownMenu.Item>}
                   {onDownload && <DropdownMenu.Item icon={Download01Icon} onSelect={onDownload}>Download</DropdownMenu.Item>}
                   {exports && (
                     // Its items are only there while it is open, so that each opening reads what there is again.
@@ -306,7 +322,7 @@ export const SidePane = (props: SidePaneProps) => {
                       <ExportItems {...exports} />
                     </DropdownMenu.Submenu>
                   )}
-                  {onOpenSettings && (openPage || onReload || onDownload || exports || shareInMore || codeInMore) && <DropdownMenu.Separator />}
+                  {onOpenSettings && (openPage || onReload || snapshot || onDownload || exports || shareInMore || codeInMore) && <DropdownMenu.Separator />}
                   {onOpenSettings && <DropdownMenu.Item icon={Settings02Icon} onSelect={onOpenSettings}>App settings</DropdownMenu.Item>}
                 </DropdownMenu>
               </HeaderBubble>

@@ -18,6 +18,7 @@ import {
   inviteRefusal,
   listed,
   removalOutcome,
+  sharedPage,
   type ShareTarget,
   shareKeyOf,
   shareStanding,
@@ -120,6 +121,15 @@ describe('links', () => {
     expect(shareKeyOf(new URL(url).hash)).toBe('k3y')
     expect(shareKeyOf('#share=')).toBeUndefined()
     expect(shareKeyOf('#other')).toBeUndefined()
+  })
+
+  it('links to a gadget as the old Workshop names it, and to a workspace from where it is shared', () => {
+    const gadget: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
+    const page = sharedPage('https://os.example/app/ws1-3?chat=2', 'ws1', gadget)
+    expect(page).toBe('https://os.example/workspace/ws1?w=3')
+    expect(withShareKey(page, 'k3y')).toBe('https://os.example/workspace/ws1?w=3#share=k3y')
+    expect(sharedPage('https://os.example/library/ws1-3', 'ws1', gadget)).toBe('https://os.example/workspace/ws1?w=3')
+    expect(sharedPage('https://os.example/workspace/ws1', 'ws1', { kind: 'workspace' })).toBe('https://os.example/workspace/ws1')
   })
 
   it('finds the workspace a shared page is in', () => {

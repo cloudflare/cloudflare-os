@@ -30,6 +30,7 @@ import { WorkspaceChatList } from './WorkspaceChatList'
 import { WorkspaceLibraryList } from './WorkspaceLibraryList'
 import { WorkspaceMemberList } from './WorkspaceMemberList'
 import { WorkspaceOptionsTab } from './WorkspaceOptionsTab'
+import { WorkspaceStandingApprovals } from './WorkspaceStandingApprovals'
 import { useRemoveWorkspace, useRenameWorkspace, useWorkspaces } from './WorkspacesContext'
 import { setWorkspaceLook, useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
@@ -295,6 +296,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
                 },
               }}
             />
+            {builds && <WorkspaceStandingApprovals key={workspaceId} workspaceId={workspaceId} />}
             {/* To look something up in rather than to check, so here rather than a tab of its own. */}
             <section aria-labelledby="workspace-activity-log" className="flex flex-col gap-4">
               <WorkspaceHistory

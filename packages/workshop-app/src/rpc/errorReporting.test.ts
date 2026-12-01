@@ -38,6 +38,25 @@ describe('createReporter', () => {
     expect(sent[0].pageLocation).toBe('https://os.example/workspace/1')
   })
 
+  it('says which template’s page it is at without the template, whose ID is its share link', () => {
+    const { sent, reporter } = reporterSending()
+    const at = (href: string, site: string) => {
+      vi.stubGlobal('window', { location: { href } })
+      reporter.report(site, new Error('boom'))
+    }
+    at('https://os.example/library/templates/bp_secret123', 'template')
+    at('https://os.example/Library//Templates/bp_secret123/', 'template.cased')
+    at('https://os.example/blueprint/bp_secret123', 'legacy')
+    at('https://os.example/library/templates', 'templates')
+    expect(sent.map(({ pageLocation }) => pageLocation)).toEqual([
+      'https://os.example/library/templates/$templateId',
+      'https://os.example/Library//Templates/$templateId/',
+      'https://os.example/blueprint/$templateId',
+      'https://os.example/library/templates',
+    ])
+    expect(JSON.stringify(sent)).not.toContain('bp_secret123')
+  })
+
   it('says who is signed in as each report is made', () => {
     let user: string | undefined = 'u1'
     const { sent, reporter } = reporterSending(() => 0, () => user)

@@ -232,12 +232,17 @@ export const menuOpenerAt = (text: string, offset: number): '/' | '@' | undefine
 
 /**
  * A draft that opens with something in it: the format it starts with, the skill or command it
- * goes with, then its words. `id` names each pill, as the draft's editor would.
+ * goes with, the connections it gives the chat, then its words. `id` names each pill, as the
+ * draft's editor would.
  */
-export const draftOf = ({ text = '', command, format }: { text?: string; command?: ComposerCommand; format?: DraftFormat }, id: () => string): DraftDocument =>
+export const draftOf = (
+  { text = '', command, format, connections = [] }: { text?: string; command?: ComposerCommand; format?: DraftFormat; connections?: readonly ComposerConnection[] },
+  id: () => string,
+): DraftDocument =>
   made([
     ...(format ? [{ type: 'item', id: id(), itemType: 'format', data: format } as const] : []),
     ...(command ? [{ type: 'item', id: id(), itemType: 'command', data: command } as const] : []),
+    ...connections.map((data) => ({ type: 'item', id: id(), itemType: 'connection', data }) as const),
   ], text)
 
 /**

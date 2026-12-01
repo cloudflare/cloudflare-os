@@ -91,6 +91,30 @@ const CHOICES: ConnectionChoice[] = [
   { key: 'team', service: { name: 'Linear' }, title: 'Team', description: 'A team’s issues and cycles', connected: false },
 ]
 
+// The service a link pasted into the draft is of, told by its host, or none the preview knows.
+type LinkService = 'GitHub' | 'Notion' | 'Google'
+const linkService = (url: string): LinkService | undefined => {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return undefined
+  }
+  const { hostname, pathname } = parsed
+  if (hostname === 'github.com') return 'GitHub'
+  if (hostname === 'notion.so' || hostname.endsWith('.notion.so')) return 'Notion'
+  if (hostname === 'docs.google.com' && pathname.startsWith('/document/')) return 'Google'
+  return undefined
+}
+const LINK_KINDS: Record<LinkService, string> = { GitHub: 'Repository', Notion: 'Page', Google: 'Google Doc' }
+const LINK_TITLES: Record<LinkService, string> = { GitHub: 'cloudflare/gadgets', Notion: 'Q3 plan', Google: 'Q3 plan' }
+const linkConnection = (url: string, service: LinkService) => ({
+  key: `link:${url}`,
+  title: LINK_KINDS[service],
+  kind: LINK_KINDS[service],
+  service: { name: service, logoUrl: service === 'GitHub' ? GITHUB.logoUrl : undefined },
+})
+
 /** Adding a connection to a draft from the + menu, and one made from a link pasted into it. */
 export const AddConnectionPreview = () => {
   const composer = useRef<ComposerHandle>(null)
@@ -120,29 +144,30 @@ export const AddConnectionPreview = () => {
   }))
   // The links found in the draft, each as far as it has come: a Google Doc's connects by itself,
   // a GitHub one waits for the service to be connected, and a Notion one for an account to be chosen.
-  const [links, setLinks] = useState<{ url: string; step: 'asked' | 'connecting' | 'made' | 'failed' }[]>([])
+  const [links, setLinks] = useState<{ url: string; service: LinkService; step: 'asked' | 'connecting' | 'made' | 'failed' }[]>([])
   const step = (url: string, next: 'connecting' | 'made' | 'failed') => setLinks((current) => current.map((link) => (link.url === url ? { ...link, step: next } : link)))
-  const make = (url: string) => {
+  const make = (url: string, service: LinkService) => {
     step(url, 'connecting')
     setTimeout(() => {
       step(url, url.includes('missing') ? 'failed' : 'made')
-      const github = url.includes('github.com')
-      if (!url.includes('missing')) composer.current?.addConnection({ key: `link:${url}`, title: github ? 'cloudflare/gadgets' : 'Q3 plan', kind: github ? 'Repository' : url.includes('notion.so') ? 'Page' : 'Google Doc', service: { name: github ? 'GitHub' : url.includes('notion.so') ? 'Notion' : 'Google', logoUrl: github ? GITHUB.logoUrl : undefined } }, url)
+      if (!url.includes('missing')) composer.current?.addConnection({ ...linkConnection(url, service), title: LINK_TITLES[service] }, url)
     }, 900)
   }
   const found = (urls: string[]) => {
-    const known = urls.filter((url) => /docs\.google\.com\/document|github\.com|notion\.so/.test(url) && !links.some((link) => link.url === url))
-    setLinks((current) => [...current, ...known.map((url) => ({ url, step: 'asked' as const }))])
-    for (const url of known) if (url.includes('docs.google.com')) make(url)
+    const known = urls.flatMap((url) => {
+      const service = linkService(url)
+      return service && !links.some((link) => link.url === url) ? [{ url, service, step: 'asked' as const }] : []
+    })
+    setLinks((current) => [...current, ...known])
+    for (const { url, service } of known) if (service === 'Google') make(url, service)
   }
-  const lines = links.map(({ url, step: at }): ComposerConnection => {
-    const github = url.includes('github.com')
-    const line = { key: `link:${url}`, title: github ? 'Repository' : url.includes('notion.so') ? 'Page' : 'Google Doc', kind: github ? 'Repository' : url.includes('notion.so') ? 'Page' : 'Google Doc', service: { name: github ? 'GitHub' : url.includes('notion.so') ? 'Notion' : 'Google', logoUrl: github ? GITHUB.logoUrl : undefined } }
-    if (at === 'made') return { ...line, title: github ? 'cloudflare/gadgets' : 'Q3 plan' }
+  const lines = links.map(({ url, service, step: at }): ComposerConnection => {
+    const line = linkConnection(url, service)
+    if (at === 'made') return { ...line, title: LINK_TITLES[service] }
     if (at === 'connecting') return { ...line, pending: true }
     if (at === 'failed') return { ...line, problem: 'Couldn’t connect it: Requested entity was not found.', ask: { label: 'Choose…', onAct: () => close(true) } }
-    if (github) return { ...line, note: 'Connect GitHub to add it', ask: { label: 'Connect', onAct: () => make(url) } }
-    return { ...line, note: 'Which account?', ask: { label: 'Choose account', choices: [{ id: '1', label: 'ada@example.com' }, { id: '2', label: 'ada@work.example' }], onChoose: () => make(url) } }
+    if (service === 'GitHub') return { ...line, note: 'Connect GitHub to add it', ask: { label: 'Connect', onAct: () => make(url, service) } }
+    return { ...line, note: 'Which account?', ask: { label: 'Choose account', choices: [{ id: '1', label: 'ada@example.com' }, { id: '2', label: 'ada@work.example' }], onChoose: () => make(url, service) } }
   })
   // Each opening starts at the choice; closing leaves the page shown as it is, to close.
   const close = (next: boolean) => {

@@ -32,7 +32,10 @@ export const useSnapshotPreview = (workspaceId: string, gadgetId: number, title:
       const overseer = latestApi.current.openWorkspace(workspaceId)
       const opened = (snapshot = overseer.getGadgetSnapshot(gadgetId))
       return {
+        // A snapshot either way: the preview is the owner's or a builder's, which is never view only.
         getGadget: () => opened,
+        getGadgetSnapshot: () => opened,
+        isViewOnly: (id) => overseer.isViewOnly(id),
         subscribeToPresence: unfollowed,
         subscribeToChat: unfollowed,
         subscribeToWorkpieces: unfollowed,

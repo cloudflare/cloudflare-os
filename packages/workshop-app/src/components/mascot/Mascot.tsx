@@ -27,6 +27,12 @@ export type MascotProps = {
    */
   onClick?: () => void
   /**
+   * What its click opens and puts away, where it does, with what it is named for that (such as "Show
+   * thinking"), whether it is open, and its element's id: it is announced as that disclosure's button
+   * then, rather than as the mascot. Hand it one that stays the same, as `onClick`.
+   */
+  disclosure?: { label: string; expanded: boolean; controls: string }
+  /**
    * `contrast` (the default) draws it in the colours of the viewer's own messages; `inverse` the
    * other way round, for on top of something drawn in `contrast`; `island` the same way round, for
    * on top of the connection island, which is all black in light; `brand` in the logo's orange,
@@ -100,7 +106,7 @@ const describe = (emotion: MascotEmotion) =>
  * Memoized: it is drawn by its motion, not by React, so its parent rendering again (a chat, for
  * every piece of a reply) has nothing to change in it.
  */
-export const Mascot = memo(function Mascot({ emotion, shown = true, interactive, onClick, color = 'contrast', reach = DEFAULT_REACH, hdr: swells = true, onShake, className }: MascotProps) {
+export const Mascot = memo(function Mascot({ emotion, shown = true, interactive, onClick, disclosure, color = 'contrast', reach = DEFAULT_REACH, hdr: swells = true, onShake, className }: MascotProps) {
   const frame = useRef<HTMLDivElement>(null)
   const motion = useRef<MascotMotion>(undefined)
   const interior = useId()
@@ -176,7 +182,9 @@ export const Mascot = memo(function Mascot({ emotion, shown = true, interactive,
       <button
         data-part="figure"
         type="button"
-        aria-label={describe(emotion)}
+        aria-label={disclosure?.label ?? describe(emotion)}
+        aria-expanded={disclosure?.expanded}
+        aria-controls={disclosure?.controls}
         className="block w-full origin-[50%_85%] cursor-pointer rounded-[45%] outline-none select-none focus-visible:ring-2 focus-visible:ring-kumo-focus"
         onPointerDown={(event) => {
           if (!sad || event.button !== 0) return

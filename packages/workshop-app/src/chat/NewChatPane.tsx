@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react'
 import type { MessageFormatRef, SlashCommandChoice } from '@gadgets/workshop-shared/api'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
 import { ChatStart, type ChatStartProps } from '@/blocks/ChatStart'
-import { Composer, type ComposerHandle } from '@/blocks/Composer'
+import { Composer, type ComposerHandle, type ComposerProps } from '@/blocks/Composer'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import { AddConnection, type AddedConnection } from '@/connections/AddConnection'
 import type { AddableService } from '@/connections/connectionChoices'
@@ -106,8 +106,9 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   const [pending, setPending] = useState<{ text: string; files: File[]; command?: ComposerCommand; format?: StartFormat }>()
   const [problem, setProblem] = useState<string>()
   // A message that did not go, for the greeting's composer, which is gone while it is sent, to
-  // start from when it comes back.
-  const [unsent, setUnsent] = useState<{ text: string; files: File[]; command?: ComposerCommand } | undefined>(() => initialText ? { text: initialText, files: [] } : undefined)
+  // start from when it comes back: with the connections it was given, whose links are no longer
+  // written in it.
+  const [unsent, setUnsent] = useState<ComposerProps['initialDraft']>(() => initialText ? { text: initialText, files: [] } : undefined)
   useDocumentTitle('New chat')
   // Add a connection is open, at the service chosen for it; and the connections made for the draft,
   // by their pill's key.
@@ -176,7 +177,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
     } catch (error) {
       setProblem(error instanceof Error ? error.message : String(error))
       setPending(undefined)
-      setUnsent({ text, files, command })
+      setUnsent({ text, files, command, connections })
       return false
     }
   }

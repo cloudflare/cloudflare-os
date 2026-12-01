@@ -65,7 +65,7 @@ const render = (frame: GatekeeperUiFrame) =>
   act(async () =>
     root.render(
       <ApiContext value={session}>
-        <GatekeeperAppFrame frame={frame} gatekeeperId="test" title="Test" onOpenWorkspace={() => {}} onOpenPrompt={() => {}} />
+        <GatekeeperAppFrame frame={frame} gatekeeperId="test" title="Test" onOpenWorkspace={() => {}} onOpenPrompt={() => {}} path="/" onNavigatePath={async () => {}} />
       </ApiContext>,
     ),
   )

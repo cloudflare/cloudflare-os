@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_APP_PROMPT_LENGTH, normalizeAppPrompt, parseAppWorkspaceTarget } from './appNavigation'
+import { MAX_APP_PATH_LENGTH, MAX_APP_PROMPT_LENGTH, normalizeAppPrompt, parseAppPath, parseAppWorkspaceTarget } from './appNavigation'
 
 const WORKSPACE_ID = 'a'.repeat(64)
 
@@ -32,5 +32,19 @@ describe('normalizeAppPrompt', () => {
     expect(() => normalizeAppPrompt('   ')).toThrow('cannot be empty')
     expect(() => normalizeAppPrompt('x'.repeat(MAX_APP_PROMPT_LENGTH + 1))).toThrow('too long')
     expect(() => normalizeAppPrompt(42)).toThrow('must be text')
+  })
+})
+
+describe('parseAppPath', () => {
+  it.each(['/', '/collections/c1', '/collections/c1/files/guides/a b#?%.md', `/${'x'.repeat(MAX_APP_PATH_LENGTH - 1)}`])('takes %s', (path) => {
+    expect(parseAppPath(path)).toBe(path)
+  })
+
+  it.each(['', 'collections', '//', '/a//b', '/a/', '/a/./b', '/a/../b', '/a\u0000b', '/a\u007fb', 42, undefined])('refuses %j', (path) => {
+    expect(() => parseAppPath(path)).toThrow('Invalid gatekeeper app path')
+  })
+
+  it('refuses one that is too long', () => {
+    expect(() => parseAppPath(`/${'x'.repeat(MAX_APP_PATH_LENGTH)}`)).toThrow('too long')
   })
 })

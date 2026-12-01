@@ -21,6 +21,7 @@ const COUNTER = '<inline-html>\n<title>Counter</title>\n<button id="add">Add one
 const THROWS = 'It tried to count:\n\n<inline-html>\n<title>Tally</title>\n<p>Counting…</p>\n<script type="module">tally.add(1)</script>\n</inline-html>'
 const EMPTY = 'Here it is:\n\n<inline-html>\n<title>Nothing</title>\n</inline-html>'
 const UNCLOSED = 'A chart:\n\n<inline-html>\n<title>Weeks</title>\n<svg viewBox="0 0 10 10">'
+const FILES_ANSWER = 'The [results](worktree://out/q3%20results.csv) are ready, with a chart:\n\n![Weekly tickets](worktree://out/chart.svg)\n\nThe [old export](worktree://out/gone.csv) and ![its chart](worktree://out/gone.png) were removed before I could keep them.'
 
 const TRACE: ToolStepEntry[] = [
   { type: 'call', key: 'info-read', icon: 'file', label: 'Read src/chart.tsx', reasoning: 'The window is probably a constant.', sections: [] },
@@ -129,6 +130,18 @@ export const MessageBlocksPreview = () => {
           <AssistantMessage text={THROWS} parts={answerParts(THROWS)} />
           <AssistantMessage text={EMPTY} parts={answerParts(EMPTY)} />
           <AssistantMessage text={UNCLOSED} parts={answerParts(UNCLOSED)} />
+        </Column>
+      </Section>
+      <Section title="AssistantMessage with files of its workspace (a download link, an image read as it nears the screen, a link and an image to files the reply could not pin, named as unavailable)">
+        <Column>
+          <AssistantMessage
+            text={FILES_ANSWER}
+            files={{
+              has: (source) => source !== 'worktree://out/gone.csv' && source !== 'worktree://out/gone.png',
+              onDownload: async (source) => say(`download ${source}`),
+              loadImage: async () => ({ content: picture, type: 'image/svg+xml' }),
+            }}
+          />
         </Column>
       </Section>
       <p role="status" className="text-sm text-kumo-subtle">{report}</p>

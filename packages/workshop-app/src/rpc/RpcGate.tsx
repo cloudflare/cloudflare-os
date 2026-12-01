@@ -89,6 +89,8 @@ export const RpcGate = ({ connection, startsAt, children }: RpcGateProps) => {
       let viaAccess = false
       try {
         viaAccess = (await (readServerConfig() ?? publicApi.getServerConfig())).authMode === 'cfAccess'
+        // Cleaned up while the configuration was read: whatever signed in now would never be let go.
+        if (cancelled) return
         if (viaAccess) {
           // Access signed the user in before the page could load, and its session goes with every
           // request, so there is no token to keep.
@@ -99,6 +101,7 @@ export const RpcGate = ({ connection, startsAt, children }: RpcGateProps) => {
           const token = readToken() ?? (import.meta.env.DEV && import.meta.env.VITE_DEV_AUTO_LOGIN === 'true'
             ? await (await import('./devAutoLogin')).devAutoLogin(publicApi)
             : null)
+          if (cancelled) return
           if (!token) return finish({ phase: 'signedOut' })
           api = publicApi.authenticate(token)
         }

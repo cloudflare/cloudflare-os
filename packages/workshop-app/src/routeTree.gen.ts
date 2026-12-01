@@ -17,6 +17,7 @@ import { Route as AppAutomationsRouteImport } from './routes/_app/automations'
 import { Route as AppConnectionsRouteImport } from './routes/_app/connections'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppWorkspacesRouteImport } from './routes/_app/workspaces'
+import { Route as BlueprintTemplateIdRouteImport } from './routes/blueprint.$templateId'
 import { Route as ConnectHandoffRouteImport } from './routes/connect.handoff'
 import { Route as GalleryNoAccessRouteImport } from './routes/gallery_.no-access'
 import { Route as MockIndexRouteImport } from './routes/mock.index'
@@ -26,6 +27,7 @@ import { Route as AppAppsAppIdRouteImport } from './routes/_app/apps.$appId'
 import { Route as AppLibraryIndexRouteImport } from './routes/_app/library.index'
 import { Route as AppLibraryItemIdRouteImport } from './routes/_app/library.$itemId'
 import { Route as AppAppItemIdSettingsRouteImport } from './routes/_app/app.$itemId_.settings'
+import { Route as AppAppsAppIdSplatRouteImport } from './routes/_app/apps.$appId.$'
 import { Route as AppLibraryTemplatesIndexRouteImport } from './routes/_app/library.templates.index'
 import { Route as AppLibraryTemplatesTemplateIdRouteImport } from './routes/_app/library.templates.$templateId'
 import { Route as AppWorkspaceWorkspaceIdIndexRouteImport } from './routes/_app/workspace.$workspaceId.index'
@@ -73,6 +75,11 @@ const AppWorkspacesRoute = AppWorkspacesRouteImport.update({
   path: '/workspaces',
   getParentRoute: () => AppRoute,
 } as any)
+const BlueprintTemplateIdRoute = BlueprintTemplateIdRouteImport.update({
+  id: '/blueprint/$templateId',
+  path: '/blueprint/$templateId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ConnectHandoffRoute = ConnectHandoffRouteImport.update({
   id: '/connect/handoff',
   path: '/connect/handoff',
@@ -117,6 +124,11 @@ const AppAppItemIdSettingsRoute = AppAppItemIdSettingsRouteImport.update({
   id: '/app/$itemId_/settings',
   path: '/app/$itemId/settings',
   getParentRoute: () => AppRoute,
+} as any)
+const AppAppsAppIdSplatRoute = AppAppsAppIdSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
+  getParentRoute: () => AppAppsAppIdRoute,
 } as any)
 const AppLibraryTemplatesIndexRoute =
   AppLibraryTemplatesIndexRouteImport.update({
@@ -169,15 +181,17 @@ export interface FileRoutesByFullPath {
   '/connections': typeof AppConnectionsRoute
   '/settings': typeof AppSettingsRoute
   '/workspaces': typeof AppWorkspacesRoute
+  '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
   '/connect/handoff': typeof ConnectHandoffRoute
   '/gallery/no-access': typeof GalleryNoAccessRoute
   '/mock/$scenario': typeof MockScenarioRoute
   '/mock/': typeof MockIndexRoute
   '/app/$itemId': typeof AppAppItemIdRoute
-  '/apps/$appId': typeof AppAppsAppIdRoute
+  '/apps/$appId': typeof AppAppsAppIdRouteWithChildren
   '/library/$itemId': typeof AppLibraryItemIdRoute
   '/library/': typeof AppLibraryIndexRoute
   '/app/$itemId/settings': typeof AppAppItemIdSettingsRoute
+  '/apps/$appId/$': typeof AppAppsAppIdSplatRoute
   '/library/templates/$templateId': typeof AppLibraryTemplatesTemplateIdRoute
   '/workspace/$workspaceId/new': typeof AppWorkspaceWorkspaceIdNewRoute
   '/library/templates/': typeof AppLibraryTemplatesIndexRoute
@@ -193,16 +207,18 @@ export interface FileRoutesByTo {
   '/connections': typeof AppConnectionsRoute
   '/settings': typeof AppSettingsRoute
   '/workspaces': typeof AppWorkspacesRoute
+  '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
   '/connect/handoff': typeof ConnectHandoffRoute
   '/gallery/no-access': typeof GalleryNoAccessRoute
   '/mock/$scenario': typeof MockScenarioRoute
   '/': typeof AppIndexRoute
   '/mock': typeof MockIndexRoute
   '/app/$itemId': typeof AppAppItemIdRoute
-  '/apps/$appId': typeof AppAppsAppIdRoute
+  '/apps/$appId': typeof AppAppsAppIdRouteWithChildren
   '/library/$itemId': typeof AppLibraryItemIdRoute
   '/library': typeof AppLibraryIndexRoute
   '/app/$itemId/settings': typeof AppAppItemIdSettingsRoute
+  '/apps/$appId/$': typeof AppAppsAppIdSplatRoute
   '/library/templates/$templateId': typeof AppLibraryTemplatesTemplateIdRoute
   '/workspace/$workspaceId/new': typeof AppWorkspaceWorkspaceIdNewRoute
   '/library/templates': typeof AppLibraryTemplatesIndexRoute
@@ -220,16 +236,18 @@ export interface FileRoutesById {
   '/_app/connections': typeof AppConnectionsRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_app/workspaces': typeof AppWorkspacesRoute
+  '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
   '/connect/handoff': typeof ConnectHandoffRoute
   '/gallery_/no-access': typeof GalleryNoAccessRoute
   '/mock/$scenario': typeof MockScenarioRoute
   '/_app/': typeof AppIndexRoute
   '/mock/': typeof MockIndexRoute
   '/_app/app/$itemId': typeof AppAppItemIdRoute
-  '/_app/apps/$appId': typeof AppAppsAppIdRoute
+  '/_app/apps/$appId': typeof AppAppsAppIdRouteWithChildren
   '/_app/library/$itemId': typeof AppLibraryItemIdRoute
   '/_app/library/': typeof AppLibraryIndexRoute
   '/_app/app/$itemId_/settings': typeof AppAppItemIdSettingsRoute
+  '/_app/apps/$appId/$': typeof AppAppsAppIdSplatRoute
   '/_app/library/templates/$templateId': typeof AppLibraryTemplatesTemplateIdRoute
   '/_app/workspace/$workspaceId/new': typeof AppWorkspaceWorkspaceIdNewRoute
   '/_app/library/templates/': typeof AppLibraryTemplatesIndexRoute
@@ -248,6 +266,7 @@ export interface FileRouteTypes {
     | '/connections'
     | '/settings'
     | '/workspaces'
+    | '/blueprint/$templateId'
     | '/connect/handoff'
     | '/gallery/no-access'
     | '/mock/$scenario'
@@ -257,6 +276,7 @@ export interface FileRouteTypes {
     | '/library/$itemId'
     | '/library/'
     | '/app/$itemId/settings'
+    | '/apps/$appId/$'
     | '/library/templates/$templateId'
     | '/workspace/$workspaceId/new'
     | '/library/templates/'
@@ -272,6 +292,7 @@ export interface FileRouteTypes {
     | '/connections'
     | '/settings'
     | '/workspaces'
+    | '/blueprint/$templateId'
     | '/connect/handoff'
     | '/gallery/no-access'
     | '/mock/$scenario'
@@ -282,6 +303,7 @@ export interface FileRouteTypes {
     | '/library/$itemId'
     | '/library'
     | '/app/$itemId/settings'
+    | '/apps/$appId/$'
     | '/library/templates/$templateId'
     | '/workspace/$workspaceId/new'
     | '/library/templates'
@@ -298,6 +320,7 @@ export interface FileRouteTypes {
     | '/_app/connections'
     | '/_app/settings'
     | '/_app/workspaces'
+    | '/blueprint/$templateId'
     | '/connect/handoff'
     | '/gallery_/no-access'
     | '/mock/$scenario'
@@ -308,6 +331,7 @@ export interface FileRouteTypes {
     | '/_app/library/$itemId'
     | '/_app/library/'
     | '/_app/app/$itemId_/settings'
+    | '/_app/apps/$appId/$'
     | '/_app/library/templates/$templateId'
     | '/_app/workspace/$workspaceId/new'
     | '/_app/library/templates/'
@@ -321,6 +345,7 @@ export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   GalleryRoute: typeof GalleryRoute
   SignupRoute: typeof SignupRoute
+  BlueprintTemplateIdRoute: typeof BlueprintTemplateIdRoute
   ConnectHandoffRoute: typeof ConnectHandoffRoute
   GalleryNoAccessRoute: typeof GalleryNoAccessRoute
   MockScenarioRoute: typeof MockScenarioRoute
@@ -385,6 +410,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppWorkspacesRouteImport
       parentRoute: typeof AppRoute
     }
+    '/blueprint/$templateId': {
+      id: '/blueprint/$templateId'
+      path: '/blueprint/$templateId'
+      fullPath: '/blueprint/$templateId'
+      preLoaderRoute: typeof BlueprintTemplateIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/connect/handoff': {
       id: '/connect/handoff'
       path: '/connect/handoff'
@@ -448,6 +480,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAppItemIdSettingsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/apps/$appId/$': {
+      id: '/_app/apps/$appId/$'
+      path: '/$'
+      fullPath: '/apps/$appId/$'
+      preLoaderRoute: typeof AppAppsAppIdSplatRouteImport
+      parentRoute: typeof AppAppsAppIdRoute
+    }
     '/_app/library/templates/': {
       id: '/_app/library/templates/'
       path: '/library/templates'
@@ -500,6 +539,18 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AppAppsAppIdRouteChildren {
+  AppAppsAppIdSplatRoute: typeof AppAppsAppIdSplatRoute
+}
+
+const AppAppsAppIdRouteChildren: AppAppsAppIdRouteChildren = {
+  AppAppsAppIdSplatRoute: AppAppsAppIdSplatRoute,
+}
+
+const AppAppsAppIdRouteWithChildren = AppAppsAppIdRoute._addFileChildren(
+  AppAppsAppIdRouteChildren,
+)
+
 interface AppRouteChildren {
   AppAutomationsRoute: typeof AppAutomationsRoute
   AppConnectionsRoute: typeof AppConnectionsRoute
@@ -507,7 +558,7 @@ interface AppRouteChildren {
   AppWorkspacesRoute: typeof AppWorkspacesRoute
   AppIndexRoute: typeof AppIndexRoute
   AppAppItemIdRoute: typeof AppAppItemIdRoute
-  AppAppsAppIdRoute: typeof AppAppsAppIdRoute
+  AppAppsAppIdRoute: typeof AppAppsAppIdRouteWithChildren
   AppLibraryItemIdRoute: typeof AppLibraryItemIdRoute
   AppLibraryIndexRoute: typeof AppLibraryIndexRoute
   AppAppItemIdSettingsRoute: typeof AppAppItemIdSettingsRoute
@@ -527,7 +578,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppWorkspacesRoute: AppWorkspacesRoute,
   AppIndexRoute: AppIndexRoute,
   AppAppItemIdRoute: AppAppItemIdRoute,
-  AppAppsAppIdRoute: AppAppsAppIdRoute,
+  AppAppsAppIdRoute: AppAppsAppIdRouteWithChildren,
   AppLibraryItemIdRoute: AppLibraryItemIdRoute,
   AppLibraryIndexRoute: AppLibraryIndexRoute,
   AppAppItemIdSettingsRoute: AppAppItemIdSettingsRoute,
@@ -549,6 +600,7 @@ const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   GalleryRoute: GalleryRoute,
   SignupRoute: SignupRoute,
+  BlueprintTemplateIdRoute: BlueprintTemplateIdRoute,
   ConnectHandoffRoute: ConnectHandoffRoute,
   GalleryNoAccessRoute: GalleryNoAccessRoute,
   MockScenarioRoute: MockScenarioRoute,

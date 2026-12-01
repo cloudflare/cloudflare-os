@@ -328,6 +328,14 @@ addresses, and links an image from elsewhere instead of loading it, which would 
 there what was read (one carried in the text, `data:` or `blob:`, is shown). Every link the app
 draws passes `components/webUrl.ts`, so none can be `javascript:`.
 
+A reply can refer to files of its workspace as `worktree://` links and images, which the workspace
+pins as the reply is written (`AiChatMessage.embeds`, each URL to the blob it was then). The reply's
+`Markdown` is given them (`files`, drawn by `MessageFileLink` and `MessageFileImage`), read only as
+pinned (`chat/messageFiles.ts`, through `ChatSession.messageFiles`): a link downloads its file,
+never opens it; an image is read once it nears the screen, up to 16 MB, and shown as its bytes say
+it is (`previewOf`); one the reply could not pin is named as unavailable. Without them, as while a
+reply is drafted, such a link or image is only its text.
+
 What the agent writes between `<inline-html>` tags is a live view (`plans/live-views.md`), taken
 out of its prose by the shared parser (`chat/answerParts.ts`, plain and tested) and drawn in place
 as a bubble of its own in the message's run (`MessageBubble`'s `view`, `InlineView`): run in a
@@ -701,7 +709,11 @@ connection in its service's form, `ConnectResource`; a model, starting as its cr
 `library/templateSetup.ts`), then makes it in a new workspace named after it
 (`newWorkspaceFromBlueprint()`) and shows what it made.
 Making one in a workspace the user has is for the backend to offer. Keep `/blueprint/<id>` public
-for share links, and do not call starring one "Add to library", which lists outputs.
+for share links: it is a route of its own outside `_app` (`routes/blueprint.$templateId.tsx`), which
+shows whoever is signed out the template's page, read through the public `getBlueprint()`, and
+sends Use template, its star and the way back to the template's page in the app, which signs them
+in first; whoever is signed in (a kept token, or Cloudflare Access) goes there straight away. Do
+not call starring one "Add to library", which lists outputs.
 
 The types are what the old Outputs page had: apps (an output made as no format), then the formats
 the deployment offers (`listOutputFormats()`, `useOutputFormats`), in its order and whether or not
@@ -924,8 +936,10 @@ leaving it to the next page.
 
 The `add-workshop-setting` skill is the checklist for adding one.
 
-There is no Approvals part: nothing the user sets for every workspace is kept yet.
-`useStandingApprovals` is kept, unused, for when a workspace has settings of its own.
+There is no Approvals part: nothing the user sets for every workspace is kept yet. What a
+workspace approves without asking is listed in its own Settings tab, for whoever builds in it
+(`workspaces/WorkspaceStandingApprovals`, over `useStandingApprovals`), each with Stop, which makes
+it ask again: the one lasting way to take back an Always approve given from a chat or a gadget.
 
 The user's own models are added, edited and duplicated in `settings/ModelDialog` (Edit and
 Duplicate from a row's more menu, Remove beside it), its rules plain and tested in
@@ -1031,13 +1045,15 @@ where it no longer offers it.
 (`GatekeeperAppsProvider`, `useGatekeeperApps()`) is read on each connection and again whenever
 the user's accounts change, so turning a tool on or off shows without a refresh. Each app gets a
 sidebar row under Automations with its own icon (`MaskIcon`, or a window), a ⌘K Go to entry, and a
-page at `/apps/$appId` (`GatekeeperAppPane`). Old `/gatekeepers/<id>` links redirect there
-(`routes/-legacy.ts`).
+page at `/apps/$appId` (`GatekeeperAppPane`). Old `/gatekeepers/<id>` links redirect there, and
+`/gatekeepers/<id>/<path>` to `/apps/<id>/<path>`, the place in the app (`routes/-legacy.ts`).
 
 The app runs in a frame sandboxed with no origin (`allow-scripts allow-modals`, as the old app had
 it). Its handshake and the frame's error reports are handled by `GatekeeperAppSession`; what the
 app may ask of the Workshop is `GatekeeperAppHost`. That covers its gatekeeper's `ui`, relayed
-through rate limits and never called by the Workshop, plus the theme and its changes, growing over
+through rate limits and never called by the Workshop, plus the theme and its changes, its own path
+(what follows `/apps/<id>` in the address, `routes/_app/apps.$appId.$.tsx`) and each change to it,
+going to another path of its own (checked, `parseAppPath`, and kept under its address), growing over
 the window for its own dialogs, going to a workspace, starting a chat with a prompt in the
 composer, looking up workspace titles, and the Workshop's person picker. The picker
 (`UserPickerDialog`, logic in `UserPicker.ts`, plain and tested) gets a ticket for one person at a
@@ -1505,7 +1521,9 @@ the dialog is open: people are invited one at a time, a name that would change n
 without asking, and access is taken away from a person's row, the server first saying what that
 does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. The viewer's own link
 (each sharer has one default link for what they share) lets anyone in the deployment get it from
-the page it was copied on, its key in the fragment, which `ShareLinkGate` sends with the one call
+the page it was copied on (from a gadget, its workspace opened on it as the old Workshop names it,
+`/workspace/<id>?w=<gadget>`, so that whoever is served either UI is let in, `sharedPage`; this app
+takes that to `?open=` with the fragment kept, `routes/-legacy.ts`), its key in the fragment, which `ShareLinkGate` sends with the one call
 that opens the workspace (`openWorkspace(id, key)`) before anything is shown, forgetting it from
 the address once the server has said what it did, so that a dead link (the workspace takes no
 links, `shareLinksDisabled`, or refuses the viewer even with the key, as an unknown or turned-off
@@ -1671,6 +1689,16 @@ change to its files in that chat, the chat's changes being accepted or thrown aw
 moving. A burst of edits loads it once, and the page shown stays until the new one replaces it. Only
 the one shown is connected: going to another tab and back starts it over.
 
+Someone a gadget was shared with to view only (`CollaboratorGrant`'s `mode: "view"`) is shown a
+static snapshot of it in the same pane (docs/sharing.md, "Static snapshots"): unless the
+workspace is listed as one they build in, each open first asks `isViewOnly()`, and opens a gadget
+they may only view with `getGadgetSnapshot()`, mainline only and told it is a snapshot, and any
+other live through `getGadget()`. There is no fallback between the two: a live open whose
+verification fails or is cancelled stays live, offering only to try again. A snapshot is said in
+the pane's header (`SidePane`'s `snapshot`: a Snapshot badge, with when it was taken), and taken
+again from more in place of Reload (`refreshSnapshot`), its page starting over on the new copy; it
+offers no exports, which are the live gadget's.
+
 Code, a gadget's or a worktree's, is shown in CodeMirror (`components/CodeEditor`): found
 with the app's own find bar and go to line (`codePanels`), folded, its indentation guided, lines
 picked from the gutter for a link to them, and its scroll kept per file. Its colours are the
@@ -1765,7 +1793,8 @@ in a worker (`officeReader.ts`) by `@gadgets/office-content`, so a crafted file 
 worker, and each previewer loaded on first use. A file's tile in a message or the composer shows a
 glimpse of its first page, slide or sheet, or of a PDF (pdf.js) or text, made once the tile nears
 the screen (`useFileThumbnail`); a message's tiles fetch through `ChatSession.attachmentContent`,
-which keeps the last few so that opening one fetches nothing again. Google's own files are not
+which reads no file over 16 MB for that (its tile keeps its icon) and keeps the last few within a
+budget of 64 MB. Opening a file reads it on its own, whatever its size. Google's own files are not
 drawn here: they open in Google. Anything else offers its download, which the pane's more menu has for every file. The bytes come
 inline with the message or are read through the chat it was sent in (`chat/readAttachment.ts`: as
 a stream of its blob, `Overseer.readBlob(oid)`, which has no limit on its size, and only for a file

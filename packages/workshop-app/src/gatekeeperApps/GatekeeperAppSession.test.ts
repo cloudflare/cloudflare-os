@@ -27,9 +27,10 @@ const sessionOf = () => {
     resolveWorkspaceTitles: async () => [],
     openUserPicker: async () => {},
     cancelUserPicker: () => {},
+    navigatePath: async () => {},
   }
   const session = new GatekeeperAppSession(() => frame, 'example', () => {
-    const host = new GatekeeperAppHost({}, page, { mode: 'light', accentColor: null })
+    const host = new GatekeeperAppHost({}, page, { mode: 'light', accentColor: null }, '/')
     vi.spyOn(host, 'dispose')
     hosts.push(host)
     return host

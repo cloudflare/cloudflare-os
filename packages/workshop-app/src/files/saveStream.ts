@@ -13,9 +13,10 @@ type SaveFilePicker = (options: {
  * `saveStreamToFile`. Where the browser has a save window (`showSaveFilePicker`) it is asked first,
  * as it must be while the click that asked for it is still recent, and the stream is written to
  * the file chosen as it comes; closing the window saves nothing, and is not a failure. Elsewhere it
- * is read whole and downloaded, as bytes and nothing else (`saveBytes`).
+ * is read whole and downloaded, as bytes and nothing else (`saveBytes`). Without a `type`, as for a
+ * file whose name has no extension, the save window offers no kind to save it as.
  */
-export const saveStream = async (open: () => Promise<ReadableStream<Uint8Array>>, name: string, type: SavedType) => {
+export const saveStream = async (open: () => Promise<ReadableStream<Uint8Array>>, name: string, type?: SavedType) => {
   const picker = (window as Window & { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker
   if (!picker) {
     saveBytes(new Uint8Array(await new Response(await open()).arrayBuffer()), name)
@@ -23,7 +24,7 @@ export const saveStream = async (open: () => Promise<ReadableStream<Uint8Array>>
   }
   let handle
   try {
-    handle = await picker({ suggestedName: name, types: [{ description: type.description, accept: { [type.contentType]: [type.extension] } }] })
+    handle = await picker({ suggestedName: name, types: type && [{ description: type.description, accept: { [type.contentType]: [type.extension] } }] })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') return
     throw error

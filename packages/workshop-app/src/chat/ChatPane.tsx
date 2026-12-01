@@ -293,6 +293,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       } : undefined,
       onOpenAttachment: onOpenAttachment ?? unavailable('Previewing attachments'),
       loadAttachment: actions.attachmentContent,
+      messageFiles: (item) => actions.messageFiles(item.id),
       onOpenOutput: onOpenOutput ?? unavailable('Opening outputs'),
       outputHref,
       onApprove: (action) => {

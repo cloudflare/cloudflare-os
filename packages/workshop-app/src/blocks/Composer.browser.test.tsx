@@ -9,12 +9,15 @@ import { userEvent } from 'vitest/browser'
 import { Composer, type ComposerHandle, type ComposerProps } from './Composer'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
+import type { DraftFormat } from './composerDraft'
 // As the app draws it: how a draft keeps its spaces, for one, is its styles' doing.
 import '@/styles.css'
 
 const plan: ComposerConnection = { key: 'plan', title: 'Q3 plan', kind: 'Doc', service: { name: 'Google' } }
 const repo: ComposerConnection = { key: 'repo', title: 'cloudflare/gadgets', kind: 'Repository', service: { name: 'GitHub' } }
 const brief: ComposerCommand = { key: 'brief', name: 'meeting-brief', title: 'Meeting Brief', description: 'Before a meeting.', kind: 'skill' }
+const asDocument: DraftFormat = { noun: 'Document', icon: 'fileText' }
+const asSlides: DraftFormat = { noun: 'Slides', icon: 'presentation' }
 
 let container: HTMLDivElement
 let root: Root
@@ -137,4 +140,50 @@ it('sends with the skill chosen after a slash, which then goes from the words', 
   await expect.poll(words).toBe('')
   await type('for Tuesday{Enter}')
   await expect.poll(() => onSend.mock.calls).toEqual([['for Tuesday', [], brief, undefined]])
+})
+
+it('keeps a draft that starts with a format while the agent is working, and says why it waits', async () => {
+  const onSend = await render({ stop: { waiting: [], onStop: () => false }, format: { value: asDocument, onChange: () => {} } })
+  await type('make it short{Enter}')
+  await expect.poll(() => container.querySelector('[role="alert"]')?.textContent).toBe('Formats can be used once the agent has finished.')
+  expect(container.querySelector('[aria-label="Send"]')).toBeNull()
+  expect(onSend).not.toHaveBeenCalled()
+  expect(words()).toBe('make it short')
+  expect(pills()).toEqual(['Document'])
+})
+
+it('makes a link a connection where it is written, and not once the link was deleted meanwhile', async () => {
+  const composer: { current: ComposerHandle | null } = { current: null }
+  const onSend = await render({ ref: composer })
+  await type('see https://x.example/doc ')
+  await expect.poll(pills).toEqual(['x.example'])
+  // The space after it, then the link.
+  await type('{Backspace}{Backspace}')
+  await expect.poll(pills).toEqual([])
+  expect(composer.current!.addConnection(plan, 'https://x.example/doc')).toBe(false)
+  await type('https://x.example/doc ')
+  await expect.poll(pills).toEqual(['x.example'])
+  expect(composer.current!.addConnection(repo, 'https://x.example/doc')).toBe(true)
+  await expect.poll(pills).toEqual(['cloudflare/gadgets'])
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['see', [], undefined, [repo]]])
+})
+
+it('opens with the connections a draft that did not go was given', async () => {
+  const onSend = await render({ initialDraft: { text: 'read it', files: [], connections: [plan] } })
+  await expect.poll(pills).toEqual(['Q3 plan'])
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['read it', [], undefined, [plan]]])
+})
+
+it('keeps the format chosen since when what was written before is undone', async () => {
+  const onChange = vi.fn<(format: DraftFormat | undefined) => void>()
+  const onSend = await render({ format: { value: asDocument, onChange } })
+  await type('a short note')
+  root.render(<Composer onSend={onSend} format={{ value: asSlides, onChange }} />)
+  await expect.poll(pills).toEqual(['Slides'])
+  await type('{Control>}z{/Control}')
+  await expect.poll(words).toBe('')
+  expect(pills()).toEqual(['Slides'])
+  expect(onChange).not.toHaveBeenCalled()
 })

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { useHandler } from '@/hooks/useHandler'
 import { useSettledValue } from '@/hooks/useSettledValue'
@@ -87,6 +87,15 @@ export const AssistantPresence = ({ working, status, writing, details }: Assista
   // The same function for as long as it is there, so that the mascot, which is memoized, is not drawn
   // again for every render of the chat.
   const toggleDetails = useHandler(() => details?.onToggle())
+  // Where it opens the steps, the mascot is announced as what does, and while they are open it is the only
+  // thing that closes them (the line that opened them is away): a button that says it shows or hides the
+  // thinking, and whether that is open, rather than the mascot's own name.
+  const panelId = useId()
+  const hasDetails = !!details
+  const disclosure = useMemo(
+    () => (hasDetails ? { label: expanded ? 'Hide thinking' : 'Show thinking', expanded, controls: panelId } : undefined),
+    [hasDetails, expanded, panelId],
+  )
   // In the text's full colour, which the shimmer dims for all but the band: the subtle colour dimmed again
   // would be too pale to read. Still, with no motion, it is subtle. When the words change, the old fade out and
   // the new in a moment after: they are different words, so the two are not on top of each other for long.
@@ -124,7 +133,7 @@ export const AssistantPresence = ({ working, status, writing, details }: Assista
           the same way. Above the steps, which are positioned, and so would be over it. A little smaller
           in the steps, to sit among their marks. */}
       <div ref={flier} data-expanded={expanded || undefined} className="presence-mascot absolute start-0 top-0 z-10 w-8">
-        <Mascot emotion={settled?.writing ? 'writing' : 'thinking'} shown={working} interactive onClick={toggleDetails} hdr={false} className="w-8" />
+        <Mascot emotion={settled?.writing ? 'writing' : 'thinking'} shown={working} interactive onClick={toggleDetails} disclosure={disclosure} hdr={false} className="w-8" />
       </div>
       {details
         ? (
@@ -141,7 +150,7 @@ export const AssistantPresence = ({ working, status, writing, details }: Assista
                 </Collapsible.Trigger>
               </div>
             </div>
-            <Collapsible.Panel data-handed-over={(!expanded && details.handedOver) || undefined} className="disclosure-panel presence-panel">
+            <Collapsible.Panel id={panelId} data-handed-over={(!expanded && details.handedOver) || undefined} className="disclosure-panel presence-panel">
               {/* Says what is open, and closes it. Its words start where the steps' icons do. */}
               <Collapsible.Trigger
                 ref={heading}

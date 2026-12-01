@@ -1,7 +1,7 @@
 import { memo } from 'react'
 import { AGENT_SPAWNER_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { ActionCard } from '@/blocks/ActionCard'
-import { AssistantMessage } from '@/blocks/AssistantMessage'
+import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
 import { ConnectionRequestCard } from '@/blocks/ConnectionRequestCard'
 import { WebFetchRequestCard } from '@/blocks/WebFetchRequestCard'
 import { ErrorMessage } from '@/blocks/ErrorMessage'
@@ -16,6 +16,7 @@ import { useDevMode } from '@/hooks/useDevMode'
 import { useLiveWorkOpen } from '@/hooks/useLiveWorkOpen'
 import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, MessagePart, NoticeItem, OutputItem, UserItem } from './chatItems'
 import { useOpenKeys, type DisclosureStore } from './DisclosureStore'
+import { isThinkingShown, thinkingKeys, toggleThinking } from './thinkingShown'
 
 /** What the rows of a chat can ask for. One object for the whole chat, so rows are not rendered again for it. */
 export type ChatItemHandlers = {
@@ -31,6 +32,8 @@ export type ChatItemHandlers = {
   onOpenAttachment: (attachment: ChatAttachment) => void
   /** Fetches a file sent in the chat, for a glimpse of it on its tile. */
   loadAttachment?: (id: string) => Promise<Uint8Array>
+  /** The files a reply refers to by `worktree://`, as it pinned them; nothing where it pinned none. */
+  messageFiles?: (item: AssistantItem) => MessageFiles | undefined
   onOpenOutput: (output: OutputItem) => void
   /** An output's own page, for its card to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputItem) => string
@@ -77,9 +80,10 @@ const NOTICE_ICONS: Record<NoticeItem['notice'], SystemRowProps['icon']> = {
  * text that arrives.
  */
 export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
-  // A reply's row also remembers which steps behind it were opened or put away, for when its details are shown.
-  const thinkingKey = `${item.key}:thinking`
-  const open = useOpenKeys(disclosure, item.kind === 'assistant' ? [item.key, thinkingKey, ...item.trace.map(({ key }) => key)] : [item.key])
+  // A reply's row also remembers whether how it came about was shown or put away, and which steps behind it
+  // were opened or put away, for when its details are shown.
+  const thinking = thinkingKeys(item.key)
+  const open = useOpenKeys(disclosure, item.kind === 'assistant' ? [item.key, thinking.shown, thinking.hidden, ...item.trace.map(({ key }) => key)] : [item.key])
   const isOpen = open.has(item.key)
   const toggle = () => disclosure.toggle(item.key)
   const joins = { above: joinsAbove, below: joinsBelow }
@@ -87,6 +91,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   // With thinking always shown, how a reply came about is open unless it was put away, as the one that
   // is alone starts out open in `WorkLog`.
   const [alwaysShowThinking] = useLiveWorkOpen()
+  const thinkingByDefault = alwaysShowThinking || !!tracedWhileShown
   // In developer mode, what else a message's more menu copies.
   const developerCopies = devMode ? { id: String(item.id), json: () => handlers.rawMessage(item.id) } : undefined
 
@@ -116,6 +121,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           text={item.text}
           parts={item.parts}
           onSendSuggestion={handlers.onSendSuggestion}
+          files={handlers.messageFiles?.(item)}
           joins={joins}
           onMarkUnread={handlers.onMarkUnread && (() => handlers.onMarkUnread?.(item))}
           developerCopies={developerCopies}
@@ -131,8 +137,8 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           }}
           thinking={item.trace.length > 0
             ? {
-                open: open.has(thinkingKey) !== (alwaysShowThinking || !!tracedWhileShown),
-                onToggle: () => disclosure.toggle(thinkingKey),
+                open: isThinkingShown(open, thinking, thinkingByDefault),
+                onToggle: () => toggleThinking(disclosure, thinking, thinkingByDefault),
                 // Its steps open where they were watched as it came, and one line each where it is looked back on.
                 content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: tracedWhileShown }),
                 shownAlready: tracedWhileShown,
