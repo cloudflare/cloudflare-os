@@ -455,11 +455,11 @@ export interface GoogleDriveFolderSession
    * while that file, or a folder on the way to it, has a move waiting, and while the destination
    * has one.
    *
-   * A copy that is shown while it waits is shown in the session of the folder it goes into, and
-   * only while the file it is a copy of is still in the folder it was copied from: `getEntry()`
-   * returns it there, `readFile()` there reads the file it is a copy of when that file is in the
-   * same folder, and `list()` there shows it on its last page; `search()` does not. Once made, a
-   * copy is reached as any file in its folder is.
+   * A copy is shown while it waits only in the session of the folder it goes into, and only while
+   * the file it is a copy of is still in the folder it was copied from. There, `getEntry()`,
+   * `readFile()` and `list()` take it as for {@link GoogleDriveSession.copyFile}, except that
+   * `readFile()` reads the file it is a copy of only when that file is in the same folder. Once
+   * made, a copy is reached as any file in its folder is.
    *
    * Otherwise as {@link GoogleDriveSession.copyFile}, except that `root` names nothing here.
    */

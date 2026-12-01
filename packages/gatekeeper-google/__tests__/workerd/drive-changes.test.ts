@@ -2900,6 +2900,33 @@ describe("copies", () => {
     expect(rounds).toBe(3);
   });
 
+  it("shows no copy rejected while the last read of a folder's last page proves the copies", async () => {
+    provider.files.set("report", report());
+    let drive = binding(FOLDER);
+    let waiting = await drive.queued("copyFile", "report", { folderId: "inner", name: "copy 0" });
+    let stall = provider.stallNext("listing");
+    let listing = drive.callIn(["inner"], "list");
+    // A new copy is queued, and the one before it approved, while each of the first two reads.
+    for (let round = 1; round <= 2; round++) {
+      await vi.waitFor(() => expect(stall.reached).toBe(true));
+      let next = await drive.queued("copyFile", "report", { folderId: "inner", name: `copy ${round}` });
+      expect(await drive.apply(waiting.actionId)).toBeNull();
+      waiting = next;
+      let reading = stall;
+      stall = provider.stallNext("listing");
+      reading.released = true;
+    }
+    // The last copy is rejected as the third read's copies are proved.
+    await vi.waitFor(() => expect(stall.reached).toBe(true));
+    let proving = provider.stallNext("batch", "report");
+    stall.released = true;
+    expect(await settlesWhile(proving, () => drive.reject(waiting.actionId))).toBeNull();
+
+    let { value } = await listing;
+    expect(value).toEqual([expect.not.arrayContaining([expect.objectContaining({ pending: true })])]);
+    expect(await drive.waiting()).toEqual([]);
+  });
+
   it("lists a copy Drive made under its reserved ID while the action waits once, as Drive's", async () => {
     provider.files.set("report", report());
     let drive = binding();

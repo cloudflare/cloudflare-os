@@ -2973,11 +2973,11 @@ export class GoogleDriveSessionImpl extends RpcTarget
           // A copy waiting before the page and after the proof of what it shows waited throughout,
           // so neither holds it made. One decided meanwhile may or may not be on the page, or
           // proved, so both are read again, a few times at most: copies queued and decided as
-          // fast as the page is read would keep this going, and one listing may miss or repeat
-          // one of them, as one made by anyone else as it is paged may be.
+          // fast as the page is read would keep this going, and one listing may miss one of them,
+          // as one made by anyone else as it is paged may be. A copy shown still waits.
           let now = ids(await copies());
           if (fetched >= LAST_PAGE_FETCHES || [...before, ...ids(after)].every(id => now.includes(id))) {
-            return { page, shown };
+            return { page, shown: shown.filter(({ entry }) => now.includes(entry.id)) };
           }
           before = now;
         }
