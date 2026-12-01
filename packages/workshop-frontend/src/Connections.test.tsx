@@ -203,14 +203,9 @@ it.each([
 it('removes the admin connection itself by its id when its binding is deleted, draft or not, and only unbinds any other', async () => {
   const removed: number[] = []
   const unbind = vi.fn<(name: string) => Promise<void>>(async () => {})
-  const specs: Record<number, object> = {
-    3: { type: 'admin' },
-    4: { type: 'aiModel', modelId: 'm', provider: 'anthropic', modelName: 'm' },
-  }
   const { overseer } = workspace()
   Object.assign(overseer, {
     getGatekeeperById: (id: number) => Object.assign(Promise.resolve(), {
-      getCreationSpec: async () => specs[id],
       remove: async () => { removed.push(id) },
       [Symbol.dispose]: () => {},
     }),
@@ -221,8 +216,8 @@ it('removes the admin connection itself by its id when its binding is deleted, d
     getId: async () => 'triage',
     getTitle: async () => 'Triage',
     listBindings: async () => [
-      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin', chatId: 1 },
-      { name: 'LLM', target: 4, resourceTitle: 'Model' },
+      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin', chatId: 1, kind: 'admin' },
+      { name: 'LLM', target: 4, resourceTitle: 'Model', kind: 'aiModel' },
     ],
     getBinding: async () => { throw new Error('looked up by name') },
     unbind,
@@ -252,45 +247,17 @@ it('removes the admin connection itself by its id when its binding is deleted, d
 
 it('offers an agent spawner every binding of the gadget but the admin connection', async () => {
   const { overseer } = workspace()
-  const kinds: Record<number, string> = { 3: 'admin', 4: 'aiModel' }
-  Object.assign(overseer, {
-    getGatekeeperById: (id: number) => Object.assign(Promise.resolve(), {
-      getCreationSpec: async () => ({ type: kinds[id] }),
-      [Symbol.dispose]: () => {},
-    }),
-  })
   const gadget = {
     getId: async () => 'triage',
     getTitle: async () => 'Triage',
     listBindings: async () => [
-      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin' },
-      { name: 'LLM', target: 4, resourceTitle: 'Model' },
-      { name: 'DOCS', target: 5, resourceTitle: 'Docs', vendorId: 'google' },
+      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin', kind: 'admin' },
+      { name: 'LLM', target: 4, resourceTitle: 'Model', kind: 'aiModel' },
+      { name: 'DOCS', target: 5, resourceTitle: 'Docs', vendorId: 'google', kind: 'gatekeeper' },
     ],
   }
   await renderConnections(overseer, { gadget })
 
   expect(modal.props?.spawnerEnvCandidates?.map(candidate => candidate.name))
       .toEqual(['GADGET', 'LLM', 'DOCS'])
-})
-
-it('offers an agent spawner none of the gadget\'s bindings until it knows which is the admin connection', async () => {
-  const { overseer } = workspace()
-  const kind = Promise.withResolvers<{ type: string }>()
-  Object.assign(overseer, {
-    getGatekeeperById: () => Object.assign(Promise.resolve(), {
-      getCreationSpec: () => kind.promise,
-      [Symbol.dispose]: () => {},
-    }),
-  })
-  const gadget = {
-    getId: async () => 'triage',
-    getTitle: async () => 'Triage',
-    listBindings: async () => [{ name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin' }],
-  }
-  await renderConnections(overseer, { gadget })
-  expect(modal.props?.spawnerEnvCandidates?.map(candidate => candidate.name) ?? []).not.toContain('ADMIN')
-
-  await act(async () => kind.resolve({ type: 'admin' }))
-  expect(modal.props?.spawnerEnvCandidates?.map(candidate => candidate.name)).toEqual(['GADGET'])
 })
