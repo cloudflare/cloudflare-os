@@ -48,6 +48,18 @@ describe('SkillStore', () => {
     expect(await backend.listContextDocuments(team)).toEqual([])
   })
 
+  it('keeps a skill given no collection out of a shared My skills, in a private one made for it', async () => {
+    const backend = new MemorySkillsBackend(() => NOW)
+    const shared = backend.seed({ title: UNTAGGED, source: 'private', membership: { role: 'owner', shared: true } }, [])
+    const store = new SkillStore(backend)
+    await store.reload()
+    const id = await store.add({ name: 'Checklist', description: 'What to check.' })
+    const { collectionId } = store.get(id)!
+    expect(collectionId).not.toBe(shared)
+    expect(store.collection(collectionId)).toMatchObject({ title: UNTAGGED, shared: false })
+    expect(await backend.listContextDocuments(shared)).toEqual([])
+  })
+
   it('renames and describes a skill in its SKILL.md too, keeping its instructions, however often', async () => {
     const { store, id, moved, skill, manifest } = await made()
     await store.saveFile(id(), MANIFEST, '---\nname: weekly-report\ndescription: How the team writes it.\nlicense: MIT\n---\n\nStart with the numbers.\n')

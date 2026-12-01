@@ -30,6 +30,8 @@ import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { FeatureFlagsProvider } from '@/rpc/FeatureFlagsProvider'
 import { RpcGate } from '@/rpc/RpcGate'
 import { hasNextUiCookie, switchToClassicUi, useClassicUiFallback } from '@/rpc/useClassicUiFallback'
+import { unsentWork } from '@/hooks/unsentWork'
+import { SwitchDesignDialog } from '@/blocks/SwitchDesignDialog'
 import { useServerConfig } from '@/rpc/serverConfig'
 import { sharedConnection } from '@/rpc/sharedConnection'
 import { useIsAdmin } from '@/settings/admin/useIsAdmin'
@@ -131,6 +133,8 @@ const AppFrame = () => {
   const navigate = useNavigate()
   const router = useRouter()
   const aside = useAsideNavigation()
+  // Asked first where the reload to the classic design would lose something unsent.
+  const [askingClassic, setAskingClassic] = useState(false)
   const { workspaceId: pathWorkspaceId } = useParams({ strict: false })
   const [prefs] = useState(readLayoutPrefs)
   const narrow = useNarrowScreen()
@@ -557,7 +561,7 @@ const AppFrame = () => {
       onSignOut={signOut}
       // Only where this page was served for the cookie the old UI's menu sets: where this app is all
       // a host serves (the dev server), clearing it would only reload this app.
-      onUseClassicDesign={hasNextUiCookie(document.cookie) ? switchToClassicUi : undefined}
+      onUseClassicDesign={hasNextUiCookie(document.cookie) ? () => (unsentWork.has() ? setAskingClassic(true) : switchToClassicUi()) : undefined}
       onSearch={() => {
         leaveSidebar()
         setSearching(true)
@@ -634,13 +638,17 @@ const AppFrame = () => {
           onInvite: () => void router.navigate({ to: '.', search: (previous: Record<string, unknown>) => ({ ...previous, invite: true as const }) }),
         }
 
-  // Over the page, whichever shell it is in, and reached by ⌘K from either.
-  const search = <AppSearch
+  // Over the page, whichever shell it is in: search, reached by ⌘K from either, and what is asked
+  // before going to the classic design.
+  const search = <>
+    <AppSearch
       open={searching}
       onOpenChange={setSearching}
       connections={connectionsState.status === 'ready' ? connectionsState.connections : []}
       context={searchContext}
     />
+    <SwitchDesignDialog open={askingClassic} onConfirm={switchToClassicUi} onCancel={() => setAskingClassic(false)} />
+  </>
 
   if (narrow) {
     return (

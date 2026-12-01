@@ -79,7 +79,7 @@ export type SkillCollection = {
 /**
  * A skill as it is written from nothing: what it is called, what it is for, and where it goes: a
  * collection there is (`collectionId`), a new one of the user's own made for it by the name given
- * (`newCollection`), or, with neither, the user's first, My skills.
+ * (`newCollection`), or, with neither, the user's first private My skills.
  */
 export type WrittenSkill = { name: string; description: string; collectionId?: string; newCollection?: string }
 
@@ -575,10 +575,15 @@ export class SkillStore {
     return place
   }
 
-  /** The user's own collection that `tag` names, or for none, the one untagged skills are in, which is not kept in Git; made for it where there is none. */
+  /**
+   * The user's own collection that `tag` names, or for none, the private one untagged skills are
+   * in, never one kept in Git; made for it where there is none. With no destination named, a
+   * shared "My skills" is passed over: a skill nobody chose to share must not reach its viewers.
+   */
   async #collectionFor(tag: string | undefined) {
     const title = tag ?? UNTAGGED
-    const own = this.#collections.find((info) => isOwn(info) && info.title === title && info.contentSource !== 'git')
+    const own = this.#collections.find((info) => isOwn(info) && info.title === title && info.contentSource !== 'git'
+      && (tag !== undefined || !info.membership?.shared))
     if (own) return own.id
     const made = await this.#backend.createContextCollection(title, tag === undefined ? 'Skills I wrote for the assistant.' : '', 'private')
     this.#collections = [...this.#collections, { id: made.id, title, description: made.description, source: 'private', lastUpdated: made.lastUpdated, membership: { role: 'owner', shared: false }, contentSource: 'web' }]
