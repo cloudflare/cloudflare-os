@@ -45,6 +45,8 @@ async function withCommand(command: Command,
     : Promise<void> {
   await runInDurableObject(env.TEST_OVERSEER.getByName(crypto.randomUUID()), async instance => {
     let impl = instance.impl;
+    // The owner-private rule asks who else can open the workspace, which needs its owner known.
+    impl.ownerProfileId = USER.id;
     impl.storage.gatekeepers.put({
       id: GATEKEEPER, resourceTitle: "Notes", hasSlashCommands: true,
       class: {} as unknown as GatekeeperRecord["class"],
