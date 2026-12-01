@@ -271,13 +271,13 @@ describe("durable agent calls", () => {
     expect(impl.storage.chatMeta.get(CHAT_ID).activeAgent).toBeUndefined();
   }));
 
-  it("while the workspace holds the admin connection, runs no turn for a call a non-owner's turn made",
+  it("while the workspace holds the admin connection, runs no turn for a call through a chat's self",
       () => freshImpl(async impl => {
     seedChat(impl);
     fakeUsers(impl);
     impl.storage.gatekeepers.put({ id: 40, resourceTitle: "Deployment admin", class: {} as never,
       creationSpec: { type: "admin" } });
-    const REFUSED = "only its owner's and deployment admins' turns run";
+    const REFUSED = "a call through `self` starts no turn in its chats";
     // Each turn runs on the broken model, so one that is not refused ends on the model's error.
     let errorsAfter = async (initiatorUserId: string, method: string) => {
       let before = messages(impl).filter(msg => msg.type === "error").length;
@@ -287,11 +287,14 @@ describe("durable agent calls", () => {
       return (messages(impl).filter(msg => msg.type === "error").at(-1) as { message: string }).message;
     };
 
-    // fakeUsers resolves every user to OWNER's profile, which no ADMINS names yet.
+    // Whoever's turn kept it, the owner's included: a gadget can keep a `self` and be used by
+    // someone who could not hold the connection.
     expect(await errorsAfter("carol-user-do", "fromCarol")).toContain(REFUSED);
-    expect(await errorsAfter(OWNER_USER_ID, "fromOwner")).not.toContain(REFUSED);
-    impl.env = { ...impl.env, ADMINS: [OWNER.id] };
-    expect(await errorsAfter("admin-user-do", "fromAnAdmin")).not.toContain(REFUSED);
+    expect(await errorsAfter(OWNER_USER_ID, "fromOwner")).toContain(REFUSED);
+
+    // Without the connection, the owner's runs (and ends on the broken model).
+    impl.storage.gatekeepers.delete(40);
+    expect(await errorsAfter(OWNER_USER_ID, "again")).not.toContain(REFUSED);
   }));
 
   it("a model that no longer resolves is final: the calls are appended with an error, no agent",

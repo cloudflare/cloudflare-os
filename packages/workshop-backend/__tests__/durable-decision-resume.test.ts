@@ -528,7 +528,7 @@ describe("decision handoff using the existing execution row", () => {
         await impl.waitForAllAgentsToComplete();
         const errors = [...impl.storage.chats.list()].filter(m => m.type === "error");
         expect(errors.some(m => m.type === "error" && m.message.includes(
-            "only its owner's and deployment admins' turns run"))).toBe(refused);
+            "The agent did not run: while the workspace holds the admin connection"))).toBe(refused);
         expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
       });
       expect(requests()).toBe(refused ? 0 : 1);

@@ -9453,13 +9453,17 @@ class OverseerImpl implements AgentHooks {
         // While the workspace holds the admin connection, no turn runs, new or resumed, for an
         // initiator who could not hold it (see adminConnectionRefusal()): the turn would replay
         // the chat's history, the connection's reads included, on their model, and could drive a
-        // gadget bound to it. A `self` or spawner a non-owner's turn kept outlives that turn. A
-        // spawned agent's chat never holds it (see assertAdminConnectionAllowed()).
+        // gadget bound to it. Nor does a call through a chat's `self`: a gadget can keep one and
+        // be used by someone who could not, and nothing tells who made the call. A spawned agent's
+        // chat never holds it (see assertAdminConnectionAllowed()).
         if (this.storage.chatMeta.get(chatId)?.spawnerName === undefined &&
-            !this.#mayRunWithAdminConnection(initiatorUserId, initiator) &&
+            (callbackInitiated || !this.#mayRunWithAdminConnection(initiatorUserId, initiator)) &&
             [...this.storage.gatekeepers.list()].some(gk => gk.creationSpec?.type === "admin")) {
-          failure = {message: "The agent did not run: while the workspace holds the admin " +
-              "connection, only its owner's and deployment admins' turns run."};
+          failure = {message: callbackInitiated
+              ? "The agent did not run: while the workspace holds the admin connection, a call " +
+                "through `self` starts no turn in its chats."
+              : "The agent did not run: while the workspace holds the admin connection, only its " +
+                "owner's and deployment admins' turns run."};
           return;
         }
 
