@@ -2087,8 +2087,8 @@ describe("Starting Google Chat conversations", () => {
     using account = await chat.account();
     using _message = (await account.sendDirectMessage(
       [`users/${BOB.email}`, `users/${MALLORY.email}`], "hi")).message;
-    expect((await chat.readQueue()).submissions[0].description.actionKind)
-      .not.toMatchObject({tag: "chatStartConversation"});
+    expect((await chat.readQueue()).submissions[0].description)
+      .not.toMatchObject({actionKind: {tag: "chatStartConversation"}});
     await chat.applyAction(1);
     expect(backend.state.setups).toEqual([]);
     expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi"]);
