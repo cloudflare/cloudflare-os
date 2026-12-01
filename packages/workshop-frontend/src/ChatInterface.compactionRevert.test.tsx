@@ -125,20 +125,18 @@ async function openChat(
     viewChat: () => ({ [Symbol.dispose]: () => {} }),
   })
   await testRoot.render(
-    <ChatInterface
-      workspaceId="workspace"
-      overseer={server.overseer as RpcStub<Overseer>}
-      selectedChatId={CHAT_ID}
-      onNavigateToChat={() => {}}
-      onChatChangesChange={onChatChangesChange}
-      pendingConsoleLogCount={0}
-      consoleLogPreview=""
-      consoleLogSeverity="info"
-      onConsumeConsoleLogs={() => ''}
-      onDiscardConsoleLogs={() => {}}
-      onOpenGadget={() => {}} onOpenFocus={() => {}}
-      outputOfWorkpiece={() => undefined}
-    />,
+    <ChatInterface isOwner workspaceId="workspace"
+    overseer={server.overseer as RpcStub<Overseer>}
+    selectedChatId={CHAT_ID}
+    onNavigateToChat={() => {}}
+    onChatChangesChange={onChatChangesChange}
+    pendingConsoleLogCount={0}
+    consoleLogPreview=""
+    consoleLogSeverity="info"
+    onConsumeConsoleLogs={() => ''}
+    onDiscardConsoleLogs={() => {}}
+    onOpenGadget={() => {}} onOpenFocus={() => {}}
+    outputOfWorkpiece={() => undefined} />,
   )
   await server.resolveSubscription()
   await server.resolvePendingQuery({ entries: [] })

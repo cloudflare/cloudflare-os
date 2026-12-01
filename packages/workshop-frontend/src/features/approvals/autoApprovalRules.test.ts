@@ -34,6 +34,8 @@ function rules(tags: string[], restricted = false) {
   return {
     isEnabled: (gatekeeperId: number, tag: string) => gatekeeperId === 1 && tags.includes(tag),
     restricted,
+    isOwner: true,
+    accountRulesSuspended: false,
   }
 }
 
@@ -99,7 +101,6 @@ describe('an always-available connection\'s rule', () => {
   it('is offered to the workspace owner only', () => {
     expect(canOfferAlwaysApprove(save, { ...rules([]), isOwner: true })).toBe(true)
     expect(canOfferAlwaysApprove(save, { ...rules([]), isOwner: false })).toBe(false)
-    expect(canOfferAlwaysApprove(save, rules([]))).toBe(false)
     // Any member may still set an ordinary connection's rule.
     expect(canOfferAlwaysApprove(request(1), { ...rules([]), isOwner: false })).toBe(true)
   })
@@ -120,7 +121,6 @@ describe('canApprove', () => {
     }
     expect(canApprove(privateSave, { isOwner: true })).toBe(true)
     expect(canApprove(privateSave, { isOwner: false })).toBe(false)
-    expect(canApprove(privateSave, {})).toBe(false)
     expect(canApprove(request(1), { isOwner: false })).toBe(true)
   })
 })

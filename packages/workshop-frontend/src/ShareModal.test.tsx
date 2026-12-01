@@ -181,6 +181,8 @@ type OverseerOverrides = {
   revokeShareLink?: Overseer['revokeShareLink']
   listModels?: Overseer['listModels']
   newChat?: Overseer['newChat']
+  listChats?: Overseer['listChats']
+  discloseOwnerPrivateData?: Overseer['discloseOwnerPrivateData']
 }
 
 function fakeOverseer(overrides: OverseerOverrides = {}): RpcStub<Overseer> {
@@ -201,6 +203,8 @@ function fakeOverseer(overrides: OverseerOverrides = {}): RpcStub<Overseer> {
     revokeShareLink: overrides.revokeShareLink ?? (async () => []),
     listModels: overrides.listModels ?? (async () => []),
     newChat: overrides.newChat ?? (async () => 1),
+    listChats: overrides.listChats ?? (async () => []),
+    discloseOwnerPrivateData: overrides.discloseOwnerPrivateData ?? (async () => {}),
     // The snapshot page's preview, which these tests leave taking its snapshot.
     getGadgetSnapshot: () =>
       Object.assign(Promise.withResolvers<never>().promise, { [Symbol.dispose]: () => {} }),
@@ -2084,6 +2088,112 @@ describe('ShareModal', () => {
           title: 'No AI models are available to fix the gadget.', variant: 'error',
         })
       })
+    })
+  })
+
+  // The workspace holds data private to its owner (WorkspaceMetadata.ownerPrivateData), which a
+  // "build" member would read: the owner agrees to share it before any such grant is made.
+  describe('a workspace that holds the owner’s private data', () => {
+    const HELD = { ...METADATA, ownerPrivateData: 'held' } as WorkspaceMetadata
+    const chat = (id: number, title: string, holdsOwnerPrivateData?: true) =>
+      ({ id, title, started: CREATED, lastActive: CREATED, holdsOwnerPrivateData })
+    const disclosure = (rendered: HTMLElement) =>
+      rendered.querySelector<HTMLElement>('[role="group"][aria-label="Share your private data"]')
+    const useNotice = (rendered: HTMLElement) =>
+      rendered.querySelector('[role="note"][aria-label="Private data in this workspace"]')
+
+    // The calls a grant makes, in the order the server saw them.
+    function recordingOverseer(overrides: OverseerOverrides = {}) {
+      const calls: string[] = []
+      const overseer = fakeOverseer({
+        listChats: async () => [chat(2, 'Trip budget', true), chat(1, 'Packing')],
+        discloseOwnerPrivateData: async () => { calls.push('disclose') },
+        addCollaborator: async (userId, grant) => {
+          calls.push(`add ${userId}`)
+          return profileFor(userId, grant, 'Ada')
+        },
+        createShareLink: async () => {
+          calls.push('link')
+          return { key: 'secret', linkId: 'link-1' }
+        },
+        ...overrides,
+      })
+      return { overseer, calls }
+    }
+
+    it('asks the owner before inviting, naming the chats that hold it, then shares and invites', async () => {
+      const { overseer, calls } = recordingOverseer()
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+      expect(disclosure(rendered)).toBeNull()
+
+      await invite(rendered, 'ada')
+      expect(calls).toEqual([])
+      expect(disclosure(rendered)?.textContent).toContain('Trip budget')
+      expect(disclosure(rendered)?.textContent).not.toContain('Packing')
+
+      await click(button(disclosure(rendered)!, 'Share it and continue'))
+      expect(calls).toEqual(['disclose', 'add ada@example.com'])
+      expect(disclosure(rendered)).toBeNull()
+    })
+
+    it('asks before creating a link too, and makes nothing when the owner declines', async () => {
+      const { overseer, calls } = recordingOverseer()
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+
+      await createLink(rendered)
+      expect(calls).toEqual([])
+      await click(button(disclosure(rendered)!, 'Cancel'))
+      expect(disclosure(rendered)).toBeNull()
+      expect(calls).toEqual([])
+
+      await click(button(rendered, 'Create link'))
+      await click(button(disclosure(rendered)!, 'Share it and continue'))
+      expect(calls).toEqual(['disclose', 'link'])
+    })
+
+    it('asks nothing once the owner has shared it', async () => {
+      const { overseer, calls } = recordingOverseer()
+      const rendered = await render(
+        overseer, fakeAuthenticatedApi(), { ...METADATA, ownerPrivateData: 'disclosed' })
+
+      await invite(rendered, 'ada')
+      expect(calls).toEqual(['add ada@example.com'])
+    })
+
+    it('makes no grant when the server refuses the disclosure, and says why', async () => {
+      const { overseer, calls } = recordingOverseer({
+        discloseOwnerPrivateData: async () => { throw new Error('Refused by the server.') },
+      })
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+
+      await invite(rendered, 'ada')
+      await click(button(disclosure(rendered)!, 'Share it and continue'))
+      expect(calls).toEqual([])
+      expect(toastAdd).toHaveBeenCalledWith({ title: 'Refused by the server.', variant: 'error' })
+      // Still asking, so the owner can try again.
+      expect(disclosure(rendered)).not.toBeNull()
+    })
+
+    it('offers a member who is not the owner no way to add people', async () => {
+      const rendered = await render(
+        recordingOverseer().overseer, fakeAuthenticatedApi(),
+        { ...HELD, owner: { type: 'user', id: 'olga@cloudflare.com', name: 'Olga' } })
+
+      expect(rendered.querySelector('input[aria-label="Search people"]')).toBeNull()
+      expect(linkAccess(rendered)).toBeUndefined()
+    })
+
+    it('shares a gadget without asking, with a notice about what a gadget can hold', async () => {
+      const { overseer, calls } = recordingOverseer()
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD, { target: GADGET_TARGET })
+      expect(useNotice(rendered)).not.toBeNull()
+
+      await invite(rendered, 'ada')
+      expect(calls).toEqual(['add ada@example.com'])
+    })
+
+    it('shows that notice only where a chat was given such data', async () => {
+      expect(useNotice(await renderGadget(fakeOverseer()))).toBeNull()
     })
   })
 })

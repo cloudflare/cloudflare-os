@@ -7,7 +7,7 @@ import {
 import { WorkshopButton } from './WorkshopControls'
 
 export type WorkspaceOpenFailureKind =
-  'access-denied' | 'not-found' | 'share-links-disabled' | 'unexpected'
+  'access-denied' | 'not-found' | 'share-links-disabled' | 'owner-private-data-held' | 'unexpected'
 
 const CONTENT = {
   'access-denied': {
@@ -28,6 +28,13 @@ const CONTENT = {
     Icon: LinkBreak,
     retryable: true,
   },
+  'owner-private-data-held': {
+    title: 'This link can’t give you access yet',
+    message: 'The workspace holds data that is private to its owner. Ask the owner to share ' +
+      'the workspace with you, then try again.',
+    Icon: Lock,
+    retryable: true,
+  },
   unexpected: {
     title: "We couldn't load this workspace",
     message: 'Try again. If the problem continues, return to your workspaces.',
@@ -44,6 +51,8 @@ export function classifyWorkspaceOpenFailure(error: unknown): WorkspaceOpenFailu
       return 'not-found'
     case OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled:
       return 'share-links-disabled'
+    case OPEN_WORKSPACE_ERROR_CODES.ownerPrivateDataHeld:
+      return 'owner-private-data-held'
     default:
       return 'unexpected'
   }

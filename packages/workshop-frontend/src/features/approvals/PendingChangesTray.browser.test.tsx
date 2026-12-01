@@ -90,7 +90,7 @@ async function render({
   await act(async () => root!.render(
     <PendingChangesTray
       groups={groups}
-      rules={{ isEnabled: () => autoApproved, restricted }}
+      rules={{ isEnabled: () => autoApproved, restricted, isOwner: true, accountRulesSuspended: false }}
       ready={true}
       vendorIdByGatekeeper={new Map()}
       vendorBranding={new Map()}
