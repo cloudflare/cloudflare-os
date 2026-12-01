@@ -163,11 +163,114 @@ describe('ambient gatekeepers with resources', () => {
     expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Shell environment')
   })
 
-  it('keeps its resources in Manage once added', async () => {
+  it('keeps its resources in Manage once added and hides Reconnect for ambient accounts', async () => {
     await renderConnectors([], true)
     const card = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
       .find(element => element.textContent?.includes('Linux Container'))!
     await act(async () => card.click())
-    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Shell environment')
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('Shell environment')
+    const reconnect = Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.includes('Reconnect'))
+    expect(reconnect).toBeUndefined()
+  })
+})
+
+describe('reconnecting and expanding existing connections', () => {
+  const google = {
+    id: 'google',
+    description: { displayName: 'Google', url: 'https://google.com', tagline: 'Docs and Gmail' },
+    supportedResources: [],
+  }
+  const notion = {
+    id: 'notion',
+    description: { displayName: 'Notion', url: 'https://notion.so', tagline: 'Workspace pages' },
+    supportedResources: [],
+  }
+
+  const renderWithAccounts = async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.stubGlobal('location', { origin: 'https://workshop.example' })
+    vi.stubGlobal('cloudflareOSNative', {
+      version: 1, isAvailable: () => true, loginReady() {}, returnToInstalls() {}, authentication,
+    })
+    let liveSubscriber!: Parameters<AuthenticatedApi['subscribeConnectedAccounts']>[0]
+    const reconnectAccount = vi.fn<(accountId: number) => Promise<ConnectFlowStart>>(async (accountId) => ({
+      url: `https://workshop.example/gatekeeper/reconnect/${accountId}`,
+      nonce: 'a'.repeat(64),
+    }))
+    const completeConnectHandoff = vi.fn<(ticket: string, nonce: string) => Promise<void>>(async () => {})
+    const api = {
+      listAddableGatekeepers: async () => [],
+      listGatekeeperVendors: async () => [google, notion],
+      subscribeConnectedAccounts: (subscriber: Parameters<AuthenticatedApi['subscribeConnectedAccounts']>[0]) => {
+        liveSubscriber = subscriber
+        subscriber.add(1, { displayName: 'alice@work.com', avatar: { url: '' } }, google.description, [], false, google.id)
+        subscriber.add(2, { displayName: 'Notion HQ', avatar: { url: '' } }, notion.description, [], true, notion.id)
+        subscriber.ready()
+        return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
+      },
+      reconnectAccount,
+      completeConnectHandoff,
+      onRpcBroken: () => {},
+    }
+    new NativeConnectSession().track(api, Promise.resolve({ type: 'user', id: 'alice', name: 'Alice' }))
+    state.api = api as unknown as RpcStub<AuthenticatedApi>
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () => root!.render(<GatekeepersPage />))
+    return { api, liveSubscriber }
+  }
+
+  it('surfaces expired accounts in a top Needs reconnection section with account identity intact', async () => {
+    await renderWithAccounts()
+    const headings = Array.from(document.body.querySelectorAll('h2')).map(h => h.textContent)
+    expect(headings.slice(0, 2)).toEqual(['Needs reconnection', 'Connected'])
+
+    const expiredCard = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('Google') && el.textContent?.includes('alice@work.com'))
+    expect(expiredCard).toBeDefined()
+    expect(expiredCard!.textContent).toContain('Credentials expired')
+  })
+
+  it('lets the user reconnect an expired account directly from the manage modal', async () => {
+    const { api, liveSubscriber } = await renderWithAccounts()
+    const expiredCard = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('alice@work.com'))!
+    await act(async () => expiredCard.click())
+
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('alice@work.com')
+    expect(dialog.textContent).toContain('This connection has expired.')
+    const reconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')!
+    expect(reconnectBtn).toBeDefined()
+
+    await act(async () => reconnectBtn.click())
+    expect(api.reconnectAccount).toHaveBeenCalledExactlyOnceWith(1)
+    const flowId = authentication.open.mock.calls[0][0]
+    await act(async () => result(flowId, 'b'.repeat(64)))
+    expect(api.completeConnectHandoff).toHaveBeenCalledExactlyOnceWith('b'.repeat(64), 'a'.repeat(64))
+
+    await act(async () => {
+      liveSubscriber.add(1, { displayName: 'alice@work.com', avatar: { url: '' } }, google.description, [], true, google.id)
+    })
+    const headings = Array.from(document.body.querySelectorAll('h2')).map(h => h.textContent)
+    expect(headings).not.toContain('Needs reconnection')
+  })
+
+  it('offers Reconnect on healthy OAuth accounts so users can expand access without disconnecting', async () => {
+    const { api } = await renderWithAccounts()
+    const healthyCard = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('Notion HQ'))!
+    await act(async () => healthyCard.click())
+
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const reconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')!
+    expect(reconnectBtn).toBeDefined()
+
+    await act(async () => reconnectBtn.click())
+    expect(api.reconnectAccount).toHaveBeenCalledExactlyOnceWith(2)
   })
 })
