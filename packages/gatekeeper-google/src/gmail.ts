@@ -58,7 +58,7 @@ import {
   ActionDescriptionBuilder, buildDescription, plainInline, RenderedDescription, sanitizeTitle,
 } from "@gadgets/gatekeeper-kit/action-description";
 import {formatSubresourceId, parseSubresourceId} from "@gadgets/gatekeeper-kit/subresource-ids";
-import {AccessTokenCache, AccessTokenRequest} from "./auth-retry";
+import {AccessTokenCache, AccessTokenRequest, isUnsentRequest} from "./auth-retry";
 import {CursorPager} from "./cursor";
 import {ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue} from "./shared-approval-queue";
 import {verifyGoogleSubresourceAccess} from "./google-verifier-types";
@@ -497,6 +497,9 @@ class GmailStore {
   wasSendWithdrawn(rfcMessageId: string): boolean {
     return this.#kv.get<number>(this.#withdrawnSendKey(rfcMessageId)) !== undefined;
   }
+
+  /** Forgets a send's fingerprint, for a send that never left: its retry builds the message anew. */
+  clearSendFingerprint(id: number): void { this.#kv.delete(this.#sendFingerprintKey(id)); }
 
   markApplying(id: number): void { this.#kv.put(this.#applyingKey(id), Date.now()); }
   isApplying(id: number): boolean { return this.#kv.get<number>(this.#applyingKey(id)) !== undefined; }
@@ -4829,13 +4832,19 @@ function isDefinitiveWriteRejection(error: unknown): boolean {
 
 async function applyUncertainWrite<T>(
     store: GmailStore, actionId: number, write: () => Promise<T>): Promise<T> {
+  const first = !store.isApplying(actionId);
   store.markApplying(actionId);
   try {
     return await write();
   } catch (error) {
-    // A definitive rejection proves this invocation did not mutate Gmail. Read/reconciliation
-    // failures must never reach this path or erase an earlier invocation's uncertain outcome.
-    if (isDefinitiveWriteRejection(error)) store.clearApplying(actionId);
+    // A definitive rejection proves this invocation did not mutate Gmail, as does a first write
+    // never sent because its token could not be had. Read/reconciliation failures must never reach
+    // this path or erase an earlier invocation's uncertain outcome.
+    let unsent = first && isUnsentRequest(error);
+    if (isDefinitiveWriteRejection(error) || unsent) store.clearApplying(actionId);
+    // With nothing sent at all, the fingerprint of what was to be sent goes too: a send's retry
+    // builds the message anew, with a new Date, and would otherwise be refused as changed.
+    if (first && (unsent || isDefinitiveWriteRejection(error))) store.clearSendFingerprint(actionId);
     throw error;
   }
 }
@@ -4989,7 +4998,10 @@ async function applyMessageMutation(
       mayHaveWritten = true;
     }
   } catch (error) {
-    if (!mayHaveWritten && isDefinitiveWriteRejection(error)) store.clearApplying(actionId);
+    // Refused outright, or never sent for want of its token: nothing was written by this attempt.
+    if (!mayHaveWritten && (isDefinitiveWriteRejection(error) || isUnsentRequest(error))) {
+      store.clearApplying(actionId);
+    }
     throw error;
   }
 }
@@ -5012,6 +5024,9 @@ async function existingMessageIds(api: GmailApi, ids: readonly string[]): Promis
   return existing;
 }
 
+/** How long a new token's account check may take before the request it is for fails. */
+const SUBJECT_CHECK_TIMEOUT_MS = 10 * 1000;
+
 @validateRpc()
 export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplProps>
     implements Gatekeeper<GmailScopedSession | GmailSession | GmailGroupSession> {
@@ -5019,31 +5034,35 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
   #verifiedToken?: string;
   #subjectToken?: string;
   #tokenSubject?: string;
-  #tokens = new AccessTokenCache(opts => {
+  #tokens = new AccessTokenCache(async opts => {
     const account = this.ctx.exports.UserAccount.get(
       this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    return account.getAccessToken(opts);
+    const token = await account.getAccessToken(opts);
+    // Checked as part of the account's answer, and bounded, so that a slow check cannot hand out a
+    // token long after the account was asked whether the connection still serves it (see
+    // AccessTokenCache).
+    if (token.token !== this.#verifiedToken) {
+      const pinned = this.ctx.storage.kv.get<string>("gmail:accountSubject");
+      if (pinned && pinned !== await this.#getTokenSubject(
+          token.token, AbortSignal.timeout(SUBJECT_CHECK_TIMEOUT_MS))) {
+        throw new Error(
+          "This Gmail binding belongs to a different Google account. Reconnect the original account.");
+      }
+      this.#verifiedToken = token.token;
+    }
+    return token;
   });
 
-  async #getTokenSubject(token: string): Promise<string> {
+  async #getTokenSubject(token: string, signal?: AbortSignal): Promise<string> {
     if (token !== this.#subjectToken) {
-      this.#tokenSubject = await getGoogleAccountSubject(token);
+      this.#tokenSubject = await getGoogleAccountSubject(token, signal);
       this.#subjectToken = token;
     }
     return this.#tokenSubject!;
   }
 
-  async #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
-    const token = await this.#tokens.get(opts);
-    if (token !== this.#verifiedToken) {
-      const pinned = this.ctx.storage.kv.get<string>("gmail:accountSubject");
-      if (pinned && pinned !== await this.#getTokenSubject(token)) {
-        throw new Error(
-          "This Gmail binding belongs to a different Google account. Reconnect the original account.");
-      }
-      this.#verifiedToken = token;
-    }
-    return token;
+  #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
+    return this.#tokens.get(opts);
   }
 
   /** The mailbox's address and its owner's Google account subject, which the binding pins. */
