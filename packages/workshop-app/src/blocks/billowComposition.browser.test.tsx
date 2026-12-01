@@ -30,8 +30,14 @@ const open = (value: BillowDocument<Registry>) => {
 // What the field shows, its pills as their labels.
 const shown = () => element.textContent?.replaceAll('\u200b', '')
 
-const compose = (text: string) => cdp().send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
-const commit = (text: string) => cdp().send('Input.insertText', { text })
+// Importing Playwright's CDP augmentation would add Node globals to the browser TS project.
+const sendCdp = async (method: string, params: object) => {
+  const session = cdp()
+  if (!('send' in session) || typeof session.send !== 'function') throw new Error('Composing needs Chromium CDP.')
+  await session.send(method, params)
+}
+const compose = (text: string) => sendCdp('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+const commit = (text: string) => sendCdp('Input.insertText', { text })
 
 beforeEach(() => {
   element = document.body.appendChild(document.createElement('div'))
