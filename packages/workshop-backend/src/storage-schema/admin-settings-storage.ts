@@ -79,6 +79,13 @@ export type AdminConfig = {
    * allow. Off by default: approving moves the leak check onto the approver.
    */
   restrictedWebFetchApprovals: boolean;
+  /**
+   * Whether people's auto-approval rules for always-available connections apply (default true;
+   * see UserDurableObject.accountAutoApproval()). While false the rules stay stored and every
+   * action they cover waits for a person. Read from this object's own state when an action is
+   * about to apply, never from the KV mirror, so that turning it off stops what is already queued.
+   */
+  accountAutoApproval: boolean;
 
   /**
    * The blueprints offered as this deployment's standard output formats. What a user gets from
@@ -206,6 +213,7 @@ export const DEFAULT_ADMIN_CONFIG: AdminConfig = {
   ambientGatekeeperModes: {},
   restrictedWebFetchHosts: [],
   restrictedWebFetchApprovals: false,
+  accountAutoApproval: true,
   formats: [],
   modelModes: {},
   addedProviders: [],

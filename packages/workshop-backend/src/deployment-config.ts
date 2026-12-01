@@ -60,6 +60,7 @@ export async function getServerConfig(env: Cloudflare.Env): Promise<ServerConfig
     signupsEnabled: config.signupsEnabled,
     userSearchEnabled: config.userSearchEnabled,
     snapshotSharingEnabled: config.snapshotSharingEnabled,
+    accountAutoApproval: config.accountAutoApproval,
     siteName: config.siteName,
     siteLogo: siteLogoImage(config.siteLogoConfigured),
     announcement: config.announcement,

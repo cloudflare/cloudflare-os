@@ -10,7 +10,9 @@ import type {
   WorkspaceMetadata, WorkpieceId, UserNotification, ChatTimelineHead, WorkspaceSummary, UserPreferences,
 } from "@gadgets/workshop-shared/api";
 import { chatKey } from "./overseer-storage.js";
-import type { AccountDescription, GatekeeperUser } from "@gadgets/workshop-shared/gatekeeper";
+import type {
+  AccountDescription, ActionKind, GatekeeperUser,
+} from "@gadgets/workshop-shared/gatekeeper";
 import type { DeviceSessionHandoff } from "../auth/device-session-handoff.js";
 
 export type ConnectedAccountRecord = {
@@ -24,6 +26,11 @@ export type ConnectedAccountRecord = {
   // (no OAuth flow), rather than the user connecting it. Such accounts are protected from manual
   // disconnect, since deleting one permanently destroys the user's data in that gatekeeper.
   autoProvisioned?: boolean;
+  // The kinds of action this user lets the account apply with no person, one per tag, where the
+  // account is an always-available (ambient) connection. The rule is the user's, not a
+  // workspace's: it holds in every workspace they own, and only they set it (see
+  // UserDurableObject.setAccountAutoApproval()).
+  autoApprovedActionKinds?: ActionKind[];
 };
 
 /**

@@ -127,7 +127,7 @@ import {
 import {
   MAX_VERIFICATION_PASSES, ObserverLedger, sameObserverScope, type ObserverScope,
 } from "./observer-ledger";
-import { AutoApprovalDrainer, autoApprovalRule } from "./auto-approval";
+import { AutoApprovalDrainer, autoApprovalAccountId, autoApprovalRule } from "./auto-approval";
 import { collectSlashCommands, invokeSlashCommand } from "./slash-commands";
 import { createWorkshopLogger, obsContext } from "./observability";
 import { traceAgentTurn, traceToolApproval } from "./agent-tracing";
@@ -839,6 +839,7 @@ function actionRecordToLog(record: ActionRecord): ActionLogEntry {
         resolvedBy: record.resolvedBy,
         autoApproved: record.autoApproved,
         creation: record.action === "create" || undefined,
+        alwaysAvailable: record.alwaysAvailable,
       };
     case "bindHook":
       return {
@@ -2598,7 +2599,9 @@ class OverseerImpl implements AgentHooks {
         this.storage,
         (record, resolvedBy, autoApproved) =>
             this.applyPendingAction(record, resolvedBy, autoApproved),
-        id => this.#deciding.has(id));
+        id => this.#deciding.has(id),
+        (accountId, tag) => retryOnDoReset(
+            () => this.ownerUserDo().accountAutoApproval(accountId, tag), this.logger));
     this.cacheWarmer = new ChatCacheWarmer(ctx.id.toString(), (chatId, resent) =>
         this.#addRequestCost(
             chatId, resent.usage, resent.aiGatewayLogId, resent.aiGatewayLogRoute, false));
@@ -6652,6 +6655,27 @@ class OverseerImpl implements AgentHooks {
     return this.#autoApprovalDrainer.drain(gatekeeperId);
   }
 
+  // The workspace's own auto-approval rules. One stored for an always-available connection is
+  // left out: nothing reads it (see autoApprovalRule()).
+  workspaceAutoApprovals() {
+    return [...this.storage.autoApproveTags.list()].filter(rule =>
+        autoApprovalAccountId(this.storage, rule.gatekeeperId) === undefined);
+  }
+
+  // The owner's rules for the workspace's always-available connections (see
+  // autoApprovalAccountId()), each named by the connection it holds for here. The owner's
+  // account is asked only when the workspace has such a connection.
+  async accountAutoApprovals(): Promise<{gatekeeperId: WorkpieceId, actionKind: ActionKind}[]> {
+    let connections = [...this.storage.gatekeepers.list()].flatMap(({id, creationSpec}) =>
+        creationSpec?.type === "ambient" ? [{gatekeeperId: id, accountId: creationSpec.accountId}] : []);
+    if (connections.length === 0) return [];
+    let rules = await retryOnDoReset(
+        () => this.ownerUserDo().listAccountAutoApprovals(), this.logger);
+    return connections.flatMap(({gatekeeperId, accountId}) => rules
+        .filter(rule => rule.accountId === accountId)
+        .map(({actionKind}) => ({gatekeeperId, actionKind})));
+  }
+
   // Blocks other messages and agent turns for this chat until the returned object is disposed.
   reserveChatMessagePreparation(chatId: number): Disposable {
     if (this.#preparingChatMessages.has(chatId)) {
@@ -7760,7 +7784,8 @@ class OverseerImpl implements AgentHooks {
       createdAt: new Date(),
       state: "pending",
       type: "action",
-      description
+      description,
+      ...(gatekeeper.creationSpec?.type === "ambient" ? {alwaysAvailable: true} : {}),
     };
 
     // The marking walk stamps the verified push closure "pending push" -- the read grant that
@@ -7789,7 +7814,9 @@ class OverseerImpl implements AgentHooks {
       this.#getOrCreateCapturedActions(caller.chatId).awaitDecision = true;
     }
 
-    if (willAutoApprove) {
+    // An always-available connection's rule is its owner's, which only the drain reads (see
+    // autoApprovalRule()). Until it has, the action counts above as waiting on a person.
+    if (willAutoApprove || autoApprovalAccountId(this.storage, gatekeeperId) !== undefined) {
       this.ctx.waitUntil(this.drainAutoApprovals(gatekeeperId));
     }
   }
@@ -14430,6 +14457,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (action.type === "observation") {
       throw new Error("Observations can't have 'pending' state.");
     }
+    // (see ActionDescription.ownerPrivate)
+    if (action.description.ownerPrivate && !this.isOwner) {
+      throw new Error(
+          "Only the workspace's owner can approve this action: it writes data private to them.");
+    }
 
     // Resolve the approver's identity before applying, so a failed profile fetch can't leave the
     // action applied in the world but still "pending" in storage.
@@ -14600,10 +14632,21 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.ctx.waitUntil(this.#drainAutoApprovalsAndResume(action.gatekeeperId));
   }
 
+  // Throws unless the caller may change an always-available connection's rules: they are the
+  // owner's, and hold in every workspace the owner has.
+  #requireAccountRuleOwner(): void {
+    if (!this.isOwner) {
+      throw new Error(
+          "Only the workspace's owner can change this rule. It is for an always-available " +
+          "connection, so it applies in all of the owner's workspaces.");
+    }
+  }
+
   // Enable auto-approval of actions carrying `actionKind` on the given gatekeeper. Stores the
   // opt-in rule (one of the two gates required to auto-apply -- the action's own `autoApprovable`
   // verdict is the other) with the kind's display label, and immediately drains any pending
-  // actions that this newly unblocks. Auto-approval rules are workspace-wide per gatekeeper.
+  // actions that this newly unblocks. Auto-approval rules are workspace-wide per gatekeeper,
+  // except an always-available connection's, which is its owner's (see autoApprovalAccountId()).
   async setAutoApprovedActionKind(gatekeeperId: WorkpieceId, actionKind: ActionKind)
       : Promise<void> {
     let gatekeeper = this.impl.storage.gatekeepers.get(gatekeeperId);
@@ -14611,12 +14654,18 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       throw new Error(`No such gatekeeper: ${gatekeeperId}`);
     }
 
-    let profile = await this.#getClientProfile();
-    this.impl.storage.autoApproveTags.put({
-      gatekeeperId,
-      actionKind,
-      enabledBy: profile,
-    });
+    let accountId = autoApprovalAccountId(this.impl.storage, gatekeeperId);
+    if (accountId !== undefined) {
+      this.#requireAccountRuleOwner();
+      await this.impl.ownerUserDo().setAccountAutoApproval(accountId, actionKind);
+    } else {
+      let profile = await this.#getClientProfile();
+      this.impl.storage.autoApproveTags.put({
+        gatekeeperId,
+        actionKind,
+        enabledBy: profile,
+      });
+    }
     // Apply the currently-visible pending action(s) with this tag right away.
     this.impl.ctx.waitUntil(this.#drainAutoApprovalsAndResume(gatekeeperId));
   }
@@ -14624,20 +14673,28 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // Remove the auto-approval rule for `tag` on the given gatekeeper, so future matching actions
   // require manual approval again.
   async removeAutoApprovedActionKind(gatekeeperId: WorkpieceId, tag: string): Promise<void> {
-    this.impl.storage.autoApproveTags.delete(`${gatekeeperId}:${tag}`);
+    let accountId = autoApprovalAccountId(this.impl.storage, gatekeeperId);
+    if (accountId !== undefined) {
+      this.#requireAccountRuleOwner();
+      await this.impl.ownerUserDo().removeAccountAutoApproval(accountId, tag);
+    } else {
+      this.impl.storage.autoApproveTags.delete(`${gatekeeperId}:${tag}`);
+    }
   }
 
   // List the enabled auto-approval rules.
   async listAutoApprovedActionKinds()
       : Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind }>> {
-    return [...this.impl.storage.autoApproveTags.list()].map(rule => ({
-      gatekeeperId: rule.gatekeeperId,
-      actionKind: rule.actionKind,
-    }));
+    return [
+      ...this.impl.workspaceAutoApprovals().map(({gatekeeperId, actionKind}) =>
+          ({gatekeeperId, actionKind})),
+      ...await this.impl.accountAutoApprovals(),
+    ];
   }
 
   async listPreApprovableActions(): Promise<PreApprovableAction[]> {
-    // Surface actions from every gatekeeper bound by some gadget (the connections the UI shows).
+    // Surface actions from every gatekeeper bound by some gadget (the connections the UI shows),
+    // and from every always-available one, which reaches chats with no gadget binding.
     let boundIds = new Set<WorkpieceId>();
     for (let gadget of this.impl.storage.gadgets.list()) {
       if (gadget.type !== "gadget") continue;  // worktrees have no binding edges
@@ -14645,6 +14702,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         boundIds.add(edge.target);
       }
     }
+    for (let gatekeeper of this.impl.storage.gatekeepers.list()) {
+      if (gatekeeper.creationSpec?.type === "ambient") boundIds.add(gatekeeper.id);
+    }
+    let accountRules = await this.impl.accountAutoApprovals();
 
     // TODO: a single gatekeeper failing (e.g. a rejected RPC) currently fails the whole catalog,
     // since we let getAutoApprovableActions() reject. Eventually we should isolate per-gatekeeper
@@ -14656,16 +14717,20 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         .map(async (gk): Promise<PreApprovableAction[]> => {
       let facet = await this.impl.getGatekeeperFacet(gk.id);
       let kinds = await facet.getAutoApprovableActions();
+      let alwaysAvailable = gk.creationSpec?.type === "ambient";
       return kinds.map(actionKind => ({
         gatekeeperId: gk.id,
         // resourceTitle is a denormalized cache of the gatekeeper's describe().title, populated in a
         // second step after the record is first persisted (see addGatekeeper). It can be absent if
         // that describe() failed, or for records predating the field, so fall back to a placeholder.
         resourceTitle: gk.resourceTitle || "(title unavailable)",
-        vendorId: gk.creationSpec?.type === "gatekeeper" ? gk.creationSpec.vendorId : undefined,
+        vendorId: connectionVendorId(gk),
         actionKind,
-        alreadyEnabled:
-            this.impl.storage.autoApproveTags.get(`${gk.id}:${actionKind.tag}`) !== undefined,
+        alreadyEnabled: alwaysAvailable
+            ? accountRules.some(rule =>
+                rule.gatekeeperId === gk.id && rule.actionKind.tag === actionKind.tag)
+            : this.impl.storage.autoApproveTags.get(`${gk.id}:${actionKind.tag}`) !== undefined,
+        ...(alwaysAvailable ? {alwaysAvailable: true} : {}),
       }));
     });
 
@@ -16205,11 +16270,13 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         () => this.#impl.shareLinkInfos(() => this.#ownerProfile()));
   }
 
-  // The stored rules as they are, whether or not any can apply now (see AdminAutoApproval). What
-  // each connection could auto-approve is not read: that would ask every bound connection.
+  // The workspace's stored rules as they are, whether or not any can apply now (see
+  // AdminAutoApproval). What each connection could auto-approve is not read: that would ask every
+  // bound connection. Nor are the owner's rules for always-available connections, which are kept
+  // with their account (AdminUserView.listConnectedAccounts()).
   async listAutoApprovals(): Promise<AdminAutoApproval[]> {
     return this.#call("listAutoApprovals", {},
-        () => [...this.#impl.storage.autoApproveTags.list()].map(
+        () => this.#impl.workspaceAutoApprovals().map(
             ({gatekeeperId, actionKind, enabledBy}) => ({gatekeeperId, actionKind, enabledBy})));
   }
 

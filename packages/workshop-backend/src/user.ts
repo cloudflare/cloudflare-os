@@ -3,7 +3,7 @@ import type { BoundHookInfo, ChatReadState, ChatTimelineHead, OutputsSubscriber,
 import type { WorkspaceListing } from "./workspace-listing.js";
 import { ADMIN_ACCESS_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, type AdminUserView } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
-import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType } from "@gadgets/workshop-shared/gatekeeper";
+import { ActionDescription, ActionKind, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType } from "@gadgets/workshop-shared/gatekeeper";
 import { shouldAutoProvisionAccount, ambientGatekeeperMode } from "./provisioning-policy.js";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
@@ -2721,6 +2721,50 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // SingletonAccountStub view (see its definition for why the cast is needed).
     if (!record?.description.singleton) return null;
     return (record.account as unknown as SingletonAccountStub).getSingletonGatekeeperClass();
+  }
+
+  /**
+   * Let actions of `actionKind` on this user's connected account apply with no person, in every
+   * workspace the user owns (see ConnectedAccountRecord.autoApprovedActionKinds). The Overseer
+   * calls this for its owner only, for an always-available connection.
+   */
+  async setAccountAutoApproval(accountId: number, actionKind: ActionKind): Promise<void> {
+    let record = this.storage.connectedAccounts.get(accountId);
+    if (!record) throw new Error("No such account.");
+    let others = (record.autoApprovedActionKinds ?? []).filter(kind => kind.tag !== actionKind.tag);
+    this.storage.connectedAccounts.put({...record, autoApprovedActionKinds: [...others, actionKind]});
+  }
+
+  /** Undo setAccountAutoApproval() for the kind `tag` names. */
+  async removeAccountAutoApproval(accountId: number, tag: string): Promise<void> {
+    let record = this.storage.connectedAccounts.get(accountId);
+    if (!record?.autoApprovedActionKinds) return;
+    this.storage.connectedAccounts.put({
+      ...record,
+      autoApprovedActionKinds: record.autoApprovedActionKinds.filter(kind => kind.tag !== tag),
+    });
+  }
+
+  /** Every rule setAccountAutoApproval() has enabled, whether or not it applies now. */
+  async listAccountAutoApprovals(): Promise<{accountId: number, actionKind: ActionKind}[]> {
+    return Array.from(this.#connectedAccountRecords()).flatMap(record =>
+        (record.autoApprovedActionKinds ?? []).map(actionKind => ({accountId: record.id, actionKind})));
+  }
+
+  /**
+   * This user's profile if their rule applies an action of kind `tag` on their connected account
+   * with no person right now, else null: they enabled the rule, and the deployment admin has not
+   * suspended such rules (`AdminConfig.accountAutoApproval`). The applied action is attributed to
+   * the profile returned.
+   */
+  async accountAutoApproval(accountId: number, tag: string): Promise<AiChatAuthorInfo | null> {
+    let enabled = () => this.storage.connectedAccounts.get(accountId)?.autoApprovedActionKinds
+        ?.some(kind => kind.tag === tag) === true;
+    if (!enabled()) return null;
+    // Read from the AdminSettings object and not its KV mirror, which lags: a suspension must
+    // stop an action that was queued before it. Only a user who has a rule asks.
+    let config = await this.adminSettings.getByName("").committedAdminConfig();
+    return config.accountAutoApproval && enabled() ? this.storage.profile.get() : null;
   }
 
   /**
