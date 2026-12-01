@@ -5344,9 +5344,12 @@ export interface Overseer extends RpcTarget {
 
   /**
    * List the currently-enabled auto-approval rules: the workspace's, and the owner's rules for
-   * the workspace's always-available connections.
+   * the workspace's always-available connections, each of those marked `alwaysAvailable` (see
+   * `PreApprovableAction.alwaysAvailable`), since only the owner can remove one.
    */
-  listAutoApprovedActionKinds(): Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind }>>;
+  listAutoApprovedActionKinds(): Promise<Array<{
+    gatekeeperId: WorkpieceId; actionKind: ActionKind; alwaysAvailable?: true;
+  }>>;
 
   /**
    * List the auto-approvable action kinds offered by gatekeepers bound in this workspace, and by
