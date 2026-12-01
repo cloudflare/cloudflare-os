@@ -511,6 +511,14 @@ gadget bound to it. Nor does a call through a chat's `self`, whoever's turn kept
 keep one and be used by someone who could not hold the connection, and nothing tells who made the
 call. A spawned agent's calls still run, since its chat never holds the connection.
 
+**Turning it off.** A deployment admin turns the connection off for the whole deployment from the
+admin Gatekeepers panel, which lists it last: `setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled")`
+puts its id in `AdminConfig.disabledGatekeepers`, as for a vendor, and the change is recorded in
+the audit log like any setting. While it is off (`adminConnectionEnabled()`), `newAdminGatekeeper()`
+adds none, the connections workspaces hold open no session, agents are not offered it, and the
+picker leaves it out (`ServerConfig.adminConnectionEnabled`). The workspaces that hold one stay
+open to deployment admins only until it is removed.
+
 **What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
 carry `via: "gatekeeper"`, the owner as the admin, and a reason the Workshop writes, naming the
 workspace that holds the connection (`auditReason()`). Since the log is every admin's to read,
@@ -527,8 +535,7 @@ connection itself, and the
 confirmation says that collaborators who are not deployment admins can then open the workspace
 again, chats and gadget data that hold what it read included;
 one bound to no gadget, only to a chat, is removed only through the API
-(`GatekeeperClient.remove()`). There is no deployment-wide switch to turn it off: it is not a vendor, so the admin
-Gatekeepers panel does not list it. An admin demoted while admitted keeps that admission until
+(`GatekeeperClient.remove()`). An admin demoted while admitted keeps that admission until
 their next open, as a collaborator whose account lapses does: their live sessions block its reads
 meanwhile, and the workspace sends them no chat state in the background from then on. A view-only collaborator's static snapshots can show what a gadget stored, as for any connection.
 
