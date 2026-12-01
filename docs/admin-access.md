@@ -509,14 +509,18 @@ connection, no turn runs for such an initiator, new or resumed after a restart: 
 chat's history, the connection's reads included, on that initiator's model, and could drive a
 gadget bound to it. Nor does a call through a chat's `self`, whoever's turn kept it: a gadget can
 keep one and be used by someone who could not hold the connection, and nothing tells who made the
-call. A spawned agent's calls still run, since its chat never holds the connection.
+call. Such a call is refused before it is recorded, and calls queued before the workspace gained the
+connection are dropped, arguments and all, so none reaches the history a later turn would replay;
+a turn a call started is not given the connection either. A spawned agent's calls still run, since
+its chat never holds the connection.
 
 **Turning it off.** A deployment admin turns the connection off for the whole deployment from the
 admin Gatekeepers panel, which lists it last: `setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled")`
 puts its id in `AdminConfig.disabledGatekeepers`, as for a vendor, and the change is recorded in
 the audit log like any setting. While it is off (`adminConnectionEnabled()`), `newAdminGatekeeper()`
 adds none, the connections workspaces hold open no session, agents are not offered it, and the
-picker leaves it out (`ServerConfig.adminConnectionEnabled`). The workspaces that hold one stay
+picker leaves it out (`ServerConfig.adminConnectionEnabled`, which the picker reads again as it
+opens and the Admin page after the switch is saved). The workspaces that hold one stay
 open to deployment admins only until it is removed.
 
 **What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
