@@ -2326,8 +2326,13 @@ const SEND_IN_DOUBT_OTHER_ACCOUNT =
 
 /** Said of an approval Google did not tell in time which account is connected. */
 const IDENTITY_UNANSWERED =
-  "Google Drive did not say in time which account is connected, so nothing was changed. " +
+  "Google Drive did not say in time which account is connected, so nothing was sent this time. " +
   "Approving it again tries once more.";
+/** The same, of a write an earlier send of which may have landed. */
+const IDENTITY_UNANSWERED_IN_DOUBT =
+  "Google Drive did not say in time which account is connected, so nothing was sent this time. " +
+  "An earlier attempt at this may already have made the change; approving it again first " +
+  "checks for it.";
 
 /**
  * Where an exact-file binding keeps which editor its file is, if any, as its describe() last read
@@ -2640,7 +2645,9 @@ export class GoogleDriveGatekeeperImpl
         // the one before it, and one meanwhile cannot split the scope proof from the change. A
         // comment keeps the token it has: whether an earlier send of it landed is read by its
         // author, which Drive answers relative to whoever asks.
-        if (!settled && record?.action.kind === "renameFile") await this.#pinApprovalAccount();
+        if (!settled && record?.action.kind === "renameFile") {
+          await this.#pinApprovalAccount(actionId);
+        }
         this.#adoptOrphanedClaim(actionId);
         let [comment] = record ? commentEntries([{ id: actionId, ...record }]) : [];
         try {
@@ -2663,7 +2670,7 @@ export class GoogleDriveGatekeeperImpl
       // from the token the account stores now and may refresh it, as a token Google stopped
       // accepting before its recorded expiry needs: the fence then checks whatever answered.
       try {
-        let actor = await this.#pinApprovalAccount();
+        let actor = await this.#pinApprovalAccount(actionId);
         if (record.fence.generation !== actor.permissionId &&
             this.#attempts.get(actionId) !== undefined) {
           // The kit would fail it for good and say to submit again. An earlier send may have
@@ -2687,16 +2694,18 @@ export class GoogleDriveGatekeeperImpl
    * The Google account connected now, read from the token the account stores and refreshed if
    * Google no longer accepts it; the token that answered is the one the rest of the approval uses.
    * The read, the reload of the stored token it starts from included, has the approval's read
-   * deadline, as it holds the binding's decisions; past it, the approval fails having changed
-   * nothing. The caller clears `#approvalToken` when the approval ends.
+   * deadline, as it holds the binding's decisions; past it, approval `actionId` fails having sent
+   * nothing, saying so, and that an earlier send may have landed when one of it is in doubt. The
+   * caller clears `#approvalToken` when the approval ends.
    */
-  async #pinApprovalAccount(): Promise<DriveActor> {
+  async #pinApprovalAccount(actionId: number): Promise<DriveActor> {
     let verified: string | undefined;
     // The request's first token, asked with no options, is the stored one; a retry asks its own.
     let api = new DriveApi(async opts =>
       (verified = await this.#getAccessToken(opts ?? { reloadStored: true })));
     let actor = await readForApproval(signal => this.#identity(api, signal), error => {
-      throw new Error(IDENTITY_UNANSWERED, { cause: error });
+      throw new Error(this.#attempts.get(actionId) === undefined
+        ? IDENTITY_UNANSWERED : IDENTITY_UNANSWERED_IN_DOUBT, { cause: error });
     });
     this.#approvalToken = verified;
     return actor;

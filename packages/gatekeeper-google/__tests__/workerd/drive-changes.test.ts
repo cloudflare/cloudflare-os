@@ -2660,25 +2660,48 @@ describe("copies", () => {
   });
 
   // The identity read is the first thing a fenced approval asks of Drive, while it holds the
-  // binding's decisions: Google stalling it leaves the copy waiting, not every decision after it.
-  it("leaves a copy waiting when Google does not say in time which account is connected", async () => {
-    provider.files.set("report", report());
-    let drive = binding();
-    let queued = await drive.queued("copyFile", "report", { folderId: "elsewhere" });
-    let timeout = AbortSignal.timeout.bind(AbortSignal);
-    let shortened = vi.spyOn(AbortSignal, "timeout")
-      .mockImplementation(ms => timeout(ms === APPROVAL_READ_MAX_MS ? 50 : ms));
-    onTestFinished(() => shortened.mockRestore());
-    let identity = provider.hold("GET /drive/v3/about");
-    onTestFinished(identity.release);
+  // binding's decisions: Google stalling it leaves the copy waiting, not every decision after it,
+  // and says so without hiding what an earlier send of it may have done.
+  describe("once Google does not say in time which account is connected", () => {
+    const UNANSWERED =
+      "Google Drive did not say in time which account is connected, so nothing was sent this time. ";
 
-    expect(await drive.apply(queued.actionId)).toBe(
-      "Google Drive did not say in time which account is connected, so nothing was changed. " +
-      "Approving it again tries once more.");
-    expect(provider.writes).toEqual([]);
+    function stallIdentity() {
+      let timeout = AbortSignal.timeout.bind(AbortSignal);
+      let shortened = vi.spyOn(AbortSignal, "timeout")
+        .mockImplementation(ms => timeout(ms === APPROVAL_READ_MAX_MS ? 50 : ms));
+      onTestFinished(() => shortened.mockRestore());
+      let identity = provider.hold("GET /drive/v3/about");
+      onTestFinished(identity.release);
+    }
 
-    expect(await drive.apply(queued.actionId)).toBeNull();
-    expect(sent("POST /drive/v3/files/report/copy")).toHaveLength(1);
+    it("leaves a copy waiting, having sent nothing", async () => {
+      provider.files.set("report", report());
+      let drive = binding();
+      let queued = await drive.queued("copyFile", "report", { folderId: "elsewhere" });
+      stallIdentity();
+
+      expect(await drive.apply(queued.actionId)).toBe(`${UNANSWERED}Approving it again tries once more.`);
+      expect(provider.writes).toEqual([]);
+
+      expect(await drive.apply(queued.actionId)).toBeNull();
+      expect(sent("POST /drive/v3/files/report/copy")).toHaveLength(1);
+    });
+
+    it("says an earlier send of the copy may have made it", async () => {
+      provider.files.set("report", report());
+      let drive = binding();
+      let queued = await drive.queued("copyFile", "report", { folderId: "elsewhere" });
+      provider.nextWrite = "lost";
+      expect(await drive.apply(queued.actionId)).toBe(UNCONFIRMED_COPY);
+      stallIdentity();
+
+      expect(await drive.apply(queued.actionId)).toBe(`${UNANSWERED}An earlier attempt at this may ` +
+        "already have made the change; approving it again first checks for it.");
+
+      expect(await drive.apply(queued.actionId)).toBeNull();
+      expect(sent("POST /drive/v3/files/report/copy")).toHaveLength(1);
+    });
   });
 
   it("reads a waiting copy as the file it is a copy of", async () => {
