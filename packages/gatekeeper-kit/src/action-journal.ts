@@ -153,7 +153,11 @@ export class ActionJournal<A> {
   readonly #appliedIdsKey: string;
   readonly #upgradeRecord?: (raw: unknown) => A | undefined;
   readonly #maxPending: number;
-  /** The actions this activation staged that are staged still: the submissions it is carrying. */
+  /**
+   * The actions this activation staged. One is forgotten only with its record: a write that takes
+   * a record out of `staged` can be rolled back with the transaction it ran in, and the record is
+   * then staged again, by this activation still.
+   */
   readonly #stagedHere: Set<number>;
 
   /**
@@ -280,7 +284,6 @@ export class ActionJournal<A> {
         ...(options.outcome === "unknown" ? { outcome: "unknown" } as const : {}),
         ...(record.fence ? { fence: record.fence } : {}),
       });
-      this.#stagedHere.delete(id);
     }
   }
 
@@ -317,7 +320,6 @@ export class ActionJournal<A> {
       ...(record.fence ? { fence: record.fence } : {}),
     });
     this.#kv.delete(this.#pendingKey(id));
-    this.#stagedHere.delete(id);
   }
 
   /**
@@ -561,7 +563,6 @@ export class ActionJournal<A> {
         action: record.action,
         ...(record.fence ? { fence: record.fence } : {}),
       });
-      this.#stagedHere.delete(id);
     }
   }
 
