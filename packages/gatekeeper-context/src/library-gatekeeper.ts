@@ -7,10 +7,10 @@ import { RpcStub } from "capnweb";
 import { validateRpc, skipRpcValidation } from "capnweb-validate";
 import type {
   VendorDescription, AccountDescription, AgentCatalog, AgentMemory, AgentMemoryProposal,
-  AppUiContext, GatekeeperUser, GatekeeperUiFrame, ApprovalQueue, ObservationAuthorizer,
+  AppUiContext, GatekeeperUser, GatekeeperUiFrame, ApprovalQueue,
   GatekeeperConnectCallback, GatekeeperConnectOptions, SupportedResource,
   Gatekeeper, GatekeeperUserVerifier, GitCache, ResourceDescription, ActionKind,
-  SlashCommandDescriptor, SlashCommandProvider, SlashCommandResult,
+  SlashCommandAuthorizer, SlashCommandDescriptor, SlashCommandProvider, SlashCommandResult,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   AGENT_MEMORY_MAX_ENTRIES, AGENT_MEMORY_MAX_ENTRY_LENGTH, AGENT_MEMORY_MAX_KEY_LENGTH,
@@ -50,7 +50,7 @@ const COLLECTION_SKILL_FANOUT = 8;
 
 // What a session is opened over: its caller's capability to authorize reads and to submit
 // actions. An agent's approval queue is one, and so is the authorizer a slash command is given.
-type SessionQueue = NativeRpcStub<ObservationAuthorizer & Pick<ApprovalQueue, "submitAction">>;
+type SessionQueue = NativeRpcStub<SlashCommandAuthorizer>;
 
 class ContextSlashCommandProvider extends NativeRpcTarget
     implements SlashCommandProvider {
