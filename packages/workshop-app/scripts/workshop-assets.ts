@@ -1,8 +1,8 @@
-// Puts this app's build beside the old app's, in one directory a backend that serves the Workshop's
-// pages itself can serve both from (`build:workshop-assets` in vite.config.ts):
+// Puts this app's build beside the old app's, in one directory a router can serve both from, picking
+// the page by cookie (`build:workshop-assets` in vite.config.ts; a preview's router serves it):
 //
 //   dist-workshop/            the old app's build (`workshop-frontend/dist`), whole
-//   dist-workshop/next.html   this app's page, which the backend sends for the `cfos-ui=next` cookie
+//   dist-workshop/next.html   this app's page, which the router sends for the `cfos-ui=next` cookie
 //   dist-workshop/next-assets this app's chunks (`build.assetsDir`)
 //
 // What else this app's build holds at its root is the old app's too (`pdfjs/`, which must match,

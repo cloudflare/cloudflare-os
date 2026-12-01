@@ -69,6 +69,43 @@ async function answerVersion(req: Request, env: Env, assets: Fetcher): Promise<R
       { headers: { "Cache-Control": "no-store" } });
 }
 
+/**
+ * The cookie that asks for the new Workshop UI's page; copies of UI_VARIANT_COOKIE and
+ * NEXT_UI_VARIANT in workshop-shared/src/feature-flags.ts.
+ */
+const NEXT_UI_COOKIE = "cfos-ui=next";
+
+/**
+ * The new UI's page among the assets, where they hold both UIs (workshop-app's
+ * `build:workshop-assets`). `html_handling` redirects `/next.html` to `/next`, so this asks for
+ * `/next` directly. Assets holding only the old UI answer it with their SPA fallback, the old page.
+ */
+const NEXT_UI_PAGE = "/next";
+
+/**
+ * Serves `req` from the assets. A page (a GET or HEAD for HTML at a path with no file extension)
+ * is the new UI's when the request carries NEXT_UI_COOKIE. Both UIs read the same API, which
+ * authorizes on its own, so a hand-set cookie only changes which page is drawn. Pages reach this
+ * only where the assets run the worker first for every path (a preview: see applyRouter in
+ * scripts/preview/staging-config.ts); elsewhere the assets answer them before the worker runs.
+ */
+async function serveAssets(req: Request, assets: Fetcher): Promise<Response> {
+  if (!isPageRequest(req)) return assets.fetch(req);
+  const cookies = req.headers.get("Cookie") ?? "";
+  const response = cookies.split(";").some((cookie) => cookie.trim() === NEXT_UI_COOKIE)
+    ? await assets.fetch(new Request(new URL(NEXT_UI_PAGE, req.url), req))
+    : await assets.fetch(req);
+  const varied = new Response(response.body, response);
+  varied.headers.append("Vary", "Cookie");
+  return varied;
+}
+
+function isPageRequest(req: Request): boolean {
+  if (req.method !== "GET" && req.method !== "HEAD") return false;
+  if (!req.headers.get("Accept")?.includes("text/html")) return false;
+  return !(new URL(req.url).pathname.split("/").pop() ?? "").includes(".");
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -97,7 +134,7 @@ export default {
     // callbacks.
 
     if (env.ASSETS) {
-      return env.ASSETS.fetch(req);
+      return serveAssets(req, env.ASSETS);
     }
 
     // Dev only: with no assets binding here, everything else goes to the backend.

@@ -436,7 +436,12 @@ function applyRouter(config: StagingConfig, { gatekeepers }: PreviewContext): vo
   // reached through it. See routerPreviewUrl.
   config.workers_dev = true;
   config.preview_urls = true;
-  if (config.assets) config.assets.directory = "../workshop-app/dist";
+  // Both UIs, with the worker first for every path, so the router picks the page by the cookie
+  // the `workshop-app` UI flag sets and clears (serveAssets in packages/router/src/index.ts).
+  if (config.assets) {
+    config.assets.directory = "../workshop-app/dist-workshop";
+    config.assets.run_worker_first = ["/*"];
+  }
   config.services = [
     { binding: "WORKSHOP_BACKEND", service: "workshop-backend" },
     ...routerGatekeeperServices(gatekeepers),

@@ -3,8 +3,8 @@ import { NEXT_UI_VARIANT, UI_VARIANT_COOKIE } from '@gadgets/workshop-shared/fea
 import { useUiFeatureFlag } from '../../FeatureFlagsContext'
 
 const NEXT_UI_COOKIE = `${UI_VARIANT_COOKIE}=${NEXT_UI_VARIANT}`
-// Set once this tab has asked for the new UI, so a host that cannot serve it (`pnpm dev-client`, a
-// router-served instance) reloads at most once rather than forever.
+// Set once this tab has asked for the new UI, so a host that cannot serve it (`pnpm dev-client`, an
+// instance whose router serves only this UI) reloads at most once rather than forever.
 const SWITCHED_KEY = 'cfos-ui-switched'
 const YEAR_IN_SECONDS = 365 * 24 * 60 * 60
 

@@ -7,8 +7,7 @@ const NEXT_UI_COOKIE = `${UI_VARIANT_COOKIE}=${NEXT_UI_VARIANT}`
 /**
  * Whether this page was served for the cookie that asks for the new UI to a user the
  * `workshop-app` flag has been read as off for. Never on a failed read (`read` is still false, or
- * still what an earlier read said), and never without the cookie, as on a preview, which serves
- * this app to everyone.
+ * still what an earlier read said), and never without the cookie.
  */
 export const classicUiFallbackNeeded = ({ flags, read }: Pick<FeatureFlagsState, 'flags' | 'read'>, cookies: string) =>
   read && !flags['workshop-app'] && cookies.split(';').some((cookie) => cookie.trim() === NEXT_UI_COOKIE)

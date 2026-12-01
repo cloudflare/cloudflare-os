@@ -12,7 +12,7 @@ export const UI_FEATURE_FLAGS = [
 ] as const satisfies readonly UiFeatureFlagDefinition[];
 
 /**
- * The cookie that asks a backend serving the Workshop's pages itself for the new UI's page. A hint
+ * The cookie that asks a router serving both Workshop UIs (a preview) for the new UI's page. A hint
  * for which page to send, not a permission: the old UI sets it once the `workshop-app` flag is on,
  * and the new UI clears it once the flag has been read as off.
  */
