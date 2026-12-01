@@ -751,13 +751,14 @@ async function uploadConverted(
     logFields: made => ({ fileId: made.id }),
   });
   if (made.mimeType !== mimeType) {
-    // The file Drive made stays, as any upload a rejection leaves does; nothing approves this again.
+    // The file Drive made stays, as any upload a rejection leaves does, so the outcome is recorded
+    // as unknown, which nothing approves again, and its marker stays as any unknown outcome's does
+    // until the user rejects it.
     logger.warn("Google Drive did not confirm a converted upload's type", {
       event: "drive.uploads.type.mismatch", actionId: id, actionKind: "uploadConverted",
       fileId: made.id, outcome: "failed",
     });
-    host.attempts.delete(id);
-    throw new ActionApplyError(NOT_CONVERTED);
+    throw new ActionOutcomeUnknownError(NOT_CONVERTED);
   }
   // Before the action set retires the record, so that `pending:<n>` never names nothing between.
   host.madeFiles.put(id, made.id);

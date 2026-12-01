@@ -887,8 +887,10 @@ describe("Drive converted upload sends", () => {
       ({ id: (await sent.upload(...args))!.id, ...type }));
     let id = await sent.submit("uploadConverted", await sent.converted("docx"));
     expect(await sent.apply(id)).toBe(NOT_CONVERTED);
-    expect(sent.journal.get(id)?.state).toBe("failed");
+    expect(sent.journal.get(id)).toMatchObject({ state: "failed", outcome: "unknown" });
     expect(sent.made.size).toBe(0);
+    // Its marker stays, as any unknown outcome's does, until the user rejects it.
+    expect(sent.attempts.has(id)).toBe(true);
 
     // The same when a look finds it after a lost answer, which is never sent again.
     let found = harness();
@@ -897,9 +899,30 @@ describe("Drive converted upload sends", () => {
     expect(await found.apply(again)).toBe(UNCONFIRMED_CONVERTED);
     found.api.findByToken.mockResolvedValue({ id: "N1", ...type });
     expect(await found.apply(again)).toBe(NOT_CONVERTED);
-    expect(found.journal.get(again)?.state).toBe("failed");
+    expect(found.journal.get(again)).toMatchObject({ state: "failed", outcome: "unknown" });
     expect(found.made.size).toBe(0);
+    expect(found.attempts.has(again)).toBe(true);
     expect(found.api.upload).toHaveBeenCalledTimes(1);
+  });
+
+  // A claim the failure's record never replaced is handed back as undecided by the next approval
+  // (GoogleDriveGatekeeper's #adoptOrphanedClaim()), so the marker must still say a file was made.
+  it("looks again for a converted upload of another type whose failure was not recorded, sending nothing more", async () => {
+    let { api, journal, submit, apply, converted, upload } = harness();
+    api.upload.mockImplementationOnce(async (...args) => ({ id: (await upload(...args))!.id, mimeType: DOCX }));
+    api.findByToken.mockResolvedValue({ id: "N1", mimeType: DOCX });
+    let id = await submit("uploadConverted", await converted("docx"));
+    let markFailed = vi.spyOn(journal, "markFailed").mockImplementationOnce(() => {
+      throw new Error("storage write failed");
+    });
+    expect(await apply(id)).toBe("storage write failed");
+    markFailed.mockRestore();
+    expect(journal.get(id)?.state).toBe("claimed");
+
+    journal.restorePending(id);
+    expect(await apply(id)).toBe(NOT_CONVERTED);
+    expect(api.findByToken).toHaveBeenCalledTimes(1);
+    expect(api.upload).toHaveBeenCalledTimes(1);
   });
 
   // An approval holds the binding's decisions until it settles, so none of its reads waits on

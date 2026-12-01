@@ -119,7 +119,7 @@ export type DriveListOptions = {
   directParentId?: string;
   /**
    * Result order. Defaults to most recently modified first. A session that can write lists the
-   * copies waiting to go into a folder after the ordered results, on the last page.
+   * copies and uploads waiting to go into a folder after the ordered results, on the last page.
    */
   order?: DriveOrder;
 };
