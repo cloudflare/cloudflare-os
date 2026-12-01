@@ -8,7 +8,7 @@ const AUXILIARY_REQUEST = z.object({
   messages: z.tuple([z.object({ role: z.literal("user"), content: z.string() })]),
 });
 
-type AuxiliaryRequestKind = "thread-title" | "gadget-title" | "binding-name";
+type AuxiliaryRequestKind = "thread-title" | "gadget-title" | "binding-name" | "memory-capture";
 type AuxiliaryCompletion = {
   kind: AuxiliaryRequestKind;
   promptPrefix: string;
@@ -31,6 +31,12 @@ const AUXILIARY_COMPLETIONS: AuxiliaryCompletion[] = [
     kind: "binding-name",
     promptPrefix: "Choose a short, meaningful JavaScript identifier in ALL_CAPS_WITH_UNDERSCORES",
     response: "TEST_BINDING",
+  },
+  {
+    // A capture pass over the person's messages (see captureAgentMemory): nothing worth saving.
+    kind: "memory-capture",
+    promptPrefix: "Find lasting facts about the user in their messages below",
+    response: "[]",
   },
 ];
 

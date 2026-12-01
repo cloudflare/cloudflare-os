@@ -120,7 +120,10 @@ import { recordAnalytics } from "./analytics";
 import { reportIssue } from "@gadgets/observability/error-reporting";
 import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from "./analytics";
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
-import { normalizeAgentCatalog, normalizeAgentMemory, type AgentMemoryMessage } from "./agent-catalog";
+import {
+  formatMemoryCapturePrompt, MEMORY_CAPTURE_EVERY_USER_MESSAGES, MEMORY_CAPTURE_MAX_MESSAGE_LENGTH,
+  normalizeAgentCatalog, normalizeAgentMemory, parseMemoryCapture, type AgentMemoryMessage,
+} from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
@@ -480,8 +483,11 @@ type CatalogGatekeeperFacet =
 // readAgentMemory and proposeAgentMemory are optional on Gatekeeper too. A gatekeeper whose
 // catalog reports a `memoryRevision` implements both, and is viewed through the same kind of
 // derived shape.
-type MemoryGatekeeperFacet = Fetcher<Gatekeeper<any> &
-    Required<Pick<Gatekeeper<any>, "readAgentMemory" | "proposeAgentMemory">>>;
+type MemoryGatekeeperFacet = Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>,
+    "getAgentCatalog" | "readAgentMemory" | "proposeAgentMemory">>>;
+
+// How long a capture pass waits for the quick model (see OverseerImpl.captureAgentMemory).
+const MEMORY_CAPTURE_TIMEOUT_MS = 30_000;
 
 function defaultBlueprintBindingTitle(record: GatekeeperRecord, bindingName?: string): string {
   return record.resourceTitle || bindingName || "Connection";
@@ -9554,8 +9560,16 @@ class OverseerImpl implements AgentHooks {
         controller.signal.throwIfAborted();
 
         await this.#migrateChatAttachments(chatId);
-        lastRequest = await runAgent(
-            this, chosenModel, chatId, aiModel.profile, controller.signal, initiator, aiModel.config);
+        // Capture runs beside the turn and is over before the turn is: the action it submits is
+        // allowed only while the turn's record exists (see ownerPrivateRefusal).
+        let capture = this.captureAgentMemory(
+            chatId, aiModel.profile, initiator, byokRouting, controller.signal);
+        try {
+          lastRequest = await runAgent(this, chosenModel, chatId, aiModel.profile,
+              controller.signal, initiator, aiModel.config);
+        } finally {
+          await capture;
+        }
         finished = true;
         turnLogger.debug("agent run finished", {
           event: "agent.run.finished", outcome: "ok",
@@ -10491,7 +10505,21 @@ class OverseerImpl implements AgentHooks {
     let record = target === undefined ? undefined : this.storage.gatekeepers.get(target);
     let append = (memory: AgentMemoryMessage) => {
       let sequence = this.nextChatSequencePeek(chatId);
+      // Capture reads the chat's newest "memory" message, and begins at the prompt that the
+      // first one was loaded for: the chat's words from before it had a memory stay unread.
+      let context = this.getChatAgentContext(chatId);
+      let through = context.memoryCapture?.through;
+      if (through === undefined) {
+        through = sequence - 1;
+        for (let row of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
+          if (isTurnPrompt(row)) {
+            through = row.sequence - 1;
+            break;
+          }
+        }
+      }
       this.addChatMessages(chatId, author, [memory]);
+      this.storage.chatContext.put({...context, memoryCapture: {memory: sequence, through}});
       return {...memory, sequence};
     };
 
@@ -10543,6 +10571,109 @@ class OverseerImpl implements AgentHooks {
       if (entries.length > 0) this.markOwnerPrivate(chatId);
       return message;
     });
+  }
+
+  // Automatic capture. Once a person has written MEMORY_CAPTURE_EVERY_USER_MESSAGES messages
+  // since the last pass, a turn that person started asks their quick model whether those
+  // messages state a lasting fact, and hands what it finds to the memory's gatekeeper, which
+  // submits one action. A pass reads only rows the person wrote, and for what the memory already
+  // holds, the entries the chat was last given: it never reads the memory. Its request is routed
+  // as the turn's are and added to the chat's totals, unlike a title's.
+  //
+  // Runs beside the turn, and the turn waits for it, so the action lands while the turn's record
+  // still allows it. Never rejects. A pass that fails is logged and leaves `through` where it
+  // was, so the next turn reads the same messages again.
+  async captureAgentMemory(chatId: number, author: AiChatAuthorInfo, initiator: AiChatAuthorInfo,
+                           userGateway: UserGatewayRouting | undefined, signal: AbortSignal)
+      : Promise<void> {
+    try {
+      let context = this.getChatAgentContext(chatId);
+      let place = context.memoryCapture;
+      let shown = place && this.storage.chats.get(chatKey(chatId, place.memory));
+      if (place === undefined || shown?.type !== "memory" || shown.revision === undefined) return;
+      let target = context.bindings?.[shown.bindingName];
+      let record = target === undefined ? undefined : this.storage.gatekeepers.get(target);
+      if (record?.creationSpec?.type !== "ambient" || !this.gatekeeperUsable(record.id)) return;
+
+      // Who may add to the memory is who may be given it, which leaves out a turn a callback
+      // started. A `/compact` turn answers no message.
+      let caller: GatekeeperCaller = {from: "agent", chatId};
+      await this.getSharingManager();
+      if (this.ownerPrivateRefusal(caller, "action") !== undefined || isCompactionTurn(
+          this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true}))) {
+        return;
+      }
+
+      // The person's own words: no slash command's expansion, and nobody else's message.
+      let messages: string[] = [];
+      let through = place.through;
+      for (let row of this.storage.chats.list({
+        prefix: chatKeyPrefix(chatId), start: chatKey(chatId, place.through + 1),
+      })) {
+        if (row.type === "message" && row.author.type === "user" &&
+            row.author.id === initiator.id && row.generatedBySlashCommandSequence === undefined &&
+            row.message.trim() !== "") {
+          messages.push(row.message.slice(0, MEMORY_CAPTURE_MAX_MESSAGE_LENGTH));
+          through = row.sequence;
+          if (messages.length === MEMORY_CAPTURE_EVERY_USER_MESSAGES) break;
+        }
+      }
+      if (messages.length < MEMORY_CAPTURE_EVERY_USER_MESSAGES) return;
+
+      // The memory may have been turned off since the chat was last given it.
+      let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
+      if ((await facet.getAgentCatalog())?.memoryRevision === undefined) return;
+      let quick = await this.#getNamingQuickModel();
+      if (!quick) return;
+
+      let model = getModel(this.env, quick.config, quick.initiator, {
+        userGateway,
+        metadata: {source: "memory-capture", gadgetId: this.ctx.id.toString(), chatId},
+      });
+      let response = await completeText(model, {
+        prompt: formatMemoryCapturePrompt(messages, shown.entries),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(MEMORY_CAPTURE_TIMEOUT_MS)]),
+        // Counted as a step's request is (see addChatMessages), except in the figures that
+        // describe the agent's own prompt.
+        onUsage: usage => {
+          let meta = this.storage.chatMeta.get(chatId);
+          if (!meta) return;
+          meta.promptTokens =
+              (meta.promptTokens ?? 0) + usage.input + usage.cacheRead + usage.cacheWrite;
+          meta.cacheReadTokens = (meta.cacheReadTokens ?? 0) + usage.cacheRead;
+          meta.cacheWriteTokens = (meta.cacheWriteTokens ?? 0) + usage.cacheWrite;
+          this.storage.chatMeta.put(meta);
+          this.#addRequestCost(chatId, usage, model.lastResponse?.aiGatewayLogId,
+              model.aiGatewayLogRoute, true);
+        },
+      });
+
+      let proposals = parseMemoryCapture(response, messages);
+      if (proposals.length > 0) {
+        let queue = new MemoryCaptureQueue(this, record.id, caller);
+        await facet.proposeAgentMemory(queue, proposals);
+        // Each action waits for the agent's next step to write it into the chat (see
+        // #associateAction). What no step has taken yet is written here, so that it lands in
+        // this turn even if the agent takes no further step.
+        let waiting = this.#capturedActions.get(chatId);
+        let unwritten = queue.actionIds.filter(id => waiting?.actions.includes(id));
+        if (waiting) waiting.actions = waiting.actions.filter(id => !unwritten.includes(id));
+        this.addChatMessages(
+            chatId, author, unwritten.map(actionId => ({type: "action", actionId})));
+      }
+
+      let latest = this.getChatAgentContext(chatId);
+      if (latest.memoryCapture && this.storage.chatMeta.get(chatId)) {
+        this.storage.chatContext.put(
+            {...latest, memoryCapture: {...latest.memoryCapture, through}});
+      }
+    } catch (error) {
+      // A stopped turn stops its capture, which is no failure.
+      if (signal.aborted) return;
+      this.logger.warn("memory capture failed", {
+        event: "chat.memory.capture.failed", chatId, error,
+      });
+    }
   }
 
   async listSlashCommands(): Promise<SlashCommandChoice[]> {
@@ -17275,6 +17406,18 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
   getChatToken(): string {
     // Every chat spawnAgent() creates has one.
     return this.impl.getChatMetaOrThrow(this.agent.chatId).chatToken!;
+  }
+}
+
+// The queue a capture pass hands the memory's gatekeeper (see OverseerImpl.captureAgentMemory),
+// which keeps the actions submitted through it for the pass to write into the chat.
+@validateRpc()
+class MemoryCaptureQueue extends ApprovalQueueImpl {
+  readonly actionIds: number[] = [];
+
+  override async submitAction(action: number, description: ActionDescription): Promise<void> {
+    this.actionIds.push(
+        await this.impl.submitAction(this.gatekeeperId, action, description, this.caller));
   }
 }
 

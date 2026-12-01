@@ -87,6 +87,8 @@ export async function completeText(handle: ModelHandle, args: {
    * cache write.
    */
   cache?: boolean;
+  /** Receives the usage the provider reported, for a caller that accounts for the request. */
+  onUsage?: (usage: Usage) => void;
 }): Promise<string> {
   const messages: Message[] = args.messages ??
       [{ role: "user", content: args.prompt ?? "", timestamp: Date.now() }];
@@ -107,6 +109,7 @@ export async function completeText(handle: ModelHandle, args: {
     const errorMessage = message.errorMessage ?? "The model request failed.";
     throw new AgentTurnError(errorMessage, httpStatusFromError(errorMessage, handle.lastResponse));
   }
+  args.onUsage?.(message.usage);
   return message.content
       .filter(block => block.type === "text")
       .map(block => block.text)
