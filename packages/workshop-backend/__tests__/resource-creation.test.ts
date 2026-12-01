@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getResourceTypeId, type Gatekeeper, type SupportedResource, type VendorDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -9,6 +9,7 @@ import { UserDurableObject } from "../src/user";
 import { AdminSettings } from "../src/admin-settings";
 import type { AdminSettingActor } from "../src/admin-access";
 import type { AdminConfig } from "../src/storage-schema/admin-settings-storage";
+import { ADMIN_CONFIG_KEY } from "../src/storage-schema/blueprints-kv";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -28,6 +29,12 @@ const CREATION: SupportedResource = {
 const ACTOR: AdminSettingActor =
     { admin: "admin", sessionId: "session", via: "cli", method: "setResourceEnabled" };
 let counter = 0;
+
+// The admin connection's row, which the admin's gatekeeper list ends with.
+const ADMIN_CONNECTION_ROW = {
+  vendorId: "deployment-admin", displayName: "Deployment admin (read-only Admin API)",
+  autoProvisions: false, enabled: true, resources: [],
+};
 
 function fixture(resources: SupportedResource[] = [CREATION], config: Partial<AdminConfig> = {}) {
   const description: VendorDescription = {
@@ -152,12 +159,32 @@ describe("independent creation and connection discovery", () => {
       vendorId: "example", resources: [
         { urlPattern: EXISTING.urlPattern }, { urlPattern: CREATION.urlPattern },
       ],
-    }]);
+    }, ADMIN_CONNECTION_ROW]);
     expect(view.resourceVendors[0]).toHaveProperty("resources.length", 2);
   });
 });
 
+describe("the admin connection's switch", () => {
+  it("is listed with the gatekeepers, last, and turns the connection off and on under its id", async () => {
+    const { inAdmin } = fixture([EXISTING]);
+    const row = async () => (await inAdmin(admin => admin.getSettings("admin"))).resourceVendors.at(-1);
+    expect(await row()).toEqual(ADMIN_CONNECTION_ROW);
+
+    await inAdmin(admin => admin.setGatekeeperMode("deployment-admin", "disabled", ACTOR));
+    expect(await row()).toEqual({ ...ADMIN_CONNECTION_ROW, enabled: false });
+    await expect(inAdmin(admin => admin.setGatekeeperMode("deployment-admin", "optional", ACTOR)))
+      .rejects.toThrow("use 'enabled' or 'disabled'");
+
+    await inAdmin(admin => admin.setGatekeeperMode("deployment-admin", "enabled", ACTOR));
+    expect(await row()).toEqual(ADMIN_CONNECTION_ROW);
+  });
+});
+
 describe("agent resource discovery", () => {
+  // The admin config the deployment holds, which a test changes.
+  let adminConfig: object = {};
+  afterEach(() => { adminConfig = {}; });
+
   async function withDiscovery(resources: SupportedResource[], run: (impl: any) => Promise<void>) {
     const stub = env.TEST_OVERSEER.getByName(`resource-discovery-${++counter}`);
     await runInDurableObject(stub, async instance => {
@@ -167,6 +194,10 @@ describe("agent resource discovery", () => {
         listGatekeeperVendors: async () => [{ id: "example", supportedResources: resources,
           description: { displayName: "Example" } }],
       }) };
+      // The pool binds no BLUEPRINTS namespace: `adminConfig` is the admin config it would hold.
+      impl.env = { ...impl.env, BLUEPRINTS: {
+        get: async (key: string) => key === ADMIN_CONFIG_KEY ? JSON.stringify(adminConfig) : null,
+      } };
       await run(impl);
     });
   }
@@ -299,6 +330,22 @@ describe("agent resource discovery", () => {
     });
   });
 
+  it("offers no admin connection while the deployment has it turned off", async () => {
+    await withDiscovery([EXISTING], async impl => {
+      impl.ownerProfileId = "deployment-admin@example.test";
+      expect(await impl.listConnectableVendors(1)).toHaveLength(2);
+
+      adminConfig = { disabledGatekeepers: ["deployment-admin"] };
+      expect(await impl.listConnectableVendors(1)).toEqual([{ id: "example", displayName: "Example" }]);
+      expect(await impl.listConnectableResources(1, "deployment-admin"))
+        .toBe('Unknown vendor "deployment-admin". Available vendors: example, agent-spawner.');
+      expect(await impl.requestConnection(1, { vendorId: "deployment-admin", bindingName: "ADMIN",
+        reason: "Audit" })).toMatchObject({
+        requested: false, message: expect.stringContaining('unknown vendor "deployment-admin"'),
+      });
+    });
+  });
+
   it("offers no admin connection to a turn that could not hold it", async () => {
     await withDiscovery([EXISTING], async impl => {
       impl.ownerProfileId = "deployment-admin@example.test";
@@ -367,13 +414,14 @@ describe("stable resource type IDs", () => {
     const before = await inAdmin(admin => admin.getSettings("admin"));
     expect(before.resourceVendors).toMatchObject([{
       resources: [{ resourceTypeId: "environment", enabled: false }, { urlPattern: retired, enabled: false }],
-    }]);
+    }, ADMIN_CONNECTION_ROW]);
     await inAdmin(admin => admin.setResourceEnabled("example", "environment", true, ACTOR));
     expect((await inAdmin(admin => admin.getSettings("admin"))).resourceVendors)
       .toMatchObject([{ resources: [{ resourceTypeId: "environment", enabled: false },
-        { urlPattern: retired, enabled: false }] }]);
+        { urlPattern: retired, enabled: false }] }, ADMIN_CONNECTION_ROW]);
     await inAdmin(admin => admin.setResourceEnabled("example", retired, true, ACTOR));
     expect((await inAdmin(admin => admin.getSettings("admin"))).resourceVendors)
-      .toMatchObject([{ resources: [{ resourceTypeId: "environment", enabled: true }] }]);
+      .toMatchObject([{ resources: [{ resourceTypeId: "environment", enabled: true }] },
+        ADMIN_CONNECTION_ROW]);
   });
 });

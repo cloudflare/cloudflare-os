@@ -15,6 +15,7 @@ import type {
 } from "@gadgets/workshop-shared/api";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
+import { ADMIN_CONFIG_KEY } from "../src/storage-schema/blueprints-kv.js";
 // Load the whole backend (the pool's `main`) up front, so its slow load does not count against the
 // first test's timeout.
 import "./test-worker.js";
@@ -165,9 +166,15 @@ describe("a connection made in a member's session", () => {
 });
 
 describe("the admin connection", () => {
-  // The pool's ADMINS names neither member, so each case says who is a deployment admin.
+  // The pool's ADMINS names neither member, so each case says who is a deployment admin. It binds
+  // no BLUEPRINTS namespace either, where the admin config's mirror lives: `config` is what it holds.
   function admins(impl: any, ...profileIds: string[]): void {
-    impl.env = { ...impl.env, ADMINS: profileIds };
+    deployment(impl, profileIds, {});
+  }
+  function deployment(impl: any, profileIds: string[], config: object): void {
+    impl.env = { ...impl.env, ADMINS: profileIds, BLUEPRINTS: {
+      get: async (key: string) => key === ADMIN_CONFIG_KEY ? JSON.stringify(config) : null,
+    } };
   }
   const ONLY_ADMIN_OWNER =
       "Only a workspace owner who is a deployment admin can add the admin connection.";
@@ -184,6 +191,15 @@ describe("the admin connection", () => {
       withClient(OWNER_USER_ID, async (impl, client) => {
     admins(impl, COLLABORATOR.id);
     await expect(client.newAdminGatekeeper()).rejects.toThrow(ONLY_ADMIN_OWNER);
+
+    expect([...impl.storage.gatekeepers.list()]).toEqual([]);
+  }));
+
+  it("is refused while the deployment has the admin connection turned off", () =>
+      withClient(OWNER_USER_ID, async (impl, client) => {
+    deployment(impl, [OWNER.id], { disabledGatekeepers: ["deployment-admin"] });
+    await expect(client.newAdminGatekeeper())
+        .rejects.toThrow("The admin connection is turned off for this deployment.");
 
     expect([...impl.storage.gatekeepers.list()]).toEqual([]);
   }));

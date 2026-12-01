@@ -3,7 +3,8 @@
 // over a recording Admin API and a deployment env whose ADMINS a test can change; the facet's own
 // session runs on the real AdminApiImpl.
 
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { ADMIN_CONFIG_KEY } from "../src/storage-schema/blueprints-kv.js";
 import { env, RpcStub, RpcTarget } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
@@ -26,6 +27,18 @@ declare module "cloudflare:workers" {
 
 /** The pool's one deployment admin (ADMINS in vitest.config.ts). */
 const ADMIN = "deployment-admin@example.test";
+
+// The pool binds no BLUEPRINTS namespace, where the admin config's mirror lives (readAdminConfig()),
+// so the suite gives the Worker's env one. The facets read it, since they share that env; it holds
+// `adminConfig`, which a test changes to turn the admin connection off.
+let adminConfig: object = {};
+beforeAll(() => {
+  (env as unknown as Record<string, unknown>).BLUEPRINTS = {
+    get: async (key: string) => key === ADMIN_CONFIG_KEY ? JSON.stringify(adminConfig) : null,
+  };
+});
+afterEach(() => { adminConfig = {}; });
+afterAll(() => { delete (env as unknown as Record<string, unknown>).BLUEPRINTS; });
 /** The workspace holding the connection, as its facet's props name it. */
 const WORKSPACE = "f".repeat(64);
 const VIEW_EXPIRED = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired).message;
@@ -429,6 +442,18 @@ describe("the facet", () => {
     expect(page).toHaveProperty("users");
     expect(queue.observations.map((observation: ObservationDescription) => observation.title))
         .toEqual(["List users"]);
+  }));
+
+  it("opens no session while the deployment has the admin connection turned off", () =>
+      withFacet(async facet => {
+    let queue = new Queue();
+    adminConfig = {disabledGatekeepers: ["deployment-admin"]};
+    expect((await rejection(facet.startSession(new RpcStub(queue)))).message)
+        .toBe("The admin connection is turned off for this deployment.");
+
+    adminConfig = {};
+    using session = await facet.startSession(new RpcStub(queue));
+    expect(await session.listUsers({limit: 1})).toHaveProperty("users");
   }));
 
   it("refuses every read of a session whose owner is no deployment admin", () =>

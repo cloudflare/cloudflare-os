@@ -3668,6 +3668,12 @@ export type ServerConfig = {
    * AdminApi.setSnapshotSharingEnabled). When false the share UI offers only live use.
    */
   snapshotSharingEnabled: boolean;
+  /**
+   * Whether the admin connection is on for this deployment (admin-configurable under
+   * ADMIN_CONNECTION_ID, default true). When false none can be added, the ones workspaces hold
+   * open no session, and the connection picker leaves it out.
+   */
+  adminConnectionEnabled: boolean;
 
   /**
    * Site name shown next to the top-bar logo (admin-configurable). Empty falls back to
@@ -4970,7 +4976,10 @@ export type AgentSpawnerInfo = {
 /**
  * The `vendorId` with which the agent's requestConnection asks the user to add the admin
  * connection (see Overseer.newAdminGatekeeper()), offered while the workspace's owner is a
- * deployment admin. Like AGENT_SPAWNER_CONNECTION_ID, no vendor can have it.
+ * deployment admin. Like AGENT_SPAWNER_CONNECTION_ID, no vendor can have it. Also the id under
+ * which a deployment turns the connection off, as it disables a vendor:
+ * AdminApi.setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled") (see
+ * ServerConfig.adminConnectionEnabled).
  */
 export const ADMIN_CONNECTION_ID = "deployment-admin";
 

@@ -32,6 +32,7 @@ import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import { adminViewLifetimeMs, validateAdminAccessReason } from "./admin-access.js";
+import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
 import { AdminApiImpl } from "./admin-settings.js";
 import { isDeploymentAdmin } from "./auth/config.js";
 import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
@@ -48,6 +49,9 @@ export type AdminGatekeeperProps = {
 
 /** The binding's resource, as a workspace lists it. */
 const TITLE = "Deployment admin";
+
+/** The refusal of an admin connection the deployment has turned off. */
+export const ADMIN_CONNECTION_OFF = "The admin connection is turned off for this deployment.";
 
 /**
  * The admin connection's facet. Not @validateRpc(), as the other built-in facets are not: only the
@@ -74,8 +78,14 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     return [];
   }
 
-  /** Opens the reads, as the owner, observed through `queue`. */
+  /**
+   * Opens the reads, as the owner, observed through `queue`. Refused while the deployment has the
+   * connection turned off, so the ones workspaces already hold read nothing.
+   */
   async startSession(queue: NativeRpcStub<ApprovalQueue>): Promise<AdminBinding> {
+    if (!adminConnectionEnabled(await readAdminConfig(this.env))) {
+      throw new Error(ADMIN_CONNECTION_OFF);
+    }
     let {userId, workspaceId} = this.ctx.props;
     return openAdminSession(queue.dup(), this.env, userId, workspaceId,
         new AdminApiImpl(this.ctx, this.env, userId, "gatekeeper"));

@@ -77,7 +77,7 @@ import { GadgetExportsImpl } from "./exports-session";
 import { scanWorkpieceForGrep, type GrepScan } from "./grep";
 import WORKTREE_BINDING_TYPES from "./worktree-binding.txt";
 import EXPORTS_BINDING_TYPES from "./exports-binding.txt";
-import { deploymentOutputForBlueprint, FormatOffer, listFormatOffers, readAdminConfig } from "./admin-config";
+import { adminConnectionEnabled, deploymentOutputForBlueprint, FormatOffer, listFormatOffers, readAdminConfig } from "./admin-config";
 import { canonicalJson } from "./canonical-json.js";
 import {
   adminCommitLogDepth, adminWorkspaceWritesEnabled, assertAdminViewLive, cutAdminAuditText, redactAdminAuditArgs, validateAdminAccessReason, withholdActionContent,
@@ -94,7 +94,7 @@ import {
   chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
 } from "./agent-compaction";
 import type { CachedRequest } from "./ai-models";
-import type { AdminGatekeeperProps } from "./admin-gatekeeper";
+import { ADMIN_CONNECTION_OFF, type AdminGatekeeperProps } from "./admin-gatekeeper";
 import { ChatCacheWarmer } from "./chat-cache-warming";
 import { ambientGatekeeperMode } from "./provisioning-policy";
 import {
@@ -11646,11 +11646,12 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Whether the agent is offered the admin connection: while the workspace's owner is a deployment
-  // admin. Advisory only, so a failure to tell offers nothing: newAdminGatekeeper() decides who
-  // may add it.
+  // admin and the deployment has it on. Advisory only, so a failure to tell offers nothing:
+  // newAdminGatekeeper() decides who may add it.
   async #adminConnectionOffered(): Promise<boolean> {
     try {
-      return isDeploymentAdmin(this.env, await this.getOwnerProfileId());
+      return isDeploymentAdmin(this.env, await this.getOwnerProfileId()) &&
+          adminConnectionEnabled(await readAdminConfig(this.env));
     } catch (err) {
       this.logger.warn("failed to tell whether the owner is a deployment admin", {
         event: "connectable.admin.check.failed", error: err,
@@ -14511,11 +14512,15 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   // The one place the admin connection is added. Its reads are made as the owner, so only an
-  // owner who is a deployment admin may add it; the facet checks again at every read.
+  // owner who is a deployment admin may add it; the facet checks again at every read. None is
+  // added while the deployment has it turned off (see adminConnectionEnabled()).
   async newAdminGatekeeper(acceptRequestId?: string): Promise<GatekeeperClient<any>> {
     if (!this.isOwner || !isDeploymentAdmin(this.impl.env, this.clientProfileId)) {
       throw new Error("Only a workspace owner who is a deployment admin can add the admin " +
           "connection.");
+    }
+    if (!adminConnectionEnabled(await readAdminConfig(this.impl.env))) {
+      throw new Error(ADMIN_CONNECTION_OFF);
     }
     // The rest of the request is checked as it is accepted.
     if (acceptRequestId !== undefined &&
