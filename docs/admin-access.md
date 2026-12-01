@@ -519,7 +519,7 @@ one bound to no gadget, only to a chat, is removed only through the API
 (`GatekeeperClient.remove()`). There is no deployment-wide switch to turn it off: it is not a vendor, so the admin
 Gatekeepers panel does not list it. An admin demoted while admitted keeps that admission until
 their next open, as a collaborator whose account lapses does: their live sessions block its reads
-meanwhile. A view-only collaborator's static snapshots can show what a gadget stored, as for any connection.
+meanwhile, and the workspace sends them no chat state in the background from then on. A view-only collaborator's static snapshots can show what a gadget stored, as for any connection.
 
 ## Access levels and their bounds
 

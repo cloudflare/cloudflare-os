@@ -1142,6 +1142,9 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   id, account and watermark, the choice was not denied meanwhile, and they are still "build",
   advances the watermark to the batch's end; a record changed meanwhile ends the check
   unrecorded, and the handoff judges the record as it now stands.
+  A connection whose verifier the Workshop mints (the admin connection) is also checked locally at
+  every handoff, watermark current or not: it admits deployment admins only, so one no longer an
+  admin is sent nothing, with nothing marked.
 
   A denial, whichever handoff finds it, keeps the watermark and marks the choice `denied`. The
   collaborator's User DO keeps the chat state it was handed, which was verified when sent, and
