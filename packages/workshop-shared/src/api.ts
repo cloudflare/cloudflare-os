@@ -549,6 +549,12 @@ export type GatekeeperVendorFilter = {
 export type ConnectedAccountsFilter = GatekeeperVendorFilter & {
   /** Ensure and include auto-provisioned accounts forced by deployment policy. */
   includeForcedAutoProvisionedAccounts?: boolean;
+  /**
+   * Only emit accounts whose credentials are known to be expired. Healthy accounts are skipped
+   * locally without contacting their gatekeeper Workers; an account that recovers is removed via
+   * `subscriber.remove(id)`.
+   */
+  expiredOnly?: boolean;
 };
 
 /**

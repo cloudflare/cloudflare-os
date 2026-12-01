@@ -2874,6 +2874,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       if (disabledGatekeeperSet.has(record.vendorId)) {
         return;  // Whole gatekeeper disabled by admin.
       }
+      let credentialsValid = areCredentialsValid(record);
+      if (filter?.expiredOnly && credentialsValid) {
+        if (seenIds.has(record.id)) {
+          subscriber.remove(record.id);
+          seenIds.delete(record.id);
+        }
+        return;
+      }
       if (filter && !(await checkGatekeeperVendorFilter(
           record.account, record.vendorId, filter))) {
         return;
@@ -2922,8 +2930,6 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
           accountId: record.id, vendorId: record.vendorId, error: err,
         });
       }
-
-      let credentialsValid = areCredentialsValid(record);
 
       seenIds.add(record.id);
       subscriber.add(record.id, record.description, vendorDescription,
