@@ -66,7 +66,8 @@ type GatewayMetadata = {
 };
 
 type GatewayMetadataContext = {
-  source: "chat" | "thread-title" | "gadget-title" | "model-binding" | "cache-warm";
+  source: "chat" | "thread-title" | "gadget-title" | "model-binding" | "cache-warm" |
+      "memory-capture";
   gadgetId?: string;
   chatId?: number;
 };
