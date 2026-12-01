@@ -7,6 +7,7 @@ import {
   APPROVAL_READ_MAX_MS, DriveApi, DriveApiRequestError, FOLDER_MIME_TYPE, UPLOAD_TOKEN_PROPERTY,
   type DriveContentVersion, type DriveFile, type DriveScopeNode,
 } from "../src/drive-api";
+import { FILE_READ_IDLE_MS } from "../src/drive-file-read";
 import { GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE, type DriveBindingScope } from "../src/drive-session";
 import {
   captureUpload, DRIVE_UPLOAD_DEFINITIONS, DRIVE_UPLOADS, MAX_UPLOADS_WAITING_BYTES,
@@ -28,6 +29,8 @@ const TOO_LARGE_WHOLE =
 const TOO_MUCH_WAITING =
   "Uploads waiting for approval here already hold close to 1 GB, so this one cannot be kept. " +
   "Upload it once some are decided.";
+const STREAM_STALLED =
+  "The upload's stream sent nothing for a minute, so nothing was kept or uploaded. Upload it again.";
 const NAME_TAKEN =
   "A file of that name is already in that folder. Choose another name, or pass overwrite: true " +
   "to replace that file's content.";
@@ -65,9 +68,9 @@ const CHANGED_SINCE_QUEUED =
   "discarded that change from the file's current content. Upload it again to replace the file as " +
   "it is now.";
 const PIN_REFUSED =
-  "Google Drive refused to keep the file's current version for good, so it was not replaced. " +
-  "Drive keeps at most 200 versions of a file for good: in the file's version history, stop " +
-  "keeping one, then upload it again.";
+  "Google Drive refused to keep the file's current version for good, so it was not replaced: " +
+  "once replaced, that version could not have been restored. Upload the file under another name " +
+  "instead.";
 const UNCONFIRMED_UPLOAD =
   "Google Drive did not confirm whether this file was uploaded, and it may have been. Approving " +
   "it again first checks for it, so it is not uploaded twice; rejecting it leaves any file that " +
@@ -207,6 +210,43 @@ describe("keeping an upload's bytes", () => {
     expect(keptKeys(kv)).toEqual([]);
     expect(kv.get(TOTAL)).toBe(0);
     expect(cancelled()).toBe(true);
+  });
+
+  it("lets go of a stream that sends nothing for a minute, keeping none of what it sent", async () => {
+    vi.useFakeTimers();
+    let { store, kv } = uploadFiles();
+    let cancelled = false;
+    // One whole chunk of the store's, then nothing more.
+    let stream = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array(MIB)); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+
+    let capturing = expect(captureUpload(store, uploadBytes(stream))).rejects.toThrow(STREAM_STALLED);
+    await vi.advanceTimersByTimeAsync(FILE_READ_IDLE_MS - 1);
+    expect(kv.get(TOTAL)).toBe(MIB);
+    await vi.advanceTimersByTimeAsync(1);
+    await capturing;
+
+    expect(keptKeys(kv)).toEqual([]);
+    expect(kv.get(TOTAL)).toBe(0);
+    expect(cancelled).toBe(true);
+  });
+
+  it("refuses a stream that gives something other than bytes, keeping none of what came before", async () => {
+    let { store, kv } = uploadFiles();
+    let pieces: unknown[] = [new Uint8Array(MIB), undefined, new Uint8Array(1)];
+    let stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pieces.length) controller.enqueue(pieces.shift() as Uint8Array);
+        else controller.close();
+      },
+    }, { highWaterMark: 0 });
+
+    await expect(captureUpload(store, uploadBytes(stream))).rejects
+      .toThrow("A queued-action file stream must give Uint8Array chunks.");
+    expect(keptKeys(kv)).toEqual([]);
+    expect(kv.get(TOTAL)).toBe(0);
   });
 
   it("refuses an upload past what the waiting uploads keep together, keeping none of it", async () => {
@@ -1156,7 +1196,7 @@ describe("Drive replacement sends", () => {
 
   it("refuses for good when Drive will not keep the version, and waits out a rate limit or a pin it did not answer", async () => {
     for (let [refusal, said] of [
-      [new DriveApiRequestError(403, "keepForeverLimit"), `${PIN_REFUSED} [http=403 reason=keepForeverLimit]`],
+      [new DriveApiRequestError(403, "insufficientFilePermissions"), `${PIN_REFUSED} [http=403 reason=insufficientFilePermissions]`],
       [new DriveApiRequestError(400), `${PIN_REFUSED} [http=400]`],
     ] as const) {
       let { api, journal, submit, apply, replacement } = harness();

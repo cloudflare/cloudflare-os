@@ -26,7 +26,7 @@ import {
   type DriveContentVersion, type DriveFile, type DriveMadeFile, type DriveScopeNode,
 } from "./drive-api";
 import { NATIVE_TYPES, nativeConversion, proveDestination, type MadeFiles } from "./drive-copies";
-import { GOOGLE_NATIVE_PREFIX } from "./drive-file-read";
+import { GOOGLE_NATIVE_PREFIX, readTimed } from "./drive-file-read";
 import { corpusOf, type SimulatedEntry } from "./drive-session";
 import type { DriveEntry, DriveNativeType } from "./drive-types";
 import {
@@ -253,10 +253,13 @@ const CHANGED_SINCE_QUEUED =
   "That file changed since this was queued, so it was not replaced: approving it would have " +
   "discarded that change from the file's current content. Upload it again to replace the file as " +
   "it is now.";
+// Drive names no reason for its cap on versions kept for good, so no refusal is said to be it.
 const PIN_REFUSED =
-  "Google Drive refused to keep the file's current version for good, so it was not replaced. " +
-  "Drive keeps at most 200 versions of a file for good: in the file's version history, stop " +
-  "keeping one, then upload it again.";
+  "Google Drive refused to keep the file's current version for good, so it was not replaced: " +
+  "once replaced, that version could not have been restored. Upload the file under another name " +
+  "instead.";
+const STREAM_STALLED =
+  "The upload's stream sent nothing for a minute, so nothing was kept or uploaded. Upload it again.";
 
 /** Said when Drive leaves open whether a send made a new file under its reserved ID. */
 const UNCONFIRMED_UPLOAD =
@@ -393,8 +396,8 @@ export function uploadBytes(content: DriveUploadContent): Uint8Array | ReadableS
 
 /**
  * Keeps `bytes` in `files` until the upload is decided. A stream is read to its end here, straight
- * into the store. The store's refusals of a file too large, or of more than it keeps at once, are
- * said in the upload's terms.
+ * into the store, and one that sends nothing for a minute is let go with what it sent. The store's
+ * refusals of a file too large, or of more than it keeps at once, are said in the upload's terms.
  */
 export async function captureUpload(
   files: Pick<DriveUploadFiles, "capture" | "captureStream">,
@@ -402,7 +405,7 @@ export async function captureUpload(
 ): Promise<ActionFileReference> {
   try {
     return bytes instanceof ReadableStream
-      ? await files.captureStream(bytes) : await files.capture(bytes);
+      ? await files.captureStream(readTimed(bytes, STREAM_STALLED)) : await files.capture(bytes);
   } catch (error) {
     // The store says these in its own words, which name no upload.
     if (error instanceof Error && error.message.startsWith("Cannot retain a queued-action file larger")) {

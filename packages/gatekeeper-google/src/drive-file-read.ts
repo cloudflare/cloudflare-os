@@ -62,11 +62,12 @@ export function exactRange(
   content: ReadableStream<Uint8Array>, length: number,
 ): ReadableStream<Uint8Array> {
   let remaining = length;
-  return paced(content, (chunk, controller) => {
-    if (chunk === undefined) {
+  return paced(content, (read, controller) => {
+    if (read.done) {
       controller.error(new Error(FILE_CHANGED));
       return true;
     }
+    let chunk = read.value;
     let bytes = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
     remaining -= bytes.byteLength;
     controller.enqueue(bytes);
@@ -132,37 +133,44 @@ export function idleTimed(content: ReadableStream<Uint8Array>): ReadableStream<U
 }
 
 /**
- * `content`, read only as the result is, so none of it is held here, and ended with an error once
- * one read of it has waited {@link FILE_READ_IDLE_MS} for bytes. Only those waits count, not the
- * time the reader takes between reads, as an upload does sending what it read. However the stream
- * ends, `content` is let go.
+ * `content`, read only as the result is, so none of it is held here, and ended with an error that
+ * says `idle` once one read of it has waited {@link FILE_READ_IDLE_MS} for bytes. Only those waits
+ * count, not the time the reader takes between reads, as an upload does sending what it read, or
+ * a store keeping it. However the stream ends, `content` is let go.
  */
-export function readTimed(content: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-  return paced(content, passOn, { waitsOnly: true, idle: SOURCE_IDLE });
+export function readTimed(
+  content: ReadableStream<Uint8Array>, idle = SOURCE_IDLE,
+): ReadableStream<Uint8Array> {
+  return paced(content, passOn, { waitsOnly: true, idle });
 }
 
-/** Hands each chunk of `content` on as it is, and closes at its end. */
+/**
+ * Hands each chunk of `content` on as it is, whatever it is, for the reader to refuse what it
+ * cannot take, and closes only at its end.
+ */
 function passOn(
-  chunk: Uint8Array | undefined, controller: ReadableStreamDefaultController<Uint8Array>,
+  read: ReadableStreamReadResult<Uint8Array>,
+  controller: ReadableStreamDefaultController<Uint8Array>,
 ): boolean {
-  if (chunk === undefined) {
+  if (read.done) {
     controller.close();
     return true;
   }
-  controller.enqueue(chunk);
+  controller.enqueue(read.value);
   return false;
 }
 
 /**
- * A stream that reads `content` only as it is read, ending once `step`, handed each chunk read and
- * `undefined` at the end of `content`, says it has, or after {@link FILE_READ_IDLE_MS} with no
- * bytes moving, when it errors with `idle`. With `waitsOnly`, only the time a read of `content`
- * waits counts. However it ends, `content` is let go.
+ * A stream that reads `content` only as it is read, ending once `step`, handed each read of it,
+ * says it has, or after {@link FILE_READ_IDLE_MS} with no bytes moving, when it errors with
+ * `idle`. With `waitsOnly`, only the time a read of `content` waits counts. However it ends,
+ * `content` is let go.
  */
 function paced(
   content: ReadableStream<Uint8Array>,
   step: (
-    chunk: Uint8Array | undefined, controller: ReadableStreamDefaultController<Uint8Array>,
+    read: ReadableStreamReadResult<Uint8Array>,
+    controller: ReadableStreamDefaultController<Uint8Array>,
   ) => boolean,
   { waitsOnly = false, idle = FILE_READ_IDLE }: { waitsOnly?: boolean; idle?: string } = {},
 ): ReadableStream<Uint8Array> {
@@ -197,14 +205,14 @@ function paced(
     async pull(controller) {
       moved = Date.now();
       waiting = true;
-      let chunk = await reader.read().catch(async (error: unknown) => {
+      let read = await reader.read().catch(async (error: unknown) => {
         await end();
         throw error;
       });
       waiting = false;
       // Idled out or cancelled while Drive was being waited on.
       if (ended) return;
-      let over = step(chunk.done ? undefined : chunk.value, controller);
+      let over = step(read, controller);
       moved = Date.now();
       if (over) await end();
     },

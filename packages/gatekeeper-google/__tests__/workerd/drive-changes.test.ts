@@ -3720,9 +3720,9 @@ describe("uploads", () => {
     "discarded that change from the file's current content. Upload it again to replace the file " +
     "as it is now.";
   const PIN_REFUSED =
-    "Google Drive refused to keep the file's current version for good, so it was not replaced. " +
-    "Drive keeps at most 200 versions of a file for good: in the file's version history, stop " +
-    "keeping one, then upload it again.";
+    "Google Drive refused to keep the file's current version for good, so it was not replaced: " +
+    "once replaced, that version could not have been restored. Upload the file under another " +
+    "name instead.";
   const NO_CHECKSUM =
     "Google Drive reports no content checksum for the file of that name in that folder, so its " +
     "content cannot be replaced here. Upload it under another name.";
