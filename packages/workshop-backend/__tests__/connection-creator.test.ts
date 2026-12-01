@@ -229,15 +229,20 @@ describe("the admin connection", () => {
     impl.scheduleAccessRestart = async () => {
       atRestart.push(structuredClone(requestOf(impl, requestId)));
     };
+    // The real resume, which the accept calls.
+    delete impl.resumeAgentAfterDecision;
 
     await client.newAdminGatekeeper(requestId);
 
     let { id } = onlyRecord(impl);
     expect(atRestart).toMatchObject([{ state: "accepted", gatekeeperId: id }]);
     expect(requestOf(impl, requestId)).toMatchObject({ state: "accepted", gatekeeperId: id });
-    // Not resumed in this instance, which would refuse its reads until the restart: the
-    // restarted workspace resumes it.
-    expect(impl.resumed).toEqual([]);
+    // Not resumed in this instance, which refuses the connection until the restart, by the accept
+    // or any later call: the restarted workspace resumes it.
+    impl.resumeAgentAfterDecision(CHAT_ID, requestId);
+    expect([...impl.storage.chats.list()].filter(message => message.type === "agentNudge"))
+        .toEqual([]);
+    expect(impl.storage.chatMeta.get(CHAT_ID).activeAgent).toBeUndefined();
   }));
 
   it("resumes the request's turn at once when adding it restarts nothing", () =>

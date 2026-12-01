@@ -6776,7 +6776,6 @@ class OverseerImpl implements AgentHooks {
       gatekeeperRecord.resourceUrl = description.url;
       gatekeeperRecord.hasSlashCommands = description.hasSlashCommands;
       this.storage.gatekeepers.put(gatekeeperRecord);
-      published?.(id);
     } catch (error) {
       // Still the right teardown with nothing published: it deletes the facet we just created, and
       // deleting an unwritten record is a no-op.
@@ -6798,13 +6797,19 @@ class OverseerImpl implements AgentHooks {
     // published above (it must be durable before the reset) but the severed sessions stay live for
     // the reset's response-delivery delay, and nothing else stops them reaching the new id in that
     // window. Publish, restart-check, and mark share one synchronous block, so no request can
-    // interleave between the record appearing and the block taking effect.
-    if (observerVerifierSource(gatekeeperRecord)) {
-      if (this.#restartIfSessionsAffected(
-          "Gadget restarted because a new connection was added.", "build")) {
-        this.#gatekeepersPendingRestart.add(id);
-      }
+    // interleave between the record appearing and the block taking effect. `published` runs once
+    // the id is marked, so it sees the block, and before the restart is scheduled, so what it
+    // writes precedes the restart's flush.
+    let restart = observerVerifierSource(gatekeeperRecord) !== undefined &&
+        this.#hasCollaboratorSession("build");
+    if (restart) this.#gatekeepersPendingRestart.add(id);
+    try {
+      published?.(id);
+    } catch (error) {
+      this.removeGatekeeper(id);
+      throw error;
     }
+    if (restart) this.scheduleAccessRestart("Gadget restarted because a new connection was added.");
 
     return new GatekeeperClientImpl<any>(
         this, id, await this.getGatekeeperFacet(id), actorUserId, joinAs);
@@ -11482,6 +11487,7 @@ class OverseerImpl implements AgentHooks {
     let titles: string[] = [];
     let pending = false;
     let denied = false;
+    let blocked = false;
     let steered = false;
     let agent: AiChatAuthorInfo | undefined;
     let request: Extract<StoredChatMessage, {type: "connectionRequest" | "webFetchRequest"}> | undefined;
@@ -11501,6 +11507,8 @@ class OverseerImpl implements AgentHooks {
         pending ||= msg.state === "pending";
         if (msg.state === "pending") request ??= msg;
         denied ||= msg.state === "denied";
+        blocked ||= msg.type === "connectionRequest" && msg.gatekeeperId !== undefined &&
+            !this.gatekeeperUsable(msg.gatekeeperId);
       }
       if (msg.type === "action") {
         let record = this.storage.actions.get(msg.actionId);
@@ -11514,7 +11522,8 @@ class OverseerImpl implements AgentHooks {
       }
     }
     return agent && (actionIds.length || requestIds.length)
-        ? {agent, actionIds, requestIds, connections, titles: titles.toReversed(), pending, denied, request}
+        ? {agent, actionIds, requestIds, connections, titles: titles.toReversed(), pending, denied,
+           blocked, request}
         : undefined;
   }
 
@@ -11557,6 +11566,10 @@ class OverseerImpl implements AgentHooks {
       return;
     }
     if (wait.pending) return; // Still waiting, as the metadata already says.
+    // A connection it accepted is blocked until a scheduled restart (see
+    // #gatekeepersPendingRestart), so the turn's reads would be refused here: the restarted instance
+    // resumes it as it starts.
+    if (wait.blocked) return;
     if (this.isPreparingChatMessage(chatId)) {
       staysStopped();
       return;
@@ -14510,18 +14523,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let profile = await this.#getClientProfile();
     // The request is accepted as the connection is published, before the restart that publishing
     // it can schedule ends this session. A request settled meanwhile removes the connection again.
-    // The turn resumes here unless that restart is pending, whose instance would refuse its reads;
-    // the restarted workspace then resumes it (see resumeAgentAfterDecision()).
-    let accepted: {id: number, chatId: number} | undefined;
     let result = await this.impl.addGatekeeper(
         this.impl.ctx.exports.AdminGatekeeper({props}), {type: "admin"},
         this.clientUserId, this.#mintedCapabilityHolder(), undefined, profile,
-        acceptRequestId === undefined ? undefined : id => {
-          accepted = {id, chatId: this.#acceptConnectionRequest(acceptRequestId, id, profile, false)};
-        });
-    if (accepted && this.impl.gatekeeperUsable(accepted.id)) {
-      this.impl.resumeAgentAfterDecision(accepted.chatId, acceptRequestId);
-    }
+        acceptRequestId === undefined ? undefined
+            : id => this.#acceptConnectionRequest(acceptRequestId, id, profile));
     await this.recordConnectionCreated(result, "admin");
     return result;
   }
@@ -14845,11 +14851,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.#acceptConnectionRequest(requestId, result.gatekeeperId, approver);
   }
 
-  // Accepts connection request `requestId` with connection `gatekeeperId`, synchronously, and
-  // resumes its turn unless `resume` is false; returns the request's chat. `approver` is the
-  // caller's profile, adopted as the turn's initiator when the request's turn has no execution row.
+  // Accepts connection request `requestId` with connection `gatekeeperId`, synchronously.
+  // `approver` is the caller's profile, adopted as the turn's initiator when the request's turn has
+  // no execution row.
   #acceptConnectionRequest(requestId: string, gatekeeperId: number,
-                           approver: AiChatAuthorInfo | undefined, resume = true): number {
+                           approver: AiChatAuthorInfo | undefined): void {
     let msg = this.#findConnectionRequest(requestId);
     if (msg.state !== "pending") {
       throw new Error(`Connection request is not pending: ${requestId}`);
@@ -14870,8 +14876,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     msg.timestamp = this.impl.getChatTimestamp();
     this.impl.storage.chats.put(msg);  // fires the subscriber update() → re-delivers the card
 
-    if (resume) this.impl.resumeAgentAfterDecision(msg.chatId, requestId);
-    return msg.chatId;
+    this.impl.resumeAgentAfterDecision(msg.chatId, requestId);
   }
 
   async denyConnectionRequest(requestId: string): Promise<void> {
