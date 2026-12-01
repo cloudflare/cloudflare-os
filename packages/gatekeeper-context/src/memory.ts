@@ -164,10 +164,6 @@ export function memoryFits(entries: number, length: number): boolean {
   return entries <= AGENT_MEMORY_MAX_ENTRIES && length <= AGENT_MEMORY_MAX_LENGTH;
 }
 
-// Where a read goes while Memory has no collection. Never initialized, so it answers as any
-// missing collection does.
-const NO_COLLECTION = "memory";
-
 /** One account's Memory, as its gatekeeper and its management API reach it. */
 export class AccountMemory {
   constructor(
@@ -186,14 +182,11 @@ export class AccountMemory {
     return this.collections.get(this.collections.idFromName(domainName(this.domain, id)));
   }
 
-  /**
-   * Whether Memory is on, and what it holds. The same two calls whatever the answer, so a caller
-   * the Workshop is about to refuse cannot tell from the wait whether Memory holds anything.
-   */
+  /** Whether Memory is on, and what it holds. */
   async read(): Promise<MemorySnapshot> {
     let state = await this.#library().memoryState();
-    let list = await this.#collection(state.collectionId ?? NO_COLLECTION)
-        .readMemory(this.accountId, state.generation);
+    let list = state.collectionId === null ? null
+        : await this.#collection(state.collectionId).readMemory(this.accountId, state.generation);
     // A collection the library named can only be gone because Memory was turned off since.
     if (!state.on || (state.collectionId && !list)) {
       return { on: false, generation: state.generation, revision: state.generation, entries: [] };
