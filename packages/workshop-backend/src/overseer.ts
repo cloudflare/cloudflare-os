@@ -10080,6 +10080,13 @@ class OverseerImpl implements AgentHooks {
             }
           }
         }
+        // Never the admin connection, which a legacy config's default list can name (see
+        // assertAdminConnectionAllowed()).
+        for (let [name, target] of Object.entries(seed)) {
+          if (this.storage.gatekeepers.get(target)?.creationSpec?.type === "admin") {
+            delete seed[name];
+          }
+        }
       } else {
         Object.assign(seed, this.defaultBindingList());
       }

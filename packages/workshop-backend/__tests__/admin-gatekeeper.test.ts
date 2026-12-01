@@ -557,3 +557,22 @@ describe("background reads of a workspace holding the admin connection", () => {
         .toMatchObject({accountId: null, denied: true});
   }));
 });
+
+describe("a legacy spawned chat", () => {
+  it("seeds no admin connection from the workspace's default bindings", () =>
+      withFacet(async (_facet, impl) => {
+    let [connection] = [...impl.storage.gatekeepers.list()];
+    impl.storage.gadgets.put({
+      type: "gadget", id: 60, title: "Triage", created: new Date(0), bindingName: "TRIAGE",
+      bindings: {ADMIN: {target: connection.id}},
+    });
+    impl.storage.chatMeta.put({id: 9, title: "Old run", started: new Date(9),
+      lastActive: new Date(9), spawnerName: "Helpers"});
+    // A config frozen before spawners had an env of their own: the defaults, unrestricted.
+    impl.storage.chatContext.put({chatId: 9, spawnerConfig: {displayName: "Helpers", modelId: null}});
+
+    await impl.prepareChatBindings(9, []);
+
+    expect(impl.storage.chatContext.get(9).bindings).toEqual({TRIAGE: 60});
+  }));
+});
