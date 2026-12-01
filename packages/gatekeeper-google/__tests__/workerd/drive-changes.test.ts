@@ -3000,8 +3000,8 @@ describe("copies", () => {
       .not.toContain("drive/file/report");
   });
 
-  // The session's own path is proved in the batch that proves the copy's file, so a folder moved
-  // out of the binding while that batch is asked no longer holds the copy.
+  // The session's own path is proved in the lookup that proves the copy's file, so a folder moved
+  // out of the binding while that lookup is asked no longer holds the copy.
   it("refuses a waiting copy's entry once its folder leaves the binding while its file is proved", async () => {
     provider.files.set("report", report());
     let drive = binding(FOLDER);
@@ -3014,6 +3014,43 @@ describe("copies", () => {
       provider.files.get("inner")!.parents = ["elsewhere"];
     });
     let { value, error } = await shown;
+    expect(value).toBeUndefined();
+    expect(error).toBe(OUTSIDE);
+  });
+
+  // A folder's listing proves its path once more after proving a waiting copy's file, and reads
+  // the queue after that: a copy rejected meanwhile is not listed as waiting.
+  it("lists no copy rejected while a folder's listing proves its path after the copy's file", async () => {
+    provider.files.set("report", report());
+    let drive = binding(FOLDER);
+    let queued = await drive.queued("copyFile", "report");
+    let page = provider.stallNext("listing");
+
+    let listing = drive.call("list");
+
+    await vi.waitFor(() => expect(page.reached).toBe(true));
+    let sources = provider.stallNext("batch", "report");
+    page.released = true;
+    await vi.waitFor(() => expect(sources.reached).toBe(true));
+    let proof = provider.stallNext("batch", ROOT);
+    sources.released = true;
+    expect(await settlesWhile(proof, () => drive.reject(queued.actionId))).toBeNull();
+    expect(listed((await listing).value)).not.toContain("copy-1");
+  });
+
+  // That path proof comes after the file's, so a folder moved out while the file is proved is too.
+  it("refuses a folder's listing once the folder leaves the binding while a waiting copy's file is proved", async () => {
+    provider.files.set("report", report());
+    let drive = binding(FOLDER);
+    await drive.queued("copyFile", "report", { folderId: "inner" });
+    let stall = provider.stallNext("batch", "report");
+
+    let listing = drive.callIn(["inner"], "list");
+
+    await settlesWhile(stall, async () => {
+      provider.files.get("inner")!.parents = ["elsewhere"];
+    });
+    let { value, error } = await listing;
     expect(value).toBeUndefined();
     expect(error).toBe(OUTSIDE);
   });

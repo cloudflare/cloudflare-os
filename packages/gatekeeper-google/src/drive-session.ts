@@ -1405,9 +1405,16 @@ export class DriveFolderSessionCore extends DriveCoreBase {
   ): Promise<Pager<DriveEntry>> {
     rejectDirectParent(options);
     let folderId = this.#currentFolderId();
-    // The files waiting copies copy are proved with the queue read on both sides of the proof.
+    // The files waiting copies copy are proved with the queue read on both sides of the proof,
+    // and then the positioned folder, which the page's entries and report reuse: a copy decided
+    // while the folder is proved is read again with the page, and a folder that leaves the binding
+    // while the files are proved is caught.
     return this.#cursor({orderBy: orderBy(options.order)}, undefined, simulated &&
-      (fetch => simulated(folderId, fetch, shown => this.#withSources(shown))));
+      (sinceFetch => fetch => simulated(folderId, fetch, async shown => {
+        let kept = await this.#withSources(shown);
+        await sinceFetch();
+        return kept;
+      })));
   }
 
   async search(query: DriveFolderSearchQuery): Promise<Pager<DriveEntry>> {
@@ -1442,9 +1449,8 @@ export class DriveFolderSessionCore extends DriveCoreBase {
    * read here does, and the file it is a copy of. One that goes anywhere else is outside this
    * folder ({@link shows}), as the copy once made would be, and so is one whose file has left the
    * folder it was queued from: both are refused with `refuse`, before anything is reported. The
-   * saved path is proved in the batch that proves the file, so that neither proof is older than
-   * the other, and `beforeReport` is awaited once every check has passed, before the entry is
-   * reported, and throws to refuse it.
+   * saved path is proved together with the file, in the lookup that proves it, and `beforeReport`
+   * is awaited once every check has passed, before the entry is reported, and throws to refuse it.
    */
   async simulatedEntry(
     simulated: SimulatedEntry, refuse: () => never = outsideScope,
@@ -1751,12 +1757,13 @@ export class DriveFolderSessionCore extends DriveCoreBase {
   /**
    * The bound drive is learned from the first page's own revalidation rather than a read taken
    * before the cursor is returned, so calling `list()` and never paging authorizes nothing and
-   * discloses nothing about the saved path.
+   * discloses nothing about the saved path. `simulated` is handed the page's post-fetch proof, to
+   * take where its own checks need it.
    */
   #cursor(
     query: DriveListFilesOptions,
     childFolderIds?: readonly string[],
-    simulated?: SimulatedPage,
+    simulated?: (sinceFetch: () => Promise<unknown>) => SimulatedPage,
   ): Pager<DriveEntry> {
     let bound: {driveId: string | undefined} | undefined;
     // Revalidated per page: the saved path, plus any named child folders, since one moved out
@@ -1795,7 +1802,7 @@ export class DriveFolderSessionCore extends DriveCoreBase {
         if (files.some(file => !parents.some(parent => isDirectChild(file, parent)))) outsideScope();
         return files.map(file => driveFileToEntry(file));
       },
-      ...(simulated ? {simulated} : {}),
+      ...(simulated ? {simulated: simulated(sinceFetch)} : {}),
       // The positioned folder every page reports is the folder each of these goes into.
       simulatedUnits: ({sourceId}) => [{kind: "file", fileId: sourceId}],
       authorize: this.pageAuthorizer(
