@@ -1,0 +1,264 @@
+// @vitest-environment jsdom
+
+import { Toasty } from "@cloudflare/kumo";
+import type { RpcStub } from "capnweb";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  ContextApi, ContextMemory, ContextMemoryChange, ContextMemoryEntry,
+} from "../../src/context-types";
+import { ContextApiProvider, PresentationProvider } from "../bridge";
+import { MemoryPage } from "./MemoryPage";
+
+// jsdom lacks PointerEvent, which Kumo's Base UI controls dispatch.
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, PointerEvent: MouseEvent });
+
+const limits = { entries: 100, entryLength: 500, totalLength: 8000, keyLength: 64 };
+
+/** The account's Memory behind the page, which other tabs and approved saves change too. */
+class FakeMemoryApi {
+  on = true;
+  failLoads = false;
+  #entries: ContextMemoryEntry[];
+  #revision = 100;
+
+  constructor(entries: Record<string, string> = {}) {
+    this.#entries = Object.entries(entries).map(([key, text]) => this.#entry(key, text));
+  }
+
+  #entry(key: string, text: string): ContextMemoryEntry {
+    return { key, text, updated: new Date(2026, 10, 30), revision: this.#revision++ };
+  }
+
+  #memory(): ContextMemory {
+    return { on: this.on, entries: this.on ? [...this.#entries] : [], limits };
+  }
+
+  #change(change: () => void, expected: { key: string; revision: number }[]): ContextMemoryChange {
+    const applied = expected.every(({ key, revision }) =>
+      this.#entries.find((entry) => entry.key === key)?.revision === revision);
+    if (applied) change();
+    return { applied, memory: this.#memory() };
+  }
+
+  /** A change made somewhere else: another tab, or an agent's save the owner approved. */
+  changeElsewhere(key: string, text: string | null): void {
+    this.#entries = this.#entries.filter((entry) => entry.key !== key);
+    if (text !== null) this.#entries.push(this.#entry(key, text));
+  }
+
+  getMemory = vi.fn<ContextApi["getMemory"]>(async () => {
+    if (this.failLoads) throw new Error("unreachable");
+    return this.#memory();
+  });
+
+  addMemoryEntry = vi.fn<ContextApi["addMemoryEntry"]>(async (text, key) => {
+    if (text.includes("ghp_")) throw new Error("This looks like a credential.");
+    this.#entries.push(this.#entry(key ?? "generated-key", text));
+    return this.#memory();
+  });
+
+  updateMemoryEntry = vi.fn<ContextApi["updateMemoryEntry"]>(async (key, text, revision) =>
+    this.#change(() => this.changeElsewhere(key, text), [{ key, revision }]));
+
+  removeMemoryEntries = vi.fn<ContextApi["removeMemoryEntries"]>(async (entries) =>
+    this.#change(() => {
+      for (const { key } of entries) this.changeElsewhere(key, null);
+    }, entries));
+
+  setMemoryOn = vi.fn<ContextApi["setMemoryOn"]>(async (on) => {
+    this.on = on;
+    if (!on) this.#entries = [];
+    return this.#memory();
+  });
+}
+
+describe("MemoryPage", () => {
+  let root: Root | undefined;
+  let container: HTMLDivElement | undefined;
+
+  afterEach(async () => {
+    await act(async () => root?.unmount());
+    document.body.replaceChildren();
+    root = undefined;
+  });
+
+  async function render(api: FakeMemoryApi) {
+    const onBack = vi.fn();
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(
+      <ContextApiProvider value={api as unknown as RpcStub<ContextApi>}>
+        <PresentationProvider setPresenting={async () => ({ rect: null, willResize: false })}>
+          <Toasty>
+            <MemoryPage onBack={onBack} />
+          </Toasty>
+        </PresentationProvider>
+      </ContextApiProvider>,
+    ));
+    return { onBack };
+  }
+
+  const text = () => document.body.textContent ?? "";
+
+  // A button by its visible text or its accessible name.
+  function button(name: string): HTMLButtonElement {
+    const match = [...document.querySelectorAll<HTMLButtonElement>("button")].find((candidate) =>
+      candidate.textContent?.trim() === name || candidate.getAttribute("aria-label") === name);
+    if (!match) throw new Error(`Missing button "${name}"`);
+    return match;
+  }
+
+  const click = (name: string) => act(async () => button(name).click());
+
+  async function type(selector: "textarea" | "input", value: string) {
+    const control = document.querySelector<HTMLTextAreaElement | HTMLInputElement>(`form ${selector}`);
+    if (!control) throw new Error(`No ${selector} is open`);
+    const prototype = control instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(control, value);
+      control.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  const draft = () => document.querySelector<HTMLTextAreaElement>("form textarea")?.value;
+
+  it("lists every entry with its key and text, and how full Memory is", async () => {
+    const api = new FakeMemoryApi({ units: "Prefers metric units", city: "Lives in Lisbon" });
+    const { onBack } = await render(api);
+
+    for (const shown of ["units", "Prefers metric units", "city", "Lives in Lisbon"]) {
+      expect(text()).toContain(shown);
+    }
+    // Against each limit: entries, all text, one entry.
+    expect(text()).toContain("2 / 100");
+    expect(text()).toContain("35 / 8,000");
+    expect(text()).toContain("500");
+
+    await click("Context & Skills");
+    expect(onBack).toHaveBeenCalled();
+  });
+
+  it("adds an entry, with a key or without, and keeps the form open on a refusal", async () => {
+    const api = new FakeMemoryApi();
+    await render(api);
+
+    await click("Add entry");
+    await type("textarea", "Deploys with ghp_abc");
+    await act(async () => document.querySelector("form")!.requestSubmit());
+    expect(text()).toContain("This looks like a credential.");
+    expect(draft()).toBe("Deploys with ghp_abc");
+
+    await type("textarea", "Prefers metric units");
+    await act(async () => document.querySelector("form")!.requestSubmit());
+    expect(api.addMemoryEntry).toHaveBeenLastCalledWith("Prefers metric units", undefined);
+    expect(text()).toContain("generated-key");
+    expect(document.querySelector("form")).toBeNull();
+
+    await click("Add entry");
+    await type("input", "city");
+    await type("textarea", "Lives in Lisbon");
+    await act(async () => document.querySelector("form")!.requestSubmit());
+    expect(api.addMemoryEntry).toHaveBeenLastCalledWith("Lives in Lisbon", "city");
+    expect(text()).toContain("Lives in Lisbon");
+  });
+
+  it("keeps an edit that met a change made elsewhere, and saves it over what the entry says now", async () => {
+    const api = new FakeMemoryApi({ units: "Prefers metric units" });
+    await render(api);
+
+    await click("Edit units");
+    expect(draft()).toBe("Prefers metric units");
+    await type("textarea", "Prefers SI units");
+    api.changeElsewhere("units", "Prefers imperial units");
+    await act(async () => document.querySelector("form")!.requestSubmit());
+
+    // Nothing was written; the page shows the entry as it is now beside the unsaved text.
+    expect(api.updateMemoryEntry).toHaveBeenCalledTimes(1);
+    expect(text()).toContain("Prefers imperial units");
+    expect(draft()).toBe("Prefers SI units");
+
+    await act(async () => document.querySelector("form")!.requestSubmit());
+    const [, , revision] = api.updateMemoryEntry.mock.calls[1]!;
+    expect(revision).not.toBe(api.updateMemoryEntry.mock.calls[0]![2]);
+    expect(document.querySelector("form")).toBeNull();
+    expect(text()).toContain("Prefers SI units");
+    expect(text()).not.toContain("Prefers imperial units");
+  });
+
+  it("offers an edit of an entry removed elsewhere as a new entry under the same key", async () => {
+    const api = new FakeMemoryApi({ units: "Prefers metric units", city: "Lives in Lisbon" });
+    await render(api);
+
+    await click("Edit units");
+    await type("textarea", "Prefers SI units");
+    api.changeElsewhere("units", null);
+    await act(async () => document.querySelector("form")!.requestSubmit());
+
+    expect(api.addMemoryEntry).not.toHaveBeenCalled();
+    expect(text()).not.toContain("Prefers metric units");
+    expect(draft()).toBe("Prefers SI units");
+    await act(async () => document.querySelector("form")!.requestSubmit());
+    expect(api.addMemoryEntry).toHaveBeenLastCalledWith("Prefers SI units", "units");
+    expect(text()).toContain("Prefers SI units");
+  });
+
+  it("removes an entry once confirmed, and not one that changed elsewhere meanwhile", async () => {
+    const api = new FakeMemoryApi({ units: "Prefers metric units", city: "Lives in Lisbon" });
+    await render(api);
+
+    await click("Remove city");
+    expect(api.removeMemoryEntries).not.toHaveBeenCalled();
+    await click("Cancel");
+    await click("Remove city");
+    await click("Remove");
+    expect(api.removeMemoryEntries).toHaveBeenCalledTimes(1);
+    expect(text()).not.toContain("Lives in Lisbon");
+
+    await click("Remove units");
+    api.changeElsewhere("units", "Prefers imperial units");
+    await click("Remove");
+    expect(text()).toContain("Prefers imperial units");
+    // Seen as it is now, it can be removed.
+    await click("Remove units");
+    await click("Remove");
+    expect(text()).not.toContain("Prefers imperial units");
+  });
+
+  it("turns Memory off only once confirmed, and on again with an empty list", async () => {
+    const api = new FakeMemoryApi({ units: "Prefers metric units" });
+    await render(api);
+    const toggle = () => document.querySelector<HTMLElement>('[role="switch"]')!;
+
+    await act(async () => toggle().click());
+    expect(api.setMemoryOn).not.toHaveBeenCalled();
+    await click("Cancel");
+    expect(text()).toContain("Prefers metric units");
+
+    await act(async () => toggle().click());
+    await click("Turn off and delete");
+    expect(api.setMemoryOn).toHaveBeenLastCalledWith(false);
+    expect(text()).not.toContain("Prefers metric units");
+    expect(() => button("Add entry")).toThrow();
+
+    await click("Turn on Memory");
+    expect(api.setMemoryOn).toHaveBeenLastCalledWith(true);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(button("Add entry")).toBeTruthy();
+  });
+
+  it("offers to try again when Memory cannot be loaded", async () => {
+    const api = new FakeMemoryApi({ units: "Prefers metric units" });
+    api.failLoads = true;
+    await render(api);
+    expect(text()).not.toContain("Prefers metric units");
+    expect(document.querySelector('[role="switch"]')).toBeNull();
+
+    api.failLoads = false;
+    await click("Retry");
+    expect(text()).toContain("Prefers metric units");
+  });
+});

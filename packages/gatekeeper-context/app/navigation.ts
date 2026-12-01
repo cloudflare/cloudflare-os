@@ -2,6 +2,7 @@
 // Workshop shows after /gatekeepers/context:
 //
 //   /                                         the library
+//   /memory                                   the account's Memory
 //   /collections/<collectionId>               a collection's overview
 //   /collections/<collectionId>/files/<path>  a document in it, by its full document path
 //
@@ -11,14 +12,19 @@
 /** What an app-local path addresses. */
 export type ContextView =
   | { kind: "library" }
+  | { kind: "memory" }
   | { kind: "collection"; collectionId: string; documentPath: string | null }
   | { kind: "invalid" };
+
+/** The path of the Memory page. */
+export const MEMORY_PATH = "/memory";
 
 const INVALID: ContextView = { kind: "invalid" };
 
 /** Parses a path the host delivered. It comes from the address bar, so anything else is invalid. */
 export function parseContextPath(path: string): ContextView {
   if (path === "/") return { kind: "library" };
+  if (path === MEMORY_PATH) return { kind: "memory" };
   const [empty, collections, collectionId, files, ...documentSegments] = path.split("/");
   if (empty !== "" || collections !== "collections" || !collectionId) return INVALID;
   if (files === undefined) return { kind: "collection", collectionId, documentPath: null };
