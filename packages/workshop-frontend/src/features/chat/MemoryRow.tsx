@@ -29,15 +29,6 @@ export const MemoryRow = ({ memory, changed }: MemoryRowProps) => {
     </span>
   )
 
-  if (memory.revision === undefined) {
-    return (
-      <div className={LINE}>
-        {icon}
-        <span className="min-w-0">Memory is no longer available to the agent</span>
-      </div>
-    )
-  }
-
   const label = `${changed ? 'Memory changed' : 'Memory loaded'}: ${countEntries(memory.entries.length)}`
   if (memory.entries.length === 0) {
     return (

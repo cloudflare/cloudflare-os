@@ -193,23 +193,19 @@ export function seenAgentMemory(messages: AiChatMessage[], bindingName: string, 
 
 /**
  * What the agent is told for a "memory" message. With no `before` (the one it last saw for the
- * binding), or one that said the memory was gone, that is the whole memory: the binding, how full
- * it is, its instructions, and a line an entry. Otherwise it is what changed since `before`, or
- * "" if nothing the agent is shown did. Rendered from the two messages alone, so a replay
- * gives the same text.
+ * binding), that is the whole memory: the binding, how full it is, its instructions, and a line
+ * an entry. Otherwise it is what changed since `before`, or "" if nothing the agent is shown did.
+ * Rendered from the two messages alone, so a replay gives the same text.
  */
 export function formatAgentMemory(
     memory: AgentMemoryMessage, before: AgentMemoryMessage | undefined): string {
   let binding = `Memory in \`env.${memory.bindingName}\``;
-  if (memory.revision === undefined) {
-    return `${binding} is no longer available. Disregard the entries shown earlier.`;
-  }
   let line = ({key, text, updated}: AgentMemoryEntry) =>
       `- ${key} (${updated.toISOString().slice(0, 10)}): ${text}`;
   let length = memory.entries.reduce((sum, entry) => sum + entry.text.length, 0);
   let use = `${memory.entries.length} of ${AGENT_MEMORY_MAX_ENTRIES} entries and ${length} of ` +
       `${AGENT_MEMORY_MAX_LENGTH} characters used`;
-  if (before?.revision === undefined) {
+  if (before === undefined) {
     return [
       `${binding}: notes about the user saved from earlier conversations, ${use}.`,
       ...(memory.instructions === "" ? [] : [memory.instructions]),

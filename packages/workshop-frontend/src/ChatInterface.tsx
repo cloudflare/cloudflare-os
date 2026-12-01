@@ -2095,8 +2095,7 @@ export function buildChatDisplayEntries(
         memory: msg,
         changed: memoryShown.has(msg.bindingName),
       });
-      if (msg.revision === undefined) memoryShown.delete(msg.bindingName);
-      else memoryShown.add(msg.bindingName);
+      memoryShown.add(msg.bindingName);
       i++;
       continue;
     }

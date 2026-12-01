@@ -181,7 +181,7 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   catalog's revision differs from the newest `memory` row the request replays (or there is none).
   The common pass costs no new RPC.
 - One new chat message kind, `memory`: the binding name, the revision, the instructions and the
-  whole list as it is now. A row with no revision says Memory is no longer available.
+  whole list as it is now. With Memory off a chat gets no row: it keeps what it was given.
 - The agent writes the row where it writes `catalogChange` (agent.ts:4870). The Overseer appends
   it in one synchronous span that runs the predicate again and, when the list is not empty, marks
   the chat and the workspace. A list that is empty marks nothing.

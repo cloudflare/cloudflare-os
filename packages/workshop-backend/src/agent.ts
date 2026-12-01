@@ -207,13 +207,11 @@ export type SeedBindingInfo = {
   catalog?: AgentCatalog | null;
 
   /**
-   * For an always-available resource whose catalog loaded this pass: the revision the catalog
-   * reports for the agent memory the resource keeps (AgentCatalog.memoryRevision), or null if it
-   * reports none. Absent when the catalog did not load, which says nothing about the memory.
-   * Carried beside the catalog and never in it: the catalog is what the agent is shown and what
-   * is compared for changes.
+   * For an always-available resource: the revision its catalog reports this pass for the agent
+   * memory it keeps (AgentCatalog.memoryRevision), if it reports one. Carried beside the catalog
+   * and never in it: the catalog is what the agent is shown and what is compared for changes.
    */
-  memoryRevision?: string | null;
+  memoryRevision?: string;
 };
 
 /** The always-available entries of a chat's seed binding layer. */
@@ -642,18 +640,12 @@ export interface AgentHooks {
   prepareChatBindings(chatId: number, chatMessages: AiChatMessage[]): Promise<SeedBindingInfo[]>;
 
   /**
-   * Appends the "memory" message that brings the chat's copy of an always-available resource's
-   * agent memory up to date, and returns it with its sequence, or returns undefined if it wrote
-   * nothing. `revision` is what the resource's catalog reports this pass (see
-   * SeedBindingInfo.memoryRevision).
-   *
-   * With a revision, the memory is read and recorded, provided the chat may hold its owner's
-   * private data (ObservationDescription.ownerPrivate); a chat that may not, and a read that
-   * fails, write nothing, so the next pass asks again. Without one, the message says the memory
-   * is gone, unless the resource's connection is only waiting for a restart.
+   * Reads the agent memory of the always-available resource bound as `bindingName`, appends the
+   * "memory" message that records what the chat was given, and returns it with its sequence. A
+   * chat that may not hold its owner's private data (ObservationDescription.ownerPrivate), and a
+   * read that fails, write nothing and return undefined, so the next pass asks again.
    */
-  recordAgentMemory(chatId: number, author: AiChatAuthorInfo, bindingName: string,
-                    revision: string | undefined)
+  recordAgentMemory(chatId: number, author: AiChatAuthorInfo, bindingName: string)
       : Promise<(AgentMemoryMessage & {sequence: number}) | undefined>;
 
   /**
@@ -5002,22 +4994,15 @@ async function runAgentPass(
   }
 
   // Bring the model's copy of each agent memory up to date, under the catalogs' rule: the record
-  // is the newest, and is written after the returns above. A resource whose catalog loaded says
-  // which state its memory is in, or that it keeps none. One with no seed this pass is gone or
-  // only awaits a restart, which the Overseer tells apart. While the revision is the one the
-  // model last saw, nothing is asked.
-  let memoryBindings = new Set(chatMessages.flatMap(message =>
-      message.type === "memory" ? [message.bindingName] : []));
+  // is the newest, and is written after the returns above. While the revision is the one the
+  // model last saw, nothing is asked. A resource that reports no memory (turned off, or gone)
+  // writes nothing: the chat keeps what it was given.
   for (let seed of seedBindings) {
-    if (typeof seed.memoryRevision === "string") memoryBindings.add(seed.name);
-  }
-  for (let name of memoryBindings) {
-    let seed = seedBindings.find(seed => seed.name === name);
-    // Its catalog did not load, which says nothing about its memory.
-    if (seed !== undefined && seed.memoryRevision === undefined) continue;
-    let revision = seed?.memoryRevision ?? undefined;
-    if (revision === seenAgentMemory(chatMessages, name, Infinity)?.revision) continue;
-    let memory = await hooks.recordAgentMemory(chatId, author, name, revision);
+    if (seed.memoryRevision === undefined ||
+        seed.memoryRevision === seenAgentMemory(chatMessages, seed.name, Infinity)?.revision) {
+      continue;
+    }
+    let memory = await hooks.recordAgentMemory(chatId, author, seed.name);
     if (memory !== undefined) replayMemory(memory.sequence, memory, Date.now());
   }
 

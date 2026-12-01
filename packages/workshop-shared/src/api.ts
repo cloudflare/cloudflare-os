@@ -6767,8 +6767,8 @@ export type AiChatMessageBody = {
   /** The always-available binding the memory came from, by its name in this chat. */
   bindingName: string;
 
-  /** The state `entries` is. Absent: the memory is no longer available, and `entries` is empty. */
-  revision?: string;
+  /** The state `entries` is, as the resource named it (`AgentCatalog.memoryRevision`). */
+  revision: string;
 
   /** How the agent adds and removes entries, as the resource states it. */
   instructions: string;

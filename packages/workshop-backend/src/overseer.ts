@@ -10410,11 +10410,10 @@ class OverseerImpl implements AgentHooks {
     // observation: the catalog reaches every chat automatically, so by contract it holds nothing
     // that needs observer verification.
     //
-    // A catalog also says which state the resource's agent memory is in, or by omission that it
-    // keeps none (see AgentCatalog.memoryRevision). That is taken from the catalog as it arrived
-    // and kept out of the normalized one, which the agent is shown and which is compared for
-    // changes.
-    let memoryRevisions = new Map<number, string | null>();
+    // A catalog also says which state the resource's agent memory is in, if it keeps one that is
+    // on (see AgentCatalog.memoryRevision). That is taken from the catalog as it arrived and kept
+    // out of the normalized one, which the agent is shown and which is compared for changes.
+    let memoryRevisions = new Map<number, string>();
     let catalogs = new Map(await Promise.all(ambientIds
         .filter(id => this.gatekeeperUsable(id) && !this.#catalogless.has(id))
         .map(async (gatekeeperId): Promise<[number, AgentCatalog | null]> => {
@@ -10427,7 +10426,9 @@ class OverseerImpl implements AgentHooks {
             let facet = await this.getGatekeeperFacet(gatekeeperId) as unknown as
                 CatalogGatekeeperFacet;
             let catalog = await facet.getAgentCatalog();
-            memoryRevisions.set(gatekeeperId, catalog?.memoryRevision ?? null);
+            if (catalog?.memoryRevision !== undefined) {
+              memoryRevisions.set(gatekeeperId, catalog.memoryRevision);
+            }
             if (!catalog) {
               this.#catalogless.add(gatekeeperId);
               return [gatekeeperId, null];
@@ -10503,42 +10504,11 @@ class OverseerImpl implements AgentHooks {
   // message, since sharing or the turn can change while the read awaits. The message is the
   // record of the read, so no observation is written. A memory with entries marks the chat and
   // the workspace in that same step; an empty one gave the chat nothing and marks nothing.
-  async recordAgentMemory(chatId: number, author: AiChatAuthorInfo, bindingName: string,
-                          revision: string | undefined)
+  async recordAgentMemory(chatId: number, author: AiChatAuthorInfo, bindingName: string)
       : Promise<(AgentMemoryMessage & {sequence: number}) | undefined> {
+    // Only an always-available connection has a memory to give: it is its owner's account.
     let target = this.getChatAgentContext(chatId).bindings?.[bindingName];
     let record = target === undefined ? undefined : this.storage.gatekeepers.get(target);
-    let append = (memory: AgentMemoryMessage) => {
-      let sequence = this.nextChatSequencePeek(chatId);
-      // Capture reads the chat's newest "memory" message, and begins at the prompt that the
-      // first one was loaded for: the chat's words from before it had a memory stay unread.
-      let context = this.getChatAgentContext(chatId);
-      let through = context.memoryCapture?.through;
-      if (through === undefined) {
-        through = sequence - 1;
-        for (let row of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
-          if (isTurnPrompt(row)) {
-            through = row.sequence - 1;
-            break;
-          }
-        }
-      }
-      this.addChatMessages(chatId, author, [memory]);
-      this.storage.chatContext.put({...context, memoryCapture: {memory: sequence, through}});
-      return {...memory, sequence};
-    };
-
-    if (revision === undefined) {
-      // A connection blocked pending a restart is left out of the pass, which says nothing
-      // about its memory. A removed one, or one whose catalog now reports none, has none. The
-      // message holds no private text, so any chat may be told.
-      if ((record && !this.gatekeeperUsable(record.id)) || !this.storage.chatMeta.get(chatId)) {
-        return undefined;
-      }
-      return append({type: "memory", bindingName, instructions: "", entries: []});
-    }
-
-    // Only an always-available connection has a memory to give: it is its owner's account.
     if (record?.creationSpec?.type !== "ambient" || !this.gatekeeperUsable(record.id)) {
       return undefined;
     }
@@ -10569,12 +10539,27 @@ class OverseerImpl implements AgentHooks {
     // Turned off since the catalog was read: the next pass's catalog says so.
     if (!memory) return undefined;
 
-    let {revision: read, instructions, entries} = memory;
+    let message: AgentMemoryMessage = {type: "memory", bindingName, ...memory};
     return this.ctx.storage.transactionSync(() => {
       if (this.ownerPrivateRefusal(caller, "read") !== undefined) return undefined;
-      let message = append({type: "memory", bindingName, revision: read, instructions, entries});
-      if (entries.length > 0) this.markOwnerPrivate(chatId);
-      return message;
+      let sequence = this.nextChatSequencePeek(chatId);
+      // Capture reads the chat's newest "memory" message, and begins at the prompt that the
+      // first one was loaded for: the chat's words from before it had a memory stay unread.
+      let context = this.getChatAgentContext(chatId);
+      let through = context.memoryCapture?.through;
+      if (through === undefined) {
+        through = sequence - 1;
+        for (let row of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
+          if (isTurnPrompt(row)) {
+            through = row.sequence - 1;
+            break;
+          }
+        }
+      }
+      this.addChatMessages(chatId, author, [message]);
+      this.storage.chatContext.put({...context, memoryCapture: {memory: sequence, through}});
+      if (message.entries.length > 0) this.markOwnerPrivate(chatId);
+      return {...message, sequence};
     });
   }
 
@@ -10595,7 +10580,7 @@ class OverseerImpl implements AgentHooks {
       let context = this.getChatAgentContext(chatId);
       let place = context.memoryCapture;
       let shown = place && this.storage.chats.get(chatKey(chatId, place.memory));
-      if (place === undefined || shown?.type !== "memory" || shown.revision === undefined) return;
+      if (place === undefined || shown?.type !== "memory") return;
       let target = context.bindings?.[shown.bindingName];
       let record = target === undefined ? undefined : this.storage.gatekeepers.get(target);
       if (record?.creationSpec?.type !== "ambient" || !this.gatekeeperUsable(record.id)) return;

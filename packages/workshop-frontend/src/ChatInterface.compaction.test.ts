@@ -348,16 +348,16 @@ describe("catalog changes", () => {
 // "memory"): a row of its own, between the work around it, which says whether the rows above
 // already showed that memory.
 describe("agent memory", () => {
-  const memory = (sequence: number, revision?: string) => message(sequence, {
+  const memory = (sequence: number, revision: string) => message(sequence, {
     type: "memory", bindingName: "CONTEXT", revision, instructions: "", entries: [],
   });
 
-  it("gets a row of its own, marked as a change while the memory above it is still held", () => {
+  it("gets a row of its own, marked as a change once the rows above show the memory", () => {
     const entries = buildChatDisplayEntries([
-      memory(1, "a"), work(2), memory(3, "b"), work(4), memory(5), memory(6, "c"),
+      memory(1, "a"), work(2), memory(3, "b"), work(4),
     ], new Map());
 
     expect(entries.map(entry => entry.type === "memory" ? entry.changed : entry.type))
-      .toEqual([false, "workRun", true, "workRun", true, false]);
+      .toEqual([false, "workRun", true, "workRun"]);
   });
 });

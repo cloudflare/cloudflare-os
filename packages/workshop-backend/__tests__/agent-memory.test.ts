@@ -246,7 +246,7 @@ describe("agent memory in a chat", () => {
   it.each([
     ["is turned off", (_impl: Impl, account: Account) => { account.revision = undefined; }],
     ["is disconnected", (impl: Impl) => { impl.storage.gatekeepers.delete(CONNECTION); }],
-  ])("says once that the memory is gone when its account %s", (_name, end) =>
+  ])("leaves the chat what it was given, and writes nothing, when its account %s", (_name, end) =>
       withMemory(async (impl, account) => {
     say(impl, "Hello.");
     let [first] = await turn(impl, reply());
@@ -254,35 +254,12 @@ describe("agent memory in a chat", () => {
     end(impl, account);
     say(impl, "Once more.");
     let [second] = await turn(impl, reply());
-    say(impl, "And again.");
-    let [third] = await turn(impl, reply());
 
-    let rows = memoryRows(impl);
-    expect(rows).toHaveLength(2);
-    expect(rows[1]).toEqual(expect.objectContaining({bindingName: BINDING, entries: []}));
-    expect(rows[1].revision).toBeUndefined();
+    expect(memoryRows(impl)).toHaveLength(1);
     expect(account.reads).toBe(1);
-    // What the model was sent stays as it was, with the notice after it. (The system prompt is
-    // left out of the comparison: it stops listing a resource the chat can no longer reach.)
+    // What the model was sent stays as it was. (The system prompt is left out of the comparison:
+    // it stops listing a resource the chat can no longer reach.)
     expect(second.slice(1, first.length)).toEqual(first.slice(1));
-    expect(third.slice(0, second.length)).toEqual(second);
-    expect(second.length).toBeGreaterThan(first.length + 2);
-  }));
-
-  it("tells any chat that the memory is gone, since that holds nothing private",
-      () => withMemory(async (impl, account) => {
-    say(impl, "Hello.");
-    await turn(impl, reply());
-
-    // The chat holds the memory, so the owner discloses before the workspace can be shared.
-    impl.storage.ownerPrivateData.put("disclosed");
-    await (await impl.getSharingManager()).createShareLink(
-        {caller: {profileId: OWNER.id, isOwner: true}, grant: "workspace"});
-    account.revision = undefined;
-    say(impl, "Once more.");
-    await turn(impl, reply());
-    expect(memoryRows(impl)).toHaveLength(2);
-    expect(memoryRows(impl)[1].revision).toBeUndefined();
   }));
 
   it("is never read through a connection that is not always available",
@@ -294,7 +271,7 @@ describe("agent memory in a chat", () => {
     });
     impl.storage.chatContext.put({...impl.getChatAgentContext(CHAT), bindings: {[BINDING]: CONNECTION}});
 
-    expect(await impl.recordAgentMemory(CHAT, AGENT, BINDING, "rev-1")).toBeUndefined();
+    expect(await impl.recordAgentMemory(CHAT, AGENT, BINDING)).toBeUndefined();
     expect(account.reads).toBe(0);
     expect(memoryRows(impl)).toEqual([]);
   }));
@@ -382,7 +359,7 @@ describe("a gatekeeper's agent memory", () => {
         (_, index) => entry(`key-${index}`, "x", 1)))).entries).toHaveLength(AGENT_MEMORY_MAX_ENTRIES);
   });
 
-  const row = (revision: string | undefined, entries: AgentMemoryEntry[]): AgentMemoryMessage =>
+  const row = (revision: string, entries: AgentMemoryEntry[]): AgentMemoryMessage =>
       ({type: "memory", bindingName: BINDING, revision, instructions: "Use remember().", entries});
 
   it("is shown whole first, and then as what was added, changed and removed", () => {
@@ -403,9 +380,6 @@ describe("a gatekeeper's agent memory", () => {
       expect(change).not.toContain(unchangedOrGone);
     }
 
-    // Shown whole again once the model was told to disregard what it had.
-    expect(formatAgentMemory(row("3", [DOG]), row(undefined, []))).toContain("Use remember().");
-    expect(formatAgentMemory(row(undefined, []), row("1", [DOG]))).not.toContain(DOG.text);
     // The same two messages always give the same text.
     expect(formatAgentMemory(structuredClone(after), structuredClone(before))).toBe(change);
   });

@@ -57,16 +57,15 @@ Design record: `plans/memory.md`. Everything here is under the `ownerPrivate` ru
 a workspace nobody else can open.
 
 **Memory in a chat.** An always-available connection's catalog may carry `memoryRevision`.
-`prepareChatBindings` takes it from the raw catalog into `SeedBindingInfo.memoryRevision` (a
-string, `null` when the catalog loaded without one, absent when it did not load). It never enters
-the normalized catalog, which the agent is shown. Where the agent writes `catalogChange`
+`prepareChatBindings` takes it from the raw catalog into `SeedBindingInfo.memoryRevision`. It
+never enters the normalized catalog, which the agent is shown. Where the agent writes `catalogChange`
 (`runAgentPass` in `agent.ts`, after the `/compact` and skipped-turn returns), it compares that
 revision with the newest `memory` message among the rows the request replays, and calls
 `recordAgentMemory` when they differ. The Overseer checks the rule, calls `readAgentMemory()`,
 bounds the result (`normalizeAgentMemory`), and in one synchronous step checks the rule again,
 appends the `memory` message and, if it has entries, calls `markOwnerPrivate`. A refusal or a
-failed read writes nothing, and the next pass asks again. With no revision it appends a message
-with no revision and no entries, in any chat, unless the connection only awaits a restart.
+failed read writes nothing, and the next pass asks again. A resource that reports no revision
+(Memory turned off, the account disconnected) writes nothing: the chat keeps what it was given.
 
 Replay shows the first `memory` message of a binding that a request replays whole, and a later
 one as what changed (`formatAgentMemory`). So a request after a compaction holds the whole list:

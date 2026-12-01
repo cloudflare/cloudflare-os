@@ -45,10 +45,4 @@ it("says whether the memory was loaded or changed", async () => {
 it("offers nothing to open when there is no entry to show", async () => {
   await testRoot.render(<MemoryRow memory={memory({ entries: [] })} changed={false} />);
   expect(toggle()).toBeNull();
-
-  const gone = memory({ revision: undefined, entries: [] });
-  const withEntries = text();
-  await testRoot.render(<MemoryRow memory={gone} changed />);
-  expect(toggle()).toBeNull();
-  expect(text()).not.toBe(withEntries);
 });
