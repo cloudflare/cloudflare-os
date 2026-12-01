@@ -1,8 +1,9 @@
 # Context Library
 
-The Context Library — a gatekeeper whose account provides a singleton read session + a management
+The Context Library — a gatekeeper whose account provides a singleton session + a management
 UI, for authoring collections of context documents that agents read as observations.
-`plans/context-collection-sharing.md` is the design record.
+`plans/context-collection-sharing.md` is the design record. The account also keeps its owner's
+Memory, the one thing the session writes: see [Memory](#memory).
 
 ## State
 
@@ -46,3 +47,71 @@ private data by its own generated `accountId`). The account exposes the agent re
 (`getSession()`), collection discovery metadata (`getAgentCatalog()`), and a management UI
 (`startAppUi({ isAdmin })`). The UI is a single-file React SPA in `app/` (Vite + Tailwind + Kumo)
 bundled by `build-app.ts` into `src/generated/app.txt`.
+
+## Memory
+
+Memory is a short private list of facts about an account's owner, which the Workshop loads into
+that person's own chats (`plans/memory.md`). Its code is `src/memory.ts` (the checks, the read and
+the write every caller shares) and `src/memory-actions.ts` (how an agent's save is planned and
+queued).
+
+### Where it lives
+
+- One **guarded collection** per account, a document per entry, the key as the path. Each entry
+  has a revision from a counter that never repeats, and the collection has a revision (a new UUID
+  with every change) that names the list's state.
+- `UserLibraryDurableObject` holds whether Memory is on (it is by default), a **generation**, and
+  the only reference to the collection, which is in neither library index.
+- The Memory actions an agent queued are kept per workspace, in the `ContextGatekeeper` facet's
+  journal. Deleting Memory does not delete them, nor the workspace's activity log.
+
+### The guards
+
+- `ContextCollectionDurableObject.getAccess()` reports a guarded collection with no role for
+  anyone, and `collection-access.ts` gives it no permission. Every `ContextApiImpl` method that
+  names a collection therefore answers as for a collection that does not exist, and
+  `ContextVerifier.hasCollectionsAccess()` answers false.
+- Inside the collection, sharing, role changes, everyone-can-view, git tokens, metadata and
+  document writes all refuse it, and `search`, `listContextDocuments`, `getContextDocument` and
+  `listAgentSkills` return nothing. A new collection method must do the same: check `#guarded()`,
+  or go through `getAccess()`.
+- Entries leave only through `readMemory`, `writeMemory` and `deleteMemory`, each of which checks
+  the owner's account ID and the generation the collection was created under.
+
+### Lifecycle
+
+- The collection is created on the first save: initialized first, then its reference published in
+  one step that checks again that Memory is on, in the same generation and without a collection
+  (`ensureMemoryCollection`). A creation that loses is deleted.
+- Turning Memory off, and `beginDisconnect()`, drop the reference, start a new generation and queue
+  the collection for deletion. The library deletes it and retries from its alarm, so the deletion
+  does not depend on `ContextAccount.revoke()` finishing. `finishDisconnect()` keeps the queue
+  across its `deleteAll()`.
+- A save queued under an earlier generation fails for good. Only the owner turning Memory on lets
+  a save create a collection again.
+
+### The order of checks, and why
+
+Memory is private to its owner, and only the Workshop knows whether a caller may learn of it
+(`ownerPrivate`): a gadget, a hook, a spawned agent and anyone in a shared workspace may not. So
+`remember`, `forget` and `proposeAgentMemory`:
+
+1. check what the caller supplied: the key's form, the length, and credential-shaped text;
+2. read Memory, with the same calls whatever it holds;
+3. before any outcome that depends on what they read, get the Workshop's decision. A new key that
+   fits goes straight to `submitAction()`. Every other outcome (a duplicate, a replacement, a
+   removal, a limit, Memory off) authorizes an `ownerPrivate` observation first.
+
+A refused caller gets the Workshop's refusal and nothing else. Do not add a return, a throw or
+extra work that depends on Memory before step 3. `/remember` never reads: it always submits, and
+a limit or Memory being off fails the action when it is applied.
+
+Applying is one transaction in the collection. It records the action's operation ID with the
+write, so an apply the Workshop repeats writes once; it checks the generation and the revision
+the action saw, and enforces the limits again. A stale revision or an old generation fails for
+good (`ActionApplyError`); a full or turned-off Memory is an ordinary error the owner can clear
+and retry. Neither action implements revert: a revert runs for whoever may revert in the
+workspace, which after a disclosure is not only the owner.
+
+The owner's own edits on the Memory page (`app/memory/`, `ContextApi.getMemory()` and the methods
+after it) are not actions. They apply the same limits and checks and write at once.
