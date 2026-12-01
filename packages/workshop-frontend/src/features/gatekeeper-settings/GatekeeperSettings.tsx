@@ -40,7 +40,7 @@ export const GatekeeperSettings = ({ vendorName, settings, saving, onChoose }: {
             // Only a pick is the admin's. The select also reports changes of its own: to the
             // value it started with, when the stored value is not one of its options, and to an
             // option whose first letter is typed while it is closed.
-            if (reason !== 'item-press' || !value || value === setting.value) return
+            if (reason !== 'item-press' || value === null || value === setting.value) return
             setPicked(setting.id)
             onChoose(setting.id, value)
           }}

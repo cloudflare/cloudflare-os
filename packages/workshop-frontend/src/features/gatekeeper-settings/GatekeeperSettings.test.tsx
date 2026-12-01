@@ -88,6 +88,16 @@ it('reports the option an admin picks, and not the one in effect', async () => {
   expect(onChoose).toHaveBeenCalledExactlyOnceWith('provider', 'model')
 })
 
+it('reports an option whose value is the empty string', async () => {
+  const onChoose = await show([{
+    id: 'region', label: 'Region', help: 'Where it runs.',
+    options: [{ value: 'eu', label: 'Europe' }, { value: '', label: 'Anywhere' }],
+    defaultValue: 'eu', value: 'eu',
+  }])
+  await choose(select('Region for Web Search'), 'Anywhere')
+  expect(onChoose).toHaveBeenCalledExactlyOnceWith('region', '')
+})
+
 it('holds every other select while a pick is saved, and offers no second pick from that one', async () => {
   const save = Promise.withResolvers<void>()
   const onSave = vi.fn<(settingId: string, value: string) => Promise<void>>(() => save.promise)
