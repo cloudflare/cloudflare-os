@@ -341,7 +341,8 @@ export interface GoogleDriveSession
    * copy it once they are decided.
    *
    * The copy takes the sharing of the folder it goes into: everyone with access to that folder can
-   * open it.
+   * open it. It holds the file's content only: none of its comments, and none of a Google Docs,
+   * Sheets or Slides file's suggested edits, are copied.
    *
    * The copy is made once the user approves it. A copy of any file but a Google Docs, Sheets or
    * Slides one, made without `convertTo`, has its own Drive ID from the start: while it waits,
