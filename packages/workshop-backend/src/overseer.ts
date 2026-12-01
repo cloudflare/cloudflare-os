@@ -9018,17 +9018,23 @@ class OverseerImpl implements AgentHooks {
   }
 
   // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
-  // so the log keeps the order the model saw.
-  takeSteers(chatId: number): Steer[] {
+  // so the log keeps the order the model saw. A steer focused on what the running turn holds no
+  // binding for (`holds`) is not read by it, nor is any after it: bindings are named as a turn
+  // starts (see prepareChatBindings), so they wait for this one to end, as steers it never read
+  // (see #finishAgentTurn).
+  takeSteers(chatId: number, holds: (id: WorkpieceId) => boolean): Steer[] {
     let meta = this.storage.chatMeta.get(chatId);
-    return meta?.queuedSteers ? this.#logQueuedSteers(meta, true) : [];
+    if (!meta?.queuedSteers) return [];
+    let waiting = meta.queuedSteers.findIndex(({focus}) => focus && !holds(focus.gadgetId));
+    return waiting === 0 ? [] : this.#logQueuedSteers(meta, true, waiting < 0 ? undefined : waiting);
   }
 
-  // Moves the chat's queued steers into its log as user messages, `steered` unless they prompt a
-  // turn, then writes `meta` without them. Subscribers thus get the messages before the metadata,
-  // as subscribeToChat's catch-up delivers them.
-  #logQueuedSteers(meta: StoredChatMetadata, steered: boolean): Steer[] {
-    let steers = (meta.queuedSteers ?? []).map(({text, author, focus}) => {
+  // Moves the chat's queued steers, or the first `count` of them, into its log as user messages,
+  // `steered` unless they prompt a turn, then writes `meta` without them. Subscribers thus get
+  // the messages before the metadata, as subscribeToChat's catch-up delivers them.
+  #logQueuedSteers(meta: StoredChatMetadata, steered: boolean, count?: number): Steer[] {
+    let queued = meta.queuedSteers ?? [];
+    let steers = queued.slice(0, count).map(({text, author, focus}) => {
       this.storage.chats.put({
         chatId: meta.id,
         sequence: this.nextChatSequence(meta.id),
@@ -9041,7 +9047,8 @@ class OverseerImpl implements AgentHooks {
       });
       return {text, focus};
     });
-    delete meta.queuedSteers;
+    if (steers.length < queued.length) meta.queuedSteers = queued.slice(steers.length);
+    else delete meta.queuedSteers;
     meta.lastActive = this.getChatTimestamp();
     this.storage.chatMeta.put(meta);
     return steers;
@@ -9861,11 +9868,11 @@ class OverseerImpl implements AgentHooks {
 
   // Every binding name currently claimed in the given chat's scope: the seed layer (or, for a
   // chat that hasn't been seeded yet, the prospective seed it would take -- see
-  // prepareChatBindings) and the names recorded on log messages (pasted resources, live
-  // connection requests, created gadgets, the arguments of delivered agent calls). Every name is
-  // stamped on its message when it is claimed, so this is a plain scan. Callers that already
-  // hold the chat's messages may pass them to skip the listing. Always includes the automatic
-  // env.GIT's name, so no new chat binding takes (and shadows) it.
+  // prepareChatBindings) and the names recorded on log messages (pasted resources, what a message
+  // was focused on, live connection requests, created gadgets, the arguments of delivered agent
+  // calls). Every name is stamped on its message when it is claimed, so this is a plain scan.
+  // Callers that already hold the chat's messages may pass them to skip the listing. Always
+  // includes the automatic env.GIT's name, so no new chat binding takes (and shadows) it.
   chatScopeNames(chatId: number, chatMessages?: Iterable<AiChatMessage>): Set<string> {
     let context = this.getChatAgentContext(chatId);
     let taken: Set<string>;
@@ -9890,6 +9897,7 @@ class OverseerImpl implements AgentHooks {
         for (let capsule of msg.capsules ?? []) {
           if (capsule.bindingName !== undefined) taken.add(capsule.bindingName);
         }
+        if (msg.focus?.bindingName !== undefined) taken.add(msg.focus.bindingName);
         for (let call of msg.toolCalls ?? []) {
           if ((call.toolName === "createGadget" || call.toolName === "createWorktree" ||
                call.toolName === "createExternalResource") &&
@@ -10001,10 +10009,11 @@ class OverseerImpl implements AgentHooks {
   //     into the seed map, each named by its gatekeeper's suggested binding name. A regular chat
   //     then takes in each ambient resource the workspace gains later, on its next turn.
   //   - Persisted messages that introduced resources but carry no binding name yet -- pasted
-  //     resources, plus connection requests from before agents named their own -- are named
-  //     (via the quick model when configured, else the gatekeeper's suggested name) and stamped,
-  //     so history replay always sees named resources. Stamped = permanent; a crash before
-  //     stamping just means naming reruns next turn.
+  //     resources, what a message was focused on where the chat holds no binding for it, plus
+  //     connection requests from before agents named their own -- are named (via the quick model
+  //     when configured, else the gatekeeper's suggested name) and stamped, so history replay
+  //     always sees named resources. Stamped = permanent; a crash before stamping just means
+  //     naming reruns next turn.
   async prepareChatBindings(chatId: number, chatMessages: AiChatMessage[])
       : Promise<SeedBindingInfo[]> {
     let context = this.getChatAgentContext(chatId);
@@ -10124,6 +10133,13 @@ class OverseerImpl implements AgentHooks {
             anythingToName = true;
           }
         }
+        let {focus} = msg;
+        if (focus?.bindingName !== undefined) {
+          taken.add(focus.bindingName);
+          if (!nameByTarget.has(focus.gadgetId)) nameByTarget.set(focus.gadgetId, focus.bindingName);
+        } else if (focus && !nameByTarget.has(focus.gadgetId)) {
+          anythingToName = true;
+        }
         for (let call of msg.toolCalls ?? []) {
           if (call.toolName === "createGadget") {
             taken.add(call.input.bindingName);
@@ -10172,8 +10188,8 @@ class OverseerImpl implements AgentHooks {
     // A regular chat also takes in each ambient resource the workspace gained after the chat
     // started (e.g. the owner turned on Web Search), deduped against every name in its scope. The
     // system prompt keeps the list the chat started with; the agent learns of the new resource from
-    // a "catalogChange" message instead (see agent.ts). A spawned chat's env stays its spawner's
-    // (see #gadgetReach).
+    // a "catalogChange" message instead (see agent.ts). A spawned chat takes in none (see
+    // #gadgetReach).
     if (!context.spawnerConfig) {
       let known = new Set(ambientIds);
       let gained = [...this.storage.gatekeepers.list()]
@@ -10198,8 +10214,9 @@ class OverseerImpl implements AgentHooks {
       let quick = await this.#getNamingQuickModel();
 
       // Name one resource: reuse the target's existing name in scope when there is one, else ask
-      // the quick model, else fall back to the gatekeeper's suggested binding name (suffixed to
-      // uniqueness). Never fails -- worst case the generic fallback names it RESOURCE_<n>.
+      // the quick model, else fall back to the gadget's own binding name or the gatekeeper's
+      // suggested one (suffixed to uniqueness). Never fails -- worst case the generic fallback
+      // names it RESOURCE_<n>.
       let nameFor = async (target: WorkpieceId | undefined, subject: string)
           : Promise<string> => {
         if (target !== undefined) {
@@ -10208,7 +10225,8 @@ class OverseerImpl implements AgentHooks {
         }
         let name = quick ? await this.generateBindingName(subject, taken, quick) : undefined;
         if (name === undefined) {
-          let suggested: string | undefined;
+          let suggested =
+              target === undefined ? undefined : this.storage.gadgets.get(target)?.bindingName;
           if (target !== undefined && this.storage.gatekeepers.get(target)) {
             try {
               suggested =
@@ -10231,6 +10249,13 @@ class OverseerImpl implements AgentHooks {
             if (capsule.bindingName !== undefined) continue;
             capsule.bindingName =
                 await nameFor(capsule.gatekeeperId, capsule.description.title);
+            stamped = true;
+          }
+          // Designation is authorization: what the sender pointed at is bound like what they
+          // pasted, unless the chat holds it already.
+          let {focus} = msg;
+          if (focus && focus.bindingName === undefined && !nameByTarget.has(focus.gadgetId)) {
+            focus.bindingName = await nameFor(focus.gadgetId, focus.gadgetTitle);
             stamped = true;
           }
         } else if (msg.type === "connectionRequest" &&
@@ -11987,7 +12012,8 @@ class OverseerImpl implements AgentHooks {
   // restricts spawned agents to describeBinding/executeCode), and connection requests are created
   // only by the former, so no accepted request can ever add a connection to a spawned chat beyond
   // the spawner's bindings. If spawned agents ever gain either tool, this closure must learn about
-  // it too.
+  // it too. What the chat's own user pastes into it or sends it a focus on is bound past that
+  // ceiling (see prepareChatBindings), and is not in this closure.
   #gadgetReach(gadgetId: WorkpieceId, hooks = this.#enabledHookConnections(),
                edges?: Map<WorkpieceId, ObserverReachEdge[]>): GadgetReach {
     let reach: GadgetReach = {gadgetIds: new Set(), gatekeeperIds: new Set()};
@@ -16204,7 +16230,7 @@ async function runAdminWrite(impl: OverseerImpl, action: AdminWriteAction, args:
       // A stop drops the chat's queued steers, which the client that stops puts in its draft. No
       // client stops this turn, so they are logged first, as when a turn fails: they stay in the
       // chat as their senders' messages, and the agent reads them when it next runs.
-      impl.takeSteers(chatId);
+      impl.takeSteers(chatId, () => true);
       impl.cancelAgent(chatId);
       return;
 

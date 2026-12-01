@@ -1,5 +1,6 @@
-// What the agent is told about the user's focus -- the gadget they were viewing and the spot within
-// it -- observed in the requests the scripted model receives.
+// What the agent is told about the user's focus -- the gadget or connection they were viewing,
+// which the message binds in the chat, and the spot within it -- observed in the requests the
+// scripted model receives.
 
 import { z } from "zod";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -23,7 +24,8 @@ const network = new NetworkInterceptor({ handlers: [models.handler] });
 
 beforeAll(async () => {
   network.install();
-  harness = await startTestGatekeeperHarness();
+  // The agent's code runs, to read what a focus bound.
+  harness = await startTestGatekeeperHarness({ enableGadgetExecution: true });
 });
 
 afterAll(async () => {
@@ -115,8 +117,15 @@ it.concurrent("a message carries the gadget, and the spot, the user was focused 
   ]);
 });
 
-it.concurrent("a message carries the connection whose own UI the user was viewing", async () => {
-  using owner = await newWorkspace("focusconnection", [{ text: "First." }, { text: "Second." }]);
+it.concurrent("a message binds the connection whose own UI the user was viewing", async () => {
+  using owner = await newWorkspace("focusconnection", [
+    { toolCall: { id: "read-viewed", name: "executeCode", arguments: {
+      code: "export default async function(self, env) { " +
+        "console.log(await env.TEST_THING.readValue()); }",
+    } } },
+    { text: "It holds 42." },
+    { text: "Shortened." },
+  ]);
   const { api, model, ws } = owner;
   await api.provisionAmbientAccount(TEST_VENDOR_ID);
   const account = await waitFor("the test account to be provisioned", async () =>
@@ -125,43 +134,52 @@ it.concurrent("a message carries the connection whose own UI the user was viewin
   const gadgetId = await report!.getId();
   const description = await report!.describe();
   const focus = { gadgetId, spot: { anchor: "?tab=t.0#heading=h.costs", label: "Costs" } };
+  const block = `<user-focus gadget="env.TEST_THING" title="${description.title}" label="Costs" ` +
+      'anchor="?tab=t.0#heading=h.costs"/>';
 
-  // With no binding for the connection, the agent is told of it by its title alone.
+  // Pointing at it binds it: the agent is told the name, and reads the connection through it.
   const chatId = await ws.newChat("What is this?", SCRIPTED_MODEL_ID, { focus });
-  await settle(ws, model, chatId, 1);
-  expect(userTexts(model.requests[0])).toEqual(["What is this?\n\n" +
-      `<user-focus title="${description.title}" label="Costs" anchor="?tab=t.0#heading=h.costs"/>`]);
+  await settle(ws, model, chatId, 2);
+  expect(userTexts(model.requests[0])).toEqual([`What is this?\n\n${block}`]);
+  expect((await ws.listActions({ filter: "observation" })).entries).toEqual([
+    expect.objectContaining({ type: "observation", gatekeeperId: gadgetId }),
+  ]);
 
-  // A pasted link binds it, and the focus then names that binding.
+  // A link pasted later names the same binding, and a later focus adds none.
   await ws.sendChatMessage(chatId, "Shorten [0] here.", SCRIPTED_MODEL_ID, {
     focus,
     capsules: [{ position: 8, length: 3, gatekeeperId: gadgetId, description,
                  vendorId: TEST_VENDOR_ID }],
   });
-  await settle(ws, model, chatId, 2);
-  expect(userTexts(model.requests[1]).at(-1)).toContain(
-      `<user-focus gadget="env.TEST_THING" title="${description.title}" label="Costs" `);
+  await settle(ws, model, chatId, 3);
+  expect(userTexts(model.requests[2]).at(-1)).toBe(
+      `Shorten [${description.title}](env.TEST_THING) here.\n\n${block}`);
+  // The turn that bound it is replayed byte for byte.
+  expect(messages(model.requests[2]).slice(0, messages(model.requests[1]).length))
+      .toEqual(messages(model.requests[1]));
   expect((await ws.getChatHistory(chatId)).messages.flatMap(message =>
     message.type === "message" && message.author.type === "user" ? [message.focus] : []))
-      .toEqual([{ ...focus, gadgetTitle: description.title },
+      .toEqual([{ ...focus, gadgetTitle: description.title, bindingName: "TEST_THING" },
                 { ...focus, gadgetTitle: description.title }]);
 });
 
-it.concurrent("a focus grants no binding, and names the gadget only by title without one",
-    async () => {
+it.concurrent("a focus binds a gadget the chat held no binding for", async () => {
   using owner = await newWorkspace("focusunbound", [{ text: "First." }, { text: "Second." }]);
   const { model, ws } = owner;
   const chatId = await ws.newChat("Hello.", SCRIPTED_MODEL_ID);
   await settle(ws, model, chatId, 1);
 
-  // Created after the chat started, so the chat holds no binding for it.
+  // Created after the chat started, so the chat holds no binding for it until it is pointed at.
   using later = await ws.createGadget("Later", undefined, "LATER");
-  await ws.sendChatMessage(chatId, "Look at this.", SCRIPTED_MODEL_ID,
-      { focus: { gadgetId: await later.getId() } });
+  const gadgetId = await later.getId();
+  await ws.sendChatMessage(chatId, "Look at this.", SCRIPTED_MODEL_ID, { focus: { gadgetId } });
   await settle(ws, model, chatId, 2);
+  // With no quick model to name it, it goes by the gadget's own binding name.
+  expect((await ws.getChatHistory(chatId)).messages.flatMap(message =>
+    message.type === "message" && message.focus ? [message.focus] : []))
+      .toEqual([{ gadgetId, gadgetTitle: "Later", bindingName: "LATER" }]);
   expect(userTexts(model.requests[1]).at(-1)).toBe(
-      'Look at this.\n\n<user-focus title="Later"/>');
-  expect(JSON.stringify(model.requests[1])).not.toContain("env.LATER");
+      'Look at this.\n\n<user-focus gadget="env.LATER" title="Later"/>');
 });
 
 it.concurrent("text the gadget reports cannot break out of the block", async () => {
@@ -223,6 +241,44 @@ it.concurrent("a steer carries its focus into the running turn, and replays the 
   await settle(ws, model, chatId, 3);
   expect(messages(model.requests[2]).slice(0, messages(model.requests[1]).length))
       .toEqual(messages(model.requests[1]));
+});
+
+it.concurrent("a steer focused on what the turn holds no binding for waits for it to end, " +
+    "with those after it", async () => {
+  const answer = Promise.withResolvers<void>();
+  using owner = await newWorkspace("focussteerunbound", [
+    { text: "Building.", after: answer.promise },
+    { text: "Noted." },
+    { text: "Looked at it." },
+  ]);
+  const { model, ws } = owner;
+  const chatId = await ws.newChat("Build a budget.", SCRIPTED_MODEL_ID);
+  await waitFor("the first model request", async () => model.requests.length === 1 || null);
+
+  // Created once the turn was running, which holds no binding for it and names none.
+  using later = await ws.createGadget("Later", undefined, "LATER");
+  const gadgetId = await later.getId();
+  await ws.sendChatMessage(chatId, "First.", SCRIPTED_MODEL_ID);
+  await ws.sendChatMessage(chatId, "Check this.", SCRIPTED_MODEL_ID, { focus: { gadgetId } });
+  await ws.sendChatMessage(chatId, "And this.", SCRIPTED_MODEL_ID);
+  answer.resolve();
+  await settle(ws, model, chatId, 3);
+
+  // The turn read the steer sent before it and ended. It and the one after it prompted the
+  // next, in order, whose naming bound the gadget.
+  expect(userTexts(model.requests[1])).toEqual(["Build a budget.", "First."]);
+  expect(userTexts(model.requests[2])).toEqual(["Build a budget.", "First.",
+      'Check this.\n\n<user-focus gadget="env.LATER" title="Later"/>', "And this."]);
+  expect(messages(model.requests[2]).slice(0, messages(model.requests[1]).length))
+      .toEqual(messages(model.requests[1]));
+  const history = await loadAllChatHistory(before => ws.getChatHistory(chatId, before));
+  expect(history.flatMap(message => message.type === "message" && message.author.type === "user"
+    ? [[message.message, message.steered, message.focus]] : [])).toEqual([
+    ["Build a budget.", undefined, undefined],
+    ["First.", true, undefined],
+    ["Check this.", undefined, { gadgetId, gadgetTitle: "Later", bindingName: "LATER" }],
+    ["And this.", undefined, undefined],
+  ]);
 });
 
 it.concurrent("a focus on something other than a gadget, or too long, is refused", async () => {

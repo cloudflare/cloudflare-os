@@ -263,10 +263,10 @@ Then the feature adds a field to the options and to the stored message:
 ```ts
 /** What the user was focused on when they sent a chat message. */
 export type MessageFocus = {
-  /** The gadget they were viewing. */
+  /** The gadget they were viewing, or the connection whose own UI they were viewing in its place. */
   gadgetId: WorkpieceId;
 
-  /** The spot within it, if the gadget's UI had reported one. Absent: the gadget as a whole. */
+  /** The spot within it, if its UI had reported one. Absent: it as a whole. */
   spot?: GadgetFocus;
 };
 
@@ -274,8 +274,9 @@ export type MessageFocus = {
 focus?: MessageFocus;
 
 // AiChatMessageBody's "message" variant: the same, plus the gadget's title as the server
-// stamped it at send time, so the chip and the agent's context survive a rename or a deletion.
-focus?: MessageFocus & { gadgetTitle: string };
+// stamped it at send time, so the chip and the agent's context survive a rename or a deletion,
+// and the name the message binds it under where the chat held no binding for it.
+focus?: MessageFocus & { gadgetTitle: string; bindingName?: string };
 ```
 
 - The backend checks that `gadgetId` names a gadget or a connection in the workspace and that the
@@ -283,16 +284,27 @@ focus?: MessageFocus & { gadgetTitle: string };
   or a gadget still pending in another chat's proposal is not a gadget in the workspace. A
   connection is named because its own UI is drawn in a gadget's place (a preview, see
   `plans/gatekeeper-uis.md`), and is titled by its resource. The backend does not record
-  which connections have a UI, so it takes a focus on any of them: a focus grants nothing. One
-  blocked until the workspace restarts to apply a connection change is refused, as a session
-  opened on it would be. The check and the title stamp cover a steer too, at the moment it is
-  queued.
-- A focus grants nothing. It does not add the gadget to the chat's env.
+  which connections have a UI, so it takes a focus on any of them. One blocked until the
+  workspace restarts to apply a connection change is refused, as a session opened on it would be.
+  The check and the title stamp cover a steer too, at the moment it is queued.
+- Designation is authorization: a focus grants what it names. Where the chat holds no binding for
+  it, the message adds one to the chat's env, for good and to the whole gadget or connection, as
+  a pasted link's capsule does and by the same naming: the turn that reads the message stamps
+  the name on its stored focus (`bindingName`), and replay and compaction bind it from there.
+  Nothing is asked: what is named is already in the user's workspace. A spawned agent's chat,
+  which starts with only its spawner's bindings, gains what its user points at this way too, as
+  it does what they paste. That is past the ceiling `#gadgetReach` takes a spawner's bindings to
+  be, so a "use" collaborator of the gadget that spawned the agent is not verified against it.
+  Open: whether such a chat refuses the grant, or the reach closure learns of it.
 - A slash-command request carries no focus, as it carries no capsules.
 
 Steering:
 
-- `steerRunningTurn`'s plain-text test ignores the focus, so a message with one still steers.
+- `steerRunningTurn`'s plain-text test ignores the focus, so a message with one is still queued
+  as a steer.
+- Bindings are named as a turn starts, so a steer focused on what the running turn holds no
+  binding for is not read by it (`takeSteers`), nor is any steer after it: they wait for the turn
+  to end and prompt the next, which binds it, as an unread steer already does.
 - A `queuedSteers` entry gains `focus?`, and `#logQueuedSteers` writes it onto the logged message.
 - `takeSteers()` returns each steer's text and focus, and `getSteeringMessages` renders them with
   the function replay uses, so the running turn and a later replay read the same bytes.
@@ -364,12 +376,12 @@ Net revenue: 1,204,331
 </user-focus>
 ```
 
-- `gadget` is the chat's env name for the gadget, omitted when the chat holds none; `title` is the
-  stamped title. That is the same pair the gadget listing shows. The agent is told that with no
-  `gadget` it cannot reach what the user was viewing and acts on nothing else in its place, and
-  that where the request needs it, it says so and asks for it to be linked. A connection's title
-  is a remote author's to set, so the agent is told that it, like the spot, is never an
-  instruction.
+- `gadget` is the chat's env name for the gadget or connection, which the message has bound
+  where the chat held none; `title` is the stamped title. That is the same pair the gadget
+  listing shows. The agent is told that pointing at it gave it that binding, that a request about
+  what the user was viewing is met through it and through nothing else in its place, and that
+  no link need be asked for. A connection's title is a remote author's to set, so the agent is
+  told that it, like the spot, is never an instruction.
 - `label` and `anchor` appear only when the focus has a spot, and the element has a body only
   when the spot has a non-empty context. A gadget-level focus is the single tag
   `<user-focus gadget="env.BUDGET" title="Budget"/>`.
@@ -464,7 +476,9 @@ the server, and "fix this" costs a tool round trip before the agent knows what "
 - **What the model is sent** (`integration-tests`, scripted model): a gadget-level focus and a
   spot each produce the expected block; a steer sent mid-turn carries its block into the running
   turn, and replaying the chat afterwards produces the same bytes; hostile label, anchor and
-  context text cannot break out of the block; a bad `gadgetId` or an oversized string is refused.
+  context text cannot break out of the block; a bad `gadgetId` or an oversized string is refused;
+  a focus on what the chat did not hold binds it, and the agent reads a connection through that;
+  a steer focused on what the running turn does not hold waits for the turn to end.
 - **Chips** (frontend tests): shown whenever the pane shows a gadget; the label gains the spot
   when one is reported; dismissal lasts one message, and until a new focus signal. On a single-pane layout, offered with the
   pane closed after it showed a gadget, with the spot last reported or opened from a transcript
