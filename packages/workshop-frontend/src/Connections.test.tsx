@@ -241,3 +241,27 @@ it('removes the admin connection itself by its id when its binding is deleted, d
   expect(unbind).toHaveBeenCalledWith('LLM')
   expect(removed).toEqual([3])
 })
+
+it('offers an agent spawner every binding of the gadget but the admin connection', async () => {
+  const { overseer } = workspace()
+  const kinds: Record<number, string> = { 3: 'admin', 4: 'aiModel' }
+  Object.assign(overseer, {
+    getGatekeeperById: (id: number) => Object.assign(Promise.resolve(), {
+      getCreationSpec: async () => ({ type: kinds[id] }),
+      [Symbol.dispose]: () => {},
+    }),
+  })
+  const gadget = {
+    getId: async () => 'triage',
+    getTitle: async () => 'Triage',
+    listBindings: async () => [
+      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin' },
+      { name: 'LLM', target: 4, resourceTitle: 'Model' },
+      { name: 'DOCS', target: 5, resourceTitle: 'Docs', vendorId: 'google' },
+    ],
+  }
+  await renderConnections(overseer, { gadget })
+
+  expect(modal.props?.spawnerEnvCandidates?.map(candidate => candidate.name))
+      .toEqual(['GADGET', 'LLM', 'DOCS'])
+})

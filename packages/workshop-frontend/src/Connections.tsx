@@ -46,6 +46,8 @@ interface ConnectionsProps {
  */
 export default function Connections({ overseer, gadget, chatId, authenticatedApi, onConnectionsChange, isVisible, onHasGatekeepersChange, ownsWorkspace }: ConnectionsProps) {
   const [bindings, setBindings] = useState<GadgetBindingInfo[]>([])
+  // The bound admin connections, which an agent spawner can't be given (the Overseer refuses one).
+  const [adminTargets, setAdminTargets] = useState<ReadonlySet<WorkpieceId>>(new Set())
   // Identity of the gadget this tab is showing, needed to offer it to agent spawners.
   const [gadgetInfo, setGadgetInfo] = useState<{ id: WorkpieceId; title: string } | null>(null)
   const [hooks, setHooks] = useState<BoundHookInfo[]>([])
@@ -81,6 +83,16 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
       ])
       setGadgetInfo({ id, title: gadgetTitle })
       setBindings(bindingList)
+      // Only a connection with no vendor can be one, so only those are asked.
+      const kinds = await Promise.all(bindingList.filter(binding => !binding.vendorId).map(async binding => {
+        try {
+          using connection = overseer.getGatekeeperById(binding.target)
+          return { target: binding.target, kind: (await connection.getCreationSpec())?.type }
+        } catch {
+          return { target: binding.target, kind: undefined }
+        }
+      }))
+      setAdminTargets(new Set(kinds.filter(({ kind }) => kind === 'admin').map(({ target }) => target)))
       // This tab shows one gadget, so drop hooks that wake a different one -- otherwise its
       // toggle/delete controls would operate on another gadget's hooks.
       setHooks(hookList.filter((hook) => hook.gadgetId === id))
@@ -187,9 +199,10 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         targetTitle: `${gadgetInfo.title} (this gadget)`,
         name: 'GADGET',
       },
-      ...bindings.map((b) => ({ target: b.target, targetTitle: b.resourceTitle, name: b.name })),
+      ...bindings.filter((b) => !adminTargets.has(b.target))
+        .map((b) => ({ target: b.target, targetTitle: b.resourceTitle, name: b.name })),
     ]
-  }, [gadgetInfo, bindings])
+  }, [gadgetInfo, bindings, adminTargets])
 
   const handleEditStart = (name: string) => {
     setEditingBinding(name)

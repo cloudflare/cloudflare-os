@@ -4838,7 +4838,17 @@ function ChatInterface({
       setConnectionAccept(null);
     } catch (err) {
       console.error("Failed to finalize connection:", err);
-      toasts.add({ title: "Failed to add connection", variant: "error" });
+      toasts.add({
+        title: err instanceof Error && err.message ? err.message : "Failed to add connection",
+        variant: "error",
+      });
+      // The picker made the admin connection for this request alone, and while the workspace
+      // holds it only deployment admins can open the workspace, so it goes with the request.
+      if (accept.vendorId === ADMIN_CONNECTION_ID) {
+        await gk.remove().catch((removeErr: unknown) => {
+          console.error("Failed to remove the unused admin connection:", removeErr);
+        });
+      }
     } finally {
       gk[Symbol.dispose]();
       setProcessingConnections((prev) => {

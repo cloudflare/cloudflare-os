@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 /* eslint-disable react/react-in-jsx-scope */
 
+import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RpcStub } from 'capnweb'
 import type { AiChatMessage, AiChatMetadata, Overseer } from '@gadgets/workshop-shared/api'
@@ -41,8 +42,18 @@ vi.mock('@cloudflare/kumo', async (importOriginal) => {
 const auth = vi.hoisted(() => ({ isAdmin: false }))
 
 vi.mock('./AuthContext', () => {
+  const subscription = () => Object.assign(Promise.resolve({ [Symbol.dispose]() {} }), {
+    [Symbol.dispose]() {},
+  })
   const context = {
-    authenticatedApi: { listGatekeeperVendors: async () => [] },
+    authenticatedApi: {
+      listGatekeeperVendors: async () => [],
+      listModels: async () => [],
+      subscribeConnectedAccounts: (subscriber: { ready(): void }) => {
+        subscriber.ready()
+        return subscription()
+      },
+    },
     currentUser: null,
   }
   return {
@@ -85,7 +96,8 @@ const request = (vendorId: string, vendorName: string): AiChatMessage => ({
   bindingName: 'ADMIN',
 })
 
-async function renderRequest(message: AiChatMessage, ownsWorkspace: boolean) {
+async function renderRequest(message: AiChatMessage, ownsWorkspace: boolean,
+                             overseer: object = {}) {
   const server = makeOverseer()
   Object.assign(server.overseer as object, {
     getChatMessage: async () => null,
@@ -95,6 +107,7 @@ async function renderRequest(message: AiChatMessage, ownsWorkspace: boolean) {
     onRpcBroken: () => {},
     subscribeToChat: () => ({ [Symbol.dispose]: () => {} }),
     viewChat: () => ({ [Symbol.dispose]: () => {} }),
+    ...overseer,
   })
   await testRoot.render(
     <ChatInterface
@@ -142,6 +155,27 @@ describe('a request for the admin connection', () => {
       expect(button('Set up')).toBeUndefined()
       expect(button('Deny')).toBeDefined()
     })
+
+  it('removes the admin connection it made when the request cannot be accepted with it', async () => {
+    auth.isAdmin = true
+    const remove = vi.fn<() => Promise<void>>(async () => {})
+    const gatekeeper = { getId: async () => 7, remove, [Symbol.dispose]: () => {} }
+    await renderRequest(request('deployment-admin', 'Deployment admin'), true, {
+      newAdminGatekeeper: () => Object.assign(Promise.resolve(gatekeeper), {
+        getId: () => Promise.resolve(7),
+      }),
+      acceptConnectionRequest: async () => {
+        throw new Error('This turn was started by someone who is not a deployment admin, so it ' +
+            "can't be given the admin connection.")
+      },
+    })
+    await vi.waitFor(() => expect(button('Set up')).toBeDefined())
+    await act(async () => { button('Set up')!.click() })
+    await vi.waitFor(() => expect(button('Create connection')).toBeDefined())
+    await act(async () => { button('Create connection')!.click() })
+
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1))
+  })
 
   it('leaves any other request to anyone who can build', async () => {
     await renderRequest(request('agent-spawner', 'Agent spawner'), false)
