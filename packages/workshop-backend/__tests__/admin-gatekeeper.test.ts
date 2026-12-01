@@ -484,5 +484,38 @@ describe("a spawned agent's chat", () => {
         {vendorId: "deployment-admin", reason: "Audit", bindingName: "ADMIN"});
     expect(await ask(7)).toMatchObject({requested: false});
     expect(await ask(8)).toMatchObject({requested: true});
+
+    // Nor an agent spawner's agents, whose chats freeze what the spawner binds.
+    expect(() => impl.validateSpawnerBinding("ADMIN", connection.id))
+        .toThrow("references the admin connection, which an agent spawner's agents can't be given");
+  }));
+
+  it("is given to no turn whose initiator is neither the owner nor a deployment admin", () =>
+      withFacet(async (_facet, impl) => {
+    let [connection] = [...impl.storage.gatekeepers.list()];
+    impl.ownerId = "owner";
+    impl.ownerProfileId = ADMIN;
+    impl.users = {idFromString: (id: string) => id, get: () => ({
+      listGatekeeperVendors: async () => [],
+    })};
+    let turn = (chatId: number, initiatorUserId: string, id: string) => {
+      impl.storage.chatMeta.put({id: chatId, title: "Chat", started: new Date(chatId),
+        lastActive: new Date(chatId)});
+      impl.storage.activeAgents.put({chatId, initiatorUserId, modelId: "m",
+        initiator: {type: "user", id, name: id}, callbackInitiated: false});
+    };
+    turn(1, "owner", ADMIN);
+    turn(2, "carol-user", "carol@example.test");
+    turn(3, "admin-user", ADMIN);
+
+    expect(() => impl.assertAdminConnectionAllowed(2, connection.id))
+        .toThrow("started by someone who is not a deployment admin");
+    for (let chatId of [1, 3]) {
+      expect(() => impl.assertAdminConnectionAllowed(chatId, connection.id)).not.toThrow();
+    }
+    let ask = (chatId: number) => impl.requestConnection(chatId,
+        {vendorId: "deployment-admin", reason: "Audit", bindingName: "ADMIN"});
+    expect(await ask(2)).toMatchObject({requested: false});
+    expect(await ask(3)).toMatchObject({requested: true});
   }));
 });

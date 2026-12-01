@@ -7969,13 +7969,27 @@ class OverseerImpl implements AgentHooks {
   // commit chokepoint means everything downstream of the chat log (binding-name stamping, env
   // build, describeBinding) can trust persisted capsule targets, though targets may of course be
   // deleted later.
-  // Refuses the admin connection to a spawned agent's chat (AiChatMetadata.spawnerName). Such an
-  // agent's calls back into a gadget reach its collaborators, who are verified only against what
-  // the spawner binds (#gadgetReach), not against what the chat was given.
+  // Refuses the admin connection to a chat that could not hold it. Not to a spawned agent's chat
+  // (AiChatMetadata.spawnerName): its calls back into a gadget reach collaborators verified only
+  // against what the spawner binds (#gadgetReach), not against what the chat was given. Nor to a
+  // turn whose initiator could not resume holding it: one who is neither the owner nor a deployment
+  // admin is refused admission wherever it reaches (AdminGatekeeper.addObserver()).
   assertAdminConnectionAllowed(chatId: number, gatekeeperId: WorkpieceId): void {
     if (this.storage.gatekeepers.get(gatekeeperId)?.creationSpec?.type !== "admin") return;
-    if (this.storage.chatMeta.get(chatId)?.spawnerName === undefined) return;
-    throw new Error("A spawned agent's chat can't be given the admin connection.");
+    if (!this.mayHoldAdminConnection(chatId)) {
+      throw new Error(this.storage.chatMeta.get(chatId)?.spawnerName === undefined
+          ? "This turn was started by someone who is not a deployment admin, so it can't be " +
+            "given the admin connection."
+          : "A spawned agent's chat can't be given the admin connection.");
+    }
+  }
+
+  // Whether chat `chatId` may hold the admin connection (see assertAdminConnectionAllowed()).
+  mayHoldAdminConnection(chatId: number): boolean {
+    if (this.storage.chatMeta.get(chatId)?.spawnerName !== undefined) return false;
+    let turn = this.storage.activeAgents.get(chatId);
+    return !turn || turn.initiatorUserId === this.ownerId ||
+        (turn.initiator.type === "user" && isDeploymentAdmin(this.env, turn.initiator.id));
   }
 
   #validateCapsules(chatId: number, capsules: CapsuleSpecifier[] | undefined): void {
@@ -8462,8 +8476,14 @@ class OverseerImpl implements AgentHooks {
       throw new Error(`Binding "${name}" references gadget ${target}, which is still pending ` +
           `in a chat.`);
     }
-    if (!gadget && !this.storage.gatekeepers.get(target)) {
+    let connection = gadget ? undefined : this.storage.gatekeepers.get(target);
+    if (!gadget && !connection) {
       throw new Error(`Binding "${name}" references workpiece ${target}, which does not exist.`);
+    }
+    // A spawned agent's chat never holds it (see assertAdminConnectionAllowed()).
+    if (connection?.creationSpec?.type === "admin") {
+      throw new Error(`Binding "${name}" references the admin connection, which an agent ` +
+          `spawner's agents can't be given.`);
     }
   }
 
@@ -10821,7 +10841,7 @@ class OverseerImpl implements AgentHooks {
     let platform = input.vendorId === AGENT_SPAWNER_CONNECTION_ID
         ? {name: "Agent spawner", one: "an agent spawner", held: "the spawner"}
         : input.vendorId === ADMIN_CONNECTION_ID && await this.#adminConnectionOffered() &&
-            this.storage.chatMeta.get(chatId)?.spawnerName === undefined
+            this.mayHoldAdminConnection(chatId)
         ? {name: "Deployment admin", one: "the admin connection", held: "the Admin API"}
         : undefined;
     if (platform) {
@@ -16166,8 +16186,10 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
     // exist are dropped.
     let bindings: Record<string, WorkpieceId> = Object.create(null);
     for (let [name, {target}] of this.impl.visibleBindings({bindings: edges})) {
+      let connection = this.impl.storage.gatekeepers.get(target);
+      // Never the admin connection (see OverseerImpl.assertAdminConnectionAllowed()).
       if (this.impl.storage.gadgets.get(target)?.type === "gadget" ||
-          this.impl.storage.gatekeepers.get(target)) {
+          (connection && connection.creationSpec?.type !== "admin")) {
         bindings[name] = target;
       }
     }
