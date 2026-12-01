@@ -12,7 +12,7 @@ export const VENDOR_ID = "context";
 // Keep these in sync with CONTEXT_LIBRARY_TYPES in library-gatekeeper.ts.
 // ---------------------------------------------------------------------------
 
-/** Agent-facing read capability over the account's enabled Context collections. */
+/** Agent-facing capability: reads over the account's enabled Context collections, and Memory. */
 export interface ContextLibrary extends RpcTarget {
   /** Search enabled collections, optionally narrowed to one collection. */
   search(query: string, opts?: {
@@ -22,6 +22,10 @@ export interface ContextLibrary extends RpcTarget {
   list(opts?: { collectionId?: string; path?: string }): Promise<ContextListing>;
   /** Read a document by its catalog/list/search ID, or return null when it is unavailable. */
   read(docId: string): Promise<ContextReadResult | null>;
+  /** Save one entry to the person's Memory, replacing the entry under the same key. */
+  remember(key: string, text: string): Promise<void>;
+  /** Remove entries from the person's Memory by key. */
+  forget(keys: string[]): Promise<void>;
 }
 
 /** Search result. */
@@ -259,6 +263,31 @@ export type ContextCollectionSharing = {
   hasOwner: boolean;
 };
 
+/** One Memory entry as the Memory page shows it. */
+export type ContextMemoryEntry = {
+  key: string;
+  text: string;
+  updated: Date;
+  /** Names this version of the entry. Pass it back to change or remove the entry. */
+  revision: number;
+};
+
+/** The account's Memory: a short private list of facts loaded into its owner's own chats. */
+export type ContextMemory = {
+  /** False once the owner turned Memory off; `entries` is then empty. On by default. */
+  on: boolean;
+  /** Oldest first. */
+  entries: ContextMemoryEntry[];
+  /** The most entries, characters in one entry's text, characters in all texts, and in a key. */
+  limits: { entries: number; entryLength: number; totalLength: number; keyLength: number };
+};
+
+/**
+ * The result of changing entries the page had read. `applied` is false if one of them changed
+ * elsewhere since: nothing was written then. `memory` is the list as it is now either way.
+ */
+export type ContextMemoryChange = { applied: boolean; memory: ContextMemory };
+
 // ---------------------------------------------------------------------------
 // Content-type helpers for context documents
 // ---------------------------------------------------------------------------
@@ -440,4 +469,24 @@ export interface ContextApi extends RpcTarget {
   /** Give up the viewer's own role, whatever it is; the last owner cannot leave. */
   leaveContextCollection(collectionId: string): Promise<void>;
   setContextCollectionEveryoneCanView(collectionId: string, everyoneCanView: boolean): Promise<void>;
+
+  // --- Memory ---
+  //
+  // The owner's own edits. They take effect at once: only an agent's save waits for approval.
+
+  getMemory(): Promise<ContextMemory>;
+  /**
+   * Adds an entry. Without `key`, one is made from the text's first words. Rejects if the key is
+   * taken, the text is too long or looks like a credential, Memory is full, or Memory is off.
+   */
+  addMemoryEntry(text: string, key?: string): Promise<ContextMemory>;
+  updateMemoryEntry(key: string, text: string, revision: number): Promise<ContextMemoryChange>;
+  /** An entry already gone counts as removed. */
+  removeMemoryEntries(entries: { key: string; revision: number }[]): Promise<ContextMemoryChange>;
+  /**
+   * Off deletes the list and fails every save an agent queued before; chats keep what they had
+   * loaded, and each workspace's activity log keeps its Memory actions. On lets the next save
+   * start a new list.
+   */
+  setMemoryOn(on: boolean): Promise<ContextMemory>;
 }
