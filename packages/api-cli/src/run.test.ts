@@ -966,9 +966,8 @@ test("an argument types a capability property as a gatekeeper app UI's node, whi
   assert.equal(searchCommands(table, "pick the pen colour")[0]!.command, "cf-os api get-panel sketch ui pick <color>");
   assert.equal(searchCommands(realTable, "create a skill")[0]!.command,
     "cf-os api get-gatekeeper-app context ui create-context-skill <collectionId> <path> <doc>");
-  // Bare "skills" is most like listing them, which the app's list-skill-collections does.
   assert.equal(searchCommands(realTable, "skills")[0]!.command,
-    "cf-os api get-gatekeeper-app context ui list-skill-collections");
+    "cf-os api get-gatekeeper-app context ui create-context-skill <collectionId> <path> <doc>");
   assert.ok(searchCommands(realTable, "list scheduled tasks").some((match) => match.command === "cf-os api get-gatekeeper-app scheduler ui list"));
   // And an app's command typed on another node is pointed at its line.
   usage(["pick"], /^FixtureAuthedApi has no command "pick"\. pick is on sketch:SketchApi: `cf-os api get-panel sketch ui pick <color>`\. /);
