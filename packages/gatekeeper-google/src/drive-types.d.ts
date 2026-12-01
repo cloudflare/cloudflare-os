@@ -433,20 +433,20 @@ export interface GoogleDriveSession
    * A new file takes the sharing of the folder it goes into: everyone with access to that folder
    * can open it.
    *
-   * The file is made once the user approves it. One uploaded without `convertTo` has its own Drive
-   * ID from the start: while it waits, `getEntry()` returns its pending entry, `readFile()` reads
-   * the bytes given here, and `list()` with `directParentId` set to its folder shows it, on the
-   * listing's last page; a listing without `directParentId`, and `search()`, do not. Once made it
-   * is reached by that ID as any file is. A converted upload is returned with ID `pending:<n>`,
-   * which only `getEntry()` takes while it waits, returning the pending entry, and which names the
-   * file itself once it is made: `getEntry()` then returns it under its own ID, which every call
-   * takes. Every other call fails, given the ID of an upload that still waits. A replacement
-   * returns the replaced file's entry, marked `pending`, with the new content's size; until it is
-   * approved every read shows the file as it is, and it fails when approved if the file changed
-   * since. An upload the user rejects before it is sent is never made. One rejected after Google
-   * Drive left the outcome of its send open may have been made: one without `convertTo` is then
-   * reached by its ID if it was, and a `pending:<n>` ID names nothing either way. A `pending:<n>`
-   * ID names the file only to the binding that queued it, as for `copyFile()`.
+   * The file is made once the user approves it. A new file uploaded without `convertTo` has its
+   * own Drive ID from the start: while it waits, `getEntry()` returns its pending entry,
+   * `readFile()` reads the bytes given here, and `list()` with `directParentId` set to its folder
+   * shows it, on the listing's last page; a listing without `directParentId`, and `search()`, do
+   * not. Once made it is reached by that ID as any file is. A converted upload is returned with ID
+   * `pending:<n>`, which only `getEntry()` takes while it waits, returning the pending entry, and
+   * which names the file itself once it is made: `getEntry()` then returns it under its own ID,
+   * which every call takes. Every other call fails, given the ID of an upload that still waits. A
+   * replacement returns the replaced file's entry, marked `pending`, with the new content's size;
+   * until it is approved every read shows the file as it is, and it fails when approved if the file
+   * changed since. An upload the user rejects before it is sent is never made. One rejected after
+   * Google Drive left the outcome of its send open may have been made: one without `convertTo` is
+   * then reached by its ID if it was, and a `pending:<n>` ID names nothing either way. A
+   * `pending:<n>` ID names the file only to the binding that queued it, as for `copyFile()`.
    */
   uploadFile(
     name: string, content: string | Uint8Array | ReadableStream<Uint8Array>,
