@@ -3115,6 +3115,21 @@ describe("findNamed, getContentVersion and keepRevision", () => {
     expect(calls.map(({ url }) => url.searchParams.get("pageToken"))).toEqual([null, "p2", "p3"]);
   });
 
+  // A shared drive's folder can be shared with an account that is not the drive's member, which
+  // Drive refuses the drive's corpus.
+  it("searches the account's own files for a folder in a shared drive it is not a member of", async () => {
+    let calls = stubFetch([
+      new Response(JSON.stringify({ error: { errors: [{ reason: "teamDriveMembershipRequired" }] } }),
+        { status: 403 }),
+      jsonResponse({ files: [{ id: "A", name: "notes.txt" }] }),
+    ]);
+    expect((await api().findNamed("P", "notes.txt", { kind: "drive", driveId: "D" })).map(file => file.id))
+      .toEqual(["A"]);
+    expect(calls.map(({ url }) => [url.searchParams.get("corpora"), url.searchParams.get("driveId")]))
+      .toEqual([["drive", "D"], ["user", null]]);
+    expect(calls[1].url.searchParams.get("q")).toContain("'P' in parents");
+  });
+
   it("reads which version of its content a file holds, and whether the account may change it", async () => {
     let calls = stubFetch([jsonResponse({
       id: "F", headRevisionId: "r2", sha256Checksum: "ab", size: "3",

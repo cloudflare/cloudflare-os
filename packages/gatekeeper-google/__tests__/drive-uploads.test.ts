@@ -13,7 +13,7 @@ import {
   ReadHeldUploads, replacedFile, replacedVersion, UPLOAD_FILE_STORE, uploadBytes, uploadContentType,
   uploadConversion, type DriveUploadAction, type DriveUploadActions, type DriveUploadsHost,
 } from "../src/drive-uploads";
-import { CREDENTIALS_NOT_ACCEPTED, type WriteAttempt } from "../src/drive-writes";
+import { CREDENTIALS_NOT_ACCEPTED, WRITES_GRANT_MISSING, type WriteAttempt } from "../src/drive-writes";
 import { FakeKv } from "./fake-kv";
 
 const MIB = 1024 * 1024;
@@ -355,6 +355,10 @@ const unexpected = async (): Promise<never> => {
 /** Drive's answer to a send whose outcome it leaves open. */
 const unconfirmed = () => new DriveApiRequestError(503, "backendError");
 
+/** Drive's refusal of a request it is too busy to take. */
+const rateLimited = () =>
+  Response.json({ error: { errors: [{ reason: "rateLimitExceeded" }] } }, { status: 403 });
+
 /** A live folder the account can add to, as a scope proof reads it. */
 function folder(id: string, parent: string): DriveScopeNode {
   return {
@@ -444,6 +448,7 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
   let uploaded: { content: string; contentType: string; target: unknown }[] = [];
   let described: ActionDescription | undefined;
   let nextFile = 1;
+  let writeRefusal: string | undefined;
   /**
    * What Drive does with an upload: a new file, made once per ID, or new content for a file, once
    * the check before the request that makes it has passed.
@@ -490,7 +495,7 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
       suggest: unexpected, replyToSuggestion: unexpected,
     },
     scope: () => scope,
-    writeRefusal: async () => undefined,
+    writeRefusal: async () => writeRefusal,
     attempts: {
       get: id => attempts.get(id),
       put: (id, attempt) => { attempts.set(id, attempt); },
@@ -513,6 +518,10 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
   });
   return {
     api, journal, actions, attempts, made, nodes, store, uploaded, submit, upload,
+    /** Has the binding refuse changes from now on, as one whose writes grant was withdrawn does. */
+    refuseWrites(refusal: string): void {
+      writeRefusal = refusal;
+    },
     /** Points the file Drive holds as `R` at another version. */
     change(changes: Partial<DriveContentVersion>): void {
       version = { ...version, ...changes };
@@ -920,6 +929,33 @@ describe("Drive converted upload sends", () => {
     expect(made.get(id)).toBe("N1");
   });
 
+  // Drive refused the request that would have made the file, and nothing sent before it is in
+  // doubt, so the next approval sends it again rather than only look for it.
+  it.each([
+    ["the session is gone", () => new Response(null, { status: 404 })],
+    ["Drive stays too busy to say what the session holds", () => rateLimited()],
+  ])("leaves a converted upload to send again when its last chunk is rate limited, then %s", async (_, probe) => {
+    vi.useFakeTimers();
+    let { api, attempts, journal, made, submit, apply, converted } = harness();
+    let busy = true;
+    let requests = throughDrive(api, (method, range) => {
+      if (method !== "PUT" || !busy) return session("N1")(method, range);
+      return range === "bytes 0-3/4" ? rateLimited() : probe();
+    });
+    let id = await submit("uploadConverted", await converted("docx"));
+    let applied = apply(id);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await applied).toBe(NOT_SENT);
+    expect(requests.slice(0, 3)).toEqual(["POST", "PUT bytes 0-3/4", "PUT bytes */4"]);
+    expect(journal.get(id)?.state).toBe("pending");
+    expect(attempts.has(id)).toBe(false);
+
+    busy = false;
+    expect(await apply(id)).toBeNull();
+    expect(api.findByToken).not.toHaveBeenCalled();
+    expect(made.get(id)).toBe("N1");
+  });
+
   // The session may have made the file before it went: a 404 after either says nothing of that.
   it.each([
     ["its answer is lost", (): Response => { throw new TypeError("network connection lost"); }],
@@ -1152,6 +1188,16 @@ describe("Drive replacement sends", () => {
     expect(other.journal.get(theirs)?.state).toBe("failed");
     await other.apply(theirs);
     expect(other.api.upload).toHaveBeenCalledTimes(1);
+
+    // The content recorded, at another revision: rolled back to after this one may have been
+    // made, so whether it was cannot be told either.
+    let rolledBack = harness();
+    rolledBack.uploadThenAnswer(unconfirmed());
+    let back = await rolledBack.submit("replaceFile", await rolledBack.replacement("new"));
+    expect(await rolledBack.apply(back)).toBe(UNCONFIRMED_REPLACE);
+    rolledBack.change({ sha256Checksum: sha256("old") });
+    expect(await rolledBack.apply(back)).toBe(REPLACED_BY_OTHER);
+    expect(rolledBack.api.upload).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a replacement whose answer was lost unconfirmed when Drive does not answer its version read in time", async () => {
@@ -1203,6 +1249,45 @@ describe("Drive upload scope at the request that makes the file", () => {
       expect(journal.get(id)?.state, what).toBe("failed");
       expect(attempts.has(id), what).toBe(false);
     }
+  });
+
+  // Drive may say it holds every byte of the file and not yet that it made it: what follows only
+  // asks, so a proof that fails then cannot undo it.
+  it.each([
+    ["made it", () => new Response(JSON.stringify({ id: "N1" })), null],
+    ["will not say", () => new Response("{}", { status: 403 }), UNCONFIRMED_CONVERTED],
+  ] as const)("proves nothing again once Drive holds every byte of an upload, and asks whether it %s", async (_, probe, outcome) => {
+    let { api, attempts, journal, nodes, submit, apply, converted } = harness(AT_A);
+    nodes.A = folder("A", "root");
+    let requests = throughDrive(api, (method, range) => {
+      if (range === "bytes 0-3/4") {
+        // Moved out of the bound folder once the last chunk went.
+        nodes.B = folder("B", "elsewhere");
+        return new Response(null, { status: 308, headers: { Range: "bytes=0-3" } });
+      }
+      return range === "bytes */4" ? probe() : session("N1")(method, range);
+    });
+    let id = await submit("uploadConverted", { ...await converted("docx"), folderIds: ["A"] });
+    expect(await apply(id)).toBe(outcome);
+    expect(requests.slice(0, 3)).toEqual(["POST", "PUT bytes 0-3/4", "PUT bytes */4"]);
+    expect(journal.get(id)?.state).toBe(outcome === null ? undefined : "pending");
+  });
+
+  it("sends no last chunk once the binding no longer grants changes", async () => {
+    let { api, attempts, journal, submit, apply, newFile, refuseWrites } = harness();
+    let content = "x".repeat(CHUNK + 2);
+    let requests = throughDrive(api, (method, range) => {
+      // Withdrawn while the first chunk goes.
+      if (method === "PUT") refuseWrites(WRITES_GRANT_MISSING);
+      return session("U")(method, range);
+    });
+    let id = await submit("uploadFile", await newFile(content));
+
+    // Refused before the request that makes the file: the next approval's check names why.
+    expect(await apply(id)).toBe(NOT_SENT);
+    expect(requests.slice(1)).toEqual([`PUT bytes 0-${CHUNK - 1}/*`, "DELETE"]);
+    expect(journal.get(id)?.state).toBe("pending");
+    expect(attempts.has(id)).toBe(false);
   });
 
   it("leaves an upload pending, unmarked, when Drive does not answer the proof before its last chunk in time", async () => {

@@ -566,17 +566,19 @@ async function storedBytes(
 }
 
 /**
- * Refuses for good an upload whose folder the binding no longer reaches as a live folder the
- * account may add to, having made nothing. With `replacing`, also the file replaced, which must
- * still be a live direct child of that folder whose content the account may change, under the
- * name the upload was asked for: a search by name made earlier cannot see it renamed since. Made
- * at the check and again before the request that makes the file, which can come long after it,
- * each time within one {@link checkRead} deadline.
+ * Refuses an upload the binding may no longer make ({@link requireWritable}), and for good one
+ * whose folder the binding no longer reaches as a live folder the account may add to, having made
+ * nothing. With `replacing`, also the file replaced, which must still be a live direct child of
+ * that folder whose content the account may change, under the name the upload was asked for: a
+ * search by name made earlier cannot see it renamed since. Made at the check and again before the
+ * request that makes the file, which can come long after it, each time within one
+ * {@link checkRead} deadline.
  * @returns The folder, as read now.
  */
 async function requireUploadScope(
   host: DriveUploadsHost, payload: DriveUploadPayload, replacing?: string,
 ): Promise<DriveScopeNode> {
+  await requireWritable(host);
   // The replaced file alone is read for its name, which a search by name made earlier cannot see
   // changed since.
   let proved = await checkRead(signal => proveDestination(
@@ -616,7 +618,6 @@ function checkRead<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
 async function requireStillUploadable(
   host: DriveUploadsHost, payload: DriveUploadPayload, replacing?: string,
 ): Promise<void> {
-  await requireWritable(host);
   let destination = await requireUploadScope(host, payload, replacing);
   // Drive takes any number of files of one name; an upload is checked against them only when
   // queued, so a file of that name made since, or a replaced file renamed since, is refused here.
@@ -736,7 +737,12 @@ function replaceContent(
       if (version === undefined) return { conclusive: false };
       let { sha256Checksum } = version;
       if (sha256Checksum === file.digest) return { found: fileId };
-      if (sha256Checksum === replaced.sha256Checksum) return { conclusive: true };
+      // Back to the queued content is not back to the queued version: a replacement whose answer
+      // was lost may have been followed by a rollback.
+      if (sha256Checksum === replaced.sha256Checksum &&
+          version.headRevisionId === replaced.headRevisionId) {
+        return { conclusive: true };
+      }
       return { conclusive: false, retry: new ActionOutcomeUnknownError(REPLACED_BY_OTHER) };
     },
     check: async () => {

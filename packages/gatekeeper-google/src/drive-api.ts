@@ -397,6 +397,12 @@ const REASON_EXPLANATIONS: Record<string, string> = {
     "Google identified this file as malware or spam, so only its owner can download it",
 };
 
+/** Whether Drive refused a shared drive's corpus because the account is not the drive's member. */
+function membershipRequired(error: unknown): boolean {
+  return error instanceof DriveApiRequestError && error.status === 403 &&
+    error.reason === "teamDriveMembershipRequired";
+}
+
 function googleErrorReason(value: unknown): string | undefined {
   if (!isRecord(value) || !isRecord(value.error) || !Array.isArray(value.error.errors)) {
     return undefined;
@@ -497,17 +503,18 @@ const isThrottle = (error: Error) => error instanceof DriveApiRequestError && er
  * throws its refusal. After a reply that is lost, failed or cut short it waits, asks what the
  * session holds, and sends only the rest, so nothing Drive finished is sent again.
  * `beforeCommit` is awaited before each request that sends the last chunk, the only requests
- * that can complete the file, and throws to send none. `uncommit` is called whenever Drive
- * answers the last chunk, or a question of what the session holds after it, with a 308 that
- * leaves bytes of it out: a 308 means the upload must continue, and one whose `Range` leaves bytes
- * out says they never arrived. Drive makes the file only once it has them all, so no request sent
- * so far made it. It is called too when Drive answers a request that sends the last chunk with a
- * 404 or 410, unless it said earlier that the session held every byte: the session expired, and
- * the upload must start again from the beginning
+ * that can complete the file, and throws to send none: not before a question of what the session
+ * holds, nor before one sent once Drive said it holds every byte, which a proof that fails can
+ * no longer undo. `uncommit` is called whenever Drive answers the last chunk, or a question of
+ * what the session holds after it, with a 308 that leaves bytes of it out: a 308 means the upload
+ * must continue, and one whose `Range` leaves bytes out says they never arrived. Drive makes the
+ * file only once it has them all, so no request sent so far made it. It is called too when Drive
+ * refuses a request that sends the last chunk as too many, or answers one with a 404 or 410: the
+ * session expired, and the upload must start again from the beginning
  * (https://developers.google.com/workspace/drive/api/guides/manage-uploads#resume-upload), so
- * that request was taken by nothing, and every earlier one was shown by a 308 to have made
- * nothing. A 404 or 410 to a question of what the session holds leaves open whether the request
- * whose answer was lost made the file before the session went.
+ * that request was taken by nothing, and one is sent only once every earlier one was shown by a
+ * 308 to have made nothing. A 404 or 410, or a refusal, to a question of what the session holds
+ * leaves open whether the request whose answer was lost made the file before the session went.
  */
 async function putUploadChunk(
   session: string, bytes: Uint8Array, start: number, total?: number,
@@ -517,12 +524,13 @@ async function putUploadChunk(
   /** Whether Drive said the session holds every byte of the file, which leaves open whether it made it. */
   let heldAll = false;
   for (let failures = 0; failures < UPLOAD_ATTEMPTS;) {
+    let commits = total !== undefined && !ask && !heldAll;
     let range = ask || !bytes.length ? "*" : `${start}-${start + bytes.length - 1}`;
-    if (total !== undefined && !ask) await beforeCommit?.();
+    if (commits) await beforeCommit?.();
     // An empty file's content goes with no range, as Google's Python client sends it
     // (googleapiclient/http.py, `next_chunk`): `bytes */0` asks what the session holds
     // (https://developers.google.com/workspace/drive/api/guides/manage-uploads#resume-upload).
-    let headers = total === 0 && !ask ? undefined : { "Content-Range": `bytes ${range}/${total ?? "*"}` };
+    let headers = total === 0 && commits ? undefined : { "Content-Range": `bytes ${range}/${total ?? "*"}` };
     let response = await fetch(session, {
       // Drive asks for more with a 308, which is not a redirect to follow.
       method: "PUT", headers, redirect: "manual",
@@ -551,10 +559,11 @@ async function putUploadChunk(
       ask = false;
       if (!bytes.length && total === undefined) return undefined;
     } else {
-      if (response && response.status < 500 && response.status !== 429) {
+      let throttled = response?.status === 429;
+      if (response && response.status < 500 && !throttled) {
         // The session is gone, which says nothing of the folder or file it was opened for.
         if (response.status === 404 || response.status === 410) {
-          if (total !== undefined && !ask && !heldAll) uncommit?.();
+          if (commits) uncommit?.();
           throw new Error("Google Drive ended the upload before the file was sent. Save it again.");
         }
         let refusal = await driveError(response);
@@ -562,13 +571,15 @@ async function putUploadChunk(
         // unanswered leaves open whether that request made the file: only a 200 or 201 or a 308
         // tells (https://developers.google.com/workspace/drive/api/guides/manage-uploads#resume-upload).
         if (!isThrottle(refusal)) {
-          throw ask && total !== undefined
+          throw total !== undefined && !commits
             ? new Error("Google Drive did not say whether the upload was made", { cause: refusal })
             : refusal;
         }
+        throttled = true;
       } else {
         void response?.body?.cancel();
       }
+      if (throttled && commits) uncommit?.();
       await new Promise(resolve => setTimeout(resolve, UPLOAD_RETRY_DELAY_MS * 2 ** failures++));
       ask = true;
     }
@@ -1902,11 +1913,8 @@ export class DriveApi {
   ): Promise<DriveMadeFile | undefined> {
     if (corpus.kind === "drive") {
       let found = await this.#findByTokenIn(property, token, corpus, signal).catch((error: unknown) => {
-        if (error instanceof DriveApiRequestError && error.status === 403 &&
-            error.reason === "teamDriveMembershipRequired") {
-          return undefined;
-        }
-        throw error;
+        if (!membershipRequired(error)) throw error;
+        return undefined;
       });
       if (found) return found;
     }
@@ -1953,14 +1961,26 @@ export class DriveApi {
    * one the folder is listed in, from every page of the search, since Drive may answer a short or
    * an empty page before the end. Not every drive: Drive may leave a search of all drives
    * incomplete, which {@link listFiles} refuses
-   * (https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list). Drive's
-   * search is updated some time after a file is made or renamed, so one made a moment ago may be
-   * missing. The whole search is given up on when `signal` aborts.
+   * (https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list). A shared
+   * drive's corpus Drive refuses an account that is not the drive's member, as it may be of a
+   * folder shared with it directly, is followed by the account's own, as {@link findByToken}'s
+   * is. Drive's search is updated some time after a file is made or renamed, so one made a moment
+   * ago may be missing. The whole search is given up on when `signal` aborts.
    */
   async findNamed(
     folderId: string, name: string, corpus: DriveCorpus, signal?: AbortSignal,
   ): Promise<DriveFile[]> {
     requireDriveFileId(folderId);
+    return this.#findNamedIn(folderId, name, corpus, signal).catch((error: unknown) => {
+      if (corpus.kind !== "drive" || !membershipRequired(error)) throw error;
+      return this.#findNamedIn(folderId, name, { kind: "user" }, signal);
+    });
+  }
+
+  /** {@link findNamed}'s search of one corpus. */
+  async #findNamedIn(
+    folderId: string, name: string, corpus: DriveCorpus, signal: AbortSignal | undefined,
+  ): Promise<DriveFile[]> {
     let named: DriveFile[] = [];
     let pageToken: string | undefined;
     do {
