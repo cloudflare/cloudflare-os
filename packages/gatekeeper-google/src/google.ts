@@ -3157,13 +3157,16 @@ export class GoogleDriveSessionImpl extends RpcTarget
     fileId: string, options: DriveFileReadOptions,
     open: (stillWaiting: () => Promise<void>) => Promise<OpenedFileRead>,
   ): Promise<DriveFileBytes> {
-    let [outcome] = await Promise.allSettled([open(async () => {
-      if (!("waiting" in await this.#named(fileId))) throw new Error(FILE_CHANGED);
-    })]);
+    let [outcome] = await Promise.allSettled([open(() => this.#stillWaiting(fileId))]);
     if (outcome.status === "fulfilled") return handOver(outcome.value);
     let named = await this.#named(fileId);
     if ("waiting" in named) throw outcome.reason;
     return handOver(await this.#openRead(named.fileId, options));
+  }
+
+  /** Throws once `fileId` no longer names a waiting write ({@link #named}). */
+  async #stillWaiting(fileId: string): Promise<void> {
+    if (!("waiting" in await this.#named(fileId))) throw new Error(FILE_CHANGED);
   }
 
   /**
@@ -3610,25 +3613,26 @@ export class GoogleDriveSessionImpl extends RpcTarget
    * only while its file is still there. A copy the session cannot show is refused as an ID that
    * names nothing here is, a `pending:` ID with {@link NAMES_NO_COPY} and a reserved one as any
    * file outside the session, so that no session learns of a copy queued outside it. That proof
-   * reads Drive while the copy may be decided, so `fileId` is named again once it settles: a copy
-   * no longer waiting is answered as what it names now. So is the file a native copy made, which
-   * its sequential `pending:<n>` names only where this session reaches that file: elsewhere it
-   * names no copy here, as an ID never issued does, so that no session learns of a copy made
-   * outside it, nor that one made in it has left. That costs a Drive read an ID never issued does
-   * not; and a file that moves between it and the call's own read is answered as outside.
+   * reads Drive while the copy may be decided, so `fileId` is named again once it has passed,
+   * before the entry is reported, and again if it fails: a copy no longer waiting is answered as
+   * what it names now. So is the file a native copy made, which its sequential `pending:<n>` names
+   * only where this session reaches that file: elsewhere it names no copy here, as an ID never
+   * issued does, so that no session learns of a copy made outside it, nor that one made in it has
+   * left. That costs a Drive read an ID never issued does not; and a file that moves between it
+   * and the call's own read is answered as outside.
    */
   async #shown(
     fileId: string,
   ): Promise<{ waiting: SimulatedEntry; entry: DriveEntry } | { fileId: string }> {
     let named = await this.#named(fileId);
     if ("waiting" in named) {
+      let { waiting } = named;
       let refuse = isPendingId(fileId) ? namesNoCopy : outsideScope;
-      let [proof] = await Promise.allSettled([this.#core.simulatedEntry(named.waiting, refuse)]);
+      let [proof] = await Promise.allSettled(
+        [this.#core.simulatedEntry(waiting, refuse, () => this.#stillWaiting(fileId))]);
+      if (proof.status === "fulfilled") return { waiting, entry: proof.value };
       named = await this.#named(fileId);
-      if ("waiting" in named) {
-        if (proof.status === "rejected") throw proof.reason;
-        return { ...named, entry: proof.value };
-      }
+      if ("waiting" in named) throw proof.reason;
     }
     if (named.made) await this.#core.requireReach(named.fileId, namesNoCopy);
     return { fileId: named.fileId };

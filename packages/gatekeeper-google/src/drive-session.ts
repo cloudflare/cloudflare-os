@@ -824,18 +824,18 @@ abstract class DriveCoreBase {
 
   /**
    * Refuses a copy the connected account may not make: it must be able to copy the file and to add
-   * to the destination, both read in one batch. Either answer is that account's own, so the
-   * refusal is the call's one report and names no subresource.
+   * to `folderId`, both read in one batch. Either answer is that account's own, so the refusal is
+   * the call's one report, naming no subresource, and it describes the file alone: the folder may
+   * be one the call never named, as the account's own My Drive root under its alias, or the file's
+   * parent, is.
    */
-  protected async requireCopyable(
-    fileId: string, folderId: string, description: string,
-  ): Promise<void> {
+  protected async requireCopyable(fileId: string, folderId: string): Promise<void> {
     let [file, folder] = await this.api.getScopeNodes([fileId, folderId]);
     let refusal: string | undefined;
     if (file?.canCopy !== true) refusal = cannotCopyFile(fileId);
     else if (folder?.canAddChildren !== true) refusal = MOVE_CANNOT_ADD;
     if (refusal === undefined) return;
-    await this.authorizeAccountRelative(COPY_TITLE, description);
+    await this.authorizeAccountRelative(COPY_TITLE, copyDescription(fileId));
     throw new Error(refusal);
   }
 
@@ -1061,12 +1061,15 @@ export class DriveSessionCore extends DriveCoreBase {
   /**
    * Shows a simulated entry, reporting what {@link copyUnits} gives it. The entry comes from what
    * this binding queued; its source is reported in its current state, as any read of it is. One
-   * this session cannot show ({@link shows}) is refused with `refuse`.
+   * this session cannot show ({@link shows}) is refused with `refuse`, and `beforeReport` is
+   * awaited once every check has passed, before the entry is reported, and throws to refuse it.
    */
   async simulatedEntry(
     simulated: SimulatedEntry, refuse: () => never = outsideScope,
+    beforeReport?: () => Promise<void>,
   ): Promise<DriveEntry> {
     if (!this.shows(simulated)) refuse();
+    await beforeReport?.();
     await this.authorizeUnits(simulatedUnits(simulated), "Read Google Drive metadata",
       `Read metadata for ${simulated.entry.id}, a copy of Drive file ${simulated.sourceId} ` +
       "waiting for approval.");
@@ -1122,9 +1125,9 @@ export class DriveSessionCore extends DriveCoreBase {
     // Google would make the copy, live in a folder no listing shows.
     if (destination.trashed !== false) return refuse(reported, COPY_INTO_TRASH, destination.id);
 
-    let description = copyDescription(file.id, destination.id);
-    await this.requireCopyable(file.id, destination.id, description);
-    await this.authorizeUnits(copyUnits(file.id, destination.id), COPY_TITLE, description);
+    await this.requireCopyable(file.id, destination.id);
+    await this.authorizeUnits(
+      copyUnits(file.id, destination.id), COPY_TITLE, copyDescription(file.id, destination.id));
     return copyTarget(file, destination, toMyDrive);
   }
 
@@ -1438,15 +1441,18 @@ export class DriveFolderSessionCore extends DriveCoreBase {
    * read here does, and the file it is a copy of. One that goes anywhere else is outside this
    * folder ({@link shows}), as the copy once made would be, and so is one whose file has left the
    * folder it was queued from: both are refused with `refuse`, before anything is reported. The
-   * saved path is proved first.
+   * saved path is proved first, and `beforeReport` is awaited once every check has passed, before
+   * the entry is reported, and throws to refuse it.
    */
   async simulatedEntry(
     simulated: SimulatedEntry, refuse: () => never = outsideScope,
+    beforeReport?: () => Promise<void>,
   ): Promise<DriveEntry> {
     let {entry, sourceId} = simulated;
     if (!this.shows(simulated)) refuse();
     await this.#readLocation();
     if (!(await this.#withSources([simulated])).length) refuse();
+    await beforeReport?.();
     await this.authorizeUnits(
       [this.#folderObservation(), {kind: "file", fileId: sourceId}],
       "Read Google Drive metadata",
@@ -1693,10 +1699,9 @@ export class DriveFolderSessionCore extends DriveCoreBase {
     } else {
       destination = await this.#requireChildFolder(folderId, refuseCopyDestination);
     }
-    let description = copyDescription(file.id, destination.id);
-    await this.requireCopyable(file.id, destination.id, description);
-    await this.authorizeUnits(
-      [this.#folderObservation(), ...copyUnits(file.id, destination.id)], COPY_TITLE, description);
+    await this.requireCopyable(file.id, destination.id);
+    await this.authorizeUnits([this.#folderObservation(), ...copyUnits(file.id, destination.id)],
+      COPY_TITLE, copyDescription(file.id, destination.id));
     return copyTarget(file, destination, toMyDrive, folderIds);
   }
 

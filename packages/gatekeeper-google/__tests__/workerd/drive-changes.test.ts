@@ -2982,6 +2982,24 @@ describe("copies", () => {
       expect(value).not.toHaveProperty("pending");
     });
 
+  // Its file still there, a copy approved meanwhile is answered as Drive's file alone: the call
+  // learned nothing of the file it copies, so nothing reports it.
+  it("reports only the made copy for an entry approved while a folder's session proves its file", async () => {
+    provider.files.set("report", report());
+    let drive = binding(FOLDER);
+    let queued = await drive.queued("copyFile", "report", { folderId: "inner" });
+    let stall = provider.stallNext("batch", "report");
+
+    let shown = drive.callIn(["inner"], "getEntry", "copy-1");
+
+    expect(await settlesWhile(stall, () => drive.apply(queued.actionId))).toBeNull();
+    let { value, reports } = await shown;
+    expect(value).toMatchObject({ id: "copy-1", parentId: "inner" });
+    expect(value).not.toHaveProperty("pending");
+    expect(reports.flatMap(({ subresources }) => subresources ?? []))
+      .not.toContain("drive/file/report");
+  });
+
   // A folder's last check of a read, once its download has begun, is several Drive requests: a
   // copy rejected meanwhile is no longer read as the file it would have copied.
   it("refuses a read of a copy rejected while a folder's session proves its file after the download", async () => {
@@ -3225,6 +3243,19 @@ describe("copies", () => {
     }
     expect(await folder.waiting()).toEqual([]);
     expect(provider.writes).toEqual([]);
+  });
+
+  // The refusal is the connected account's own answer, which reports no subresource, so it names
+  // only the file the call named: not the folder an alias or the file's parent resolved to.
+  it("names only the file in the report of a copy the account refuses", async () => {
+    provider.files.set("locked", file("application/pdf", [ROOT], { canCopy: false }));
+    let drive = binding();
+
+    for (let options of [{ folderId: "root" }, {}]) {
+      let refused = await drive.call("copyFile", "locked", options);
+      expect(refused.error).toBe("The connected account cannot copy Drive file locked.");
+      expect(refused.observations).toEqual(["Check that Drive file locked can be copied."]);
+    }
   });
 
   it("waits for a move of the file or of the destination in a folder binding", async () => {
