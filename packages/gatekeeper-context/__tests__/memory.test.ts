@@ -335,11 +335,15 @@ describe("the life of Memory", () => {
         .rejects.toThrow("Memory was turned off after this was queued");
       expect((await library("alice").memoryState()).collectionId).toBeNull();
       await gatekeeper.applyAction(typedWhileOff, NO_CACHE);
-      // Nor does a save from before reach the list that has since replaced the deleted one.
+      // Nor does a save from before reach the list that has since replaced the deleted one. Asked
+      // for again, it is a new save: the one still waiting from before can no longer be applied.
+      await session.remember("diet", "Is vegan");
+      let askedAgain = queue.takeAction();
       await expect(gatekeeper.applyAction(appliedLate, NO_CACHE))
         .rejects.toThrow("Memory was turned off after this was queued");
+      await gatekeeper.applyAction(askedAgain, NO_CACHE);
     });
-    expect(Object.values(await entries("alice"))).toEqual(["Lives in Porto"]);
+    expect(Object.values(await entries("alice")).toSorted()).toEqual(["Is vegan", "Lives in Porto"]);
     expect(await memoryCollectionId("alice")).not.toBe(id);
   });
 

@@ -233,11 +233,15 @@ export class MemorySession implements Disposable {
     this.queue[Symbol.dispose]();
   }
 
-  // This workspace's saves and removals still waiting for a decision, oldest first.
-  #queued(): { saves: QueuedSave[]; removals: { key: string; revision: number | null }[] } {
+  // This workspace's saves and removals still waiting for a decision under `generation`, oldest
+  // first. One queued before Memory was last turned off can no longer be applied, so it counts
+  // for nothing.
+  #queued({ generation }: MemorySnapshot):
+      { saves: QueuedSave[]; removals: { key: string; revision: number | null }[] } {
     let saves: QueuedSave[] = [];
     let removals: { key: string; revision: number | null }[] = [];
     for (let { action } of this.journal.listPending()) {
+      if (action.payload.generation !== generation) continue;
       if (action.kind === "save") {
         let { operationId, entries } = action.payload;
         for (let { key, text } of entries) saves.push({ operationId, key, text });
@@ -261,7 +265,7 @@ export class MemorySession implements Disposable {
   async #plan(requests: { key: string; text: string; quote?: string }[]):
       Promise<{ snapshot: MemorySnapshot; plan: SavePlan }> {
     let snapshot = await this.memory.read();
-    let plan = planSaves(snapshot, this.#queued().saves, requests);
+    let plan = planSaves(snapshot, this.#queued(snapshot).saves, requests);
     if (plan.reads) await this.gate.authorize(MEMORY_READ, { kind: "ownerPrivate" });
     return { snapshot, plan };
   }
@@ -284,7 +288,7 @@ export class MemorySession implements Disposable {
     await this.gate.authorize(MEMORY_READ, { kind: "ownerPrivate" });
     let snapshot = await this.memory.read();
     if (!snapshot.on) throw new Error(MEMORY_OFF);
-    let queued = this.#queued();
+    let queued = this.#queued(snapshot);
     let entries: RemovalEntry[] = [];
     for (let key of new Set(keys)) {
       let current = snapshot.entries.find(entry => entry.key === key);
@@ -341,7 +345,7 @@ export class MemorySession implements Disposable {
     let snapshot = await this.memory.read();
     let taken = new Set([
       ...snapshot.entries.map(entry => entry.key),
-      ...this.#queued().saves.map(save => save.key),
+      ...this.#queued(snapshot).saves.map(save => save.key),
     ]);
     await this.#save(snapshot, [{
       key: memoryKeyFor(text, taken), text, expected: { revision: null },

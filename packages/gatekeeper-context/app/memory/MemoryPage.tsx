@@ -88,7 +88,8 @@ export const MemoryPage = ({ onBack }: MemoryPageProps) => {
             <Text as="h1" variant="heading" size="lg">Memory</Text>
             <Text variant="secondary" size="sm" DANGEROUS_className="mt-1 max-w-2xl">
               A short list of facts about you. Your agents add to it when you approve, and it is
-              loaded into your own chats in every workspace you own. Nobody else can read it.
+              loaded into your own chats in every workspace you own, never into a workspace
+              someone else can open.
             </Text>
           </div>
           {memory && (

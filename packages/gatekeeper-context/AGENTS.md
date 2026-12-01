@@ -103,8 +103,8 @@ Memory is private to its owner, and only the Workshop knows whether a caller may
    removal, a limit, Memory off) authorizes an `ownerPrivate` observation first.
 
 A refused caller gets the Workshop's refusal and nothing else. Do not add a return, a throw or
-extra work that depends on Memory before step 3. `/remember` never reads: it always submits, and
-a limit or Memory being off fails the action when it is applied.
+extra work that depends on Memory before step 3. `/remember` authorizes no read: it always
+submits, and a limit or Memory being off fails the action when it is applied.
 
 Applying is one transaction in the collection. It records the action's operation ID with the
 write, so an apply the Workshop repeats writes once; it checks the generation and the revision
