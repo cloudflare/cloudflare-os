@@ -10,7 +10,8 @@ type MemoryRowProps = {
   changed: boolean
 }
 
-const LINE = 'flex items-center gap-3 px-1.5 py-1 text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle'
+// As wide as its label, so that only the label answers a click.
+const LINE = 'flex w-fit max-w-full items-center gap-3 px-1.5 py-1 text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle'
 
 const countEntries = (count: number) =>
   count === 0 ? 'no entries' : count === 1 ? '1 entry' : `${count} entries`
@@ -50,7 +51,7 @@ export const MemoryRow = ({ memory, changed }: MemoryRowProps) => {
   return (
     <Collapsible.Root open={open} onOpenChange={setOpen}>
       <Collapsible.Trigger
-        className={`${LINE} max-w-full cursor-pointer rounded-md text-left outline-none transition-colors duration-150 ease-out hover:text-kumo-default focus-visible:text-kumo-default focus-visible:ring-2 focus-visible:ring-kumo-ring`}
+        className={`${LINE} cursor-pointer rounded-md text-left outline-none transition-colors duration-150 ease-out hover:text-kumo-default focus-visible:text-kumo-default focus-visible:ring-2 focus-visible:ring-kumo-ring`}
       >
         {icon}
         <span className="min-w-0">{label}</span>
@@ -70,8 +71,9 @@ export const MemoryRow = ({ memory, changed }: MemoryRowProps) => {
             {memory.entries.map(entry => (
               <li key={entry.key} className="min-w-0">
                 <p className="m-0 break-words text-[13px] leading-[19px] text-kumo-default">{entry.text}</p>
+                {/* The UTC day, which is the day the agent is told. */}
                 <p className="m-0 break-all font-mono text-[11px] leading-4 text-kumo-inactive">
-                  {entry.key} · {entry.updated.toLocaleDateString()}
+                  {entry.key} · {entry.updated.toLocaleDateString(undefined, { timeZone: 'UTC' })}
                 </p>
               </li>
             ))}
