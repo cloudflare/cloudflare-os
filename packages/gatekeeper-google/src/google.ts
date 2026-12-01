@@ -3747,7 +3747,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
         return pendingNameInto(target.toFolderId, fileName, pending) ? NAME_WAITING : undefined;
       };
       await this.#refuseQueued(refusal);
-      let replacing = replacedFile(target.named, options.overwrite);
+      let replacing = replacedFile(target.named, options.overwrite, conversion?.name);
       let replaced = replacing &&
         replacedVersion(await this.#driveApi.getContentVersion(replacing.id));
       let contentType = uploadContentType(name, content, options.mimeType, replacing?.mimeType);

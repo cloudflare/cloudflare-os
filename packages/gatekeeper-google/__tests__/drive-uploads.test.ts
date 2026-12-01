@@ -374,6 +374,13 @@ describe("what overwrite replaces", () => {
     }
   });
 
+  it("refuses a converted upload of a name already there, offering no overwrite", () => {
+    expect(replacedFile([], undefined, "report")).toBeUndefined();
+    expect(() => replacedFile([named("F")], undefined, "report")).toThrow(new Error(
+      'A file named "report", as this converted upload would be, is already in that folder. ' +
+      "Choose another name: a conversion makes a new Google file, and cannot replace one."));
+  });
+
   it("records the version replaced, refused without a checksum to tell it by or leave to change its content", () => {
     let version: DriveContentVersion = {
       id: "F", headRevisionId: "rev-1", sha256Checksum: sha256("old"), size: "3",
@@ -769,6 +776,18 @@ describe("Drive upload sends", () => {
       expect(journal.get(id)?.state, what).toBe("failed");
       expect(api.upload, what).not.toHaveBeenCalled();
     }
+  });
+
+  it("refuses at approval a converted upload whose name a file has taken since, offering no overwrite", async () => {
+    let { api, journal, submit, apply, converted } = harness();
+    let id = await submit("uploadConverted", await converted("docx"));
+    api.findNamed.mockResolvedValue([{ id: "X", name: "plan", mimeType: GOOGLE_DOC_MIME_TYPE }]);
+    expect(await apply(id)).toBe(
+      'A file named "plan", as this converted upload would be, has since appeared in that folder, ' +
+      "so nothing was uploaded. Upload it again under another name: a conversion makes a new Google " +
+      "file, and cannot replace one.");
+    expect(journal.get(id)?.state).toBe("failed");
+    expect(api.upload).not.toHaveBeenCalled();
   });
 
   // An approval holds the binding's decisions until it settles, so none of its reads waits on

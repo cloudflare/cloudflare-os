@@ -349,15 +349,27 @@ const NO_CHECKSUM =
   "Google Drive reports no content checksum for the file of that name in that folder, so its " +
   "content cannot be replaced here. Upload it under another name.";
 
+/** The refusal of a converted upload whose Google file, named `name`, takes a name already there. */
+function convertedNameTaken(name: string, since?: boolean): string {
+  let file = `A file named ${JSON.stringify(name)}, as this converted upload would be,`;
+  let refusal = since
+    ? `${file} has since appeared in that folder, so nothing was uploaded. Upload it again under ` +
+      "another name"
+    : `${file} is already in that folder. Choose another name`;
+  return `${refusal}: a conversion makes a new Google file, and cannot replace one.`;
+}
+
 /**
  * The file among `named`, the live files in the destination named as the upload is, that it
  * replaces, or `undefined` when there is none. Without `overwrite` any file there is refused, and
- * with it more than one, or a folder, a shortcut or a Google file.
+ * with it more than one, or a folder, a shortcut or a Google file. `converted` names the Google
+ * file a converted upload makes, which replaces nothing.
  */
 export function replacedFile(
-  named: readonly DriveFile[], overwrite: boolean | undefined,
+  named: readonly DriveFile[], overwrite: boolean | undefined, converted?: string,
 ): DriveFile | undefined {
   if (!named.length) return undefined;
+  if (converted !== undefined) throw new Error(convertedNameTaken(converted));
   if (!overwrite) throw new Error(NAME_TAKEN);
   if (named.length > 1) throw new Error(NAME_AMBIGUOUS);
   let [file] = named;
@@ -631,7 +643,8 @@ function checkRead<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
  * replacement, every page of that search read within one {@link checkRead} deadline.
  */
 async function requireStillUploadable(
-  host: DriveUploadsHost, payload: DriveUploadPayload, replacing?: string,
+  host: DriveUploadsHost, payload: DriveUploadPayload & { convertTo?: DriveNativeType },
+  replacing?: string,
 ): Promise<void> {
   let destination = await requireUploadScope(host, payload, replacing);
   // Drive takes any number of files of one name; an upload is checked against them only when
@@ -639,7 +652,10 @@ async function requireStillUploadable(
   let named = await checkRead(signal =>
     host.api.findNamed(destination.id, payload.name, corpusOf(destination.driveId), signal));
   if (replacing === undefined) {
-    if (named.length) throw new ActionApplyError(NAME_TAKEN_SINCE);
+    if (named.length) {
+      throw new ActionApplyError(payload.convertTo === undefined
+        ? NAME_TAKEN_SINCE : convertedNameTaken(payload.name, true));
+    }
   } else if (named.length !== 1 || named[0].id !== replacing) {
     throw new ActionApplyError(NOT_THE_NAMED_FILE);
   }

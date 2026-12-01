@@ -445,7 +445,8 @@ export interface GoogleDriveSession
    * approved every read shows the file as it is, and it fails when approved if the file changed
    * since. An upload the user rejects before it is sent is never made. One rejected after Google
    * Drive left the outcome of its send open may have been made: one without `convertTo` is then
-   * reached by its ID if it was, and a `pending:<n>` ID names nothing either way.
+   * reached by its ID if it was, and a `pending:<n>` ID names nothing either way. A `pending:<n>`
+   * ID names the file only to the binding that queued it, as for `copyFile()`.
    */
   uploadFile(
     name: string, content: string | Uint8Array | ReadableStream<Uint8Array>,

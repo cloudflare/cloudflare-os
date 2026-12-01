@@ -682,6 +682,8 @@ describe("positioned Drive folder session", () => {
         listComments?: (id: string, options?: { pageToken?: string }) => Promise<DriveCommentList>;
         access?: DriveBindingAccess;
         abilities?: MoveAbilities;
+        /** Runs before each batched scope read is answered, given the IDs it asks for. */
+        beforeScopeRead?: (ids: readonly string[], provider: ReturnType<typeof tree>) => void;
         /** Runs after each batched scope read is answered, with how many were answered so far. */
         afterScopeRead?: (reads: number, provider: ReturnType<typeof tree>) => void;
         /** Told of each refused file, as `DriveFolderSessionCoreOptions.refused` is. */
@@ -704,6 +706,7 @@ describe("positioned Drive folder session", () => {
         findShortcut,
         getScopeNodes: async ids => {
           scopeBatches.push([...ids]);
+          overrides.beforeScopeRead?.(ids, provider);
           const answered = await provider.getScopeNodes(ids);
           overrides.afterScopeRead?.(scopeBatches.length, provider);
           return answered;
@@ -1933,9 +1936,10 @@ describe("positioned Drive folder session", () => {
     // it. Its contents are searched for the name, which a listing of it reports.
     it("reports the account's own My Drive root, searched for the name, as a folder", async () => {
       const top = folder("A1", { parents: [MY_ROOT] });
-      const findNamed = vi.fn<DriveApi["findNamed"]>(async () => [child("N1", MY_ROOT)]);
+      const named = child("N1", MY_ROOT);
+      const findNamed = vi.fn<DriveApi["findNamed"]>(async () => [named]);
       const { session, authorizations } = positioned(
-        [folder(MY_ROOT), top], { folderIds: [MY_ROOT, "A1"] }, undefined,
+        [folder(MY_ROOT), top, named], { folderIds: [MY_ROOT, "A1"] }, undefined,
         { abilities: { [MY_ROOT]: accepting }, findNamed });
 
       await expect(session.uploadTarget(MY_ROOT, "N1")).resolves
@@ -1968,6 +1972,45 @@ describe("positioned Drive folder session", () => {
       moveOut = () => { moved.provider.byId.set("A", { ...inner, parents: ["elsewhere"] }); };
       await expect(moved.session.uploadTarget("A", "N1")).rejects.toThrow(new Error(UPLOAD_DESTINATION));
       expect(moved.authorizations).toEqual([]);
+    });
+
+    // A file found by the search and moved out of the folder before it is reported is no longer
+    // named there: neither reported nor offered as the file to replace.
+    it("names only the files found that are still direct children once the folder is proved", async () => {
+      const top = folder("A");
+      const stays = child("N1", "A");
+      const leaves = child("N2", "A");
+      let moveOut = () => {};
+      const { session, provider, authorizations } = positioned([top, stays, leaves], { folderIds: ["A"] },
+        undefined, {
+          abilities: { A: accepting },
+          findNamed: async () => {
+            moveOut();
+            return [stays, leaves];
+          },
+        });
+      moveOut = () => { provider.byId.set("N2", { ...leaves, parents: ["elsewhere"] }); };
+
+      await expect(session.uploadTarget(undefined, "N")).resolves.toMatchObject({ named: [stays] });
+      expect(reports(authorizations)).toEqual([[UPLOAD_CHECK, ["drive/folder/A", "drive/file/N1"]]]);
+    });
+
+    // The files found are proved with the folder, so a move of the folder out of the connected
+    // one cannot fall between the two proofs.
+    it("refuses a child folder moved out of the connected one as the files found in it are proved", async () => {
+      const top = folder("R");
+      const inner = folder("A", { parents: ["R"] });
+      const found = child("N1", "A");
+      const { session, authorizations } = positioned([top, inner, found], { folderIds: ["R"] }, undefined, {
+        abilities: { A: accepting },
+        findNamed: async () => [found],
+        beforeScopeRead: (ids, provider) => {
+          if (ids.includes("N1")) provider.byId.set("A", { ...inner, parents: ["elsewhere"] });
+        },
+      });
+
+      await expect(session.uploadTarget("A", "N1")).rejects.toThrow(new Error(UPLOAD_DESTINATION));
+      expect(authorizations).toEqual([]);
     });
   });
 });

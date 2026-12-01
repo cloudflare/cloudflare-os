@@ -1706,6 +1706,7 @@ export class DriveApi {
     if ("create" in target && !target.domainDefaultVisibility) params.set("ignoreDefaultVisibility", "true");
     let asked = replace ?? create?.id;
     let session: string | undefined;
+    let proofFailed = false;
     try {
       if (asked !== undefined) requireDriveFileId(asked);
       for (let parent of create?.parents ?? []) requireDriveFileId(parent);
@@ -1738,8 +1739,13 @@ export class DriveApi {
           offset += taken.length;
         }
       }
+      // Only Drive's answer to the upload says a reserved ID is taken, never the proof before it.
+      let proof = beforeCommit && (() => beforeCommit().catch((error: unknown) => {
+        proofFailed = true;
+        throw error;
+      }));
       let made = parseDriveJson((await putUploadChunk(
-        session, chunk.subarray(0, filled), sent, sent + filled, beforeCommit, uncommit))!, "response");
+        session, chunk.subarray(0, filled), sent, sent + filled, proof, uncommit))!, "response");
       if (!isRecord(made) || typeof made.id !== "string" || (asked !== undefined && made.id !== asked)) {
         throw new Error("Google Drive answered an upload with another file than the one asked for");
       }
@@ -1748,7 +1754,8 @@ export class DriveApi {
       // Stops the file being produced, and the session, which is awaited so that it is sent at all.
       void file.cancel(error).catch(() => {});
       if (session) await fetch(session, { method: "DELETE", signal: AbortSignal.timeout(5_000) }).catch(() => {});
-      if (create?.id !== undefined && error instanceof DriveApiRequestError && error.status === 409) {
+      if (!proofFailed && create?.id !== undefined && error instanceof DriveApiRequestError &&
+        error.status === 409) {
         return undefined;
       }
       throw error;

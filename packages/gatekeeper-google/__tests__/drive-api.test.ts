@@ -3031,6 +3031,16 @@ describe("upload", () => {
       .rejects.toMatchObject({ status: 409 });
   });
 
+  it("reads a 409 from the check before the last chunk as that check's refusal, not an earlier upload", async () => {
+    let create = { id: "U", name: "notes.txt", parents: ["B"] as [string] };
+    let calls = stubFetch([opened(), new Response(null)]);
+    let refused = new DriveApiRequestError(409, "conflict");
+    await expect(api().upload(stream("hi"), "text/plain", { create }, async () => { throw refused; }))
+      .rejects.toBe(refused);
+    // No byte was sent, and the session is abandoned.
+    expect(calls.map(call => call.method)).toEqual(["POST", "DELETE"]);
+  });
+
   it("refuses an answer that names another file than the one asked for", async () => {
     stubFetch([opened(), jsonResponse({ id: "D" }), new Response(null)]);
     await expect(api().upload(stream("hi"), "text/plain", { replace: "F" }))

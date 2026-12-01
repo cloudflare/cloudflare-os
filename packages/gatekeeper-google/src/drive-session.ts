@@ -1859,16 +1859,15 @@ export class DriveFolderSessionCore extends DriveCoreBase {
    * An upload the connected account may not make reports no subresource; one that is proved
    * reports the positioned folder, each file found named `name`, and, unless it is the positioned
    * folder, the destination as a folder whose contents were searched, and, unless it is also the
-   * account's own My Drive root, as a file. The destination's proof is taken again after the
-   * search: a child folder is proved a child, any other the saved path.
+   * account's own My Drive root, as a file. The search's answer is proved by {@link #stillNamed}.
    */
   async uploadTarget(folderId: string | undefined, name: string): Promise<DriveUploadInto> {
     let {destination, positioned, toMyDrive} = await this.#destination(folderId, refuseUploadDestination);
     let description = uploadDescription(destination.id);
     await this.requireAddable(destination.id, description);
-    let named = await this.api.findNamed(destination.id, name, corpusOf(destination.driveId));
-    if (positioned || destination.id === this.#location.folderIds.at(-2)) await this.#readLocation();
-    else await this.#requireChildFolder(destination.id, refuseUploadDestination);
+    let found = await this.api.findNamed(destination.id, name, corpusOf(destination.driveId));
+    let onPath = positioned || destination.id === this.#location.folderIds.at(-2);
+    let named = await this.#stillNamed(destination.id, onPath, found);
     await this.authorizeUnits(
       [
         this.#folderObservation(),
@@ -1880,6 +1879,36 @@ export class DriveFolderSessionCore extends DriveCoreBase {
       ],
       UPLOAD_TITLE, description);
     return {...uploadDestination(destination, toMyDrive, this.#location.folderIds), named};
+  }
+
+  /**
+   * Those of `found` still live direct children of folder `destinationId`, proved in one batch
+   * with the saved path and, unless it is `onPath`, the destination as a listable direct child of
+   * the positioned folder: a file moved out of it meanwhile is not named there, and no move of the
+   * destination falls between its proof and theirs. A destination that is no longer one is
+   * refused as {@link #requireChildFolder} refuses it.
+   */
+  async #stillNamed(
+    destinationId: string, onPath: boolean, found: readonly DriveFile[],
+  ): Promise<DriveFile[]> {
+    let {folderIds, shortcuts} = this.#location;
+    let ids = [...new Set([
+      ...folderIds, ...Object.values(shortcuts ?? {}), destinationId, ...found.map(file => file.id),
+    ])];
+    let read = await this.api.getScopeNodes(ids);
+    let nodes = new Map(ids.map((id, index) => [id, read[index]]));
+    let path = await readFolderLocation(this.#location,
+      async asked => asked.map(id => nodes.get(id)));
+    const folder = onPath ? path.find(node => node.id === destinationId) : nodes.get(destinationId);
+    let current = path[path.length - 1];
+    if (!folder || (!onPath && (!isDirectChild(folder, current) || !isListableFolderNode(folder)))) {
+      await this.#requireChildFolder(destinationId, refuseUploadDestination);
+      refuseUploadDestination();
+    }
+    return found.filter(file => {
+      let node = nodes.get(file.id);
+      return node !== undefined && isDirectChild(node, folder);
+    });
   }
 
   /**
