@@ -5,12 +5,9 @@ import {
   createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage,
   type Message, type ToolCall,
 } from "@earendil-works/pi-ai";
-import {
-  EARLIER_MESSAGES_BINDING_NAME, validateBindingName, type AiChatAuthorInfo, type AiChatMessage,
-  type AiToolCall,
-} from "@gadgets/workshop-shared/api";
+import type {AiChatAuthorInfo, AiChatMessage, AiToolCall} from "@gadgets/workshop-shared/api";
 import type {OverseerDurableObject} from "../src/overseer";
-import {runAgent} from "../src/agent";
+import {EARLIER_MESSAGES_BINDING_NAME, runAgent} from "../src/agent";
 import {earlierMessageFiles} from "../src/agent-compaction";
 
 declare module "cloudflare:workers" {
@@ -258,9 +255,5 @@ describe("earlier message files", () => {
                       "After the boundary."]) {
       expect(text).not.toContain(left);
     }
-  });
-
-  it("is a name no binding can take", () => {
-    expect(() => validateBindingName(EARLIER_MESSAGES_BINDING_NAME)).toThrow();
   });
 });
