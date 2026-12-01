@@ -1,4 +1,4 @@
-import { AGENT_SPAWNER_CONNECTION_ID, AiChatMessage, AiChatAuthorInfo, AiToolCall, AiChatMessageBody, AiChatStreamEvent, AlwaysAvailableResource, BlueprintBinding, BlueprintMerge, BlueprintOutput, ChatGadgetPinRecord, EARLIER_MESSAGES_BINDING_NAME, MainlineMergeGadget, WorkpieceId, type AiModelConfig, isTextLikeAttachmentMimeType, validateBindingName } from '@gadgets/workshop-shared/api';
+import { AGENT_SPAWNER_CONNECTION_ID, AiChatMessage, AiChatAuthorInfo, AiToolCall, AiChatMessageBody, AiChatStreamEvent, AlwaysAvailableResource, BlueprintBinding, BlueprintMerge, BlueprintOutput, ChatGadgetPinRecord, MainlineMergeGadget, WorkpieceId, type AiModelConfig, isTextLikeAttachmentMimeType, validateBindingName } from '@gadgets/workshop-shared/api';
 import { applyCodeChange, codeChangeSerializedSize, MAX_CODE_CHANGE_SIZE, replaceSpanChange, validateCodeChangeSchema,
   validateCodeChangeContent, type FileContent, type CodeContent, type CodeChange,
   type FileChange } from '@gadgets/workshop-shared/code-change';
@@ -269,6 +269,14 @@ export type AgentGadgetInfo = {
  * agent's executeCode env -- beneath any binding of the same name, which shadows it.
  */
 export const GIT_BINDING_NAME = "GIT";
+
+/**
+ * The name readFile and grep take in place of a workpiece's to read the messages a chat's
+ * compactions summarized, one file per message (see CompactionCheckpoint.earlierMessagesCommit).
+ * No other tool accepts it, so the files cannot be written. Like GIT_BINDING_NAME, it is refused
+ * to a new chat binding, and a binding that already took it keeps resolving as it did.
+ */
+export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
 
 // Describes the binding named by a `describeBinding` tool call: a name in the chat's env or,
 // given `gadget`, in that gadget's own env.
@@ -2033,10 +2041,12 @@ async function runAgentPass(
   let claimedNames = new Set<string>();
 
   // Whether a name is unavailable for a new chat binding. GIT_BINDING_NAME counts as in scope
-  // because the automatic env.GIT occupies it; only new bindings are refused -- a chat binding
-  // that already took the name (from before env.GIT existed) keeps resolving as it did.
+  // because the automatic env.GIT occupies it, and EARLIER_MESSAGES_BINDING_NAME because the file
+  // tools read it; only new bindings are refused -- a chat binding that already took the name
+  // (from before either existed) keeps resolving as it did.
   let isNameInScope = (name: string) =>
-      name === GIT_BINDING_NAME || chatBindings.has(name) || claimedNames.has(name);
+      name === GIT_BINDING_NAME || name === EARLIER_MESSAGES_BINDING_NAME ||
+      chatBindings.has(name) || claimedNames.has(name);
 
   // Reverse lookup: the chat env name for a workpiece, if the agent holds one.
   let chatNameFor = (id: WorkpieceId): string | undefined => {
@@ -2188,7 +2198,7 @@ async function runAgentPass(
   let resolveToolWorkpieceId = (workpiece?: string): WorkpieceId | undefined => {
     if (workpiece === undefined) return undefined;
     workpiece = workpiece.replace(/^env\./, "");
-    if (workpiece === EARLIER_MESSAGES_BINDING_NAME) {
+    if (workpiece === EARLIER_MESSAGES_BINDING_NAME && !chatBindings.has(workpiece)) {
       throw new Error(`${workpiece} holds this conversation's earlier messages, which only ` +
           `readFile and grep can read.`);
     }
@@ -2207,7 +2217,8 @@ async function runAgentPass(
   // Whether readFile's or grep's `workpiece` names the chat's earlier messages instead of a
   // workpiece. Only those two tools ask; every other use of the name is refused above.
   let namesEarlierMessages = (workpiece?: string) =>
-      workpiece?.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME;
+      workpiece?.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME &&
+      !chatBindings.has(EARLIER_MESSAGES_BINDING_NAME);
   // The commit the two tools read them from (see CompactionCheckpoint.earlierMessagesCommit).
   let earlierMessagesCommit = (): string => {
     if (checkpoint?.earlierMessagesCommit === undefined) {
