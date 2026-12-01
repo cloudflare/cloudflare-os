@@ -90,8 +90,8 @@ const NOT_SENT =
   "Google Drive did not take the upload, and nothing was made or changed by it. Approve it again " +
   "to send it once more.";
 const REPLACED_BY_OTHER =
-  "That file's content is now neither what it held when this was queued nor this upload, so " +
-  "whether this replacement was made cannot be told. Check the file's version history.";
+  "That file's current version does not show whether this replacement was made. Check the " +
+  "file's version history.";
 
 /** Workerd's `crypto.DigestStream`, which the file store hashes a stream through, made in Node. */
 class NodeDigestStream extends WritableStream<ArrayBuffer | ArrayBufferView> {
@@ -778,13 +778,14 @@ describe("Drive upload sends", () => {
     }
   });
 
-  it("refuses at approval a converted upload whose name a file has taken since, offering no overwrite", async () => {
+  // An approval's failure is logged, so it names no file.
+  it("refuses at approval a converted upload whose name a file has taken since, naming no file or overwrite", async () => {
     let { api, journal, submit, apply, converted } = harness();
     let id = await submit("uploadConverted", await converted("docx"));
     api.findNamed.mockResolvedValue([{ id: "X", name: "plan", mimeType: GOOGLE_DOC_MIME_TYPE }]);
     expect(await apply(id)).toBe(
-      'A file named "plan", as this converted upload would be, has since appeared in that folder, ' +
-      "so nothing was uploaded. Upload it again under another name: a conversion makes a new Google " +
+      "A file of the name this converted upload would have has since appeared in that folder, so " +
+      "nothing was uploaded. Upload it again under another name: a conversion makes a new Google " +
       "file, and cannot replace one.");
     expect(journal.get(id)?.state).toBe("failed");
     expect(api.upload).not.toHaveBeenCalled();
@@ -1235,6 +1236,7 @@ describe("Drive replacement sends", () => {
 
     for (let later of [
       new DriveApiRequestError(403, "userRateLimitExceeded"),
+      new DriveApiRequestError(403, "dailyLimitExceeded"),
       new DriveApiRequestError(503, "backendError"),
       new DOMException("The operation timed out.", "TimeoutError"),
     ]) {

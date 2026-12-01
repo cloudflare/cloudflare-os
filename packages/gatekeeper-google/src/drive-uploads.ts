@@ -22,8 +22,8 @@ import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-descr
 import type { ActionFileReference, ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  DriveApiRequestError, FOLDER_MIME_TYPE, isListableFolderNode, UPLOAD_TOKEN_PROPERTY, type DriveApi,
-  type DriveContentVersion, type DriveFile, type DriveMadeFile, type DriveScopeNode,
+  DriveApiRequestError, driveWriteFailure, FOLDER_MIME_TYPE, isListableFolderNode, UPLOAD_TOKEN_PROPERTY,
+  type DriveApi, type DriveContentVersion, type DriveFile, type DriveMadeFile, type DriveScopeNode,
 } from "./drive-api";
 import { NATIVE_TYPES, nativeConversion, proveDestination, type MadeFiles } from "./drive-copies";
 import { GOOGLE_NATIVE_PREFIX, readTimed } from "./drive-file-read";
@@ -282,10 +282,13 @@ const UNCONFIRMED_REPLACE =
 const DRIVE_DID_NOT_ANSWER =
   "Google Drive did not answer in time, so nothing was uploaded. Approving it again tries once more.";
 
-/** Said when the content found is neither the old one nor the upload. */
+/**
+ * Said when the content found is neither the upload nor the old content under the old version:
+ * a new version may hold either, or anything else, which tells nothing of this replacement.
+ */
 const REPLACED_BY_OTHER =
-  "That file's content is now neither what it held when this was queued nor this upload, so " +
-  "whether this replacement was made cannot be told. Check the file's version history.";
+  "That file's current version does not show whether this replacement was made. Check the " +
+  "file's version history.";
 
 /**
  * Said when Drive does not answer that a converted upload became the type it was to become: it
@@ -350,14 +353,16 @@ const NO_CHECKSUM =
   "content cannot be replaced here. Upload it under another name.";
 
 /** The refusal of a converted upload whose Google file, named `name`, takes a name already there. */
-function convertedNameTaken(name: string, since?: boolean): string {
-  let file = `A file named ${JSON.stringify(name)}, as this converted upload would be,`;
-  let refusal = since
-    ? `${file} has since appeared in that folder, so nothing was uploaded. Upload it again under ` +
-      "another name"
-    : `${file} is already in that folder. Choose another name`;
-  return `${refusal}: a conversion makes a new Google file, and cannot replace one.`;
+function convertedNameTaken(name: string): string {
+  return `A file named ${JSON.stringify(name)}, as this converted upload would be, is already in ` +
+    "that folder. Choose another name: a conversion makes a new Google file, and cannot replace one.";
 }
+
+/** {@link convertedNameTaken} at approval, naming no file: an approval's failure is logged. */
+const CONVERTED_NAME_TAKEN_SINCE =
+  "A file of the name this converted upload would have has since appeared in that folder, so " +
+  "nothing was uploaded. Upload it again under another name: a conversion makes a new Google " +
+  "file, and cannot replace one.";
 
 /**
  * The file among `named`, the live files in the destination named as the upload is, that it
@@ -654,7 +659,7 @@ async function requireStillUploadable(
   if (replacing === undefined) {
     if (named.length) {
       throw new ActionApplyError(payload.convertTo === undefined
-        ? NAME_TAKEN_SINCE : convertedNameTaken(payload.name, true));
+        ? NAME_TAKEN_SINCE : CONVERTED_NAME_TAKEN_SINCE);
     }
   } else if (named.length !== 1 || named[0].id !== replacing) {
     throw new ActionApplyError(NOT_THE_NAMED_FILE);
@@ -801,7 +806,7 @@ function replaceContent(
         // stays restorable.
         await host.api.keepRevision(fileId, replaced.headRevisionId).catch((error: unknown) => {
           if (error instanceof DriveApiRequestError && (error.status === 400 || error.status === 403) &&
-              error.reason !== "rateLimitExceeded" && error.reason !== "userRateLimitExceeded") {
+              driveWriteFailure(error, { repeatable: true }) !== "rateLimited") {
             throw new ActionApplyError(`${PIN_REFUSED} [http=${error.status}${
               error.reason === undefined ? "" : ` reason=${error.reason}`}]`, { cause: error });
           }
