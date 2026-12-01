@@ -4,7 +4,10 @@ import { useApi } from '@/rpc/ApiContext'
 import { useTemplateReader } from '@/rpc/PublicApiContext'
 import { TemplateStore } from './TemplateStore'
 
-/** The one store, so that the templates' page and a template's own show the same, stars and all. */
+/**
+ * The one store, so that the templates' page and a template's own show the same, stars and all.
+ * It is the signed-in user's, and starts over for another.
+ */
 export const templateStore = new TemplateStore()
 
 /**
@@ -13,11 +16,11 @@ export const templateStore = new TemplateStore()
  * before shown meanwhile. Not read unless `wanted`; what another has read is there all the same.
  */
 export const useTemplates = (wanted = true) => {
-  const { api, reconnecting } = useApi()
+  const { api, user, reconnecting } = useApi()
   // Over a lost connection it could only fail; the new connection's `api` reads them.
   useEffect(() => {
-    if (wanted && !reconnecting) templateStore.connect(api)
-  }, [api, reconnecting, wanted])
+    if (wanted && !reconnecting) templateStore.connect(api, user.id)
+  }, [api, user.id, reconnecting, wanted])
   return { state: useSyncExternalStore(templateStore.subscribe, templateStore.getSnapshot), setStars: templateStore.setStars, reload: templateStore.reload }
 }
 

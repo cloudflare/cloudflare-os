@@ -32,17 +32,22 @@ describe('switchToClassicUi', () => {
 
   const switchFrom = (pathname: string, search: string, hash: string) => {
     const replace = vi.fn<(url: string) => void>()
+    const reload = vi.fn<() => void>()
     vi.stubGlobal('document', { cookie: '' })
-    vi.stubGlobal('window', { location: { pathname, search, hash, replace } })
+    vi.stubGlobal('window', { location: { pathname, search, hash, replace, reload } })
     switchToClassicUi()
-    return replace.mock.calls[0]?.[0]
+    return { url: replace.mock.calls[0]?.[0], reloaded: reload.mock.calls.length > 0 }
   }
 
   it('carries a share link’s key to the classic page, which redeems it from there', () => {
-    expect(switchFrom('/workspace/ws1', '?open=0', '#share=k3y')).toBe('/workspace/ws1?w=0#share=k3y')
+    expect(switchFrom('/workspace/ws1', '?open=0', '#share=k3y')).toEqual({ url: '/workspace/ws1?w=0#share=k3y', reloaded: false })
   })
 
   it('leaves any other fragment behind', () => {
-    expect(switchFrom('/workspace/ws1', '?open=0', '#section')).toBe('/workspace/ws1?w=0')
+    expect(switchFrom('/workspace/ws1', '?open=0', '#section')).toEqual({ url: '/workspace/ws1?w=0', reloaded: false })
+  })
+
+  it('loads the page again where the classic address is this one, which replacing only moves to its fragment', () => {
+    expect(switchFrom('/workspace/ws1', '', '#share=k3y')).toEqual({ url: '/workspace/ws1#share=k3y', reloaded: true })
   })
 })

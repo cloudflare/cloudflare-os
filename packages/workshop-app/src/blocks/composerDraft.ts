@@ -127,9 +127,8 @@ export const withoutPill = (draft: DraftDocument, id: string): DraftChange => {
 }
 
 // The draft with `length` of its words gone from `found` in them, and one of the spaces they
-// were between, so that taking them out strands no doubled or leading space; and with `added`
-// after its pills.
-const cut = (draft: DraftDocument, found: number, length: number, added: readonly DraftPill[] = []): DraftChange => {
+// were between, so that taking them out strands no doubled or leading space.
+const cut = (draft: DraftDocument, found: number, length: number): DraftChange => {
   const words = wordsOf(draft)
   const before = words.slice(0, found)
   const after = words.slice(found + length)
@@ -141,11 +140,11 @@ const cut = (draft: DraftDocument, found: number, length: number, added: readonl
   const places = linkPlaces(words)
   const links = linksOf(draft).filter((_, index) => places[index] < found || places[index] >= found + length)
   return {
-    draft: made([...pills, ...added], before + after.slice(closed), links),
+    draft: made(pills, before + after.slice(closed), links),
     move: (position) => {
-      if (position < pills.length) return pills.length + added.length
-      if (position <= start) return position + added.length
-      return position >= end ? position + added.length - (end - start) : start + added.length
+      if (position < pills.length) return pills.length
+      if (position <= start) return position
+      return position >= end ? position - (end - start) : start
     },
   }
 }
@@ -160,18 +159,14 @@ const aloneIn = (words: string, text: string) => {
 }
 
 /**
- * The draft with a pill for some of its words (`text`, where it first is by itself, or the pill
- * of a link that is it), as a link made a connection is: the words go, with one of the spaces
- * they were between, and the pill joins those at the start. Undefined where the words are not
- * there, as when they were deleted meanwhile.
+ * The draft with a pill for some of its words (`text`, where it is by itself, or the pill of a
+ * link that is it), as a link made a connection is: the pill joins those at the start, and the
+ * words stay where they were written, so that the message says the link where it said it, as
+ * "compare this with that" needs to say which is which. Undefined where the words are not there,
+ * as when they were deleted meanwhile.
  */
-export const withPillForWords = (draft: DraftDocument, pill: DraftPill, text: string): DraftChange | undefined => {
-  const words = wordsOf(draft)
-  const link = linksOf(draft).findIndex(({ data }) => data.url === text)
-  if (link >= 0) return cut(draft, linkPlaces(words)[link], 1, [pill])
-  const found = aloneIn(words, text)
-  return found < 0 ? undefined : cut(draft, found, text.length, [pill])
-}
+export const withPillForWords = (draft: DraftDocument, pill: DraftPill, text: string): DraftChange | undefined =>
+  linksOf(draft).some(({ data }) => data.url === text) || aloneIn(wordsOf(draft), text) >= 0 ? withPill(draft, pill) : undefined
 
 /**
  * The draft with a link that is written out in its words (where it first is by itself) as its

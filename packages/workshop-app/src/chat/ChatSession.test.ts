@@ -1553,6 +1553,54 @@ describe('ChatSession', () => {
       expect(ready(session).hasEarlier).toBe(false)
     })
 
+    // The chat's messages `from` to `to` (exclusive), as a page whose earlier ones start at `from`.
+    const span = (from: number, to: number): AiChatHistoryPage => ({
+      messages: Array.from({ length: to - from }, (_, index) => userMessage(from + index, `${from + index}`)),
+      nextBeforeSequence: from > 0 ? from : undefined,
+    })
+    const texts = (session: ChatSession) => ready(session).items.map((item) => (item.kind === 'user' ? Number(item.text) : item.kind))
+
+    it('reads the messages between what was shown and the latest page before keeping the earlier ones', async () => {
+      const one = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      one.getChatHistory.mockResolvedValueOnce(span(50, 100))
+      const two = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      two.getChatHistory.mockImplementation(async (_chatId, before) => (before === undefined ? span(150, 200) : before === 150 ? span(100, 150) : span(0, 50)))
+      const overseers = [one.overseer, two.overseer]
+      const session = new ChatSession(() => overseers.shift()!, 0)
+      session.start()
+      await settled(session)
+
+      session.reconnect()
+      await vi.waitFor(() => expect(texts(session)).toEqual(Array.from({ length: 150 }, (_, index) => 50 + index)))
+      expect(two.getChatHistory).toHaveBeenLastCalledWith(0, 150, 200)
+      expect(ready(session).hasEarlier).toBe(true)
+
+      await session.loadEarlier()
+      expect(two.getChatHistory).toHaveBeenLastCalledWith(0, 50, 50)
+      expect(texts(session)).toEqual(Array.from({ length: 200 }, (_, index) => index))
+      expect(ready(session).hasEarlier).toBe(false)
+    })
+
+    it('lets what was shown go when the messages between it and the latest page cannot be read', async () => {
+      const one = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      one.getChatHistory.mockResolvedValueOnce(span(50, 100))
+      const two = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      two.getChatHistory.mockResolvedValueOnce(span(150, 200)).mockRejectedValueOnce(new Error('temporarily unavailable'))
+      const overseers = [one.overseer, two.overseer]
+      const session = new ChatSession(() => overseers.shift()!, 0)
+      session.start()
+      await settled(session)
+
+      session.reconnect()
+      await vi.waitFor(() => expect(texts(session)).toEqual(Array.from({ length: 50 }, (_, index) => 150 + index)))
+      expect(ready(session).hasEarlier).toBe(true)
+
+      two.getChatHistory.mockResolvedValueOnce(span(100, 150))
+      await session.loadEarlier()
+      expect(two.getChatHistory).toHaveBeenLastCalledWith(0, 150, 50)
+      expect(texts(session)).toEqual(Array.from({ length: 100 }, (_, index) => 100 + index))
+    })
+
     it('says a message cannot be sent while it is under way', async () => {
       const one = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
       const two = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))

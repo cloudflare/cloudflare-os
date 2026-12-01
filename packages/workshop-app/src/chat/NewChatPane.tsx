@@ -11,6 +11,7 @@ import type { ComposerCommand } from '@/blocks/composerCommand'
 import { MessageList } from '@/blocks/MessageList'
 import { UserMessage, type UserMessagePart } from '@/blocks/UserMessage'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
+import { useUnsentWork } from '@/hooks/unsentWork'
 import { ChatLayout } from '@/layouts/ChatLayout'
 import { StartLayout } from '@/layouts/StartLayout'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
@@ -104,6 +105,9 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   // The message being sent, as it was written and with the skill or format it started with, shown
   // until the conversation opens; or why it could not be sent.
   const [pending, setPending] = useState<{ text: string; files: File[]; command?: ComposerCommand; format?: StartFormat }>()
+  // Unsent until it has gone, as the greeting's composer that held it is gone while it is sent:
+  // nothing such as a switch of design is to take the page and the draft it is put back in away.
+  useUnsentWork(pending !== undefined)
   const [problem, setProblem] = useState<string>()
   // A message that did not go, for the greeting's composer, which is gone while it is sent, to
   // start from when it comes back: with the connections it was given, whose links are no longer

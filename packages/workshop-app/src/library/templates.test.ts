@@ -26,7 +26,7 @@ const template = (title: string, { output, bindings = {}, day = 1 }: { output?: 
 const titles = (templates: Template[]) => templates.map(({ metadata }) => metadata.title)
 
 describe('templates', () => {
-  it('needs the services a template is bound to, not its models nor what only its agents are given', () => {
+  it('needs the services setup asks for, what only its agents are given too, not its models', () => {
     const needs = templateNeeds(template('Triage', {
       bindings: {
         JIRA: service('Jira'),
@@ -37,6 +37,7 @@ describe('templates', () => {
     }))
     expect(needs.map(({ key, name, description, vendorId }) => ({ key, name, description, vendorId }))).toEqual([
       { key: 'JIRA', name: 'Jira', description: 'What it does with Jira', vendorId: 'jira' },
+      { key: 'SLACK', name: 'Slack', description: 'What it does with Slack', vendorId: 'slack' },
       { key: 'GITHUB', name: 'GitHub', description: 'What it does with GitHub', vendorId: 'github' },
     ])
   })
@@ -87,6 +88,13 @@ describe('templateList', () => {
     expect(left('starred')).toEqual(['Retro'])
     expect(left('ready')).toEqual(['Notes', 'Retro'])
     expect(left('ready', 'needs:Jira')).toEqual([])
+  })
+
+  it('does not count one as needing nothing connected when only an agent it starts is given a service', () => {
+    const digest = template('Digest', { bindings: { MAILBOX: service('Mailbox', true) } })
+    const { filters } = templateList([NOTES, digest], new Set())
+    expect(filters!.find(({ id }) => id === 'ready')!.test(digest)).toBe(false)
+    expect(filters!.map(({ label }) => label)).toContain('Mailbox')
   })
 })
 

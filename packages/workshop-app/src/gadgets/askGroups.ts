@@ -61,13 +61,16 @@ export type AskGroup = {
 
 /**
  * The asks as they are put to the user: those of one kind through one connection together, each
- * group where its first was made. A creation, or one with no kind, is asked on its own.
+ * group where its first was made. A creation, or one with no kind, is asked on its own, as is
+ * every one once the workspace has read restricted data: each is then read for it and decided
+ * by itself.
  */
 export const askGroups = (asks: readonly Ask[], { restricted = false }: { restricted?: boolean } = {}): AskGroup[] => {
   const groups = new Map<string, Ask[]>()
   for (const ask of asks.toSorted((a, b) => a.id - b.id)) {
     const tag = ask.description.actionKind?.tag
-    const key = ask.creation || tag === undefined || ask.gatekeeperId === undefined ? `action:${ask.id}` : `${ask.gatekeeperId}:${tag}`
+    const alone = restricted || ask.creation || tag === undefined || ask.gatekeeperId === undefined
+    const key = alone ? `action:${ask.id}` : `${ask.gatekeeperId}:${tag}`
     groups.set(key, [...(groups.get(key) ?? []), ask])
   }
   return [...groups].map(([key, grouped]) => {

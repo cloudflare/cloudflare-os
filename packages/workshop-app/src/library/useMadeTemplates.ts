@@ -13,13 +13,13 @@ type MadeTemplatesState = CreateTemplateDialogProps['existing']
  * lists the workspace's from it when needed, after local changes, and on reconnect.
  */
 export const useMadeTemplates = (workspaceId: string | undefined, workpieceId: number | undefined, paused: boolean) => {
-  const { api, reconnecting } = useApi()
+  const { api, user, reconnecting } = useApi()
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
   const ownsWorkspace = workspace !== undefined && workspace.owner === undefined
   useEffect(() => {
-    if (workspaceId !== undefined && !reconnecting) templateStore.connect(api)
-  }, [api, reconnecting, workspaceId])
+    if (workspaceId !== undefined && !reconnecting) templateStore.connect(api, user.id)
+  }, [api, user.id, reconnecting, workspaceId])
   const own = useSyncExternalStore(templateStore.subscribe, templateStore.getOwnSnapshot)
   // The workspace's templates as last read, of all its gadgets: which gadget's are shown is chosen on render.
   const [read, setRead] = useState<{ workspaceId: string; summaries: BlueprintGadgetSummary[] } | { workspaceId: string; failed: string }>()

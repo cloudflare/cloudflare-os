@@ -50,7 +50,7 @@ const serviceOf = ({ vendor }: LinkStanding) => ({ name: vendor.displayName, log
  * Makes the links in a draft connections, as the old Workshop made a link a capsule: while one
  * waits on something it is a line above the draft that carries what is left to decide
  * (`ComposerConnectionLines`), and once made it is a pill at the start of the draft, with its
- * others, the link no longer written out. One
+ * others, the link staying written where it was so the message keeps its place. One
  * a service knows as a kind of resource of its own (`linkStanding`) is made in the workspace at
  * once (`newGatekeeper`) where one account of the user's can take it. Otherwise its line offers
  * what stands in the way: connecting the service, signing in to an account again, giving it
@@ -112,8 +112,8 @@ export const useLinkConnections = (
     }
   }
 
-  // The link is that connection from here on: it goes with the draft, as a pill in the link's
-  // stead. One made by itself goes only where the link still is, as deleting it says it is not
+  // The link is that connection from here on: it goes with the draft as a pill, the link still
+  // written where it was. One made by itself goes only where the link still is, as deleting it says it is not
   // wanted; one chosen in the service's form is wanted whatever became of the link.
   const settle = (url: string, connection: AddedConnection, accountId: number, chosen = false) => {
     added.current.set(keyOf(url), connection)

@@ -79,6 +79,14 @@ describe('askGroups', () => {
     expect(groups[2].allowable).toBeUndefined()
   })
 
+  it('asks each on its own once the workspace read restricted data, to be read and decided by itself', () => {
+    const groups = askGroups([ask(2), ask(1)], { restricted: true })
+    expect(groups.map(({ key, asks }) => [key, asks.map(({ id }) => id)])).toEqual([
+      ['action:1', [1]],
+      ['action:2', [2]],
+    ])
+  })
+
   it('allows a kind for good only where every one of it may be, and never once the workspace read restricted data', () => {
     expect(askGroups([ask(1), ask(2, {}, { autoApprovable: false })])[0].allowable).toBeUndefined()
     expect(askGroups([ask(1)], { restricted: true })[0].allowable).toBeUndefined()

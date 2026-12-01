@@ -101,7 +101,8 @@ const Dock = ({ gadget, title, restricted, raised, asks, asked, agents, vendors 
   }
   const always = async ({ gatekeeperId, allowable, asks: kind }: AskGroup) => {
     if (gatekeeperId === undefined || !allowable) return asks.approve(kind)
-    await asks.allow(gatekeeperId, allowable, kind)
+    // The workspace applies those waiting in order, and each leaves the dock as it lands.
+    await asks.allow(gatekeeperId, allowable)
     const where = kind[0].resourceTitle ? ` in ${kind[0].resourceTitle}` : ''
     setNotice({ text: `${allowable.label}${where} won’t be asked about again in this workspace.`, gatekeeperId, actionKind: allowable })
   }

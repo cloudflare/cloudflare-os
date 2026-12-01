@@ -21,10 +21,13 @@ import {
 } from "./model.js";
 import { CLIPBOARD_MIME, createClipboardPayload, parseClipboardMetadata } from "./clipboard.js";
 import {
+  documentChange,
   documentsEqual,
   expandEditingRange,
+  mapRange,
   moveByGrapheme,
   rangeTouchesItem,
+  rebaseDocumentChange,
   wordMoveTarget,
 } from "./editing.js";
 import {
@@ -60,6 +63,32 @@ type TransactionState<Registry extends ItemRegistry> = {
   selection: ModelRange;
   nativeEditRecorded: boolean;
   reportedSelection: ModelRange | null | undefined;
+};
+
+/**
+ * What the public API was asked to change while an IME composes. The IME owns the DOM until
+ * compositionend, and re-rendering under it would lose the uncommitted text, so nothing is
+ * rendered meanwhile. `document` and `selection` are the draft as those edits leave it, without
+ * the uncommitted text, which is what `getDocument` and `getSelection` report then, so that an
+ * edit made from them is made against the draft they belong to. `handleCompositionEnd` then makes
+ * them on top of the committed composition (`applyDeferredEdits`).
+ */
+type DeferredEdits<Registry extends ItemRegistry> = {
+  /** The document as the composition started, which the edits below were made from. */
+  readonly base: BillowDocument<Registry>;
+  document: BillowDocument<Registry>;
+  selection: ModelRange;
+  /** False until an edit is asked for; a composition with none is left as it was. */
+  changed: boolean;
+  /** The strongest history option asked for: "reset" over "record" over "preserve". */
+  history: ReplaceDocumentOptions["history"];
+  /**
+   * Where the selection goes once the edits are made: at the end, where the last edit that said
+   * put it (`selection`, moved past the composed text), or kept where the composition left it.
+   */
+  placement: "preserve" | "end" | "explicit";
+  /** The `updateItem` changes, for the history once the edits are made, as `updateItem` does. */
+  readonly itemUpdates: ((document: BillowDocument<Registry>) => BillowDocument<Registry>)[];
 };
 
 /** The legacy `keyCode` an IME reports for a keydown it consumed. */
@@ -116,7 +145,8 @@ function normalizeLineEndings(text: string): string {
  *    mobile keyboards working.
  *
  * During IME composition the browser owns the DOM entirely; the result is read back once, in
- * `handleCompositionEnd`.
+ * `handleCompositionEnd`. Edits asked for through the public API meanwhile are deferred until
+ * then and made on top of what was composed (`DeferredEdits`).
  *
  * ## Failure handling
  *
@@ -179,6 +209,8 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
    * was at `beforeinput`, used if the edit turns out invalid or throws.
    */
   private readonly nativeEdit = new NativeEditTracker<TransactionState<Registry>>();
+  /** Between compositionstart and compositionend: the public API's edits waiting for it to end. */
+  private deferredEdits: DeferredEdits<Registry> | null = null;
 
   // Selection state.
   /**
@@ -294,8 +326,9 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     }
   }
 
+  /** During IME composition: the draft without the uncommitted text, with the edits deferred until it ends. */
   getDocument(): BillowDocument<Registry> {
-    return this.document;
+    return this.deferredEdits?.document ?? this.document;
   }
 
   private get document(): BillowDocument<Registry> {
@@ -315,6 +348,11 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     return this.replaceDocument(document, { history: "reset", selection: "end" });
   }
 
+  /**
+   * During IME composition the replacement is deferred: the editor reports it at once through
+   * `getDocument` and `getSelection`, and makes it once the composition ends, with the committed
+   * text kept (see `DeferredEdits`). `true` then means it was accepted for that.
+   */
   replaceDocument(document: BillowDocument<Registry>, options: ReplaceDocumentOptions): boolean {
     this.assertActive();
     const next = this.documentController.normalize(document);
@@ -327,11 +365,29 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
         ? options.selection
         : { anchor: Math.min(currentSelection.anchor, end), focus: Math.min(currentSelection.focus, end) };
     this.assertSelection(next, selection);
+    if (this.deferredEdits) {
+      const placement = options.selection === "end" ? "end"
+        : options.selection && options.selection !== "preserve" ? "explicit"
+          : "preserve";
+      this.deferEdit(this.deferredEdits, next, selection, options.history, placement);
+      return true;
+    }
+    this.applyReplacement(next, selection, options.history);
+    return true;
+  }
+
+  private applyReplacement(
+    next: BillowDocument<Registry>,
+    selection: ModelRange,
+    history: ReplaceDocumentOptions["history"],
+    itemUpdates: DeferredEdits<Registry>["itemUpdates"] = [],
+  ): void {
     this.withRollback(this.captureTransactionState(), () => {
-      if (options.history === "reset") {
+      for (const update of itemUpdates) this.history.mapDocuments(update);
+      if (history === "reset") {
         this.history.reset();
         this.documentController.resetIds(next);
-      } else if (options.history === "record") {
+      } else if (history === "record") {
         this.documentController.reserveIds(next);
         this.recordHistory();
       } else {
@@ -341,8 +397,36 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
       this.document = next;
       this.reconcileDocumentChange(selection);
     });
-    if (this.nativeEdit.isComposing) this.history.setCompositionBaseline({ document: next, selection });
     this.emitObservers(selection);
+  }
+
+  /**
+   * Holds an edit asked for during composition. Its item IDs are reserved now, so that an item
+   * made meanwhile cannot take one of them. A "preserve" selection keeps where the edit before it
+   * put the selection, as it keeps that selection.
+   */
+  private deferEdit(
+    deferred: DeferredEdits<Registry>,
+    next: BillowDocument<Registry>,
+    selection: ModelRange,
+    history: ReplaceDocumentOptions["history"],
+    placement: DeferredEdits<Registry>["placement"],
+  ): void {
+    this.documentController.reserveIds(next);
+    deferred.document = next;
+    deferred.selection = selection;
+    deferred.changed = true;
+    if (history === "reset" || deferred.history === "preserve") deferred.history = history;
+    if (placement !== "preserve") deferred.placement = placement;
+  }
+
+  /** A model edit from the public API: committed now, or deferred while an IME composes. */
+  private edit(next: BillowDocument<Registry>, selection: ModelRange): boolean {
+    const deferred = this.deferredEdits;
+    if (!deferred) return this.commit(next, selection);
+    const normalized = this.documentController.normalize(next);
+    if (!this.isValidDocument(normalized)) return false;
+    this.deferEdit(deferred, normalized, selection, "record", "explicit");
     return true;
   }
 
@@ -352,10 +436,11 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     selection?: ModelRange,
   ): boolean {
     this.assertActive();
-    this.assertSelection(this.document, range);
-    const normalizedRange = expandEditingRange(this.document, range);
+    const current = this.getDocument();
+    this.assertSelection(current, range);
+    const normalizedRange = expandEditingRange(current, range);
     const normalizedReplacement = this.documentController.normalize(replacement);
-    const next = replaceModelRange(this.document, normalizedRange, normalizedReplacement);
+    const next = replaceModelRange(current, normalizedRange, normalizedReplacement);
     this.documentController.validateItems(next);
     const start = Math.min(normalizedRange.anchor, normalizedRange.focus);
     const defaultSelection = {
@@ -364,11 +449,17 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     };
     const resolvedSelection = selection ?? defaultSelection;
     this.assertSelection(next, resolvedSelection);
-    return this.commit(next, resolvedSelection);
+    return this.edit(next, resolvedSelection);
   }
 
+  /** During IME composition: where the deferred edits put it, in `getDocument`'s terms. */
   getSelection(): ModelRange | null {
     if (this.destroyed) return null;
+    return this.deferredEdits?.selection ?? this.domSelection();
+  }
+
+  /** The live DOM selection as model positions. */
+  private domSelection(): ModelRange | null {
     const selection = this.element.ownerDocument.getSelection();
     if (!selection?.anchorNode || !selection.focusNode) return null;
     const range = this.selectionMapping.domSelectionToModel(selection);
@@ -380,7 +471,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
   }
 
   getLastSelection(): ModelRange | null {
-    return this.destroyed ? null : this.lastSelection;
+    return this.destroyed ? null : this.deferredEdits?.selection ?? this.lastSelection;
   }
 
   setSelection(range: ModelRange): void {
@@ -412,7 +503,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     this.revealSelectionFocus(range.focus);
     this.element.ownerDocument.defaultView?.requestAnimationFrame(() => {
       if (this.destroyed) return;
-      const current = this.getSelection();
+      const current = this.domSelection();
       if (current?.anchor === range.anchor && current.focus === range.focus) {
         this.revealSelectionFocus(range.focus);
       }
@@ -444,10 +535,14 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     const wasComposing = this.nativeEdit.isComposing;
     this.readOnly = readOnly;
     if (readOnly) {
+      // The composition is abandoned, so what was asked for meanwhile is made on the draft as it was.
+      const deferred = this.deferredEdits;
+      this.deferredEdits = null;
       this.setComposing(false);
       this.history.cancelComposition();
       this.nativeEdit.setHistoryRecorded(false);
       if (wasComposing) this.domReconciler.render(this.lastSelection ?? this.endSelection());
+      if (deferred) this.applyDeferredEdits(deferred);
     }
     this.applyReadOnlyState();
   }
@@ -461,7 +556,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     if (this.placeholder === placeholder) return;
     this.placeholder = placeholder;
     this.applyPlaceholderAttributes();
-    const selection = this.getSelection() ?? this.lastSelection ?? this.endSelection();
+    const selection = this.domSelection() ?? this.lastSelection ?? this.endSelection();
     this.domReconciler.render(selection);
   }
 
@@ -524,9 +619,9 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     const position = Math.min(selection.anchor, selection.focus) + 1;
     let accepted = false;
     try {
-      accepted = this.commit(replaceModelRange(this.document, selection, [item]), { anchor: position, focus: position });
+      accepted = this.edit(replaceModelRange(this.getDocument(), selection, [item]), { anchor: position, focus: position });
     } finally {
-      const committed = this.document.some((node) => typeof node !== "string" && node.id === id);
+      const committed = this.getDocument().some((node) => typeof node !== "string" && node.id === id);
       if (!committed) this.documentController.releaseId(id);
     }
     if (!accepted) {
@@ -540,14 +635,22 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     data: ItemData<Registry, NoInfer<Type>>,
   ): boolean {
     this.assertActive();
-    const item = this.document.find((node) => typeof node !== "string" && node.id === id);
+    const deferred = this.deferredEdits;
+    const current = deferred?.document ?? this.document;
+    const item = current.find((node) => typeof node !== "string" && node.id === id);
     if (!item || typeof item === "string") return false;
     const updateDocument = (document: BillowDocument<Registry>): BillowDocument<Registry> =>
       document.map((node) => typeof node !== "string" && node.id === id
         ? { ...node, data }
         : node);
-    const updatedDocument = updateDocument(this.document);
+    const updatedDocument = updateDocument(current);
     if (!this.isValidDocument(updatedDocument)) return false;
+    if (deferred) {
+      deferred.document = updatedDocument;
+      deferred.changed = true;
+      deferred.itemUpdates.push(updateDocument);
+      return true;
+    }
     const state = this.captureTransactionState();
     try {
       this.document = updatedDocument;
@@ -596,6 +699,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.deferredEdits = null;
     this.pointerGestures.cancelPending();
     this.element.removeAttribute("data-billow-editor");
     this.element.removeAttribute("data-billow-composing");
@@ -716,7 +820,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
   }
 
   private snapshot(): HistoryState<Registry> {
-    return { document: this.document, selection: this.getSelection() ?? this.endSelection() };
+    return { document: this.document, selection: this.domSelection() ?? this.endSelection() };
   }
 
   private recordHistory(group: "typing" | "deleting" | null = null): void {
@@ -788,7 +892,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     return this.activeBrowserEvent ? new BrowserCallbackError(error) : error;
   }
 
-  private captureTransactionState(selection = this.getSelection() ?? this.lastSelection ?? this.endSelection()): TransactionState<Registry> {
+  private captureTransactionState(selection = this.domSelection() ?? this.lastSelection ?? this.endSelection()): TransactionState<Registry> {
     return {
       document: this.documentController.snapshot(),
       history: this.history.snapshot(),
@@ -836,7 +940,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
   }
 
   private insertText(text: string, range?: ModelRange, group: "typing" | null = null): void {
-    const selection = expandEditingRange(this.document, range ?? this.getSelection() ?? this.endSelection());
+    const selection = expandEditingRange(this.document, range ?? this.domSelection() ?? this.endSelection());
     const start = Math.min(selection.anchor, selection.focus);
     this.commit(replaceModelRange(this.document, selection, [text]), {
       anchor: start + text.length,
@@ -915,7 +1019,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     if ((event.key === "Backspace" || event.key === "Delete")
       && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       const direction = event.key === "Backspace" ? "backward" : "forward";
-      const decision = decideCharacterDeletion(this.document, this.getSelection() ?? this.endSelection(), direction, null);
+      const decision = decideCharacterDeletion(this.document, this.domSelection() ?? this.endSelection(), direction, null);
       if (decision.handler === "intercept") {
         event.preventDefault();
         this.deleteRange(decision.range);
@@ -925,7 +1029,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     // Step 7: Cmd/Ctrl+Arrow. On a line that holds only items, jump to the line edge ourselves
     // (Shift keeps the anchor, extending the selection). Any other line is left to the browser.
     if (primary && !event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-      const selection = this.getSelection();
+      const selection = this.domSelection();
       const boundary = selection && atomOnlyLineBoundary(
         this.document,
         selection.focus,
@@ -952,7 +1056,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     // Step 9: Left/Right. Everything below runs for these keys only.
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       this.history.boundary();
-      const selection = this.getSelection();
+      const selection = this.domSelection();
       // Word movement (Alt/Ctrl+Arrow): the browser moves, we check afterwards that it did.
       if (selection && !event.metaKey && (event.altKey || event.ctrlKey)) {
         this.scheduleWordNavigationFallback(event, selection);
@@ -1045,8 +1149,8 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
       // One Backspace/Delete press is decided character by character; anything larger (a word,
       // a line, a selection...) by whether it involves an item. See edit-rules.ts.
       const decision = event.inputType === "deleteContentBackward" || event.inputType === "deleteContentForward"
-        ? decideCharacterDeletion(this.document, this.getSelection() ?? this.endSelection(), direction!, target)
-        : decideRangeDeletion(this.document, this.getSelection(), direction, target);
+        ? decideCharacterDeletion(this.document, this.domSelection() ?? this.endSelection(), direction!, target)
+        : decideRangeDeletion(this.document, this.domSelection(), direction, target);
       if (decision.handler === "intercept") {
         event.preventDefault();
         this.deleteRange(decision.range);
@@ -1062,7 +1166,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
       // Typing puts the text in `data`; other insert types, such as a drop, in `dataTransfer`.
       const data = event.data ?? event.dataTransfer?.getData("text/plain");
       if (data === undefined || data === null) return;
-      const selection = this.inputTargetRange(event) ?? this.getSelection() ?? this.endSelection();
+      const selection = this.inputTargetRange(event) ?? this.domSelection() ?? this.endSelection();
       // Intercept when the browser's own insertion would go somewhere it cannot handle.
       const mustHandle = shouldInterceptInsert(this.document, selection, {
         endpointInsideItem: () => this.selectionEndpointInsideItem(),
@@ -1154,7 +1258,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
       } else {
         this.nativeEdit.setHistoryRecorded(false);
       }
-      if (!this.domReconciler.isCanonicalDom()) this.domReconciler.render(this.getSelection() ?? this.endSelection());
+      if (!this.domReconciler.isCanonicalDom()) this.domReconciler.render(this.domSelection() ?? this.endSelection());
       return;
     }
 
@@ -1185,7 +1289,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     // pre-edit Shift anchor is useful for history, but must not shape this caret.
     this.pendingShiftAnchor = null;
     // Where the caret is now, as a model position in the new document.
-    let selection = this.getSelection() ?? this.endSelection();
+    let selection = this.domSelection() ?? this.endSelection();
     // True if we override the caret below, which means the DOM selection must be re-applied.
     let selectionAdjusted = false;
     const inputType = "inputType" in event ? (event as InputEvent).inputType : "";
@@ -1220,7 +1324,17 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
 
   private readonly handleCompositionStart = (): void => {
     if (this.readOnly) return;
-    this.history.beginComposition(this.snapshot());
+    const snapshot = this.snapshot();
+    this.history.beginComposition(snapshot);
+    this.deferredEdits ??= {
+      base: snapshot.document,
+      document: snapshot.document,
+      selection: snapshot.selection,
+      changed: false,
+      history: "preserve",
+      placement: "preserve",
+      itemUpdates: [],
+    };
     this.setComposing(true);
   };
 
@@ -1231,14 +1345,24 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     else this.element.removeAttribute("data-billow-composing");
   }
 
-  /** Reads the finished IME composition back from the DOM; mirrors `handleInput` for one whole run. */
+  /**
+   * Reads the finished IME composition back from the DOM; mirrors `handleInput` for one whole run.
+   * Then makes the edits deferred while it ran, on top of it.
+   */
   private readonly handleCompositionEnd = (): void => {
     if (this.readOnly) return;
+    const deferred = this.deferredEdits;
+    this.deferredEdits = null;
     this.setComposing(false);
+    this.adoptComposition();
+    if (deferred) this.applyDeferredEdits(deferred);
+  };
+
+  private adoptComposition(): void {
     const next = this.domReconciler.readDocument();
     if (documentsEqual(next, this.document)) {
       this.history.cancelComposition();
-      const selection = this.getSelection() ?? this.endSelection();
+      const selection = this.domSelection() ?? this.endSelection();
       this.lastSelection = selection;
       if (!this.domReconciler.isCanonicalDom()) this.domReconciler.render(selection);
       return;
@@ -1249,8 +1373,30 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
       return;
     }
     this.history.commitComposition();
-    this.adoptDocumentFromDom(next, this.getSelection() ?? this.endSelection());
-  };
+    this.adoptDocumentFromDom(next, this.domSelection() ?? this.endSelection());
+  }
+
+  /**
+   * Makes the edits asked for during a composition, now that the document holds what it
+   * committed (or is as it was, when nothing was). They were made from `deferred.base`, so the
+   * composed change is made on them too (`rebaseDocumentChange`), and their selection is moved
+   * past the composed text. If the two together fail `validateDocument`, the edits are dropped:
+   * what was composed has already been adopted and reported, and stays.
+   */
+  private applyDeferredEdits(deferred: DeferredEdits<Registry>): void {
+    if (!deferred.changed) return;
+    const committed = this.document;
+    const rebased = rebaseDocumentChange(deferred.base, committed, deferred.document);
+    const next = this.documentController.normalize(rebased.document);
+    if (!this.isValidDocument(next)) return;
+    const end = documentLength(next);
+    const selection = deferred.placement === "end"
+      ? { anchor: end, focus: end }
+      : deferred.placement === "explicit"
+        ? mapRange(deferred.selection, rebased.change, 1)
+        : mapRange(this.domSelection() ?? this.lastSelection ?? this.endSelection(), documentChange(committed, next), -1);
+    this.applyReplacement(next, selection, deferred.history, deferred.itemUpdates);
+  }
 
   private readonly handleHistoryBoundary = (): void => {
     this.history.boundary();
@@ -1353,7 +1499,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
 
   private readonly handleCopy = (event: ClipboardEvent): void => {
     if (event.defaultPrevented) return;
-    const selection = this.getSelection();
+    const selection = this.domSelection();
     if (!selection || selection.anchor === selection.focus || !event.clipboardData) return;
     event.preventDefault();
     const payload = createClipboardPayload(sliceDocument(this.document, selection), this.registry);
@@ -1363,7 +1509,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
 
   private readonly handleCut = (event: ClipboardEvent): void => {
     if (event.defaultPrevented) return;
-    const current = this.getSelection();
+    const current = this.domSelection();
     if (!current || current.anchor === current.focus || !event.clipboardData) return;
     const selection = expandEditingRange(this.document, current);
     event.preventDefault();
@@ -1389,7 +1535,7 @@ export class BillowEditor<Registry extends ItemRegistry = ItemRegistry> {
     if (!event.clipboardData) return;
     event.preventDefault();
     if (this.readOnly) return;
-    const selection = expandEditingRange(this.document, this.getSelection() ?? this.endSelection());
+    const selection = expandEditingRange(this.document, this.domSelection() ?? this.endSelection());
     // Parsing the structured version below gives every pasted item a new ID, which reserves it
     // in `documentController`. That is undone in the `finally`, so a paste that ends up using
     // plain text does not leave unused IDs reserved; `commit` reserves the ones really used.

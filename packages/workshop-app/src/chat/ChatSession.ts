@@ -1095,13 +1095,32 @@ export class ChatSession {
       if (run !== this.#run) return
 
       // Read again over what was shown, the earlier pages that had been fetched stay, so that a
-      // reader further up keeps their place.
+      // reader further up keeps their place. The latest page need not reach what was shown, so
+      // the messages between are read first; where they cannot be had, what was shown is let go
+      // rather than kept with a gap above it.
+      let messages = history.messages
       let earlier: AiChatMessage[] = []
       let nextBeforeSequence = history.nextBeforeSequence
       if (refreshing) {
-        const pageStart = history.nextBeforeSequence
-        earlier = pageStart === undefined ? [] : [...this.#messages.values()].filter(({ sequence }) => sequence < pageStart)
-        if (earlier.length) nextBeforeSequence = this.#nextBeforeSequence
+        const shownFrom = this.#nextBeforeSequence
+        const cached = [...this.#messages.values()]
+        const shownTo = Math.max(-1, ...cached.filter(({ sequence }) => shownFrom === undefined || sequence >= shownFrom).map(({ sequence }) => sequence))
+        let reached = shownTo >= 0
+        try {
+          // Pages of the gap until the one reaching what was shown, the cursor moving each round.
+          for (let before = reached ? nextBeforeSequence : undefined; before !== undefined && before > shownTo + 1; before = nextBeforeSequence) {
+            const page = await overseer.getChatHistory(this.chatId, before, MAX_HISTORY_PAGE_SIZE)
+            if (run !== this.#run) return
+            messages = [...page.messages, ...messages]
+            nextBeforeSequence = page.nextBeforeSequence
+          }
+        } catch {
+          if (run !== this.#run) return
+          reached = false
+        }
+        const pageStart = nextBeforeSequence
+        earlier = !reached || pageStart === undefined ? [] : cached.filter(({ sequence }) => sequence < pageStart)
+        if (earlier.length) nextBeforeSequence = shownFrom
         // What this run has received so far goes on top of the history.
         const early = this.#early
         const generation = this.#generation
@@ -1109,7 +1128,7 @@ export class ChatSession {
         this.#early = early
         this.#generation = generation
       }
-      this.#messages = new Map([...earlier, ...history.messages].map((message) => [message.sequence, message]))
+      this.#messages = new Map([...earlier, ...messages].map((message) => [message.sequence, message]))
       this.#nextBeforeSequence = nextBeforeSequence
       this.#rebuildFeed()
       this.#loaded = true

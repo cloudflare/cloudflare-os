@@ -41,6 +41,19 @@ describe('legacyTarget', () => {
     expect(legacyTarget('/profile/', {})).toEqual({ href: '/settings' })
   })
 
+  it('opens the admin page’s tab as its part of the settings', () => {
+    expect(legacyTarget('/admin', { tab: 'audit' })).toEqual({ href: '/settings?section=admin-audit' })
+    expect(legacyTarget('/admin', { tab: 'gatekeepers' })).toEqual({ href: '/settings?section=admin-services' })
+    expect(legacyTarget('/admin/', {})).toEqual({ href: '/settings?section=admin-general' })
+    expect(legacyTarget('/admin', { tab: 'toString' })).toEqual({ href: '/settings?section=admin-general' })
+  })
+
+  it('opens the agent’s run shown in place of the chat', () => {
+    expect(legacyTarget('/workspace/abc', { chat: 2, agent: 7, w: 0 })).toEqual({ href: '/workspace/abc/chat/7?open=0' })
+    expect(legacyTarget('/workspace/abc', { agent: '7' })).toEqual({ href: '/workspace/abc/chat/7' })
+    expect(legacyTarget('/workspace/abc', { chat: 2, agent: 'x' })).toEqual({ href: '/workspace/abc/chat/2' })
+  })
+
   it('opens a gatekeeper’s app where the old address was in it', () => {
     expect(legacyTarget('/gatekeepers/example', {})).toEqual({ href: '/apps/example' })
     expect(legacyTarget('/gatekeepers/example/', {})).toEqual({ href: '/apps/example' })
@@ -48,7 +61,7 @@ describe('legacyTarget', () => {
   })
 
   it('undoes the way the old UI is given an address of this one', () => {
-    for (const [pathname, search] of [['/workspace/ws1/chat/7', '?open=12'], ['/workspace/ws1', '?open=3']] as const) {
+    for (const [pathname, search] of [['/workspace/ws1/chat/7', '?open=12'], ['/workspace/ws1', '?open=3'], ['/settings', '?section=admin-audit'], ['/settings', '?section=admin-services']] as const) {
       const url = new URL(classicRoute(pathname, search), 'https://workshop.example')
       expect(legacyTarget(url.pathname, defaultParseSearch(url.search))?.href).toBe(`${pathname}${search}`)
     }

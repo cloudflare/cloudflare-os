@@ -40,6 +40,11 @@ export type GadgetAsksOptions = {
   chatId?: number
   /** The app's connection, which may be `down`: `restart()` follows once it is back. */
   connection?: { readonly down: boolean }
+  /**
+   * Whether the workspace has read restricted data, as it says now. Every action then waits for
+   * someone to read it and decide it on its own, so more than one is never approved at once.
+   */
+  restricted?: () => boolean
 }
 
 /**
@@ -53,14 +58,13 @@ const LOADING: GadgetAsksSnapshot = { status: 'loading' }
 const RETRY_DELAY = 1000
 const MAX_RETRY_DELAY = 30_000
 
-const notPending = (error: unknown) => /not pending/i.test(error instanceof Error ? error.message : String(error))
-
 /**
  * What one gadget is waiting on someone for, live: every action waiting in its workspace
  * (`subscribeToActions()` over `listActions({ filter: 'pending' })`), with what tells the
  * gadget's from the rest (`isAskOf`): the agents it started, read again when something arrives
  * from a chat not yet known, and what its bindings reach, read again when something arrives
- * through a connection not among them, as one just kept would be. Observable through
+ * from outside any chat or from the chat it is shown from through a connection not among them,
+ * as one just kept would be. Observable through
  * `subscribe`/`getSnapshot`. Nothing happens until `start()`; `stop()` lets the workspace go, and
  * `restart()` starts over on a new connection, keeping what is shown meanwhile.
  *
@@ -144,10 +148,14 @@ export class GadgetAsks {
     this.start()
   }
 
-  /** Approves these, oldest first, so that a change never lands before one it builds on. */
+  /**
+   * Approves these, oldest first, so that a change never lands before one it builds on. More than
+   * one is refused once the workspace has read restricted data, asked before each (`restricted`).
+   */
   approve = async (asks: readonly Ask[]) => {
     const overseer = this.#ready()
     for (const { id } of asks.toSorted((a, b) => a.id - b.id)) {
+      if (asks.length > 1 && this.options.restricted?.()) throw new Error('The workspace has read restricted data, so each request has to be allowed on its own.')
       if (this.#pending.has(id)) await overseer.approveAction(id)
     }
   }
@@ -162,19 +170,13 @@ export class GadgetAsks {
 
   /**
    * Lets anything in the workspace do this kind of thing through this connection from now on
-   * without asking, which the workspace applies to those of the kind waiting that it can at once.
-   * The rest, held behind something else waiting on the connection, are approved here.
+   * without asking. The workspace applies those of the kind waiting itself, one after another in
+   * the order they were asked, and none held behind something else waiting on the connection
+   * until that is decided: approving them here could apply one before an earlier one it builds on
+   * has landed.
    */
-  allow = async (gatekeeperId: number, actionKind: ActionKind, asks: readonly Ask[]) => {
-    const overseer = this.#ready()
-    await overseer.setAutoApprovedActionKind(gatekeeperId, actionKind)
-    for (const { id } of asks.toSorted((a, b) => a.id - b.id)) {
-      if (!this.#pending.has(id)) continue
-      await overseer.approveAction(id).catch((error: unknown) => {
-        // The workspace got there first.
-        if (!notPending(error)) throw error
-      })
-    }
+  allow = async (gatekeeperId: number, actionKind: ActionKind) => {
+    await this.#ready().setAutoApprovedActionKind(gatekeeperId, actionKind)
   }
 
   /** Takes back what `allow` gave: this kind is asked about again. */
@@ -201,11 +203,13 @@ export class GadgetAsks {
     }
     const overseer = this.#overseer
     if (!overseer) return
-    // From a chat not yet known, which may be an agent the gadget just started; or through a
-    // connection it was not known to have, which may have just been kept.
+    // From a chat not yet known, which may be an agent the gadget just started; or, from outside
+    // any chat or from the chat it is shown from, through a connection it was not known to have,
+    // which may have just been kept.
     const { chatId, gatekeeperId } = entry
     if (chatId !== undefined && !this.#chats.some(({ id }) => id === chatId)) this.#readChats(overseer, run).catch(() => {})
-    if (chatId === undefined && gatekeeperId !== undefined && !this.#targets.has(gatekeeperId)) this.#readBindings(run).catch(() => {})
+    const throughBindings = chatId === undefined || chatId === this.options.chatId
+    if (throughBindings && gatekeeperId !== undefined && !this.#targets.has(gatekeeperId)) this.#readBindings(run).catch(() => {})
     this.#publishReady()
   }
 

@@ -97,29 +97,33 @@ describe('withoutPill', () => {
 describe('withPillForWords', () => {
   const link = 'https://a.example/x'
 
-  it('takes the words out, with one of the spaces they were between, and adds the pill at the start', () => {
-    expect(withPillForWords([command(brief), `see ${link} now`], connection(plan), link)?.draft).toEqual([command(brief), connection(plan), 'see now'])
-    expect(withPillForWords([`${link} now`], connection(plan), link)?.draft).toEqual([connection(plan), 'now'])
-    expect(withPillForWords([`see ${link}`], connection(plan), link)?.draft).toEqual([connection(plan), 'see '])
-    expect(withPillForWords([`see\n${link}\nnow`], connection(plan), link)?.draft).toEqual([connection(plan), 'see\n\nnow'])
+  it('adds the pill at the start and leaves the words where they were written', () => {
+    expect(withPillForWords([command(brief), `see ${link} now`], connection(plan), link)?.draft).toEqual([command(brief), connection(plan), `see ${link} now`])
+    expect(withPillForWords([`see `, linkPill(link), ' now'], connection(plan), link)?.draft).toEqual([connection(plan), 'see ', linkPill(link), ' now'])
+  })
+
+  it('keeps each link where it was said, whichever was made a connection first', () => {
+    const other = 'https://b.example/y'
+    const written: DraftDocument = ['Compare ', linkPill(link), ' with ', linkPill(other)]
+    const both = withPillForWords(withPillForWords(written, connection(repo), other)!.draft, connection(plan), link)!.draft
+    expect(draftConnections(both)).toEqual([repo, plan])
+    expect(draftWords(both)).toBe(`Compare ${link} with ${other}`)
   })
 
   it('keeps the cursor with the words it was in', () => {
-    // "see " is 4 long after one pill: the link is from 5 to 24, and the space after it goes too.
     const { move } = withPillForWords([command(brief), `see ${link} now`], connection(plan), link)!
     expect(move(3)).toBe(4)
-    expect(move(28)).toBe(9)
-    expect(move(25)).toBe(6)
-    // In the words that went, it is where they were.
-    expect(move(12)).toBe(6)
+    expect(move(28)).toBe(29)
+    // Ahead of the pills, it is at the start of the words.
+    expect(move(0)).toBe(2)
   })
 
   it('is nothing where the words are not there', () => {
     expect(withPillForWords(['see it now'], connection(plan), link)).toBeUndefined()
   })
 
-  it('takes them where they are by themselves, not where they start longer ones', () => {
-    expect(withPillForWords([`${link}2 and ${link}`], connection(plan), link)?.draft).toEqual([connection(plan), `${link}2 and `])
+  it('finds them where they are by themselves, not where they start longer ones', () => {
+    expect(withPillForWords([`${link}2 and ${link}`], connection(plan), link)?.draft).toEqual([connection(plan), `${link}2 and ${link}`])
     expect(withPillForWords([`${link}2`], connection(plan), link)).toBeUndefined()
   })
 })
@@ -250,8 +254,8 @@ describe('links among the words', () => {
     expect(withoutWordsAt(draft, 12, '/')?.draft).toEqual(['see ', site, ' and ', doc, ' '])
   })
 
-  it('give way to the connection one is made, which joins the pills at the start', () => {
+  it('stay where they are written when one is made a connection, which joins the pills at the start', () => {
     const draft: DraftDocument = ['see ', site, ' and ', doc, ' today']
-    expect(withPillForWords(draft, connection(plan), doc.data.url)?.draft).toEqual([connection(plan), 'see ', site, ' and today'])
+    expect(withPillForWords(draft, connection(plan), doc.data.url)?.draft).toEqual([connection(plan), ...draft])
   })
 })

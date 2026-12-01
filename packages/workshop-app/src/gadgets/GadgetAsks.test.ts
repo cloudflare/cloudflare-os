@@ -98,6 +98,22 @@ describe('GadgetAsks', () => {
     expect(listBindings).toHaveBeenCalledTimes(2)
   })
 
+  it('reads what the gadget reaches again for what came from the chat it is shown from through a connection not among them', async () => {
+    const { overseer, server, listBindings } = fakeWorkspace()
+    const asks = new GadgetAsks(() => overseer, 7, { chatId: 4 })
+    asks.start()
+    await settle()
+    listBindings.mockResolvedValue([{ name: 'NOTES', target: 3, resourceTitle: 'Q3 notes' }, { name: 'SHEET', target: 11, resourceTitle: 'Budget' }])
+    server().entry(ask(5, { chatId: 4, gadgetId: undefined, gatekeeperId: 11 }))
+    expect(listBindings).toHaveBeenCalledTimes(2)
+    await settle()
+    const snapshot = asks.getSnapshot()
+    expect(snapshot.status === 'ready' && [...snapshot.targets]).toEqual([3, 11])
+    // Another chat's, through a connection the gadget does not have, is not the gadget's at all.
+    server().entry(ask(6, { chatId: 9, gadgetId: undefined, gatekeeperId: 12 }))
+    expect(listBindings).toHaveBeenCalledTimes(2)
+  })
+
   it('reads the runs again for what came from a chat not yet known, which may be an agent just started', async () => {
     const { overseer, server } = fakeWorkspace()
     const asks = new GadgetAsks(() => overseer, 7)
@@ -135,18 +151,35 @@ describe('GadgetAsks', () => {
     expect(calls).toEqual(['approve 1', 'approve 2', 'reject 3', 'reject 1'])
   })
 
-  it('allows a kind for good, then approves what the workspace did not get to first', async () => {
+  it('allows a kind for good and leaves what waits of it to the workspace, which applies them in order', async () => {
     const { overseer, calls } = fakeWorkspace({ pending: [ask(1), ask(2)] })
-    overseer.approveAction = async (id) => {
-      calls.push(`approve ${id}`)
-      if (id === 1) throw new Error('Action is not pending: 1')
-    }
     const asks = new GadgetAsks(() => overseer, 7)
     asks.start()
     await settle()
-    await asks.allow(3, APPEND, [ask(2), ask(1)])
+    await asks.allow(3, APPEND)
     await asks.disallow(3, APPEND)
-    expect(calls).toEqual(['allow 3:append', 'approve 1', 'approve 2', 'disallow 3:append'])
+    expect(calls).toEqual(['allow 3:append', 'disallow 3:append'])
+  })
+
+  it('approves no more than one at once once the workspace has read restricted data, asked before each', async () => {
+    const { overseer, calls } = fakeWorkspace({ pending: [ask(1), ask(2), ask(3)] })
+    let restricted = false
+    const first = Promise.withResolvers<void>()
+    overseer.approveAction = async (id) => {
+      calls.push(`approve ${id}`)
+      if (id === 1) await first.promise
+    }
+    const asks = new GadgetAsks(() => overseer, 7, { restricted: () => restricted })
+    asks.start()
+    await settle()
+    // Started before the workspace read restricted data, and stopped once it did.
+    const batch = asks.approve([ask(1), ask(2)])
+    restricted = true
+    first.resolve()
+    await expect(batch).rejects.toThrow('restricted data')
+    await expect(asks.approve([ask(2), ask(3)])).rejects.toThrow('restricted data')
+    await asks.approve([ask(3)])
+    expect(calls).toEqual(['approve 1', 'approve 3'])
   })
 
   it('opens the workspace again once it is lost, keeping what is shown meanwhile', async () => {

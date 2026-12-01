@@ -63,7 +63,7 @@ describe('TemplateStore keeping the user’s own', () => {
   it('lists those the user created whole, from their account, and keeps them as it says each changes', async () => {
     const { api, listeners } = fakeApi()
     const store = new TemplateStore()
-    store.connect(api)
+    store.connect(api, 'ada')
     await vi.waitFor(() => expect(listeners).toHaveLength(1))
     // Not ready until both the account and the reads have answered.
     expect(store.getSnapshot().status).toBe('loading')
@@ -86,7 +86,7 @@ describe('TemplateStore keeping the user’s own', () => {
     const store = new TemplateStore()
     const seen: Array<readonly BlueprintUserSummary[] | undefined> = []
     store.subscribe(() => seen.push(store.getOwnSnapshot()))
-    store.connect(api)
+    store.connect(api, 'ada')
     await vi.waitFor(() => expect(store.getSnapshot().status).toBe('failed'))
 
     const template = own('a', 'Counter')
@@ -101,7 +101,7 @@ describe('TemplateStore keeping the user’s own', () => {
   it('keeps the stars as shown while one of the user’s own changes', async () => {
     const { api, listeners } = fakeApi()
     const store = new TemplateStore()
-    store.connect(api)
+    store.connect(api, 'ada')
     await vi.waitFor(() => expect(listeners).toHaveLength(1))
     await listeners[0].snapshot([own('a', 'Counter')])
     await vi.waitFor(() => expect(store.getSnapshot().status).toBe('ready'))
@@ -114,14 +114,36 @@ describe('TemplateStore keeping the user’s own', () => {
     const first = fakeApi()
     const second = fakeApi()
     const store = new TemplateStore()
-    store.connect(first.api)
+    store.connect(first.api, 'ada')
     await vi.waitFor(() => expect(first.listeners).toHaveLength(1))
-    store.connect(second.api)
+    store.connect(second.api, 'ada')
     await vi.waitFor(() => expect(second.listeners).toHaveLength(1))
     await vi.waitFor(() => expect(first.disposed).toEqual(['own blueprints']))
     await second.listeners[0].snapshot([own('b', 'Tally')])
     await first.listeners[0].snapshot([own('a', 'Counter')])
     await vi.waitFor(() => expect(store.getSnapshot().status).toBe('ready'))
+    expect(ready(store).templates.map(({ id }) => id)).toEqual(['b'])
+  })
+
+  it('starts over for another account, showing none of the last one’s meanwhile', async () => {
+    const first = fakeApi()
+    const second = fakeApi()
+    const store = new TemplateStore()
+    store.connect(first.api, 'ada')
+    await vi.waitFor(() => expect(first.listeners).toHaveLength(1))
+    await first.listeners[0].snapshot([own('a', 'Counter', { pinned: true })])
+    await vi.waitFor(() => expect(store.getSnapshot().status).toBe('ready'))
+
+    store.connect(second.api, 'grace')
+    expect(store.getSnapshot().status).toBe('loading')
+    expect(store.getOwnSnapshot()).toBeUndefined()
+    // The new account's catalogue is read before its own are known: still nothing of the last one's.
+    await vi.waitFor(() => expect(second.reads()).toBe(1))
+    await vi.waitFor(() => expect(second.listeners).toHaveLength(1))
+    expect(store.getSnapshot().status).toBe('loading')
+    await second.listeners[0].snapshot([own('b', 'Tally')])
+    await vi.waitFor(() => expect(store.getSnapshot().status).toBe('ready'))
+    expect(ready(store)).toMatchObject({ stars: [] })
     expect(ready(store).templates.map(({ id }) => id)).toEqual(['b'])
   })
 })
@@ -130,7 +152,7 @@ describe('TemplateStore creating', () => {
   it('creates a template from a gadget under the title and what it is for that were given, else its own title', async () => {
     const { api, created, disposed } = fakeApi()
     const store = new TemplateStore()
-    store.connect(api)
+    store.connect(api, 'ada')
     expect(await store.create(COUNTER, { title: '  Tally  ', description: ' Counts things ' })).toBe('tpl-1')
     await store.create(COUNTER, { title: ' ', description: '' })
     expect(created).toEqual([['Tally', 'Counts things'], ['Counter', undefined]])
@@ -140,7 +162,7 @@ describe('TemplateStore creating', () => {
   it('lists what a workspace has made, and releases code as a template’s next version and bindings alone otherwise, reading the featured again', async () => {
     const { api, updated, disposed, reads } = fakeApi()
     const store = new TemplateStore()
-    store.connect(api)
+    store.connect(api, 'ada')
     expect((await store.createdFrom('ws')).map(({ id, unpublishedChanges }) => [id, unpublishedChanges])).toEqual([['tpl-1', { code: true }]])
     await store.release('ws', 'tpl-1', { code: true, bindings: true })
     await store.release('ws', 'tpl-1', { bindings: true })
@@ -152,7 +174,7 @@ describe('TemplateStore creating', () => {
   it('changes a template’s title and what it is for without releasing its code', async () => {
     const { api, updated, disposed, reads } = fakeApi()
     const store = new TemplateStore()
-    store.connect(api)
+    store.connect(api, 'ada')
     await store.update('ws', 'tpl-1', { title: 'Tally', description: 'Counts things' })
     expect(updated).toEqual([['tpl-1', { title: 'Tally', description: 'Counts things' }]])
     expect(reads()).toBe(2)
@@ -162,7 +184,7 @@ describe('TemplateStore creating', () => {
   it('deletes a template from its workspace', async () => {
     const { api, deleted, disposed } = fakeApi()
     const store = new TemplateStore()
-    store.connect(api)
+    store.connect(api, 'ada')
     await store.remove('ws', 'tpl-1')
     expect(deleted).toEqual(['tpl-1'])
     expect(disposed).toEqual(['workspace ws'])

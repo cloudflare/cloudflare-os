@@ -8,6 +8,7 @@ import {
   type GatekeeperVendorInfo,
 } from '@gadgets/workshop-shared/api'
 import { APP } from './libraryList'
+import { setupNeedsOf } from './templateSetup'
 
 /** A service a template's binding is to, as the deployment names it (`GatekeeperVendorInfo`). */
 export type TemplateService = { name: string; logoUrl?: string; color?: string }
@@ -51,22 +52,23 @@ export const templateCreator = ({ metadata, organization }: Template): { name: s
 export const templateType = ({ metadata }: Template): BlueprintOutput => metadata.output ?? APP
 
 /**
- * The services a template has to be connected to before it can be used: not the models it runs
- * on, nor what only an agent it starts is given.
+ * The services a template has to be connected to before it can be used: those setup asks for
+ * (`setupNeedsOf`), what only an agent it starts is given among them, but not the models it runs on.
  */
 export const templateNeeds = ({ metadata, services = {} }: Template): TemplateNeed[] =>
-  Object.entries(metadata.bindings).flatMap(([key, binding]) => {
-    if (binding.type !== 'gatekeeper' || binding.spawnerOnly) return []
+  setupNeedsOf(metadata).flatMap((need) => {
+    if (need.type !== 'connection') return []
+    const { key, title, description, vendorId, urlPattern, resourceUrl } = need
     const service = services[key]
     return [{
       key,
-      name: service?.name ?? binding.title,
+      name: service?.name ?? title,
       // Its creator's name for what it is given says what it is for, once the service is named instead.
-      description: service ? binding.description || binding.title : binding.description,
+      description: service ? description || title : description,
       logoUrl: service?.logoUrl,
-      vendorId: binding.gatekeeperName.toLowerCase(),
-      urlPattern: binding.typeUrlPattern,
-      resourceUrl: binding.resourceUrl,
+      vendorId,
+      urlPattern,
+      resourceUrl,
     }]
   })
 

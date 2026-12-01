@@ -1,4 +1,4 @@
-import { documentLength, nodesWithPositions } from "./model.js";
+import { documentLength, nodesWithPositions, replaceDocumentRange, sliceDocument } from "./model.js";
 import type { BillowDocument, ItemRegistry, ModelRange } from "./types.js";
 
 function graphemeBoundaries<Registry extends ItemRegistry>(document: BillowDocument<Registry>): number[] {
@@ -146,4 +146,83 @@ export function documentsEqual<Registry extends ItemRegistry>(left: BillowDocume
       && node.itemType === other.itemType
       && Object.is(node.data, other.data);
   });
+}
+
+/**
+ * A change from one document to another, as one range replaced: positions `from` to `to` of the
+ * old document became `length` positions. Items are compared by ID, so an item whose data alone
+ * changed has not moved, and the range never splits a surrogate pair.
+ */
+export type DocumentChange = Readonly<{ from: number; to: number; length: number }>;
+
+/** One entry per position: a code unit as its number, an item as its ID. */
+function positionUnits<Registry extends ItemRegistry>(document: BillowDocument<Registry>): (number | string)[] {
+  const units: (number | string)[] = [];
+  for (const node of document) {
+    if (typeof node !== "string") units.push(node.id);
+    else for (let index = 0; index < node.length; index += 1) units.push(node.charCodeAt(index));
+  }
+  return units;
+}
+
+/** Whether `unit` is the high (first) or low (second) half of a UTF-16 surrogate pair. */
+const isSurrogate = (unit: number | string | undefined, low: boolean): boolean =>
+  typeof unit === "number" && unit >= (low ? 0xdc00 : 0xd800) && unit <= (low ? 0xdfff : 0xdbff);
+
+/** The smallest single range replacement that turns `before` into `after`. */
+export function documentChange<Registry extends ItemRegistry>(
+  before: BillowDocument<Registry>,
+  after: BillowDocument<Registry>,
+): DocumentChange {
+  const old = positionUnits(before);
+  const next = positionUnits(after);
+  const shorter = Math.min(old.length, next.length);
+  let prefix = 0;
+  while (prefix < shorter && old[prefix] === next[prefix]) prefix += 1;
+  if (prefix > 0 && isSurrogate(old[prefix - 1], false)) prefix -= 1;
+  let suffix = 0;
+  while (suffix < shorter - prefix && old[old.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix += 1;
+  if (suffix > 0 && isSurrogate(old[old.length - suffix], true)) suffix -= 1;
+  return { from: prefix, to: old.length - suffix, length: next.length - prefix - suffix };
+}
+
+/**
+ * Where `position` of the old document is once `change` is made. The edges of the replaced range
+ * stay with what is outside it; a position inside it, or at an insertion point, goes to the start
+ * of what replaced it (`assoc` -1) or to its end (1).
+ */
+export function mapPosition(position: number, { from, to, length }: DocumentChange, assoc: -1 | 1): number {
+  if (position < from || (position === from && from < to)) return position;
+  if (position > to || (position === to && from < to)) return position + length - (to - from);
+  return assoc < 0 ? from : from + length;
+}
+
+export function mapRange(range: ModelRange, change: DocumentChange, assoc: -1 | 1): ModelRange {
+  return { anchor: mapPosition(range.anchor, change, assoc), focus: mapPosition(range.focus, change, assoc) };
+}
+
+/**
+ * Merges two changes made from the same `base`: what an IME committed (`composed`) and what the
+ * editor was asked to make meanwhile (`edited`). The composed change is made on `edited`, and the
+ * result says where it landed there. Where the two changed the same positions, the composed text
+ * goes beside the edit's replacement (after it, when it started inside what the edit replaced),
+ * so neither is lost.
+ */
+export function rebaseDocumentChange<Registry extends ItemRegistry>(
+  base: BillowDocument<Registry>,
+  composed: BillowDocument<Registry>,
+  edited: BillowDocument<Registry>,
+): { document: BillowDocument<Registry>; change: DocumentChange } {
+  const composition = documentChange(base, composed);
+  if (composition.from === composition.to && composition.length === 0) {
+    return { document: edited, change: composition };
+  }
+  const edit = documentChange(base, edited);
+  const from = mapPosition(composition.from, edit, 1);
+  const to = Math.max(from, mapPosition(composition.to, edit, -1));
+  const inserted = sliceDocument(composed, { anchor: composition.from, focus: composition.from + composition.length });
+  return {
+    document: replaceDocumentRange(edited, { anchor: from, focus: to }, inserted),
+    change: { from, to, length: composition.length },
+  };
 }

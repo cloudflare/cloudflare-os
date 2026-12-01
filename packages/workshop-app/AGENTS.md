@@ -485,9 +485,10 @@ draft from outside it (the + menu, a link made a connection, the format its keep
 with) goes through `change`, as a browser gives an editor the focus whenever its cursor is placed,
 so the focus is handed back unless the draft is where to carry on. A link in the draft is still a
 line over it while it waits on something (`ComposerConnectionLines`), as a pill has nothing to
-press in it, and is a pill with the others once it is made, the link gone from the words. Until
-then, and for good where no service knows it, a link written in the draft (pasted, or typed and
-ended with a space or a new line) is a pill of its site where it was written: an item among the
+press in it, and is a pill with the others once it is made, the link staying where it was
+written, so that the message says each link where it said it, as "compare this with that" needs
+to say which is which (`withPillForWords`). A link written in the draft (pasted, or typed and
+ended with a space or a new line), made a connection or not, is a pill of its site where it was written: an item among the
 words (`link` in the registry), which `composerDraft.ts` reads as one character wherever it counts
 places in the words and as the link wherever it says what is sent, so the message is the link as
 written, with a space after it where what follows would otherwise run on into it, as the pill is
@@ -699,7 +700,10 @@ The templates are the deployment's featured blueprints (`listFeaturedBlueprints(
 organization's own, then the user's saved and uploaded ones (`listLibraryBlueprints()`), then those
 they created (`subscribeToOwnBlueprints()`, whole and live from their account, which says as each is created, released, edited or deleted and as its gadget keeps changes), once each
 (`templatesOf`, plain and tested), held by `TemplateStore` so that the store and a template's page
-show the same. A template's services are named as the deployment's vendors name them. Its stars are
+show the same; it is the signed-in user's, and starts over when another account signs in on the
+same page, keeping what was read only across a reconnect as the same user. A template's services
+are named as the deployment's vendors name them, and are the connections setup asks for
+(`templateNeeds` from `setupNeedsOf`), those only its agents are given too. Its stars are
 the backend's `pinned` (`setBlueprintPinned()`, which saves one to the library first), shown at once
 and put back if refused. Every ranking of them is the latest created first: the banner's, the
 organization's own first; the front's and each kind's; and a template's page's others of its kind.
@@ -955,7 +959,9 @@ The deployment's own settings, main's Admin page, a tab to a part: an Admin grou
 user's own (`ADMIN_GROUP` in `settingsSections.ts`, ids `admin-*`), listed only once the server
 says the user is an admin (`useIsAdmin`, `amIAdmin()` asked once a connection). Anyone else named
 one is shown their first part instead. The parts are in `settings/admin/`, one file each, with
-their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `updates/`).
+their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `updates/`). Main's
+`/admin?tab=<tab>` is the part's `/settings?section=admin-*` here (`routes/-legacy.ts`), and back
+(`rpc/classicRoute.ts`).
 
 `AdminProvider`, round the settings page, holds the admin capability for the visit, so what an
 admin does there is one session in the audit log: the promise of `getAdminApi()`, never awaited,
@@ -1318,8 +1324,14 @@ it outside any chat (`ActionLogEntry.gadgetId`), or one of the agents it started
 through its connections (`gadgets/askGroups.ts`, tested).
 Asks from the chat beside it are left to that chat's feed while it is in sight. The asks are
 grouped by kind and resource, named by the resource's title, with Don't allow, Only this time and
-Always allow (Undo for eight seconds). `gadgets/GadgetAsks.ts` (tested) keeps them live, holding
-arrivals back a second, as a rule may let them through. Asks waiting elsewhere are counted from the
+Always allow (Undo for eight seconds). Always allow only sets the rule: the workspace's own drain
+applies what waits of the kind, in order, each leaving the dock as it lands, and none behind
+another waiting on the connection until that is decided. Once the workspace has read restricted
+data every ask is its own group, and more than one is never approved at once, the latch read again
+before each approval. `gadgets/GadgetAsks.ts` (tested) keeps them live, holding
+arrivals back a second, as a rule may let them through, and reads the gadget's bindings again
+when something from outside any chat, or from the chat it is shown from, comes through a
+connection not among them. Asks waiting elsewhere are counted from the
 workspace summaries (`WorkspaceSummary.waiting`, through `gadgetAsks`, `totalGadgetAsks`), each once. The count shows on the sidebar's Library row and as `WaitingBadge` on Library rows and
 cards. The mock scenario `gadget-asks` has three waiting, and ticking a task off asks again; the
 gallery has it as "GadgetAsk". The design record, with what the backend can't say, is
@@ -1687,7 +1699,11 @@ gadget shows that chat's proposed changes; anywhere else, as it is kept, so that
 it again. It is loaded again when its code changes: a
 change to its files in that chat, the chat's changes being accepted or thrown away, or its head
 moving. A burst of edits loads it once, and the page shown stays until the new one replaces it. Only
-the one shown is connected: going to another tab and back starts it over.
+the one shown is connected: going to another tab and back starts it over. Its page's
+`host.openAgentChat(token)` goes to that run's chat (`aside/agentChat.ts`, looked up among the
+workspace's runs), with the gadget kept beside it but on a narrow screen, for whoever builds in its
+workspace and only while the gadget is in sight, not behind its code or settings, when asked and
+once the run is found.
 
 Someone a gadget was shared with to view only (`CollaboratorGrant`'s `mode: "view"`) is shown a
 static snapshot of it in the same pane (docs/sharing.md, "Static snapshots"): unless the

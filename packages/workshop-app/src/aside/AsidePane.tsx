@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { cn } from '@cloudflare/kumo/utils'
 import { getSnapshotSharingErrorCode, SNAPSHOT_SHARING_ERROR_CODES } from '@gadgets/workshop-shared/api'
@@ -29,12 +29,13 @@ import { formatActivity } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceChats } from '@/workspaces/useWorkspaceChats'
 import { asideItemIcon } from './asideItemIcon'
-import { isApp, type AsideFile, type AsideItem, type AsideOutput } from './asideItems'
+import { formatAsideRef, isApp, type AsideFile, type AsideItem, type AsideOutput } from './asideItems'
 import type { GadgetUi } from './GadgetConnection'
 import { GadgetAskDock } from './GadgetAskDock'
 import { itemChats } from './itemChats'
 import { lastShown } from './lastShown'
 import { useFilePreview, type FileState } from './useFilePreview'
+import { carryAside } from './useAsideNavigation'
 import { useGadgetConnection } from './useGadgetConnection'
 import { SINCE_MADE, useWorktree } from './useWorktree'
 
@@ -106,18 +107,29 @@ export const AsidePane = (props: AsidePaneProps) => {
   // Full screen, the bar that brings the header back shows as the pointer nears the top, over the
   // gadget's page too, which says where it is in its own frame.
   const pointer = usePointerNearTop(fullScreen, NEAR_TOP)
-  const { connection, snapshot } = useGadgetConnection(
-    item.kind === 'output' ? item.output : undefined,
-    () => onFullScreenChange(false),
-    (y) => pointer.report((frame.current?.getBoundingClientRect().top ?? 0) + y),
-  )
+  const navigate = useNavigate()
+  const preferenceStore = usePreferences()
+  // Whether the gadget is in sight, not hidden behind its code or settings, and whether the pane
+  // fills a narrow screen, as they are when its page asks to show a run.
+  const inSight = useRef({ gadget: false, narrow: false })
+  const { connection, snapshot } = useGadgetConnection(item.kind === 'output' ? item.output : undefined, {
+    onEscape: () => onFullScreenChange(false),
+    onPointerAt: (y) => pointer.report((frame.current?.getBoundingClientRect().top ?? 0) + y),
+    shown: () => inSight.current.gadget,
+    // The run's chat, with the gadget kept beside it, but where that would cover the chat. Full
+    // screen is left on the way, as it is on going anywhere else.
+    onOpenAgentChat: ({ workspaceId, workpieceId, chatId }) => void navigate({
+      to: '/workspace/$workspaceId/chat/$chatId',
+      params: { workspaceId, chatId },
+      search: { open: inSight.current.narrow ? undefined : carryAside(preferenceStore, formatAsideRef({ kind: 'output', workpieceId }), { workspaceId, chatId }) },
+    }),
+  })
   useEffect(() => connection?.showIn(() => frame.current?.contentWindow), [connection])
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
   // Opened, beside a chat or a workspace or on its own page, for the Library's Recent tab: here,
   // as wherever it is opened from shows it here.
-  const preferenceStore = usePreferences()
   const openedIn = gadget?.workspaceId
   const openedId = gadget?.workpieceId
   useEffect(() => {
@@ -148,7 +160,9 @@ export const AsidePane = (props: AsidePaneProps) => {
   const [settings, setSettings] = useState<{ key: string; open: boolean; tab: GadgetSettingsTab }>()
   const settingsHere = settings?.key === item.key ? settings : undefined
   const viewingSettings = gadget !== undefined && readsCode && props.placement === 'beside' && settingsHere?.open === true
-  const navigate = useNavigate()
+  useLayoutEffect(() => {
+    inSight.current = { gadget: !viewingCode && !viewingSettings, narrow: narrow === true }
+  }, [viewingCode, viewingSettings, narrow])
   const router = useRouter()
   // As the page, it names the tab; beside one, the page does.
   useDocumentTitle(props.placement === 'page' ? (viewingCode ? `Code · ${title}` : title) : undefined)

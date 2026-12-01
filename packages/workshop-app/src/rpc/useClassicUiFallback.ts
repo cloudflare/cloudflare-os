@@ -13,13 +13,17 @@ export const hasNextUiCookie = (cookies: string) => cookies.split(';').some((coo
  * Back to the old UI in this browser: clears the cookie the backend serves this app's page for, and
  * goes to where the old UI shows what this page does (`classicRoute`), in place of this page, whose
  * address the old UI may not have. A share link's key not yet redeemed (`#share=`) goes along,
- * since the old UI redeems it from there too. The old UI keeps the user there until they choose
- * this one again from its own menu.
+ * since the old UI redeems it from there too. Where that is this very address, as a shared
+ * workspace's is, replacing it would only move to its fragment, so the page is loaded again for the
+ * backend to serve the old UI's. The old UI keeps the user there until they choose this one again
+ * from its own menu.
  */
 export const switchToClassicUi = () => {
   document.cookie = `${NEXT_UI_COOKIE}; Path=/; Max-Age=0`
   const { pathname, search, hash } = window.location
-  window.location.replace(classicRoute(pathname, search) + (hash.startsWith('#share=') ? hash : ''))
+  const route = classicRoute(pathname, search)
+  window.location.replace(route + (hash.startsWith('#share=') ? hash : ''))
+  if (route === pathname + search) window.location.reload()
 }
 
 /**

@@ -67,6 +67,7 @@ export class TemplateStore {
   #state: TemplatesState = LOADING
   readonly #listeners = new Set<() => void>()
   #api: TemplatesApi | undefined
+  #userId: string | undefined
   #run = 0
   #read: { featured: BlueprintPublicInfo[]; library: BlueprintLibrarySummary[]; vendors: GatekeeperVendorInfo[] } | undefined
   #own: BlueprintUserSummary[] | undefined
@@ -84,10 +85,22 @@ export class TemplateStore {
   /** The owner's rows, available even if the featured or saved lists fail to load. */
   getOwnSnapshot = () => this.#own
 
-  /** Reads them through `api`; another, as a new connection brings, reads them again, with what was read shown meanwhile. */
-  connect(api: TemplatesApi) {
+  /**
+   * Reads them through `api`, signed in as `userId`; another, as a new connection brings, reads
+   * them again, with what was read shown meanwhile. Another account, as signing in again after
+   * the session ended can bring, starts over instead: what the last one had is not shown to it,
+   * its unlisted templates' ids least of all, which are enough to open them.
+   */
+  connect(api: TemplatesApi, userId: string) {
     if (api === this.#api) return
     this.#api = api
+    if (userId !== this.#userId) {
+      this.#userId = userId
+      this.#run++
+      this.#read = undefined
+      this.#own = undefined
+      this.#publish(LOADING)
+    }
     this.#stopOwn?.()
     this.#stopOwn = keepSubscribed((released, current) =>
       api.subscribeToOwnBlueprints(new OwnBlueprintsListener(

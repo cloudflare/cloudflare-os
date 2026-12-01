@@ -100,10 +100,6 @@ export class HistoryManager<Registry extends ItemRegistry> {
     this.data = { ...this.data, group: null, compositionBefore: snapshot };
   }
 
-  setCompositionBaseline(snapshot: HistoryState<Registry>): void {
-    this.data = { ...this.data, compositionBefore: snapshot };
-  }
-
   cancelComposition(): void {
     this.data = { ...this.data, compositionBefore: null };
   }

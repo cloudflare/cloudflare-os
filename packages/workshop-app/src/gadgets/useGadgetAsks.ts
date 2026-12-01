@@ -13,13 +13,18 @@ const loading = () => LOADING
  * What a gadget shown waits on the viewer for (`GadgetAsks`), live while it is shown, for whoever
  * builds in its workspace; nothing for anyone else (`enabled`), or for an output that is not a
  * gadget. Shown from a chat that is in sight (`chatInSight`, beside it), what it asks from that
- * chat is the chat's to show, and left out here. A new API, from a new connection, opens its
- * workspace again, keeping what is shown meanwhile.
+ * chat is the chat's to show, and left out here. Once the workspace has read restricted data
+ * (`restricted`, as it is when each approval goes), no more than one is approved at once. A new
+ * API, from a new connection, opens its workspace again, keeping what is shown meanwhile.
  */
-export const useGadgetAsks = (output: AsideOutput | undefined, { enabled, chatInSight }: { enabled: boolean; chatInSight: boolean }) => {
+export const useGadgetAsks = (output: AsideOutput | undefined, { enabled, chatInSight, restricted }: { enabled: boolean; chatInSight: boolean; restricted: boolean }) => {
   const { api } = useApi()
   const notice = useConnectionNotice()
   const latestApi = useRef(api)
+  const latestRestricted = useRef(restricted)
+  useLayoutEffect(() => {
+    latestRestricted.current = restricted
+  }, [restricted])
   const gadget = enabled && output?.type === 'gadget' ? output : undefined
   const workspaceId = gadget?.workspaceId
   const workpieceId = gadget?.workpieceId
@@ -31,21 +36,18 @@ export const useGadgetAsks = (output: AsideOutput | undefined, { enabled, chatIn
     const asks = gadget && new GadgetAsks(() => latestApi.current.openWorkspace(gadget.workspaceId), gadget.workpieceId, {
       chatId: gadget.chatId,
       connection: notice ?? undefined,
+      restricted: () => latestRestricted.current,
     })
     setCurrent({ key, asks })
   }
   const { asks } = current
 
+  // One run for each gadget on each API: a new one of either lets the last go first. What it
+  // shows stays meanwhile, as stopping keeps it.
   useEffect(() => {
+    latestApi.current = api
     asks?.start()
     return () => asks?.stop()
-  }, [asks])
-
-  // Before the effect above, so that one made in the same commit starts on the new API.
-  useLayoutEffect(() => {
-    if (latestApi.current === api) return
-    latestApi.current = api
-    asks?.restart()
   }, [api, asks])
 
   const snapshot = useSyncExternalStore(asks?.subscribe ?? noSubscription, asks?.getSnapshot ?? loading)

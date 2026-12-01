@@ -152,7 +152,7 @@ it('keeps a draft that starts with a format while the agent is working, and says
   expect(pills()).toEqual(['Document'])
 })
 
-it('makes a link a connection where it is written, and not once the link was deleted meanwhile', async () => {
+it('makes a link a connection where it is written, keeping the link there, and not once the link was deleted meanwhile', async () => {
   const composer: { current: ComposerHandle | null } = { current: null }
   const onSend = await render({ ref: composer })
   await type('see https://x.example/doc ')
@@ -164,9 +164,9 @@ it('makes a link a connection where it is written, and not once the link was del
   await type('https://x.example/doc ')
   await expect.poll(pills).toEqual(['x.example'])
   expect(composer.current!.addConnection(repo, 'https://x.example/doc')).toBe(true)
-  await expect.poll(pills).toEqual(['cloudflare/gadgets'])
+  await expect.poll(pills).toEqual(['cloudflare/gadgets', 'x.example'])
   await type('{Enter}')
-  await expect.poll(() => onSend.mock.calls).toEqual([['see', [], undefined, [repo]]])
+  await expect.poll(() => onSend.mock.calls).toEqual([['see https://x.example/doc', [], undefined, [repo]]])
 })
 
 it('opens with the connections a draft that did not go was given', async () => {
