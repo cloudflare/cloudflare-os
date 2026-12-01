@@ -5900,6 +5900,28 @@ describe("Gmail pending sends", () => {
     expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
   });
 
+  it("frees an inline forward's uploads, and reads them from Gmail, once a denied update drops its source",
+      async () => {
+    const {gatekeeper, receive, values} = mailHarness({loseDraftUpdateResponse: true});
+    const source = receive({attachments: [attachment]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await (await session.getMessage(source.id)).createForwardDraft(
+      ["to@example.com"], "Before", {attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    // An applied inline forward keeps its source and its uploads, which rebuild it.
+    expect(await retainedBytes(values)).toBeGreaterThan(uploadedBytes.byteLength);
+    await draft.update({text: "Written, with the response lost"});
+    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/connection lost after draft update/);
+
+    await gatekeeper.rejectAction(2);
+
+    expect(await snapshotKeys(values)).toEqual([]);
+    expect(await retainedBytes(values)).toBe(0);
+    const entries = await draft.attachments();
+    const uploaded = entries.find(entry => entry.info.filename === "résumé.bin")!;
+    expect(new Uint8Array(await uploaded.attachment.getContent())).toEqual(uploadedBytes);
+  });
+
   it("reads an applied calendar upload exactly from a draft another mail client gave a header", async () => {
     const {gatekeeper, drafts} = mailHarness({loseDraftUpdateResponse: true});
     const session = await gatekeeper.startSession(approvalQueue());

@@ -998,6 +998,10 @@ class GmailStore {
     delete resource.forwardSnapshot;
     delete resource.forwardBody;
     delete resource.forwardHtml;
+    // Without its source the draft is no longer rebuilt, so its uploads are read back from Gmail.
+    if (resource.appliedAttachments) {
+      resource.appliedAttachments = withoutFiles(resource.appliedAttachments);
+    }
     this.putDraft(resource);
   }
 
