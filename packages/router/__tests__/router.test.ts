@@ -255,3 +255,43 @@ describe('wrangler.jsonc contract', () => {
     });
   });
 });
+
+describe('router page by UI cookie', () => {
+  const NEXT_COOKIE = 'cfos-ui=next';
+  const HTML = 'text/html,application/xhtml+xml,*/*;q=0.8';
+
+  // Assets that answer each request with the path and method it was asked for.
+  const pathAssets = {
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      return new Response(`${req.method} ${new URL(req.url).pathname}`);
+    },
+  } as unknown as Fetcher;
+
+  async function page(path: string, init: { method?: string; accept?: string; cookie?: string } = {}) {
+    const headers = new Headers();
+    if (init.accept !== undefined) headers.set('Accept', init.accept);
+    if (init.cookie !== undefined) headers.set('Cookie', init.cookie);
+    const res = await router.fetch!(new Request(`https://example.com${path}`, { method: init.method ?? 'GET', headers }),
+        makeEnv({ ASSETS: pathAssets }), {} as ExecutionContext);
+    return { body: await res.text(), vary: res.headers.get('Vary') };
+  }
+
+  it('serves the old UI without the cookie, and the new one with it among other cookies', async () => {
+    expect(await page('/workspace/abc', { accept: HTML })).toEqual({ body: 'GET /workspace/abc', vary: 'Cookie' });
+    expect(await page('/workspace/abc', { accept: HTML, cookie: `a=b; ${NEXT_COOKIE}; c=d` }))
+      .toEqual({ body: 'GET /next', vary: 'Cookie' });
+    expect((await page('/', { accept: HTML, cookie: NEXT_COOKIE })).body).toBe('GET /next');
+    expect((await page('/', { method: 'HEAD', accept: HTML, cookie: NEXT_COOKIE })).vary).toBe('Cookie');
+  });
+
+  it('ignores another value of the cookie', async () => {
+    expect((await page('/', { accept: HTML, cookie: 'cfos-ui=classic' })).body).toBe('GET /');
+  });
+
+  it('passes files, non-HTML requests and POSTs through untouched', async () => {
+    expect(await page('/favicon.svg', { accept: HTML, cookie: NEXT_COOKIE })).toEqual({ body: 'GET /favicon.svg', vary: null });
+    expect(await page('/workspace/abc', { accept: '*/*', cookie: NEXT_COOKIE })).toEqual({ body: 'GET /workspace/abc', vary: null });
+    expect((await page('/workspace/abc', { method: 'POST', accept: HTML, cookie: NEXT_COOKIE })).body).toBe('POST /workspace/abc');
+  });
+});
