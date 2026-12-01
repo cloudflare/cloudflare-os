@@ -206,9 +206,10 @@ The binding retains at most **256 MiB** of files at once, shared by uploads and 
 source snapshots. A file counts while a pending action names it, and is released when
 the last such action is approved or rejected: Gmail then holds the draft's bytes, and
 later edits and sends read them back from it. An inline forward draft is the exception,
-keeping its source snapshot and added files until it is sent or deleted. An upload
-refused at the limit succeeds once enough has been released, by approving or rejecting
-pending actions and by sending or deleting inline forward drafts.
+keeping its source snapshot and added files until it is sent or deleted, or until an
+update to it whose outcome was unknown is rejected. An upload refused at the limit
+succeeds once enough has been released, by approving or rejecting pending actions and by
+sending or deleting inline forward drafts.
 
 Uploaded bytes are captured in the existing integrity-checked chunk store, not embedded
 in queued-action metadata. Pending reads expose the files before approval, and body edits
