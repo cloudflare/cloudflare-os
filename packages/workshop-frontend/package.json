@@ -40,7 +40,7 @@
     "@tanstack/react-router": "^1.170.46",
     "capnweb": "catalog:",
     "hash-wasm": "^4.13.0",
-    "motion": "^14.11.1",
+    "motion": "^14.14.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

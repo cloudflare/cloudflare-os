@@ -17,7 +17,7 @@ catalog:
   # can't drift apart.
   diff: ^9.0.0
   # The property suites' generator (workshop-backend, integration-tests, gatekeeper-kit).
-  fast-check: ^4.10.2
+  fast-check: ^4.11.0
   # Exact: pinned in lockstep with capnweb (declared as a >=0.7.0 peer)
   capnweb-validate: 0.3.2
   # Exact: a prerelease, kept in step with the Wrangler/workerd stack the test pool runs on.
@@ -47,7 +47,7 @@ catalog:
   # Vitest's browser-mode provider, which must match vitest's version, and the Playwright it
   # drives. Playwright's browsers are not dependencies: `playwright install chromium` fetches them.
   '@vitest/browser-playwright': ^5.1.1
-  playwright: ^1.65.0
+  playwright: ^1.65.1
   wrangler: ^4.167.0
   zod: ^4.6.7
 
