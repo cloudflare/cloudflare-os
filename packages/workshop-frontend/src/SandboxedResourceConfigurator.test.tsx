@@ -137,9 +137,12 @@ describe('SandboxedResourceConfigurator sizing', () => {
 
   it("lets a popup past the form's end overlap the footer only while that end is in view", async () => {
     const remote = await connectHost(undefined, { scroller: scrollArea() })
-    // Past the 700px scroll area but inside the 768px window, so only the popup rule leaves it whole.
+    // Without a popup, a frame past the 700px scroll area is clipped to it.
+    remote.resize(750, 750)
+    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px 0px 50px)'))
+    // The same frame with a popup past its layout, still inside the 768px window, is left whole.
     remote.resize(750, 600)
-    await vi.waitFor(() => expect([iframeStyle().height, iframeStyle().clipPath]).toEqual(['750px', 'inset(0px)']))
+    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px)'))
     remote.resize(1600, 1300)
     await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px 0px 900px)'))
   })
