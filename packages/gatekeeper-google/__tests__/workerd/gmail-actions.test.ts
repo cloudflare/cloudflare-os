@@ -4027,6 +4027,8 @@ type FakeMail = {
    * read whole as, whose bytes `raw` leaves out so that the fake need not parse them.
    */
   unparsedPart?: {filename: string; size: number};
+  /** Whether Gmail's FULL listing leaves the attachment parts out, so they are found in `raw` alone. */
+  unlistedParts?: boolean;
 };
 
 // Gmail returns header values decoded, which matters for the subject's encoded-word form.
@@ -4550,7 +4552,7 @@ describe("Gmail pending sends", () => {
       threadId: mail.threadId,
       internalDate: String(mail.internalDate),
       labelIds: mail.labelIds,
-      sizeEstimate: base64UrlDecodedByteLength(mail.raw),
+      sizeEstimate: base64UrlDecodedByteLength(mail.raw) + (mail.unparsedPart?.size ?? 0),
       payload: {headers: await fakeMailHeaders(mail)},
     });
     // Readable MIME parts, including binary data, come from the actual provider draft MIME, whose
@@ -4569,7 +4571,8 @@ describe("Gmail pending sends", () => {
             {partId: "0", mimeType: "text/plain", body: {
               size: parsed.text.length, data: base64Url(parsed.text),
             }},
-            ...(options.reverseListedParts ? parsed.attachments.toReversed() : parsed.attachments).map((part, index) => ({
+            ...(mail.unlistedParts ? [] : options.reverseListedParts ? parsed.attachments.toReversed()
+              : parsed.attachments).map((part, index) => ({
               partId: String(index + 1), filename: part.filename, mimeType: part.contentType,
               headers: [
                 ...(part.disposition ? [{name: "Content-Disposition", value: part.disposition}] : []),
@@ -5932,6 +5935,25 @@ describe("Gmail pending sends", () => {
     expect(new Uint8Array(await entry.attachment.getContent())).toEqual(uploadedBytes);
   });
 
+  it("does not fetch a draft too large to read whole for an upload its listing does not have", async () => {
+    const {gatekeeper, drafts, calls} = mailHarness();
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Rewritten", text: "Body",
+      attachments: [upload()]});
+    await gatekeeper.applyAction(1);
+    await draft.update({text: "Queued before the other client's edit"});
+    const written = [...drafts.values()][0];
+    written.id = "rewritten";
+    written.unlistedParts = true;
+    written.unparsedPart = {filename: "video.bin", size: 26 * 1024 * 1024};
+    const rawReads = () => calls.filter(({url}) => url.searchParams.get("format") === "raw").length;
+    const before = rawReads();
+
+    // Listing the draft reads each attachment's content.
+    await expect(draft.attachments()).rejects.toThrow(/exceeds the \d+-byte safe modification limit/);
+    expect(rawReads()).toBe(before);
+  });
+
   it("frees an inline forward's uploads, and reads them from Gmail, once a denied update drops its source",
       async () => {
     const {gatekeeper, receive, values} = mailHarness({loseDraftUpdateResponse: true});
@@ -5955,7 +5977,7 @@ describe("Gmail pending sends", () => {
   });
 
   it("reads an applied calendar upload exactly from a draft another mail client gave a header", async () => {
-    const {gatekeeper, drafts} = mailHarness({loseDraftUpdateResponse: true});
+    const {gatekeeper, drafts, calls} = mailHarness({loseDraftUpdateResponse: true});
     const session = await gatekeeper.startSession(approvalQueue());
     // A calendar in a charset and with line endings that a lenient MIME parse rewrites.
     const calendar = Uint8Array.from(lfCalendar.replace("Review", "Caf\u00e9"), char => char.charCodeAt(0));
@@ -5971,10 +5993,16 @@ describe("Gmail pending sends", () => {
     const written = [...drafts.values()][0];
     written.raw = base64Url(
       `Importance: high\r\n${new TextDecoder("latin1").decode(decodeBase64UrlToBytes(written.raw))}`);
+    // Found in the draft's MIME alone, which only the exact parse gives byte for byte.
+    written.unlistedParts = true;
+    const rawReads = () => calls.filter(({url}) => url.searchParams.get("format") === "raw").length;
+    const before = rawReads();
 
+    // Listing the draft reads each attachment's content.
     const [entry] = await draft.attachments();
 
     expect(new Uint8Array(await entry.attachment.getContent())).toEqual(calendar);
+    expect(rawReads()).toBe(before + 1);
   });
 
   it("still tells the approver an upload is the agent's once Gmail holds it", async () => {
