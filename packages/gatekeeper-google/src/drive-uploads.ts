@@ -23,7 +23,7 @@ import type { ActionFileReference, ActionFileStore } from "@gadgets/gatekeeper-k
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DriveApiRequestError, FOLDER_MIME_TYPE, isListableFolderNode, UPLOAD_TOKEN_PROPERTY, type DriveApi,
-  type DriveContentVersion, type DriveFile, type DriveScopeNode,
+  type DriveContentVersion, type DriveFile, type DriveMadeFile, type DriveScopeNode,
 } from "./drive-api";
 import { NATIVE_TYPES, nativeConversion, proveDestination, type MadeFiles } from "./drive-copies";
 import { GOOGLE_NATIVE_PREFIX } from "./drive-file-read";
@@ -283,6 +283,9 @@ const DRIVE_DID_NOT_ANSWER =
 const REPLACED_BY_OTHER =
   "That file's content is now neither what it held when this was queued nor this upload, so " +
   "whether this replacement was made cannot be told. Check the file's version history.";
+
+/** Said when Drive kept a converted upload as another type than the one it was to become. */
+const NOT_CONVERTED = "Google Drive did not convert this upload into the type asked for";
 
 /** What Drive refuses an upload for, and what the approver is told. */
 const UPLOAD_REFUSALS: readonly RefusalRow[] = [
@@ -676,7 +679,8 @@ function uploadReserved(
  * Makes one approved converted upload, with its token, and records the file it made. A look
  * searches for the token in the corpus of the folder the upload goes into, for as long as
  * lookForToken allows; not finding it leaves the upload unconfirmed and is never followed by a
- * send.
+ * send. A file Drive kept as another type than asked for is not the one queued, so it fails the
+ * upload rather than being recorded.
  */
 async function uploadConverted(
   host: DriveUploadsHost, id: number, payload: DriveUploadActions["uploadConverted"],
@@ -684,12 +688,12 @@ async function uploadConverted(
   let { token, name, toFolderId, contentType, file, convertTo } = payload;
   let { mimeType } = NATIVE_TYPES[convertTo];
   let bytes: ReadableStream<Uint8Array> | undefined;
-  let made = await sendOnce<string>(host, id, {
+  let made = await sendOnce<DriveMadeFile>(host, id, {
     log: logger.with({ actionId: id, actionKind: "uploadConverted" }),
     events: "drive.uploads",
     look: async () => {
       let found = await lookForToken(host.api, UPLOAD_TOKEN_PROPERTY, token, corpusOf(payload.driveId));
-      return found ? { found: found.id } : { conclusive: false };
+      return found ? { found } : { conclusive: false };
     },
     check: async () => {
       await requireStillUploadable(host, payload);
@@ -705,23 +709,33 @@ async function uploadConverted(
       }, commit.undo);
       // Not Drive's error class, so the outcome is read as open: the next approval looks.
       if (!uploaded) throw new Error("Google Drive answered an upload made without an ID as already made");
-      return uploaded.id;
+      return uploaded;
     },
     markAtCommit: true,
     repeatable: false,
     refusal: error => driveRefusal(error, UPLOAD_REFUSALS, "Google Drive refused this upload."),
     unconfirmed: UNCONFIRMED_CONVERTED,
-    logFields: made => ({ fileId: made }),
+    logFields: made => ({ fileId: made.id }),
   });
+  if (made.mimeType !== undefined && made.mimeType !== mimeType) {
+    // The file Drive made stays, as any upload a rejection leaves does; nothing approves this again.
+    logger.warn("Google Drive kept a converted upload as another type than was asked for", {
+      event: "drive.uploads.type.mismatch", actionId: id, actionKind: "uploadConverted",
+      fileId: made.id, outcome: "failed",
+    });
+    host.attempts.delete(id);
+    throw new ActionApplyError(NOT_CONVERTED);
+  }
   // Before the action set retires the record, so that `pending:<n>` never names nothing between.
-  host.madeFiles.put(id, made);
+  host.madeFiles.put(id, made.id);
 }
 
 /**
  * Replaces one approved file's content, having kept its current version for good. A look reads
- * the content's checksum: the upload's, it was replaced; the one recorded when it was queued, it
- * was not; any other, which cannot be told, is left for the approver. Its read, and the check's,
- * get a {@link readForApproval} deadline each: a look Drive does not answer by then proves nothing.
+ * the content's version: the one recorded when it was queued, it was not replaced; else the
+ * upload's checksum, it was; any other, which cannot be told, is left for the approver. Its read,
+ * and the check's, get a {@link readForApproval} deadline each: a look Drive does not answer by
+ * then proves nothing.
  */
 function replaceContent(
   host: DriveUploadsHost, id: number, payload: DriveUploadActions["replaceFile"],
@@ -735,14 +749,13 @@ function replaceContent(
       let version = await readForApproval(
         signal => host.api.getContentVersion(fileId, signal), () => undefined);
       if (version === undefined) return { conclusive: false };
-      let { sha256Checksum } = version;
-      if (sha256Checksum === file.digest) return { found: fileId };
-      // Back to the queued content is not back to the queued version: a replacement whose answer
-      // was lost may have been followed by a rollback.
-      if (sha256Checksum === replaced.sha256Checksum &&
-          version.headRevisionId === replaced.headRevisionId) {
+      let { sha256Checksum, headRevisionId } = version;
+      // The queued head is the queued content, whatever the upload holds: a replacement makes a new
+      // revision, as does a rollback after it, so back to the queued content alone tells nothing.
+      if (headRevisionId === replaced.headRevisionId && sha256Checksum === replaced.sha256Checksum) {
         return { conclusive: true };
       }
+      if (sha256Checksum === file.digest) return { found: fileId };
       return { conclusive: false, retry: new ActionOutcomeUnknownError(REPLACED_BY_OTHER) };
     },
     check: async () => {

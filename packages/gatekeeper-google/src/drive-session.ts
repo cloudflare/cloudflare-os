@@ -1251,7 +1251,8 @@ export class DriveSessionCore extends DriveCoreBase {
       await this.authorizeUnits(units, UPLOAD_TITLE, description);
       throw new Error(refusal);
     }
-    await this.requireAddable(destination.id, description);
+    // The account's own answer, reported with no subresource: so of the folder the call named.
+    await this.requireAddable(destination.id, uploadDescription(folderId));
     let named = await this.api.findNamed(destination.id, name, corpusOf(destination.driveId));
     await this.authorizeUnits(
       [...units, ...named.map(file => ({kind: "file" as const, fileId: file.id}))],

@@ -3657,6 +3657,16 @@ describe("copies", () => {
     expect(refused.observations).toEqual([]);
   });
 
+  // As a copy's: an upload into the account's own My Drive root is described by the alias named.
+  it("names only the folder the call named in the report of an upload the account refuses", async () => {
+    provider.files.get(MY_ROOT)!.canAddChildren = false;
+
+    let refused = await binding().call("uploadFile", "notes.txt", "hello", { folderId: "root" });
+
+    expect(refused.error).toBe("The connected account cannot add files to that folder.");
+    expect(refused.observations).toEqual(["Check that a file can be uploaded into folder root."]);
+  });
+
   it("waits for a move of the file or of the destination in a folder binding", async () => {
     let drive = binding(FOLDER);
     await drive.queued("move", "doc-1", "inner");
@@ -4259,7 +4269,10 @@ describe("uploads", () => {
     expect(await drive.waiting()).toEqual([queued.actionId]);
   });
 
-  it.each(MADE_UNANSWERED)("reads %s an approval made under its reserved ID while a read of it waited, its answer lost, as Drive's", async (_, { call, unconfirmed, changeSince, made }) => {
+  // Held where it first reports, an upload's read checks it again before its bytes are reported. A
+  // waiting export is refused as it stood when checked, just before that one report.
+  it("reads an upload an approval made under its reserved ID while a read of it waited, its answer lost, as Drive's", async () => {
+    let [, { call, unconfirmed, changeSince, made }] = MADE_UNANSWERED[0];
     let drive = binding();
     let [method, ...args] = call;
     let queued = await drive.queued(method, ...args);

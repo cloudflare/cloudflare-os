@@ -42,6 +42,7 @@ const CANNOT_EDIT =
 const NO_CHECKSUM =
   "Google Drive reports no content checksum for the file of that name in that folder, so its " +
   "content cannot be replaced here. Upload it under another name.";
+const NOT_CONVERTED = "Google Drive did not convert this upload into the type asked for";
 const NO_FOLDER = "That folder is no longer in this connection's scope, so nothing was uploaded.";
 const FOLDER_IN_TRASH = "That folder is in the trash, so nothing was uploaded into it.";
 const CANNOT_UPLOAD = "The connected account can no longer add files to that folder.";
@@ -806,6 +807,27 @@ describe("Drive converted upload sends", () => {
     expect(lost.made.size).toBe(0);
   });
 
+  it("fails a converted upload Google Drive kept as another type than asked for, recording nothing", async () => {
+    let sent = harness();
+    sent.api.upload.mockImplementationOnce(async (...args) =>
+      ({ ...(await sent.upload(...args))!, mimeType: DOCX }));
+    let id = await sent.submit("uploadConverted", await sent.converted("docx"));
+    expect(await sent.apply(id)).toBe(NOT_CONVERTED);
+    expect(sent.journal.get(id)?.state).toBe("failed");
+    expect(sent.made.size).toBe(0);
+
+    // The same when a look finds it after a lost answer, which is never sent again.
+    let found = harness();
+    found.uploadThenAnswer(unconfirmed());
+    let again = await found.submit("uploadConverted", await found.converted("docx"));
+    expect(await found.apply(again)).toBe(UNCONFIRMED_CONVERTED);
+    found.api.findByToken.mockResolvedValue({ id: "N1", mimeType: DOCX });
+    expect(await found.apply(again)).toBe(NOT_CONVERTED);
+    expect(found.journal.get(again)?.state).toBe("failed");
+    expect(found.made.size).toBe(0);
+    expect(found.api.upload).toHaveBeenCalledTimes(1);
+  });
+
   // An approval holds the binding's decisions until it settles, so none of its reads waits on
   // Drive for longer than its deadline, whatever the reads add up to.
   it("gives up on a lost converted upload's search at the approval's read deadline, sending nothing", async () => {
@@ -1159,7 +1181,7 @@ describe("Drive replacement sends", () => {
     }
   });
 
-  it("tells by the content's checksum whether a replacement whose answer was lost was made", async () => {
+  it("tells by the content's version whether a replacement whose answer was lost was made", async () => {
     // Made: the checksum is the upload's.
     let made = harness();
     made.uploadThenAnswer(unconfirmed());
@@ -1198,6 +1220,16 @@ describe("Drive replacement sends", () => {
     rolledBack.change({ sha256Checksum: sha256("old") });
     expect(await rolledBack.apply(back)).toBe(REPLACED_BY_OTHER);
     expect(rolledBack.api.upload).toHaveBeenCalledTimes(1);
+
+    // The bytes it held already, at the revision recorded: nothing was committed, so it is sent
+    // again.
+    let same = harness();
+    same.lastChunkLost(unconfirmed());
+    let unchanged = await same.submit("replaceFile", await same.replacement("old"));
+    expect(await same.apply(unchanged)).toBe(UNCONFIRMED_REPLACE);
+    expect(await same.apply(unchanged)).toBeNull();
+    expect(same.uploaded.map(({ content }) => content)).toEqual(["old"]);
+    expect(same.api.upload).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a replacement whose answer was lost unconfirmed when Drive does not answer its version read in time", async () => {
