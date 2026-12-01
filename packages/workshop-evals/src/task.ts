@@ -36,9 +36,21 @@ export type EvalSkill = {
   instructions: string;
 };
 
+/** One fact the user adds to their Memory. */
+export type EvalMemoryEntry = {
+  /** Lowercase letters, digits and hyphens, at most 64 characters. */
+  key: string;
+  text: string;
+};
+
 export type EvalTurn = {
   /** Skills the user adds to their Skills library before sending `prompt`, turning Skills on. */
   skills?: readonly EvalSkill[];
+  /**
+   * Entries the user adds to their Memory before sending `prompt`, turning the Context Library
+   * on. `[]` turns it on with an empty Memory. Set it on one turn of a task only.
+   */
+  memory?: readonly EvalMemoryEntry[];
   prompt: string;
   verify(verifier: EvalVerifier): Promise<void>;
   /** Commit this turn, reload its Gadgets, then run these checks. */
@@ -67,11 +79,11 @@ export function defineEvalTask(task: EvalTask): EvalTask {
 }
 
 /**
- * Hash what the agent was asked to do: each turn's prompt and the skills it adds, and the model
- * settings it runs under.
+ * Hash what the agent was asked to do: each turn's prompt and the skills and Memory entries it
+ * adds, and the model settings it runs under.
  */
 export function taskVersion(task: EvalTask): string {
-  const turns = task.turns.map(({ prompt, skills }) => ({ prompt, skills }));
+  const turns = task.turns.map(({ prompt, skills, memory }) => ({ prompt, skills, memory }));
   return createHash("sha256")
       .update(JSON.stringify(task.modelSettings === undefined
         ? turns : { turns, modelSettings: task.modelSettings }))

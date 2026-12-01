@@ -12,7 +12,7 @@ import { connect, signUp } from "@gadgets/integration-tests/rpc-client";
 import type { AiModelProvider, GatewayModelSettings } from "@gadgets/workshop-shared/api";
 import type { ContextApi } from "../../gatekeeper-context/src/context-types.js";
 import type { EvalModel } from "./config.js";
-import type { EvalSkill } from "./task.js";
+import type { EvalMemoryEntry, EvalSkill } from "./task.js";
 
 // The Skills library, the real Context gatekeeper, which a turn's `skills` write to. It is optional
 // and lists no connectable resources, so a user who never turns it on doesn't see it.
@@ -290,13 +290,18 @@ export async function openLocalEvalTarget(
   return { session, [Symbol.asyncDispose]: () => session.close() };
 }
 
-/** Turn on Skills for the session's user and add `skills` to a new private collection there. */
-export async function addSkills(
-    session: WorkshopAgentSession, skills: readonly EvalSkill[]): Promise<void> {
+/** Turn the Context Library on for the session's user and open its management API. */
+async function openLibrary(session: WorkshopAgentSession): Promise<RpcStub<ContextApi>> {
   await session.enableAmbientGatekeeper(SKILLS_VENDOR_ID);
   const app = await session.openGatekeeperApp(SKILLS_VENDOR_ID);
   // The Workshop hands over a management app untyped; this one is the Context Library's.
-  using library = app.ui as unknown as RpcStub<ContextApi>;
+  return app.ui as unknown as RpcStub<ContextApi>;
+}
+
+/** Turn on Skills for the session's user and add `skills` to a new private collection there. */
+export async function addSkills(
+    session: WorkshopAgentSession, skills: readonly EvalSkill[]): Promise<void> {
+  using library = await openLibrary(session);
   const collection =
       await library.createContextCollection("My skills", "Skills I wrote.", "private");
   for (const skill of skills) {
@@ -306,4 +311,11 @@ export async function addSkills(
         `description: ${JSON.stringify(skill.description)}\n---\n\n${skill.instructions}\n`,
     });
   }
+}
+
+/** Turn the Context Library on for the session's user and add `entries` to their Memory. */
+export async function addMemory(
+    session: WorkshopAgentSession, entries: readonly EvalMemoryEntry[]): Promise<void> {
+  using library = await openLibrary(session);
+  for (const entry of entries) await library.addMemoryEntry(entry.text, entry.key);
 }
