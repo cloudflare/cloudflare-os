@@ -456,10 +456,12 @@ export interface GoogleDriveFolderSession
    * has one.
    *
    * A copy is shown while it waits only in the session of the folder it goes into, and only while
-   * the file it is a copy of is still in the folder it was copied from. There, `getEntry()`,
-   * `readFile()` and `list()` take it as for {@link GoogleDriveSession.copyFile}, except that
-   * `readFile()` reads the file it is a copy of only when that file is in the same folder. Once
-   * made, a copy is reached as any file in its folder is.
+   * the file it is a copy of is still in the folder it was copied from. There, `getEntry()` and
+   * `readFile()` take it as for {@link GoogleDriveSession.copyFile}, except that `readFile()`
+   * reads the file it is a copy of only when that file is in the same folder, and `list()`, which
+   * takes no `directParentId` here, shows it on its last page when an account session's `list()`
+   * with `directParentId` set to the folder would; `search()` does not. Once made, a copy is
+   * reached as any file in its folder is.
    *
    * Otherwise as {@link GoogleDriveSession.copyFile}, except that `root` names nothing here.
    */
