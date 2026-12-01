@@ -563,9 +563,10 @@ export interface GoogleDriveFolderSession
    * folders `copyFile()` copies into. Fails while a folder on the way to the positioned folder, or
    * the destination, has a move waiting.
    *
-   * An upload that is shown while it waits is shown in the session of the folder it goes into:
-   * `getEntry()` and `readFile()` take it there, and `list()` there shows it on its last page;
-   * `search()` does not.
+   * An upload is shown while it waits only in the session of the folder it goes into. There,
+   * `getEntry()` and `readFile()` take it as for {@link GoogleDriveSession.uploadFile}, and
+   * `list()`, which takes no `directParentId` here, shows it on its last page when an account
+   * session's `list()` with `directParentId` set to the folder would; `search()` does not.
    *
    * Otherwise as {@link GoogleDriveSession.uploadFile}, except that `root` names nothing here.
    */
