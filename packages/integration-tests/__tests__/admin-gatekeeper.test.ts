@@ -10,7 +10,7 @@ import { waitFor, waitForIdleChat } from "../src/rpc-client.js";
 import {
   addAdminConnection, adminApiOf, agentTurn, auditRecords, codeResults, codeStep,
   collaboratorIds, connectionKinds, GRACE, HEIDI, isRestricted, newMember, newUser, newWorkspace,
-  observationTitles, observerStep, openAs, opening, OWNER, scriptedTurn, signedInAgain,
+  observationTitles, observerStep, openAs, opening, OWNER, reconnect, scriptedTurn, signedInAgain,
   startAdminHarness, turnModels, withAdmins, type Suite, type SuiteUser,
 } from "./admin-gatekeeper-harness.js";
 
@@ -210,7 +210,8 @@ it("lets only deployment admins open a workspace that holds it, each as themselv
   expect(observers.find(observer => observer.profile.id === GRACE)?.accountChoices).toEqual([]);
 });
 
-it("is added when an agent asks for it and the owner sets it up", async () => {
+it("is added when an agent asks for it and the owner sets it up, in one call that outlasts the " +
+    "restart it schedules", async () => {
   const triage = await newWorkspace(suite, owner, "Triage, requested");
   const { chatId, script } = await scriptedTurn(owner, triage.ws, [
     { toolCall: { id: "request", name: "requestConnection", arguments: {
@@ -226,12 +227,23 @@ it("is added when an agent asks for it and the owner sets it up", async () => {
   expect(card).toMatchObject(
       { vendorId: ADMIN_CONNECTION_ID, vendorName: "Deployment admin", state: "pending" });
 
-  const { id } = await addAdminConnection(triage.ws);
-  await triage.ws.acceptConnectionRequest(card.requestId, { gatekeeperId: id });
+  // A "build" collaborator is connected, so publishing the connection restarts the workspace and
+  // ends both sessions; the request is accepted in the same call, before the restart.
+  expect(await triage.ws.addCollaborator(GRACE, "workspace")).not.toBeNull();
+  using graceWs = await openAs(suite, grace, triage.id);
+  const created = triage.ws.newAdminGatekeeper(card.requestId);
+  const [, id] = await Promise.all([created, created.getId()]);
+  await waitFor("the collaborator's session to end", async () =>
+      await graceWs.getMetadata().then(() => null, () => true));
 
+  // The restarted workspace resumes the turn as it wakes, which the owner's reconnect does.
+  const ws = suite.scope.use(await (await reconnect(suite, owner)).openWorkspace(triage.id));
   await waitFor("the resumed turn to end", async () => script.done() || null);
-  await waitForIdleChat(triage.ws, chatId);
-  expect((await codeResults(triage.ws, chatId)).at(-1)).toEqual(ANSWERED);
+  await waitForIdleChat(ws, chatId);
+  expect((await loadAllChatHistory(before => ws.getChatHistory(chatId, before)))
+      .find(message => message.type === "connectionRequest"))
+      .toMatchObject({ state: "accepted", gatekeeperId: id });
+  expect((await codeResults(ws, chatId)).at(-1)).toEqual(ANSWERED);
 });
 
 // Last: each redeploy ends every session the cases above opened.
