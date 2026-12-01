@@ -9,7 +9,8 @@ import type {
   ConnectedAccountsFilter,
   ConnectedAccountsSubscriber,
 } from '@gadgets/workshop-shared/api'
-import { TooltipProvider } from '@cloudflare/kumo'
+import { Toasty, TooltipProvider } from '@cloudflare/kumo'
+import { ExpiredAccountsProvider } from '../ExpiredAccountsProvider'
 
 const state = vi.hoisted(() => ({
   api: null as RpcStub<AuthenticatedApi> | null,
@@ -68,7 +69,11 @@ describe('SidebarUtilityStrip expired-account indicator', () => {
     await act(async () => {
       root!.render(
         <TooltipProvider>
-          <SidebarUtilityStrip />
+          <Toasty>
+            <ExpiredAccountsProvider authenticatedApi={state.api!}>
+              <SidebarUtilityStrip />
+            </ExpiredAccountsProvider>
+          </Toasty>
         </TooltipProvider>,
       )
     })
@@ -80,8 +85,8 @@ describe('SidebarUtilityStrip expired-account indicator', () => {
     expect(link().querySelector('.bg-kumo-danger')).toBeNull()
 
     await act(async () => {
-      subscriber.add(1, { displayName: 'alice@work.com' }, { displayName: 'Google', url: 'https://google.com' }, [], false, 'google')
-      subscriber.add(2, { displayName: 'Jira' }, { displayName: 'Jira', url: 'https://jira.example' }, [], false, 'jira')
+      subscriber.add(1, { displayName: 'alice@work.com', avatar: { url: '' } }, { displayName: 'Google', url: 'https://google.com' }, [], false, 'google')
+      subscriber.add(2, { displayName: 'Jira', avatar: { url: '' } }, { displayName: 'Jira', url: 'https://jira.example' }, [], false, 'jira')
     })
     expect(link().getAttribute('aria-label')).toBe('Gatekeepers (2 connections need reconnection)')
     expect(link().querySelector('.bg-kumo-danger')).not.toBeNull()
