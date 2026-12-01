@@ -352,10 +352,9 @@ description of `gatekeeper-websearch`.
   another Search provider.
 - **Auto does not search in the model.** Auto is the default model for new chats while its
   provider is on, so on such a deployment most searches go to the fallback.
-- **After the Web Search Worker is uninstalled, the model Tests still send the tool** while
-  "The model's provider" is stored, though no chat does: the per-chat gate checks the Worker, and
-  the Tests read the stored choice alone. The Gatekeepers panel lists installed gatekeepers only,
-  so the choice cannot be changed until the Worker is installed again.
+- **After the Web Search Worker is uninstalled, the stored choice stays**, and no request
+  carries the tool: not a chat's, and not a model Test's. The Gatekeepers panel lists installed
+  gatekeepers only, so the choice cannot be changed until the Worker is installed again.
 - **The Workshop reads one gatekeeper's setting**, by three names it shares with that gatekeeper.
 - **Linkup and Exa were not run live.** `websearch()` returned 402 for lack of credits on every
   account tried on 2026-11-23, and 502 with Ceramic on the dev account on 2026-11-25.

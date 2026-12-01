@@ -1,5 +1,6 @@
 import { ADMIN_ACCESS_ERROR_CODES, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
+import { WEB_SEARCH_VENDOR_ID } from '@gadgets/workshop-shared/web-search-gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
 import { validateRpc } from 'capnweb-validate';
@@ -1054,8 +1055,9 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
         prompt: "Reply with OK.", maxTokens: Math.min(test.maxTokens, handle.model.maxTokens),
         thinking: test.thinking, signal,
         // A provider whose account has web search off refuses the tool, so a model that would
-        // carry it in a turn carries it here (see AiModelConfig.webSearch).
-        webSearch: true,
+        // carry it in a turn carries it here (see AiModelConfig.webSearch). No turn carries it
+        // while the Web Search gatekeeper is not installed (see chatMaySearchInModel).
+        webSearch: this.vendors.has(WEB_SEARCH_VENDOR_ID),
         // Agent turns let the provider cache their prompts, so a model that rejects the cache
         // fields fails here rather than in the first turn.
         cache: true,

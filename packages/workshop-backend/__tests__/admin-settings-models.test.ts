@@ -1174,10 +1174,11 @@ function answered(request: Request): Response {
  * An AdminSettings whose gateway rides a Workers AI binding that answers each request with
  * `respond`, beside the HTTPS token unless `vars` says otherwise. `test` runs one provider
  * test, `testModel` one model test and `testNewModel` one test of a model that is described,
- * each returning its result with the entries it logged.
+ * each returning its result with the entries it logged. `name` names its Durable Object, for a
+ * second one over the same storage.
  */
 function tested(respond: (request: Request) => Response | Promise<Response>,
-                vars: object = {}) {
+                vars: object = {}, name?: string) {
   const requests: { url: string, headers: Headers, body: Record<string, unknown> }[] = [];
   const fetch = vi.fn(async (input: Request | string | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -1186,7 +1187,7 @@ function tested(respond: (request: Request) => Response | Promise<Response>,
     });
     return respond(request);
   });
-  const settings = adminSettings({ ...GATEWAY, WORKERS_AI: { fetch }, ...vars });
+  const settings = adminSettings({ ...GATEWAY, WORKERS_AI: { fetch }, ...vars }, name);
   const logging = async <T>(event: string, run: (admin: AdminSettings) => Promise<T>) => {
     const logged = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
@@ -1676,22 +1677,22 @@ describe("AdminSettings model tests under the admin's Search provider", () => {
     ],
     defaultValue: "ceramic",
   }] }) };
+  const PROVIDERS = { CF_AI_GATEWAY_PROVIDERS: "anthropic,openai,cloudflare" };
+  // Runs tests and counts the provider's search tool in each request they sent.
+  const searchToolsOf = ({ requests }: ReturnType<typeof tested>) =>
+      async (run: () => Promise<unknown>) => {
+    requests.length = 0;
+    await run();
+    return requests.map(({ body }) =>
+        ((body.tools ?? []) as { type?: string }[])
+            .filter(tool => tool.type?.startsWith("web_search")).length);
+  };
   // An AdminSettings whose models all answer, with `provider` chosen as the Search provider.
-  // `searchTools` runs tests and counts the provider's search tool in each request they sent.
-  async function choosing(provider: string) {
-    const settings = tested(answered, {
-      CF_AI_GATEWAY_PROVIDERS: "anthropic,openai,cloudflare", GATEKEEPER_WEBSEARCH: WEB_SEARCH,
-    });
+  async function choosing(provider: string, name?: string) {
+    const settings = tested(answered, { ...PROVIDERS, GATEKEEPER_WEBSEARCH: WEB_SEARCH }, name);
     await settings.inDo(admin => admin.setGatekeeperSetting(
         WEB_SEARCH_VENDOR_ID, WEB_SEARCH_PROVIDER_SETTING, provider, ACTOR));
-    const searchTools = async (run: () => Promise<unknown>) => {
-      settings.requests.length = 0;
-      await run();
-      return settings.requests.map(({ body }) =>
-          ((body.tools ?? []) as { type?: string }[])
-              .filter(tool => tool.type?.startsWith("web_search")).length);
-    };
-    return { ...settings, searchTools };
+    return { ...settings, searchTools: searchToolsOf(settings) };
   }
 
   it("sends the provider's search tool with both model tests under the model's provider",
@@ -1717,6 +1718,18 @@ describe("AdminSettings model tests under the admin's Search provider", () => {
     expect(await searchTools(() => testModel(OPUS))).toEqual([0]);
     expect(await searchTools(() => testModel("gpt-6-luna"))).toEqual([0]);
     expect(await searchTools(() => testNewModel(NEW_CLAUDE))).toEqual([0, 0, 0]);
+  });
+
+  // No chat carries the tool then, and the admin panel no longer shows the choice to change.
+  it("sends no search tool with a model test once the Web Search gatekeeper is uninstalled",
+      async () => {
+    const name = "admin-settings-models-web-search-uninstalled";
+    await choosing(WEB_SEARCH_IN_MODEL, name);
+    const uninstalled = tested(answered, PROVIDERS, name);
+    const searchTools = searchToolsOf(uninstalled);
+
+    expect(await searchTools(() => uninstalled.testModel(OPUS))).toEqual([0]);
+    expect(await searchTools(() => uninstalled.testNewModel(NEW_CLAUDE))).toEqual([0, 0, 0]);
   });
 });
 

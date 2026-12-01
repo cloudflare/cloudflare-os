@@ -64,7 +64,8 @@ tool for it: `ai-models.ts` adds the provider's tool to a request that asks for 
   refuses with the tool: for OpenAI, one whose `reasoning.effort` is `minimal`.
   `withWebSearchTool()` reads the effort from the request as sent, because a reasoning level can
   be sent as another effort. Outside an agent's turn, two things send the tool. The admin's two
-  model Tests send it, of a model in the list and of a model before it is added. The cache-warm
+  model Tests send it, of a model in the list and of a model before it is added, while the Web
+  Search Worker is installed, as a chat needs it to be. The cache-warm
   resend repeats a turn's last request after the turn ends, with the tool that request declared,
   and `cappedForResend()` keeps it from searching.
 - Each thing the provider's tool did is recorded as an observation when it arrives in the stream

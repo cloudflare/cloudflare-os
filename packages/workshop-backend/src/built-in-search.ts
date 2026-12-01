@@ -327,7 +327,11 @@ function readAnthropicReply(
       }
       case "input_json_delta":
         if (typeof delta.partial_json !== "string") return false;
-        toolInputs.set(index, (toolInputs.get(index) ?? "") + delta.partial_json);
+        // A client tool call's input is pi's to collect and parse, and is not kept: holding it
+        // here too would copy every large tool input of every response.
+        if (block.type === "server_tool_use") {
+          toolInputs.set(index, (toolInputs.get(index) ?? "") + delta.partial_json);
+        }
         return true;
       default: return false;
     }
@@ -362,9 +366,8 @@ function readAnthropicReply(
           }
           break;
         case "content_block_stop": {
-          // A client tool call's input is pi's to parse, and is not kept.
           const input = index === undefined ? undefined : toolInputs.get(index);
-          if (block?.type !== "server_tool_use" || !input) break;
+          if (block === undefined || !input) break;
           try {
             block.input = JSON.parse(input);
           } catch (error) {
