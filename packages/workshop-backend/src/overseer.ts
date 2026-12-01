@@ -486,8 +486,9 @@ type CatalogGatekeeperFacet =
 type MemoryGatekeeperFacet = Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>,
     "getAgentCatalog" | "readAgentMemory" | "proposeAgentMemory">>>;
 
-// How long a capture pass waits for the quick model (see OverseerImpl.captureAgentMemory).
-const MEMORY_CAPTURE_TIMEOUT_MS = 30_000;
+// How long a capture pass waits for the quick model (see OverseerImpl.captureAgentMemory). The
+// turn stays open meanwhile, and the pass is one small request.
+const MEMORY_CAPTURE_TIMEOUT_MS = 10_000;
 
 function defaultBlueprintBindingTitle(record: GatekeeperRecord, bindingName?: string): string {
   return record.resourceTitle || bindingName || "Connection";
@@ -9570,16 +9571,13 @@ class OverseerImpl implements AgentHooks {
         controller.signal.throwIfAborted();
 
         await this.#migrateChatAttachments(chatId);
-        // Capture runs beside the turn and is over before the turn is: the action it submits is
-        // allowed only while the turn's record exists (see ownerPrivateRefusal).
-        let capture = this.captureAgentMemory(
+        lastRequest = await runAgent(this, chosenModel, chatId, aiModel.profile,
+            controller.signal, initiator, aiModel.config);
+        // Capture follows the agent, so that it knows what the agent saved, and is over before
+        // the turn is: the action it submits is allowed only while the turn's record exists
+        // (see ownerPrivateRefusal).
+        await this.captureAgentMemory(
             chatId, aiModel.profile, initiator, byokRouting, controller.signal);
-        try {
-          lastRequest = await runAgent(this, chosenModel, chatId, aiModel.profile,
-              controller.signal, initiator, aiModel.config);
-        } finally {
-          await capture;
-        }
         finished = true;
         turnLogger.debug("agent run finished", {
           event: "agent.run.finished", outcome: "ok",
@@ -10573,15 +10571,16 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Automatic capture. Once a person has written MEMORY_CAPTURE_EVERY_USER_MESSAGES messages
-  // since the last pass, a turn that person started asks their quick model whether those
-  // messages state a lasting fact, and hands what it finds to the memory's gatekeeper, which
-  // submits one action. A pass reads only rows the person wrote, and for what the memory already
-  // holds, the entries the chat was last given: it never reads the memory. Its request is routed
-  // as the turn's are and added to the chat's totals, unlike a title's.
+  // since the last pass, a turn that person started asks their quick model, once the agent has
+  // answered, whether those messages state a lasting fact, and hands what it finds to the
+  // memory's gatekeeper, which submits one action. A pass reads only rows the person wrote, and
+  // for what the memory already holds, the entries the chat was last given: it never reads the
+  // memory. Its request is routed as the turn's are and added to the chat's totals, unlike a
+  // title's.
   //
-  // Runs beside the turn, and the turn waits for it, so the action lands while the turn's record
-  // still allows it. Never rejects. A pass whose request fails is logged and leaves `through`
-  // where it was, so the next turn reads the same messages again.
+  // The turn waits for it, so the action lands while the turn's record still allows it. Never
+  // rejects. A pass whose request fails is logged and leaves `through` where it was, so the next
+  // turn reads the same messages again.
   async captureAgentMemory(chatId: number, author: AiChatAuthorInfo, initiator: AiChatAuthorInfo,
                            userGateway: UserGatewayRouting | undefined, signal: AbortSignal)
       : Promise<void> {
@@ -10603,21 +10602,39 @@ class OverseerImpl implements AgentHooks {
         return;
       }
 
-      // The person's own words: no slash command's expansion, and nobody else's message.
+      // The person's own words: no slash command's expansion, and nobody else's message. What
+      // they wrote before the agent last changed the memory is left out: the agent had it in
+      // view and saved what it chose to, and the pass would propose that a second time.
       let messages: string[] = [];
+      let count = 0;
       let through = place.through;
       for (let row of this.storage.chats.list({
         prefix: chatKeyPrefix(chatId), start: chatKey(chatId, place.through + 1),
       })) {
-        if (row.type === "message" && row.author.type === "user" &&
+        if (row.type === "action") {
+          let action = this.storage.actions.get(row.actionId);
+          if (action?.type === "action" && action.gatekeeperId === record.id &&
+              action.caller.from === "agent" && action.description.ownerPrivate) {
+            messages = [];
+          }
+        } else if (row.type === "message" && row.author.type === "user" &&
             row.author.id === initiator.id && row.generatedBySlashCommandSequence === undefined &&
             row.message.trim() !== "") {
+          if (count === MEMORY_CAPTURE_EVERY_USER_MESSAGES) break;
+          count++;
           messages.push(row.message.slice(0, MEMORY_CAPTURE_MAX_MESSAGE_LENGTH));
           through = row.sequence;
-          if (messages.length === MEMORY_CAPTURE_EVERY_USER_MESSAGES) break;
         }
       }
-      if (messages.length < MEMORY_CAPTURE_EVERY_USER_MESSAGES) return;
+      if (count < MEMORY_CAPTURE_EVERY_USER_MESSAGES) return;
+      let read = () => {
+        let latest = this.getChatAgentContext(chatId);
+        if (latest.memoryCapture && this.storage.chatMeta.get(chatId)) {
+          this.storage.chatContext.put(
+              {...latest, memoryCapture: {...latest.memoryCapture, through}});
+        }
+      };
+      if (messages.length === 0) return read();
 
       // The memory may have been turned off since the chat was last given it.
       let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
@@ -10660,9 +10677,8 @@ class OverseerImpl implements AgentHooks {
             event: "chat.memory.capture.refused", chatId,
           });
         }
-        // Each record waits for the agent's next step to write it into the chat (see
-        // #associateAction). What no step has taken yet is written here, so that it lands in
-        // this turn even if the agent takes no further step.
+        // An agent's step writes the records made while it ran into the chat (see
+        // #associateAction). No step follows this pass, so it writes its own.
         let waiting = this.#capturedActions.get(chatId);
         let unwritten = queue.recordIds.filter(id => waiting?.actions.includes(id));
         if (waiting) waiting.actions = waiting.actions.filter(id => !unwritten.includes(id));
@@ -10670,11 +10686,7 @@ class OverseerImpl implements AgentHooks {
             chatId, author, unwritten.map(actionId => ({type: "action", actionId})));
       }
 
-      let latest = this.getChatAgentContext(chatId);
-      if (latest.memoryCapture && this.storage.chatMeta.get(chatId)) {
-        this.storage.chatContext.put(
-            {...latest, memoryCapture: {...latest.memoryCapture, through}});
-      }
+      read();
     } catch (error) {
       // A stopped turn stops its capture, which is no failure.
       if (signal.aborted) return;

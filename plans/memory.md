@@ -243,14 +243,17 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   `MEMORY_CAPTURE_EVERY_USER_MESSAGES` of the person's messages. It never runs on a `/compact`
   turn. It needs no trigger before compaction: it reads stored rows, which compaction keeps.
 - It reads the person's own `message` rows since the last pass, never tool output, assistant
-  text or slash-command expansions. It sends them, with the entries of the chat's newest `memory`
+  text or slash-command expansions. It leaves out what the person wrote before the agent last
+  saved: the agent had those messages in view and saved what it chose to, and the pass would
+  propose that a second time. It sends the rest, with the entries of the chat's newest `memory`
   row, to the owner's quick model. The call is routed and counted as the turn is. With no quick
-  model it does not run.
+  model, or no message left, it sends nothing.
 - The model returns `{key, text, quote}` items. The Workshop drops an item whose quote is not
   verbatim in those messages, then calls `Gatekeeper.proposeAgentMemory(queue, items)`, which
   applies the save checks and submits one action. Under "ask me" that is one card.
-- The pass starts with the turn and is awaited before the turn ends, so its `action` row lands in
-  that turn. `chatContext` records the sequence the last pass read to.
+- The pass runs once the agent has answered and is awaited before the turn ends, so it knows what
+  the agent saved and its `action` row lands in that turn. `chatContext` records the sequence
+  the last pass read to.
 
 ### Earlier messages (`agent.ts`, `grep.ts`, `overseer.ts`)
 
@@ -327,6 +330,10 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
 - Git objects are never collected, so the files of earlier messages outlive their chat.
 - On the Anthropic native compaction path a summary can restate a Memory entry.
 - Work the agent produced with a fact (a gadget's code, a gadget's title) can reflect it.
+- A capture pass keeps its turn open after the agent's reply, for as long as the quick model
+  takes to answer, at most 10 seconds.
+- Capture backs up an agent that saves nothing. A fact the agent passed over, in a stretch of
+  the chat where it saved another, is not captured.
 
 ## Open questions
 

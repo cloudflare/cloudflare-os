@@ -256,6 +256,51 @@ describe("automatic capture", () => {
     expect(actionRows(impl).map(record => record?.type)).toEqual(["observation", "action"]);
   }));
 
+  // A message is answered with an action through `connection`, by default a save to the memory
+  // by the agent.
+  const answer = async (impl: Impl, connection = CONNECTION, description = SAVE,
+                        from: "agent" | "user" = "agent") => {
+    impl.storage.gatekeepers.put({id: 2, class: {} as unknown as GatekeeperRecord["class"]});
+    let actionId = await impl.submitAction(connection, 1, description, {from, chatId: CHAT});
+    impl.addChatMessages(CHAT, AGENT, [{type: "action", actionId}]);
+  };
+
+  it("reads only what the person wrote after the agent last saved to the memory",
+      () => withCapture(async (impl, account) => {
+    say(impl, "I live in Lisbon.");
+    await answer(impl);
+    say(impl, "Plan a week of dinners.");
+    // None is the agent's change to the memory: another connection's action, one of the memory's
+    // own connection that is not private to the owner, and a save the person typed a command for.
+    await answer(impl, 2);
+    await answer(impl, CONNECTION, {...SAVE, ownerPrivate: undefined});
+    await answer(impl, CONNECTION, SAVE, "user");
+    let prompts = provider(() => "[]");
+
+    await capture(impl);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("Plan a week of dinners.");
+    // The agent had these in view when it saved, and saved what it chose to.
+    expect(prompts[0]).not.toContain("I am vegetarian.");
+    expect(prompts[0]).not.toContain("I live in Lisbon.");
+    expect(account.proposed).toEqual([]);
+  }));
+
+  it("asks nothing when the agent saved after the last message, and does not read them again",
+      () => withCapture(async impl => {
+    say(impl, "I live in Lisbon.");
+    say(impl, "I have two cats.");
+    await answer(impl);
+    let prompts = provider(() => "[]");
+    await capture(impl);
+    expect(prompts).toHaveLength(0);
+
+    for (let message of ["One.", "Two.", "Three."]) say(impl, message);
+    await capture(impl);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toContain("I have two cats.");
+  }));
+
   it("does not ask again about messages whose proposal the gatekeeper refused",
       () => withCapture(async (impl, account) => {
     say(impl, "I live in Lisbon.");
