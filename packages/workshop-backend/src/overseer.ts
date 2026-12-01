@@ -10485,7 +10485,11 @@ class OverseerImpl implements AgentHooks {
       // its per-chat storage: deleteChat is the single cleanup point (see its comment) and
       // removes chatMeta, so a missing chatMeta means the chat is gone.
       if (this.storage.chatMeta.get(chatId)) {
-        this.storage.chatContext.put(context);
+        // `context` was read before the awaits above. A capture pass runs beside this one and
+        // may have moved its place since (see captureAgentMemory), so that field is taken as
+        // stored.
+        let {memoryCapture} = this.getChatAgentContext(chatId);
+        this.storage.chatContext.put(memoryCapture ? {...context, memoryCapture} : context);
       }
     }
 
