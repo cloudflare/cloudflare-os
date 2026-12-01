@@ -30,7 +30,7 @@ import {
 import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { validateAdminAccessReason } from "./admin-access.js";
+import { adminViewLifetimeMs, validateAdminAccessReason } from "./admin-access.js";
 import { AdminApiImpl } from "./admin-settings.js";
 import { isDeploymentAdmin } from "./auth/config.js";
 import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
@@ -154,8 +154,11 @@ export function auditReason(workspaceId: string): string {
 }
 
 
-/** What an observation of one read says: its title, its prose, and the arguments it was given. */
-type Read = {title: string, intro: string, args?: Record<string, unknown>};
+/**
+ * What an observation of one read says: its title, its prose, and the arguments it was given. A
+ * view's read also carries the view's deadline (ms since the epoch), past which it answers nothing.
+ */
+type Read = {title: string, intro: string, args?: Record<string, unknown>, expiresAt?: number};
 
 /**
  * What every read of one session, and of the views it opened, shares: the owner it is made as, and
@@ -182,7 +185,8 @@ class ObservedReads {
    * deployment admin before the call and again before the answer, since authorization can wait on
    * collaborators' checks. The call comes first, so one the Admin API refuses observes nothing (a
    * restricted observation marks the workspace for good); the observation before the answer, so a
-   * refused one hands the caller nothing, and a view the call opened is let go.
+   * refused one hands the caller nothing, and a view the call opened is let go. A view's read
+   * that the view's deadline overtakes while it is observed answers nothing either.
    */
   async read<T>(read: Read, call: () => Promise<T>): Promise<T> {
     this.#requireAdmin();
@@ -200,6 +204,9 @@ class ObservedReads {
         subresources: [GLOBAL_SUBRESOURCE_ID], containsRestrictedData: true,
       });
       this.#requireAdmin();
+      if (read.expiresAt !== undefined && Date.now() >= read.expiresAt) {
+        throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired);
+      }
     } catch (error) {
       // A view, or the stubs an RPC result holds.
       (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
@@ -255,25 +262,28 @@ class AdminReads extends RpcTarget implements AdminBinding {
   async inspectWorkspace(workspaceId: string, reason: string, options?: AdminInspectOptions)
       : Promise<RpcStub<AdminWorkspaceView>> {
     reason = validateAdminAccessReason(reason);
+    // No later than the view's own, which the Admin API sets once it is asked.
+    let expiresAt = Date.now() + adminViewLifetimeMs(options?.lifetimeSeconds);
     let view = await this.#reads.read({title: "Open an admin view of a workspace",
         intro: "Open a read-only admin view of a workspace, recorded in the deployment's audit log.",
         args: {Workspace: workspaceId, Reason: reason, Options: options}},
         () => this.#api.inspectWorkspace(workspaceId, this.#auditReason, options));
     // @ts-expect-error Cap'n Web RPC stubs and native RPC stubs are compatible but the type
     //     system doesn't know this.
-    return new NativeRpcStub(new AdminWorkspaceReads(this.#reads.dup(), view));
+    return new NativeRpcStub(new AdminWorkspaceReads(this.#reads.dup(), view, expiresAt));
   }
 
   async inspectUser(userId: string, reason: string, options?: AdminInspectOptions)
       : Promise<RpcStub<AdminUserView>> {
     reason = validateAdminAccessReason(reason);
+    let expiresAt = Date.now() + adminViewLifetimeMs(options?.lifetimeSeconds);
     let view = await this.#reads.read({title: "Open an admin view of a user's account",
         intro: "Open a read-only admin view of a user's account, recorded in the deployment's " +
             "audit log.",
         args: {User: userId, Reason: reason, Options: options}},
         () => this.#api.inspectUser(userId, this.#auditReason, options));
     // @ts-expect-error As in inspectWorkspace().
-    return new NativeRpcStub(new AdminUserReads(this.#reads.dup(), view));
+    return new NativeRpcStub(new AdminUserReads(this.#reads.dup(), view, expiresAt));
   }
 
   listAdminAudit(options?: AdminAuditQuery): Promise<AdminAuditPage> {
@@ -298,18 +308,21 @@ class AdminReads extends RpcTarget implements AdminBinding {
 class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
   #reads: ObservedReads;
   #view: RpcStub<AdminWorkspaceView>;
+  #expiresAt: number;
 
-  constructor(reads: ObservedReads, view: RpcStub<AdminWorkspaceView>) {
+  constructor(reads: ObservedReads, view: RpcStub<AdminWorkspaceView>, expiresAt: number) {
     super();
     this.#reads = reads;
     this.#view = view;
+    this.#expiresAt = expiresAt;
   }
 
   // One read of the view: `phrase` titles it, and `intro` says what it reads.
   #read<T>(phrase: string, intro: string, args: Record<string, unknown>,
            call: (view: RpcStub<AdminWorkspaceView>) => Promise<T>): Promise<T> {
     return this.#reads.read({title: `Admin view: ${phrase}`,
-        intro: `${intro}, through an admin view of a workspace.`, args}, () => call(this.#view));
+        intro: `${intro}, through an admin view of a workspace.`, args,
+        expiresAt: this.#expiresAt}, () => call(this.#view));
   }
 
   describe(): Promise<AdminWorkspaceDescription> {
@@ -411,18 +424,21 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
 class AdminUserReads extends RpcTarget implements AdminUserView {
   #reads: ObservedReads;
   #view: RpcStub<AdminUserView>;
+  #expiresAt: number;
 
-  constructor(reads: ObservedReads, view: RpcStub<AdminUserView>) {
+  constructor(reads: ObservedReads, view: RpcStub<AdminUserView>, expiresAt: number) {
     super();
     this.#reads = reads;
     this.#view = view;
+    this.#expiresAt = expiresAt;
   }
 
   // One read of the view, as AdminWorkspaceReads makes one.
   #read<T>(phrase: string, intro: string, call: (view: RpcStub<AdminUserView>) => Promise<T>)
       : Promise<T> {
     return this.#reads.read({title: `Admin view: ${phrase}`,
-        intro: `${intro}, through an admin view of a user's account.`}, () => call(this.#view));
+        intro: `${intro}, through an admin view of a user's account.`,
+        expiresAt: this.#expiresAt}, () => call(this.#view));
   }
 
   describe(): Promise<AdminUserDescription> {

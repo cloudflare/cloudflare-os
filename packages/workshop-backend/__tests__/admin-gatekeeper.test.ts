@@ -28,6 +28,7 @@ declare module "cloudflare:workers" {
 const ADMIN = "deployment-admin@example.test";
 /** The workspace holding the connection, as its facet's props name it. */
 const WORKSPACE = "f".repeat(64);
+const VIEW_EXPIRED = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired).message;
 const NOT_ADMIN = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin).message;
 const REFUSED = "The approval queue refused this observation.";
 
@@ -264,6 +265,23 @@ describe("a session's reads", () => {
         .toBe(NOT_ADMIN);
     await vi.waitFor(() => expect(views[0]!.disposed).toBe(1));
     expect((await rejection(session.listUsers())).message).toBe(NOT_ADMIN);
+  }));
+
+  it("answer nothing of a view whose deadline passes while the observation waits", () =>
+      withSession(async ({session, queue}) => {
+    using workspace = await session.inspectWorkspace("workspace-1", "a check",
+        {lifetimeSeconds: 60}) as Callable;
+    using account = await session.inspectUser("user-1", "a check", {lifetimeSeconds: 60}) as Callable;
+    expect(await workspace.describe()).toEqual({answered: "describe"});
+
+    let now = Date.now();
+    queue.whileObserving = () => { vi.setSystemTime(now + 61_000); };
+    try {
+      expect((await rejection(workspace.listChats())).message).toBe(VIEW_EXPIRED);
+      expect((await rejection(account.describe())).message).toBe(VIEW_EXPIRED);
+    } finally {
+      vi.useRealTimers();
+    }
   }));
 
   it("refuse malformed arguments before anything is called or observed", () =>
