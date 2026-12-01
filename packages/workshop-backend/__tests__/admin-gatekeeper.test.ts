@@ -561,6 +561,26 @@ describe("background reads of a workspace holding the admin connection", () => {
     expect(impl.storage.observers.get("carol@example.test").accountChoices[connection.id])
         .toMatchObject({accountId: null, denied: true});
   }));
+
+  it("are refused to a collaborator no longer a deployment admin, with nothing new to verify", () =>
+      withFacet(async (_facet, impl) => {
+    let [connection] = [...impl.storage.gatekeepers.list()];
+    impl.ownerId = "owner-user";
+    impl.ownerProfileId = "owner@example.test";
+    impl.storage.collaborators.put({
+      profile: {type: "user", id: ADMIN, name: ADMIN},
+      addedBy: [{type: "user", sharer: "owner@example.test", created: new Date(0), role: "build"}],
+    });
+    impl.storage.observers.put({profileId: ADMIN, observerId: "obs", accountChoices: {
+      [connection.id]: {accountId: null, verifiedThroughActionId: impl.storage.nextActionId.get() - 1},
+    }});
+    let mayRead = async () => impl.mayReadChatState("admin-user", ADMIN,
+        impl.chatStateReaders(await impl.getSharingManager()));
+    expect(await mayRead()).toBe(true);
+
+    impl.env = {...impl.env, ADMINS: []};
+    expect(await mayRead()).toBe(false);
+  }));
 });
 
 describe("a legacy spawned chat", () => {

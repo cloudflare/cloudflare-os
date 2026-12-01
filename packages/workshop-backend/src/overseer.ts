@@ -2203,7 +2203,8 @@ class OverseerImpl implements AgentHooks {
   // notifications) read through action `readers.throughActionId` may be handed to `userId`'s User
   // DO: the owner always; a collaborator while "build", with an account chosen for every in-scope
   // gatekeeper, each verified by a workspace admission and then against every requirement recorded
-  // through that action (see ObserverAccountChoice.verifiedThroughActionId). One behind
+  // through that action (see ObserverAccountChoice.verifiedThroughActionId), and while the
+  // workspace holds the admin connection, a deployment admin now. One behind
   // waits for the profile's check in flight, or starts one through the latest action, then judges
   // again, so concurrent publishes share one set of calls and a record changed meanwhile is judged
   // as it now stands. False, calling nothing, for a legacy connection, an unconfigured gatekeeper,
@@ -2225,7 +2226,13 @@ class OverseerImpl implements AgentHooks {
         if (!choice || choice.denied || choice.verifiedThroughActionId === undefined) return false;
         if (choice.verifiedThroughActionId < readers.throughActionId) behind = true;
       }
-      if (!behind) return true;
+      // The admin connection, the one the Workshop verifies itself, admits deployment admins only
+      // (AdminGatekeeper.verifyObserverAccess()): its watermark says what was verified, not that
+      // the collaborator still is one, so that is checked locally at every handoff.
+      if (!behind) {
+        return gatekeepers.every(gk => observerVerifierSource(gk) !== "kernel") ||
+            isDeploymentAdmin(this.env, profileId);
+      }
       let check = this.#backgroundChecks.get(profileId);
       if (!check) {
         check = this.#checkInBackground(
@@ -11604,22 +11611,24 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // The vendor ids the agent may request, the platform's own connections among them; in chat
-  // `chatId`, when given, those its turn may hold.
-  async #requestableIds(vendors: {id: string}[], chatId?: number): Promise<string> {
+  // Whether chat `chatId`'s turn is offered the admin connection: it is offered, and the turn may
+  // hold it.
+  async #adminConnectionRequestable(chatId: number): Promise<boolean> {
+    return await this.#adminConnectionOffered() && !this.adminConnectionRefusal(chatId);
+  }
+
+  // The vendor ids chat `chatId`'s agent may request, the platform's own connections among them.
+  async #requestableIds(vendors: {id: string}[], chatId: number): Promise<string> {
     let ids = [...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID];
-    if (await this.#adminConnectionOffered() &&
-        (chatId === undefined || !this.adminConnectionRefusal(chatId))) {
-      ids.push(ADMIN_CONNECTION_ID);
-    }
+    if (await this.#adminConnectionRequestable(chatId)) ids.push(ADMIN_CONNECTION_ID);
     return ids.join(", ");
   }
 
-  async listConnectableVendors(): Promise<{id: string, displayName: string}[]> {
+  async listConnectableVendors(chatId: number): Promise<{id: string, displayName: string}[]> {
     try {
       let vendors = await this.#listGatekeeperVendorsCached();
       let listed = vendors.map(v => ({id: v.id, displayName: v.description.displayName}));
-      if (await this.#adminConnectionOffered()) {
+      if (await this.#adminConnectionRequestable(chatId)) {
         listed.push({id: ADMIN_CONNECTION_ID, displayName: "Deployment admin (read-only Admin API)"});
       }
       return listed;
@@ -11631,12 +11640,14 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  async listConnectableResources(vendorId: string): Promise<string> {
+  async listConnectableResources(chatId: number, vendorId: string): Promise<string> {
     if (vendorId === AGENT_SPAWNER_CONNECTION_ID) {
       return `"${vendorId}" is an agent spawner, which offers no resources: request one with ` +
           `requestConnection, passing vendorId="${vendorId}" and no resourceUrl.`;
     }
     if (vendorId === ADMIN_CONNECTION_ID && await this.#adminConnectionOffered()) {
+      let refusal = this.adminConnectionRefusal(chatId);
+      if (refusal) return `"${vendorId}" can't be requested in this chat: ${refusal}`;
       return `"${vendorId}" is this deployment's Admin API, read-only, as the workspace's owner. ` +
           `It offers no resources: request it with requestConnection, passing ` +
           `vendorId="${vendorId}" and no resourceUrl.`;
@@ -11645,7 +11656,7 @@ class OverseerImpl implements AgentHooks {
     let vendor = vendors.find(v => v.id === vendorId);
     if (!vendor) {
       return `Unknown vendor "${vendorId}". Available vendors: ` +
-          `${await this.#requestableIds(vendors)}.`;
+          `${await this.#requestableIds(vendors, chatId)}.`;
     }
     let lines = [`Resource types offered by "${vendorId}" (${vendor.description.displayName}):`];
     let existing = vendor.supportedResources.filter(resource => resource.connectable !== false);

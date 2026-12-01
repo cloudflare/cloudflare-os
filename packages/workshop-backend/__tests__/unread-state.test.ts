@@ -2001,7 +2001,11 @@ describe("source authorization and removal", () => {
       impl.storage.observers.put({profileId: profile.id, observerId: "obs-reader", accountChoices: {
         7: {accountId: null, verifiedThroughActionId: impl.storage.nextActionId.get() - 1},
       }});
+      // It admits deployment admins only, checked at every handoff.
+      impl.env = {...impl.env, ADMINS: [profile.id]};
       expect(await mayRead()).toBe(true);
+      impl.env = {...impl.env, ADMINS: []};
+      expect(await mayRead()).toBe(false);
     });
   });
 
