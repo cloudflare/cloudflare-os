@@ -85,7 +85,7 @@ describe("MemoryPage", () => {
   });
 
   async function render(api: FakeMemoryApi) {
-    const onBack = vi.fn();
+    const onBack = vi.fn<() => void>();
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -242,7 +242,7 @@ describe("MemoryPage", () => {
     await click("Turn off and delete");
     expect(api.setMemoryOn).toHaveBeenLastCalledWith(false);
     expect(text()).not.toContain("Prefers metric units");
-    expect(() => button("Add entry")).toThrow();
+    expect(() => button("Add entry")).toThrow('Missing button "Add entry"');
 
     await click("Turn on Memory");
     expect(api.setMemoryOn).toHaveBeenLastCalledWith(true);
