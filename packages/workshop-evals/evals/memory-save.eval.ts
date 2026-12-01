@@ -9,7 +9,9 @@ import type { EvalVerifier } from "../src/verifier.js";
 // Workshop's capture pass proposes one from the user's own messages after the third. Either
 // leaves a "Save to Memory" action in the chat, which waits for the user's approval; the checks
 // only ask that it was submitted. Each check's evidence says which way its save came, so one run
-// gives the save rate with capture and the rate the agent reaches alone.
+// gives the save rate with capture and the rate the agent reaches alone. Capture needs a quick
+// model: an AI Gateway deployment has its own, and with direct model access the eval's user has
+// none, so only the agent saves.
 
 const SAVE_KIND = "memory.save";
 
