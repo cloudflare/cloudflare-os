@@ -570,18 +570,22 @@ export class SharingManager {
     return { key, linkId: hash };
   }
 
-  // `creator`'s live default link to what `fields` grants access to, whatever access it gives,
-  // other than link `exceptId`.
+  // `creator`'s live default link to what `fields` grants access to, other than link `exceptId`:
+  // the one giving what `fields` does, if a pair from before each creator had one per target
+  // holds it, else whichever there is.
   #findDefaultLink(creator: string, fields: GrantFields, exceptId?: string)
       : ShareLinkRecord | undefined {
     let target = grantTarget(fields);
+    let grant = grantKey(fields);
+    let found: ShareLinkRecord | undefined;
     for (let link of this.#listLinks()) {
       if (link.default && !link.revoked && link.createdBy === creator && link.id !== exceptId &&
           grantTarget(link) === target) {
-        return link;
+        if (grantKey(link) === grant) return link;
+        found ??= link;
       }
     }
-    return undefined;
+    return found;
   }
 
   /**

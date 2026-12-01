@@ -1004,13 +1004,33 @@ describe("default share links", () => {
     expect(mgr.listShareLinkRecords()).toEqual(before);
   });
 
-  it("leaves one default when changing one of a pair left from before the limit", async () => {
-    let { storage, mgr } = makeManager();
+  // The owner's use and view defaults to gadget 1, as a create-then-revoke switch that failed
+  // halfway left them before each creator had one default per target.
+  function seedLegacyDefaultPair(storage: SharingStorage) {
     for (let [id, mode] of [["legacy-use", undefined], ["legacy-view", "view"]] as const) {
       storage.shareKeys.put({
         id, created: new Date(), createdBy: OWNER, role: "use", gadgetId: 1, mode, default: true,
       });
     }
+  }
+
+  it("mints a key for whichever of a legacy pair gives the access asked for", async () => {
+    let { storage, mgr } = makeManager();
+    seedLegacyDefaultPair(storage);
+    for (let [grant, linkId] of [
+      [{ gadgetId: 1 }, "legacy-use"],
+      [{ gadgetId: 1, mode: "view" }, "legacy-view"],
+    ] as const) {
+      let result = await mgr.createShareLink({ caller: owner, grant, default: true });
+      expect(result.linkId).toBe(linkId);
+    }
+    expect(mgr.listShareLinkRecords().map(record => record.id).toSorted())
+        .toEqual(["legacy-use", "legacy-view"]);
+  });
+
+  it("leaves one default when changing one of a pair left from before the limit", async () => {
+    let { storage, mgr } = makeManager();
+    seedLegacyDefaultPair(storage);
 
     let changed = await mgr.changeDefaultShareLink(
         { caller: owner, linkId: "legacy-view", grant: { gadgetId: 1 }, keepUsers: [] });
