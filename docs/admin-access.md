@@ -505,9 +505,11 @@ capsule, a request and its acceptance there, and no spawner may bind it): its ca
 gadget reach collaborators verified only against what the spawner binds. Nor is a turn whose
 initiator is neither the owner nor a deployment admin, which could not resume holding it; a new
 message's capsule is judged by the turn it starts, its sender's. While the workspace holds the
-connection, no turn runs for such an initiator, new or resumed after a restart (a call through a
-`self` such a turn kept included): it would replay the chat's history, the connection's reads
-included, on that initiator's model, and could drive a gadget bound to it.
+connection, no turn runs for such an initiator, new or resumed after a restart: it would replay the
+chat's history, the connection's reads included, on that initiator's model, and could drive a
+gadget bound to it. Nor does a call through a chat's `self`, whoever's turn kept it: a gadget can
+keep one and be used by someone who could not hold the connection, and nothing tells who made the
+call. A spawned agent's calls still run, since its chat never holds the connection.
 
 **What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
 carry `via: "gatekeeper"`, the owner as the admin, and a reason the Workshop writes, naming the
