@@ -356,6 +356,10 @@ export interface GoogleDriveSession
    * refuses, is never made. One rejected after Google Drive left open whether it was made may
    * have been made all the same: a copy with its own ID from the start is then found under that
    * ID, while a `pending:<n>` ID names nothing once its copy is rejected.
+   *
+   * A `pending:<n>` ID names the copy only to the binding that queued it: another binding may take
+   * the same ID for a file it made itself. To use the copy elsewhere, pass the Drive ID that
+   * `getEntry()` on this binding returns for it once it is made.
    */
   copyFile(fileId: string, options?: DriveCopyOptions): Promise<DriveEntry>;
 }
