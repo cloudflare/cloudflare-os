@@ -461,3 +461,28 @@ describe("a blueprint of a gadget that reaches the admin connection", () => {
     });
   }));
 });
+
+describe("a spawned agent's chat", () => {
+  it("is never given the admin connection, by a capsule, a request or its acceptance", () =>
+      withFacet(async (_facet, impl) => {
+    let [connection] = [...impl.storage.gatekeepers.list()];
+    impl.storage.chatMeta.put({id: 7, title: "Spawned", started: new Date(1),
+      lastActive: new Date(1), spawnerName: "Helpers"});
+    impl.storage.chatMeta.put({id: 8, title: "Owner's", started: new Date(2),
+      lastActive: new Date(2)});
+
+    expect(() => impl.assertAdminConnectionAllowed(7, connection.id))
+        .toThrow("A spawned agent's chat can't be given the admin connection.");
+    expect(() => impl.assertAdminConnectionAllowed(8, connection.id)).not.toThrow();
+
+    impl.ownerId = "owner";
+    impl.ownerProfileId = ADMIN;
+    impl.users = {idFromString: (id: string) => id, get: () => ({
+      listGatekeeperVendors: async () => [],
+    })};
+    let ask = (chatId: number) => impl.requestConnection(chatId,
+        {vendorId: "deployment-admin", reason: "Audit", bindingName: "ADMIN"});
+    expect(await ask(7)).toMatchObject({requested: false});
+    expect(await ask(8)).toMatchObject({requested: true});
+  }));
+});

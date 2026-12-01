@@ -7969,6 +7969,15 @@ class OverseerImpl implements AgentHooks {
   // commit chokepoint means everything downstream of the chat log (binding-name stamping, env
   // build, describeBinding) can trust persisted capsule targets, though targets may of course be
   // deleted later.
+  // Refuses the admin connection to a spawned agent's chat (AiChatMetadata.spawnerName). Such an
+  // agent's calls back into a gadget reach its collaborators, who are verified only against what
+  // the spawner binds (#gadgetReach), not against what the chat was given.
+  assertAdminConnectionAllowed(chatId: number, gatekeeperId: WorkpieceId): void {
+    if (this.storage.gatekeepers.get(gatekeeperId)?.creationSpec?.type !== "admin") return;
+    if (this.storage.chatMeta.get(chatId)?.spawnerName === undefined) return;
+    throw new Error("A spawned agent's chat can't be given the admin connection.");
+  }
+
   #validateCapsules(chatId: number, capsules: CapsuleSpecifier[] | undefined): void {
     for (let capsule of capsules ?? []) {
       let gadget = this.storage.gadgets.get(capsule.gatekeeperId);
@@ -7985,6 +7994,8 @@ class OverseerImpl implements AgentHooks {
       } else if (!this.storage.gatekeepers.get(capsule.gatekeeperId)) {
         throw new Error(`Chat message references workpiece ${capsule.gatekeeperId}, which does ` +
             `not exist.`);
+      } else {
+        this.assertAdminConnectionAllowed(chatId, capsule.gatekeeperId);
       }
     }
   }
@@ -10809,7 +10820,8 @@ class OverseerImpl implements AgentHooks {
     // A connection the platform provides: no vendor, and no resource to choose.
     let platform = input.vendorId === AGENT_SPAWNER_CONNECTION_ID
         ? {name: "Agent spawner", one: "an agent spawner", held: "the spawner"}
-        : input.vendorId === ADMIN_CONNECTION_ID && await this.#adminConnectionOffered()
+        : input.vendorId === ADMIN_CONNECTION_ID && await this.#adminConnectionOffered() &&
+            this.storage.chatMeta.get(chatId)?.spawnerName === undefined
         ? {name: "Deployment admin", one: "the admin connection", held: "the Admin API"}
         : undefined;
     if (platform) {
@@ -13747,6 +13759,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (msg.state !== "pending") {
       throw new Error(`Connection request is not pending: ${requestId}`);
     }
+    this.impl.assertAdminConnectionAllowed(msg.chatId, result.gatekeeperId);
     if (!this.impl.storage.activeAgents.get(msg.chatId)) {
       // Main discarded the original authority of paused turns. Adopt the explicit approver,
       // matching its old behavior; new pauses already retain their original execution row.
