@@ -20,7 +20,7 @@ import {
   HierarchicalList,
   type HierarchicalListDropDestination,
   type HierarchicalListItem,
-} from "@gadgets/ui/hierarchical-list";
+} from "../HierarchicalList";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   ContextCollectionMetadata,

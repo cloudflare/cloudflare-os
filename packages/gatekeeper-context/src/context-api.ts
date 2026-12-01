@@ -9,7 +9,7 @@ import {
   ContextApi, ContextCollectionContent, ContextCollectionMetadata, ContextCollectionPermissions,
   ContextCollectionRole, ContextCollectionSharing, ContextCollectionVisibility,
   ContextDocument, ContextDocumentSummary, ContextGitTokenCreateResult, ContextGitTokenList,
-  DEFAULT_GIT_BRANCH, EnabledCollectionInfo,
+  ContextSkillCollection, DEFAULT_GIT_BRANCH, EnabledCollectionInfo, VENDOR_ID,
 } from "./context-types.js";
 import type { ContextCollectionDurableObject } from "./context-collection.js";
 import type { UserLibraryDurableObject } from "./user-library.js";
@@ -17,9 +17,36 @@ import type { LibraryRegistryDurableObject } from "./registry-do.js";
 import type { ContextVerifierApi } from "./context-observers.js";
 import { canReadCollection, collectionPermissions } from "./collection-access.js";
 import { metadataToSummary } from "./collection-kv.js";
+import { MAX_COLLECTION_FANOUT, mapWithConcurrency } from "./concurrency.js";
 import { domainName } from "./domain.js";
+import { obsContext } from "./observability.js";
 
 const NOT_FOUND = "Collection not found or you don't have access.";
+
+// The most of a skill's files a move sends in one Durable Object call, well under the 32 MiB a
+// call can carry; a file is at most MAX_DOCUMENT_BODY_BYTES, so each fits in one.
+const SKILL_MOVE_CHUNK_BYTES = 8 * 1024 * 1024;
+
+// `files` in order, a run at a time of at most `budget` bytes in all, but for a larger file alone.
+function chunksOf<T extends { size: number }>(files: T[], budget: number): T[][] {
+  let chunks: T[][] = [];
+  let bytes = 0;
+  for (let file of files) {
+    let last = chunks.at(-1);
+    if (last && bytes + file.size <= budget) {
+      last.push(file);
+      bytes += file.size;
+    } else {
+      chunks.push([file]);
+      bytes = file.size;
+    }
+  }
+  return chunks;
+}
+
+const logger = obsContext.createLogger({
+  component: "gatekeeper.context", vendorId: VENDOR_ID,
+});
 
 @validateRpc()
 export class ContextApiImpl extends RpcTarget implements ContextApi {
@@ -234,6 +261,32 @@ export class ContextApiImpl extends RpcTarget implements ContextApi {
     await this.#collection(collectionId).moveContextSkill(manifestPath, directoryPath);
   }
 
+  async moveContextSkillToCollection(
+    fromCollectionId: string,
+    manifestPath: string,
+    toCollectionId: string,
+    directoryPath: string,
+  ): Promise<string> {
+    if (fromCollectionId === toCollectionId) {
+      throw new Error("A skill is moved within its collection with moveContextSkill().");
+    }
+    // Each step checks the caller's grant where it reads or writes, as one may be revoked mid-move.
+    let source = this.#collection(fromCollectionId);
+    let destination = this.#collection(toCollectionId);
+    let skill = await source.exportContextSkill(this.accountId, this.isAdmin, manifestPath);
+    // The files are sent a few at a time, as all of them could be more than one call can carry, and
+    // the destination lists none of them until it has every one.
+    let importId = crypto.randomUUID();
+    for (let files of chunksOf(skill.files, SKILL_MOVE_CHUNK_BYTES)) {
+      let records = await source.readContextSkillFiles(this.accountId, this.isAdmin, manifestPath, files);
+      await destination.stageContextSkillImport(this.accountId, this.isAdmin, importId, records);
+    }
+    let movedPath = await destination.commitContextSkillImport(
+      this.accountId, this.isAdmin, importId, directoryPath, skill.name, skill.files.map(file => file.path));
+    await source.deleteMovedContextSkill(this.accountId, this.isAdmin, manifestPath, skill.files);
+    return movedPath;
+  }
+
   async renameContextSkill(
     collectionId: string,
     manifestPath: string,
@@ -247,6 +300,32 @@ export class ContextApiImpl extends RpcTarget implements ContextApi {
 
   async listEnabledContextCollections(): Promise<EnabledCollectionInfo[]> {
     return this.#userLib().listLibrary(this.domain, this.accountId);
+  }
+
+  async listSkillCollections(): Promise<ContextSkillCollection[]> {
+    let entries = await this.listEnabledContextCollections();
+    let listed = await mapWithConcurrency(entries, MAX_COLLECTION_FANOUT, async (entry) => {
+      let listing;
+      try {
+        listing = await this.#collection(entry.id).getSkillListing(this.accountId, this.isAdmin);
+      } catch (err) {
+        logger.warn("failed to list a library collection's skills", {
+          event: "library.collection.skills.list.failed", collectionId: entry.id, error: err,
+        });
+        return null;
+      }
+      if (!listing) return null;
+      let { summary, ...contents } = listing;
+      return {
+        ...entry,
+        title: summary.title,
+        description: summary.description,
+        icon: summary.icon,
+        lastUpdated: summary.lastUpdated,
+        ...contents,
+      } satisfies ContextSkillCollection;
+    });
+    return listed.filter(collection => collection !== null);
   }
 
   async getContextCollectionPermissions(collectionId: string): Promise<ContextCollectionPermissions> {

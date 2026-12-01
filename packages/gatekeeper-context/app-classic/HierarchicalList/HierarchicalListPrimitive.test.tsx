@@ -1092,7 +1092,7 @@ describe("HierarchicalListPrimitive", () => {
   });
 
   it("clears drag state when the source becomes non-draggable", () => {
-    const onMove = vi.fn();
+    const onMove = vi.fn<(item: HierarchicalListItem, destination: HierarchicalListDropDestination) => void>();
     const renderList = (draggable: boolean) => (
       <HierarchicalListPrimitive
         items={[{ id: "source", name: "Source", draggable }]}
@@ -1105,7 +1105,7 @@ describe("HierarchicalListPrimitive", () => {
     const row = container!.querySelector("button")!;
     const dragStart = new MouseEvent("dragstart", { bubbles: true, cancelable: true });
     Object.defineProperty(dragStart, "dataTransfer", {
-      value: { effectAllowed: "none", setData: vi.fn() },
+      value: { effectAllowed: "none", setData: vi.fn<(format: string, data: string) => void>() },
     });
 
     act(() => row.dispatchEvent(dragStart));

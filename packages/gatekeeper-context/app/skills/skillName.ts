@@ -19,8 +19,9 @@ export const sanitizeSkillTitle = (title: string): string => title
 export const skillNameFromTitle = (title: string): string => sanitizeSkillTitle(title)
   .trim()
   .toLowerCase()
-  .replace(/[^a-z0-9]+/g, "-")
-  .replace(/^-+|-+$/g, "");
+  .split(/[^a-z0-9]+/)
+  .filter(Boolean)
+  .join("-");
 
 /** Whether a string satisfies the Agent Skills name-field constraints. */
 export const isValidSkillName = (name: string): boolean =>
