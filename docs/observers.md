@@ -1107,11 +1107,13 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
     them; the title, role and revisions are read then, but the baselines never again.
   - *Unread fanout.* Each chat fanout batch, for heads, previews and notifications.
 
-  Other handoffs are ungated. Hooks and per-gadget attention counts carry no agent-written text,
-  so they go to "build" collaborators on their role alone. A deletion notice carries no chat
-  state, and a session command (marking a chat read or unread, setting its notifications) is
-  authorized by the caller's live session, which every read checks. Title, role, outputs and
-  removals need only current effective access, and outputs stay outside observer admission.
+  Hooks are handed over the same way: a hook's title and description are free text an agent may
+  have written from a protected read (see below). Other handoffs are ungated. Per-gadget
+  attention counts carry no agent-written text, so they go to "build" collaborators on their role
+  alone. A deletion notice carries no chat state, and a session command (marking a chat read or
+  unread, setting its notifications) is authorized by the caller's live session, which every read
+  checks. Title, role, outputs and removals need only current effective access, and outputs stay
+  outside observer admission.
 
   `mayReadChatState()` admits a "build" collaborator only once every in-scope connection's chosen
   account is verified against every requirement recorded through R, by its watermark:

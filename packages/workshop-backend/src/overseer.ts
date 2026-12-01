@@ -2092,16 +2092,9 @@ class OverseerImpl implements AgentHooks {
   // What a chat waits on (see ChatTimelineHead.waiting): an action of its own while one is pending,
   // asking by that action's title if any is one; otherwise, while its agent is stopped, the
   // request its decision wait is pending on, unless `requests` is false (just past a decision
-  // boundary, which ends that wait). `pending` is the chat's own pending actions (see
-  // #pendingByChat()). Scans the chat: run only when its state changes.
-  #chatWaiting(meta: AiChatMetadata, requests: boolean, pending: ActionRecord[]): ChatTimelineHead["waiting"] {
-    let approval: ChatTimelineHead["waiting"];
-    for (let record of pending) {
-      if (record.type === "action") {
-        return {kind: "approval", ask: {type: "action", title: record.description.title.slice(0, 240)}};
-      }
-      approval = {kind: "approval"};
-    }
+  // boundary, which ends that wait). `approval` is what its own pending actions ask (see
+  // #approvalsByChat()). Scans the chat: run only when its state changes.
+  #chatWaiting(meta: AiChatMetadata, requests: boolean, approval: ChatTimelineHead["waiting"]): ChatTimelineHead["waiting"] {
     if (approval || meta.activeAgent || !requests) return approval;
     let request = this.#decisionWait(meta.id)?.request;
     let ask: WaitingAsk | undefined = request?.type === "connectionRequest"
@@ -2128,15 +2121,18 @@ class OverseerImpl implements AgentHooks {
     this.markChatDirty(chatId, undefined, undefined, undefined, true);
   }
 
-  // Each chat's pending actions, not a hook's, read in one pass over the workspace's backlog,
-  // leaving out those nobody can decide (see #undecidable()).
-  #pendingByChat(): Map<number, ActionRecord[]> {
-    let byChat = new Map<number, ActionRecord[]>();
+  // What the pending actions of each of `chatIds`, not a hook's, ask (see #chatWaiting()), read in
+  // one pass over the workspace's backlog, leaving out those nobody can decide (see
+  // #undecidable()). Keeps no record: the backlog's descriptions may be large.
+  #approvalsByChat(chatIds: ReadonlySet<number>): Map<number, ChatTimelineHead["waiting"]> {
+    let byChat = new Map<number, ChatTimelineHead["waiting"]>();
     for (let record of this.storage.actions.byHistoryFilter.get("pending")) {
-      if (record.caller.from === "hook" || record.caller.chatId === undefined || this.#undecidable(record)) continue;
-      let list = byChat.get(record.caller.chatId);
-      if (list) list.push(record);
-      else byChat.set(record.caller.chatId, [record]);
+      let chatId = record.caller.from === "hook" ? undefined : record.caller.chatId;
+      if (chatId === undefined || !chatIds.has(chatId) || byChat.get(chatId)?.ask ||
+          this.#undecidable(record)) continue;
+      byChat.set(chatId, record.type === "action"
+        ? {kind: "approval", ask: {type: "action", title: record.description.title.slice(0, 240)}}
+        : {kind: "approval"});
     }
     return byChat;
   }
@@ -2145,12 +2141,12 @@ class OverseerImpl implements AgentHooks {
   #recordWaiting(): void {
     let stale = [...this.#waitingStale];
     this.#waitingStale.clear();
-    let pending = this.#pendingByChat();
+    let approvals = this.#approvalsByChat(new Set(stale.map(([chatId]) => chatId)));
     for (let [chatId, requests] of stale) {
       let meta = this.storage.chatMeta.get(chatId);
       let counter = this.storage.nextChatSequences.get(chatId);
       if (!meta || !counter) continue;
-      let waiting = this.#chatWaiting(meta, requests, pending.get(chatId) ?? []);
+      let waiting = this.#chatWaiting(meta, requests, approvals.get(chatId));
       if (JSON.stringify(waiting) === JSON.stringify(counter.waiting)) continue;
       let {waiting: _old, ...rest} = counter;
       this.storage.nextChatSequences.put(waiting ? {...rest, waiting} : rest);
@@ -7898,12 +7894,14 @@ class OverseerImpl implements AgentHooks {
 
   // --- Workspace attention and hooks ---------------------------------------------------
   //
-  // The actions waiting here, by gadget, and the hooks bound here (see WorkspaceSummary), mirrored
-  // into the User DO of the owner and of every "build" collaborator, as part of the workspace
-  // listing, so that their sidebar, Library and Automations page need open no workspace (see
-  // AuthenticatedApi.subscribeToWorkspaceSummaries()). Neither carries agent-written text, so they
-  // go out on the role alone, with no check of background reads. Recipients drop both themselves
-  // when their listing goes or narrows to "use". Which chats work or wait is on their heads.
+  // The actions waiting here, by gadget (see WorkspaceSummary), and the hooks bound here (see
+  // WorkspaceHooks), mirrored into the User DO of the owner and of every "build" collaborator, as
+  // part of the workspace listing, so that their sidebar, Library and Automations page need open
+  // no workspace (see AuthenticatedApi.subscribeToWorkspaceSummaries() and
+  // subscribeToWorkspaceHooks()). The attention carries no agent-written text, so it goes out on
+  // the role alone; a hook's title and description may, so a collaborator is sent hooks only as
+  // chat state is (see mayReadChatState()). Recipients drop both themselves when their listing
+  // goes or narrows to "use". Which chats work or wait is on their heads.
 
   // An action becoming pending or no longer pending changes the attention, as does removing what
   // it is counted for or through (a gadget, a run, a connection); a hook bound, changed
