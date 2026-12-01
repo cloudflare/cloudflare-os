@@ -27,7 +27,7 @@
     "diff": "catalog:",
     "diff3": "0.0.3",
     "entities": "^8.1.0",
-    "es-module-lexer": "3.0.5",
+    "es-module-lexer": "3.0.4",
     "jose": "^6.2.18",
     "typebox": "1.4.7",
     "yjs": "^13.6.33",
