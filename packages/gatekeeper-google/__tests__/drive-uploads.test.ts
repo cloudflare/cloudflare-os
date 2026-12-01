@@ -1257,7 +1257,7 @@ describe("Drive upload scope at the request that makes the file", () => {
     ["made it", () => new Response(JSON.stringify({ id: "N1" })), null],
     ["will not say", () => new Response("{}", { status: 403 }), UNCONFIRMED_CONVERTED],
   ] as const)("proves nothing again once Drive holds every byte of an upload, and asks whether it %s", async (_, probe, outcome) => {
-    let { api, attempts, journal, nodes, submit, apply, converted } = harness(AT_A);
+    let { api, journal, nodes, submit, apply, converted } = harness(AT_A);
     nodes.A = folder("A", "root");
     let requests = throughDrive(api, (method, range) => {
       if (range === "bytes 0-3/4") {
