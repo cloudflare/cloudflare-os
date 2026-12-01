@@ -73,11 +73,6 @@ import styles from "./ChatComposer.module.css";
 // joiner keeps the two spaces (and the title) on one line, since the logo must not wrap away from
 // what it labels.
 const CAPSULE_LOGO_SLOT = "\u2003\u2060\u00a0";
-// How often, and how far apart, an unattached connection's removal is tried by its id: a restart
-// that making it scheduled ends the session it was made in, and the composer is handed the
-// replacement session once the workspace reopens.
-const REMOVAL_ATTEMPTS = 5;
-const REMOVAL_RETRY_MS = 2000;
 
 function firstAccountIndex(items: readonly SelectableItem[]): number {
   const index = items.findIndex((item) => item.type === "account");
@@ -281,9 +276,6 @@ export const ChatComposer = ({
   // Keep inputValue in a ref so handleCursorChange can read it without re-binding.
   const inputValueRef = useRef(inputValue);
   inputValueRef.current = inputValue;
-  // Read when a removal is tried, so a retry goes through the session the composer now has.
-  const getOverseerRef = useRef(getOverseer);
-  getOverseerRef.current = getOverseer;
   const {
     activeUrl,
     attachCreated,
@@ -298,18 +290,6 @@ export const ChatComposer = ({
     scanAt: scanForResourceUrl,
   } = useComposerResources({
     createCapsuleGatekeeper,
-    removeConnection: async (id) => {
-      for (let attempt = 1; ; attempt++) {
-        try {
-          using connection = (await getOverseerRef.current()).getGatekeeperById(id);
-          await connection.remove();
-          return;
-        } catch (error) {
-          if (attempt === REMOVAL_ATTEMPTS) throw error;
-          await new Promise((resolve) => setTimeout(resolve, REMOVAL_RETRY_MS));
-        }
-      }
-    },
     getDocumentSnapshot,
     commitDocumentEdit,
     capsuleTokenText: (description, vendorId) =>

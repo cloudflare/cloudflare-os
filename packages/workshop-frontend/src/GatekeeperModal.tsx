@@ -768,11 +768,13 @@ export default function GatekeeperModal({
   // connection collaborators are verified against restarts the workspace about 100 ms after it
   // commits whenever a "build" collaborator is live, and a separate round trip from a distant
   // client arrives after that.
-  const handOff = async (created: RpcPromise<GatekeeperClient<any>>) => {
+  // `spec`, when the entry chosen already says it (a built-in), is handed on without asking.
+  const handOff = async (created: RpcPromise<GatekeeperClient<any>>, spec?: GatekeeperCreationSpec) => {
     const id = pulled(async () => await created.getId())
     const connection: CreatedConnection = {
       description: pulled(async () => await created.describe()),
-      creationSpec: pulled(async (): Promise<GatekeeperCreationSpec> => await created.getCreationSpec()),
+      creationSpec: spec ? Promise.resolve(spec)
+        : pulled(async (): Promise<GatekeeperCreationSpec> => await created.getCreationSpec()),
     }
     const gatekeeper = await created
     try {
@@ -832,7 +834,7 @@ export default function GatekeeperModal({
     setCreating(true)
     try {
       const overseer = await getOverseer()
-      await handOff(overseer.newAdminGatekeeper(connectionRequestId))
+      await handOff(overseer.newAdminGatekeeper(connectionRequestId), { type: 'admin' })
     } catch (err) {
       console.error('Failed to create the admin connection:', err)
       toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to add the admin connection', variant: 'error' })

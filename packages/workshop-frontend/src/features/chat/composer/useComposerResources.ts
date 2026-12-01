@@ -69,12 +69,6 @@ type UseComposerResourcesOptions = {
    * the attach modal on that URL, whose capsule then replaces it.
    */
   onError: (title: string, description?: string, configure?: () => void) => void;
-  /**
-   * Removes connection `id`, made in the attach modal but not attached, by its id through the
-   * current session: the one it was made in may have been ended by the restart making it can
-   * schedule.
-   */
-  removeConnection: (id: WorkpieceId) => Promise<void>;
 };
 
 const currentResourceUrl = (
@@ -143,7 +137,6 @@ export const useComposerResources = ({
   onConnectionCreated,
   onSelectionRequest,
   onError,
-  removeConnection,
 }: UseComposerResourcesOptions) => {
   const [activeUrl, setActiveUrl] = useState<ActiveResourceUrl | null>(null);
   const [attachModal, setAttachModal] = useState<{
@@ -350,14 +343,7 @@ export const useComposerResources = ({
       if (attachTargetRef.current !== target) return;
       throw error;
     } finally {
-      if (!inserted) {
-        // Through the session it was made in while that lasts, else by its id.
-        await gatekeeper.remove()
-          .catch(() => removeConnection(gatekeeperId))
-          .catch((error: unknown) => {
-            console.error("Failed to remove unused resource connection:", error);
-          });
-      }
+      if (!inserted) await removeUnusedGatekeeper(gatekeeper);
       gatekeeper[Symbol.dispose]();
     }
   };

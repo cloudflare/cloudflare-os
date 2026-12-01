@@ -518,7 +518,8 @@ describe('GatekeeperModal admin connection', () => {
       Object.assign(Promise.resolve(gatekeeper), {
         getId: () => Promise.resolve(7),
         describe: () => Promise.resolve(description),
-        getCreationSpec: () => Promise.resolve({ type: 'admin' }),
+        // Read nowhere: the entry chosen says what it is.
+        getCreationSpec: () => Promise.reject(new Error('interrupted by the restart')),
       }))
     const onCreated = vi.fn<(gk: unknown, id: number, created: unknown) => Promise<void>>(
       () => Promise.resolve())
@@ -540,7 +541,7 @@ describe('GatekeeperModal admin connection', () => {
     await act(async () => create.click())
 
     expect(newAdminGatekeeper).toHaveBeenCalledTimes(1)
-    // What it is comes with the creation, before any restart it schedules.
+    // What it is comes with the creation, before any restart it schedules, its kind from the entry.
     expect(onCreated).toHaveBeenCalledWith(gatekeeper, 7, expect.anything())
     const created = onCreated.mock.calls[0]![2] as CreatedConnection
     expect(await created.description).toEqual(description)

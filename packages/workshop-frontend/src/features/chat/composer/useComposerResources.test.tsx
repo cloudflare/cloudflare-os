@@ -102,7 +102,6 @@ describe("useComposerResources", () => {
     ) => void>();
     const onConnectionCreated = vi.fn<() => void>();
     const onError = vi.fn<(title: string, description?: string, configure?: () => void) => void>();
-    const removeConnection = vi.fn<(id: number) => Promise<void>>(async () => {});
     let controls: {
       draft: ReturnType<typeof useComposerDraft>;
       resources: ReturnType<typeof useComposerResources>;
@@ -120,7 +119,6 @@ describe("useComposerResources", () => {
         onConnectionCreated,
         onSelectionRequest,
         onError,
-        removeConnection,
       });
       controls = { draft, resources };
       return null;
@@ -133,7 +131,6 @@ describe("useComposerResources", () => {
       onConnectionCreated,
       onError,
       onSelectionRequest,
-      removeConnection,
     };
   };
 
@@ -353,24 +350,9 @@ describe("useComposerResources", () => {
 
     expect(harness.controls.draft.document.text).toBe("[icon]Document notes Plan ");
     expect(harness.controls.draft.document.capsules).toHaveLength(1);
-    expect(harness.removeConnection).not.toHaveBeenCalled();
+    expect(gatekeeper.remove).not.toHaveBeenCalled();
     expect(gatekeeper.dispose).toHaveBeenCalledOnce();
     expect(harness.onConnectionCreated).toHaveBeenCalledOnce();
-    expect(harness.onError).not.toHaveBeenCalled();
-  });
-
-  it("removes the connection by its id through the current session once the one it was made in has ended", async () => {
-    const gatekeeper = createdGatekeeper();
-    gatekeeper.remove.mockRejectedValue(new Error("RPC session was shut down"));
-    const harness = await renderHarness(async () => null);
-    act(() => harness.controls.resources.openAttachModal(0));
-    act(() => harness.controls.resources.closeAttachModal());
-    await act(async () => attach(harness, gatekeeper.stub));
-
-    expect(gatekeeper.dispose).toHaveBeenCalledOnce();
-    expect(gatekeeper.remove).toHaveBeenCalledOnce();
-    expect(harness.removeConnection).toHaveBeenCalledWith(7);
-    expect(harness.onConnectionCreated).not.toHaveBeenCalled();
     expect(harness.onError).not.toHaveBeenCalled();
   });
 
@@ -529,7 +511,6 @@ describe("useComposerResources", () => {
 
     expect(harness.controls.draft.document).toEqual(emptyDocument("See nothing"));
     expect(gatekeeper.remove).toHaveBeenCalledOnce();
-    expect(harness.removeConnection).not.toHaveBeenCalled();
     expect(gatekeeper.dispose).toHaveBeenCalledOnce();
     expect(harness.onConnectionCreated).not.toHaveBeenCalled();
     expect(harness.onError).toHaveBeenLastCalledWith(
