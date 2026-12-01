@@ -515,10 +515,15 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         getOverseer={() => overseer}
         spawnerEnvCandidates={spawnerEnvCandidates}
         ownsWorkspace={ownsWorkspace}
-        onCreated={async (gk, gatekeeperId) => {
+        onCreated={async (gk, gatekeeperId, created) => {
           gk[Symbol.dispose]()
+          // The admin connection is bound to the gadget itself, not as a draft of the open chat:
+          // it is workspace-wide from its creation (only deployment admins can then open the
+          // workspace), and discarding a draft would leave it with no row to delete it from.
+          const kind = await created.creationSpec.then(spec => spec.type, () => undefined)
+          const bindChatId = kind === 'admin' ? undefined : chatId
           try {
-            await bindConnection(gatekeeperId, chatId)
+            await bindConnection(gatekeeperId, bindChatId)
           } catch (err) {
             // Only the refusal and the browser losing its session are cured by the replacement
             // session. A flagged reset can come from downstream (the vendor's describe()) over a
@@ -526,7 +531,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
             const pendingRestart = getGatekeeperErrorCode(err) === GATEKEEPER_ERROR_CODES.pendingRestart
             if (!pendingRestart && classifyRpcError(err) !== 'connection') throw err
             console.debug('Binding the new connection once the session is replaced:', err)
-            pendingBind.current = { gatekeeperId, chatId }
+            pendingBind.current = { gatekeeperId, chatId: bindChatId }
           }
         }}
       />

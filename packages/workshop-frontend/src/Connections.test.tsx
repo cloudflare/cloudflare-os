@@ -181,6 +181,19 @@ it.each([
   expect(onConnectionsChange).toHaveBeenCalledOnce()
 })
 
+it('binds the admin connection to the gadget itself, not as a draft of the open chat', async () => {
+  const gadget = gadgetStub(async () => 'ADMIN')
+  const { overseer } = workspace()
+  await renderConnections(overseer, { gadget, chatId: 1 })
+
+  const admin = { ...CREATED, creationSpec: Promise.resolve({ type: 'admin' as const }) }
+  await act(() => modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9, admin))
+  expect(gadget.bindWithSuggestedName).toHaveBeenLastCalledWith(9, undefined)
+
+  await act(() => modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 10, CREATED))
+  expect(gadget.bindWithSuggestedName).toHaveBeenLastCalledWith(10, 1)
+})
+
 it.each([
   ['a missing chat', new Error('No such chat: 1')],
   // Reset downstream of a healthy session (the vendor's describe()): no reconnect follows.
