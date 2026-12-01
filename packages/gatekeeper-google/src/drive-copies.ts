@@ -636,7 +636,8 @@ function describeCopy(
   }
   if (payload.format !== undefined) {
     builder.prose(`The copy is the file exported to ${payload.format}: Google's own conversion ` +
-      "of the file as it is when this is approved.");
+      "of the file as it is when this is approved. What it keeps depends on the format: a Word " +
+      "export, for example, can include comments and suggested edits as tracked changes.");
   }
   // No other account can see that folder, so the card names it in words of its own.
   if (payload.toMyDrive) {

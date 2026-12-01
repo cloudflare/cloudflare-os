@@ -4484,7 +4484,8 @@ describe("uploads", () => {
     let refused = await drive.call("readFile", "copy-1");
     expect(refused.error).toBe(
       "That file is an exported copy still waiting for approval: Google exports the file only " +
-      'when the copy is approved. Read the export of the file as it is now with exportFile("doc-1", "pdf").');
+      'when the copy is approved. Read the export of the file as it is now with exportFile("doc-1", "pdf") ' +
+      "from a session that reaches that file, or wait for the copy to be approved.");
     expect(refused.reports).toEqual([READ("drive/file/doc-1", "drive/folder/elsewhere")]);
     expect(provider.calls()).not.toContain("GET /drive/v3/files/doc-1/export");
 

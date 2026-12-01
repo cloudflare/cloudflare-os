@@ -385,8 +385,11 @@ export interface GoogleDriveSession
    * only once the copy is made.
    *
    * The copy takes the sharing of the folder it goes into: everyone with access to that folder can
-   * open it. It holds the file's content only: none of its comments, and none of a Google Docs,
-   * Sheets or Slides file's suggested edits, are copied.
+   * open it. A copy made without `convertTo`, or converted to a {@link DriveNativeType}, holds the
+   * file's content only: none of its comments, and none of a Google Docs, Sheets or Slides file's
+   * suggested edits, are copied. An export holds what Google puts in that format, so what it
+   * keeps depends on the format: a Word export, for example, can include comments and suggested
+   * edits as tracked changes.
    *
    * The copy is made once the user approves it. A copy of any file but a Google Docs, Sheets or
    * Slides one made without `convertTo`, and an export of one to a {@link DriveExportFormat}, has
@@ -425,10 +428,11 @@ export interface GoogleDriveSession
    * this fails until some are decided. With `convertTo`, it also fails past the size Google
    * converts into that type.
    *
-   * Fails when a file named `name` is already in the folder, unless `overwrite: true` is passed to
-   * replace that file's content; choose another name otherwise. Fails whatever `overwrite` is when
-   * a copy or an upload of that name is waiting to go into the folder. An upload also fails when
-   * it is approved if a file of that name has appeared in the folder since.
+   * Fails when a file of the upload's name, `name` or with `convertTo` that name without its
+   * extension, is already in the folder, unless `overwrite: true` is passed to replace that file's
+   * content; choose another name otherwise. Fails whatever `overwrite` is when a copy or an upload
+   * of that name is waiting to go into the folder. An upload also fails when it is approved if a
+   * file of that name has appeared in the folder since.
    *
    * A new file takes the sharing of the folder it goes into: everyone with access to that folder
    * can open it.

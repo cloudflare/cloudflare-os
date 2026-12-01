@@ -2899,7 +2899,8 @@ function editsWaiting(
 function exportCopyWaiting(sourceId: string, format: DriveExportFormat): string {
   return "That file is an exported copy still waiting for approval: Google exports the file only " +
     "when the copy is approved. Read the export of the file as it is now with " +
-    `exportFile(${JSON.stringify(sourceId)}, ${JSON.stringify(format)}).`;
+    `exportFile(${JSON.stringify(sourceId)}, ${JSON.stringify(format)}) from a session that ` +
+    "reaches that file, or wait for the copy to be approved.";
 }
 
 /** What a copy's or an upload's payload says of the folder it goes into, as its scope check found it. */

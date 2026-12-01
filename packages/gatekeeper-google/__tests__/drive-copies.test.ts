@@ -310,12 +310,13 @@ describe("Drive copy verdict and approval card", () => {
     ]);
   });
 
-  it("says an exported copy is Google's export of the file as it is when approved", async () => {
+  it("says an exported copy is Google's export of the file as it is when approved, markup included", async () => {
     let card = await harness().card("exportCopy", exportIntoB());
     expect(card.description.split("\n\n")).toEqual([
       "Copy Google Drive file `F` into folder `B`, as the connected account.",
       "The copy is the file exported to pdf: Google's own conversion of the file as it is when " +
-        "this is approved.",
+        "this is approved. What it keeps depends on the format: a Word export, for example, can " +
+        "include comments and suggested edits as tracked changes.",
       TAKES_SHARING,
     ]);
     expect(card.fields).toEqual([
