@@ -450,6 +450,26 @@ describe("Drive copy sends", () => {
     expect(found.attempts.has(again)).toBe(true);
   });
 
+  // A claim the failure's record never replaced is handed back as undecided by the next approval
+  // (GoogleDriveGatekeeper's #adoptOrphanedClaim()), so the marker must still say a copy was made.
+  it("looks again for a native copy of another type whose failure was not recorded, sending nothing more", async () => {
+    let { api, journal, submit, apply } = harness();
+    api.copyFile.mockResolvedValueOnce({ id: "N1", mimeType: DOCX });
+    api.findCopy.mockResolvedValue({ id: "N1", mimeType: DOCX });
+    let id = await submit("copyNative", nativeIntoB());
+    let markFailed = vi.spyOn(journal, "markFailed").mockImplementationOnce(() => {
+      throw new Error("storage write failed");
+    });
+    expect(await apply(id)).toBe("storage write failed");
+    markFailed.mockRestore();
+    expect(journal.get(id)?.state).toBe("claimed");
+
+    journal.restorePending(id);
+    expect(await apply(id)).toBe(DIFFERENT_TYPE);
+    expect(api.findCopy).toHaveBeenCalledTimes(1);
+    expect(api.copyFile).toHaveBeenCalledTimes(1);
+  });
+
   it("gives up on a native copy's send at Drive's write deadline, then looks for it rather than sending again", async () => {
     let { api, attempts, journal, submit, apply } = harness();
     let { timeout, pass } = deadlines();
