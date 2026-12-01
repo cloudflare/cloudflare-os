@@ -40,7 +40,7 @@ import type {
 } from "./configurator/drive-configurator-types";
 import type { CreationLocationConfiguratorRpc, CreationPurpose } from "./configurator/creation-location-configurator-types";
 import {
-  BIGQUERY_HOST, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GOOGLE_CHAT_RESOURCE, GROUP_MAIL_GRANT,
+  BIGQUERY_HOST, type ChatStartGrant, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GROUP_MAIL_GRANT,
   OFFICE_IMPORT_GRANT, parseResourceUrl, SHARED_DRIVES_GRANT, type ResourceTarget,
 } from "./resources";
 
@@ -52,6 +52,7 @@ type ConfiguratorTokenGetter = (opts?: AccessTokenRequest) => Promise<GoogleAcce
 
 const googleTokenGetters = new WeakMap<object, ConfiguratorTokenGetter>();
 const grantChecks = new WeakMap<object, (grant: string) => Promise<boolean>>();
+const chatStartGrants = new WeakMap<object, () => Promise<ChatStartGrant>>();
 /** Whether the deployment a Drive picker was opened on offers read and write Drive connections. */
 const writeOffers = new WeakMap<object, boolean>();
 /** What a creation location picker was opened for (see GatekeeperUser.startCreationConfigurator()). */
@@ -557,14 +558,15 @@ export class BigQueryConfiguratorUI extends RpcTarget implements BigQueryConfigu
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class ChatAccountConfiguratorUI extends RpcTarget implements ChatAccountConfiguratorRpc {
-  /** `holds` says whether the account holds a grant, asked afresh: one can arrive while the dialog is open. */
-  constructor(holds: (grant: string) => Promise<boolean>) {
+  /** `startGrant` reads the account's grant afresh: one can arrive while the dialog is open. */
+  constructor(startGrant: () => Promise<ChatStartGrant>) {
     super();
-    grantChecks.set(this, holds);
+    chatStartGrants.set(this, startGrant);
   }
 
   async canStartConversations(): Promise<boolean> {
-    return grantChecks.get(this)!(GOOGLE_CHAT_RESOURCE.urlPattern);
+    const grant = await chatStartGrants.get(this)!();
+    return grant.start && grant.byEmail;
   }
 }
 

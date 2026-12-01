@@ -402,6 +402,9 @@ function chatHarness(
     setToken: (token: string) => runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
       state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
     }),
+    /** Record what the account consented to, as a later consent would. */
+    setGrantedScopes: (scopes: string[]) => runInDurableObject(userObject,
+      (_instance: unknown, state: DurableObjectState) => { state.storage.kv.put("grantedScopes", scopes); }),
     session: () => ready.then(() => hook.openChatSession(facetName, id, props, queueId)),
     account: () => ready.then(() => hook.openChatAccountSession(facetName, id, props, queueId)),
     thread: () => ready.then(() => hook.openChatThreadSession(facetName, id, props, queueId)),
@@ -1754,9 +1757,11 @@ describe("Starting Google Chat conversations", () => {
     }
     return {backend, chat: chatHarness(backend, () => ({sub: "100", name: "Ada"}), "account", grantedScopes)};
   };
+  /** The account resource's scopes, less any ending in `without`. */
+  const chatScopesWithout = (...without: string[]) => resourceUrlPatternsToOAuthScopes([GOOGLE_CHAT_RESOURCE.urlPattern])
+    .filter(scope => !without.some(suffix => scope.endsWith(suffix)));
   /** The account resource's scopes before starting conversations needed more. */
-  const SCOPES_BEFORE_STARTS = resourceUrlPatternsToOAuthScopes([GOOGLE_CHAT_RESOURCE.urlPattern])
-    .filter(scope => !scope.endsWith("/chat.spaces.create") && !scope.endsWith("/directory.readonly"));
+  const SCOPES_BEFORE_STARTS = chatScopesWithout("/chat.spaces.create", "/directory.readonly");
 
   it("searches only the organization's directory, recording each page it returns", async () => {
     const {chat} = accountChat();
@@ -1916,20 +1921,46 @@ describe("Starting Google Chat conversations", () => {
     expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi"]);
   });
 
+  it("starts a conversation without the unread search's scope", async () => {
+    const {backend, chat} = accountChat({grantedScopes: chatScopesWithout("/chat.users.readstate.readonly")});
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([BOB.email], "hello")).message;
+    await chat.applyAction(1);
+    expect(backend.state.setups).toMatchObject([{spaceType: "DIRECT_MESSAGE"}]);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hello"]);
+  });
+
+  // Only an email address is looked up in the directory.
+  it("starts a conversation by user ID without the directory's scope, but not by email address", async () => {
+    const {backend, chat} = accountChat({grantedScopes: chatScopesWithout("/directory.readonly")});
+    using account = await chat.account();
+    await expect(Promise.resolve(account.sendDirectMessage([BOB.email], "hi")))
+      .rejects.toThrow(/isn't allowed to look people up by email address.*users\/\{id\} ID still works.*requestConnection/);
+    using _message = (await account.sendDirectMessage(["users/200"], "hello")).message;
+    await chat.applyAction(1);
+    expect(backend.state.setups).toMatchObject([{spaceType: "DIRECT_MESSAGE", members: ["users/200"]}]);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hello"]);
+  });
+
   it.each([
-    ["it lacks the scope", {reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"},
+    // The grant was recorded in full, so the dialog requestConnection opens would find nothing to ask for.
+    ["its token lacks a scope its grant records", {reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}, undefined,
+      /token lacks a scope .*ACCESS_TOKEN_SCOPE_INSUFFICIENT.*won't help.*reconnect the Google account in Workshop/],
+    ["its grant no longer has the scope", {reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}, SCOPES_BEFORE_STARTS,
       /isn't allowed to start conversations .*ACCESS_TOKEN_SCOPE_INSUFFICIENT.*requestConnection.*deny this message/],
-    ["a policy stops it", {}, /refused to create this conversation .*http=403 PERMISSION_DENIED.*Workspace policy/],
-  ])("explains a new conversation Google refuses to create because %s", async (_case, refusal, error) => {
+    ["a policy stops it", {}, undefined, /refused to create this conversation .*http=403 PERMISSION_DENIED.*Workspace policy/],
+  ])("explains a new conversation Google refuses to create because %s", async (_case, refusal, recorded, error) => {
     const {backend, chat} = accountChat();
     using account = await chat.account();
     using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
     backend.state.setupRefusal = refusal;
+    if (recorded) await chat.setGrantedScopes(recorded);
     await expect(chat.applyAction(1)).rejects.toThrow(error);
     expect(backend.state.creates).toEqual([]);
     await chat.rejectAction(1);
     // Once Google allows it, the same people's conversation is set up afresh.
     backend.state.setupRefusal = undefined;
+    if (recorded) await chat.setGrantedScopes(chatScopesWithout());
     using _again = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
     await chat.applyAction(2);
     expect(backend.state.setups).toHaveLength(1);

@@ -61,7 +61,7 @@ import type { ChatMessageRaw } from "./chat-api";
 import type { ChatHookDelivery, ChatHookParams, ChatMessageHookTarget } from "./chat-hooks";
 import { chatHooksConfigured, type PushHooksEnv } from "./pubsub-push";
 import { getGoogleAccountProfile } from "./google-api";
-import { GOOGLE_CHAT_RESOURCE } from "./resources";
+import { GOOGLE_CHAT_RESOURCE, type ChatStartGrant } from "./resources";
 import { AccessTokenCache } from "./auth-retry";
 import { CursorPager, CursorPagerOptions } from "./cursor";
 import { ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue } from "./shared-approval-queue";
@@ -357,11 +357,11 @@ type ChatContext = {
   store: ChatStore;
   self: ChatUser;
   /**
-   * Whether the account's consent still covers the whole-account Chat resource, which starting a
-   * conversation needs. An account granted before the resource gained a scope, or that declined one
-   * on Google's consent screen, doesn't, until the user grants it again.
+   * What the account's recorded consent lets this connection do to start a conversation. An account
+   * granted before the whole-account Chat resource gained its scopes, or that declined one on
+   * Google's consent screen, can't, until the user grants it again.
    */
-  grantCoversAccount(): Promise<boolean>;
+  startGrant(): Promise<ChatStartGrant>;
   /** Set for a single-conversation binding: the only space any capability may reach. */
   readonly boundSpace?: string;
   /** Immutable thread boundary inherited by every capability descended from a thread. */
@@ -850,9 +850,15 @@ async function queueDirectMessage(
     : `No ${kind} exists with exactly ${users.join(", ")}.`,
     spaceSubresources([existing?.spaceName]));
   if (existing) return queueChatMessage(ctx, existing.spaceName, body, { recipients: existing.ids });
-  // Without it, Google refuses to create the conversation only once the message is approved.
-  if (!await ctx.grantCoversAccount()) {
+  // Without it, Google refuses to create the conversation only once the message is approved. Only
+  // an email address is looked up in the directory.
+  const grant = await ctx.startGrant();
+  if (!grant.start) {
     throw new Error(`This Google Chat connection isn't allowed to start new conversations. ${GRANT_TO_START}`);
+  }
+  if (!grant.byEmail && users.some(user => user.includes("@"))) {
+    throw new Error("This Google Chat connection isn't allowed to look people up by email address, which " +
+      `starting a conversation with one needs; a users/{id} ID still works. ${GRANT_TO_START}`);
   }
 
   const members: ChatNewConversation["members"] = users
@@ -915,6 +921,7 @@ async function queueDirectMessage(
  */
 async function openConversation(
   api: ChatApi, store: ChatStore, actionId: number, people: string, { members, requestId }: ChatNewConversation,
+  startGrant: () => Promise<ChatStartGrant>,
 ): Promise<string> {
   const ids = members.map(member => member.id);
   const known = store.conversationWith(people);
@@ -933,9 +940,17 @@ async function openConversation(
   if (found) return found.spaceName;
   const spaceName = await store.attemptWrite(actionId,
     () => api.setupConversation(ids, store.setupRequestWith(people, requestId)))
-    .catch((error: unknown) => {
+    .catch(async (error: unknown) => {
       if (!(error instanceof ChatApiError && error.status === 403)) throw error;
-      throw new Error(error.reasons.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+      const scope = error.reasons.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT");
+      // requestConnection's dialog offers access only to an account whose recorded grant lacks it.
+      const recorded = scope && (await startGrant()).start;
+      throw new Error(recorded
+        ? `Google Chat refused to create this conversation because this connection's token lacks a scope ` +
+          `(${error.message}), though the account's recorded grant includes it, so asking for access ` +
+          "again won't help. Ask the user to reconnect the Google account in Workshop, then deny this " +
+          "message and send it again."
+        : scope
         ? `Google Chat refused to create this conversation because this connection isn't allowed to start ` +
           `conversations (${error.message}). ${GRANT_TO_START} Then deny this message and send it again.`
         : `Google Chat refused to create this conversation (${error.message}), so nothing was posted. ` +
@@ -1704,8 +1719,7 @@ export class GoogleChatGatekeeperImpl
       queue,
       store: new ChatStore(this.ctx.storage),
       self,
-      grantCoversAccount: async () => (await this.#account().getGrantedResourceUrlPatterns())
-        .includes(GOOGLE_CHAT_RESOURCE.urlPattern),
+      startGrant: async () => await this.#account().getChatStartGrant(),
       ...(boundSpace !== undefined ? { boundSpace } : {}),
       subscribe: (spaceName, threadName, hook, options) =>
         this.#subscribe(queue, self, spaceName, threadName, hook, options),
@@ -1775,7 +1789,8 @@ export class GoogleChatGatekeeperImpl
     if (conversation && pendingSpaceRequestId(spaceName) !== undefined) {
       const people = recipients.toSorted().join(",");
       const created = await this.#settingUp.run(people,
-        () => openConversation(api, store, actionId, people, conversation));
+        () => openConversation(api, store, actionId, people, conversation,
+          async () => await this.#account().getChatStartGrant()));
       store.setConversation(conversation.requestId, people, created);
       // A send that joined another's setup still carries any mark from its own earlier attempt.
       store.clearAttempt(actionId);

@@ -1242,6 +1242,15 @@ describe("the Google Chat Account configurator", () => {
     expect(flow?.requestedResources).toEqual([GOOGLE_CHAT_RESOURCE.urlPattern]);
   });
 
+  it("doesn't count the unread search's scope toward starting conversations", async () => {
+    let { account, canStartConversations } = await legacyChatAccount();
+    await runInDurableObject(account, (_instance: unknown, state: DurableObjectState) => {
+      state.storage.kv.put("grantedScopes", resourceUrlPatternsToOAuthScopes([GOOGLE_CHAT_RESOURCE.urlPattern])
+        .filter(scope => !scope.endsWith("/chat.users.readstate.readonly")));
+    });
+    await expect(canStartConversations()).resolves.toBe(true);
+  });
+
   it("finds a current grant covers starting conversations", async () => {
     let { user } = await storedAccount([GOOGLE_CHAT_RESOURCE.urlPattern]);
     let frame = await user.startResourceConfigurator(GOOGLE_CHAT_RESOURCE.urlPattern);

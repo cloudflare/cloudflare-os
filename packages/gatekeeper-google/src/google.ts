@@ -165,7 +165,8 @@ import { inHandDocCopies, lazyDocStore, type DriveDocCopies } from "./docs-copy"
 import { ReadGate } from "./read-gate";
 import { saveFile } from "./save-file";
 import {
-  BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
+  BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, chatStartGrant, type ChatStartGrant,
+  GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
   RESOURCE_BY_KIND,
@@ -662,6 +663,11 @@ export class UserAccount extends DurableObject<Env> {
    */
   async getGrantedResourceUrlPatterns(): Promise<string[]> {
     return grantedResourceUrlPatterns(this.#recordedGrant());
+  }
+
+  /** What the account's recorded consent lets a whole-account Chat connection do to start a conversation. */
+  async getChatStartGrant(): Promise<ChatStartGrant> {
+    return chatStartGrant(this.#recordedGrant());
   }
 
   /**
@@ -1219,13 +1225,14 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     return {
       getToken: async (opts?: AccessTokenRequest) => await account.getAccessToken(opts),
       holds: async (grant: string) => (await account.getGrantedResourceUrlPatterns()).includes(grant),
+      chatStartGrant: async () => await account.getChatStartGrant(),
     };
   }
 
   async startResourceConfigurator(
       resourceUrlPattern: string): Promise<ResourceConfiguratorFrame> {
     resourceUrlPattern = resourceTypeUrlPattern(await this.getSupportedResources(), resourceUrlPattern);
-    let { getToken, holds } = this.#configuratorAccess();
+    let { getToken, holds, chatStartGrant } = this.#configuratorAccess();
 
     if (resourceUrlPattern === BIGQUERY_RESOURCE.urlPattern) {
       return {
@@ -1258,7 +1265,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     if (resourceUrlPattern === GOOGLE_CHAT_RESOURCE.urlPattern) {
       return {
         iframeHtml: CHAT_ACCOUNT_CONFIGURATOR_HTML,
-        ui: new RpcStub(new ChatAccountConfiguratorUI(holds)),
+        ui: new RpcStub(new ChatAccountConfiguratorUI(chatStartGrant)),
       };
     }
 
