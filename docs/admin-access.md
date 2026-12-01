@@ -508,7 +508,10 @@ resolved its target, `UNRESOLVED_GATEKEEPER_TARGET` in place of the id the agent
 Admin API's rules (`validateAdminAccessReason()`), and the arguments stay in that workspace's
 observations. The records do not say which chat the call came from.
 
-**Limits.** There is no deployment-wide switch to turn it off: it is not a vendor, so the admin
+**Limits.** While a workspace holds the connection, only deployment admins can open it, so the
+picker says so. Deleting its binding from a gadget's Connections tab removes the connection itself;
+one bound to no gadget, only to a chat, is removed only through the API
+(`GatekeeperClient.remove()`). There is no deployment-wide switch to turn it off: it is not a vendor, so the admin
 Gatekeepers panel does not list it. An admin demoted while admitted keeps that admission until
 their next open, as a collaborator whose account lapses does: their live sessions block its reads
 meanwhile. A view-only collaborator's static snapshots can show what a gadget stored, as for any connection.
