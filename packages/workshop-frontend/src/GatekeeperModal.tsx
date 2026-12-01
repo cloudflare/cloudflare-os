@@ -91,6 +91,11 @@ export interface GatekeeperModalProps {
    * admin is offered the admin connection, which reads the Admin API as them.
    */
   ownsWorkspace?: boolean
+  /**
+   * The agent's connection request the modal was opened for. The admin connection accepts it as it
+   * is created (Overseer.newAdminGatekeeper()), and `onCreated` then has nothing to accept.
+   */
+  connectionRequestId?: string
 }
 
 type ConnectionTypeId =
@@ -253,7 +258,7 @@ function accountSupportsConnection(account: AccountOption, connection: Connectio
 export default function GatekeeperModal({
   open, onClose, getOverseer, onCreated, spawnerEnvCandidates,
   initialVendorId, initialResourceUrl, initialResourceTypeId, initialResourceUrlPattern, initialAccountId,
-  ownsWorkspace = false,
+  ownsWorkspace = false, connectionRequestId,
 }: GatekeeperModalProps) {
   const { authenticatedApi, currentUser, isCurrentUserConfirmed, isAdmin } = useAuthenticatedApi()
   const userId = isCurrentUserConfirmed ? currentUser?.id : undefined
@@ -802,7 +807,7 @@ export default function GatekeeperModal({
     setCreating(true)
     try {
       const overseer = await getOverseer()
-      await handOff(overseer.newAdminGatekeeper())
+      await handOff(overseer.newAdminGatekeeper(connectionRequestId))
     } catch (err) {
       console.error('Failed to create the admin connection:', err)
       toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to add the admin connection', variant: 'error' })

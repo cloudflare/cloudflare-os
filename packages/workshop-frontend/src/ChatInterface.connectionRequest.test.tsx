@@ -156,25 +156,21 @@ describe('a request for the admin connection', () => {
       expect(button('Deny')).toBeDefined()
     })
 
-  it('removes the admin connection it made when the request cannot be accepted with it', async () => {
+  it('creates the admin connection for the request, which accepts it in the same call', async () => {
     auth.isAdmin = true
-    const remove = vi.fn<() => Promise<void>>(async () => {})
-    const gatekeeper = { getId: async () => 7, remove, [Symbol.dispose]: () => {} }
-    await renderRequest(request('deployment-admin', 'Deployment admin'), true, {
-      newAdminGatekeeper: () => Object.assign(Promise.resolve(gatekeeper), {
-        getId: () => Promise.resolve(7),
-      }),
-      acceptConnectionRequest: async () => {
-        throw new Error('This turn was started by someone who is not a deployment admin, so it ' +
-            "can't be given the admin connection.")
-      },
-    })
+    const gatekeeper = { getId: async () => 7, [Symbol.dispose]: () => {} }
+    const newAdminGatekeeper = vi.fn<(acceptRequestId?: string) => unknown>(() =>
+      Object.assign(Promise.resolve(gatekeeper), { getId: () => Promise.resolve(7) }))
+    const acceptConnectionRequest = vi.fn<() => Promise<void>>(async () => {})
+    await renderRequest(request('deployment-admin', 'Deployment admin'), true,
+        { newAdminGatekeeper, acceptConnectionRequest })
     await vi.waitFor(() => expect(button('Set up')).toBeDefined())
     await act(async () => { button('Set up')!.click() })
     await vi.waitFor(() => expect(button('Create connection')).toBeDefined())
     await act(async () => { button('Create connection')!.click() })
 
-    await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(newAdminGatekeeper).toHaveBeenCalledWith(`${CHAT_ID}:request`))
+    expect(acceptConnectionRequest).not.toHaveBeenCalled()
   })
 
   it('leaves any other request to anyone who can build', async () => {

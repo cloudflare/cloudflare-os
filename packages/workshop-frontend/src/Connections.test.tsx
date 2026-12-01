@@ -265,3 +265,24 @@ it('offers an agent spawner every binding of the gadget but the admin connection
   expect(modal.props?.spawnerEnvCandidates?.map(candidate => candidate.name))
       .toEqual(['GADGET', 'LLM', 'DOCS'])
 })
+
+it('offers an agent spawner none of the gadget\'s bindings until it knows which is the admin connection', async () => {
+  const { overseer } = workspace()
+  const kind = Promise.withResolvers<{ type: string }>()
+  Object.assign(overseer, {
+    getGatekeeperById: () => Object.assign(Promise.resolve(), {
+      getCreationSpec: () => kind.promise,
+      [Symbol.dispose]: () => {},
+    }),
+  })
+  const gadget = {
+    getId: async () => 'triage',
+    getTitle: async () => 'Triage',
+    listBindings: async () => [{ name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin' }],
+  }
+  await renderConnections(overseer, { gadget })
+  expect(modal.props?.spawnerEnvCandidates?.map(candidate => candidate.name) ?? []).not.toContain('ADMIN')
+
+  await act(async () => kind.resolve({ type: 'admin' }))
+  expect(modal.props?.spawnerEnvCandidates?.map(candidate => candidate.name)).toEqual(['GADGET'])
+})

@@ -81,9 +81,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         // Workspace-wide; filtered to this gadget below.
         overseer.listHooks(),
       ])
-      setGadgetInfo({ id, title: gadgetTitle })
-      setBindings(bindingList)
-      // Only a connection with no vendor can be one, so only those are asked.
+      // Only a connection with no vendor can be one, so only those are asked. The bindings are
+      // published with their kinds, so the spawner form never offers an admin target.
       const kinds = await Promise.all(bindingList.filter(binding => !binding.vendorId).map(async binding => {
         try {
           using connection = overseer.getGatekeeperById(binding.target)
@@ -92,6 +91,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           return { target: binding.target, kind: undefined }
         }
       }))
+      setGadgetInfo({ id, title: gadgetTitle })
+      setBindings(bindingList)
       setAdminTargets(new Set(kinds.filter(({ kind }) => kind === 'admin').map(({ target }) => target)))
       // This tab shows one gadget, so drop hooks that wake a different one -- otherwise its
       // toggle/delete controls would operate on another gadget's hooks.

@@ -4831,24 +4831,18 @@ function ChatInterface({
     }
     setProcessingConnections((prev) => new Set(prev).add(accept.requestId));
     try {
-      const id = await gk.getId();
-      await overseer.acceptConnectionRequest(accept.requestId, {
-        gatekeeperId: id,
-      });
+      // The admin connection accepted its request as it was created (see GatekeeperModal's
+      // connectionRequestId).
+      if (accept.vendorId !== ADMIN_CONNECTION_ID) {
+        const id = await gk.getId();
+        await overseer.acceptConnectionRequest(accept.requestId, {
+          gatekeeperId: id,
+        });
+      }
       setConnectionAccept(null);
     } catch (err) {
       console.error("Failed to finalize connection:", err);
-      toasts.add({
-        title: err instanceof Error && err.message ? err.message : "Failed to add connection",
-        variant: "error",
-      });
-      // The picker made the admin connection for this request alone, and while the workspace
-      // holds it only deployment admins can open the workspace, so it goes with the request.
-      if (accept.vendorId === ADMIN_CONNECTION_ID) {
-        await gk.remove().catch((removeErr: unknown) => {
-          console.error("Failed to remove the unused admin connection:", removeErr);
-        });
-      }
+      toasts.add({ title: "Failed to add connection", variant: "error" });
     } finally {
       gk[Symbol.dispose]();
       setProcessingConnections((prev) => {
@@ -7169,6 +7163,7 @@ function ChatInterface({
         initialResourceTypeId={connectionAccept?.resourceTypeId}
         initialResourceUrlPattern={connectionAccept?.resourceUrlPattern}
         ownsWorkspace={ownsWorkspace}
+        connectionRequestId={connectionAccept?.requestId}
       />
       <OutOfCreditsModal
         open={usageModalOpen}
