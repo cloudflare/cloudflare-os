@@ -26,7 +26,7 @@ import {
 import { ResourceDescription, SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
 import { ResourceConfiguratorFrame } from '@gadgets/workshop-shared/gatekeeper'
 import { useAuthenticatedApi } from './AuthContext'
-import { useServerConfig } from './ServerConfigContext'
+import { useRefreshServerConfig, useServerConfig } from './ServerConfigContext'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import ResourceConfiguratorHost from './ResourceConfiguratorHost'
 import { disposeConfiguratorFrame } from './disposeConfiguratorFrame'
@@ -351,8 +351,16 @@ export default function GatekeeperModal({
   }, [])
 
   const siteName = useSiteName()
-  // Left out while the deployment has it turned off (ServerConfig.adminConnectionEnabled).
-  const offersAdmin = isAdmin && ownsWorkspace && useServerConfig()?.adminConnectionEnabled !== false
+  // Left out while the deployment has it turned off (ServerConfig.adminConnectionEnabled), which
+  // is read again as the picker opens, since an admin may have changed it since the page loaded;
+  // and when the picker sets up an agent's request for anything else, which it cannot answer.
+  const adminConnectionEnabled = useServerConfig()?.adminConnectionEnabled !== false
+  const refreshServerConfig = useRefreshServerConfig()
+  useEffect(() => {
+    if (open) refreshServerConfig()
+  }, [open, refreshServerConfig])
+  const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled &&
+    (connectionRequestId === undefined || initialVendorId === ADMIN_CONNECTION_ID)
   const allConnections = useMemo(() => [
     ...platformConnectionTypes(siteName, offersAdmin),
     ...vendors.flatMap(connectionsForVendor),

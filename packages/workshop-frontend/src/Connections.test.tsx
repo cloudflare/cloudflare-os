@@ -275,6 +275,39 @@ it('removes the admin connection itself by its id when its binding is deleted, d
   expect(removed).toEqual([3])
 })
 
+it('drops the confirmation when its binding is replaced under the same name, removing nothing', async () => {
+  const removed: number[] = []
+  const unbind = vi.fn<(name: string) => Promise<void>>(async () => {})
+  const { overseer } = workspace()
+  Object.assign(overseer, {
+    getGatekeeperById: (id: number) => Object.assign(Promise.resolve(), {
+      remove: async () => { removed.push(id) },
+      [Symbol.dispose]: () => {},
+    }),
+  })
+  const gadgetWith = (target: number, resourceTitle: string) => ({
+    getId: async () => 'triage',
+    getTitle: async () => 'Triage',
+    listBindings: async () => [{ name: 'ADMIN', target, resourceTitle, kind: 'admin' }],
+    unbind,
+  })
+  await renderConnections(overseer, { gadget: gadgetWith(3, 'Deployment admin') })
+  const click = async (button: Element | undefined) => {
+    if (!button) throw new Error('No such button')
+    await act(async () => { (button as HTMLElement).click() })
+  }
+  await click(document.querySelector('button[aria-label="Delete connection"]') ?? undefined)
+  expect(document.body.textContent).toContain('Delete Deployment admin?')
+
+  // A reload brings in another connection under the same name.
+  await renderConnections(overseer, { gadget: gadgetWith(8, 'Another admin connection') })
+  expect(document.body.textContent).not.toContain('Delete ')
+  expect([...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete'))
+      .toBeUndefined()
+  expect(removed).toEqual([])
+  expect(unbind).not.toHaveBeenCalled()
+})
+
 it('offers an agent spawner every binding of the gadget but the admin connection', async () => {
   const { overseer } = workspace()
   const gadget = {

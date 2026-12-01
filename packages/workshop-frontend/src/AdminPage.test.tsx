@@ -21,6 +21,7 @@ vi.mock('@cloudflare/kumo', async (importOriginal) => ({
 vi.mock('./features/deployment-updates/probeRouterTag', () => ({ probeRouterTag: async () => null }))
 
 import AdminPage from './AdminPage'
+import { ServerConfigRefreshContext } from './ServerConfigContext'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -97,6 +98,7 @@ it('turns the admin connection on and off from its row, which has no resource ty
     resourceVendors: [row],
   }
   const setGatekeeperMode = vi.fn<AdminApi['setGatekeeperMode']>(async () => {})
+  const refreshServerConfig = vi.fn<() => void>()
   getAdminApi.mockResolvedValue({
     getSettings: async () => settings, setGatekeeperMode, getUpdateStatus: async () => null,
   })
@@ -104,7 +106,8 @@ it('turns the admin connection on and off from its row, which has no resource ty
   document.body.append(container)
   const root = createRoot(container)
   try {
-    await act(async () => { root.render(<AdminPage />) })
+    await act(async () => { root.render(
+      <ServerConfigRefreshContext.Provider value={refreshServerConfig}><AdminPage /></ServerConfigRefreshContext.Provider>) })
     const header = [...container.querySelectorAll<HTMLElement>('[role="button"]')]
       .find(element => element.textContent?.includes('Deployment admin'))!
     expect(header.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false')
@@ -112,6 +115,8 @@ it('turns the admin connection on and off from its row, which has no resource ty
 
     await act(async () => { header.click() })
     expect(setGatekeeperMode).toHaveBeenCalledWith('deployment-admin', 'enabled')
+    // The rest of the app reads the switch from the server config.
+    expect(refreshServerConfig).toHaveBeenCalledTimes(1)
   } finally {
     await act(async () => { root.unmount() })
     container.remove()

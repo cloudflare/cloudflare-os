@@ -11,7 +11,7 @@ import type {
 } from '@gadgets/workshop-shared/api'
 import type { SupportedResource } from '@gadgets/workshop-shared/gatekeeper'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
-import { ServerConfigContext } from './ServerConfigContext'
+import { ServerConfigContext, ServerConfigRefreshContext } from './ServerConfigContext'
 
 const testState = vi.hoisted(() => ({
   /** The confirmed signed-in user, if any. */
@@ -511,6 +511,31 @@ describe('GatekeeperModal admin connection', () => {
       await vi.waitFor(() => expect(document.body.textContent).toContain('Service catalog'))
       expect(offered()).toBe(shown)
     })
+
+  it('is not offered to set up an agent\'s request for another connection', async () => {
+    testState.isAdmin = true
+    await renderModal({ ownsWorkspace: true, connectionRequestId: '1:request', initialVendorId: 'gone' })
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Service catalog'))
+    expect(offered()).toBe(false)
+  })
+
+  it('reads the deployment\'s switch again as it opens', async () => {
+    testState.isAdmin = true
+    testState.authenticatedApi = authenticatedApi({})
+    const refresh = vi.fn<() => void>()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    const modal = (open: boolean) => (
+      <ServerConfigRefreshContext.Provider value={refresh}>
+        <GatekeeperModal open={open} ownsWorkspace onClose={() => {}} onCreated={() => Promise.resolve()}
+          getOverseer={() => { throw new Error('not called') }} />
+      </ServerConfigRefreshContext.Provider>)
+    await act(async () => root!.render(modal(false)))
+    expect(refresh).not.toHaveBeenCalled()
+    await act(async () => root!.render(modal(true)))
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
 
   it('is left out while the deployment has the admin connection turned off', async () => {
     testState.isAdmin = true

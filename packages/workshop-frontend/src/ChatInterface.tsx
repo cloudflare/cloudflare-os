@@ -141,7 +141,6 @@ import type { ActivityView } from "./Activity";
 import type { AutoApprovalChannel } from "./features/approvals/autoApprovalChannel";
 import { safeExternalUrl } from "./utils/safeExternalUrl";
 import { useAuthenticatedApi } from "./AuthContext";
-import { useServerConfig } from "./ServerConfigContext";
 import { useVendorBranding } from "./useVendorBranding";
 import OutOfCreditsModal from "./components/billing/OutOfCreditsModal";
 import { formatFullTimestamp } from "./utils/formatTimestamp";
@@ -2702,7 +2701,6 @@ function ChatInterface({
   const authenticatedApiRef = useRef(authenticatedApi);
   authenticatedApiRef.current = authenticatedApi;
   const unread = useUnreadState();
-  const adminConnectionEnabled = useServerConfig()?.adminConnectionEnabled !== false;
   const getOverseer = useCallback(() => overseer, [overseer]);
   const cacheRef = useRef<ChatCache>({
     chats: new Map(),
@@ -5201,11 +5199,9 @@ function ChatInterface({
     const stateLabel = isAccepted ? "Connected" : isDenied ? "Denied" : null;
     const stateLabelCls = isDenied ? "text-kumo-danger" : "text-kumo-success";
     const scope = msg.resourceTitle ?? msg.resourceUrl;
-    // The admin connection reads the Admin API as the workspace's owner, so only they can add it,
-    // and no one can while the deployment has it turned off.
-    const adminOff = msg.vendorId === ADMIN_CONNECTION_ID && !adminConnectionEnabled;
+    // The admin connection reads the Admin API as the workspace's owner, so only they can add it.
+    // Whether the deployment has it on is the picker's to say, which reads it as it opens.
     const ownerOnly = msg.vendorId === ADMIN_CONNECTION_ID && !(ownsWorkspace && isAdmin);
-    const cannotAdd = adminOff || ownerOnly;
 
     return (
       <div className="group/work max-w-[860px] text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle">
@@ -5237,11 +5233,9 @@ function ChatInterface({
                   {msg.reason}
                 </p>
               )}
-              {isPending && cannotAdd && (
+              {isPending && ownerOnly && (
                 <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
-                  {adminOff
-                    ? 'The admin connection is turned off for this deployment.'
-                    : 'Only the workspace’s owner can add this, as a deployment admin.'}
+                  Only the workspace&rsquo;s owner can add this, as a deployment admin.
                 </p>
               )}
             </div>
@@ -5255,7 +5249,7 @@ function ChatInterface({
                 >
                   Deny
                 </button>
-                {!cannotAdd && (
+                {!ownerOnly && (
                   <button
                     type="button"
                     onClick={() => handleAcceptConnection(msg)}

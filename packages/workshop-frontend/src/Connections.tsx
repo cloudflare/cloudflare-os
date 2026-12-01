@@ -239,14 +239,20 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     })
   }
 
+  // The confirmation holds only while its row, by name and connection, is still listed: a reload
+  // can replace a binding under the same name, and a draft's discard can drop it.
+  const confirming = deleteTarget &&
+    bindings.some(b => b.name === deleteTarget.name && b.target === deleteTarget.target)
+    ? deleteTarget : null
+
   const handleDeleteConfirm = async () => {
-    if (!deleteTarget) return
+    if (!confirming) return
     try {
-      if (deleteTarget.removesConnection) {
-        using connection = overseer.getGatekeeperById(deleteTarget.target)
+      if (confirming.removesConnection) {
+        using connection = overseer.getGatekeeperById(confirming.target)
         await connection.remove()
       } else {
-        await gadget.unbind(deleteTarget.name)
+        await gadget.unbind(confirming.name)
       }
       await loadGatekeepers()
       onConnectionsChange?.()
@@ -295,7 +301,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
             <div className="overflow-hidden rounded-xl border border-kumo-line bg-kumo-base">
               {bindings.map((gk, index) => {
                 const isEditing = editingBinding === gk.name
-                const isDeleting = deleteTarget?.name === gk.name
+                const isDeleting = confirming?.name === gk.name && confirming.target === gk.target
                 // Still provisional to the open chat (see GadgetBindingInfo.chatId). Blueprint
                 // annotations are excluded, since a blueprint only ever exports permanent edges.
                 const isPending = gk.chatId !== undefined
@@ -309,10 +315,10 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                       <div className="flex flex-wrap items-center gap-3">
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-danger">
-                            Delete {gk.resourceTitle}?
+                            Delete {confirming?.resourceTitle}?
                           </p>
-                          <p className={`${deleteTarget?.removesConnection ? '' : 'truncate '}text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle`}>
-                            {deleteTarget?.removesConnection
+                          <p className={`${confirming?.removesConnection ? '' : 'truncate '}text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle`}>
+                            {confirming?.removesConnection
                               ? 'The connection will be removed from the whole workspace. Collaborators who are not deployment admins can then open it again, including chats and gadget data that hold what it read.'
                               : <>The binding <span className="font-mono">{gk.name}</span> will be removed from this gadget.</>}
                           </p>
