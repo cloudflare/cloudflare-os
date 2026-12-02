@@ -1,0 +1,347 @@
+import { useState, type ReactNode } from 'react'
+import type {
+  AffectedCollaborator,
+  AiChatAuthorInfo,
+  CollaboratorAccess,
+  CollaboratorGrant,
+  CollaboratorInfo,
+  ShareLinkInfo,
+  UserDirectoryRecord,
+  WorkspaceMetadata,
+} from '@gadgets/workshop-shared/api'
+import { Building06Icon, UserGroupIcon } from '@/components/icons'
+import { AccessMenu, Banner, Button, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
+import { ConfirmAccessForm, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
+import { InviteField } from '@/blocks/InviteField'
+import { RemovalDialog, type RemovalDialogProps } from '@/blocks/RemovalDialog'
+import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
+import type { SharingOverseer } from '@/workspaces/SharingSession'
+import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
+import { useReport } from './previewState'
+import { Section } from './Section'
+
+const person = (id: string, name: string): AiChatAuthorInfo => ({ type: 'user', id, name })
+const ADA = person('ada', 'Ada Lovelace')
+const GRACE = person('grace', 'Grace Hopper')
+const ALAN = person('alan', 'Alan Turing')
+const DIRECTORY: UserDirectoryRecord[] = [GRACE, ALAN, person('margaret', 'Margaret Hamilton'), person('katherine', 'Katherine Johnson'), person('hedy', 'Hedy Lamarr')]
+const by = (sharer: string) => ({ type: 'user' as const, sharer, created: new Date(0) })
+
+type Setup = {
+  label: string
+  viewer?: AiChatAuthorInfo
+  metadata?: Partial<WorkspaceMetadata>
+  /** The workspace cannot be read. */
+  failing?: boolean
+  /** Shared from one of its gadgets. */
+  gadget?: { id: number; title: string }
+}
+
+const later = <T,>(value: () => T) => new Promise<T>((resolve, reject) => setTimeout(() => {
+  try {
+    resolve(value())
+  } catch (error) {
+    reject(error)
+  }
+}, 500))
+
+const BUILD: CollaboratorAccess = { role: 'build' }
+const CHECKLIST = { id: 7, title: 'Launch checklist' }
+
+// What someone has once `grant` is added to what they had: editing covers everything.
+const granted = (had: CollaboratorAccess | undefined, grant: CollaboratorGrant): CollaboratorAccess => {
+  if (grant === 'workspace' || had?.role === 'build') return BUILD
+  return { role: 'use', gadgetIds: [...new Set([...(had?.gadgetIds ?? []), grant.gadgetId])] }
+}
+
+/**
+ * A workspace to share, in memory: Ada owns it, Grace can edit it, and Alan, whom Grace let in, can
+ * use its launch checklist.
+ */
+const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => {
+  let people: CollaboratorInfo[] = [
+    { profile: GRACE, addedBy: [by('ada')], access: BUILD },
+    { profile: ALAN, addedBy: [by('grace')], access: { role: 'use', gadgetIds: [CHECKLIST.id] } },
+  ]
+  let own: ShareLinkInfo | undefined
+  const meta: WorkspaceMetadata = {
+    id: 'notes',
+    title: 'Engineering Notes',
+    ...(viewer.id === ADA.id ? {} : { owner: ADA, role: 'build' }),
+    ...metadata,
+  }
+  const affected = (id: string): AffectedCollaborator[] =>
+    people
+      .filter(({ profile, addedBy }) => profile.id === id || (addedBy.length > 0 && addedBy.every((edge) => edge.type === 'user' && edge.sharer === id)))
+      .map(({ profile, addedBy, access }) => ({ profile, addedBy, oldAccess: access, newAccess: null }))
+  const linkFor = (grant: CollaboratorGrant): ShareLinkInfo =>
+    ({ linkId: 'link', created: new Date(), createdBy: viewer, default: true, ...(grant === 'workspace' ? {} : { role: 'use' as const, gadgetId: grant.gadgetId, mode: grant.mode }) })
+  const overseer = {
+    getMetadata: () => later(() => {
+      if (failing) throw new Error('The workspace couldn’t be reached.')
+      return meta
+    }),
+    listCollaborators: () => later(() => structuredClone(people)),
+    listObserverRequirements: () => later(() => [{ gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget' }, { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com' }]),
+    addCollaborator: (username: string, grant: CollaboratorGrant) => later(() => {
+      const found = DIRECTORY.find(({ id }) => id === username.trim().toLowerCase())
+      if (!found) return null
+      const had = people.find(({ profile }) => profile.id === found.id)?.access
+      const added: CollaboratorInfo = { profile: { type: 'user', ...found }, addedBy: [by(viewer.id)], access: granted(had, grant) }
+      people = [...people.filter(({ profile }) => profile.id !== found.id), added]
+      return added
+    }),
+    previewRemoveCollaborator: (id: string) => later(() => affected(id)),
+    removeCollaborator: (id: string, keep: string[]) => later(() => {
+      const gone = affected(id).filter(({ profile }) => profile.id === id || !keep.includes(profile.id))
+      people = people.filter(({ profile }) => !gone.some((one) => one.profile.id === profile.id))
+      return gone
+    }),
+    listShareLinks: () => later(() => (own ? [own] : [])),
+    createShareLink: (grant: CollaboratorGrant) => later(() => {
+      own = linkFor(grant)
+      return { key: 'preview-key', linkId: 'link' }
+    }),
+    newShareLinkKey: () => later(() => ({ key: 'preview-key' })),
+    revokeShareLink: () => later(() => {
+      own = undefined
+      return []
+    }),
+    previewRevokeShareLink: () => later(() => []),
+    changeDefaultShareLink: (_linkId: string, grant: CollaboratorGrant) => later(() => {
+      own = linkFor(grant)
+      return { key: 'preview-key', linkId: 'link', affected: [] }
+    }),
+    onRpcBroken: () => {},
+    [Symbol.dispose]: () => {},
+  } satisfies SharingOverseer
+  const api = {
+    openWorkspace: () => overseer,
+    listGatekeeperVendors: () => later(() => [{ id: 'google', description: { displayName: 'Google Drive', color: '#1a73e8' }, supportedResources: [] }, { id: 'gitlab', description: { displayName: 'GitLab', color: '#fc6d26' }, supportedResources: [] }]),
+    searchUsers: (query: string, exclude: string[]) => later(() =>
+      DIRECTORY.filter(({ id, name }) => !exclude.includes(id) && name.toLowerCase().includes(query.toLowerCase()))),
+  }
+  // A fake of the few calls sharing makes, answered with plain objects, which is all it awaits.
+  return { api: api as unknown as ApiSession['api'], user: viewer, userChanged: () => {}, reconnecting: false }
+}
+
+const SETUPS: Record<string, Setup> = {
+  owner: { label: 'As the owner' },
+  member: { label: 'As someone who can edit (Grace)', viewer: GRACE },
+  gadget: { label: 'From a gadget', gadget: CHECKLIST },
+  restricted: { label: 'Restricted data', metadata: { containsRestrictedData: true } },
+  ownerOnly: { label: 'Owner invites only', metadata: { ownerInvitesOnly: true, containsRestrictedData: true } },
+  ownerOnlyMember: { label: 'Owner invites only, as Grace', viewer: GRACE, metadata: { ownerInvitesOnly: true } },
+  user: { label: 'As someone who can only use it', viewer: ALAN, metadata: { owner: ADA, role: 'use' } },
+  failing: { label: 'Can’t be read', failing: true },
+}
+
+/** The dialog over its own fake workspace, opened by a button, and made afresh each time. */
+const DialogDemo = ({ setup }: { setup: keyof typeof SETUPS }) => {
+  const [open, setOpen] = useState(false)
+  const [round, setRound] = useState(0)
+  const [session, setSession] = useState<ApiSession>()
+  const { label, gadget } = SETUPS[setup]
+  const start = () => {
+    setSession(fakeSession(SETUPS[setup]))
+    setRound((current) => current + 1)
+    setOpen(true)
+  }
+  return (
+    <>
+      <Button onClick={start}>{label}</Button>
+      {session && (
+        <ApiContext value={session}>
+          <ShareWorkspaceDialog
+            workspaceId={`notes-${round}`}
+            title="Engineering Notes"
+            page={gadget ? 'https://example.com/app/notes-7' : 'https://example.com/workspace/notes'}
+            gadget={gadget}
+            open={open}
+            onOpenChange={setOpen}
+          />
+        </ApiContext>
+      )}
+    </>
+  )
+}
+
+const Column = ({ children }: { children: ReactNode }) => <div className="flex w-full max-w-lg flex-col gap-3">{children}</div>
+
+const LINK = [
+  { value: 'on', label: 'Can join', hint: 'Anyone with your link can join' },
+  { value: 'off', label: 'No access', hint: 'Only people you add can join' },
+] as const
+
+const RowsPreview = () => {
+  const [link, setLink] = useState<'on' | 'off'>('on')
+  const [people, setPeople] = useState(['Grace Hopper', 'Alan Turing'])
+  const [landed, setLanded] = useState<string>()
+  const add = () => {
+    const name = `Guest ${people.length - 1}`
+    setPeople([...people, name])
+    setLanded(name)
+    setTimeout(() => setLanded(undefined), 1200)
+  }
+  return (
+    <Section title="MemberListItem, AccessMenu (the owner's row says what they are, the viewer's says it is theirs; a row the viewer may change has a quiet menu in place of its role, opening in place, its removal last in red; the link is a row of its own, drawn by a glyph, with a choice of what it lets anyone do, the one chosen ticked; a row added lights up where it lands and lets go slowly; a menu out of use while it changes)">
+      <Column>
+        <ListGroup label="Who has access">
+          <MemberListItem name="Ada Lovelace" role="Owner" you />
+          {people.map((name) => (
+            <MemberListItem
+              key={name}
+              name={name}
+              role="Member"
+              landed={landed === name}
+              access={<AccessMenu label="Member" of={name} remove={{ label: 'Remove from workspace', onRemove: () => setPeople(people.filter((one) => one !== name)) }} />}
+            />
+          ))}
+          <MemberListItem name="Katherine Johnson" role="Can use" />
+          <MemberListItem icon={UserGroupIcon} name="Everyone in Engineering Notes" detail="2 people" role="Can edit" />
+          <MemberListItem
+            icon={Building06Icon}
+            name="Anyone with your link"
+            detail="Signed in to Cloudflare OS"
+            role=""
+            access={<AccessMenu label={LINK.find(({ value }) => value === link)!.label} of="anyone with your link" choices={{ options: LINK, value: link, onChange: setLink }} />}
+          />
+        </ListGroup>
+        <div className="flex items-center gap-2">
+          <Button onClick={add}>Add someone</Button>
+          <AccessMenu label="Changing…" of="anyone with your link" disabled choices={{ options: LINK, value: 'on', onChange: () => {} }} />
+        </div>
+      </Column>
+    </Section>
+  )
+}
+
+const InvitePreview = () => {
+  const { report, say } = useReport()
+  const [value, setValue] = useState('')
+  const searched = value.trim() === '' ? [] : DIRECTORY.filter(({ name }) => name.toLowerCase().includes(value.toLowerCase()))
+  return (
+    <Section title="InviteField, ShareNote (type a name to see matches, Grace or Katherine, say, moved through with the arrow keys; Escape puts the list away and a second closes what it is in; while it sends, it holds what was sent; a search that fails says so; without a search it asks for a username; what came of it, or what to know first, is a note under it, and what went wrong a banner)">
+      <Column>
+        <InviteField value={value} onValueChange={setValue} onInvite={(id) => say(`invited ${id}`)} pending={false} suggestions={{ people: searched, searching: false, failed: false }} />
+        <p role="status" className="text-sm text-kumo-subtle">{report}</p>
+        <InviteField value="katherine" onValueChange={() => {}} onInvite={() => {}} pending />
+        <InviteField value="nobody" onValueChange={() => {}} onInvite={() => {}} pending={false} invalid describedBy="preview-invalid" />
+        <div id="preview-invalid"><Banner title="There’s no account with that username or email." /></div>
+        <ShareNote tone="success">Grace Hopper can now work on everything in Engineering Notes.</ShareNote>
+        <ShareNote tone="info">Grace Hopper can already edit this workspace.</ShareNote>
+        <ShareNote tone="success">Katherine Johnson can now use Launch checklist.</ShareNote>
+        <ShareNote tone="caution" detail="Anyone you invite can read it, and ask its agent about it.">This workspace has read restricted data</ShareNote>
+      </Column>
+    </Section>
+  )
+}
+
+const REMOVALS: Record<string, { label: string } & Partial<RemovalDialogProps>> = {
+  checking: { label: 'Checking' },
+  dependents: {
+    label: 'With people they let in',
+    outcome: { left: 'nothing', dependents: [{ id: 'alan', name: 'Alan Turing', invitedBy: 'Grace Hopper' }, { id: 'hedy', name: 'Hedy Lamarr', invitedBy: 'A link' }] },
+  },
+  use: { label: 'Can still use some of it', outcome: { left: 'use', dependents: [] } },
+  gadget: { label: 'From a gadget', outcome: { left: 'nothing', dependents: [] }, gadget: 'Launch checklist' },
+  keeps: { label: 'Keeps access another way', outcome: { left: 'unchanged', dependents: [] } },
+  unknown: { label: 'Couldn’t check', unknown: 'The workspace couldn’t be reached.' },
+  failing: { label: 'Removing fails', outcome: { left: 'nothing', dependents: [] }, onConfirm: () => later(() => { throw new Error('Grace Hopper couldn’t be removed: try again.') }) },
+}
+
+const RemovalPreview = () => {
+  const { report, say } = useReport()
+  const [shown, setShown] = useState<string>()
+  const [open, setOpen] = useState(false)
+  const [removing, setRemoving] = useState<Set<string>>(new Set())
+  const props = shown ? REMOVALS[shown] : undefined
+  return (
+    <Section title="RemovalDialog (asks what taking access would do before it can be confirmed: that they lose it, can still use it through someone else, or keep it another way; those let in only through them are listed to be taken off too, each kept unless ticked, the button counting them; a failure stays in it, under why)">
+      {Object.entries(REMOVALS).map(([key, { label }]) => (
+        <Button
+          key={key}
+          onClick={() => {
+            setShown(key)
+            setRemoving(new Set())
+            setOpen(true)
+          }}
+        >
+          {label}
+        </Button>
+      ))}
+      <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>
+      {props && (
+        <RemovalDialog
+          open={open}
+          onOpenChange={setOpen}
+          name="Grace Hopper"
+          removing={removing}
+          onRemovingChange={setRemoving}
+          onConfirm={() => later(() => {
+            say(`removed Grace Hopper and ${removing.size} more`)
+            setOpen(false)
+          })}
+          {...props}
+        />
+      )}
+    </Section>
+  )
+}
+
+const GOOGLE = { name: 'Google', color: '#e8f0fe' }
+const GITLAB = { name: 'GitLab', color: '#fc6d26' }
+const idle = { pending: false, onSelect: () => {} }
+
+// The resources asked about, first time and again; the same doc read by three connections is one row.
+const ACCESS: Record<'first' | 'again', { label: string; rows: ConfirmAccessRow[] }> = {
+  first: {
+    label: 'Confirming access',
+    rows: [
+      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [{ id: 1, name: 'ada@example.com', expired: false }], chosen: 1, ready: true, connect: idle },
+      { key: 'sheet', title: 'Forecast', service: GOOGLE, accounts: [{ id: 1, name: 'ada@example.com', expired: false }, { id: 2, name: 'ada@work.example.com', expired: true }], chosen: 2, ready: false, issue: { kind: 'signed-out', signIn: idle }, connect: idle },
+      { key: 'repos', title: 'All repositories', service: GITLAB, accounts: [], ready: false, connect: idle },
+    ],
+  },
+  again: {
+    label: 'Asked again, with why',
+    rows: [
+      { key: 'doc', title: 'Q3 budget', service: GOOGLE, accounts: [{ id: 1, name: 'ada@example.com', expired: false }], chosen: 1, ready: false, issue: { kind: 'refused', reason: 'This account can’t open the file.' }, connect: idle },
+    ],
+  },
+}
+
+const ConfirmAccessDemo = ({ which }: { which: keyof typeof ACCESS }) => {
+  const [chosen, setChosen] = useState<Record<string, number>>({})
+  const { label, rows } = ACCESS[which]
+  return (
+    <figure className="flex flex-col gap-2">
+      <figcaption className="text-sm text-kumo-subtle">{label}</figcaption>
+      {/* As a gadget's pane has it, on its tint, at about a pane's height. */}
+      <div className="flex h-[32rem] w-[36rem] max-w-full flex-col rounded-2xl bg-kumo-tint ring-1 ring-kumo-line">
+        <ConfirmAccessForm
+          what="Q3 planning"
+          again={which === 'again'}
+          rows={rows.map((row) => ({ ...row, chosen: chosen[row.key] ?? row.chosen, ready: row.ready || chosen[row.key] === 1 }))}
+          onChoose={(key, id) => setChosen((current) => ({ ...current, [key]: id }))}
+          onConfirm={() => setChosen({})}
+        />
+      </div>
+    </figure>
+  )
+}
+
+/** Sharing a workspace: the dialog over fake workspaces, and each of the blocks it is made of. */
+export const SharingPreview = () => (
+  <>
+    <Section title="ShareWorkspaceDialog (invite by username, grace or katherine, say, to edit everything in it; a name that changes nothing says why without asking; what its connections ask of whoever joins; remove from a person's menu, which asks first and lists who they let in; your own link, on or off, and Copy link follows it; from a gadget, people added use that gadget alone, under one line for everyone who can edit; restricted data and owner-only cautions; someone who can only use it is told they can't share; one that can't be read says so with Try again)">
+      {Object.keys(SETUPS).map((setup) => <DialogDemo key={setup} setup={setup} />)}
+    </Section>
+    <Section title="ConfirmAccessForm (someone it was shared with confirms their own accounts can see what it reads before it opens, as the page, where it would be: each protected resource once, however many connections read it, with the one account they have there, a choice of several, or Connect; what would make the one chosen do, such as signing in again; asked again, why each was refused; Confirm only once each will do)">
+      {(Object.keys(ACCESS) as (keyof typeof ACCESS)[]).map((which) => <ConfirmAccessDemo key={which} which={which} />)}
+    </Section>
+    <RowsPreview />
+    <InvitePreview />
+    <RemovalPreview />
+  </>
+)
