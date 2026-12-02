@@ -66,7 +66,7 @@ import {
   getAiGatewayLogCost,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
-import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME, EARLIER_MESSAGES_BINDING_NAME } from "./agent";
+import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME, RESERVED_BINDING_NAMES } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -488,7 +488,8 @@ function fallbackBindingName(base: string, isTaken: (name: string) => boolean): 
       validateBindingName(candidate);
       if (!isTaken(candidate)) return candidate;
     } catch {
-      // Invalid despite sanitization, or reserved; a suffix always fixes it.
+      // Invalid despite sanitization; a suffix always fixes it. (Defensive: sanitized ALL_CAPS
+      // names don't currently hit any validateBindingName rejection, which are all lowercase.)
     }
     candidate = `${sanitized}_${i}`;
   }
@@ -3119,7 +3120,7 @@ class OverseerImpl implements AgentHooks {
   bindWorkpiece(gadgetId: WorkpieceId, name: string, target: WorkpieceId,
                 chatId?: number): void {
     validateBindingName(name);
-    if (name === "GADGET" || name === GIT_BINDING_NAME) {
+    if (name === "GADGET" || RESERVED_BINDING_NAMES.includes(name)) {
       throw new Error(`The binding name \`${name}\` is reserved.`);
     }
     let gadget = this.getGadgetRecord(gadgetId);
@@ -3181,7 +3182,7 @@ class OverseerImpl implements AgentHooks {
     }
     if (oldName === newName) return;
     validateBindingName(newName);
-    if (newName === "GADGET" || newName === GIT_BINDING_NAME) {
+    if (newName === "GADGET" || RESERVED_BINDING_NAMES.includes(newName)) {
       throw new Error(`The binding name \`${newName}\` is reserved.`);
     }
     if (gadget.bindings[newName]) {
@@ -9162,8 +9163,9 @@ class OverseerImpl implements AgentHooks {
   // given: each agent the spawner starts gets it as `env.<name>` (see GatekeeperRecord.bindings).
   validateSpawnerBinding(name: string, target: WorkpieceId, chatId?: number): void {
     validateBindingName(name);
-    if (name === GIT_BINDING_NAME) {
-      // The spawned chat's env already has the automatic env.GIT, which this would shadow.
+    if (RESERVED_BINDING_NAMES.includes(name)) {
+      // The spawned chat's env already has the automatic env.GIT, which this would shadow, and
+      // its file tools read the other name.
       throw new Error(`The binding name \`${name}\` is reserved.`);
     }
     let gadget = this.storage.gadgets.get(target);
@@ -9896,7 +9898,7 @@ class OverseerImpl implements AgentHooks {
       taken = new Set(Object.keys(this.defaultBindingList()));
     }
     if (context.scratch !== undefined) taken.add(context.scratch.bindingName);
-    taken.add(GIT_BINDING_NAME).add(EARLIER_MESSAGES_BINDING_NAME);
+    for (let name of RESERVED_BINDING_NAMES) taken.add(name);
     for (let msg of chatMessages ?? this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
       if (msg.type === "message") {
         for (let capsule of msg.capsules ?? []) {
@@ -10073,9 +10075,9 @@ class OverseerImpl implements AgentHooks {
       // default list, or an old spawner's frozen env -- so such an entry is renamed rather than
       // dropped, keeping its target reachable. (A chat seeded before the reservation keeps its
       // binding: a seed entry is never renamed.)
-      let reserved = [GIT_BINDING_NAME, EARLIER_MESSAGES_BINDING_NAME];
-      let isSeedNameTaken = (name: string) => name in seed || reserved.includes(name);
-      for (let name of reserved) {
+      let isSeedNameTaken = (name: string) =>
+          name in seed || RESERVED_BINDING_NAMES.includes(name);
+      for (let name of RESERVED_BINDING_NAMES) {
         if (name in seed) {
           let target = seed[name];
           delete seed[name];
@@ -10111,8 +10113,7 @@ class OverseerImpl implements AgentHooks {
     //   logic into one place. Ideally, there shouldn't be logic outside of agent.ts that is
     //   interpreting tool semantics at all (though making that true will require more refactoring
     //   than just this).
-    let taken = new Set(  // (see chatScopeNames)
-        [...Object.keys(seedMap), GIT_BINDING_NAME, EARLIER_MESSAGES_BINDING_NAME]);
+    let taken = new Set([...Object.keys(seedMap), ...RESERVED_BINDING_NAMES]);  // (see chatScopeNames)
     let nameByTarget = new Map<WorkpieceId, string>();
     for (let [name, target] of Object.entries(seedMap)) {
       if (!nameByTarget.has(target)) nameByTarget.set(target, name);

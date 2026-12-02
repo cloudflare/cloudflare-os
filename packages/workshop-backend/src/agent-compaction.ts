@@ -303,6 +303,14 @@ export function buildSummaryPrompt(
       : {role: "user", content: turn.text, timestamp});
 }
 
+/**
+ * The name readFile and grep take in place of a workpiece's to read the messages a chat's
+ * compactions summarized, one file per message (see CompactionCheckpoint.earlierMessagesCommit).
+ * No other tool accepts it, so the files cannot be written. It is reserved as GIT_BINDING_NAME
+ * is (see RESERVED_BINDING_NAMES).
+ */
+export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
+
 // One tool call of an earlier message: its name, each input and the stored result, a multi-line
 // value on lines of its own so that grep reports one line of it and readFile can window it. The
 // text a write put in a file is left out: the file is in the workspace, and a copy here would
