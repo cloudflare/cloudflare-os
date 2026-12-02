@@ -136,6 +136,26 @@ describe("earlier messages", () => {
     expect(second[1].content).toEqual(first[1].content);
   }));
 
+  // A result kept in a file would be found by the next search, beside the message it quotes.
+  it("finds a summarized message once, however often it was searched for",
+      () => inChat(async impl => {
+    say(impl, USER, "The launch code is zebra-42.");
+    say(impl, AGENT, "Noted.");
+    await compact(impl, "A launch code was given.");
+
+    say(impl, USER, "What was the code?");
+    let [, first] = await turn(impl, calls(earlier("grep", {pattern: "zebra-\\d+"})), done());
+    say(impl, USER, "Thanks.");
+    await turn(impl, done());
+    await compact(impl, "The launch code was asked for.");
+    expect(impl.loadChatHistory(CHAT).chatMessages.some(message =>
+        message.type === "message" && message.toolCalls !== undefined)).toBe(false);
+
+    say(impl, USER, "Once more.");
+    let [, second] = await turn(impl, calls(earlier("grep", {pattern: "zebra-\\d+"})), done());
+    expect(toolResults(second)).toEqual(toolResults(first));
+  }));
+
   it("keeps the files of every compaction before it", () => inChat(async impl => {
     say(impl, USER, "The first secret is alpha-1.");
     say(impl, AGENT, "Noted.");
@@ -256,8 +276,7 @@ describe("earlier message files", () => {
       {toolCallId: "a", toolName: "writeFile",
        input: {workpiece: "NOTES", filename: "name.txt", content: "SECRET-FILE-BODY"}},
       {toolCallId: "b", toolName: "editFile",
-       input: {workpiece: "NOTES", filename: "name.txt", textToReplace: "SECRET-OLD",
-               replacement: "SECRET-NEW"}},
+       input: {filename: "name.txt", textToReplace: "SECRET-OLD", replacement: "SECRET-NEW"}},
       {toolCallId: "c", toolName: "executeCode", input: {code: "return 1 +\n  1;"},
        output: "2\0two"},
       {toolCallId: "d", toolName: "grep", input: {workpiece: "NOTES", pattern: "x"},
@@ -280,9 +299,10 @@ describe("earlier message files", () => {
                       "2\\0two", "no such file"]) {
       expect(text).toContain(kept);
     }
-    // A NUL would make the file binary, which grep skips.
+    // A NUL would make the file binary, which grep skips. A call recorded with no workpiece
+    // shows none.
     for (let left of ["SECRET-FILE-BODY", "SECRET-OLD", "SECRET-NEW", "CHANGE-PAYLOAD",
-                      "After the boundary.", "\0"]) {
+                      "After the boundary.", "\0", "undefined"]) {
       expect(text).not.toContain(left);
     }
   });
