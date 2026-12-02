@@ -40,7 +40,7 @@ const fields = [
 async function renderReview(restricted: boolean) {
   const server = makeOverseer()
   await view.render(
-    <Activity isOwner overseer={server.overseer} restricted={restricted} view="review" onViewChange={() => {}} />,
+    <Activity overseer={server.overseer} restricted={restricted} view="review" onViewChange={() => {}} />,
   )
   await server.resolveSubscription()
   await server.resolvePendingQuery({
@@ -124,7 +124,7 @@ describe('Activity creation approval', () => {
       }),
     })
     await view.render(
-      <Activity isOwner overseer={server.overseer} view="review" onViewChange={() => {}} />,
+      <Activity overseer={server.overseer} view="review" onViewChange={() => {}} />,
     )
     await server.resolveSubscription()
     await server.resolvePendingQuery({ entries: [entry(1, { gatekeeperId: 7, creation: true })] })
@@ -151,7 +151,7 @@ describe('Activity creation approval', () => {
       approveAction: vi.fn<Overseer['approveAction']>(async () => { throw new Error(message) }),
     })
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    await view.render(<Activity isOwner overseer={server.overseer} view="review" onViewChange={() => {}} />)
+    await view.render(<Activity overseer={server.overseer} view="review" onViewChange={() => {}} />)
     await server.resolveSubscription()
     await server.resolvePendingQuery({ entries: [entry(1)] })
     flushFrames()
@@ -185,7 +185,7 @@ describe('Activity hook toggles', () => {
     const disableHook = vi.fn<(id: number) => Promise<void>>(async () => {})
     Object.assign(server.overseer as object, { enableHook, disableHook })
     await view.render(
-      <Activity isOwner overseer={server.overseer} restricted={false} view="history" onViewChange={() => {}} />,
+      <Activity overseer={server.overseer} restricted={false} view="history" onViewChange={() => {}} />,
     )
     await server.resolveSubscription()
     await server.resolvePage({ entries: [bound(enabled)] })

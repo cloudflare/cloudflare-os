@@ -136,7 +136,7 @@ describe('in the Activity log', () => {
     const server = makeOverseer()
     const enableHook = vi.fn<(id: number) => Promise<void>>(async () => {})
     Object.assign(server.overseer as object, { enableHook, disableHook: async () => {} })
-    await render(<Activity isOwner overseer={server.overseer} restricted={false} view="history" onViewChange={() => {}} />)
+    await render(<Activity overseer={server.overseer} restricted={false} view="history" onViewChange={() => {}} />)
     await server.resolveSubscription()
     await server.resolvePage({ entries: [bound(false)] })
 
@@ -170,7 +170,7 @@ describe('in chat', () => {
       viewChat: () => ({ [Symbol.dispose]: () => {} }),
     })
     await render(
-      <ChatInterface isOwner workspaceId="workspace" overseer={server.overseer} selectedChatId={1}
+      <ChatInterface workspaceId="workspace" overseer={server.overseer} selectedChatId={1}
         onNavigateToChat={() => {}} pendingConsoleLogCount={0} consoleLogPreview="" consoleLogSeverity="info"
         onConsumeConsoleLogs={() => ''} onDiscardConsoleLogs={() => {}} onOpenGadget={() => {}} onOpenFocus={() => {}}
         outputOfWorkpiece={() => undefined} />,

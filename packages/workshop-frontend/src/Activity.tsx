@@ -34,10 +34,10 @@ interface ActivityProps {
   // Latched actions are never auto-approved, so the always-approve affordance is hidden and
   // existing rules are shown as suspended but stay revocable.
   restricted?: boolean
-  // Whether the viewer owns the workspace. An always-available connection's rule is its owner's,
-  // so nobody else is offered a way to change one, or to approve a request that writes the
-  // owner's private data.
-  isOwner: boolean
+  // Whether the viewer owns the workspace (absent: not the owner). An always-available
+  // connection's rule is its owner's, so nobody else is offered a way to change one, or to
+  // approve a request that writes the owner's private data.
+  isOwner?: boolean
   view: ActivityView
   onViewChange: (view: ActivityView) => void
   // Shared with the chat: a rule changed here has to reach the tray's own list.
@@ -154,7 +154,7 @@ function ActivityNotice({ icon, title, description, children }: {
 export default function Activity({
   overseer,
   restricted,
-  isOwner,
+  isOwner = false,
   view,
   onViewChange,
   autoApproval,

@@ -110,7 +110,6 @@ function renderChat(
 ) {
   return testRoot.render(
     <ChatInterface
-      isOwner
       workspaceId="workspace"
       overseer={overseer}
       restricted={props.restricted}

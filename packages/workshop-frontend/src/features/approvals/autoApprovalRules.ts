@@ -10,16 +10,16 @@ export interface AutoApprovalRules {
    */
   restricted: boolean
   /**
-   * Whether the viewer owns the workspace. An always-available connection's rule is its owner's
-   * and applies in all of their workspaces, so only they can change it; and only they can
-   * approve a request that writes their private data.
+   * Whether the viewer owns the workspace (absent: not the owner). An always-available
+   * connection's rule is its owner's and applies in all of their workspaces, so only they can
+   * change it; and only they can approve a request that writes their private data.
    */
-  isOwner: boolean
+  isOwner?: boolean
   /**
    * Whether the deployment has suspended the rules of always-available connections
    * (`ServerConfig.accountAutoApproval`). They stay listed and apply nothing.
    */
-  accountRulesSuspended: boolean
+  accountRulesSuspended?: boolean
 }
 
 /** What the rules are evaluated against: any request, pending or not. */
@@ -68,7 +68,7 @@ export function canOfferAlwaysApprove(entry: Candidate, rules: AutoApprovalRules
   const kind = entry.description.actionKind
   return couldBeAutoApproved(entry, rules) && kind !== undefined &&
     !rules.isEnabled(entry.gatekeeperId, kind.tag) &&
-    (entry.alwaysAvailable !== true || rules.isOwner)
+    (entry.alwaysAvailable !== true || rules.isOwner === true)
 }
 
 /**
@@ -78,7 +78,7 @@ export function canOfferAlwaysApprove(entry: Candidate, rules: AutoApprovalRules
 export function canApprove(
   entry: Pick<PendingChange, 'description'>, rules: Pick<AutoApprovalRules, 'isOwner'>,
 ): boolean {
-  return rules.isOwner || entry.description.ownerPrivate !== true
+  return rules.isOwner === true || entry.description.ownerPrivate !== true
 }
 
 /**

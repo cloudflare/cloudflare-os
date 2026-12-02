@@ -24,9 +24,9 @@ interface ActivityNotificationsProps {
   // True once the workspace has read restricted data (WorkspaceMetadata.containsRestrictedData):
   // the approver is the leak check, so each request is shown in full with a notice saying so.
   restricted?: boolean
-  // Whether the viewer owns the workspace. Nobody else is offered Approve on a request that
-  // writes the owner's private data; Activity says why.
-  isOwner: boolean
+  // Whether the viewer owns the workspace (absent: not the owner). Nobody else is offered
+  // Approve on a request that writes the owner's private data; Activity says why.
+  isOwner?: boolean
 }
 
 const PREVIEW_LIMIT = 3

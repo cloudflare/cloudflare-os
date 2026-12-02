@@ -126,7 +126,6 @@ async function openChat(
   })
   await testRoot.render(
     <ChatInterface
-      isOwner
       workspaceId="workspace"
       overseer={server.overseer as RpcStub<Overseer>}
       selectedChatId={CHAT_ID}

@@ -38,11 +38,12 @@ function request(id: number, autoApprovable = false, gatekeeperId = 1): PendingC
 }
 
 /** No rule covers anything, which is every case but the drain tests. */
-const NO_RULES: AutoApprovalRules = { isEnabled: () => false, restricted: false, isOwner: true, accountRulesSuspended: false }
+const NO_RULES: AutoApprovalRules = { isEnabled: () => false, restricted: false }
 
 /** A rule covers the "append" kind on connection 1, as the drain would see it. */
 const APPEND_COVERED: AutoApprovalRules = {
-  ...NO_RULES, isEnabled: (gatekeeperId, tag) => gatekeeperId === 1 && tag === 'append',
+  isEnabled: (gatekeeperId, tag) => gatekeeperId === 1 && tag === 'append',
+  restricted: false,
 }
 
 /**
@@ -527,7 +528,7 @@ describe('useBulkResolve', () => {
 
     await harness.settle()
     expect(harness.calls).toEqual(['approve:1', 'approve:2'])
-    await harness.setRules({ isEnabled: () => false, restricted: true, isOwner: true, accountRulesSuspended: false })
+    await harness.setRules({ isEnabled: () => false, restricted: true })
     await harness.settle()
     await run
 
@@ -550,7 +551,7 @@ describe('useBulkResolve', () => {
     const harness = await mount({ pending: [1, 2], records: queue }, APPEND_COVERED)
     const run = harness.start(queue, 'approve')
 
-    await harness.setRules({ isEnabled: () => true, restricted: true, isOwner: true, accountRulesSuspended: false })
+    await harness.setRules({ isEnabled: () => true, restricted: true })
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
     await run
 
@@ -562,7 +563,7 @@ describe('useBulkResolve', () => {
   })
 
   it('carries on discarding while restricted, since withdrawing applies nothing', async () => {
-    const harness = await mount({ pending: [1, 2] }, { isEnabled: () => false, restricted: true, isOwner: true, accountRulesSuspended: false })
+    const harness = await mount({ pending: [1, 2] }, { isEnabled: () => false, restricted: true })
     const run = harness.start([request(1), request(2)], 'deny')
 
     await harness.settle()

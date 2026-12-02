@@ -47,7 +47,7 @@ const setup = () => {
   return {
     activity,
     render: (selectedChatId: number | null) => testRoot.render(
-      <ChatInterface isOwner workspaceId="workspace" overseer={server.overseer}
+      <ChatInterface workspaceId="workspace" overseer={server.overseer}
         selectedChatId={selectedChatId} onNavigateToChat={() => {}}
         onAgentActiveChange={activity}
         pendingConsoleLogCount={0} consoleLogPreview="" consoleLogSeverity="info"

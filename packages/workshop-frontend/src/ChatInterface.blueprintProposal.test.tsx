@@ -157,7 +157,6 @@ async function renderProposalChat(options: {
 
   await testRoot.render(
     <ChatInterface
-      isOwner
       workspaceId="workspace"
       overseer={server.overseer as RpcStub<Overseer>}
       selectedChatId={CHAT_ID}

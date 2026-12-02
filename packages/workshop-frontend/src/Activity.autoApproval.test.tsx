@@ -64,7 +64,6 @@ async function mount() {
     rerender = () => tick(n => n + 1)
     return (
       <Activity
-        isOwner
         overseer={overseer}
         view="auto"
         onViewChange={() => {}}
