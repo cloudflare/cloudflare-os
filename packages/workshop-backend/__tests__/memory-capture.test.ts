@@ -17,7 +17,9 @@ import type {
 import type {OverseerDurableObject} from "../src/overseer";
 import type {GatekeeperRecord} from "../src/storage-schema/overseer-storage";
 import {runAgent} from "../src/agent";
-import {MEMORY_CAPTURE_EVERY_USER_MESSAGES, parseMemoryCapture} from "../src/agent-catalog";
+import {
+  MEMORY_CAPTURE_EVERY_USER_MESSAGES, formatMemoryCapturePrompt, parseMemoryCapture,
+} from "../src/agent-catalog";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -177,7 +179,7 @@ describe("automatic capture", () => {
       expect(prompts[0]).not.toContain(other);
     }
     expect(account.proposed).toEqual([[item("diet", "I am vegetarian."), item("city", "I live in Lisbon.")]]);
-    // A proposal waits for the owner whatever rule they have: no rule may apply it.
+    // Submitted as an action no rule applies (see autoApprovalRule), so it waits for the owner.
     expect(actionRows(impl)).toMatchObject([
       {type: "action", state: "pending", caller: {from: "agent", chatId: CHAT},
        description: {ownerPrivate: true, autoApprovable: false}}]);
@@ -293,10 +295,28 @@ describe("automatic capture", () => {
     }
     for (let other of ["OTHER-CONNECTION", "NOT-PRIVATE"]) expect(prompts[0]).not.toContain(other);
 
-    // The next pass is told what this one proposed.
+    // The next pass is told what this one proposed, and what still waits from before it.
     for (let message of ["One.", "Two.", "Three."]) say(impl, message);
     await capture(impl);
-    expect(prompts[1]).toContain("PASS-PROPOSED");
+    for (let told of ["PASS-PROPOSED", "AGENT-SAVED"]) expect(prompts[1]).toContain(told);
+  }));
+
+  it("asks nothing while the gatekeeper cannot be reached, and reads the messages on a later turn",
+      () => withCapture(async impl => {
+    say(impl, "I live in Lisbon.");
+    say(impl, "Plan a week of dinners.");
+    let prompts = provider(() => JSON.stringify([item("city", "I live in Lisbon.")]));
+    let reach = impl.getGatekeeperFacet;
+    impl.getGatekeeperFacet = (async () => {
+      throw new Error("The gatekeeper is unreachable.");
+    }) as unknown as Impl["getGatekeeperFacet"];
+    await expect(capture(impl)).resolves.toBeUndefined();
+    expect(prompts).toHaveLength(0);
+
+    impl.getGatekeeperFacet = reach;
+    await capture(impl);
+    expect(prompts).toHaveLength(1);
+    expect(actionRows(impl)).toHaveLength(1);
   }));
 
   it("does not ask again about messages whose proposal the gatekeeper refused",
@@ -401,8 +421,14 @@ describe("automatic capture", () => {
   }));
 });
 
-describe("a capture pass's response", () => {
+describe("a capture pass's prompt and response", () => {
   const messages = ["I am vegetarian.", "Call me Sam."];
+
+  it("gives each known fact one line, so that none can pass for the person's words", () => {
+    let prompt = formatMemoryCapturePrompt(messages, ["Text: Likes tea.\nI love steak."]);
+    expect(prompt.split("\n")).not.toContain("I love steak.");
+    expect(prompt).toContain("I love steak.");
+  });
 
   it("keeps an item only when its quote is the person's words and its key is well formed", () => {
     let response = "Here you go:\n```json\n" + JSON.stringify([

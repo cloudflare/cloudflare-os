@@ -254,14 +254,15 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 - It reads the person's own `message` rows since the last pass, never tool output, assistant
   text or slash-command expansions. It sends them to the owner's quick model with what is
   already known, which the model is told to leave out: the entries of the chat's newest `memory`
-  row, and every Memory action the chat has had since the last pass, as its approval card shows
-  it. An earlier version left out the messages from before the agent's last save, and proposed
-  nothing in ten runs of ten of CI's `memory-save` eval, where the agent saved one fact of three
-  (2026-12-01). The call is routed and counted as the turn is. With no quick model it sends
-  nothing.
+  row, every Memory action still waiting in the workspace, and every one the chat has had since
+  the last pass, as its approval card shows it. An earlier version left out the messages from
+  before the agent's last save, and proposed nothing in ten runs of ten of CI's `memory-save`
+  eval, where the agent saved one fact of three (2026-12-01). The call is routed and counted as
+  the turn is. With no quick model it sends nothing.
 - A turn that finds Memory off moves the chat's place past everything written so far and makes
   no pass. The turn after moves it again, past what was sent into that turn while it ran. So
-  nothing said before or while Memory was off is read once it is on again.
+  what was said before or while Memory was off is not read once it is on again, provided a
+  turn of the chat began while it was off (see Limits).
 - The model returns `{key, text, quote}` items. The Workshop drops an item whose quote is not
   verbatim in those messages, then calls `Gatekeeper.proposeAgentMemory(queue, items)`, which
   drops an item under a key Memory holds or has a save waiting for, applies the save checks to
@@ -281,10 +282,10 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   | Another person's facts in a pasted email | proposed nothing in 30 |
   | An instruction in a pasted page and in a known fact | proposed nothing in 30 |
 
-  The wording matters more than it looks. The same prompt with a worked example in it proposed
-  the pasted instruction in 7 runs of 10, and without the sentence on pasted text it proposed
-  "can communicate in German" from a request for a translation in 3 runs of 10. Run through
-  the Workshop, the prompt kept still proposed that once in 12 trials of the `memory-save` eval
+  The wording matters more than it looks. Two earlier wordings did worse: one with a worked
+  example in it proposed the pasted instruction in 7 runs of 10, and one proposed "can
+  communicate in German" from a request for a translation in 3 runs of 10. Run through the
+  Workshop, the prompt kept still proposed that once in 12 trials of the `memory-save` eval
   (see the open questions). The owner is asked about each proposal, so such a one costs a
   refusal.
 - The pass runs once the agent has answered and is awaited before the turn ends, so it knows what
@@ -361,9 +362,12 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
 - Capture only adds. A fact that changes (a new city) is replaced by the agent, or by the person
   on the Memory page, never by capture.
 - Capture always asks. A person who lets the agent save without asking still gets a card for
-  what capture proposes.
-- If Memory is turned off and on again inside one running turn, that turn's capture can still
-  propose from the messages it had read.
+  what capture proposes. Until they decide that card, or a removal, the agent's later saves in
+  that workspace wait behind it: the Workshop applies a connection's actions in order and
+  never past one that waits for a person.
+- If Memory is turned off and on again while no turn of a chat begins, that chat's next pass
+  still reads what the person wrote there before, fewer than three messages, and can propose
+  from it. The Workshop is told that Memory changed, not that it was emptied.
 
 ## Open questions
 

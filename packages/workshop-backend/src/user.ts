@@ -2726,15 +2726,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Let actions of `actionKind` on this user's connected account apply with no person, in every
    * workspace the user owns (see ConnectedAccountRecord.autoApprovedActionKinds). The Overseer
-   * calls this for its owner only, for an always-available connection. The kind comes from a
-   * client, and RPC validation lets extra properties through, so it is stored field by field.
+   * calls this for its owner only, for an always-available connection.
    */
-  async setAccountAutoApproval(accountId: number, {tag, label}: ActionKind): Promise<void> {
+  async setAccountAutoApproval(accountId: number, actionKind: ActionKind): Promise<void> {
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
-    let others = (record.autoApprovedActionKinds ?? []).filter(kind => kind.tag !== tag);
-    this.storage.connectedAccounts.put(
-        {...record, autoApprovedActionKinds: [...others, {tag, label}]});
+    let others = (record.autoApprovedActionKinds ?? []).filter(kind => kind.tag !== actionKind.tag);
+    this.storage.connectedAccounts.put({...record, autoApprovedActionKinds: [...others, actionKind]});
   }
 
   /** Undo setAccountAutoApproval() for the kind `tag` names. */

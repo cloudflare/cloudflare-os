@@ -120,7 +120,10 @@ and retry. Neither action implements revert: a revert runs for whoever may rever
 workspace, which after a disclosure is not only the owner. So a removal is not `autoApprovable`:
 no standing rule applies it, and the owner approves each one. A save is `autoApprovable`, also
 when it replaces an entry: that is an edit, and the save's description (`Replaces`) keeps the
-replaced text in the workspace's activity log.
+replaced text in the workspace's activity log. The Workshop applies a connection's actions in
+order and never past one that waits for a person, so while a removal waits (or a save the
+Workshop proposed itself, which always asks), the saves queued after it in that workspace wait
+too, rule or no rule.
 
 The owner's own edits on the Memory page (`app/memory/`, `ContextApi.getMemory()` and the methods
 after it) are not actions. They apply the same limits and checks and write at once. An edit or a

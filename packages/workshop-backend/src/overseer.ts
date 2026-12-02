@@ -10606,26 +10606,32 @@ class OverseerImpl implements AgentHooks {
       }
 
       // The person's own words: no slash command's expansion, and nobody else's message. With
-      // them, each change this chat asked the memory for meanwhile, as its approver is shown it
-      // and whatever became of it: the quick model is told to leave those facts out, so that the
-      // pass does not propose what the agent saved, or what the person denied. Of those changes
-      // it is given the newest, in as much text as it reads of the messages, so that a chat with
-      // many of them cannot outgrow the quick model's context and fail every pass after.
+      // them, each change the memory was asked for that the chat's entries do not show: those
+      // still waiting in this workspace, and those this chat asked for since the last pass,
+      // whatever became of them. Each is given as its approver is shown it. The quick model is
+      // told to leave those facts out, so that the pass does not propose what the agent saved,
+      // what waits, or what the person denied. Of those changes it is given the newest, in as
+      // much text as it reads of the messages, so that a chat with many of them cannot outgrow
+      // the quick model's context and fail every pass after.
       let messages: string[] = [];
-      let asked: string[] = [];
+      let changes = new Map<number, string>();
+      let note = (action: ActionRecord | undefined) => {
+        if (action?.type !== "action" || action.gatekeeperId !== record.id ||
+            !action.description.ownerPrivate) {
+          return;
+        }
+        let fields = (action.description.fields ?? []).map(field =>
+            `${field.label}: ${field.kind === "list" ? field.items.join(", ")
+                : field.kind === "file" ? field.name : field.value}`);
+        if (fields.length > 0) changes.set(action.id, fields.join("; "));
+      };
+      for (let action of this.storage.actions.pendingByGatekeeper.get(record.id)) note(action);
       let through = place.through;
       for (let row of this.storage.chats.list({
         prefix: chatKeyPrefix(chatId), start: chatKey(chatId, place.through + 1),
       })) {
         if (row.type === "action") {
-          let action = this.storage.actions.get(row.actionId);
-          if (action?.type === "action" && action.gatekeeperId === record.id &&
-              action.description.ownerPrivate) {
-            let fields = (action.description.fields ?? []).map(field =>
-                `${field.label}: ${field.kind === "list" ? field.items.join(", ")
-                    : field.kind === "file" ? field.name : field.value}`);
-            if (fields.length > 0) asked.push(fields.join("; "));
-          }
+          note(this.storage.actions.get(row.actionId));
         } else if (row.type === "message" && row.author.type === "user" &&
             row.author.id === initiator.id && row.generatedBySlashCommandSequence === undefined &&
             row.message.trim() !== "") {
@@ -10635,6 +10641,7 @@ class OverseerImpl implements AgentHooks {
         }
       }
       if (messages.length < MEMORY_CAPTURE_EVERY_USER_MESSAGES) return;
+      let asked = [...changes.values()];
       let room = MEMORY_CAPTURE_EVERY_USER_MESSAGES * MEMORY_CAPTURE_MAX_MESSAGE_LENGTH;
       let newest = asked.findLastIndex(change => (room -= change.length) < 0) + 1;
       let read = () => {
@@ -10647,6 +10654,9 @@ class OverseerImpl implements AgentHooks {
 
       let quick = await this.#getNamingQuickModel();
       if (!quick) return;
+      // Before the request is paid for: a gatekeeper that cannot be reached leaves the messages
+      // for a later pass.
+      let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
 
       let model = getModel(this.env, quick.config, quick.initiator, {
         userGateway,
@@ -10676,7 +10686,6 @@ class OverseerImpl implements AgentHooks {
       if (proposals.length > 0) {
         let queue = new MemoryCaptureQueue(this, record.id, caller);
         try {
-          let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
           await facet.proposeAgentMemory(queue, proposals);
         } catch {
           // A turn stopped or a workspace shared meanwhile leaves the messages for a later pass.
@@ -14937,12 +14946,15 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // verdict is the other) with the kind's display label, and immediately drains any pending
   // actions that this newly unblocks. Auto-approval rules are workspace-wide per gatekeeper,
   // except an always-available connection's, which is its owner's (see autoApprovalAccountId()).
-  async setAutoApprovedActionKind(gatekeeperId: WorkpieceId, actionKind: ActionKind)
+  async setAutoApprovedActionKind(gatekeeperId: WorkpieceId, {tag, label}: ActionKind)
       : Promise<void> {
     let gatekeeper = this.impl.storage.gatekeepers.get(gatekeeperId);
     if (!gatekeeper) {
       throw new Error(`No such gatekeeper: ${gatekeeperId}`);
     }
+    // RPC validation lets a client's extra properties through, so the kind is rebuilt before it
+    // is stored.
+    let actionKind: ActionKind = {tag, label};
 
     let accountId = autoApprovalAccountId(this.impl.storage, gatekeeperId);
     if (accountId !== undefined) {
