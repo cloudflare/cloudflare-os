@@ -3,6 +3,7 @@
 // fonts the client hands it.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cdp } from 'vitest/browser'
 import FONT_URL from 'pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf?url'
 import { prepareUiPage } from '@gadgets/workshop-shared/ui-page'
 import { SLIDES_PREVIEW_BUNDLE } from './slidesPreviewBundle'
@@ -30,6 +31,10 @@ type Deck = {
   failDrawings?: (ids: string[]) => string | undefined
   /** Whether a read of a picture fails. */
   noPictures?: boolean
+  /** How many bytes each picture read is, a pixel's unless given here. */
+  pictureBytes?: number
+  /** Held back until it resolves: every read of a picture. */
+  pictureHold?: Promise<void>
   /** Held back until it resolves: what the next read of drawings answers, as it was when asked. */
   hold?: Promise<void>
   /** How much each slide's drawing weighs, 1 unless given here: a read of more than 3 is refused. */
@@ -89,7 +94,10 @@ async function draw(deck: Deck, width = 1100, height = 700) {
     readPicture: async (pictureId: string, slideId: string) => {
       calls.push(['readPicture', pictureId, slideId])
       if (deck.noPictures) throw new Error('Google did not return this picture.')
-      return { mimeType: 'image/png', content: new Blob([PIXEL]).stream() }
+      await deck.pictureHold
+      const bytes = deck.pictureBytes ? new Uint8Array(deck.pictureBytes) : PIXEL
+      if (deck.pictureBytes) bytes.set(PIXEL)
+      return { mimeType: 'image/png', content: new Blob([bytes]).stream() }
     },
     listFonts: async () => {
       calls.push(['listFonts'])
@@ -642,21 +650,82 @@ it('draws a slide again in full, notes and all, once it is back among the 50', a
   expect(notes()).toBe('Speaker notesMind the gap')
 })
 
-it('reads the pictures of a slide newly drawn in the room left by one no longer drawn', async () => {
-  const saved = listed(...Array.from({ length: 64 }, (_, n) => `Slide ${n + 1}`))
+it('reads the pictures of the slides near the view, letting go of those far from it for them', async () => {
+  const saved = listed(...Array.from({ length: 40 }, (_, n) => `Slide ${n + 1}`))
   const photo = (id: string): Piece => ({ id, bounds: { x: 0, y: 0, width: 10, height: 10 }, kind: 'picture', of: 'image', pictureId: id })
-  // As many pictures as are read in all, on a slide that a change far down the deck displaces.
-  const deck: Deck = { saved, drawings: { s49: { drawing: slide(Array.from({ length: 75 }, (_, n) => photo(`p${n}`))) } } }
-  const { called, card, refresh, pictured } = await draw(deck)
-  await expect.poll(() => called('readPicture'), { timeout: 5_000 }).toHaveLength(75)
+  // More pictures than the 32 MB held, all on the first slide, and one more far down the deck.
+  const deck: Deck = { saved, pictureBytes: 6_000_000, drawings: {
+    s1: { drawing: slide(Array.from({ length: 8 }, (_, n) => photo(`p${n}`))) },
+    s40: { drawing: slide([photo('far')]) },
+  } }
+  const { called, card, pictured } = await draw(deck)
+  const read = () => called('readPicture').map(([id]) => id)
+  const shown = () => [...card('s1').querySelectorAll('img')].filter(image => image.hasAttribute('src')).length
+  // Reading stops once the limit is passed, though the last picture is as near as the others:
+  // four fit, and the three in flight when the fourth arrives pass it.
+  await expect.poll(read, { timeout: 5_000 }).toHaveLength(7)
+  await expect.poll(shown).toBe(7)
+  await new Promise(done => setTimeout(done, 300))
+  expect(read()).not.toContain('p7')
 
-  const edited = retitled('s60')
-  await refresh({
-    changes: [edit(1, 's60', 's60-title')],
-    drawings: { ...deck.drawings, s60: { ...edited, drawing: slide([...edited.drawing.elements, photo('new')]) } },
-  })
-  await pictured('new')
-  expect(card('s49').querySelectorAll('img')).toHaveLength(0)
+  card('s40').scrollIntoView()
+  await pictured('far')
+  // Back at the first slide, the pictures let go of to make room are read again, and no more.
+  card('s1').scrollIntoView()
+  await expect.poll(() => read().filter(id => id === 'p0')).toHaveLength(2)
+  await expect.poll(shown).toBe(7)
+  expect(read()).not.toContain('p7')
+})
+
+/** Has the browser say that its user asks for reduced motion, or no longer does. */
+async function reduceMotion(reduce: boolean) {
+  const session = cdp()
+  // Importing Playwright's CDP augmentation would add Node globals to the browser TS project.
+  if (!('send' in session) || typeof session.send !== 'function') throw new Error('Emulating reduced motion requires Chromium CDP.')
+  await session.send('Emulation.setEmulatedMedia', { features: reduce ? [{ name: 'prefers-reduced-motion', value: 'reduce' }] : [] })
+}
+
+it('reads no picture for a thumbnail in the closed filmstrip, which leaves room for those in view', async () => {
+  // Where motion is reduced, the closed filmstrip is not folded away: it is only hidden.
+  await reduceMotion(true)
+  try {
+    const saved = listed(...Array.from({ length: 20 }, (_, n) => `Slide ${n + 1}`))
+    const photo = (id: string): Piece => ({ id, bounds: { x: 0, y: 0, width: 10, height: 10 }, kind: 'picture', of: 'image', pictureId: id })
+    // More pictures on the first slide than the 32 MB held, and one more far down the deck.
+    const deck: Deck = { saved, pictureBytes: 6_000_000, drawings: {
+      s1: { drawing: slide(Array.from({ length: 5 }, (_, n) => photo(`p${n}`))) },
+      s20: { drawing: slide([photo('far')]) },
+    } }
+    // Too narrow a frame for the filmstrip beside the slides, where it starts closed.
+    const { card, doc, pictured } = await draw(deck, 900)
+    expect([frame!.contentWindow!.matchMedia('(prefers-reduced-motion: reduce)').matches, doc.getElementById('outline')!.hidden]).toEqual([true, true])
+    for (let n = 0; n < 5; n++) await pictured(`p${n}`)
+
+    // The first slide's thumbnail is still in view, in the closed filmstrip, and holds none of them.
+    card('s20').scrollIntoView()
+    await pictured('far')
+    expect(doc.getElementById('outline')!.hidden).toBe(true)
+  } finally {
+    await reduceMotion(false)
+  }
+})
+
+it('reads three pictures at once, the one in view next, not one asked for before it', async () => {
+  const saved = listed(...Array.from({ length: 6 }, (_, n) => `Slide ${n + 1}`))
+  const photo = (id: string): Piece => ({ id, bounds: { x: 0, y: 0, width: 10, height: 10 }, kind: 'picture', of: 'image', pictureId: id })
+  const drawings = Object.fromEntries(saved.map(({ id }) => [id, { drawing: slide([photo(`${id}-photo`)]) }]))
+  drawings.s1 = { drawing: slide(Array.from({ length: 4 }, (_, n) => photo(`s1-photo${n}`))) }
+  const { promise: pictureHold, resolve: release } = Promise.withResolvers<void>()
+  const { called, card, pictured } = await draw({ saved, drawings, pictureHold })
+  const read = () => called('readPicture').map(([id]) => id)
+  // Three of the first slide's pictures are in flight, and the rest near it wait behind them.
+  await expect.poll(read).toEqual(['s1-photo0', 's1-photo1', 's1-photo2'])
+
+  card('s4').querySelector('.sheet img')!.scrollIntoView({ block: 'center' })
+  await new Promise(done => setTimeout(done, 300))
+  release()
+  await pictured('s4-photo')
+  expect(read()[3]).toBe('s4-photo')
 })
 
 it('asks for the fonts its slides are set in, and draws without one it cannot have', async () => {

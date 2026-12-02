@@ -1103,8 +1103,10 @@ readFont(family: string, weight: number, italic: boolean): Promise<ReadableStrea
   saved, and is drawn in the fallback till then: the fetch is not reported as a read, so it is
   kept to names that are the presentation's and not their author's choice.
 - **Limits:** 50 slides drawn, read 10 at a time, those the changes touch first, then their neighbours, then the
-  rest in order; any other is listed by its title alone. 75 pictures, each fetched only as large
-  as it is drawn. A slide's pictures come named in its drawing, so there is no listing of them.
+  rest in order; any other is listed by its title alone. Pictures are read three at a time, those
+  in view first and then those nearest it, each fetched only as large as it is drawn; about 32 MB
+  of them are held, past which those of slides far from the view are let go of. A slide's pictures
+  come named in its drawing, so there is no listing of them.
 
 ### Test files and verification
 

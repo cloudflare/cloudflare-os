@@ -22,7 +22,10 @@ let gadget;
 // How many slides are drawn, the rest being listed by title, and how many are read at once.
 const MAX_DRAWN = 50;
 const BATCH = 10;
-const MAX_PICTURES = 75;
+// How much picture data is held at once, as data: URL text. Most decks fit whole.
+const MAX_PICTURE_CHARS = 32 * 2 ** 20;
+// How many pictures are read at once: three load a slide's in about half the time one does.
+const MAX_CONCURRENT_READS = 3;
 // How long the first drawing of a slide waits for its fonts before it is drawn without them.
 const FONT_WAIT_MS = 2500;
 // How far down the frame a slide stepped to is put, under the buttons that float at its top.
@@ -363,34 +366,103 @@ const showFonts = slides => readFonts(slides.flatMap(({ drawing, saved }) => [dr
 // ---------------------------------------------------------------------------------------------
 // Pictures: each is an <img> naming its picture, filled once its bytes are read
 
-// Each picture asked for, by its ID, and its data: URL once read. A picture's ID is its own across
-// the presentation, so one a master puts on every slide is read once.
+// Each picture asked for, by its ID, with the slide it was asked for on and its data: URL once
+// read. A picture's ID is its own across the presentation, so one a master puts on every slide is
+// read once.
 const pictures = new Map();
-let reading = Promise.resolve();
+let reads = 0;
+// The slides and filmstrip thumbnails in view or near it, whose pictures are read and kept: past
+// MAX_PICTURE_CHARS, those of slides far from the view make room, and are read again when the
+// reader comes back to them.
+const near = new Set();
+let nearby;
+// Whether `box`, a slide or its thumbnail, is near the view. A thumbnail in the closed filmstrip
+// is not: the filmstrip is still laid out, and where motion is reduced nothing folds it out of the
+// observer's sight.
+const isNear = box => near.has(box) && !(outline.hidden && outline.contains(box));
+// The data: URL each <img> was last given, so one is not given it again.
+const given = new WeakMap();
+
+// How much of MAX_PICTURE_CHARS the pictures read take.
+const heldChars = () => [...pictures.values()].reduce((held, { url }) => held + (url?.length ?? 0), 0);
 
 function showPictures() {
-  for (const image of document.querySelectorAll('img[data-picture]:not([src])')) {
+  const images = [...document.querySelectorAll('img[data-picture]')];
+  const wanted = new Set(images.filter(image => isNear(image.closest('.sheet, .mini'))).map(image => image.dataset.picture));
+  let held = heldChars();
+  // One no longer near is not read, and one read is let go of, the longest held first, for room.
+  for (const [id, picture] of pictures) {
+    if (wanted.has(id) || (picture.started && !picture.read)) continue;
+    if (picture.started && held <= MAX_PICTURE_CHARS) continue;
+    pictures.delete(id);
+    held -= picture.url?.length ?? 0;
+  }
+  for (const image of images) {
     const id = image.dataset.picture;
     const slideId = image.closest('[data-slide]')?.dataset.slide;
     let picture = pictures.get(id);
-    if (!picture && slideId && pictures.size < MAX_PICTURES) {
-      pictures.set(id, picture = {});
-      // One at a time, so no more than one picture is in flight.
-      reading = reading.then(async () => {
-        if (pictures.get(id) !== picture) return;
-        const { mimeType, content } = await gadget.readPicture(id, slideId);
-        picture.url = await dataUrl(content, mimeType);
-      }).catch(() => {}).then(() => {
+    if (!picture && wanted.has(id) && slideId && held < MAX_PICTURE_CHARS) pictures.set(id, picture = { slideId });
+    // A picture far from the view waits to be read; one past the limit, or that could not be
+    // read, is a plain box.
+    const box = image.closest('.pic');
+    box?.classList.toggle('wait', picture ? !picture.read : !wanted.has(id));
+    box?.classList.toggle('none', picture ? picture.read && !picture.url : wanted.has(id));
+    const url = picture?.url;
+    if (given.get(image) === url) continue;
+    given.set(image, url);
+    if (url) image.src = url;
+    else image.removeAttribute('src');
+  }
+  readPictures();
+}
+
+// Reads the pictures asked for that come first in the view, or failing that are nearest it, no
+// more than MAX_CONCURRENT_READS at once, so the slide the reader is on does not wait for those
+// around it.
+function readPictures() {
+  while (reads < MAX_CONCURRENT_READS) {
+    // Those asked for together may come to more than the limit: once it is reached, the rest are
+    // let go of, and are plain boxes till pictures far from the view make room. Those in flight
+    // are not counted until read, so the limit may be passed by as many.
+    if (heldChars() >= MAX_PICTURE_CHARS) {
+      const waiting = [...pictures].filter(([, picture]) => !picture.started);
+      for (const [id] of waiting) pictures.delete(id);
+      if (waiting.length) showPictures();
+      return;
+    }
+    let next;
+    let nearest = Infinity;
+    for (const entry of pictures) {
+      if (entry[1].started) continue;
+      const distance = distanceFromView(entry[0]);
+      if (!next || distance < nearest) [next, nearest] = [entry, distance];
+    }
+    if (!next) return;
+    const [id, picture] = next;
+    picture.started = true;
+    reads++;
+    gadget.readPicture(id, picture.slideId)
+      .then(({ mimeType, content }) => dataUrl(content, mimeType))
+      .then(url => { picture.url = url; }, () => {})
+      .then(() => {
+        reads--;
         picture.read = true;
         showPictures();
       });
-    }
-    // A picture past the limit, or one that could not be read, is a plain box.
-    const box = image.closest('.pic');
-    box?.classList.toggle('wait', !!picture && !picture.read);
-    box?.classList.toggle('none', !picture || (picture.read && !picture.url));
-    if (picture?.url) image.src = picture.url;
   }
+}
+
+// Where the nearest shown <img> of picture `id` comes in reading it: one in the view by how far
+// down it is, then one out of it by how far, a filmstrip thumbnail after every slide's.
+function distanceFromView(id) {
+  let nearest = Infinity;
+  for (const image of document.querySelectorAll(`img[data-picture="${CSS.escape(id)}"]`)) {
+    if (!image.checkVisibility()) continue;
+    const { top, bottom } = image.getBoundingClientRect();
+    const outside = Math.max(top - innerHeight, -bottom, 0);
+    nearest = Math.min(nearest, (image.closest('.mini') ? 2e6 : 0) + (outside ? 1e6 + outside : Math.max(top, 0)));
+  }
+  return nearest;
 }
 
 // Forgets the pictures that are a slide's own, which a change to the slide may have changed.
@@ -450,6 +522,8 @@ function makeCard(id) {
   card.changes.hidden = true;
   sized.observe(sheet);
   sized.observe(mini);
+  nearby.observe(sheet);
+  nearby.observe(mini);
   return card;
 }
 
@@ -703,7 +777,11 @@ function layOut(drawn) {
   let number = 0;
   for (const [id, { sheet, mini }] of cards) {
     if (rows.some(row => row.id === id)) continue;
-    for (const box of [sheet, mini]) sized.unobserve(box);
+    for (const box of [sheet, mini]) {
+      sized.unobserve(box);
+      nearby.unobserve(box);
+      near.delete(box);
+    }
     cards.delete(id);
     forgetPictures(id);
     drawings.delete(id);
@@ -922,8 +1000,20 @@ export default {
     document.head.append(slideStyles, styleSheet);
     pager = partNavigator('slide');
     sized = new ResizeObserver(entries => entries.forEach(({ target }) => scale(target)));
+    // Within a screen of the view, so a slide's pictures are there by the time it is scrolled to.
+    nearby = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (isIntersecting) near.add(target);
+        else near.delete(target);
+      }
+      showPictures();
+    }, { rootMargin: '100% 0px' });
     addEventListener('scroll', () => requestAnimationFrame(markSlide), { passive: true });
-    outline.addEventListener('outlinechange', markSlide);
+    // The filmstrip opened or closed brings its thumbnails near the view or takes them from it.
+    outline.addEventListener('outlinechange', () => {
+      markSlide();
+      showPictures();
+    });
     // Text is copied as the deck has it, without the joiners slide.js sets its lines with.
     addEventListener('copy', event => {
       event.clipboardData.setData('text/plain', String(getSelection()).replaceAll('\u2060', ''));
