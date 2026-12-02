@@ -58,6 +58,8 @@ export function stageAction<A>(
 // `unmet` names a provisional reference nothing can still resolve. Asked inside the lane, so it
 // cannot race the provider's own staging, it refuses the action before allocating; asked again once
 // submitted, it fails one whose provider was decided while it was staged, out of the cascade's sight.
+// `staging` is told whether the staging has left a record: one is allocated before the overseer is
+// asked, and rolled back when the overseer never received the action.
 function stage<A>(
   journal: ActionJournal<A>,
   queue: ActionSubmitter,
@@ -65,6 +67,7 @@ function stage<A>(
   description: ActionDescription,
   fence?: ActionFence,
   unmet?: () => string | undefined,
+  staging?: { recorded: boolean },
 ): Promise<number> {
   // Snapshotted before the lane yields, as `submit` does before `describe`.
   const staged = fence && { generation: fence.generation };
@@ -77,6 +80,7 @@ function stage<A>(
         + "action that was to create it was rejected or failed. Target an existing ID instead.");
     }
     const id = journal.allocate(action, staged);
+    if (staging) staging.recorded = true;
     try {
       await queue.submitAction(id, description);
     } catch (error) {
@@ -84,6 +88,7 @@ function stage<A>(
       // and a record that left "staged" proves the overseer received it -- only the reply was lost.
       if (journal.get(id)?.state === "staged") {
         journal.rollbackSubmission(id);
+        if (staging) staging.recorded = false;
         throw error;
       }
     }
@@ -239,6 +244,18 @@ export type ActionDefinition<Payload, Host> = {
    * @param ctx Durable action context.
    */
   reject?(payload: Payload, host: Host, ctx: ActionContext): Promise<void>;
+  /**
+   * Releases what staging set up for a payload whose `submit` threw and left no record: one
+   * refused before it was staged, whose description failed, or that the overseer never received.
+   * No `apply` or `reject` will ever see that payload, so this is the only cleanup it gets, and
+   * usually the same one `reject` does, such as deleting captured files.
+   *
+   * Cleanup only: one that throws is logged, and `submit` throws its own error regardless.
+   * @param payload The payload `submit` was given.
+   * @param host Bound provider host.
+   * @returns Completion, optionally asynchronous.
+   */
+  release?(payload: Payload, host: Host): void | Promise<void>;
 };
 
 /** How a resolution ended, for cache invalidation. */
@@ -323,6 +340,8 @@ export type BoundActionSet<M extends Record<string, unknown>> = {
    * verbatim. Never a second read taken here, and never a shared accessor: either can move between
    * the payload's read and this call, pinning old-connection data to the new connection.
    * @returns The allocated action ID.
+   * @throws When the action is refused or the overseer does not receive it. If that leaves no
+   * record, the definition's `release` hook has run for the payload.
    */
   submit<K extends keyof M>(
     queue: ActionSubmitter,
@@ -741,8 +760,39 @@ export function defineActions<Host, M extends Record<string, unknown>>(
         await resolved("rejected");
       };
 
+      // A submission that throws without having left a record is owed its definition's `release`:
+      // every apply and reject starts from a record, so nothing else would ever see the payload,
+      // which is read once the submission has failed and so as the submission snapshotted it. A
+      // record that a decision removed meanwhile is not that case: its apply or reject ran.
+      const releasing = async <K extends keyof M>(
+        kind: K,
+        payload: () => M[K],
+        submission: (staging: { recorded: boolean }) => Promise<number>,
+      ): Promise<number> => {
+        const staging = { recorded: false };
+        try {
+          return await submission(staging);
+        } catch (error) {
+          if (!staging.recorded) {
+            try {
+              await byName.get(String(kind))?.release?.(payload(), host);
+            } catch (failure) {
+              attributed.warn("release hook failed; throwing the submission's own error", {
+                event: "actions.submit.release.failed",
+                error: failure,
+              });
+            }
+          }
+          throw error;
+        }
+      };
+
       const set: BoundActionSet<M> = {
-        submit: async (queue, kind, payload, { fence } = {}) => {
+        submit: (queue, kind, payload, { fence } = {}) => releasing(kind, () => payload, async staging => {
+          // Snapshotted before anything can refuse the call, and so before its caller has the
+          // chance to change it: the payload must be the one describe rendered, and the one a
+          // refusal releases.
+          payload = structuredClone(payload);
           const definition = byName.get(String(kind));
           if (definition === undefined) throw new Error(`Unknown action kind "${String(kind)}".`);
           const policy = fencePolicyFor(kind);
@@ -757,9 +807,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             throw new Error(`Action kind "${String(kind)}" is declared authority-independent; `
               + "remove the `fence`, or declare the kind \"authority\".");
           }
-          // Snapshotted before the first await: the payload must be the one describe rendered, the
-          // fence the connection this call staged under.
-          payload = structuredClone(payload);
+          // Snapshotted before the first await: the fence must be the connection this call staged
+          // under.
           const staged = fence && { generation: fence.generation };
           // Cloned for the same reason as the payload: staging serializes behind the journal's
           // lane, and `describe` may still own what it returned.
@@ -793,8 +842,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             const live = new Set(journal.listPending().flatMap(({ action: pending }) =>
               definitionFor(pending)?.provides?.(pending.payload) ?? []));
             return unbound.find(ref => !live.has(ref));
-          });
-        },
+          }, staging);
+        }),
 
         apply: (id, context) => resolutionQueue.run(() => applyRecord(id, context)),
 
