@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { RpcStub, RpcTarget } from "cloudflare:workers";
+import type { JournalEntry } from "@gadgets/gatekeeper-kit/actions";
 import type { PdfRendering } from "@gadgets/pdf-renderer/api";
 import type {
   ActionDescription, ApprovalQueue, GitCache, HookController, HookDescription,
@@ -8,7 +9,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GoogleDocsApi } from "../../src/docs-api";
 import { DriveApi } from "../../src/drive-api";
-import type { DriveQueue } from "../../src/drive-actions";
+import type { DriveAction, DriveQueue } from "../../src/drive-actions";
 import type { DriveDocEdits, DriveEdit } from "../../src/drive-editors";
 import { FILE_READ_IDLE_MS } from "../../src/drive-file-read";
 import type { DriveBindingScope } from "../../src/drive-session";
@@ -382,8 +383,15 @@ const NO_COMMENTS: DriveQueue = {
   undecided: read => read([]),
   waiting: read => read([]),
   queued: () => [],
-  madeCopy: () => undefined,
+  madeFile: () => undefined,
   attempted: () => false,
+  uploads: {
+    capture: async () => { throw new Error("Unexpected upload"); },
+    captureStream: async () => { throw new Error("Unexpected upload"); },
+    readStream: async () => { throw new Error("Unexpected upload"); },
+    delete: () => {},
+    release: () => {},
+  },
 };
 
 /** The refusal of a write on a read-only folder or file binding, which ends with the URL to request. */
@@ -1273,6 +1281,8 @@ describe("Drive file reads", () => {
   const CSV_BYTES = new TextEncoder().encode("region,amount\nEMEA,120\nAPAC,95\n");
   /** What the copy of csv-1 holds once it is made, edited since. */
   const COPY_BYTES = new TextEncoder().encode("region,amount\nEMEA,121\n");
+  /** What a waiting upload holds. */
+  const UPLOAD_BYTES = new TextEncoder().encode("region,amount\nLATAM,40\n");
   const FILE_ACCESS_MISSING =
     "This Google account was connected before Drive bindings could read file content. Reconnect " +
     "it in Workshop to read Drive files.";
@@ -1660,11 +1670,10 @@ describe("Drive file reads", () => {
     expect(await bytesOf(read)).toEqual(CSV_BYTES);
   });
 
-  // Nor one spent checking again that the copy it reads still waits, which waits out any decision
-  // in progress: the stream it hands over, or the file the decision made, must still be readable.
-  it.each([["made meanwhile", true], ["still waiting", false]])(
-    "reads a waiting copy past a decision held longer than the idle limit, %s", async (_, made) => {
-      const copy: ReturnType<DriveQueue["queued"]>[number] = {
+  /** A copy of csv-1 and an upload, each waiting to be made as copy-1, with what each holds. */
+  const WAITING_COPY_1: Record<string, { queued: JournalEntry<DriveAction>; holds: Uint8Array }> = {
+    copy: {
+      queued: {
         id: 1, action: {
           kind: "copyFile", payload: {
             fileId: "csv-1", fileName: "csv-1", name: "Copy of csv-1", mimeType: "text/csv",
@@ -1672,33 +1681,58 @@ describe("Drive file reads", () => {
             copyId: "copy-1", size: CSV_BYTES.byteLength,
           },
         },
-      };
-      let pending = [copy];
-      const rechecking = Promise.withResolvers<void>();
-      const decided = Promise.withResolvers<void>();
-      let checks = 0;
-      const writes: DriveQueue = {
-        ...NO_COMMENTS, access: "write", queued: () => pending,
-        waiting: async read => {
-          if (++checks === 1) return read(pending);
-          rechecking.resolve();
-          await decided.promise;
-          return read(pending);
+      },
+      holds: CSV_BYTES,
+    },
+    upload: {
+      queued: {
+        id: 1, action: {
+          kind: "uploadFile", payload: {
+            name: "upload.csv", contentType: "text/csv", toFolderId: "folder-1", toName: "folder-1",
+            queuedAt: "2026-08-20T12:00:00.000Z", fileId: "copy-1",
+            file: { handle: "h1", size: UPLOAD_BYTES.byteLength, digest: "d1" },
+          },
         },
-      };
-      using session = newSession(undefined, { kind: "account" }, writes).session;
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      },
+      holds: UPLOAD_BYTES,
+    },
+  };
 
-      const reading = Promise.resolve(session.readFile("copy-1"));
-      await rechecking.promise;
-      await vi.advanceTimersByTimeAsync(2 * FILE_READ_IDLE_MS);
-      if (made) pending = [];
-      decided.resolve();
-      const read = await reading;
-      vi.useRealTimers();
+  // Nor one spent checking again that the copy or upload it reads still waits, which waits out any
+  // decision in progress: the stream it hands over, or the file the decision made, must still be
+  // readable.
+  it.each([
+    ["copy", "made meanwhile", true], ["copy", "still waiting", false],
+    ["upload", "made meanwhile", true], ["upload", "still waiting", false],
+  ])("reads a waiting %s past a decision held longer than the idle limit, %s", async (kind, _, made) => {
+    const { queued, holds } = WAITING_COPY_1[kind];
+    let pending = [queued];
+    const rechecking = Promise.withResolvers<void>();
+    const decided = Promise.withResolvers<void>();
+    let checks = 0;
+    const writes: DriveQueue = {
+      ...NO_COMMENTS, access: "write", queued: () => pending,
+      waiting: async read => {
+        if (++checks === 1) return read(pending);
+        rechecking.resolve();
+        await decided.promise;
+        return read(pending);
+      },
+      uploads: { ...NO_COMMENTS.uploads, readStream: async () => new Blob([UPLOAD_BYTES]).stream() },
+    };
+    using session = newSession(undefined, { kind: "account" }, writes).session;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 
-      expect(await bytesOf(read)).toEqual(made ? COPY_BYTES : CSV_BYTES);
-    });
+    const reading = Promise.resolve(session.readFile("copy-1"));
+    await rechecking.promise;
+    await vi.advanceTimersByTimeAsync(2 * FILE_READ_IDLE_MS);
+    if (made) pending = [];
+    decided.resolve();
+    const read = await reading;
+    vi.useRealTimers();
+
+    expect(await bytesOf(read)).toEqual(made ? COPY_BYTES : holds);
+  });
 
   // Nothing limits how many a binding reads at once: an open stream costs it a chunk, not a file.
   it("opens as many reads at once as are asked for", async () => {
@@ -1882,7 +1916,7 @@ describe("Drive file reads", () => {
       access: "write",
       waiting: read => approval.then(() => read([])),
       undecided: read => approval.then(() => read([])),
-      madeCopy: actionId => actionId === 5 ? "sheet-1" : undefined,
+      madeFile: actionId => actionId === 5 ? "sheet-1" : undefined,
     });
     using owned = session;
 
@@ -3151,6 +3185,8 @@ describe("Drive comment actions", () => {
     expect(await binding().autoApprovable()).toEqual([
       { tag: "driveComments", label: "Drive comments" }, { tag: "driveRenames", label: "Drive renames" },
       { tag: "driveCopies", label: "Drive copies" },
+      { tag: "driveExportCopies", label: "Drive exported copies" },
+      { tag: "driveUploads", label: "Drive uploads" },
       ...DRIVE_SLIDES_KINDS, ...DRIVE_SHEETS_KINDS, ...DRIVE_DOCS_KINDS,
     ]);
   });
@@ -3259,7 +3295,7 @@ describe("Drive comment actions", () => {
             "read native Google Docs, Sheets and Slides and export them with exportFile(), read " +
             "PDFs' text with readPdf() and any " +
             "other file's bytes with readFile(), queue edits to Google Docs, Sheets and Slides files, " +
-            "read and queue comments, change who files are shared with, and move and copy files",
+            "read and queue comments, change who files are shared with, and move, copy and upload files",
           suggestedBindingName: "GOOGLE_DRIVE",
           tsType: "GoogleDriveSession",
         },
@@ -3284,7 +3320,7 @@ describe("Drive comment actions", () => {
             "text with readPdf() and any other " +
             "file's bytes with readFile(), queue edits to Google Docs, Sheets and Slides files among " +
             "direct children, read and queue comments on direct children, change who they and the " +
-            "folder are shared with, and move and copy them within Drive folder \"folder-root\"",
+            "folder are shared with, move and copy them, and upload files within Drive folder \"folder-root\"",
           suggestedBindingName: "GOOGLE_DRIVE_FOLDER",
           tsType: "GoogleDriveFolderSession",
         },

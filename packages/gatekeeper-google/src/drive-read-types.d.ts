@@ -99,8 +99,9 @@ export type DriveEntry = {
   /** Shortcut target metadata, present only for shortcuts. */
   shortcut?: DriveShortcut;
   /**
-   * A copy this binding queued that is still waiting for approval. Only a binding with read and
-   * write access shows one.
+   * A copy or an upload this binding queued that is still waiting for approval, or a file whose
+   * content an upload with `overwrite` replaces once approved. Only a binding with read and write
+   * access shows one.
    */
   pending?: true;
 };
@@ -118,7 +119,7 @@ export type DriveListOptions = {
   directParentId?: string;
   /**
    * Result order. Defaults to most recently modified first. A session that can write lists the
-   * copies waiting to go into a folder after the ordered results, on the last page.
+   * copies and uploads waiting to go into a folder after the ordered results, on the last page.
    */
   order?: DriveOrder;
 };

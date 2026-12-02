@@ -3009,7 +3009,11 @@ describe("Google Sheets edits through a read and write Drive binding", () => {
   const GRANTED = [GOOGLE_DRIVE_RESOURCE.urlPattern, DRIVE_WRITES_GRANT];
   const COMMENTS = { tag: "driveComments", label: "Drive comments" };
   const RENAMES = { tag: "driveRenames", label: "Drive renames" };
-  const COPIES = { tag: "driveCopies", label: "Drive copies" };
+  const FILE_KINDS = [
+    { tag: "driveCopies", label: "Drive copies" },
+    { tag: "driveExportCopies", label: "Drive exported copies" },
+    { tag: "driveUploads", label: "Drive uploads" },
+  ];
   const OUT_OF_SCOPE = "That file is no longer in this connection's scope.";
   const DEPLOYMENT_READ_ONLY =
     "This deployment keeps Google Drive read-only, so no Google Drive connection can make " +
@@ -3148,8 +3152,8 @@ describe("Google Sheets edits through a read and write Drive binding", () => {
     let first = await account.queued("sheet-1", [{ op: "writeCells", range: "Sales!B2", values: [[6]] }]);
     // Built on the first, and held before the kernel answers its submission, as an activation that
     // ended there would leave it: staged, which no listing shows.
-    await hooks().holdDriveSubmission(account.facet, ACCOUNT, "openGoogleSheet", "sheet-1",
-      "updateSpreadsheet", [[{ op: "writeCells", range: "Sales!B2:B3", values: [[7], [8]] }]]);
+    await hooks().holdDriveSubmission(account.facet, ACCOUNT, "updateSpreadsheet",
+      [[{ op: "writeCells", range: "Sales!B2:B3", values: [[7], [8]] }]], ["openGoogleSheet", "sheet-1"]);
     let staged = first + 1;
     // The number was noted as it was allocated.
     expect((await account.state("sheet-1"))!.queued).toEqual([first, staged]);
@@ -3308,7 +3312,7 @@ describe("Google Sheets edits through a read and write Drive binding", () => {
   it("lists the spreadsheets' kinds where the binding can edit them", async () => {
     serve(budget());
     expect(await connection(ACCOUNT).autoApprovable())
-      .toEqual([COMMENTS, RENAMES, COPIES, ...DRIVE_SLIDES_KINDS, ...DRIVE_SHEETS_KINDS, ...DRIVE_DOCS_KINDS]);
+      .toEqual([COMMENTS, RENAMES, ...FILE_KINDS, ...DRIVE_SLIDES_KINDS, ...DRIVE_SHEETS_KINDS, ...DRIVE_DOCS_KINDS]);
 
     let spreadsheetFile = connection(fileBinding("sheet-1"));
     expect(await spreadsheetFile.autoApprovable()).toEqual([COMMENTS, RENAMES]);
