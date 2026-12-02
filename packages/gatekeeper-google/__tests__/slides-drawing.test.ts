@@ -379,6 +379,28 @@ describe("a shape as drawn", () => {
     // A marker is never underlined, though its paragraph's first character is.
     expect(listed.kind === "shape" && listed.text![0].bullet).not.toHaveProperty("underline");
   });
+
+  // A placeholder's own list often styles no bullets: its colour is then the master's list's.
+  it("draws a placeholder's marker as the lists of the placeholders above it style its level, the nearest first", () => {
+    let item = (bulletStyle = {}) => ({
+      runs: [{ content: "Item", style: { fontSize: points(18), foregroundColor: { opaqueColor: { rgbColor: { blue: 1 } } } } }],
+      marker: { bullet: { listId: "list", glyph: "●", bulletStyle } },
+    });
+    let master = text(item());
+    master.lists = { list: { nestingLevel: { 0: { bulletStyle: {
+      fontFamily: "Inter", fontSize: points(15), foregroundColor: { opaqueColor: { rgbColor: { red: 1 } } },
+    } } } } };
+    let own = text(item({ fontSize: points(13) }));
+    own.lists = { list: { nestingLevel: { 0: {} } } };
+    let deck = deckOf([{ ...box, shape: { shapeType: "TEXT_BOX", placeholder: { type: "BODY", parentObjectId: "m-body" }, text: own } }]);
+    deck.themePages.get("m")!.pageElements!.push({ objectId: "m-body", shape: { shapeType: "TEXT_BOX", placeholder: { type: "BODY" }, text: master } });
+
+    let listed = drawSlide(deck, "s")!.slide.elements.find(element => element.kind === "shape" && element.text?.[0]?.bullet);
+
+    // Google sets a symbol in Arial, whatever font the list names.
+    expect(listed?.kind === "shape" && listed.text![0].bullet).toEqual(
+      { glyph: "●", fontFamily: "Arial", fontSize: 13, fontWeight: 400, color: "#ff0000" });
+  });
 });
 
 describe("a line as drawn", () => {

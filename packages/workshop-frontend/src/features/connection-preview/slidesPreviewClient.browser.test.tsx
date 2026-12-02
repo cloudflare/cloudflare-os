@@ -821,6 +821,35 @@ it('leaves no mark of a change that was withdrawn while its slide was being read
   expect(doc.getElementById('nav')!.hidden).toBe(true)
 })
 
+it('sets a list\'s numbers in reading order, each ending where the first line of its item starts, in either direction', async () => {
+  const look = { fontFamily: 'Arial', fontSize: 18, fontWeight: 400, color: '#000000' }
+  const item = (glyph: string, more: object = {}) => ({ runs: [run('Item')], bullet: { ...look, glyph }, indentStart: 40, indentFirstLine: 20, ...more })
+  const { card } = await draw({
+    saved: listed('List'),
+    drawings: { s1: { drawing: slide([box('list', 20, 20, undefined, {
+      bounds: { x: 20, y: 20, width: 400, height: 200 }, text: [item('1.'), item('A.'), item('1.', { rightToLeft: true })],
+    })]) } },
+  })
+
+  const markers = [...card('s1').querySelectorAll<HTMLElement>('.sheet .bullet > span')]
+  const range = markers[0].ownerDocument.createRange()
+  // Where the marker's number or letter and its point are drawn, and where all of it is.
+  const drawn = (marker: HTMLElement) => [[0, 1], [1, 2], [0, 2]].map(([start, end]) => {
+    range.setStart(marker.firstChild!, start)
+    range.setEnd(marker.firstChild!, end)
+    return range.getBoundingClientRect()
+  })
+  for (const marker of markers.slice(0, 2)) {
+    const [sign, point, all] = drawn(marker)
+    expect(sign.left).toBeLessThan(point.left)
+    expect(all.right).toBeCloseTo(marker.getBoundingClientRect().left, 0)
+  }
+  // From the right, the point after the number, running into the indent on that side.
+  const [sign, point, all] = drawn(markers[2])
+  expect(point.left).toBeLessThan(sign.left)
+  expect(all.left).toBeCloseTo(markers[2].getBoundingClientRect().right, 0)
+})
+
 it('draws a table\'s rows as tall as Slides does, whatever its borders weigh, and a connector through its turns', async () => {
   const edge = { color: '#000000', weight: 6 }
   const cell = (words: string) => ({ text: [{ runs: [run(words)] }] })

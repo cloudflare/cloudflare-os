@@ -41,6 +41,9 @@ styleSheet.textContent = `
   .words p { margin: 0 -.5px; white-space: pre-wrap; overflow-wrap: break-word; }
   .words a { color: inherit; text-decoration: inherit; }
   .bullet { display: inline-block; text-indent: 0; }
+  /* Slides ends a bullet where the paragraph's first line starts, so it is set at the end of a box
+     of no width and runs back from there, in the paragraph's own direction. */
+  .bullet > span { display: inline-flex; width: 0; justify-content: flex-end; white-space: pre; }
   .pic { overflow: hidden; }
   /* A picture still to come, and one there is none of. */
   .pic.none { display: grid; place-items: center; background: #e8eaed; color: #80868b;
@@ -117,11 +120,11 @@ function drawText(words, paragraphs, follow) {
     set.paddingInline = `${indentStart}px ${indentEnd}px`;
     set.textIndent = `${indentFirstLine - indentStart}px`;
     if (bullet) {
-      const marker = line.appendChild(make('span', 'bullet', bullet.glyph));
+      const marker = line.appendChild(make('span', 'bullet'));
+      marker.appendChild(make('span', '', bullet.glyph));
       applyLook(marker, bullet, spacing);
-      // The text starts at the paragraph's indent, or just past a marker too wide for that.
-      marker.style.minWidth = `${Math.max(indentStart - indentFirstLine, 0)}px`;
-      marker.style.paddingRight = '.3em';
+      // The text starts at the paragraph's indent, or where the bullet ends when that is further.
+      marker.style.width = `${Math.max(indentStart - indentFirstLine, 0)}px`;
     }
     for (const run of paragraph.runs) {
       const node = line.appendChild(runNode(run, follow));

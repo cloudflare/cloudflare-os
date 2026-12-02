@@ -52,6 +52,8 @@ export type ElementChanges = (ids: readonly string[]) => NonNullable<DrawnElemen
 
 // What Slides draws text as when nothing sets it, and a line when nothing weighs it.
 const DEFAULT_FONT = "Arial";
+/** The font Google Slides draws a bullet that is a symbol, not a number or a letter, in. */
+const SYMBOL_FONT = "Arial";
 const DEFAULT_FONT_SIZE = 14;
 const DEFAULT_LINE_WEIGHT = 0.75;
 const DEFAULT_BORDER_WEIGHT = 1;
@@ -68,14 +70,20 @@ type Paragraph = {
   runs: { text: string; style?: RestTextStyle }[];
   /** The style of the newline ending it, which a placeholder's paragraphs pass on. */
   end?: RestTextStyle;
+  /** Its list's style for bullets at its level, which a placeholder's paragraphs pass on too. */
+  listed?: RestTextStyle;
 };
 
 function paragraphsOf(body: RestText | undefined): Paragraph[] {
+  let lists = (body?.lists ?? {}) as Record<string, RestList | undefined>;
   let paragraphs: Paragraph[] = [];
   let current: Paragraph | undefined;
   for (let element of body?.textElements ?? []) {
-    if (element.paragraphMarker) {
-      paragraphs.push(current = { marker: element.paragraphMarker, runs: [] });
+    let marker = element.paragraphMarker;
+    if (marker) {
+      let { listId, nestingLevel = 0 } = marker.bullet ?? {};
+      let listed = lists[listId ?? ""]?.nestingLevel?.[nestingLevel]?.bulletStyle;
+      paragraphs.push(current = { marker, runs: [], ...(listed ? { listed } : {}) });
       continue;
     }
     let run = element.textRun ?? element.autoText;
@@ -97,19 +105,21 @@ const levelOf = (paragraph: Paragraph) => paragraph.marker?.bullet?.nestingLevel
 
 /**
  * What a paragraph at `level` takes from the placeholders above it, the nearest first: Google
- * styles it as each one's first paragraph at that level, or its first of all, and that paragraph's
- * text as its newline.
+ * styles it as each one's first paragraph at that level, or its first of all, that paragraph's
+ * text as its newline, and its bullet as that paragraph's bullet and list are.
  */
 function inheritedAt(parents: readonly Paragraph[][], level: number) {
   let text: RestTextStyle = {};
   let paragraph: RestParagraphStyle = {};
+  let bullet: RestTextStyle = {};
   for (let paragraphs of parents.toReversed()) {
     let match = paragraphs.find(found => levelOf(found) === level) ?? paragraphs[0];
     if (!match) continue;
     Object.assign(text, match.end ?? match.runs.at(-1)?.style);
     Object.assign(paragraph, match.marker?.style);
+    Object.assign(bullet, match.listed, match.marker?.bullet?.bulletStyle);
   }
-  return { text, paragraph };
+  return { text, paragraph, bullet };
 }
 
 const ROMAN = [[50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"]] as const;
@@ -518,7 +528,6 @@ class Page {
       let bullet = paragraph.marker?.bullet;
       if (bullet) {
         let list = lists[bullet.listId ?? ""];
-        let listed = list?.nestingLevel?.[level]?.bulletStyle;
         let glyph = bullet.glyph;
         if (list?.preset || list?.recount) {
           let count = counts[bullet.listId!] ??= [];
@@ -526,11 +535,18 @@ class Page {
           let number = count[level] = (count[level] ?? 0) + 1;
           glyph = list.preset ? GLYPHS[list.preset](level, number) : renumbered(list.recount![level], number - 1) ?? glyph;
         }
-        // A bullet is drawn as its paragraph's first character, but never as a link.
+        // A bullet is styled as its paragraph's first character, over which go its placeholders'
+        // bullet styles, its list's and its own; it is never drawn as a link.
         let { link: _link, underline: _underline, strikethrough: _strikethrough, ...first } = {
-          ...inherited.text, ...paragraph.runs[0]?.style ?? paragraph.end, ...listed, ...bullet.bulletStyle,
+          ...inherited.text, ...paragraph.runs[0]?.style ?? paragraph.end, ...inherited.bullet, ...paragraph.listed,
+          ...bullet.bulletStyle,
         };
-        drawn.bullet = { glyph: glyph || "●", ...this.#textStyle(first, fit.scale) };
+        glyph ||= "●";
+        drawn.bullet = {
+          glyph, ...this.#textStyle(first, fit.scale),
+          // Google Slides sets a symbol in Arial, whatever font the bullet's style names.
+          ...(/[\p{L}\p{N}]/u.test(glyph) ? {} : { fontFamily: SYMBOL_FONT }),
+        };
       }
       return drawn;
     });
