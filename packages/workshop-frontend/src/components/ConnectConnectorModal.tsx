@@ -30,6 +30,7 @@ interface ConnectConnectorModalProps {
   credentialsValid?: boolean
   reconnecting?: boolean
   onReconnect?: () => void
+  onCancelReconnect?: () => void
   disconnecting?: boolean
   onDisconnect?: () => void
   grantedResourceTypeIds?: string[]
@@ -56,6 +57,7 @@ export default function ConnectConnectorModal({
   credentialsValid = true,
   reconnecting = false,
   onReconnect,
+  onCancelReconnect,
   disconnecting = false,
   onDisconnect,
   grantedResourceTypeIds,
@@ -123,7 +125,7 @@ export default function ConnectConnectorModal({
   }
 
   function handleAddResources() {
-    if (hasPending) onEnsureResources?.(pendingTypeIds)
+    if (hasPending && !busy) onEnsureResources?.(pendingTypeIds)
   }
 
   function discardPending() {
@@ -159,7 +161,8 @@ export default function ConnectConnectorModal({
     accountDescription?.uniqueName ??
     'Connected'
 
-  const canReconnect = isManage && !autoProvisions && Boolean(onReconnect)
+  const canReconnect =
+    isManage && (vendorDescription.supportsReconnect ?? !autoProvisions) && Boolean(onReconnect)
 
   const headerTitle = isManage
     ? vendorDescription.displayName
@@ -294,7 +297,7 @@ export default function ConnectConnectorModal({
                   const checked =
                     grantable &&
                     (selected.has(getResourceTypeId(resource)) || ensuring)
-                  const disabled = isManage && (granted || ensuring)
+                  const disabled = isManage && (granted || ensuring || busy)
                   return (
                     <li
                       key={getResourceTypeId(resource)}
@@ -366,9 +369,10 @@ export default function ConnectConnectorModal({
               required permissions before they can access those connected resources.
               {canReconnect && credentialsValid && (
                 <>
-                  {' '}Need to update or expand what {vendorDescription.displayName} shares? Use{' '}
-                  <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize
-                  in place without breaking existing Gadgets.
+                  {' '}
+                  {granular
+                    ? <>To add permissions, enable resources above. Use <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize this connection in place without breaking existing Gadgets.</>
+                    : <>Use <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize this connection in place without breaking existing Gadgets.</>}
                 </>
               )}
             </div>
@@ -423,13 +427,13 @@ export default function ConnectConnectorModal({
                   </>
                 ) : hasPending ? (
                   <>
-                    <WorkshopButton onClick={discardPending} disabled={ensuringBusy} className="!h-9">
+                    <WorkshopButton onClick={discardPending} disabled={ensuringBusy || busy} className="!h-9">
                       Cancel
                     </WorkshopButton>
                     <WorkshopButton
                       tone="primary"
                       onClick={handleAddResources}
-                      disabled={ensuringBusy}
+                      disabled={ensuringBusy || busy}
                       className="min-w-[140px]"
                     >
                       {ensuringBusy
@@ -439,13 +443,19 @@ export default function ConnectConnectorModal({
                   </>
                 ) : (
                   <>
-                    <Dialog.Close
-                      render={(props) => (
-                        <WorkshopButton {...props} disabled={busy} className="!h-9">
-                          Close
-                        </WorkshopButton>
-                      )}
-                    />
+                    {reconnecting && onCancelReconnect ? (
+                      <WorkshopButton onClick={onCancelReconnect} className="!h-9">
+                        Cancel reconnect
+                      </WorkshopButton>
+                    ) : (
+                      <Dialog.Close
+                        render={(props) => (
+                          <WorkshopButton {...props} disabled={busy} className="!h-9">
+                            Close
+                          </WorkshopButton>
+                        )}
+                      />
+                    )}
                     {canReconnect && (
                       <WorkshopButton
                         tone={credentialsValid ? 'secondary' : 'primary'}

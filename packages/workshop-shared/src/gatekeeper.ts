@@ -78,6 +78,13 @@ export type VendorDescription = {
    * management UI (see AccountDescription.singleton / .providesUi).
    */
   autoProvisionsAccount?: boolean;
+
+  /**
+   * Whether an existing account can be re-authorized via `GatekeeperUser.reconnect()`. Defaults
+   * to `!autoProvisionsAccount`; set to `false` for user-connected gatekeepers whose accounts do
+   * not use re-authenticable credentials (such as Email).
+   */
+  supportsReconnect?: boolean;
 }
 
 /**

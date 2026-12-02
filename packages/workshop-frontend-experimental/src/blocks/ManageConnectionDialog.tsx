@@ -140,7 +140,7 @@ const ManageConnectionDialogContent = ({ name, logoUrl, color, tagline, descript
           ) : (
             <>
               <ConfirmMenu {...disconnect} label={waiting('disconnect') ? 'Disconnecting…' : 'Disconnect'} align="start" />
-              <span className="ms-auto flex items-center gap-2">
+              <span className="ms-auto flex flex-wrap items-center justify-end gap-2">
                 {!expired && onReconnect && (
                   <Button disabled={pending} onClick={() => ask('reconnect', onReconnect)}>
                     {waiting('reconnect') ? 'Opening…' : 'Reconnect'}

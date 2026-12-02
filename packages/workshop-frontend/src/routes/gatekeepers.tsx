@@ -486,12 +486,17 @@ function ConnectorsPage() {
   const [connecting, setConnecting] = useState(false)
   const [canCancelConnect, setCanCancelConnect] = useState(false)
   const connectCancellation = useRef<AbortController | null>(null)
+  const [canCancelReconnect, setCanCancelReconnect] = useState(false)
+  const reconnectCancellation = useRef<AbortController | null>(null)
   const [disconnecting, setDisconnecting] = useState(false)
 
   const [reconnectingAccountId, setReconnectingAccountId] = useState<number | null>(null)
   const [ensuringResourceTypeIds, setEnsuringResourceTypeIds] = useState<string[]>([])
 
-  useEffect(() => () => connectCancellation.current?.abort(), [])
+  useEffect(() => () => {
+    connectCancellation.current?.abort()
+    reconnectCancellation.current?.abort()
+  }, [])
 
   useEffect(() => {
     localStorage.setItem('gatekeepers-view', view)
@@ -659,14 +664,20 @@ function ConnectorsPage() {
   }
 
   const handleReconnect = async (accountId: number) => {
+    const cancellation = new AbortController()
+    reconnectCancellation.current = cancellation
     setReconnectingAccountId(accountId)
     try {
-      await openConnectWindow(await authenticatedApi.reconnectAccount(accountId), authenticatedApi)
+      const flow = await authenticatedApi.reconnectAccount(accountId)
+      setCanCancelReconnect(!!nativeApp()?.authentication)
+      await openConnectWindow(flow, authenticatedApi, cancellation.signal)
     } catch (err) {
       if (err instanceof AuthPopupCancelledError) return
       console.error('Failed to reconnect account:', err)
       toasts.add({ title: err instanceof Error ? err.message : 'Failed to reconnect account', variant: 'error' })
     } finally {
+      reconnectCancellation.current = null
+      setCanCancelReconnect(false)
       setReconnectingAccountId(null)
     }
   }
@@ -756,10 +767,10 @@ function ConnectorsPage() {
           account.credentialsValid ? (
             <span className="truncate">{displayName}</span>
           ) : (
-            <span className="flex min-w-0 items-center gap-1.5">
+            <span className="flex min-w-0 flex-col gap-0.5">
               <span className="truncate">{displayName}</span>
-              <span className="shrink-0 font-medium text-kumo-danger">
-                · Credentials expired
+              <span className="font-medium text-kumo-danger">
+                Credentials expired
               </span>
             </span>
           )
@@ -917,6 +928,7 @@ function ConnectorsPage() {
           credentialsValid={activeAccount?.credentialsValid}
           reconnecting={activeReconnecting}
           onReconnect={activeAccount !== undefined ? () => handleReconnect(activeAccount.id) : undefined}
+          onCancelReconnect={canCancelReconnect && activeReconnecting ? () => reconnectCancellation.current?.abort() : undefined}
           grantedResourceTypeIds={activeAccount?.accountDescription.grantedResourceTypeIds}
           grantedResourceUrlPatterns={activeAccount?.accountDescription.grantedResourceUrlPatterns}
           onEnsureResources={handleEnsureResources}

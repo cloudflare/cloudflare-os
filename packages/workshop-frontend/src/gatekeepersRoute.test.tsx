@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RpcStub } from 'capnweb'
-import type { AuthenticatedApi, ConnectFlowStart } from '@gadgets/workshop-shared/api'
+import type { AuthenticatedApi, ConnectedAccountsSubscriber, ConnectFlowStart } from '@gadgets/workshop-shared/api'
 import { NativeConnectSession } from './features/native-app/connectSession'
 import { NATIVE_AUTH_EVENT } from './features/native-app/authPopup'
 
@@ -272,5 +272,115 @@ describe('reconnecting and expanding existing connections', () => {
 
     await act(async () => reconnectBtn.click())
     expect(api.reconnectAccount).toHaveBeenCalledExactlyOnceWith(2)
+  })
+
+  it('lets the user cancel a pending native reconnect and disables grant switches while reconnecting', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.stubGlobal('location', { origin: 'https://workshop.example' })
+    vi.stubGlobal('cloudflareOSNative', {
+      version: 1, isAvailable: () => true, loginReady() {}, returnToInstalls() {}, authentication,
+    })
+    const cloudflare = {
+      id: 'cloudflare',
+      description: { displayName: 'Cloudflare', url: 'https://cloudflare.com' },
+      supportedResources: [
+        { id: 'billing', urlPattern: 'https://dash.cloudflare.com/billing/*', title: 'Billing', description: 'Read billing', grantable: true },
+        { id: 'obs', urlPattern: 'https://dash.cloudflare.com/obs/*', title: 'Workers Observability', description: 'Read logs', grantable: true },
+      ],
+    }
+    const reconnectAccount = vi.fn<(accountId: number) => Promise<ConnectFlowStart>>(async (accountId) => ({
+      url: `https://workshop.example/gatekeeper/reconnect/${accountId}`,
+      nonce: 'a'.repeat(64),
+    }))
+    const ensureAccountResources = vi.fn<(accountId: number, ids: string[]) => Promise<ConnectFlowStart | null>>(async () => null)
+    const api = {
+      listAddableGatekeepers: async () => [],
+      listGatekeeperVendors: async () => [cloudflare],
+      subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+        subscriber.add(
+          3,
+          { displayName: 'cf@work.com', avatar: { url: '' }, grantedResourceTypeIds: ['billing'] },
+          cloudflare.description,
+          cloudflare.supportedResources,
+          true,
+          cloudflare.id,
+        )
+        subscriber.ready()
+        return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
+      },
+      reconnectAccount,
+      ensureAccountResources,
+      completeConnectHandoff: vi.fn<(ticket: string, nonce: string) => Promise<void>>(async () => {}),
+    } as unknown as RpcStub<AuthenticatedApi>
+    state.api = api
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+    await act(async () => root!.render(<GatekeepersPage />))
+
+    const card = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('cf@work.com'))!
+    await act(async () => card.click())
+
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('To add permissions, enable resources above.')
+
+    const reconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')!
+    await act(async () => reconnectBtn.click())
+
+    // While reconnect is pending, grant switches are disabled and Cancel reconnect is available.
+    const obsSwitch = dialog.querySelector<HTMLElement>('[aria-label="Grant Workers Observability"]')!
+    expect(obsSwitch.getAttribute('aria-disabled') === 'true' || obsSwitch.hasAttribute('disabled')).toBe(true)
+
+    const cancelBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Cancel reconnect')!
+    expect(cancelBtn).toBeDefined()
+    await act(async () => cancelBtn.click())
+
+    // After cancelling, Close is re-enabled and the grant switch can be toggled again.
+    const closeBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Close')!
+    expect(closeBtn.disabled).toBe(false)
+    expect(ensureAccountResources).not.toHaveBeenCalled()
+  })
+
+  it('hides Reconnect for user-connected gatekeepers with supportsReconnect: false (e.g. Email)', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    const email = {
+      id: 'email',
+      description: { displayName: 'Email', url: 'https://email.example', supportsReconnect: false },
+      supportedResources: [],
+    }
+    const api = {
+      listAddableGatekeepers: async () => [],
+      listGatekeeperVendors: async () => [email],
+      subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+        subscriber.add(
+          4,
+          { displayName: 'inbox@example.com', avatar: { url: '' } },
+          email.description,
+          [],
+          true,
+          email.id,
+        )
+        subscriber.ready()
+        return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
+      },
+      reconnectAccount: vi.fn<() => Promise<ConnectFlowStart>>(),
+    } as unknown as RpcStub<AuthenticatedApi>
+    state.api = api
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+    await act(async () => root!.render(<GatekeepersPage />))
+
+    const card = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('inbox@example.com'))!
+    await act(async () => card.click())
+
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const reconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')
+    expect(reconnectBtn).toBeUndefined()
+    expect(dialog.textContent).not.toContain('re-authorize')
   })
 })

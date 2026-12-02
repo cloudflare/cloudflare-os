@@ -274,6 +274,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       description:
           "Give Cloudflare OS an email address it can receive messages from. Useful for triage " +
           "agents, ticket-from-email workflows, or anything driven by mail.",
+      supportsReconnect: false,
     };
   }
 
