@@ -156,6 +156,31 @@ describe("earlier messages", () => {
     expect(toolResults(second)).toEqual(toolResults(first));
   }));
 
+  // A chat binding that took the name before it was reserved keeps it, so the tools read the
+  // binding. Such a chat keeps no files, and is told of none.
+  it("leaves a chat whose binding already has the name as it was", () => inChat(async impl => {
+    impl.storage.gadgets.put({
+      type: "gadget", id: 100, title: "App", created: new Date(0), bindingName: "APP",
+      bindings: {},
+    });
+    impl.storage.chatContext.put({chatId: CHAT, bindings: {[EARLIER_MESSAGES_BINDING_NAME]: 100}});
+    say(impl, USER, "Write a note.");
+    let [, , afterRead] = await turn(impl,
+        calls(earlier("writeFile", {filename: "note.txt", content: "A note in the gadget."})),
+        calls(earlier("readFile", {filename: "note.txt"})), done());
+    expect(toolResults(afterRead).map(({isError}) => isError)).toEqual([false, false]);
+    expect(toolResults(afterRead)[1].text).toBe("A note in the gadget.");
+
+    say(impl, USER, "Good.");
+    await turn(impl, done());
+    await compact(impl, "A note was written.");
+    expect(impl.loadChatHistory(CHAT).checkpoint?.earlierMessagesCommit).toBeUndefined();
+    say(impl, USER, "Go on.");
+    let [request] = await turn(impl, done());
+    expect(request[1].content).toContain("A note was written.");
+    expect(request[1].content).not.toContain(EARLIER_MESSAGES_BINDING_NAME);
+  }));
+
   it("keeps the files of every compaction before it", () => inChat(async impl => {
     say(impl, USER, "The first secret is alpha-1.");
     say(impl, AGENT, "Noted.");
