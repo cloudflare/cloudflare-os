@@ -111,7 +111,10 @@ write, so an apply the Workshop repeats writes once; it checks the generation an
 the action saw, and enforces the limits again. A stale revision or an old generation fails for
 good (`ActionApplyError`); a full or turned-off Memory is an ordinary error the owner can clear
 and retry. Neither action implements revert: a revert runs for whoever may revert in the
-workspace, which after a disclosure is not only the owner.
+workspace, which after a disclosure is not only the owner. So a removal is not `autoApprovable`:
+no standing rule applies it, and the owner approves each one. A save is `autoApprovable`, also
+when it replaces an entry: that is an edit, and the save's description (`Replaces`) keeps the
+replaced text in the workspace's activity log.
 
 The owner's own edits on the Memory page (`app/memory/`, `ContextApi.getMemory()` and the methods
 after it) are not actions. They apply the same limits and checks and write at once.

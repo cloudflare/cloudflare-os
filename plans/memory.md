@@ -215,7 +215,8 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 - One document per entry. The key is the path. Each entry has a revision from a counter that
   never repeats in the collection.
 - `remember(key, text)` and `forget(keys)` on `ContextLibrary`. Each is one action with
-  `ownerPrivate`, `autoApprovable`, a kind, and `descriptionIsComplete`. The kit declares
+  `ownerPrivate`, a kind, and `descriptionIsComplete`. A save is `autoApprovable`. A removal is
+  not: it deletes content and has no revert, so it always asks the owner. The kit declares
   `ownerPrivate` on an action definition and emits it. The fields show the key, the new text, any
   replaced text, and the quote for a captured entry. Titles never carry a key or text.
 - Order of checks. First the bytes the caller supplied: the key's form, 500 characters, and

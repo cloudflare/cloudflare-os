@@ -114,7 +114,8 @@ export const MEMORY_ACTIONS = defineActions<AccountMemory, MemoryActions>({
   },
   forget: {
     kind: { tag: "memory.forget", label: "Remove from Memory" },
-    autoApprovable: true,
+    // Rule 1: it removes content, and nothing restores it.
+    autoApprovable: false,
     ownerPrivate: true,
     delivery: "continue-with-simulation",
     describe({ entries }) {

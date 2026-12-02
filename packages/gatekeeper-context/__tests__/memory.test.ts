@@ -435,11 +435,6 @@ describe("remember and forget", () => {
 
     await inWorkspace("w", "alice", async gatekeeper => {
       using session = await gatekeeper.startSession(queue.stub);
-      expect(await gatekeeper.getAutoApprovableActions()).toEqual([
-        { tag: "memory.save", label: "Save to Memory" },
-        { tag: "memory.forget", label: "Remove from Memory" },
-      ]);
-
       await session.remember("city", "Lives in Lisbon");
       expect(queue.observations).toEqual([]);
       let [added] = queue.actions.splice(0);
@@ -470,7 +465,7 @@ describe("remember and forget", () => {
       expect(queue.observations).toHaveLength(3);
       let [removed] = queue.actions.splice(0);
       expect(removed!.description).toMatchObject({
-        ownerPrivate: true, autoApprovable: true, descriptionIsComplete: true,
+        ownerPrivate: true, descriptionIsComplete: true,
         actionKind: { tag: "memory.forget", label: "Remove from Memory" },
       });
       expect(fieldValues(removed!.description, "Key")).toEqual(["units"]);
@@ -488,6 +483,21 @@ describe("remember and forget", () => {
       for (let { title, description } of queue.observations) {
         expect(title + description).not.toMatch(/units|city|Lisbon|metric|imperial/);
       }
+    });
+  });
+
+  it("offers a standing approval for saves only, so that a removal always asks the owner", async () => {
+    await api("alice").addMemoryEntry("Prefers metric units", "units");
+    let queue = new FakeQueue();
+
+    await inWorkspace("w", "alice", async gatekeeper => {
+      using session = await gatekeeper.startSession(queue.stub);
+      expect(await gatekeeper.getAutoApprovableActions()).toEqual([
+        { tag: "memory.save", label: "Save to Memory" },
+      ]);
+
+      await session.forget(["units"]);
+      expect(queue.actions.splice(0)[0]!.description).toMatchObject({ autoApprovable: false });
     });
   });
 
