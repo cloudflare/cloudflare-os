@@ -313,8 +313,9 @@ export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
 
 // One tool call of an earlier message: its name, each input and the stored result, a multi-line
 // value on lines of its own so that grep reports one line of it and readFile can window it. The
-// text a write put in a file is left out: the file is in the workspace, and a copy here would
-// still describe it after a revert.
+// text writeFile or editFile put in a file is left out: the file is in the workspace, and a copy
+// here would still describe it after a revert. A search of these files is left without its
+// result, which the next search would find beside the messages it quotes.
 function formatEarlierToolCall(call: AiToolCall): string {
   // (A call recorded before tools took a workpiece has none to show.)
   let fields = Object.entries(call.toolName === "writeFile" || call.toolName === "editFile"

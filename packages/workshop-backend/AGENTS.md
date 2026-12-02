@@ -55,21 +55,44 @@ still provisional to any chat but the one asked about.
 Each compaction writes the `message` and `agentCallback` rows it summarizes as files
 (`earlierMessageFiles`) in a git commit on top of the previous checkpoint's, and names it in
 `CompactionCheckpoint.earlierMessagesCommit`. `readFile` and `grep` read that commit when
-`workpiece` is `EARLIER_MESSAGES`, a name no new chat binding can take (`isNameInScope`) and no
-other tool resolves. The files hold no file content from `writeFile` or `editFile`. They do hold
-each tool call's stored result, so a search result from before a revert stays in them, and a
-revert's refold leaves the commit alone. A read of them replays from its stamped blob and a search
-from its recorded output, and a revert elides neither.
+`workpiece` is `EARLIER_MESSAGES`. No other tool resolves the name, and it is reserved wherever
+`GIT` is (`RESERVED_BINDING_NAMES`): no new gadget, spawner or chat binding can take it. A chat
+whose binding took it earlier keeps the binding and keeps no files.
 
-The write is best effort and follows the summary. A compaction whose write fails logs
-`agent.compaction.earlier.messages.failed` and still records its checkpoint, which then names the
-previous checkpoint's commit, so the messages of that span have no files.
+**What the files hold.** One file per row, named by sequence and speaker. No text that `writeFile`
+or `editFile` wrote, and no result of a search of the files themselves. They do hold the code
+`executeCode` ran and each tool call's stored result, so a result from before a revert stays in
+them. They show no revert, merge or edit a person made: they record what was said at the time,
+and the summary and the workspace say what still stands. A revert's refold leaves the commit
+alone. A read of the files replays from its stamped blob and a search from its recorded output,
+and a revert elides neither.
 
-The `<prior_conversation>` note names the files. A model that is sent Anthropic's block gets no
-note: the block replaces that message, and every request on that path is deliberately the one
-sent before the files existed, because a compaction request Anthropic answers without a summary
-costs the chat its compaction. Such a model reads the files only when a person names
-`EARLIER_MESSAGES`.
+**Who is told.** The `<prior_conversation>` note names the files. A model Anthropic can compact
+for (`supportsAnthropicCompaction`) is never sent the note, so every request to it is the one sent
+before the files existed. A compaction request Anthropic answers without a summary costs the chat
+its compaction, and no changed request has run against Anthropic. Such a model reads the files
+only when a person names `EARLIER_MESSAGES`.
+
+**A failed write.** The write is best effort and follows the summary. A compaction whose write
+fails logs `agent.compaction.earlier.messages.failed` and still records its checkpoint, which
+names the previous checkpoint's commit. The agent is told nothing of it: a search finds the
+earlier spans and nothing of this one, and the summary is all it has of that span.
+
+**Retention.** Nothing deletes the files. `deleteChat` removes the checkpoints, which alone name
+the commit, and the commit, its trees and its blobs stay in the git store, as attachment
+originals do. The objects are content-addressed and can be shared, and the store has no GC (see
+`git-cache.ts`). A compaction that writes as its chat is deleted leaves its objects too: the write
+comes before the checkpoint, which is then dropped. Without the commit's id the files cannot be
+read. `env.GIT` does say whether an object with a given 40-hex id exists (`resolveCommitId`), so
+code can confirm a guess at a short message's exact text, as it can for an attachment.
+
+**Growth.** A chat's files sit in one flat tree, so each compaction writes a root tree that names
+every file so far, in about 25 stored bytes a file (measured). After 30 compactions of 200 rows
+the root tree is 152 KB and the 30 of them 2.4 MB together. A tree is one row, and at 80,000
+files it is 2 MB, the documented limit of a Durable Object's SQLite row. Local workerd does not
+enforce that limit; where it is enforced the write fails from there on and compactions go on
+without files. The tree stays flat because every search result repeats its file's path. A later
+commit can add directories with no migration, since the tools take paths from the tree.
 
 ## Auto-provisioned gatekeepers
 
