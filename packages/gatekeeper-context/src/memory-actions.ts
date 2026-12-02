@@ -19,8 +19,8 @@ import {
 } from "@gadgets/workshop-shared/gatekeeper";
 import { VENDOR_ID } from "./context-types.js";
 import {
-  assertMemoryKey, assertMemoryText, MEMORY_FULL, MEMORY_OFF, memoryFits, memoryKeyFor,
-  memoryKeyProblem, memoryTextProblem, type AccountMemory, type MemoryChange, type MemoryEntry,
+  assertMemoryKey, assertMemoryText, MEMORY_FULL, MEMORY_OFF, memoryFits, memoryKeyProblem,
+  memoryTextProblem, randomMemoryKeyFor, type AccountMemory, type MemoryChange, type MemoryEntry,
   type MemoryExpectation, type MemorySnapshot,
 } from "./memory.js";
 
@@ -114,7 +114,8 @@ export const MEMORY_ACTIONS = defineActions<AccountMemory, MemoryActions>({
   },
   forget: {
     kind: { tag: "memory.forget", label: "Remove from Memory" },
-    autoApprovable: true,
+    // Rule 1: it removes content, and nothing restores it.
+    autoApprovable: false,
     ownerPrivate: true,
     delivery: "continue-with-simulation",
     describe({ entries }) {
@@ -238,9 +239,9 @@ export class MemorySession implements Disposable {
   // first. One queued before Memory was last turned off can no longer be applied, so it counts
   // for nothing.
   #queued({ generation }: MemorySnapshot):
-      { saves: QueuedSave[]; removals: { key: string; revision: number | null }[] } {
+      { saves: QueuedSave[]; removals: { key: string; revision: string | null }[] } {
     let saves: QueuedSave[] = [];
-    let removals: { key: string; revision: number | null }[] = [];
+    let removals: { key: string; revision: string | null }[] = [];
     for (let { action } of this.journal.listPending()) {
       if (action.payload.generation !== generation) continue;
       if (action.kind === "save") {
@@ -339,6 +340,8 @@ export class MemorySession implements Disposable {
    * The `/remember` command: saves `text` as typed under a new key made from its first words.
    *
    * It shows nothing Memory holds, so it authorizes no read and always goes to submitAction().
+   * The key is on the approval card, so it is made without the keys Memory holds; `expected`
+   * keeps a save whose key an entry has from replacing that entry.
    * Whether the save fits, and whether Memory is on, is settled when the action is applied, where
    * a failure reaches only the owner. Failing here instead would take an owner-private read, which
    * a command that starts a new chat cannot be given, or would tell someone the Workshop is about
@@ -346,13 +349,8 @@ export class MemorySession implements Disposable {
    */
   async saveTyped(text: string): Promise<void> {
     assertMemoryText(text);
-    let snapshot = await this.memory.read();
-    let taken = new Set([
-      ...snapshot.entries.map(entry => entry.key),
-      ...this.#queued(snapshot).saves.map(save => save.key),
-    ]);
-    await this.#save(snapshot, [{
-      key: memoryKeyFor(text, taken), text, expected: { revision: null },
+    await this.#save(await this.memory.read(), [{
+      key: randomMemoryKeyFor(text), text, expected: { revision: null },
     }]);
   }
 }

@@ -212,10 +212,12 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 
 ### Entries and saving (`packages/gatekeeper-context`, `packages/gatekeeper-kit`)
 
-- One document per entry. The key is the path. Each entry has a revision from a counter that
-  never repeats in the collection.
+- One document per entry. The key is the path. Each write gives the entry a new revision, a
+  random UUID, so a revision names one version of one entry, also across Memory being turned off
+  and on.
 - `remember(key, text)` and `forget(keys)` on `ContextLibrary`. Each is one action with
-  `ownerPrivate`, `autoApprovable`, a kind, and `descriptionIsComplete`. The kit declares
+  `ownerPrivate`, a kind, and `descriptionIsComplete`. A save is `autoApprovable`. A removal is
+  not: it deletes content and has no revert, so it always asks the owner. The kit declares
   `ownerPrivate` on an action definition and emits it. The fields show the key, the new text, any
   replaced text, and the quote for a captured entry. Titles never carry a key or text.
 - Order of checks. First the bytes the caller supplied: the key's form, 500 characters, and
@@ -229,8 +231,11 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   action saw, enforces the caps, and writes the entry and the outcome together. A stale revision
   or an old generation fails for good and returns no Memory text.
 - A person can also add, edit and remove entries, and turn Memory off and on, on the Memory page.
-  Those are the person's own edits in the gatekeeper's app, not actions. The page says that a
-  chat keeps what it loaded and that the workspace activity log keeps its Memory actions.
+  Those are the person's own edits in the gatekeeper's app, not actions. An edit or a removal
+  names the revision of the entry as the page showed it when the person began. If the entry
+  changed since, nothing is written, and the page shows the entry as it is now and asks again.
+  The page says that a chat keeps what it loaded and that the workspace activity log keeps its
+  Memory actions.
 
 ### Automatic capture (`overseer.ts`)
 

@@ -31,8 +31,8 @@ export type MemoryEntry = {
   key: string;
   text: string;
   updated: Date;
-  /** Names this version of the entry: from a counter that never repeats in its collection. */
-  revision: number;
+  /** Names this version of the entry: a new UUID with every write, so none names two. */
+  revision: string;
   /** The action that wrote this version (its operation ID). Absent for the owner's own edit. */
   writtenBy?: string;
 };
@@ -53,7 +53,7 @@ export type MemorySnapshot = {
  */
 export type MemoryExpectation = {
   /** The entry's revision, or null for a key that had no entry. */
-  revision: number | null;
+  revision: string | null;
   /**
    * Saves of this key still waiting for approval in the same workspace when the change was made,
    * by operation ID. The change also applies to an entry one of them wrote since, because its own
@@ -141,9 +141,9 @@ export function assertMemoryText(text: string): void {
   if (problem !== undefined) throw new Error(problem);
 }
 
-/** A key for a text saved without one: its first words, made distinct from every key in `taken`. */
-export function memoryKeyFor(text: string, taken: ReadonlySet<string>): string {
-  // The longest generated key, leaving room for a number that makes it distinct.
+// The base of a key for a text saved without one: its first words.
+function memoryKeyBase(text: string): string {
+  // The longest base, leaving room for what makes the key distinct.
   const maxLength = 40;
   let words = text.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ");
   let base = "";
@@ -153,10 +153,24 @@ export function memoryKeyFor(text: string, taken: ReadonlySet<string>): string {
     base = longer;
   }
   // No letter or digit to draw on, or a first word too long to use.
-  base ||= words[0]?.slice(0, maxLength) || "note";
+  return base || words[0]?.slice(0, maxLength) || "note";
+}
+
+/** A key for a text saved without one: its first words, made distinct from every key in `taken`. */
+export function memoryKeyFor(text: string, taken: ReadonlySet<string>): string {
+  let base = memoryKeyBase(text);
   let key = base;
   for (let n = 2; taken.has(key); n++) key = `${base}-${n}`;
   return key;
+}
+
+/**
+ * A key for a text saved without one, for a caller that was given no read of Memory: its first
+ * words and a random token. Nothing Memory holds changes it, so the write must refuse a key
+ * that an entry already has.
+ */
+export function randomMemoryKeyFor(text: string): string {
+  return `${memoryKeyBase(text)}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
 /** Whether a list of that many entries and that total text length is within Memory's limits. */

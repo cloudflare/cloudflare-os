@@ -1,5 +1,5 @@
 import { createExecutionContext, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ActionDescription, ActionField, ApprovalQueue, GatekeeperUserSelectionExchange, GitCache,
   ObservationDescription,
@@ -435,11 +435,6 @@ describe("remember and forget", () => {
 
     await inWorkspace("w", "alice", async gatekeeper => {
       using session = await gatekeeper.startSession(queue.stub);
-      expect(await gatekeeper.getAutoApprovableActions()).toEqual([
-        { tag: "memory.save", label: "Save to Memory" },
-        { tag: "memory.forget", label: "Remove from Memory" },
-      ]);
-
       await session.remember("city", "Lives in Lisbon");
       expect(queue.observations).toEqual([]);
       let [added] = queue.actions.splice(0);
@@ -470,7 +465,7 @@ describe("remember and forget", () => {
       expect(queue.observations).toHaveLength(3);
       let [removed] = queue.actions.splice(0);
       expect(removed!.description).toMatchObject({
-        ownerPrivate: true, autoApprovable: true, descriptionIsComplete: true,
+        ownerPrivate: true, descriptionIsComplete: true,
         actionKind: { tag: "memory.forget", label: "Remove from Memory" },
       });
       expect(fieldValues(removed!.description, "Key")).toEqual(["units"]);
@@ -488,6 +483,21 @@ describe("remember and forget", () => {
       for (let { title, description } of queue.observations) {
         expect(title + description).not.toMatch(/units|city|Lisbon|metric|imperial/);
       }
+    });
+  });
+
+  it("offers a standing approval for saves only, so that a removal always asks the owner", async () => {
+    await api("alice").addMemoryEntry("Prefers metric units", "units");
+    let queue = new FakeQueue();
+
+    await inWorkspace("w", "alice", async gatekeeper => {
+      using session = await gatekeeper.startSession(queue.stub);
+      expect(await gatekeeper.getAutoApprovableActions()).toEqual([
+        { tag: "memory.save", label: "Save to Memory" },
+      ]);
+
+      await session.forget(["units"]);
+      expect(queue.actions.splice(0)[0]!.description).toMatchObject({ autoApprovable: false });
     });
   });
 
@@ -691,7 +701,6 @@ describe("applying a Memory action", () => {
 describe("/remember", () => {
   it("stores the typed text byte for byte under a new key, and never replaces an entry", async () => {
     let typed = "  I prefer metric units.\n\tAlways \u2014 even for recipes \u{1F9EA}  ";
-    await api("alice").addMemoryEntry("Something else entirely", "i-prefer-metric-units-always");
     let queue = new FakeQueue();
 
     await inWorkspace("w", "alice", async gatekeeper => {
@@ -710,6 +719,12 @@ describe("/remember", () => {
       await provider.invoke("remember", typed, queue.stub);
       await gatekeeper.applyAction(queue.takeAction(), NO_CACHE);
 
+      // The key a typed save was shown is taken before the save is approved.
+      await provider.invoke("remember", typed, queue.stub);
+      let [late] = queue.actions.splice(0);
+      await api("alice").addMemoryEntry("Something else entirely", fieldValues(late!.description, "Key")[0]);
+      await expect(gatekeeper.applyAction(late!.id, NO_CACHE)).rejects.toThrow();
+
       await expect(provider.invoke("remember", "", queue.stub)).rejects.toThrow("needs some text");
       await expect(provider.invoke("no-such-command", "x", queue.stub)).rejects.toThrow();
     });
@@ -718,6 +733,32 @@ describe("/remember", () => {
     expect(memory.entries.map(entry => entry.text).toSorted())
       .toEqual(["Something else entirely", typed, typed, typed].toSorted());
     for (let { key } of memory.entries) expect(key).toMatch(/^[a-z0-9][a-z0-9-]{0,63}$/);
+  });
+
+  it("shows a key that does not depend on what Memory holds", async () => {
+    let typed = "I prefer metric units";
+    // Each save draws the same random values, so that Memory is all that differs between them.
+    let shownKey = async (workspace: string) => {
+      let queue = new FakeQueue();
+      let random = vi.spyOn(crypto, "randomUUID")
+        .mockReturnValue("00000000-0000-4000-8000-000000000000");
+      try {
+        await inWorkspace(workspace, "alice", async gatekeeper => {
+          let provider = await gatekeeper.getSlashCommandProvider();
+          await provider.invoke("remember", typed, queue.stub);
+        });
+      } finally {
+        random.mockRestore();
+      }
+      expect(queue.observations).toEqual([]);
+      return fieldValues(queue.actions[0]!.description, "Key");
+    };
+
+    let whileEmpty = await shownKey("one");
+    // Memory now holds that key, and the key the Memory page makes from the same text.
+    await api("alice").addMemoryEntry("Something else entirely", whileEmpty[0]);
+    await api("alice").addMemoryEntry(typed);
+    expect(await shownKey("two")).toEqual(whileEmpty);
   });
 });
 
@@ -854,13 +895,26 @@ describe("the owner's own edits", () => {
     await fill(FULL - 1);
     await expect(owner.addMemoryEntry("z".repeat(AGENT_MEMORY_MAX_ENTRY_LENGTH)))
       .rejects.toThrow("Memory is full");
+  });
 
+  it("names no entry of a new list by a revision of the list it replaced, though the clock stood still", async () => {
+    let owner = api("alice");
     // A page left open across turning Memory off and on holds revisions of the list that was
-    // deleted. They name nothing in the new one, even under the same key and written first again.
-    await owner.setMemoryOn(false);
-    await owner.setMemoryOn(true);
-    await owner.addMemoryEntry("Prefers imperial units", units!.key);
-    expect((await owner.updateMemoryEntry(units!.key, "Overwritten", units!.revision)).applied).toBe(false);
-    expect(await entries("alice")).toEqual({ [units!.key]: "Prefers imperial units" });
+    // deleted. Both lists are written within one tick of the clock.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let [held] = (await owner.addMemoryEntry("Prefers metric units", "units")).entries;
+      await owner.setMemoryOn(false);
+      await owner.setMemoryOn(true);
+      await owner.addMemoryEntry("Prefers imperial units", "units");
+
+      let changed = await owner.updateMemoryEntry("units", "Overwritten", held!.revision);
+      expect(changed.applied).toBe(false);
+      let removed = await owner.removeMemoryEntries([{ key: "units", revision: held!.revision }]);
+      expect(removed.applied).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await entries("alice")).toEqual({ units: "Prefers imperial units" });
   });
 });

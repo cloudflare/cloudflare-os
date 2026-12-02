@@ -115,9 +115,9 @@ type ContextRecord = {
   // Git-backed collections: the blob hash of `body`, so a sync skips files whose hash is unchanged.
   // Records synced before it was kept have none until the next sync works it out from `body`.
   gitBlobHash?: string;
-  // Memory entries only (see the Memory section of the collection): the version of the entry this
-  // is, and the action that wrote it, if one did.
-  revision?: number;
+  // Memory entries only (see the Memory section of the collection): the token that names this
+  // version of the entry, and the action that wrote it, if one did.
+  revision?: string;
   writtenBy?: string;
 };
 
@@ -167,10 +167,6 @@ type MemoryCollectionState = {
   // Names the list's state. A new UUID with every change, so it never repeats, here or in a
   // collection that later replaces this one.
   revision: string;
-  // The revision the next entry written takes. Never reused, so a revision names one version. It
-  // starts at the time the collection was created, so a collection that replaces an earlier one
-  // reuses none of that one's either: the Memory page names a version by key and revision alone.
-  nextEntryRevision: number;
 };
 
 // Memory entries are plain text whatever their keys look like.
@@ -1477,9 +1473,7 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
       id: string, sharingDomain: string, accountId: string, generation: string): Promise<void> {
     if (this.getMetadata().id) throw new Error("Collection already exists.");
     let now = new Date();
-    this.storage.memory.put({
-      generation, revision: crypto.randomUUID(), nextEntryRevision: now.valueOf(),
-    });
+    this.storage.memory.put({ generation, revision: crypto.randomUUID() });
     await this.initialize({
       id, title: "Memory", description: "", visibility: "private",
       created: now, lastUpdated: now, documentCount: 0, content: { source: "web" },
@@ -1491,8 +1485,8 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
       key: record.path,
       text: decodeStoredContextBody(record.contentType, record.body),
       updated: record.lastUpdated,
-      // Every entry is written with one; 0 names no version, so nothing could expect it.
-      revision: record.revision ?? 0,
+      // Every entry is written with one. A new token names no version, so nothing could expect it.
+      revision: record.revision ?? crypto.randomUUID(),
       ...(record.writtenBy === undefined ? {} : { writtenBy: record.writtenBy }),
     })).toSorted((left, right) =>
       left.updated.valueOf() - right.updated.valueOf() || left.key.localeCompare(right.key));
@@ -1534,13 +1528,12 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
       removed.push(key);
     }
     let now = new Date();
-    let nextEntryRevision = memory.nextEntryRevision;
     let written: MemoryEntry[] = [];
     for (let { key, text, expected } of change.saves) {
       if (!isExpected(key, expected)) return { outcome: "stale" };
       if (entries.get(key)?.text === text) continue;
       let entry: MemoryEntry = {
-        key, text, updated: now, revision: nextEntryRevision++,
+        key, text, updated: now, revision: crypto.randomUUID(),
         ...(operationId === undefined ? {} : { writtenBy: operationId }),
       };
       entries.set(key, entry);
@@ -1564,7 +1557,7 @@ export class ContextCollectionDurableObject extends DurableObject<Cloudflare.Env
       }
       if (operationId !== undefined) this.storage.memoryOperations.put({ id: operationId });
       if (removed.length === 0 && written.length === 0) return;
-      this.storage.memory.put({ ...memory, revision: crypto.randomUUID(), nextEntryRevision });
+      this.storage.memory.put({ ...memory, revision: crypto.randomUUID() });
       let meta = this.getMetadata();
       meta.documentCount = entries.size;
       meta.lastUpdated = now;

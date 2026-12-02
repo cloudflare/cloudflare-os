@@ -57,8 +57,10 @@ queued).
 
 ### Where it lives
 
-- One **guarded collection** per account, a document per entry, the key as the path. Each entry
-  has a revision from a counter that never repeats, and the collection has a revision (a new UUID
+- One **guarded collection** per account, a document per entry, the key as the path. Each write
+  of an entry gives it a new revision (a UUID), which names that one version of that entry. A
+  change names the version it was made against by key and revision, and applies to no other,
+  also after Memory was turned off and on. The collection has a revision of its own (a new UUID
   with every change) that names the list's state.
 - `UserLibraryDurableObject` holds whether Memory is on (it is by default), a **generation**, and
   the only reference to the collection, which is in neither library index.
@@ -104,14 +106,25 @@ Memory is private to its owner, and only the Workshop knows whether a caller may
 
 A refused caller gets the Workshop's refusal and nothing else. Do not add a return, a throw or
 extra work that depends on Memory before step 3. `/remember` authorizes no read: it always
-submits, and a limit or Memory being off fails the action when it is applied.
+submits, and a limit or Memory being off fails the action when it is applied. Its approval card
+stays in the activity log of a workspace that may never take an owner-private read, where a
+later `build` member reads it with no disclosure. So the key on the card is made from the typed
+text and a random token (`randomMemoryKeyFor`), never from the keys Memory holds, and a key
+that an entry already has fails the action when it is applied.
 
 Applying is one transaction in the collection. It records the action's operation ID with the
 write, so an apply the Workshop repeats writes once; it checks the generation and the revision
 the action saw, and enforces the limits again. A stale revision or an old generation fails for
 good (`ActionApplyError`); a full or turned-off Memory is an ordinary error the owner can clear
 and retry. Neither action implements revert: a revert runs for whoever may revert in the
-workspace, which after a disclosure is not only the owner.
+workspace, which after a disclosure is not only the owner. So a removal is not `autoApprovable`:
+no standing rule applies it, and the owner approves each one. A save is `autoApprovable`, also
+when it replaces an entry: that is an edit, and the save's description (`Replaces`) keeps the
+replaced text in the workspace's activity log.
 
 The owner's own edits on the Memory page (`app/memory/`, `ContextApi.getMemory()` and the methods
-after it) are not actions. They apply the same limits and checks and write at once.
+after it) are not actions. They apply the same limits and checks and write at once. An edit or a
+removal sends the revision of the entry as the page showed it when the owner began
+(`MemoryEntryRow`), not the newest one the page holds: another row's save refreshes the list,
+and the owner has not seen what that brought. Turning Memory off names no revision. It deletes
+the list whatever it holds.
