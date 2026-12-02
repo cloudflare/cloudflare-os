@@ -50,7 +50,7 @@ spawner's name (`spawnerName`), and a run not started by a gadget has no gadget 
 `listAgentSpawners()` lists each spawner with every gadget bound to it, leaving out bindings
 still provisional to any chat but the one asked about.
 
-## Agent memory, earlier messages and capture
+## Agent memory and capture
 
 Design record: `plans/memory.md`. Everything here is under the `ownerPrivate` rule
 (`OverseerImpl.ownerPrivateRefusal`): a chat a person started, on a turn that person started, in
@@ -71,19 +71,8 @@ Replay shows the first `memory` message of a binding that a request replays whol
 one as what changed (`formatAgentMemory`). So a request after a compaction holds the whole list:
 from a kept message, or from a new one written because the kept rows hold none. A `memory`
 message is the newest row when written, so each request is a prefix of the next.
-`buildSummaryPrompt` skips them; Anthropic's native compaction sends the prefix as it was, and
-is asked to leave Memory out.
-
-**Earlier messages.** Each compaction writes the `message` and `agentCallback` rows it
-summarizes as files (`earlierMessageFiles`) in a git commit on top of the previous checkpoint's,
-and names it in `CompactionCheckpoint.earlierMessagesCommit`. `readFile` and `grep` read that
-commit when `workpiece` is `EARLIER_MESSAGES`, a name no new chat binding can take
-(`isNameInScope`) and no other tool resolves. The files hold no `memory` rows and no file
-content from `writeFile` or `editFile`. They do hold each tool call's stored result, so a search
-result from before a revert stays in them, and a revert's refold leaves the commit alone. A read
-of them replays from its stamped blob and a search from its recorded output, and a revert elides
-neither. The `<prior_conversation>` note names the files; on the Anthropic native path, where
-the block replaces that message, the summary is asked to end with the same sentence.
+`buildSummaryPrompt` skips them. Anthropic's native compaction summarizes the prefix as it was
+sent, so a summary it writes can restate an entry.
 
 **Capture.** `captureAgentMemory` follows the agent in each turn and the turn waits for it,
 because the action it leads to is allowed only while the turn's `ActiveAgentRecord` exists. It

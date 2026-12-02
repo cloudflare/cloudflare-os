@@ -22,7 +22,6 @@ import {runAgent} from "../src/agent";
 import {
   formatAgentMemory, normalizeAgentMemory, type AgentMemoryMessage,
 } from "../src/agent-catalog";
-import {earlierMessageFiles} from "../src/agent-compaction";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -290,12 +289,6 @@ describe("agent memory across a compaction", () => {
     expect(times(summarized, "Remember the harbor.")).toBe(1);
     expect(times(summarized, DOG.text)).toBe(0);
     expect(times(summarized, CITY.text)).toBe(0);
-    // Nor do the files that keep the summarized messages hold it.
-    let commit = impl.loadChatHistory(CHAT).checkpoint?.earlierMessagesCommit;
-    if (commit === undefined) throw new Error("the checkpoint kept no messages");
-    let files = [...impl.gitCache.readCommitFiles(commit).values()].join("\n");
-    expect(files).toContain("Remember the harbor.");
-    expect(files).not.toContain(DOG.text);
 
     say(impl, "What is my dog called?");
     let [request] = await turn(impl, reply());
@@ -382,12 +375,5 @@ describe("a gatekeeper's agent memory", () => {
 
     // The same two messages always give the same text.
     expect(formatAgentMemory(structuredClone(after), structuredClone(before))).toBe(change);
-  });
-
-  it("is left out of the files that keep a chat's earlier messages", () => {
-    let rows: AiChatMessage[] = [{
-      chatId: CHAT, sequence: 0, timestamp: new Date(0), author: AGENT, ...row("1", [DOG]),
-    }];
-    expect(earlierMessageFiles(rows, 1).size).toBe(0);
   });
 });

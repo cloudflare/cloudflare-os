@@ -1,6 +1,6 @@
 import {
   COMPACTION_TRIGGER_RATIO, SUGGESTED_MODELS, WORKERS_AI_OUTPUT_LIMIT, type AiChatMessage,
-  type AiModelConfig, type AiToolCall, type ChatGadgetPinRecord,
+  type AiModelConfig, type ChatGadgetPinRecord,
 } from "@gadgets/workshop-shared/api";
 import {composeEpochChanges, type CodeChange} from "@gadgets/workshop-shared/code-change";
 import type {Api, Message, Model} from "@earendil-works/pi-ai";
@@ -308,57 +308,6 @@ export function buildSummaryPrompt(
           timestamp,
         }
       : {role: "user", content: turn.text, timestamp});
-}
-
-// One tool call of an earlier message: its name, each input and the stored result, a multi-line
-// value on lines of its own so that grep reports one line of it and readFile can window it. The
-// text a write put in a file is left out: the file is in the workspace, and a copy here would
-// still describe it after a revert.
-function formatEarlierToolCall(call: AiToolCall): string {
-  let fields = Object.entries(call.toolName === "writeFile" || call.toolName === "editFile"
-      ? {workpiece: call.input.workpiece, filename: call.input.filename} : call.input);
-  if (call.error !== undefined) fields.push(["error", call.error]);
-  else if ("output" in call && call.output !== undefined) fields.push(["result", call.output]);
-  return [`[${call.toolName}]`, ...fields.map(([name, value]) =>
-      typeof value !== "string" ? `${name}: ${JSON.stringify(value)}`
-      : value.includes("\n") ? `${name}:\n${value}` : `${name}: ${value}`)].join("\n");
-}
-
-/**
- * The files a compaction keeps of the messages it summarizes: one for each record below
- * `compactedTo` that holds what someone said, named by its sequence and its speaker. Those are a
- * person's or a gadget's message, an agent step with its tool calls and the results the log
- * stores, and a call delivered to the agent. Every other record is left out, code changes and
- * "memory" among them, so the files hold no file a tool wrote and no Memory list. A stored
- * result or a reply can still quote either. A file is rendered from its record alone, so the
- * same record always gives the same bytes.
- */
-export function earlierMessageFiles(
-    messages: AiChatMessage[], compactedTo: number): Map<string, string> {
-  let files = new Map<string, string>();
-  for (let message of messages) {
-    if (message.sequence >= compactedTo) continue;
-    let role: string, parts: string[];
-    if (message.type === "message") {
-      role = message.author.type === "agent" ? "assistant" : message.author.type;
-      parts = [
-        message.message,
-        ...(message.attachments ?? []).map(attachment =>
-            `[Attached file: ${attachment.workspacePath ?? attachment.name ?? attachment.mimeType}]`),
-        ...(message.toolCalls ?? []).map(formatEarlierToolCall),
-      ];
-    } else if (message.type === "agentCallback") {
-      role = "callback";
-      parts = [`${message.methodName}()`, message.argsSummary];
-    } else {
-      continue;
-    }
-    let text = parts.filter(part => part !== "").join("\n\n");
-    if (text !== "") {
-      files.set(`${String(message.sequence).padStart(8, "0")}-${role}.md`, `${text}\n`);
-    }
-  }
-  return files;
 }
 
 /**

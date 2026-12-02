@@ -109,10 +109,6 @@ Each one names what it rejects.
 11. **Automatic capture reads only the person's own messages** and proposes through the same
     save path. It never removes. The quote it carries is provenance and authorizes nothing. It is
     billed and routed as the turn is.
-12. **Earlier messages become files in a commit**, not a new tool and not a worktree. Compaction
-    writes the rows it hides as a git commit and names it on the checkpoint. `grep` and
-    `readFile` resolve one reserved binding name to that commit, so it is read-only by
-    construction and has no record, pin or merge. This part does not depend on Memory.
 
 ## Design
 
@@ -193,9 +189,8 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 - After compaction the first request holds the whole current list: either a row in the kept tail,
   rendered whole, or a new row.
 - A failed read is logged and writes nothing; the next pass tries again.
-- The summarizer's input leaves `memory` rows out. On the Anthropic native path the prefix must
-  be sent as it is, so there the summary prompt asks for Memory entries to be left out, and a
-  summary can still restate one.
+- The summarizer's input leaves `memory` rows out. Anthropic's native compaction summarizes the
+  prefix as it was sent, so there a summary can restate an entry.
 - The chat timeline shows a `memory` row as one line that opens to the list.
 - The Workshop bounds what `readAgentMemory()` returns with `AGENT_MEMORY_MAX_*`, which the
   Context gatekeeper uses as its limits.
@@ -256,16 +251,6 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   the agent saved and its `action` row lands in that turn. `chatContext` records the sequence
   the last pass read to.
 
-### Earlier messages (`agent.ts`, `grep.ts`, `overseer.ts`)
-
-- Before a compaction pass returns, the Overseer writes the rows the compaction hides as files in
-  one commit whose parent is the previous checkpoint's commit, and stores the commit id on
-  `CompactionCheckpoint`. `memory` rows are left out. File names carry a sequence number and a
-  role, never content.
-- `readFile` and `grep` resolve one reserved binding name to that commit through
-  `openFileAtCommit` and `grepWorkpiece`. No other tool accepts the name.
-- The `<prior_conversation>` message names the binding.
-
 ### `/remember` (`gatekeeper.ts`, `overseer.ts`, `library-gatekeeper.ts`)
 
 - `SlashCommandProvider.invoke` receives an authorizer that can also `submitAction`. It cannot
@@ -283,13 +268,12 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 2. **Kernel: account rules for always-available connections, and owner-only approval.**
 3. **Kernel and UI: sharing rules and disclosure.**
 4. **Kernel and UI: agent memory in the chat.**
-5. **Kernel: earlier messages as a commit.**
-6. **Kernel: automatic capture.**
-7. **Kernel: slash commands may submit actions.**
-8. **Kit and Context: the guarded collection, entries, saving, `/remember`.**
-9. **Context app: the Memory page.**
-10. **Evals and integration tests.**
-11. **Docs:** `docs/sharing.md`, `docs/observers.md`, `docs/admin-access.md`, the Context
+5. **Kernel: automatic capture.**
+6. **Kernel: slash commands may submit actions.**
+7. **Kit and Context: the guarded collection, entries, saving, `/remember`.**
+8. **Context app: the Memory page.**
+9. **Evals and integration tests.**
+10. **Docs:** `docs/sharing.md`, `docs/observers.md`, `docs/admin-access.md`, the Context
     `AGENTS.md`, the root `AGENTS.md`, the `write-gatekeeper` skill.
 
 ## Tests
@@ -306,7 +290,6 @@ Each proves one invariant through a public interface.
   collaborator cannot approve an `ownerPrivate` action.
 - After a `memory` row is written, every earlier request byte is unchanged. After compaction the
   first request holds the whole current list.
-- After compaction, `grep` finds text from before it, and no write tool accepts the binding.
 - `search`, `list` and `read` by the Memory collection's id return nothing. Disconnecting the
   account deletes it. After Memory is turned off, a queued save fails and nothing is recreated.
 - An ineligible caller gets the same refusal for a duplicate, a replacement and a new key.
@@ -328,7 +311,6 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
 - A callback turn in a chat that loaded Memory still sees that list (decision 6).
 - The workspace activity log keeps every Memory action, with the text it showed, after an entry
   is removed, Memory is turned off, or the chat is deleted.
-- Git objects are never collected, so the files of earlier messages outlive their chat.
 - On the Anthropic native compaction path a summary can restate a Memory entry.
 - Work the agent produced with a fact (a gadget's code, a gadget's title) can reflect it.
 - A capture pass keeps its turn open after the agent's reply, while the quick model answers (it

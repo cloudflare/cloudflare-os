@@ -369,34 +369,32 @@ describe("env.GIT presence", () => {
     expect(() => impl.renameBinding(100, "CONN", "GIT")).toThrow(/`GIT` is reserved/);
   }));
 
-  // The name the file tools read a chat's earlier messages under is reserved the same way.
-  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in new chat seeds, renaming legacy entries",
-      name => withImpl(async impl => {
-    // A legacy gadget binding of that name (in the default binding list), and an ambient
-    // resource whose gatekeeper suggests the name.
+  it("reserves the name in new chat seeds, renaming legacy entries",
+      () => withImpl(async impl => {
+    // A legacy gadget binding named GIT (in the default binding list), and an ambient resource
+    // whose gatekeeper suggests the name.
     impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any });
     impl.storage.gatekeepers.put({ id: 2, resourceTitle: "Ambient", class: {} as any,
                                    creationSpec: { type: "ambient", vendorId: "v" } });
     impl.getGatekeeperFacet = () => ({
       describe: async () =>
-          ({ title: "T", url: "https://example.com", suggestedBindingName: name }),
+          ({ title: "T", url: "https://example.com", suggestedBindingName: "GIT" }),
       getAgentCatalog: async () => null,
     });
-    seedGadget(impl, 100, { [name]: { target: 1 } });
+    seedGadget(impl, 100, { GIT: { target: 1 } });
     for (let id of [1, 2]) {
       impl.storage.chatMeta.put(
           { id, title: "Chat", started: new Date(0), lastActive: new Date(id) });
     }
 
     await impl.prepareChatBindings(1, []);
-    expect(impl.getChatAgentContext(1).bindings)
-        .toEqual({ G100: 100, [`${name}_2`]: 1, [`${name}_3`]: 2 });
-    expect(impl.chatScopeNames(1)).toContain(name);
+    expect(impl.getChatAgentContext(1).bindings).toEqual({ G100: 100, GIT_2: 1, GIT_3: 2 });
+    expect(impl.chatScopeNames(1)).toContain("GIT");
 
-    // A chat seeded before the reservation keeps its binding.
-    impl.storage.chatContext.put({ chatId: 2, bindings: { [name]: 1 } });
+    // A chat seeded before the reservation keeps its GIT binding.
+    impl.storage.chatContext.put({ chatId: 2, bindings: { GIT: 1 } });
     await impl.prepareChatBindings(2, []);
-    expect(impl.getChatAgentContext(2).bindings).toMatchObject({ [name]: 1 });
+    expect(impl.getChatAgentContext(2).bindings).toMatchObject({ GIT: 1 });
   }));
 
   it("reserves the name in agent spawner envs", async () => {

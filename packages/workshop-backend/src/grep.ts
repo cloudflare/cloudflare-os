@@ -5,7 +5,6 @@
 
 import type { GrepFileError, GrepMatch } from "./worktree-binding";
 import type { WorkpieceId } from "@gadgets/workshop-shared/api";
-import type { FileContent } from "@gadgets/workshop-shared/code-change";
 import { MAX_BUFFERED_BLOB_SIZE, type GitOid } from "@gadgets/workshop-shared/gatekeeper";
 import { UnreadableContentError, decodeBlobText, type WorkspaceGitCache } from "./git-cache";
 import type { BlobReader } from "./git-chunked-blob";
@@ -57,14 +56,11 @@ export async function scanWorkpieceForGrep(
     gitCache: Pick<WorkspaceGitCache,
         "pathEntryAtCommit" | "listCommitTreePaths" | "ensureBlobs" | "openBlob">,
     turn: Pick<WorktreeTurnAccess, "getOverlayFiles" | "getRemovedPaths">,
-    workpieceId: WorkpieceId | undefined, base: string | undefined,
+    workpieceId: WorkpieceId, base: string | undefined,
     pathArg: string | string[] | undefined, pattern: RegExp, maxChars = Infinity)
     : Promise<GrepScan> {
-  // No workpiece: `base` as it is, a commit no session writes over.
-  let overlay: ReadonlyMap<string, FileContent> =
-      workpieceId === undefined ? new Map() : turn.getOverlayFiles(workpieceId);
-  let removed: ReadonlySet<string> =
-      workpieceId === undefined ? new Set() : turn.getRemovedPaths(workpieceId);
+  let overlay = turn.getOverlayFiles(workpieceId);
+  let removed = turn.getRemovedPaths(workpieceId);
 
   // Overlapping scopes (["src", "src/util.js"]) resolve to one candidate per path, and one
   // error entry per unsearchable file, no matter how many scopes cover it.
