@@ -35,17 +35,28 @@ const check = ({ ui, setValues }: Context) => {
 
 /** The latest ask: opening the pop-up again supersedes an earlier one's wait. */
 let asks = 0;
+/** Whether Workshop is still answering an ask, which it takes only one of at a time. */
+let asking = false;
 
 /** Asks from the click, so the browser lets Workshop open Google's consent pop-up. */
 const allow = async ({ ui, ensureResources, setValues }: Context) => {
+  // Workshop would refuse a second ask, and the first's answer would then be ignored.
+  if (asking) return;
   const ask = ++asks;
   const show = (next: typeof grant) => {
     if (ask !== asks) return;
     grant = next;
     setValues({});
   };
+  asking = true;
   try {
-    if (await ensureResources([CHAT_ACCOUNT_URL])) return show({ step: "covered" });
+    let held: boolean;
+    try {
+      held = await ensureResources([CHAT_ACCOUNT_URL]);
+    } finally {
+      asking = false;
+    }
+    if (held) return show({ step: "covered" });
     // On desktop the ask resolves once the pop-up opens, so closing it unanswered ends nothing.
     show({ step: "missing", note: "Allow access in Google's window.", waiting: true });
     // The new grant reaches the gatekeeper once the pop-up completes; nothing tells this frame.

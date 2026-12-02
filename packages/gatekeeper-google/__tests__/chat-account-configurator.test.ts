@@ -125,3 +125,24 @@ it("offers to open Google's window again while it waits, and the new ask superse
   expect(frame.ui.canStartConversations).toHaveBeenCalledTimes(3);
   expect(frame.notices()).toEqual([]);
 });
+
+// Workshop takes one ask at a time, and refusing the second would lose the first's answer.
+it("ignores another click while Workshop is still answering the first ask", async () => {
+  vi.useFakeTimers();
+  const frame = await open([false, true]);
+  frame.notices();
+  await vi.waitFor(() => expect(frame.renders()).toBe(1));
+  let answer!: (held: boolean) => void;
+  frame.ensureResources.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
+
+  const first = frame.allow();
+  await frame.allow();
+  expect(frame.ensureResources).toHaveBeenCalledOnce();
+  answer(false);
+  await vi.waitFor(() => expect(frame.notices()).toEqual([
+    { tone: undefined, text: "Allow access in Google's window.", action: "Open it again" },
+  ]));
+  await vi.advanceTimersByTimeAsync(2_000);
+  await first;
+  expect(frame.notices()).toEqual([]);
+});

@@ -921,7 +921,7 @@ async function queueDirectMessage(
  */
 async function openConversation(
   api: ChatApi, store: ChatStore, actionId: number, people: string, { members, requestId }: ChatNewConversation,
-  forgetStartScopes: () => Promise<void>,
+  forgetStartScopes: (refusedToken: string) => Promise<void>,
 ): Promise<string> {
   const ids = members.map(member => member.id);
   const known = store.conversationWith(people);
@@ -938,14 +938,15 @@ async function openConversation(
   // group chat the lookup finds has exactly these people already.
   const found = ids.length > 1 ? await api.findGroupChat(ids) : null;
   if (found) return found.spaceName;
+  let token: string | undefined;
   const spaceName = await store.attemptWrite(actionId,
-    () => api.setupConversation(ids, store.setupRequestWith(people, requestId)))
+    () => api.setupConversation(ids, store.setupRequestWith(people, requestId), used => { token = used; }))
     .catch(async (error: unknown) => {
       if (!(error instanceof ChatApiError && error.status === 403)) throw error;
       const scope = error.reasons.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT");
       // requestConnection's dialog offers access only to an account whose recorded grant lacks it,
       // which it may not yet, as when the user revoked the scope at Google.
-      if (scope) await forgetStartScopes();
+      if (scope && token !== undefined) await forgetStartScopes(token);
       // The send stays pending, and a retry sets up the same conversation.
       throw new Error(scope
         ? `Google Chat refused to create this conversation because this connection isn't allowed to start ` +
@@ -1788,7 +1789,7 @@ export class GoogleChatGatekeeperImpl
       const people = recipients.toSorted().join(",");
       const created = await this.#settingUp.run(people,
         () => openConversation(api, store, actionId, people, conversation,
-          async () => await this.#account().forgetChatStartScopes()));
+          async refusedToken => await this.#account().forgetChatStartScopes(refusedToken)));
       store.setConversation(conversation.requestId, people, created);
       // A send that joined another's setup still carries any mark from its own earlier attempt.
       store.clearAttempt(actionId);

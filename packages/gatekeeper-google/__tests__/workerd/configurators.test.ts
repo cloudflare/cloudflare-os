@@ -1259,7 +1259,8 @@ describe("the Google Chat Account configurator", () => {
     await expect(stub.canStartConversations()).resolves.toBe(true);
     await expect(user.ensureResources([GOOGLE_CHAT_RESOURCE.urlPattern])).resolves.toEqual({});
 
-    await (account as unknown as { forgetChatStartScopes(): Promise<void> }).forgetChatStartScopes();
+    await (account as unknown as { forgetChatStartScopes(token: string): Promise<void> })
+      .forgetChatStartScopes("access-token");
 
     await expect(stub.canStartConversations()).resolves.toBe(false);
     let { url } = await user.ensureResources([GOOGLE_CHAT_RESOURCE.urlPattern]);

@@ -672,16 +672,23 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * Record that Google refused this account's token a conversation setup for want of a scope, so
-   * the recorded grant stops claiming the scopes that start one. The Chat Account resource then
-   * reads as not granted, and asking for it opens Google's consent again, as for an account granted
-   * before the resource needed them; reading and posting are unaffected.
+   * Record that Google refused this account's access token `refusedToken` a conversation setup for
+   * want of a scope, so the recorded grant stops claiming the scopes that start one. The Chat
+   * Account resource then reads as not granted, and asking for it opens Google's consent again, as
+   * for an account granted before the resource needed them; reading and posting are unaffected.
+   *
+   * Only while `refusedToken` is still the account's token: a reconnect since installed a new grant,
+   * perhaps the very consent this asks for. A refresh since keeps the old grant, whose next refusal
+   * corrects the record instead.
    */
-  async forgetChatStartScopes(): Promise<void> {
-    let scopes = this.ctx.storage.kv.get<string[]>("grantedScopes");
-    if (scopes === undefined) return;
-    this.ctx.storage.kv.put<string[]>("grantedScopes",
-      scopes.filter(scope => !CHAT_SPACE_CREATING_SCOPES.includes(scope)));
+  async forgetChatStartScopes(refusedToken: string): Promise<void> {
+    // In the credentials' lock, which every install of new ones takes.
+    await this.#credentials.run(async () => {
+      let kv = this.ctx.storage.kv;
+      let scopes = kv.get<string[]>("grantedScopes");
+      if (scopes === undefined || kv.get<GoogleAccessToken>("accessToken")?.token !== refusedToken) return;
+      kv.put<string[]>("grantedScopes", scopes.filter(scope => !CHAT_SPACE_CREATING_SCOPES.includes(scope)));
+    });
   }
 
   /**

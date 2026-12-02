@@ -8,6 +8,7 @@ import {env} from "cloudflare:workers";
 import {abortAllDurableObjects, runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImpl, GoogleChatGatekeeperImplProps} from "../../src/chat";
+import type {UserAccount} from "../../src/google";
 import type {ChatMessageInfo, ChatListMessagesOptions} from "../../src/chat-types";
 import type {ChatMessageRaw, ChatReactionRaw, ChatMembershipRaw} from "../../src/chat-api";
 import type {TestHooks as TestHooksImpl} from "./worker";
@@ -408,6 +409,9 @@ function chatHarness(
     /** Record what the account consented to, as a later consent would. */
     setGrantedScopes: (scopes: string[]) => runInDurableObject(userObject,
       (_instance: unknown, state: DurableObjectState) => { state.storage.kv.put("grantedScopes", scopes); }),
+    /** Tell the account Google refused `token` a conversation setup for want of a scope. */
+    forgetChatStartScopes: (token: string) => runInDurableObject(userObject,
+      (instance: unknown) => (instance as UserAccount).forgetChatStartScopes(token)),
     session: () => ready.then(() => hook.openChatSession(facetName, id, props, queueId)),
     account: () => ready.then(() => hook.openChatAccountSession(facetName, id, props, queueId)),
     thread: () => ready.then(() => hook.openChatThreadSession(facetName, id, props, queueId)),
@@ -1969,6 +1973,18 @@ describe("Starting Google Chat conversations", () => {
       expect(backend.state.setups).toHaveLength(1);
       expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi all"]);
     });
+
+  // A send can still be handling Google's refusal of the token before a reconnect when the
+  // reconnect lands with the very consent that refusal asks for.
+  it("keeps the scopes a reconnect restored when Google's refusal of the token before it arrives late", async () => {
+    const {chat} = accountChat();
+    using _account = await chat.account();
+    await chat.setToken("reconnected-token");
+    await chat.forgetChatStartScopes("access-token");
+    expect(await chat.grantedScopes()).toEqual(chatScopesWithout());
+    await chat.forgetChatStartScopes("reconnected-token");
+    expect(await chat.grantedScopes()).not.toContainEqual(expect.stringMatching(/\/chat\.spaces(\.create)?$/));
+  });
 
   it("explains a new conversation a Workspace policy stops Google creating", async () => {
     const {backend, chat} = accountChat();
