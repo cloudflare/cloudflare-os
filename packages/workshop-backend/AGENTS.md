@@ -57,10 +57,12 @@ Each compaction writes the `message` and `agentCallback` rows it summarizes as f
 `CompactionCheckpoint.earlierMessagesCommit`. `readFile` and `grep` read that commit when
 `workpiece` is `EARLIER_MESSAGES`. No other tool resolves the name, and it is reserved wherever
 `GIT` is (`RESERVED_BINDING_NAMES`): no new gadget, spawner or chat binding can take it. A chat
-whose binding took it earlier keeps the binding and keeps no files.
+in which a binding, or a connection request still pending, took it earlier keeps that and keeps
+no files.
 
 **What the files hold.** One file per row, named by sequence and speaker. No text that `writeFile`
-or `editFile` wrote, and no result of a search of the files themselves. They do hold the code
+or `editFile` wrote. Of a search of the files themselves, only that it was made: its query and
+its result would be found by the next search for the same words. They do hold the code
 `executeCode` ran and each tool call's stored result, so a result from before a revert stays in
 them. They show no revert, merge or edit a person made: they record what was said at the time,
 and the summary and the workspace say what still stands. A revert's refold leaves the commit
@@ -79,12 +81,23 @@ names the previous checkpoint's commit. The agent is told nothing of it: a searc
 earlier spans and nothing of this one, and the summary is all it has of that span.
 
 **Retention.** Nothing deletes the files. `deleteChat` removes the checkpoints, which alone name
-the commit, and the commit, its trees and its blobs stay in the git store, as attachment
-originals do. The objects are content-addressed and can be shared, and the store has no GC (see
-`git-cache.ts`). A compaction that writes as its chat is deleted leaves its objects too: the write
-comes before the checkpoint, which is then dropped. Without the commit's id the files cannot be
-read. `env.GIT` does say whether an object with a given 40-hex id exists (`resolveCommitId`), so
-code can confirm a guess at a short message's exact text, as it can for an attachment.
+the commit, and the tool calls that stamped a file's blob id. It leaves the commit, its trees and
+its blobs in the git store, as attachment originals are left. The objects are content-addressed
+and can be shared, and the store has no GC (see `git-cache.ts`). A compaction that writes as its
+chat is deleted leaves its objects too: the write comes before the checkpoint, which is then
+dropped. What can still be fetched after a deletion:
+
+- Nothing lists or searches the files. No record holds the commit's id, and no client was ever
+  sent it, or a tree's.
+- One file at a time, by a build client that kept the file's blob id. A `readFile` of the files
+  stamps that id on its tool call (`observedOid`), `getChatHistory()` returns the call to build
+  clients, and `readBlob(oid)` gives a build session any blob of the workspace by id. The client
+  was not sent the file's text with the id. It could read the same message in the chat until the
+  deletion. A file the agent never read has no id outside the store. A committed file an agent
+  read, and an attachment, outlive their chat on `main` in the same way.
+- Whether an object with a given 40-hex id exists. `env.GIT` says so to code that passes it one
+  (`resolveCommitId`), so code can confirm a guess at a short message's exact text, as it can
+  for an attachment.
 
 **Growth.** A chat's files sit in one flat tree, so each compaction writes a root tree that names
 every file so far, in about 25 stored bytes a file (measured). After 30 compactions of 200 rows
