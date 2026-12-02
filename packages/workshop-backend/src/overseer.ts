@@ -10472,6 +10472,18 @@ class OverseerImpl implements AgentHooks {
       result.push(info);
     }
 
+    // Automatic capture reads a message only if the turn it began found the chat's memory on
+    // (see captureAgentMemory). A turn that learns of no memory, because it is off or its
+    // catalog failed, moves the chat's place past everything written so far, its own prompt
+    // included: turning a memory off empties it, and what was said before must not refill it.
+    let place = context.memoryCapture;
+    let shown = place && this.storage.chats.get(chatKey(chatId, place.memory));
+    let memory = shown?.type === "memory" ? context.bindings?.[shown.bindingName] : undefined;
+    if (place && (memory === undefined || !memoryRevisions.has(memory))) {
+      context.memoryCapture = {...place, through: this.nextChatSequencePeek(chatId) - 1};
+      dirty = true;
+    }
+
     if (context.alwaysAvailableResources === undefined) {
       context.alwaysAvailableResources = alwaysAvailableResources(result);
       dirty = true;
@@ -10557,10 +10569,11 @@ class OverseerImpl implements AgentHooks {
   // Automatic capture. Once a person has written MEMORY_CAPTURE_EVERY_USER_MESSAGES messages
   // since the last pass, a turn that person started asks their quick model, once the agent has
   // answered, whether those messages state a lasting fact, and hands what it finds to the
-  // memory's gatekeeper, which submits one action. A pass reads only rows the person wrote, and
-  // for what the memory already holds, the entries the chat was last given: it never reads the
-  // memory. Its request is routed as the turn's are and added to the chat's totals, unlike a
-  // title's.
+  // memory's gatekeeper, which submits one action. A pass reads only rows the person wrote, in
+  // turns that found the memory on (see prepareChatBindings). For what the memory already holds
+  // it has the entries the chat was last given and the changes the chat asked for since: it
+  // never reads the memory. Its request is routed as the turn's are and added to the chat's
+  // totals, unlike a title's.
   //
   // The turn waits for it, so the action lands while the turn's record still allows it. Never
   // rejects. A pass whose request fails is logged and leaves `through` where it was, so the next
@@ -10586,47 +10599,46 @@ class OverseerImpl implements AgentHooks {
         return;
       }
 
-      // The person's own words: no slash command's expansion, and nobody else's message. What
-      // they wrote before the agent last changed the memory is left out: the agent had it in
-      // view and saved what it chose to. A pass that read those messages proposed the agent's
-      // saves a second time, in three runs of three (2026-12-01).
+      // The person's own words: no slash command's expansion, and nobody else's message. With
+      // them, each change this chat asked the memory for meanwhile, as its approver is shown it
+      // and whatever became of it: the quick model is told to leave those facts out, so that the
+      // pass does not propose what the agent saved, or what the person denied. Of those changes
+      // it is given the newest, in as much text as it reads of the messages, so that a chat with
+      // many of them cannot outgrow the quick model's context and fail every pass after.
       let messages: string[] = [];
-      let count = 0;
+      let asked: string[] = [];
       let through = place.through;
       for (let row of this.storage.chats.list({
         prefix: chatKeyPrefix(chatId), start: chatKey(chatId, place.through + 1),
       })) {
         if (row.type === "action") {
-          // (The last pass's own proposal is no save of the agent's.)
           let action = this.storage.actions.get(row.actionId);
           if (action?.type === "action" && action.gatekeeperId === record.id &&
-              action.caller.from === "agent" && action.description.ownerPrivate &&
-              action.id !== place.proposed) {
-            messages = [];
+              action.description.ownerPrivate) {
+            let fields = (action.description.fields ?? []).map(field =>
+                `${field.label}: ${field.kind === "list" ? field.items.join(", ")
+                    : field.kind === "file" ? field.name : field.value}`);
+            if (fields.length > 0) asked.push(fields.join("; "));
           }
         } else if (row.type === "message" && row.author.type === "user" &&
             row.author.id === initiator.id && row.generatedBySlashCommandSequence === undefined &&
             row.message.trim() !== "") {
-          if (count === MEMORY_CAPTURE_EVERY_USER_MESSAGES) break;
-          count++;
+          if (messages.length === MEMORY_CAPTURE_EVERY_USER_MESSAGES) break;
           messages.push(row.message.slice(0, MEMORY_CAPTURE_MAX_MESSAGE_LENGTH));
           through = row.sequence;
         }
       }
-      if (count < MEMORY_CAPTURE_EVERY_USER_MESSAGES) return;
-      let read = (proposed = place.proposed) => {
+      if (messages.length < MEMORY_CAPTURE_EVERY_USER_MESSAGES) return;
+      let room = MEMORY_CAPTURE_EVERY_USER_MESSAGES * MEMORY_CAPTURE_MAX_MESSAGE_LENGTH;
+      let newest = asked.findLastIndex(change => (room -= change.length) < 0) + 1;
+      let read = () => {
         let latest = this.getChatAgentContext(chatId);
         if (latest.memoryCapture && this.storage.chatMeta.get(chatId)) {
           this.storage.chatContext.put(
-              {...latest, memoryCapture: {...latest.memoryCapture, through, proposed}});
+              {...latest, memoryCapture: {...latest.memoryCapture, through}});
         }
       };
-      if (messages.length === 0) return read();
 
-      // The memory may have been turned off since the chat was last given it. What the person
-      // wrote meanwhile is not read once it is on again.
-      let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
-      if ((await facet.getAgentCatalog())?.memoryRevision === undefined) return read();
       let quick = await this.#getNamingQuickModel();
       if (!quick) return;
 
@@ -10635,7 +10647,9 @@ class OverseerImpl implements AgentHooks {
         metadata: {source: "memory-capture", gadgetId: this.ctx.id.toString(), chatId},
       });
       let response = await completeText(model, {
-        prompt: formatMemoryCapturePrompt(messages, shown.entries),
+        prompt: formatMemoryCapturePrompt(messages, [
+          ...shown.entries.map(({key, text}) => `${key}: ${text}`), ...asked.slice(newest),
+        ]),
         signal: AbortSignal.any([signal, AbortSignal.timeout(MEMORY_CAPTURE_TIMEOUT_MS)]),
         // Counted as a step's request is (see addChatMessages), except in the figures that
         // describe the agent's own prompt.
@@ -10656,6 +10670,7 @@ class OverseerImpl implements AgentHooks {
       if (proposals.length > 0) {
         let queue = new MemoryCaptureQueue(this, record.id, caller);
         try {
+          let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
           await facet.proposeAgentMemory(queue, proposals);
         } catch {
           // A turn stopped or a workspace shared meanwhile leaves the messages for a later pass.
@@ -10674,15 +10689,17 @@ class OverseerImpl implements AgentHooks {
         if (waiting) waiting.actions = waiting.actions.filter(id => !unwritten.includes(id));
         this.addChatMessages(
             chatId, author, unwritten.map(actionId => ({type: "action", actionId})));
-        return read(queue.proposed);
       }
 
       read();
     } catch (error) {
-      // A stopped turn stops its capture, which is no failure.
+      // A stopped turn stops its capture, which is no failure. A provider's error (see
+      // AgentTurnError) can quote the request, which holds the person's words and the memory, so
+      // only its status is logged.
       if (signal.aborted) return;
       this.logger.warn("memory capture failed", {
-        event: "chat.memory.capture.failed", chatId, error,
+        event: "chat.memory.capture.failed", chatId,
+        ...(error instanceof AgentTurnError ? {statusCode: error.statusCode} : {error}),
       });
     }
   }
@@ -17435,11 +17452,10 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
 
 // The queue a capture pass hands the memory's gatekeeper (see OverseerImpl.captureAgentMemory),
 // which keeps the records of what was read and submitted through it, in order, for the pass to
-// write into the chat, and which of them is the action it proposed.
+// write into the chat.
 @validateRpc()
 class MemoryCaptureQueue extends ApprovalQueueImpl {
   readonly recordIds: number[] = [];
-  proposed?: number;
 
   override async authorizeObservation(description: ObservationDescription): Promise<void> {
     this.recordIds.push(
@@ -17447,9 +17463,8 @@ class MemoryCaptureQueue extends ApprovalQueueImpl {
   }
 
   override async submitAction(action: number, description: ActionDescription): Promise<void> {
-    this.proposed =
-        await this.impl.submitAction(this.gatekeeperId, action, description, this.caller);
-    this.recordIds.push(this.proposed);
+    this.recordIds.push(
+        await this.impl.submitAction(this.gatekeeperId, action, description, this.caller));
   }
 }
 

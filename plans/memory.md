@@ -107,8 +107,8 @@ Each one names what it rejects.
 10. **No search over Memory.** The whole list loads. The three limits (500 characters an entry,
     8,000 in total, 100 entries) are starting values and are unmeasured.
 11. **Automatic capture reads only the person's own messages** and proposes through the same
-    save path. It never removes. The quote it carries is provenance and authorizes nothing. It is
-    billed and routed as the turn is.
+    save path. It only adds: it never removes an entry and never replaces one. The quote it
+    carries is provenance and authorizes nothing. It is billed and routed as the turn is.
 
 ## Design
 
@@ -238,15 +238,19 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   `MEMORY_CAPTURE_EVERY_USER_MESSAGES` of the person's messages. It never runs on a `/compact`
   turn. It needs no trigger before compaction: it reads stored rows, which compaction keeps.
 - It reads the person's own `message` rows since the last pass, never tool output, assistant
-  text or slash-command expansions. It leaves out what the person wrote before the agent last
-  saved: the agent had those messages in view and saved what it chose to. A pass that read them
-  proposed the agent's saves a second time, in three runs of three (GLM 5.3 as the agent,
-  2026-12-01). It sends the rest, with the entries of the chat's newest `memory` row, to the
-  owner's quick model. The call is routed and counted as the turn is. With no quick model, or no
-  message left, it sends nothing. With Memory off it marks the messages read.
+  text or slash-command expansions. It sends them to the owner's quick model with what is
+  already known, which the model is told to leave out: the entries of the chat's newest `memory`
+  row, and every Memory action the chat has had since the last pass, as its approval card shows
+  it. An earlier version left out the messages from before the agent's last save, and proposed
+  nothing in ten runs of ten of CI's `memory-save` eval, where the agent saved one fact of three
+  (2026-12-01). The call is routed and counted as the turn is. With no quick model it sends
+  nothing.
+- A turn that finds Memory off moves the chat's place past everything written so far, so
+  nothing said before or while Memory was off is read once it is on again.
 - The model returns `{key, text, quote}` items. The Workshop drops an item whose quote is not
   verbatim in those messages, then calls `Gatekeeper.proposeAgentMemory(queue, items)`, which
-  applies the save checks and submits one action. Under "ask me" that is one card.
+  drops an item under a key Memory holds or has a save waiting for, applies the save checks to
+  the rest and submits one action. Under "ask me" that is one card.
 - The pass runs once the agent has answered and is awaited before the turn ends, so it knows what
   the agent saved and its `action` row lands in that turn. `chatContext` records the sequence
   the last pass read to.
@@ -315,8 +319,10 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
 - Work the agent produced with a fact (a gadget's code, a gadget's title) can reflect it.
 - A capture pass keeps its turn open after the agent's reply, while the quick model answers (it
   is given 10 seconds) and the gatekeeper queues the save.
-- Capture backs up an agent that saves nothing. A fact the agent passed over, in a stretch of
-  the chat where it saved another, is not captured.
+- Capture only adds. A fact that changes (a new city) is replaced by the agent, or by the person
+  on the Memory page, never by capture.
+- If Memory is turned off and on again inside one running turn, that turn's capture can still
+  propose from the messages it had read.
 
 ## Open questions
 

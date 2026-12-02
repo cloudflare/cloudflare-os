@@ -161,10 +161,11 @@ type SavePlan = {
 // Plans `requests` against the stored list. A save still waiting for approval is not part of
 // Memory, so it counts toward no limit. But a later save of its key is planned against it too:
 // asked for again it changes nothing, and asked to change it expects either the stored entry or
-// the one the earlier save writes, whichever it finds.
+// the one the earlier save writes, whichever it finds. With `addsOnly`, a request for a key that
+// is stored or waiting is left out whatever its text.
 function planSaves(
     snapshot: MemorySnapshot, queued: QueuedSave[],
-    requests: { key: string; text: string; quote?: string }[]): SavePlan {
+    requests: { key: string; text: string; quote?: string }[], addsOnly: boolean): SavePlan {
   if (!snapshot.on) return { failure: "off", saves: [], reads: true };
   let stored = new Map(snapshot.entries.map(entry => [entry.key, entry]));
   let texts = new Map(snapshot.entries.map(entry => [entry.key, entry.text]));
@@ -175,7 +176,7 @@ function planSaves(
     let earlier = queued.filter(save => save.key === key);
     let latest = earlier.at(-1)?.text ?? current?.text;
     if (latest !== undefined) reads = true;
-    if (latest === text) continue;
+    if (latest === text || (addsOnly && latest !== undefined)) continue;
     let replacesQueued = [...new Set(earlier.map(save => save.text))].filter(other => other !== text);
     saves.set(key, {
       key,
@@ -262,10 +263,10 @@ export class MemorySession implements Disposable {
 
   // Plans the saves and, where the plan rests on what Memory holds, has the Workshop authorize
   // that read before the caller sees any of it.
-  async #plan(requests: { key: string; text: string; quote?: string }[]):
+  async #plan(requests: { key: string; text: string; quote?: string }[], addsOnly = false):
       Promise<{ snapshot: MemorySnapshot; plan: SavePlan }> {
     let snapshot = await this.memory.read();
-    let plan = planSaves(snapshot, this.#queued(snapshot).saves, requests);
+    let plan = planSaves(snapshot, this.#queued(snapshot).saves, requests, addsOnly);
     if (plan.reads) await this.gate.authorize(MEMORY_READ, { kind: "ownerPrivate" });
     return { snapshot, plan };
   }
@@ -317,15 +318,18 @@ export class MemorySession implements Disposable {
   }
 
   /**
-   * `Gatekeeper.proposeAgentMemory()`: one action for every proposal that would change something.
-   * A proposal that fails the checks a save gets is dropped by itself, since nobody could correct
-   * it. Throws if Memory is off, or if the rest do not fit.
+   * `Gatekeeper.proposeAgentMemory()`: one action for every proposal under a key that Memory
+   * neither holds nor has a save waiting for. The Workshop draws proposals with a small model
+   * that was told what the chat knows of Memory, so one under a taken key restates that entry or
+   * would replace what the owner or their agent wrote with a guess. A proposal that fails the
+   * checks a save gets is dropped by itself, since nobody could correct it. Throws if Memory is
+   * off, or if the rest do not fit.
    */
   async propose(proposals: AgentMemoryProposal[]): Promise<void> {
     let requests = proposals.filter(({ key, text }) =>
       memoryKeyProblem(key) === undefined && memoryTextProblem(text) === undefined);
     if (requests.length === 0) return;
-    let { snapshot, plan } = await this.#plan(requests);
+    let { snapshot, plan } = await this.#plan(requests, true);
     if (plan.failure === "off") throw new Error(MEMORY_OFF);
     if (plan.failure === "full") throw new Error(MEMORY_FULL);
     if (plan.saves.length > 0) await this.#save(snapshot, plan.saves);

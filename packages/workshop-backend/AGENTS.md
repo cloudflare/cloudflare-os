@@ -80,21 +80,30 @@ runs when the chat has a `memory` message, the rule allows the turn, the turn is
 and the person has written `MEMORY_CAPTURE_EVERY_USER_MESSAGES` messages since
 `AiChatAgentContext.memoryCapture.through`.
 
-- It leaves out what the person wrote before the agent's last `ownerPrivate` action on the
-  memory's connection: the agent had those messages in view and saved what it chose to. A pass
-  that read them proposed the agent's own saves again in three runs of three (GLM 5.3 as the
-  agent, 2026-12-01). The pass's own proposal (`memoryCapture.proposed`) is not such an action.
-- It sends the owner's quick model the messages that remain and the entries of the chat's
-  newest `memory` message, drops any item whose quote is not in the messages
-  (`parseMemoryCapture`), and calls `proposeAgentMemory`. The prompt shows the array it wants:
-  told only the field names, Llama 3.3 70B left the values unquoted (2026-12-01).
+- It reads every message of the batch. A pass that read them all proposed the agent's own
+  saves again in three runs of three (GLM 5.3 as the agent, 2026-12-01), and a pass that left
+  out what came before the agent's last save proposed nothing in ten runs of ten where the
+  agent saved one fact of three (CI's `memory-save` eval, 2026-12-01). So the quick model is
+  told what is known, to leave it out: the entries of the chat's newest `memory` message, and
+  each `ownerPrivate` action on the memory's connection since `through`, as its approver is
+  shown it, whoever asked for it and whatever became of it.
+- It drops any item whose quote is not in the messages (`parseMemoryCapture`) and calls
+  `proposeAgentMemory`, which only adds: the gatekeeper drops a proposal under a key the memory
+  holds or has a save waiting for. The prompt shows the array it wants: told only the field
+  names, Llama 3.3 70B left the values unquoted (2026-12-01).
 - Unlike title generation, its request uses the turn's gateway routing and is added to the
   chat's prompt tokens and cost.
 - `through` stays where it was, so a later pass reads the messages again, when the model
   request fails, and when the turn is stopped or the workspace is shared as the pass proposes.
   It moves on when the gatekeeper refuses the proposal (a full memory, say), so the same
-  messages are not billed again every turn, and when the memory is off, so what the person
-  wrote meanwhile is not read once it is on again.
+  messages are not billed again every turn.
+- A turn that learns of no memory (`prepareChatBindings` gets no `memoryRevision`: it is off, or
+  its catalog failed) moves `through` past everything written so far. Turning a memory off
+  empties it, so nothing said before or while it was off is read once it is on again. An
+  off-and-on inside one running turn is not seen: the Workshop is told a revision, not a
+  generation.
+- A failed model request logs its HTTP status and no error text: a provider can quote the
+  request, which holds the person's words and the memory.
 - The pass writes the records of what the gatekeeper read and submitted into the chat.
   `memoryCapture` is set when the chat's first `memory` message is written, so a chat with none
   is never scanned.

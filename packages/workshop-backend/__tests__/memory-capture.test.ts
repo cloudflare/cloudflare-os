@@ -17,9 +17,7 @@ import type {
 import type {OverseerDurableObject} from "../src/overseer";
 import type {GatekeeperRecord} from "../src/storage-schema/overseer-storage";
 import {runAgent} from "../src/agent";
-import {
-  MEMORY_CAPTURE_EVERY_USER_MESSAGES, formatMemoryCapturePrompt, parseMemoryCapture,
-} from "../src/agent-catalog";
+import {MEMORY_CAPTURE_EVERY_USER_MESSAGES, parseMemoryCapture} from "../src/agent-catalog";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -227,15 +225,19 @@ describe("automatic capture", () => {
     expect(prompts[0]).toContain("I live in Lisbon.");
   }));
 
-  it("survives a failed request, and reads the same messages again next time",
-      () => withCapture(async impl => {
+  it("survives a failed request, logs none of the provider's answer, and reads the same " +
+     "messages again next time", () => withCapture(async impl => {
     say(impl, "I live in Lisbon.");
     say(impl, "Plan a week of dinners.");
     let fail = true;
     let prompts = provider(() => fail ? {status: 500} : "[]");
+    let logged = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await expect(capture(impl)).resolves.toBeUndefined();
     expect(actionRows(impl)).toEqual([]);
+    // A provider can quote the request in its error, and the request holds the person's words.
+    expect(logged).toHaveBeenCalled();
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("unavailable");
 
     fail = false;
     let failed = prompts.length;
@@ -259,49 +261,40 @@ describe("automatic capture", () => {
     expect(actionRows(impl).map(record => record?.type)).toEqual(["observation", "action"]);
   }));
 
-  // A message is answered with an action through `connection`, by default a save to the memory
-  // by the agent.
-  const answer = async (impl: Impl, connection = CONNECTION, description = SAVE,
+  // A message is answered with an action through `connection`.
+  const answer = async (impl: Impl, connection: number, description: ActionDescription,
                         from: "agent" | "user" = "agent") => {
     impl.storage.gatekeepers.put({id: 2, class: {} as unknown as GatekeeperRecord["class"]});
     let actionId = await impl.submitAction(connection, 1, description, {from, chatId: CHAT});
     impl.addChatMessages(CHAT, AGENT, [{type: "action", actionId}]);
   };
+  // A save that shows its approver `text`.
+  const saving = (text: string): ActionDescription =>
+      ({...SAVE, fields: [{label: "Text", kind: "text", value: text}]});
 
-  it("reads only what the person wrote after the agent last saved to the memory",
+  it("reads the whole batch, and tells the quick model each change the chat asked the memory for",
       () => withCapture(async (impl, account) => {
     say(impl, "I live in Lisbon.");
-    await answer(impl);
+    await answer(impl, CONNECTION, saving("AGENT-SAVED"));
     say(impl, "Plan a week of dinners.");
-    // None is the agent's change to the memory: another connection's action, one of the memory's
-    // own connection that is not private to the owner, and a save the person typed a command for.
-    await answer(impl, 2);
-    await answer(impl, CONNECTION, {...SAVE, ownerPrivate: undefined});
-    await answer(impl, CONNECTION, SAVE, "user");
-    let prompts = provider(() => "[]");
+    // A save the person typed a command for is a change too. Another connection's action is
+    // not, nor one of the memory's own connection that is not private to the owner.
+    await answer(impl, CONNECTION, saving("PERSON-SAVED"), "user");
+    await answer(impl, 2, saving("OTHER-CONNECTION"));
+    await answer(impl, CONNECTION, {...saving("NOT-PRIVATE"), ownerPrivate: undefined});
+    let prompts = provider(() => JSON.stringify([item("city", "I live in Lisbon.")]));
+    account.propose = queue => queue.submitAction(1, saving("PASS-PROPOSED"));
 
     await capture(impl);
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]).toContain("Plan a week of dinners.");
-    // The agent had these in view when it saved, and saved what it chose to.
-    expect(prompts[0]).not.toContain("I am vegetarian.");
-    expect(prompts[0]).not.toContain("I live in Lisbon.");
-    expect(account.proposed).toEqual([]);
-  }));
+    for (let told of ["I am vegetarian.", "I live in Lisbon.", "AGENT-SAVED", "PERSON-SAVED"]) {
+      expect(prompts[0]).toContain(told);
+    }
+    for (let other of ["OTHER-CONNECTION", "NOT-PRIVATE"]) expect(prompts[0]).not.toContain(other);
 
-  it("asks nothing when the agent saved after the last message, and does not read them again",
-      () => withCapture(async impl => {
-    say(impl, "I live in Lisbon.");
-    say(impl, "I have two cats.");
-    await answer(impl);
-    let prompts = provider(() => "[]");
-    await capture(impl);
-    expect(prompts).toHaveLength(0);
-
+    // The next pass is told what this one proposed.
     for (let message of ["One.", "Two.", "Three."]) say(impl, message);
     await capture(impl);
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]).not.toContain("I have two cats.");
+    expect(prompts[1]).toContain("PASS-PROPOSED");
   }));
 
   it("does not ask again about messages whose proposal the gatekeeper refused",
@@ -351,20 +344,28 @@ describe("automatic capture", () => {
     expect(prompts[1]).toContain("And I have two cats.");
   }));
 
-  it("does not read, once the memory is on again, what the person wrote while it was off",
+  it("does not read, once the memory is on again, what the person wrote before then",
       () => withCapture(async (impl, account) => {
-    say(impl, "I live in Lisbon.");
-    say(impl, "Plan a week of dinners.");
+    // Each message starts a turn, which learns whether the memory is on.
+    const send = async (message: string) => {
+      say(impl, message);
+      await impl.prepareChatBindings(CHAT, [...impl.storage.chats.list()]);
+    };
     let prompts = provider(() => "[]");
     account.on = false;
+    await send("I live in Lisbon.");
+    account.on = true;
+    await send("One.");
+    await send("Two.");
     await capture(impl);
     expect(prompts).toHaveLength(0);
 
-    account.on = true;
-    for (let message of ["One.", "Two.", "Three."]) say(impl, message);
+    await send("Three.");
     await capture(impl);
     expect(prompts).toHaveLength(1);
+    // Neither what was said while the memory was off, nor what was said before it was.
     expect(prompts[0]).not.toContain("I live in Lisbon.");
+    expect(prompts[0]).not.toContain("I am vegetarian.");
   }));
 
   it("follows the agent's reply, and is waited for by the turn, which ends with the action in " +
@@ -392,7 +393,7 @@ describe("automatic capture", () => {
   }));
 });
 
-describe("a capture pass's prompt and response", () => {
+describe("a capture pass's response", () => {
   const messages = ["I am vegetarian.", "Call me Sam."];
 
   it("keeps an item only when its quote is the person's words and its key is well formed", () => {
@@ -409,10 +410,5 @@ describe("a capture pass's prompt and response", () => {
         .toEqual([item("diet", "I am vegetarian."), item("name", "Call me Sam.")]);
     expect(parseMemoryCapture("No facts here.", messages)).toEqual([]);
     expect(parseMemoryCapture('{"key": "diet"}', messages)).toEqual([]);
-  });
-
-  it("gives the model the messages and the entries the chat already holds", () => {
-    let prompt = formatMemoryCapturePrompt(messages, [DOG]);
-    for (let part of [...messages, DOG.key, DOG.text]) expect(prompt).toContain(part);
   });
 });

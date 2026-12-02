@@ -286,15 +286,19 @@ export type AgentMemoryProposal = {
   quote: string;
 };
 
-/**
- * Hard caps the Workshop enforces on any agent memory it loads into a chat, whatever the
- * gatekeeper returns. A gatekeeper should use them as its own limits, so that what it stores is
- * what a chat is given.
- */
+// Hard caps the Workshop enforces on any agent memory it loads into a chat, whatever the
+// gatekeeper returns. A gatekeeper should use them as its own limits, so that what it stores is
+// what a chat is given.
+
+/** The most entries an agent memory holds. */
 export const AGENT_MEMORY_MAX_ENTRIES = 100;
+/** The most characters in an entry's key. */
 export const AGENT_MEMORY_MAX_KEY_LENGTH = 64;
+/** The most characters in one entry's text. */
 export const AGENT_MEMORY_MAX_ENTRY_LENGTH = 500;
+/** The most characters in the texts of all the entries together. */
 export const AGENT_MEMORY_MAX_LENGTH = 8000;
+/** The most characters in `AgentMemory.instructions`. */
 export const AGENT_MEMORY_MAX_INSTRUCTIONS_LENGTH = 600;
 
 /** Describes a connected user account on an external service, for display purposes. */
@@ -1260,9 +1264,9 @@ export interface Gatekeeper<Session> extends DurableObject {
 
   /**
    * Optional, with `readAgentMemory()`: queue saves the Workshop drew from the owner's own chat
-   * messages. Apply the checks a save through the session gets, drop a proposal that would change
-   * nothing, and submit what remains to `queue` as one `ownerPrivate` action, or nothing if none
-   * remains.
+   * messages. A proposal only adds: drop one whose key the memory holds or has a save waiting
+   * for, whatever its text. Apply the checks a save through the session gets to the rest, and
+   * submit what remains to `queue` as one `ownerPrivate` action, or nothing if none remains.
    */
   proposeAgentMemory?(
     queue: RpcStub<ApprovalQueue>, proposals: AgentMemoryProposal[]): Promise<void>;

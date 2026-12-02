@@ -722,13 +722,13 @@ describe("/remember", () => {
 });
 
 describe("proposeAgentMemory", () => {
-  it("submits one action for the proposals that change something, each with its quote, or nothing", async () => {
+  it("submits one action for the proposals under keys Memory neither holds nor has waiting, each with its quote, or nothing", async () => {
     await api("alice").addMemoryEntry("Prefers metric units", "units");
     let queue = new FakeQueue();
 
     await inWorkspace("w", "alice", async gatekeeper => {
       await gatekeeper.proposeAgentMemory(queue.stub, [
-        { key: "units", text: "Prefers metric units", quote: "metric, please" },
+        { key: "units", text: "Prefers imperial units", quote: "imperial, please" },
         { key: "diet", text: "Is vegan", quote: "I'm vegan" },
         { key: "Not A Key", text: "Dropped", quote: "dropped" },
         { key: "city", text: "Lives in Lisbon", quote: "I moved to Lisbon last year" },
@@ -743,16 +743,16 @@ describe("proposeAgentMemory", () => {
       expect(fieldValues(description, "1. From your message")).toEqual(["I'm vegan"]);
       expect(fieldValues(description, "2. Text")).toEqual(["Lives in Lisbon"]);
       expect(fieldValues(description, "2. From your message")).toEqual(["I moved to Lisbon last year"]);
-      expect(JSON.stringify(description)).not.toMatch(/metric|Dropped/);
+      expect(JSON.stringify(description)).not.toMatch(/metric|imperial|Dropped/);
       // One proposal was dropped for what Memory holds, which took a read.
       expect(queue.observations).toHaveLength(1);
 
-      // Proposed again while that waits, and once it is applied, nothing changes.
-      await gatekeeper.proposeAgentMemory(queue.stub, [{ key: "diet", text: "Is vegan", quote: "q" }]);
+      // A proposal never replaces: not a save that waits, and not an entry once it is applied.
+      await gatekeeper.proposeAgentMemory(queue.stub, [{ key: "diet", text: "Eats fish", quote: "q" }]);
       await gatekeeper.applyAction(id, NO_CACHE);
       await gatekeeper.proposeAgentMemory(queue.stub, [
-        { key: "units", text: "Prefers metric units", quote: "q" },
-        { key: "diet", text: "Is vegan", quote: "q" },
+        { key: "units", text: "Prefers imperial units", quote: "q" },
+        { key: "diet", text: "Eats fish", quote: "q" },
       ]);
       expect(queue.actions).toEqual([]);
     });
