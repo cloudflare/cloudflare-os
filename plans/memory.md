@@ -313,6 +313,9 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
 ## Limits
 
 - A callback turn in a chat that loaded Memory still sees that list (decision 6).
+- A chat keeps the list it loaded only until its next compaction. If it may not load Memory then
+  (Memory is off, the workspace is shared, a callback started the turn), the agent has none of
+  it afterwards.
 - The workspace activity log keeps every Memory action, with the text it showed, after an entry
   is removed, Memory is turned off, or the chat is deleted.
 - On the Anthropic native compaction path a summary can restate a Memory entry.

@@ -319,6 +319,21 @@ describe("agent memory across a compaction", () => {
     expect(account.reads).toBe(reads);
     expect(memoryRows(impl)).toHaveLength(2);
   }));
+
+  it("gives the requests after it none of a memory that was turned off meanwhile",
+      () => withMemory(async (impl, account) => {
+    say(impl, "Remember the harbor.");
+    await turn(impl, reply("The harbor is noted."));
+    say(impl, "Carry on.");
+    let [before] = await turn(impl, reply());
+    expect(times(before, DOG.text)).toBe(1);
+
+    account.revision = undefined;
+    await compact(impl, "They spoke of a harbor.");
+    say(impl, "What is my dog called?");
+    let [request] = await turn(impl, reply());
+    expect(times(request, DOG.text)).toBe(0);
+  }));
 });
 
 describe("a gatekeeper's agent memory", () => {

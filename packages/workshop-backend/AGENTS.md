@@ -74,6 +74,12 @@ message is the newest row when written, so each request is a prefix of the next.
 `buildSummaryPrompt` skips them. Anthropic's native compaction summarizes the prefix as it was
 sent, so a summary it writes can restate an entry.
 
+Nothing carries a `memory` message over a compaction. If the chat may not read the memory then
+(it was turned off, the workspace was shared, the turn is a callback's), the requests after
+hold none of it, until a turn that may read it. That is meant: the rule decides what a chat is
+given, and a list its owner emptied or may no longer load should not stay in a prompt for the
+life of the chat.
+
 **Capture.** `captureAgentMemory` follows the agent in each turn and the turn waits for it,
 because the action it leads to is allowed only while the turn's `ActiveAgentRecord` exists. It
 runs when the chat has a `memory` message, the rule allows the turn, the turn is not `/compact`,
