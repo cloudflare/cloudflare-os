@@ -4942,10 +4942,12 @@ async function runAgentPass(
         // the chat within its model's window, so a write that fails must not cost the chat its
         // checkpoint. The checkpoint then names the commit of the one before it, and the messages
         // of this span have no files. Written once the summary exists, so a summary that fails
-        // leaves no commit behind. A chat whose binding took the name before it was reserved keeps
-        // none: its tools read the binding, and the note would be false.
+        // leaves no commit behind. A chat in which a binding, or a connection request still
+        // pending, took the name before it was reserved keeps none: its tools read the binding,
+        // or will once the request is accepted, and the note would be false.
         let earlierMessages = checkpoint?.earlierMessagesCommit;
-        if (!chatBindings.has(EARLIER_MESSAGES_BINDING_NAME)) {
+        if (!chatBindings.has(EARLIER_MESSAGES_BINDING_NAME) &&
+            !claimedNames.has(EARLIER_MESSAGES_BINDING_NAME)) {
           try {
             earlierMessages = await hooks.commitEarlierMessages(
                 earlierMessageFiles(chatMessages, compactedTo), earlierMessages, author);
