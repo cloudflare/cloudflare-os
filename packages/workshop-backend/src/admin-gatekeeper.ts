@@ -53,6 +53,11 @@ const TITLE = "Deployment admin";
 /** The refusal of an admin connection the deployment has turned off. */
 export const ADMIN_CONNECTION_OFF = "The admin connection is turned off for this deployment.";
 
+// Refuses while the deployment has the connection turned off.
+async function requireConnectionOn(env: Cloudflare.Env): Promise<void> {
+  if (!adminConnectionEnabled(await readAdminConfig(env))) throw new Error(ADMIN_CONNECTION_OFF);
+}
+
 /**
  * The admin connection's facet. Not @validateRpc(), as the other built-in facets are not: only the
  * Overseer calls it, and the sessions it opens validate every call an agent makes.
@@ -83,9 +88,7 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
    * connection turned off, so the ones workspaces already hold read nothing.
    */
   async startSession(queue: NativeRpcStub<ApprovalQueue>): Promise<AdminBinding> {
-    if (!adminConnectionEnabled(await readAdminConfig(this.env))) {
-      throw new Error(ADMIN_CONNECTION_OFF);
-    }
+    await requireConnectionOn(this.env);
     let {userId, workspaceId} = this.ctx.props;
     return openAdminSession(queue.dup(), this.env, userId, workspaceId,
         new AdminApiImpl(this.ctx, this.env, userId, "gatekeeper"));
@@ -193,14 +196,14 @@ class ObservedReads {
 
   /**
    * Makes `call` and answers with what it returned once `read` is authorized. The owner must be a
-   * deployment admin before the call and again before the answer, since authorization can wait on
-   * collaborators' checks. The call comes first, so one the Admin API refuses observes nothing (a
+   * deployment admin, and the connection on, before the call and again before the answer, since
+   * authorization can wait on collaborators' checks and a session outlives the switch's turning. The call comes first, so one the Admin API refuses observes nothing (a
    * restricted observation marks the workspace for good); the observation before the answer, so a
    * refused one hands the caller nothing, and a view the call opened is let go. A view's read
    * that the view's deadline overtakes while it is observed answers nothing either.
    */
   async read<T>(read: Read, call: () => Promise<T>): Promise<T> {
-    this.#requireAdmin();
+    await this.#requireAllowed();
     let result = await call();
     try {
       let rendered = buildDescription(read.intro);
@@ -214,7 +217,7 @@ class ObservedReads {
         title: read.title, description, ...(fields ? {fields} : {}),
         subresources: [GLOBAL_SUBRESOURCE_ID], containsRestrictedData: true,
       });
-      this.#requireAdmin();
+      await this.#requireAllowed();
       if (read.expiresAt !== undefined && Date.now() >= read.expiresAt) {
         throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired);
       }
@@ -226,10 +229,11 @@ class ObservedReads {
     return result;
   }
 
-  #requireAdmin(): void {
+  async #requireAllowed(): Promise<void> {
     if (!isDeploymentAdmin(this.#env, this.#userId)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
     }
+    await requireConnectionOn(this.#env);
   }
 
   [Symbol.dispose](): void {

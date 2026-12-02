@@ -518,7 +518,8 @@ its chat never holds the connection.
 admin Gatekeepers panel, which lists it last: `setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled")`
 puts its id in `AdminConfig.disabledGatekeepers`, as for a vendor, and the change is recorded in
 the audit log like any setting. While it is off (`adminConnectionEnabled()`), `newAdminGatekeeper()`
-adds none, the connections workspaces hold open no session, agents are not offered it, and the
+adds none, the connections workspaces hold open no session and answer no read, an open
+session's or view's included, agents are not offered it, and the
 picker leaves it out (`ServerConfig.adminConnectionEnabled`, which the picker reads again as it
 opens and the Admin page after the switch is saved). The workspaces that hold one stay
 open to deployment admins only until it is removed.

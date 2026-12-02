@@ -32,10 +32,13 @@ const ADMIN = "deployment-admin@example.test";
 // so the suite gives the Worker's env one. The facets read it, since they share that env; it holds
 // `adminConfig`, which a test changes to turn the admin connection off.
 let adminConfig: object = {};
+const BLUEPRINTS = {
+  get: async (key: string) => key === ADMIN_CONFIG_KEY ? JSON.stringify(adminConfig) : null,
+};
+const OFF = {disabledGatekeepers: ["deployment-admin"]};
+const CONNECTION_OFF = "The admin connection is turned off for this deployment.";
 beforeAll(() => {
-  (env as unknown as Record<string, unknown>).BLUEPRINTS = {
-    get: async (key: string) => key === ADMIN_CONFIG_KEY ? JSON.stringify(adminConfig) : null,
-  };
+  (env as unknown as Record<string, unknown>).BLUEPRINTS = BLUEPRINTS;
 });
 afterEach(() => { adminConfig = {}; });
 afterAll(() => { delete (env as unknown as Record<string, unknown>).BLUEPRINTS; });
@@ -164,7 +167,7 @@ function withSession<T>(body: (world: {
     });
   }
   let queue = new Queue();
-  let deployment = {ADMINS: [ADMIN]};
+  let deployment = {ADMINS: [ADMIN], BLUEPRINTS};
   let session = openAdminSession(new RpcStub(queue) as never,
       deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding);
   return body({
@@ -268,6 +271,30 @@ describe("a session's reads", () => {
     deployment.ADMINS = [ADMIN];
     expect(await view.describe()).toEqual({answered: "describe"});
     expect(await session.listUsers()).toEqual({answered: "listUsers"});
+  }));
+
+  it("stop, on the session and on its views, while the deployment has the connection turned off",
+      () => withSession(async ({session, queue}) => {
+    using view = await session.inspectWorkspace("workspace-1", "a check") as Callable;
+    let seen = [...log];
+
+    adminConfig = OFF;
+    expect((await rejection(session.listUsers())).message).toBe(CONNECTION_OFF);
+    expect((await rejection(view.describe())).message).toBe(CONNECTION_OFF);
+    expect(log).toEqual(seen);
+    expect(queue.observations).toHaveLength(1);
+
+    adminConfig = {};
+    expect(await view.describe()).toEqual({answered: "describe"});
+  }));
+
+  it("answer nothing once the connection is turned off while the observation waits", () =>
+      withSession(async ({session, queue, views}) => {
+    queue.whileObserving = () => { adminConfig = OFF; };
+
+    expect((await rejection(session.inspectWorkspace("workspace-1", "a check"))).message)
+        .toBe(CONNECTION_OFF);
+    await vi.waitFor(() => expect(views[0]!.disposed).toBe(1));
   }));
 
   it("answer nothing once the owner is demoted while the observation waits", () =>
@@ -447,9 +474,8 @@ describe("the facet", () => {
   it("opens no session while the deployment has the admin connection turned off", () =>
       withFacet(async facet => {
     let queue = new Queue();
-    adminConfig = {disabledGatekeepers: ["deployment-admin"]};
-    expect((await rejection(facet.startSession(new RpcStub(queue)))).message)
-        .toBe("The admin connection is turned off for this deployment.");
+    adminConfig = OFF;
+    expect((await rejection(facet.startSession(new RpcStub(queue)))).message).toBe(CONNECTION_OFF);
 
     adminConfig = {};
     using session = await facet.startSession(new RpcStub(queue));
