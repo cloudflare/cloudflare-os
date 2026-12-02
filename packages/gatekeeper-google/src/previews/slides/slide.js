@@ -126,8 +126,9 @@ function drawText(words, paragraphs, follow) {
     for (const run of paragraph.runs) {
       const node = line.appendChild(runNode(run, follow));
       applyLook(node, run, spacing);
-      // An empty paragraph is still a line.
-      node.textContent = run.text.replaceAll('\u000b', '\n') || '\u200b';
+      // An empty paragraph is still a line. Google Slides ends no line at a hyphen inside a word,
+      // as a browser would.
+      node.textContent = run.text.replaceAll('\u000b', '\n').replace(/-(?=\S)/g, '-\u2060') || '\u200b';
     }
   }
 }

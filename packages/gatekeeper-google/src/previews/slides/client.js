@@ -924,6 +924,11 @@ export default {
     sized = new ResizeObserver(entries => entries.forEach(({ target }) => scale(target)));
     addEventListener('scroll', () => requestAnimationFrame(markSlide), { passive: true });
     outline.addEventListener('outlinechange', markSlide);
+    // Text is copied as the deck has it, without the joiners slide.js sets its lines with.
+    addEventListener('copy', event => {
+      event.clipboardData.setData('text/plain', String(getSelection()).replaceAll('\u2060', ''));
+      event.preventDefault();
+    });
     // The slides are drawn after they are laid out, which moves those under them.
     new ResizeObserver(() => markSlide()).observe(page);
     loadOnRefresh(load);
