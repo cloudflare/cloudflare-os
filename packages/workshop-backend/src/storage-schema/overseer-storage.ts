@@ -813,10 +813,13 @@ export type CompactionCheckpoint = {
    * was said and returned at the time, so a revert's refold leaves the commit as it is, results
    * the revert made stale included. The write is best effort (see runAgentPass): a checkpoint
    * whose write failed names the commit of the one before it, or none. Absent, too, on
-   * checkpoints written before this field existed, and in a chat whose binding took the name
-   * before it was reserved. Nothing deletes the commit: its files outlive the checkpoint and
-   * the chat (see deleteChat), and so do those of a compaction that wrote them as its chat was
-   * deleted.
+   * checkpoints written before this field existed, and in a chat where a binding or a pending
+   * connection request took the name before it was reserved. Nothing deletes the commit: its
+   * files outlive the checkpoint and the chat (see deleteChat), and so do those of a compaction
+   * that wrote them as its chat was deleted. After a deletion no record names the commit, so the
+   * files cannot be listed or searched. A build client that kept the blob id of a file the
+   * agent read (the `observedOid` of that readFile call) can still fetch that one file with
+   * readBlob().
    */
   earlierMessagesCommit?: string;
 
