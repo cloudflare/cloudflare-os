@@ -117,6 +117,7 @@ where the app's `WorkspacesProvider` already has it.
 | The sidebar lists workspaces, not each chat in them as the prototype did | not ported yet | none (`getUnreadThreads()` for unread chats; `listChats({kind: "chats", limit})` for all, paged) |
 | Right-click menus on library rows and cards and templates, opening what the item's ⋯ has; templates have no ⋯ yet | a design addition for Balint to agree | none |
 | A Share button in a chat's header | `ChatHeader` has no place for it (`ChatLayout`'s `headerEnd` could take one) | none |
+| A line where a chat was given its owner's Memory, which opens to the list (`MemoryRow` in `workshop-frontend`) | not ported: what the agent read is never a row here, so a `memory` message shows nothing; a design addition to agree | none (`AiChatMessage` of type `memory`) |
 | **Agents and automations** | | |
 | Setting up an agent to report back to the chat that made it | the chat isn't a field of the spawner | `reportsToChatId` on `newAgentSpawnerGatekeeper`, and a way for a run's report to reach that chat |
 | An agent's page listing what it is bound to, and saying what it is for | a spawner's bindings and purpose can't be read (`getCreationSpec()` leaves out its env) | `listBindings` on a spawner's client, a description on `AgentSpawnerConfig` |

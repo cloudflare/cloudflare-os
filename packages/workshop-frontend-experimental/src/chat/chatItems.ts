@@ -635,6 +635,11 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
       case 'agentNudge':
         break
 
+      // What the agent was given of its owner's Memory. The full Workshop has a line for it; here
+      // what the agent read is never a row.
+      case 'memory':
+        break
+
       case 'slashCommand': {
         closeTurn(id)
         workBegan = message.timestamp.getTime()

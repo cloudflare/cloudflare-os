@@ -6730,7 +6730,8 @@ export type AiChatMessageBody = {
    * request that first sees it, so no earlier request changes: once when the chat may first hold
    * its owner's private data, again whenever the memory has changed, and after a compaction
    * whose kept messages hold none. A message with entries marks the chat
-   * (`AiChatMetadata.holdsOwnerPrivateData`). Clients show it as one line that opens to the list.
+   * (`AiChatMetadata.holdsOwnerPrivateData`). `workshop-frontend` shows it as one line that opens
+   * to the list.
    */
   type: "memory";
 
