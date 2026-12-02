@@ -10472,16 +10472,22 @@ class OverseerImpl implements AgentHooks {
       result.push(info);
     }
 
-    // Automatic capture reads a message only if the turn it began found the chat's memory on
-    // (see captureAgentMemory). A turn that learns of no memory, because it is off or its
-    // catalog failed, moves the chat's place past everything written so far, its own prompt
-    // included: turning a memory off empties it, and what was said before must not refill it.
+    // Automatic capture reads a message only if it was written in a turn that found the chat's
+    // memory on (see captureAgentMemory): turning a memory off empties it, and what was said
+    // before or meanwhile must not refill it. A turn that learns of no memory, because it is off
+    // or its catalog failed, moves the chat's place past everything written so far, its own
+    // prompt included, and marks the place `off`, which stops that turn's pass. The turn after
+    // moves the place again, past what was sent into that turn while it ran.
     let place = context.memoryCapture;
-    let shown = place && this.storage.chats.get(chatKey(chatId, place.memory));
-    let memory = shown?.type === "memory" ? context.bindings?.[shown.bindingName] : undefined;
-    if (place && (memory === undefined || !memoryRevisions.has(memory))) {
-      context.memoryCapture = {...place, through: this.nextChatSequencePeek(chatId) - 1};
-      dirty = true;
+    if (place) {
+      let shown = this.storage.chats.get(chatKey(chatId, place.memory));
+      let memory = shown?.type === "memory" ? context.bindings?.[shown.bindingName] : undefined;
+      let off = memory === undefined || !memoryRevisions.has(memory);
+      if (off || place.off) {
+        context.memoryCapture =
+            {memory: place.memory, through: this.nextChatSequencePeek(chatId) - 1, off};
+        dirty = true;
+      }
     }
 
     if (context.alwaysAvailableResources === undefined) {
@@ -10585,7 +10591,7 @@ class OverseerImpl implements AgentHooks {
       let context = this.getChatAgentContext(chatId);
       let place = context.memoryCapture;
       let shown = place && this.storage.chats.get(chatKey(chatId, place.memory));
-      if (place === undefined || shown?.type !== "memory") return;
+      if (place === undefined || place.off || shown?.type !== "memory") return;
       let target = context.bindings?.[shown.bindingName];
       let record = target === undefined ? undefined : this.storage.gatekeepers.get(target);
       if (record?.creationSpec?.type !== "ambient" || !this.gatekeeperUsable(record.id)) return;

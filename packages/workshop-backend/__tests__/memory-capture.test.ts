@@ -348,7 +348,7 @@ describe("automatic capture", () => {
 
   it("does not read, once the memory is on again, what the person wrote before then",
       () => withCapture(async (impl, account) => {
-    // Each message starts a turn, which learns whether the memory is on.
+    // A message that starts a turn, which learns whether the memory is on.
     const send = async (message: string) => {
       say(impl, message);
       await impl.prepareChatBindings(CHAT, [...impl.storage.chats.list()]);
@@ -356,18 +356,24 @@ describe("automatic capture", () => {
     let prompts = provider(() => "[]");
     account.on = false;
     await send("I live in Lisbon.");
-    account.on = true;
-    await send("One.");
-    await send("Two.");
+    // Sent into that turn as it ran: enough for a pass, which the turn does not make.
+    for (let steer of ["My cat is called Tom.", "More.", "More still."]) say(impl, steer);
     await capture(impl);
     expect(prompts).toHaveLength(0);
 
-    await send("Three.");
+    account.on = true;
+    for (let message of ["One.", "Two.", "Three."]) await send(message);
+    await capture(impl);
+    expect(prompts).toHaveLength(0);
+
+    await send("Four.");
     await capture(impl);
     expect(prompts).toHaveLength(1);
-    // Neither what was said while the memory was off, nor what was said before it was.
-    expect(prompts[0]).not.toContain("I live in Lisbon.");
-    expect(prompts[0]).not.toContain("I am vegetarian.");
+    expect(prompts[0]).toContain("Two.");
+    // Nothing from before the memory was off, from the turn that found it off, or sent into it.
+    for (let passed of ["I am vegetarian.", "I live in Lisbon.", "My cat is called Tom."]) {
+      expect(prompts[0]).not.toContain(passed);
+    }
   }));
 
   it("follows the agent's reply, and is waited for by the turn, which ends with the action in " +

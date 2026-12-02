@@ -775,11 +775,11 @@ export type AiChatAgentContext = {
   /**
    * Where automatic capture stands in this chat (see OverseerImpl.captureAgentMemory): `memory`
    * is the sequence of the chat's newest "memory" message, and `through` the sequence up to
-   * which the person's messages were read, or passed over because the memory was off. Absent
-   * until the chat's first "memory" message, so a chat that was never given a memory is never
-   * scanned.
+   * which the person's messages were read, or passed over because the memory was off. `off` is
+   * true while the turn that last began found no memory (see prepareChatBindings). Absent until
+   * the chat's first "memory" message, so a chat that was never given a memory is never scanned.
    */
-  memoryCapture?: {memory: number, through: number};
+  memoryCapture?: {memory: number, through: number, off?: boolean};
 };
 
 /**

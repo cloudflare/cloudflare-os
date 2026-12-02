@@ -4916,9 +4916,9 @@ async function runAgentPass(
   // Bring the model's copy of each agent memory up to date, under the catalogs' rule: the record
   // is the newest, and is written after the returns above. While the revision is the one the
   // model last saw, nothing is asked. A resource that reports no memory (turned off, or gone)
-  // writes nothing: the chat keeps what it was given, until a compaction summarizes that message
-  // away. Nothing carries it over: a chat holds a memory past a compaction only if it may read
-  // it then, so a memory that was turned off, or a workspace since shared, stops there.
+  // writes nothing: the chat keeps what it was given, until a compaction's boundary passes that
+  // message. Nothing carries it over the boundary: from then on the chat holds the memory only
+  // if it may read it, so a memory that was turned off, or a workspace since shared, stops there.
   for (let seed of seedBindings) {
     if (seed.memoryRevision === undefined ||
         seed.memoryRevision === seenAgentMemory(chatMessages, seed.name, Infinity)?.revision) {

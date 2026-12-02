@@ -253,7 +253,8 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   nothing in ten runs of ten of CI's `memory-save` eval, where the agent saved one fact of three
   (2026-12-01). The call is routed and counted as the turn is. With no quick model it sends
   nothing.
-- A turn that finds Memory off moves the chat's place past everything written so far, so
+- A turn that finds Memory off moves the chat's place past everything written so far and makes
+  no pass. The turn after moves it again, past what was sent into that turn while it ran. So
   nothing said before or while Memory was off is read once it is on again.
 - The model returns `{key, text, quote}` items. The Workshop drops an item whose quote is not
   verbatim in those messages, then calls `Gatekeeper.proposeAgentMemory(queue, items)`, which
@@ -342,9 +343,9 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
 ## Limits
 
 - A callback turn in a chat that loaded Memory still sees that list (decision 6).
-- A chat keeps the list it loaded only until its next compaction. If it may not load Memory then
-  (Memory is off, the workspace is shared, a callback started the turn), the agent has none of
-  it afterwards.
+- A chat keeps the list it loaded until a compaction summarizes the messages that hold it. If it
+  may not load Memory then (Memory is off, the workspace is shared, a callback started the
+  turn), the agent has none of it afterwards.
 - The workspace activity log keeps every Memory action, with the text it showed, after an entry
   is removed, Memory is turned off, or the chat is deleted.
 - On the Anthropic native compaction path a summary can restate a Memory entry.

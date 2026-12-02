@@ -74,11 +74,12 @@ message is the newest row when written, so each request is a prefix of the next.
 `buildSummaryPrompt` skips them. Anthropic's native compaction summarizes the prefix as it was
 sent, so a summary it writes can restate an entry.
 
-Nothing carries a `memory` message over a compaction. If the chat may not read the memory then
-(it was turned off, the workspace was shared, the turn is a callback's), the requests after
-hold none of it, until a turn that may read it. That is meant: the rule decides what a chat is
-given, and a list its owner emptied or may no longer load should not stay in a prompt for the
-life of the chat.
+Nothing carries a `memory` message over a compaction's boundary. A message the compaction
+keeps still replays. Once the boundary has passed the chat's `memory` messages, and the chat
+may not read the memory then (it was turned off, the workspace was shared, the turn is a
+callback's), the requests after hold none of it, until a turn that may read it. That is meant:
+the rule decides what a chat is given, and a list its owner emptied or may no longer load
+should not stay in a prompt for the life of the chat.
 
 **Capture.** `captureAgentMemory` follows the agent in each turn and the turn waits for it,
 because the action it leads to is allowed only while the turn's `ActiveAgentRecord` exists. It
@@ -109,7 +110,9 @@ and the person has written `MEMORY_CAPTURE_EVERY_USER_MESSAGES` messages since
   It moves on when the gatekeeper refuses the proposal (a full memory, say), so the same
   messages are not billed again every turn.
 - A turn that learns of no memory (`prepareChatBindings` gets no `memoryRevision`: it is off, or
-  its catalog failed) moves `through` past everything written so far. Turning a memory off
+  its catalog failed) moves `through` past everything written so far and marks the place `off`,
+  so that turn makes no pass. The turn after moves `through` again, past what was sent into the
+  off turn while it ran (and past its own prompt). Turning a memory off
   empties it, so nothing said before or while it was off is read once it is on again. An
   off-and-on inside one running turn is not seen: the Workshop is told a revision, not a
   generation.
