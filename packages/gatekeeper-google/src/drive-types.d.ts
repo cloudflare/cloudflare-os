@@ -313,10 +313,10 @@ export type DriveUploadOptions = {
    * an empty file and one larger than Google converts into that type. The file is named `name`
    * without a suffix the conversion recognizes: `.docx`, `.doc`, `.odt` or `.rtf` for a
    * `"document"`, `.pptx`, `.ppt` or `.odp` for a `"presentation"`, and for a `"spreadsheet"`
-   * `.xlsx`, `.xls`, `.xlsm` or `.ods`, or `.csv` or `.tsv` only when the content is that type; any
-   * other name is kept as given. A conversion into a `"spreadsheet"` always waits for the user's
-   * approval, whatever they let apply without asking: Google runs the formulas the file holds,
-   * which nothing here checks.
+   * `.xlsx`, `.xls`, `.xlsm` or `.ods` of an Office upload, but only `.csv` of CSV content and only
+   * `.tsv` of TSV content; any other name is kept as given. A conversion into a `"spreadsheet"`
+   * always waits for the user's approval, whatever they let apply without asking: Google runs the
+   * formulas the file holds, which nothing here checks.
    */
   convertTo?: DriveNativeType;
   /**
