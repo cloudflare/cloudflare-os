@@ -9,6 +9,7 @@ import type {AiChatAuthorInfo, AiChatMessage, AiToolCall} from "@gadgets/worksho
 import type {OverseerDurableObject} from "../src/overseer";
 import {runAgent} from "../src/agent";
 import {EARLIER_MESSAGES_BINDING_NAME, earlierMessageFiles} from "../src/agent-compaction";
+import {chatKey} from "../src/storage-schema/overseer-storage";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -180,6 +181,35 @@ describe("earlier messages", () => {
     let [request] = await turn(impl, done());
     expect(request[1].content).toContain("A note was written.");
     expect(request[1].content).not.toContain(EARLIER_MESSAGES_BINDING_NAME);
+  }));
+
+  // A connection request made before the name was reserved holds it while it is pending, and its
+  // acceptance makes it a binding.
+  it("keeps no files while a pending request holds the name, so its acceptance leaves none behind",
+      () => inChat(async impl => {
+    say(impl, USER, "The gate code is omega-9.");
+    say(impl, AGENT, "Noted.");
+    say(impl, USER, "Connect my calendar.");
+    let request = impl.nextChatSequence(CHAT);
+    impl.storage.chats.put({
+      chatId: CHAT, sequence: request, timestamp: impl.getChatTimestamp(), author: AGENT,
+      type: "connectionRequest", requestId: "1:1", vendorId: "calendar", vendorName: "Calendar",
+      reason: "To read the calendar.", state: "pending",
+      bindingName: EARLIER_MESSAGES_BINDING_NAME,
+    });
+    await compact(impl, "A gate code was given.");
+    let checkpoint = impl.loadChatHistory(CHAT).checkpoint;
+    expect(checkpoint?.summary).toBe("A gate code was given.");
+    expect(checkpoint?.earlierMessagesCommit).toBeUndefined();
+
+    let pending = impl.storage.chats.get(chatKey(CHAT, request));
+    if (pending?.type !== "connectionRequest") throw new Error("the request is gone");
+    impl.storage.chats.put({...pending, state: "accepted", gatekeeperId: 1});
+    say(impl, USER, "It is connected.");
+    let [accepted] = await turn(impl, done());
+    expect(accepted[1].content).toContain("A gate code was given.");
+    expect(accepted[1].content).not.toContain(EARLIER_MESSAGES_BINDING_NAME);
+    expect(JSON.stringify(accepted)).toContain(`env.${EARLIER_MESSAGES_BINDING_NAME}`);
   }));
 
   // pi checks a copy of a call's arguments against the tool's schema, and the step is stored
