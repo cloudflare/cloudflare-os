@@ -44,7 +44,7 @@ const SAVE: ActionDescription = {
 };
 
 // A workspace owned by OWNER_USER_ID, its users faked, with the real client opened as the owner:
-// one connection, and one chat a person started whose turn that person's message started.
+// one connection, and one chat a person started whose turn the owner's message started.
 async function withWorkspace(fn: (impl: any, client: Overseer) => Promise<void>): Promise<void> {
   let stub = env.TEST_OVERSEER.getByName(`owner-private-${crypto.randomUUID()}`);
   await runInDurableObject(stub, async (instance: OverseerDurableObject) => {

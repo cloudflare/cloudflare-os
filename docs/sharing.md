@@ -235,7 +235,7 @@ A gatekeeper marks a read or an action `ownerPrivate` when it concerns data priv
 
 - the caller is a chat's agent or a person's slash command, never a gadget or a hook;
 - the chat is one a person started, not an agent's run;
-- for an agent, the chat's turn is running and a person's message started it, not a gadget's callback. A session the agent's code opened acts only while that code runs, so one a gadget kept does nothing in a later turn;
+- for an agent, the chat's turn is running and the workspace's owner started it with a message, not a gadget's callback and not another person, whose turn can outlive their access. A session the agent's code opened acts only while that code runs, so one a gadget kept does nothing in a later turn;
 - nobody else can open the workspace: no collaborator has effective access, whatever their role, and no share link is live. A collaborator record with no live path from the owner does not count. A link counts until it is revoked, except under `ownerInvitesOnly`, when no link can be redeemed;
 - nobody else has the workspace open: a person just removed keeps their session until the restart that ends it.
 

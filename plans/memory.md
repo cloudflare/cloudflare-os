@@ -12,7 +12,8 @@ Memory lives in the Context gatekeeper as a collection outside both library inde
 gains one rule and one mechanism:
 
 - **The rule.** A read or an action a gatekeeper marks `ownerPrivate` is allowed only for a chat
-  a person started, on a turn a person started, in a workspace nobody else can open. An allowed
+  a person started, on a turn the workspace's owner started, in a workspace nobody else can
+  open. An allowed
   read marks the chat. After that, nobody gets `build` access until the owner discloses.
 - **The mechanism.** An always-available gatekeeper may keep an agent memory. The Workshop reads
   it for an eligible chat and records what it gave the model as a chat message, so no earlier
@@ -124,8 +125,8 @@ One predicate decides both. It passes only if all of these hold:
 
 - the caller is `agent`, or `user` (a slash command the person typed);
 - the caller's chat, when it has one, is not an agent run and has no `spawnerConfig`;
-- for an `agent` caller, the chat's running turn is not `callbackInitiated`, and a session the
-  agent's code opened acts only while that code runs;
+- for an `agent` caller, the chat's running turn was started by the workspace's owner and is
+  not `callbackInitiated`, and a session the agent's code opened acts only while that code runs;
 - `SharingManager.isShared()` is false (no collaborator with effective access, no live share
   link) and no other person has a session open.
 
@@ -248,7 +249,7 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 
 ### Automatic capture (`overseer.ts`)
 
-- It runs on a turn a person started in an eligible chat, after every
+- It runs on a turn the owner started in an eligible chat, after every
   `MEMORY_CAPTURE_EVERY_USER_MESSAGES` of the person's messages. It never runs on a `/compact`
   turn. It needs no trigger before compaction: it reads stored rows, which compaction keeps.
 - It reads the person's own `message` rows since the last pass, never tool output, assistant
@@ -321,8 +322,8 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 
 Each proves one invariant through a public interface.
 
-- A private read is refused in a shared workspace, in a spawned chat, on a callback turn and for a
-  gadget caller, and leaves no record. An allowed read marks the chat, and the mark survives
+- A private read is refused in a shared workspace, in a spawned chat, on a callback turn, on a
+  turn someone else started and for a gadget caller, and leaves no record. An allowed read marks the chat, and the mark survives
   `removeGatekeeper`.
 - `addCollaborator` and `createShareLink` are each refused for `build` while the latch is `held`,
   and pass after a disclosure. A `use` grant passes.

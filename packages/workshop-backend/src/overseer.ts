@@ -212,7 +212,7 @@ export const AGENT_RUNNING_ERROR_MESSAGE = "Agent is running, wait for it to fin
 // tells its caller nothing about the data. It reaches the agent as its tool error.
 const OWNER_PRIVATE_REFUSED =
     "This was blocked because it reads or writes data private to the workspace's owner. That is " +
-    "allowed only in a chat a person started, on a turn that person's message started, while " +
+    "allowed only in a chat a person started, on a turn the workspace's owner started, while " +
     "the workspace is shared with nobody: no collaborator and no share link.";
 
 let CODE_MODE_HARNESS =
@@ -10572,14 +10572,14 @@ class OverseerImpl implements AgentHooks {
     });
   }
 
-  // Automatic capture. Once a person has written MEMORY_CAPTURE_EVERY_USER_MESSAGES messages
-  // since the last pass, a turn that person started asks their quick model, once the agent has
-  // answered, whether those messages state a lasting fact, and hands what it finds to the
-  // memory's gatekeeper, which submits one action. A pass reads only rows the person wrote, in
-  // turns that found the memory on (see prepareChatBindings). For what the memory already holds
-  // it has the entries the chat was last given and the changes the chat asked for since: it
-  // never reads the memory. Its request is routed as the turn's are and added to the chat's
-  // totals, unlike a title's.
+  // Automatic capture. Once the workspace's owner has written MEMORY_CAPTURE_EVERY_USER_MESSAGES
+  // messages since the last pass, a turn they started asks their quick model, once the agent
+  // has answered, whether those messages state a lasting fact, and hands what it finds to the
+  // memory's gatekeeper, which submits one action. A pass reads only rows the owner wrote, and
+  // none from a turn that found the memory off (see prepareChatBindings). For what the memory
+  // already holds it has the entries the chat was last given and the changes asked for that
+  // those do not show: it never reads the memory. Its request is routed as the turn's are and
+  // added to the chat's totals, unlike a title's.
   //
   // The turn waits for it, so the action lands while the turn's record still allows it. Never
   // rejects. A pass whose request fails is logged and leaves `through` where it was, so the next

@@ -53,8 +53,8 @@ still provisional to any chat but the one asked about.
 ## Agent memory and capture
 
 Design record: `plans/memory.md`. Everything here is under the `ownerPrivate` rule
-(`OverseerImpl.ownerPrivateRefusal`): a chat a person started, on a turn that person started, in
-a workspace nobody else can open.
+(`OverseerImpl.ownerPrivateRefusal`): a chat a person started, on a turn the workspace's owner
+started, in a workspace nobody else can open.
 
 **Memory in a chat.** An always-available connection's catalog may carry `memoryRevision`.
 `prepareChatBindings` takes it from the raw catalog into `SeedBindingInfo.memoryRevision`. It

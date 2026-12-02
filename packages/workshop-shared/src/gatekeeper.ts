@@ -1869,9 +1869,9 @@ export type ObservationDescription = {
   /**
    * If true, this observation reveals data private to the workspace's owner, which no other
    * person may see unless the owner discloses it. The Workshop authorizes it only for a chat a
-   * person started (not an agent run), on a turn a person started, while nobody else has access
-   * to the workspace: no collaborator and no share link. It refuses every other caller: a gadget,
-   * a hook, a spawned agent, a turn a callback started.
+   * person started (not an agent run), on a turn the workspace's owner started, while nobody
+   * else has access to the workspace: no collaborator and no share link. It refuses every other
+   * caller: a gadget, a hook, a spawned agent, a turn a callback or another person started.
    *
    * An authorized observation marks the chat (`AiChatMetadata.holdsOwnerPrivateData`) and the
    * workspace (`WorkspaceMetadata.ownerPrivateData`). Neither mark is ever cleared, since the
