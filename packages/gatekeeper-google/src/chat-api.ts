@@ -727,14 +727,16 @@ export class ChatApi {
   async #request<T>(
     operation: string,
     path: string,
-    init?: RequestInit & { idempotent?: boolean; base?: string; beforeResend?: () => Promise<void> },
+    init?: RequestInit & {
+      idempotent?: boolean; base?: string; beforeSend?: (resending: boolean) => Promise<void>;
+    },
   ): Promise<T> {
     const headers = new Headers(init?.headers);
     if (!headers.has("Accept")) headers.set("Accept", "application/json");
     if (init?.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    const { idempotent, base = CHAT_API_BASE, beforeResend, ...rest } = init ?? {};
+    const { idempotent, base = CHAT_API_BASE, beforeSend, ...rest } = init ?? {};
     let uncertain = false;
     const response = await fetchWithAuthRetry(
       `${base}${path}`,
@@ -742,7 +744,7 @@ export class ChatApi {
       this.getAccessToken,
       {
         operation, rateLimitDelayMs: CHAT_RATE_LIMIT_DELAY_MS, onUncertainRetry: () => { uncertain = true; },
-        ...(idempotent !== undefined ? { idempotent } : {}), ...(beforeResend ? { beforeResend } : {}),
+        ...(idempotent !== undefined ? { idempotent } : {}), ...(beforeSend ? { beforeSend } : {}),
       },
     );
     if (!response.ok) await chatApiFailure(operation, response, uncertain);
@@ -1022,7 +1024,7 @@ export class ChatApi {
   async createMessage(
     spaceName: string,
     message: { text: string; threadName?: string; attachments?: readonly ChatAttachmentDataRef[] },
-    options: { requestId?: string; messageId?: string; beforeResend?: () => Promise<void> } = {},
+    options: { requestId?: string; messageId?: string; beforeSend?: (resending: boolean) => Promise<void> } = {},
   ): Promise<ChatMessageInfo> {
     const spaceId = chatSpaceId(spaceName);
     const params = new URLSearchParams();
@@ -1051,7 +1053,7 @@ export class ChatApi {
       `/spaces/${spaceId}/messages${query ? `?${query}` : ""}`,
       {
         method: "POST", body: JSON.stringify(body), idempotent: options.requestId !== undefined,
-        ...(options.beforeResend ? { beforeResend: options.beforeResend } : {}),
+        ...(options.beforeSend ? { beforeSend: options.beforeSend } : {}),
       }));
   }
 
@@ -1218,7 +1220,7 @@ export class ChatApi {
   async uploadAttachment(
     spaceName: string,
     file: { filename: string; mimeType: string; content: Uint8Array },
-    options: { beforeResend?: () => Promise<void> } = {},
+    options: { beforeSend?: (resending: boolean) => Promise<void> } = {},
   ): Promise<ChatAttachmentDataRef> {
     const spaceId = chatSpaceId(spaceName);
     if (!MEDIA_TYPE_RE.test(file.mimeType)) throw new Error("Invalid attachment media type.");
@@ -1242,7 +1244,7 @@ export class ChatApi {
       body,
       idempotent: true,
       base: CHAT_UPLOAD_BASE,
-      ...(options.beforeResend ? { beforeResend: options.beforeResend } : {}),
+      ...(options.beforeSend ? { beforeSend: options.beforeSend } : {}),
     });
     const { resourceName, attachmentUploadToken } = uploaded.attachmentDataRef ?? {};
     const ref: ChatAttachmentDataRef = {

@@ -88,23 +88,26 @@ describe("fetchWithAuthRetry", () => {
     expect(tokens).toEqual(["Bearer token-1", "Bearer token-2"]);
   });
 
-  // A resend can follow a pause of seconds, so a caller may need to recheck what it depends on.
-  it("asks the caller before each resend, and stops when it refuses", async () => {
-    let sent = 0;
+  // A token refresh or a resend's pause can take a while, so a caller may need to check what the
+  // request depends on once its token is in hand, just before each attempt goes out.
+  it("asks the caller before each attempt, after its token, and stops when it refuses", async () => {
+    let events: string[] = [];
     vi.stubGlobal("fetch", async () => {
-      sent++;
-      return new Response("{}", { status: sent === 1 ? 401 : 429, headers: { "Retry-After": "0" } });
+      events.push("send");
+      return new Response("{}", {
+        status: events.filter(event => event === "send").length === 1 ? 401 : 429,
+        headers: { "Retry-After": "0" },
+      });
     });
-    let checks = 0;
     let minted = 0;
     await expect(fetchWithAuthRetry("https://chat.googleapis.com/v1/spaces/AAAA/messages",
-      { method: "POST", body: "{}" }, async () => `token-${++minted}`,
-      { idempotent: true, beforeResend: async () => {
-        if (++checks === 2) throw new Error("Someone joined.");
+      { method: "POST", body: "{}" }, async () => { events.push("token"); return `token-${++minted}`; },
+      { idempotent: true, beforeSend: async resending => {
+        events.push(`check ${resending ? "resend" : "first"}`);
+        if (events.filter(event => event.startsWith("check")).length === 3) throw new Error("Someone joined.");
       } })).rejects.toThrow("Someone joined.");
-    // The 401 replay was asked about and allowed; the retry after the 429 was refused unsent.
-    expect(checks).toBe(2);
-    expect(sent).toBe(2);
+    // The 401 replay was checked with its fresh token and sent; the retry after the 429 was refused.
+    expect(events).toEqual(["token", "check first", "send", "token", "check resend", "send", "check resend"]);
   });
 
   // A refusal after a retried 5xx doesn't show that nothing was written; one after a 401 replay does.

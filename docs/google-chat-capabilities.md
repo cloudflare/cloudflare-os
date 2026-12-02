@@ -207,8 +207,8 @@ that was. Other writes run at once, as before, and
 a request Google throttles without saying how long to wait is retried no sooner than a second
 later. A `sendDirectMessage` to a group
 chat, or into a conversation it creates, posts only while exactly the people named are there. It
-checks before each upload and again just before posting, after its wait for its turn, and again
-before Google's retries resend an upload or the post. Google has no create that holds only
+checks just before each upload and each attempt at the post goes out, once the request has its
+sign-in token, retries included. Google has no create that holds only
 while the members are unchanged, so someone added in the moment between a check and the post
 still receives the message. A send into an existing direct message isn't checked, so a Chat app
 added to that direct message receives it. Applying or rejecting the send frees the copies. Until then the pending message lists its files with `readable: false`, under temporary

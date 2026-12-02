@@ -65,10 +65,11 @@ export type FetchWithAuthRetryOptions = {
   /** What the request does, a literal, for the metrics. The HTTP method unless given. */
   operation?: string;
   /**
-   * Runs before each resend, whatever its reason, to recheck what the request depends on. It
-   * throwing ends the request with its error, sending nothing more.
+   * Runs before each attempt is sent, once its token is in hand, to check what the request depends
+   * on; `resending` is false for the first attempt. It throwing ends the request with its error,
+   * sending nothing more.
    */
-  beforeResend?: () => Promise<void>;
+  beforeSend?: (resending: boolean) => Promise<void>;
   /**
    * Least wait before retrying a 429 that names no `Retry-After`, for a service whose quotas reset
    * on a known interval. Omitted means the usual backoff alone.
@@ -193,7 +194,7 @@ export async function fetchWithAuthRetry(
   let sent = false;
 
   while (true) {
-    if (sent) await opts.beforeResend?.();
+    await opts.beforeSend?.(sent);
     sent = true;
     // A fresh timeout signal per attempt so a retry gets the full budget, combined with any
     // caller-supplied signal.

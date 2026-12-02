@@ -166,6 +166,9 @@ function userLabel(user: ChatUser | undefined): string {
 
 // ── Storage ─────────────────────────────────────────────────────────
 
+/** A write refused before anything was sent, so it shows that nothing landed. */
+class UnsentWriteError extends Error {}
+
 /** The stored files an action holds. */
 const attachmentFiles = (action: ChatAction): ActionFileReference[] =>
   action.type === "sendMessage" ? (action.attachments ?? []).map(attachment => attachment.file) : [];
@@ -300,8 +303,9 @@ class ChatStore {
       // 408 and 429 leave the outcome open, and a later refusal says nothing about whether an
       // earlier attempt landed: a send has no read that could tell. That holds for an earlier
       // attempt within this write too, which the client retried after an unknown outcome.
-      if (first && error instanceof ChatApiError && !error.afterUncertainAttempt &&
-          error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+      if (first && (error instanceof UnsentWriteError || (error instanceof ChatApiError &&
+          !error.afterUncertainAttempt && error.status >= 400 && error.status < 500 &&
+          error.status !== 408 && error.status !== 429))) {
         this.clearAttempt(id);
       }
       throw error;
@@ -1966,53 +1970,50 @@ export class GoogleChatGatekeeperImpl
           };
         const needsThread = threadName !== undefined || action.startsThread === true;
         const post = async () => {
-          // A send to exactly some people must reach only them. Google has no create that holds
-          // only while the members are unchanged, so someone added between a check and the post
-          // still receives it. A retry may follow a post that landed, so a refusal leaves the
-          // attempt mark as it is.
-          const requireAudience = async (resending = false) => {
-            if (recipients && !await hasExactly(api, spaceName, recipients)) {
-              throw new Error(audienceChanged(retried || resending));
+          // A send to exactly some people must reach only them, so each upload and each attempt at
+          // the post checks who is in the conversation once its token is in hand, just before it
+          // goes out. Google has no create that holds only while the members are unchanged, so
+          // someone added between the check and the request still receives it.
+          const exactAudience = recipients && (async (resending: boolean) => {
+            let exact: boolean;
+            try {
+              exact = await hasExactly(api, spaceName, recipients);
+            } catch (error) {
+              // A resend follows an attempt that may have posted, so a failed check must not read
+              // as Google refusing the post, which would clear the attempt mark.
+              if (!resending || !(error instanceof ChatApiError)) throw error;
+              throw new Error("Couldn't check who is in this Google Chat conversation before trying " +
+                "the post again. An earlier attempt may already have posted it.", { cause: error });
             }
-          };
+            if (exact) return;
+            // A first attempt it refuses was never sent.
+            if (!resending) throw new UnsentWriteError(audienceChanged(retried));
+            throw new Error(audienceChanged(true));
+          });
           // Uploads go to the conversation the message is posted to. Google is expected not to show
           // one until a message attaches it, though no live conversation has confirmed that yet, so
-          // one a lost response leaves behind is simply uploaded again. Each is checked like the
-          // post, so no file goes to a conversation it couldn't be posted in.
+          // one a lost response leaves behind is simply uploaded again.
           const attachments: ChatAttachmentDataRef[] = [];
           for (const { filename, mimeType, file } of action.attachments ?? []) {
             const content = await store.readAttachment(file);
-            attachments.push(await this.#spaceWrites.run(spaceName, async () => {
-              await requireAudience();
-              return api.uploadAttachment(spaceName, { filename, mimeType, content },
-                recipients ? { beforeResend: () => requireAudience() } : {});
-            }));
+            attachments.push(await this.#spaceWrites.run(spaceName, () => api.uploadAttachment(
+              spaceName, { filename, mimeType, content },
+              // An upload posts nothing, so each of its attempts is checked as a first one.
+              exactAudience ? { beforeSend: () => exactAudience(false) } : {})));
           }
           // A send with files waits its turn for its post as for its uploads; any other send only notes it.
-          const { id } = await this.#spaceWrites[attachments.length > 0 ? "run" : "note"](spaceName, async () => {
-            // Checked as late as it can be: after any uploads and this write's wait for its turn, and
-            // again before each resend, which can follow a pause of seconds.
-            await requireAudience();
+          const { id } = await this.#spaceWrites[attachments.length > 0 ? "run" : "note"](spaceName,
             // The request id makes Chat itself idempotent, so a retry after a lost response returns
             // the message the first attempt created rather than posting a second one.
-            return store.attemptWrite(actionId, () => api.createMessage(spaceName, {
+            () => store.attemptWrite(actionId, () => api.createMessage(spaceName, {
               text: action.text,
               ...(threadName !== undefined ? { threadName } : {}),
               ...(attachments.length > 0 ? { attachments } : {}),
             }, {
               requestId: action.requestId,
               messageId: clientMessageId(action),
-              // A resend follows an attempt that may have posted, so a failed check must not read as
-              // Google refusing the post, which would clear the attempt mark.
-              ...(recipients ? {
-                beforeResend: () => requireAudience(true).catch((error: unknown) => {
-                  throw error instanceof ChatApiError ? new Error(
-                    "Couldn't check who is in this Google Chat conversation before trying the post " +
-                    "again. An earlier attempt may already have posted it.", { cause: error }) : error;
-                }),
-              } : {}),
-            }));
-          });
+              ...(exactAudience ? { beforeSend: exactAudience } : {}),
+            })));
           // A replayed create echoes the request, not the message Chat stored.
           return readTarget(id);
         };

@@ -1990,6 +1990,16 @@ describe("Starting Google Chat conversations", () => {
     expect(backend.state.creates).toEqual([]);
   });
 
+  it("doesn't mark a post the member check refused as one that may have landed", async () => {
+    const {backend, chat} = accountChat({groupChat: true});
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "Release 42")).message;
+    backend.state.members.push(joined("400"));
+    await expect(chat.applyAction(1)).rejects.toThrow(/no longer holds exactly the people/);
+    expect(backend.state.creates).toEqual([]);
+    expect(await chat.storageKeys("chat:attempted:")).toEqual([]);
+  });
+
   it("still finds a post whose response was lost when its retry can't read the members", async () => {
     const {backend, chat} = accountChat({groupChat: true});
     using account = await chat.account();
