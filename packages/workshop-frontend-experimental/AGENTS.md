@@ -5,7 +5,7 @@ cutover). Scope is deliberately small: chat, chat settings, the Library, Workspa
 and Connections pages, the Settings page, and the pages of the user's gatekeepers' management apps.
 Follow `../../AGENTS.md` and the `frontend-conventions` skill in addition to this file.
 
-Dev server: `pnpm --filter @gadgets/workshop-app dev` (port 3001; the old frontend uses 3000).
+Dev server: `pnpm --filter @gadgets/workshop-frontend-experimental dev` (port 3001; the old frontend uses 3000).
 `src/routeTree.gen.ts` is generated and committed, like the old app's; do not edit it.
 
 The gallery (`/gallery`, and its whole pages at `/gallery/*`) and the scripted chats (`/mock/*`) are for development only, and a build
@@ -13,7 +13,7 @@ leaves them out: `vite.config.ts` has the router plugin skip their route files f
 uses, which it generates outside `src/` so the committed one stays whole. Nothing they import is
 bundled, so keep anything only they need (fakes, previews) out of what ships. The dev auto-login is
 likewise behind an inline `import.meta.env.DEV` check around its dynamic import. After touching
-either, build (`pnpm --filter @gadgets/workshop-app exec vite build`) and grep `dist/` for
+either, build (`pnpm --filter @gadgets/workshop-frontend-experimental exec vite build`) and grep `dist/` for
 `devpassword`, `MockOverseer` and `gallery`: none should be there.
 
 ## Layers
@@ -77,7 +77,7 @@ read; the whole map stays well under the account's `MAX_PREFERENCES_SIZE`. Layou
 theme and dismissed notices stay in `localStorage` as this device's.
 
 Put protocol logic in plain classes and functions with no React (like `ChatSession`), so it can be
-tested without rendering. `pnpm --filter @gadgets/workshop-app test:run` runs the tests. What only a
+tested without rendering. `pnpm --filter @gadgets/workshop-frontend-experimental test:run` runs the tests. What only a
 real browser runs (a frame's page and the port it hands over, for one) is in `*.browser.test.tsx`,
 run in headless Chromium by `test:run:browser` (`vitest.browser.config.ts`) and left out of
 `test:run`; the package's `test` task runs both.
@@ -478,7 +478,7 @@ where it was written: once a message says where each was, they can be (`draftAll
 cursor after them). The cursor is in the words, never ahead of a pill or between two, and a pill
 is only taken off: by Backspace at the start of the words, the last one first, or selected with
 the words. The draft is written in an editor rather than a text field
-(`@gadgets/billow`), in which a pill is one character, deleted, cut and undone as one. `blocks/composerDraft.ts` (plain and tested) has what a draft is and how it
+(billow, `src/billow/`), in which a pill is one character, deleted, cut and undone as one. `blocks/composerDraft.ts` (plain and tested) has what a draft is and how it
 is changed, `blocks/ComposerPill.tsx` its pills (`composerDraftRegistry.tsx` tells the editor of
 them), and `Composer` keeps the editor, with what only a browser shows of it (where the focus and
 the cursor are as it is written in, given things and sent) in `Composer.browser.test.tsx`: what changes a

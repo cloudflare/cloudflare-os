@@ -1,11 +1,11 @@
 ---
 name: add-workshop-setting
-description: Use when adding, changing, or making live a user setting in the reworked Workshop app (packages/workshop-app): a row on the Settings page, or anything that should also be changeable from the ⌘K search palette. Covers the shared SettingDefinition, the page row and palette entry adapters, lazy server reads, connection handling, and tests.
+description: Use when adding, changing, or making live a user setting in the reworked Workshop app (packages/workshop-frontend-experimental): a row on the Settings page, or anything that should also be changeable from the ⌘K search palette. Covers the shared SettingDefinition, the page row and palette entry adapters, lazy server reads, connection handling, and tests.
 ---
 
-# Adding a setting to workshop-app
+# Adding a setting to workshop-frontend-experimental
 
-Read `packages/workshop-app/AGENTS.md` first (the layers, "The Settings page" and "Settings from
+Read `packages/workshop-frontend-experimental/AGENTS.md` first (the layers, "The Settings page" and "Settings from
 search"), and load `frontend-conventions`. This skill is the checklist; the AGENTS file is the why.
 
 ## The model
@@ -132,9 +132,9 @@ There are no component tests in this package; test the plain parts.
   `settings/search/settingEntry.test.ts` (vitest, no DOM). Cover the rules you added: fallbacks,
   what `set` is called with, that a `remote` change is refused while disconnected and a local one is
   not.
-- Run from `packages/workshop-app`: `npx tsc --noEmit -p tsconfig.json`, `npx vitest run`, and from
-  `public/`: `pnpm exec vp lint packages/workshop-app/src`.
+- Run from `packages/workshop-frontend-experimental`: `npx tsc --noEmit -p tsconfig.json`, `npx vitest run`, and from
+  `public/`: `pnpm exec vp lint packages/workshop-frontend-experimental/src`.
 - UI that needs the running app (the page row, the palette flow) is checked in a browser; the
   gallery's Search section runs the palette without a backend. Say what you did not check.
-- Update `packages/workshop-app/AGENTS.md` ("The Settings page" / "Settings from search") when the
+- Update `packages/workshop-frontend-experimental/AGENTS.md` ("The Settings page" / "Settings from search") when the
   rules change, not just when a setting is added.

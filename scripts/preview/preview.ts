@@ -221,7 +221,7 @@ function describe(error: unknown): string {
 }
 
 // Codegen, both Workshop UIs and each gatekeeper's SPA bundle, then the two UIs in the one
-// directory the backend serves (workshop-app's `build:workshop-assets`; see applyBackend in
+// directory the backend serves (workshop-frontend-experimental's `build:workshop-assets`; see applyBackend in
 // staging-config.ts). Vite+ caches per task, so this is cheap on a warm tree.
 //
 // Whether the UI signs in through Cloudflare Access or with a password is a build-time flag
@@ -231,7 +231,7 @@ function describe(error: unknown): string {
 async function buildWorkspace(): Promise<void> {
   const env = { ...process.env, VITE_CF_ACCESS_MODE: "true" };
   await runAsync("pnpm", ["run", "build"], { cwd: ROOT, env });
-  await runAsync("pnpm", ["exec", "vp", "run", "-F", "@gadgets/workshop-app", "build:workshop-assets"],
+  await runAsync("pnpm", ["exec", "vp", "run", "-F", "@gadgets/workshop-frontend-experimental", "build:workshop-assets"],
       { cwd: ROOT, env });
 }
 

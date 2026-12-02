@@ -1,4 +1,4 @@
-import { createReactItemDefinition } from '@gadgets/billow/react'
+import { createReactItemDefinition } from '@/billow/react'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
 import { pillLabel, pillText, type DraftFormat, type DraftLink, type DraftRegistry } from './composerDraft'

@@ -98,7 +98,7 @@ const EXPECTED: Record<string, ExpectedArea> = {
     injected: ["NODE_ENV"],
   },
   // Built as workshop-frontend is, with the same `VITE_*` wildcard and injected NODE_ENV.
-  "packages/workshop-app": {
+  "packages/workshop-frontend-experimental": {
     forwarded: [
       "VITE_BACKEND_HOST",
       "VITE_DEV_AUTO_LOGIN",

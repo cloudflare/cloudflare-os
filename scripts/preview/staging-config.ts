@@ -420,13 +420,13 @@ function applyBackend(
   // Injected rather than read from wrangler.jsonc, mirroring what manifest-lib.ts hardcodes for
   // every deployed backend (webFetch's toMarkdown conversion depends on it).
   config.ai = { binding: "WORKERS_AI" };
-  // Both Workshop UIs (workshop-app's `build:workshop-assets`), served by the backend itself, which
+  // Both Workshop UIs (workshop-frontend-experimental's `build:workshop-assets`), served by the backend itself, which
   // picks the page by the cookie the `workshop-app` UI flag sets and clears
   // (workshop-backend/src/ui-variant.ts), as internal deployments do. The worker runs first for
   // every path so pages reach it; the router has no assets and forwards everything here.
   config.assets = {
     binding: "ASSETS",
-    directory: "../workshop-app/dist-workshop",
+    directory: "../workshop-frontend-experimental/dist-workshop",
     not_found_handling: "single-page-application",
     run_worker_first: ["/*"],
   };

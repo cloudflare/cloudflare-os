@@ -59,7 +59,7 @@
   transition: none;
 }
 
-/* The draft is written in an editor of its own (`@gadgets/billow`), whose rules these go on from.
+/* The draft is written in an editor of its own (`src/billow/`), whose rules these go on from.
    It grows to six lines before it scrolls inside the field. */
 .composer-field {
   max-height: calc(6 * var(--composer-line-height));

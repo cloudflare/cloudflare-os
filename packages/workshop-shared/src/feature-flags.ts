@@ -4,9 +4,9 @@ type UiFeatureFlagDefinition = {
   default: boolean;
 };
 
-/** UI feature flags resolved by `workshop-backend` for `workshop-frontend` and `workshop-app`. */
+/** UI feature flags resolved by `workshop-backend` for `workshop-frontend` and `workshop-frontend-experimental`. */
 export const UI_FEATURE_FLAGS = [
-  // Who may choose the new Workshop UI (`workshop-app`) over `workshop-frontend`, which they then
+  // Who may choose the new Workshop UI (`workshop-frontend-experimental`) over `workshop-frontend`, which they then
   // get by `UI_VARIANT_COOKIE`.
   { key: "workshop-app", dev: false, default: false },
 ] as const satisfies readonly UiFeatureFlagDefinition[];

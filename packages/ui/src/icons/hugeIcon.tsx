@@ -100,7 +100,7 @@ const DrawnIcon = ({ icon, weight, mirrored, size, ...props }: Omit<IconProps, '
  * A component for one of the Hugeicons (the free set, `@hugeicons/core-free-icons`), the icons the
  * Gadgets frontends are drawn with: drawn as any component is, or handed to what takes an icon
  * component, such as `Button`'s `icon`. Each app makes one for each icon it uses, in one module of
- * its own (workshop-app's `components/icons.ts`, this package's `icons/icons.ts`).
+ * its own (workshop-frontend-experimental's `components/icons.ts`, this package's `icons/icons.ts`).
  */
 export const hugeIcon = (icon: IconSvgElement, { mirrored = false }: HugeIconOptions = {}): Icon => {
   const HugeIcon = ({ size = '1em', weight = 'regular', ...props }: IconProps) =>

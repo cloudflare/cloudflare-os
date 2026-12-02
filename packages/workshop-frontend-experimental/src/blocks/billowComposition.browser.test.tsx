@@ -3,8 +3,8 @@
 // committed, which only a real composition shows. CDP's `Input.imeSetComposition` composes as an
 // IME does, and `Input.insertText` commits what it composed.
 
-import { BillowEditor, defineItemRegistry, documentLength, type BillowDocument } from '@gadgets/billow'
-import '@gadgets/billow/styles.css'
+import { BillowEditor, defineItemRegistry, documentLength, type BillowDocument } from '@/billow'
+import '@/billow/styles.css'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { cdp } from 'vitest/browser'
 

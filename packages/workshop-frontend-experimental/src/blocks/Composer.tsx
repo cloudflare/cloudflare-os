@@ -1,6 +1,6 @@
 import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
-import { documentLength } from '@gadgets/billow'
-import { BillowEditor, type BillowEditorHandle } from '@gadgets/billow/react'
+import { documentLength } from '@/billow'
+import { BillowEditor, type BillowEditorHandle } from '@/billow/react'
 import { ArrowUp02Icon, StopIcon } from '@/components/icons'
 import { Button } from '@gadgets/ui'
 import { useHandler } from '@/hooks/useHandler'
@@ -25,7 +25,7 @@ import { linkEndedAt, linksIn } from './draftLinks'
 import { leadingCommand } from './slashCommands'
 import { useComposerAttachments } from './useComposerAttachments'
 import { useComposerAttachmentDrop } from './useComposerAttachmentDrop'
-import '@gadgets/billow/styles.css'
+import '@/billow/styles.css'
 import './Composer.css'
 
 export type ComposerHandle = {

@@ -1,17 +1,17 @@
 import { defineConfig } from 'vite-plus'
 
 /**
- * workshop-app: imports of these folders of `src/`, whether by the `@/` alias or by a relative
+ * workshop-frontend-experimental: imports of these folders of `src/`, whether by the `@/` alias or by a relative
  * path from as deep as the app's folders go, which the alias alone would let through.
  */
 const appFolders = (...folders: string[]) =>
   folders.flatMap((folder) => [`@/${folder}/*`, `../${folder}/*`, `../../${folder}/*`, `../../../${folder}/*`])
 
-// workshop-app: the folders that talk to the backend. UI layers must not import them.
+// workshop-frontend-experimental: the folders that talk to the backend. UI layers must not import them.
 const DATA_LAYERS = appFolders('rpc', 'chat', 'workspaces', 'aside', 'library', 'gadgets', 'connections', 'gatekeeperApps', 'settings', 'automations', 'notifications')
 const DATA_LAYERS_MESSAGE =
   'UI layers take plain props and callbacks. Data and RPC code lives in rpc/, chat/, workspaces/, aside/, library/, gadgets/, connections/, gatekeeperApps/, settings/, automations/ and notifications/, and routes connect it.'
-// workshop-app: the development-only gallery, which nothing that ships may import.
+// workshop-frontend-experimental: the development-only gallery, which nothing that ships may import.
 const GALLERY = { group: appFolders('gallery'), message: 'The gallery is for development only.' }
 
 /**
@@ -108,7 +108,7 @@ export default defineConfig({
       // do not follow the host repository's lint rules and must round-trip without code changes.
       '**/bundled-blueprints/blueprints/*/files/**',
       // The draft editor is kept as it was written, which was not to these rules.
-      'packages/billow/src/**',
+      'packages/workshop-frontend-experimental/src/billow/**',
       '**/*.gen.ts',
       '**/node_modules/**',
       '**/.wrangler/**',
@@ -124,7 +124,7 @@ export default defineConfig({
         },
       },
       {
-        files: ['packages/workshop-app/**/*.{ts,tsx}'],
+        files: ['packages/workshop-frontend-experimental/**/*.{ts,tsx}'],
         plugins: ['typescript', 'unicorn', 'oxc', 'import', 'react', 'jsx-a11y'],
         env: {
           browser: true,
@@ -132,11 +132,11 @@ export default defineConfig({
         },
       },
       {
-        // workshop-app layering: components <- blocks <- layouts <- routes. Imports point down
+        // workshop-frontend-experimental layering: components <- blocks <- layouts <- routes. Imports point down
         // only. An override replaces the base `no-restricted-imports` entry, so the `typescript`
         // restriction is repeated.
         // `hooks/` holds feature-independent hooks, at the level of components.
-        files: ['packages/workshop-app/src/{components,hooks}/**/*.{ts,tsx}'],
+        files: ['packages/workshop-frontend-experimental/src/{components,hooks}/**/*.{ts,tsx}'],
         rules: {
           'no-restricted-imports': [
             'error',
@@ -155,7 +155,7 @@ export default defineConfig({
         },
       },
       {
-        files: ['packages/workshop-app/src/blocks/**/*.{ts,tsx}'],
+        files: ['packages/workshop-frontend-experimental/src/blocks/**/*.{ts,tsx}'],
         rules: {
           'no-restricted-imports': [
             'error',
@@ -174,7 +174,7 @@ export default defineConfig({
         },
       },
       {
-        files: ['packages/workshop-app/src/layouts/**/*.{ts,tsx}'],
+        files: ['packages/workshop-frontend-experimental/src/layouts/**/*.{ts,tsx}'],
         rules: {
           'no-restricted-imports': [
             'error',
@@ -191,7 +191,7 @@ export default defineConfig({
       },
       {
         // The data folders feed the UI through routes; they never import routes themselves.
-        files: ['packages/workshop-app/src/{rpc,chat,workspaces,aside,library,gadgets,connections,gatekeeperApps,settings,automations,notifications}/**/*.{ts,tsx}'],
+        files: ['packages/workshop-frontend-experimental/src/{rpc,chat,workspaces,aside,library,gadgets,connections,gatekeeperApps,settings,automations,notifications}/**/*.{ts,tsx}'],
         rules: {
           'no-restricted-imports': [
             'error',
@@ -205,7 +205,7 @@ export default defineConfig({
       {
         // Plain modules any layer may use: what a file is (`files/`) and what is kept on this
         // device (`prefs/`). They know no UI and no backend.
-        files: ['packages/workshop-app/src/{files,prefs}/**/*.{ts,tsx}'],
+        files: ['packages/workshop-frontend-experimental/src/{files,prefs}/**/*.{ts,tsx}'],
         rules: {
           'no-restricted-imports': [
             'error',

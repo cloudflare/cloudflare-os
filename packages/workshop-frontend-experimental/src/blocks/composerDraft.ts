@@ -1,4 +1,4 @@
-import { documentLength, type BillowDocument, type ItemDefinition, type ItemNode, type ModelRange } from '@gadgets/billow'
+import { documentLength, type BillowDocument, type ItemDefinition, type ItemNode, type ModelRange } from '@/billow'
 import type { FormatIconName } from '@/components/FormatIcon'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
