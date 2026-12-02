@@ -50,6 +50,27 @@ spawner's name (`spawnerName`), and a run not started by a gadget has no gadget 
 `listAgentSpawners()` lists each spawner with every gadget bound to it, leaving out bindings
 still provisional to any chat but the one asked about.
 
+## Earlier messages
+
+Each compaction writes the `message` and `agentCallback` rows it summarizes as files
+(`earlierMessageFiles`) in a git commit on top of the previous checkpoint's, and names it in
+`CompactionCheckpoint.earlierMessagesCommit`. `readFile` and `grep` read that commit when
+`workpiece` is `EARLIER_MESSAGES`, a name no new chat binding can take (`isNameInScope`) and no
+other tool resolves. The files hold no file content from `writeFile` or `editFile`. They do hold
+each tool call's stored result, so a search result from before a revert stays in them, and a
+revert's refold leaves the commit alone. A read of them replays from its stamped blob and a search
+from its recorded output, and a revert elides neither.
+
+The write is best effort and follows the summary. A compaction whose write fails logs
+`agent.compaction.earlier.messages.failed` and still records its checkpoint, which then names the
+previous checkpoint's commit, so the messages of that span have no files.
+
+The `<prior_conversation>` note names the files. A model that is sent Anthropic's block gets no
+note: the block replaces that message, and every request on that path is deliberately the one
+sent before the files existed, because a compaction request Anthropic answers without a summary
+costs the chat its compaction. Such a model reads the files only when a person names
+`EARLIER_MESSAGES`.
+
 ## Auto-provisioned gatekeepers
 
 A gatekeeper may declare `VendorDescription.autoProvisionsAccount`: it can mint a connected account
