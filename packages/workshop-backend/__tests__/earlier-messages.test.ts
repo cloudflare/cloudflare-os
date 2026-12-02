@@ -159,6 +159,33 @@ describe("earlier messages", () => {
     expect(grep.text).toContain("beta-2");
   }));
 
+  // Compaction keeps a chat within its model's window. The files only help the agent look back.
+  it("compacts when the files cannot be written, keeping those written before",
+      () => inChat(async impl => {
+    say(impl, USER, "The first secret is alpha-1.");
+    say(impl, AGENT, "Noted.");
+    await compact(impl, "One secret.");
+    let first = impl.loadChatHistory(CHAT).checkpoint;
+    if (first?.earlierMessagesCommit === undefined) throw new Error("no commit to keep");
+
+    say(impl, USER, "The second secret is beta-2.");
+    await turn(impl, fauxAssistantMessage(fauxText("Noted again.")));
+    say(impl, USER, "Carry on.");
+    await turn(impl, done());
+    impl.commitEarlierMessages = () => Promise.reject(new Error("The write failed."));
+    await compact(impl, "Two secrets.");
+    let second = impl.loadChatHistory(CHAT).checkpoint;
+    expect(second?.summary).toBe("Two secrets.");
+    expect(second?.compactedTo).toBeGreaterThan(first.compactedTo);
+    expect(second?.earlierMessagesCommit).toBe(first.earlierMessagesCommit);
+
+    say(impl, USER, "List the secrets.");
+    let [, afterGrep] = await turn(impl, calls(earlier("grep", {pattern: "secret is"})), done());
+    let [grep] = toolResults(afterGrep);
+    expect(grep.text).toContain("alpha-1");
+    expect(grep.text).not.toContain("beta-2");
+  }));
+
   it("keeps the commit when a revert refolds its checkpoint", () => inChat(async impl => {
     say(impl, USER, "Make a notes worktree. The password is gamma-3.");
     await turn(impl,

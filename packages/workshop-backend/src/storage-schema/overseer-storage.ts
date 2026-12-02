@@ -887,9 +887,11 @@ export type CompactionCheckpoint = {
    * A git commit whose files are the messages before the boundary, one per message (see
    * earlierMessageFiles in agent-compaction.ts). Its parent is the commit of the checkpoint
    * before this one, whose files it keeps, so the newest checkpoint's commit holds them all. The
-   * agent's readFile and grep read it under EARLIER_MESSAGES_BINDING_NAME. The files hold what
-   * was said and none of the chat's code, so a revert's refold leaves the commit as it is. Absent
-   * on checkpoints written before this field existed.
+   * agent's readFile and grep read it under EARLIER_MESSAGES_BINDING_NAME. The files record what
+   * was said and returned at the time, so a revert's refold leaves the commit as it is, results
+   * the revert made stale included. The write is best effort (see runAgentPass): a checkpoint
+   * whose write failed names the commit of the one before it, or none. Absent, too, on
+   * checkpoints written before this field existed.
    */
   earlierMessagesCommit?: string;
 
