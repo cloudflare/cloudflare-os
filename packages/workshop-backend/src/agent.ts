@@ -4895,15 +4895,18 @@ async function runAgentPass(
         // the chat within its model's window, so a write that fails must not cost the chat its
         // checkpoint. The checkpoint then names the commit of the one before it, and the messages
         // of this span have no files. Written once the summary exists, so a summary that fails
-        // leaves no commit behind.
+        // leaves no commit behind. A chat whose binding took the name before it was reserved keeps
+        // none: its tools read the binding, and the note would be false.
         let earlierMessages = checkpoint?.earlierMessagesCommit;
-        try {
-          earlierMessages = await hooks.commitEarlierMessages(
-              earlierMessageFiles(chatMessages, compactedTo), earlierMessages, author);
-        } catch (error) {
-          logger.warn("earlier messages not kept; compacting without them", {
-            event: "agent.compaction.earlier.messages.failed", chatId, error,
-          });
+        if (!chatBindings.has(EARLIER_MESSAGES_BINDING_NAME)) {
+          try {
+            earlierMessages = await hooks.commitEarlierMessages(
+                earlierMessageFiles(chatMessages, compactedTo), earlierMessages, author);
+          } catch (error) {
+            logger.warn("earlier messages not kept; compacting without them", {
+              event: "agent.compaction.earlier.messages.failed", chatId, error,
+            });
+          }
         }
 
         let compacted: CompactionCheckpoint = {
