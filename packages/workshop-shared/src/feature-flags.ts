@@ -8,13 +8,13 @@ type UiFeatureFlagDefinition = {
 export const UI_FEATURE_FLAGS = [
   // Who may choose the new Workshop UI (`workshop-frontend-experimental`) over `workshop-frontend`, which they then
   // get by `UI_VARIANT_COOKIE`.
-  { key: "workshop-app", dev: false, default: false },
+  { key: "workshop-frontend-experimental", dev: false, default: false },
 ] as const satisfies readonly UiFeatureFlagDefinition[];
 
 /**
  * The cookie that asks a backend serving the Workshop's pages itself for the new UI's page. A hint
  * for which page to send, not a permission: the old UI's menu sets it for a user the
- * `workshop-app` flag is on for, and the new UI clears it from its own menu, or once the flag has
+ * `workshop-frontend-experimental` flag is on for, and the new UI clears it from its own menu, or once the flag has
  * been read as off.
  */
 export const UI_VARIANT_COOKIE = "cfos-ui";

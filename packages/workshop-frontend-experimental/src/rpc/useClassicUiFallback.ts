@@ -28,14 +28,14 @@ export const switchToClassicUi = () => {
 
 /**
  * Whether this page was served for the cookie that asks for the new UI to a user the
- * `workshop-app` flag has been read as off for. Never on a failed read (`read` is still false, or
+ * `workshop-frontend-experimental` flag has been read as off for. Never on a failed read (`read` is still false, or
  * still what an earlier read said), and never without the cookie.
  */
 export const classicUiFallbackNeeded = ({ flags, read }: Pick<FeatureFlagsState, 'flags' | 'read'>, cookies: string) =>
-  read && !flags['workshop-app'] && hasNextUiCookie(cookies)
+  read && !flags['workshop-frontend-experimental'] && hasNextUiCookie(cookies)
 
 /**
- * Sends a user the `workshop-app` flag is off for back to the old UI. The cookie is a hint anyone
+ * Sends a user the `workshop-frontend-experimental` flag is off for back to the old UI. The cookie is a hint anyone
  * can set; this is what makes the flag the authority. The flag is read again on each reconnect,
  * with the page left as it was, so the switch waits for anything unsent on it, such as a draft
  * being written, to have gone (`unsentWork`).

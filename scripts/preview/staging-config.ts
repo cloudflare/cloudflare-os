@@ -421,7 +421,7 @@ function applyBackend(
   // every deployed backend (webFetch's toMarkdown conversion depends on it).
   config.ai = { binding: "WORKERS_AI" };
   // Both Workshop UIs (workshop-frontend-experimental's `build:workshop-assets`), served by the backend itself, which
-  // picks the page by the cookie the `workshop-app` UI flag sets and clears
+  // picks the page by the cookie the `workshop-frontend-experimental` UI flag sets and clears
   // (workshop-backend/src/ui-variant.ts), as internal deployments do. The worker runs first for
   // every path so pages reach it; the router has no assets and forwards everything here.
   config.assets = {
@@ -430,7 +430,7 @@ function applyBackend(
     not_found_handling: "single-page-application",
     run_worker_first: ["/*"],
   };
-  // The Flagship app the `workshop-app` UI flag is read from (feature-flags.ts). Apps are per
+  // The Flagship app the `workshop-frontend-experimental` UI flag is read from (feature-flags.ts). Apps are per
   // account, so it is deployment configuration named alongside the account (see resolveTarget);
   // without one the binding is left out and the backend serves its default flags.
   if (flagshipAppId) config.flagship = [{ binding: "FLAGS", app_id: flagshipAppId }];

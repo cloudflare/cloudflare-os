@@ -100,7 +100,7 @@ export const Route = createFileRoute('/_app')({
   ),
 })
 
-// Back to the old UI for a user the `workshop-app` flag is off for (see `useClassicUiFallback`).
+// Back to the old UI for a user the `workshop-frontend-experimental` flag is off for (see `useClassicUiFallback`).
 const ClassicUiFallback = () => {
   useClassicUiFallback()
   return null

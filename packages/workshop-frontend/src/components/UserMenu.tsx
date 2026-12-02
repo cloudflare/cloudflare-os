@@ -9,8 +9,8 @@ import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from
 export default function UserMenu() {
   const { authenticatedApi, logout, currentUser, isAdmin } = useAuthenticatedApi()
   const navigate = useNavigate()
-  // Users the `workshop-app` flag is on for stay in this UI until they choose the new one here.
-  const nextUi = useUiFeatureFlag('workshop-app')
+  // Users the `workshop-frontend-experimental` flag is on for stay in this UI until they choose the new one here.
+  const nextUi = useUiFeatureFlag('workshop-frontend-experimental')
 
   const avatarUrl = useAvatar(authenticatedApi, currentUser?.id)
 

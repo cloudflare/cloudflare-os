@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_UI_FEATURE_FLAGS, NEXT_UI_VARIANT, UI_VARIANT_COOKIE } from '@gadgets/workshop-shared/feature-flags'
 import { classicUiFallbackNeeded, switchToClassicUi } from './useClassicUiFallback'
 
-const OFF = { ...DEFAULT_UI_FEATURE_FLAGS, 'workshop-app': false }
-const ON = { ...DEFAULT_UI_FEATURE_FLAGS, 'workshop-app': true }
+const OFF = { ...DEFAULT_UI_FEATURE_FLAGS, 'workshop-frontend-experimental': false }
+const ON = { ...DEFAULT_UI_FEATURE_FLAGS, 'workshop-frontend-experimental': true }
 const COOKIES = `a=b; ${UI_VARIANT_COOKIE}=${NEXT_UI_VARIANT}; c=d`
 
 describe('classicUiFallbackNeeded', () => {

@@ -3,7 +3,7 @@ import { NEXT_UI_VARIANT, UI_VARIANT_COOKIE } from '@gadgets/workshop-shared/fea
 const YEAR_IN_SECONDS = 365 * 24 * 60 * 60
 
 /**
- * Opts this browser in to the new UI, for a user the `workshop-app` flag is on for: sets the
+ * Opts this browser in to the new UI, for a user the `workshop-frontend-experimental` flag is on for: sets the
  * cookie the backend serves the new UI's page for, and reloads. A host that serves only this UI
  * (`pnpm dev-client`, a router-served instance) reloads into it again; the new UI clears the
  * cookie once it reads the flag as off.
