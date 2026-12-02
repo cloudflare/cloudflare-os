@@ -19,10 +19,9 @@ const INSCRIBED = (1 - Math.SQRT1_2) / 2;
  * so its own drawings of slides in fonts as unlike as Poppins and Source Sans Pro have them.
  */
 export const LINE_HEIGHT = 1.2;
-// Slides lays text out in pixels, 96 to the inch, and sets its lines a whole number of them apart:
-// 14pt text has its lines 16.5pt apart, not 16.8pt.
-const PIXEL = .75;
-const lineHeight = (fontSize, spacing) => `${Math.round(fontSize * LINE_HEIGHT * spacing / PIXEL) * PIXEL}px`;
+// Slides sets lines exactly that far apart, unrounded: 14pt text has its lines 16.8pt apart, as
+// the editor's own drawing of a slide has them.
+const lineHeight = (fontSize, spacing) => `${fontSize * LINE_HEIGHT * spacing}px`;
 const DASHES = { DOT: [1, 3], DASH: [4, 3], DASH_DOT: [4, 3, 1, 3], LONG_DASH: [8, 3], LONG_DASH_DOT: [8, 3, 1, 3] };
 
 const styleSheet = document.createElement('style');

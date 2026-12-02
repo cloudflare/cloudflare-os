@@ -944,11 +944,12 @@ it('draws a table\'s rows as tall as Slides does, whatever its borders weigh, an
       { ...line('clear', 'bent', []), stroke: undefined },
       { id: 'mixed', bounds: { x: 20, y: 300, width: 400, height: 40 }, kind: 'shape', shapeType: 'TEXT_BOX',
         text: [{ runs: [run('slanted', { italic: true }), run('upright')] }] },
+      box('pitch', 20, 350, undefined, { text: [{ runs: [run('small', { fontSize: 14 })] }] }),
     ]) } },
   })
 
   const stage = card('s1').querySelector('.sheet > .stage')!
-  // 18pt text is set on lines 21.75pt apart, with 7.2pt above and below it: 36pt, as Slides draws.
+  // 18pt text is set on lines 21.6pt apart, with 7.2pt above and below it: 36pt, as Slides draws.
   const heights = [...stage.querySelectorAll<HTMLElement>('[data-id="table"] .cell')].map(node => Math.round(node.offsetHeight))
   expect(heights).toEqual([36, 36, 36, 36])
   // To a reader who cannot see it, it is a table still: rows, and the cells of each.
@@ -964,6 +965,8 @@ it('draws a table\'s rows as tall as Slides does, whatever its borders weigh, an
   expect(stage.querySelector('svg[data-id="clear"] path')).toBeNull()
   const upright = [...stage.querySelectorAll<HTMLElement>('[data-id="mixed"] span')].find(node => node.textContent === 'upright')!
   expect(getComputedStyle(upright).fontStyle).toBe('normal')
+  // 14pt text is set on lines 16.8pt apart, unrounded, as the Slides editor sets them.
+  expect(getComputedStyle(stage.querySelector('[data-id="pitch"] p')!).lineHeight).toBe('16.8px')
 })
 
 it('rings a connector as far as its turns go', async () => {
