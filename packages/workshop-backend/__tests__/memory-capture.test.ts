@@ -366,6 +366,17 @@ describe("automatic capture", () => {
     expect(prompts[1]).toContain("And I have two cats.");
   }));
 
+  it("asks nothing when the memory was turned off while the turn ran",
+      () => withCapture(async (impl, account) => {
+    say(impl, "I live in Lisbon.");
+    say(impl, "Plan a week of dinners.");
+    let prompts = provider(() => JSON.stringify([item("city", "I live in Lisbon.")]));
+    account.on = false;
+    await capture(impl);
+    expect(prompts).toHaveLength(0);
+    expect(actionRows(impl)).toEqual([]);
+  }));
+
   it("does not read, once the memory is on again, what the person wrote before then",
       () => withCapture(async (impl, account) => {
     // A message that starts a turn, which learns whether the memory is on.

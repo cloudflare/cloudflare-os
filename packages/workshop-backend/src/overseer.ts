@@ -10655,8 +10655,10 @@ class OverseerImpl implements AgentHooks {
       let quick = await this.#getNamingQuickModel();
       if (!quick) return;
       // Before the request is paid for: a gatekeeper that cannot be reached leaves the messages
-      // for a later pass.
+      // for a later pass, and a memory turned off since the turn began is sent nothing. The
+      // turn after passes these messages over (see prepareChatBindings).
       let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
+      if ((await facet.getAgentCatalog())?.memoryRevision === undefined) return;
 
       let model = getModel(this.env, quick.config, quick.initiator, {
         userGateway,
