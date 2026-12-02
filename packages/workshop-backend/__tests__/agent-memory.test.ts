@@ -11,7 +11,7 @@ import {describe, expect, it, vi} from "vitest";
 import {
   createFauxCore, fauxAssistantMessage, fauxText, type AssistantMessage, type Message,
 } from "@earendil-works/pi-ai";
-import type {AiChatAuthorInfo, AiChatMessage} from "@gadgets/workshop-shared/api";
+import type {AiChatAuthorInfo} from "@gadgets/workshop-shared/api";
 import {
   AGENT_MEMORY_MAX_ENTRIES, AGENT_MEMORY_MAX_ENTRY_LENGTH, AGENT_MEMORY_MAX_LENGTH,
   type AgentMemoryEntry, type Gatekeeper,
