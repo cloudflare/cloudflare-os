@@ -512,7 +512,8 @@ function fallbackBindingName(base: string, isTaken: (name: string) => boolean): 
       validateBindingName(candidate);
       if (!isTaken(candidate)) return candidate;
     } catch {
-      // Invalid despite sanitization, or reserved; a suffix always fixes it.
+      // Invalid despite sanitization; a suffix always fixes it. (Defensive: sanitized ALL_CAPS
+      // names don't currently hit any validateBindingName rejection, which are all lowercase.)
     }
     candidate = `${sanitized}_${i}`;
   }
@@ -9571,8 +9572,8 @@ class OverseerImpl implements AgentHooks {
         controller.signal.throwIfAborted();
 
         await this.#migrateChatAttachments(chatId);
-        lastRequest = await runAgent(this, chosenModel, chatId, aiModel.profile,
-            controller.signal, initiator, aiModel.config);
+        lastRequest = await runAgent(
+            this, chosenModel, chatId, aiModel.profile, controller.signal, initiator, aiModel.config);
         // Capture follows the agent, so that it knows what the agent saved, and is over before
         // the turn is: the action it submits is allowed only while the turn's record exists
         // (see ownerPrivateRefusal).

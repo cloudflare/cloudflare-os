@@ -37,8 +37,8 @@ export function autoApprovalAccountId(
 
 /**
  * The single authority on whether an action may be applied without a human: the enabling rule if
- * the author marked the action `autoApprovable`, a rule is enabled for its `actionKind` on this
- * gatekeeper, and the workspace has not latched restricted mode; else undefined. A stored
+ * the author marked the action `autoApprovable`, the user enabled a rule for its `actionKind` on
+ * this gatekeeper, and the workspace has not latched restricted mode; else undefined. A stored
  * description may lack the verdict, which counts as no.
  *
  * For an always-available connection the rule is its owner's (see autoApprovalAccountId()), and
@@ -115,8 +115,8 @@ export class AutoApprovalDrainer {
   // applying -- it is never skipped ahead of. This preserves in-order application and the
   // invariant that nothing is silently applied past a human gate.
   //
-  // Eligibility is `autoApprovalRule()`: the author's `autoApprovable` verdict, an enabled rule
-  // for the action's kind, and no restricted-data latch.
+  // Eligibility is `autoApprovalRule()`: the author's `autoApprovable` verdict, a user-enabled
+  // rule for the action's kind, and no restricted-data latch.
   async #drainOnce(gatekeeperId: number): Promise<void> {
     // Materialize before applying: the index yields lazily in ascending id order, and applying
     // mutates it mid-iteration. Actions created after this snapshot trigger their own drain(),

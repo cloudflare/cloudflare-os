@@ -3301,14 +3301,14 @@ export interface AdminWorkspaceView extends RpcTarget {
    * and never a key that redeems it. */
   listShareLinks(): Promise<ShareLinkInfo[]>;
 
-  /** The workspace's auto-approval rules, each with its connection, its kind of action and who
-   * turned it on. A rule is a member's opt-in and applies nothing alone (see AdminAutoApproval):
-   * an action is applied without a manual approval only when its author also marked it
-   * `autoApprovable`, and never once the workspace has read restricted data
-   * (`containsRestrictedData`, which describe() reports), when every action waits whatever the
-   * rules say. listActions() shows each action's `description.autoApprovable` and
-   * `description.actionKind`, and `autoApproved` on one a rule applied, which for an
-   * always-available connection was its owner's account rule and is not listed here. */
+  /** The auto-approval rules, each with its connection, its kind of action and who turned it on.
+   * A rule is a member's opt-in and applies nothing alone (see AdminAutoApproval): an action is
+   * applied without a manual approval only when its author also marked it `autoApprovable`, and
+   * never once the workspace has read restricted data (`containsRestrictedData`, which
+   * describe() reports), when every action waits whatever the rules say. listActions() shows
+   * each action's `description.autoApprovable` and `description.actionKind`, and `autoApproved`
+   * on one a rule applied. An always-available connection's rule is its owner's account rule and
+   * is not listed here. */
   listAutoApprovals(): Promise<AdminAutoApproval[]>;
 
   /** The published blueprints, as Overseer.listBlueprints() lists them. Each `id` is "" and
