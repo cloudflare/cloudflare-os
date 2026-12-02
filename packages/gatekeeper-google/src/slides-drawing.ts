@@ -21,7 +21,7 @@ import {
   emu, IDENTITY, localBox, matrixOf, multiply, placementOf, points, roundedPlacement, slidePoint,
   tableEdgesOf, tableLinesOf, type Matrix,
 } from "./slides-geometry";
-import { ADJUSTED_PRESETS, type ShapeGeometry } from "./slides-export";
+import { ADJUSTED_PRESETS, type ExportedShape } from "./slides-export";
 import type { Deck } from "./slides-simulation";
 import type {
   DrawnElement, DrawnFill, DrawnParagraph, DrawnShadow, DrawnSlide, DrawnStroke, DrawnTableCell,
@@ -188,7 +188,7 @@ class Page {
 
   constructor(
     pages: readonly (RestThemePage | undefined)[], master: RestThemePage | undefined,
-    private changesOf: ElementChanges, private geometry: ReadonlyMap<string, ShapeGeometry>,
+    private changesOf: ElementChanges, private exported: ReadonlyMap<string, ExportedShape>,
   ) {
     for (let { type, color } of master?.pageProperties?.colorScheme?.colors ?? []) {
       // Google omits a zero component, so black is `{}`.
@@ -369,15 +369,16 @@ class Page {
     // A text box's text starts at its top, any other shape's at its middle, unless it says.
     let contentAlignment = properties.map(set => CONTENT_ALIGNMENTS[set?.contentAlignment ?? ""]).find(Boolean)
       ?? (shapeType === "TEXT_BOX" ? "top" : "middle");
-    // What the export says of the shape, as long as it is still the kind of shape the export saw.
-    let geometry = this.geometry.get(element.objectId!);
+    // What the export says of the shape, its outline as long as it is still the kind of shape the
+    // export saw.
+    let { geometry, insets } = this.exported.get(element.objectId!) ?? {};
     let paths = geometry && "paths" in geometry && shapeType === "CUSTOM" ? geometry.paths : undefined;
     let adjust = geometry && "preset" in geometry && geometry.preset === ADJUSTED_PRESETS.get(shapeType) && geometry.adjust.length > 0
       ? geometry.adjust : undefined;
     return {
       shapeType, ...(paths ? { paths } : {}), ...(adjust ? { adjust } : {}),
       ...(fill ? { fill } : {}), ...(outline ? { outline } : {}),
-      ...(shadow ? { shadow } : {}), ...(text ? { contentAlignment, text } : {}),
+      ...(shadow ? { shadow } : {}), ...(text ? { contentAlignment, text, ...(insets ? { insets } : {}) } : {}),
     };
   }
 
@@ -609,12 +610,12 @@ function speakerNotesOf(properties: RestSlide["slideProperties"]): string {
 /**
  * The slide `id` of `deck` as it is drawn, or undefined if `deck` does not hold it. `deck`'s
  * masters and layouts carry their elements. `changesOf` says which pending changes touched an
- * element, for a deck with them applied. `geometry` holds, by element, the outlines the API does
- * not report (see `slides-export.ts`).
+ * element, for a deck with them applied. `exported` holds, by element, what the API does not
+ * report of it: its outline and its text's insets (see `slides-export.ts`).
  */
 export function drawSlide(
   deck: Deck, id: string, changesOf: ElementChanges = () => [],
-  geometry: ReadonlyMap<string, ShapeGeometry> = new Map(),
+  exported: ReadonlyMap<string, ExportedShape> = new Map(),
 ): DrawnPage | undefined {
   let slide = deck.slides.get(id);
   if (!slide) return undefined;
@@ -623,7 +624,7 @@ export function drawSlide(
   let masterId = deck.masters.get(id) ?? slide.slideProperties?.masterObjectId
     ?? layout?.layoutProperties?.masterObjectId;
   let master = masterId === undefined ? undefined : deck.themePages.get(masterId);
-  let page = new Page([master, layout], master, changesOf, geometry);
+  let page = new Page([master, layout], master, changesOf, exported);
 
   let draw = (elements: RestPageElement[] = [], from?: "layout" | "master") => {
     let drawn: DrawnElement[] = [];

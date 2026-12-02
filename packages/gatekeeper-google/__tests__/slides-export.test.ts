@@ -1,13 +1,14 @@
-// A freeform's path and a preset's dragged handles come from Google's PowerPoint export of the
-// deck, which numbers its shapes anew: so these hold the export's shapes to being matched to the
-// API's for certain or not at all, and what is read of an untrusted file to its bounds.
+// A freeform's path, a preset's dragged handles and a shape's text insets come from Google's
+// PowerPoint export of the deck, which numbers its shapes anew: so these hold the export's shapes
+// to being matched to the API's for certain or not at all, and what is read of an untrusted file
+// to its bounds.
 
 import { buildDeck, buildZip, drawnShape, transform } from "@gadgets/office-content/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RestPageElement } from "../src/slides-api";
 import {
-  exportedSlides, exportFor, EXPORT_WAIT_MS, logLoss, matchGeometry, MAX_HELD_EXPORTS, needsExport, readExport,
-  releaseExport, resolveGeometry, type ExportLoss, type ShapeGeometry,
+  exportedSlides, exportFor, EXPORT_WAIT_MS, logLoss, matchShapes, MAX_HELD_EXPORTS, needsExport, readExport,
+  releaseExport, resolveShapes, type ExportedShape, type ExportLoss,
 } from "../src/slides-export";
 
 const EMU = 12_700;
@@ -33,15 +34,26 @@ const preset = (name: string, adjust: Record<string, string> = {}) => `<a:prstGe
 /** A shape as the export holds it, its box in points. */
 const exported = (geometry: string, x: number, y: number, width: number, height: number, attributes = "") =>
   drawnShape({ properties: transform(x * EMU, y * EMU, width * EMU, height * EMU, attributes) + geometry });
+/** A text box as the export holds it, its box in points, with its text body's `insets` attributes. */
+const texted = (insets: string, x: number, y: number, width: number, height: number) =>
+  drawnShape({ properties: transform(x * EMU, y * EMU, width * EMU, height * EMU) + preset("rect"), body: "<a:p/>" })
+    .replace("<a:bodyPr/>", `<a:bodyPr ${insets}/>`);
+/** A text box as the API reports it. */
+const textBox = (objectId: string, x: number, y: number, width: number, height: number): RestPageElement =>
+  ({ ...reported(objectId, "TEXT_BOX", x, y, width, height), shape: { shapeType: "TEXT_BOX", text: {} } });
 
 const slideOf = (deck: Awaited<ReturnType<typeof readExport>>, index: number) => deck.pages.get(deck.slides[index]);
 async function pageOf(shapes: string) {
   return slideOf(await readExport(await buildDeck({ slides: [{ shapes }] })), 0)!;
 }
+async function exportedOf(elements: RestPageElement[], shapes: string) {
+  let found = new Map<string, ExportedShape>();
+  matchShapes(elements, await pageOf(shapes), found);
+  return Object.fromEntries(found);
+}
+/** The outlines matched to `elements`, by element. */
 async function matched(elements: RestPageElement[], shapes: string) {
-  let geometry = new Map<string, ShapeGeometry>();
-  matchGeometry(elements, await pageOf(shapes), geometry);
-  return Object.fromEntries(geometry);
+  return Object.fromEntries(Object.entries(await exportedOf(elements, shapes)).map(([id, { geometry }]) => [id, geometry]));
 }
 const line = (count: number) => `<a:moveTo>${point([0, 0])}</a:moveTo>${`<a:lnTo>${point([1, 1])}</a:lnTo>`.repeat(count)}`;
 
@@ -204,7 +216,29 @@ describe("matching the export's shapes to the API's", () => {
     expect(needsExport([reported("a", "RECTANGLE", 0, 0, 1, 1), reported("b", "ELLIPSE", 0, 0, 1, 1)])).toBe(false);
     expect(needsExport([reported("a", "CUSTOM", 0, 0, 1, 1)])).toBe(true);
     expect(needsExport([{ objectId: "g", elementGroup: { children: [reported("a", "BLOCK_ARC", 0, 0, 1, 1)] } }])).toBe(true);
+    expect(needsExport([textBox("t", 0, 0, 1, 1)])).toBe(true);
     expect(needsExport(undefined)).toBe(false);
+  });
+
+  // Google writes all four on every shape; a shape whose text has nothing to match keeps the gap
+  // Google gives a new one, and costs the page's outlines nothing.
+  it("takes a shape's text insets from the shape with text where it is, and leaves one with none to match alone", async () => {
+    let found = await exportedOf(
+      [textBox("t", 0, 0, 300, 40), textBox("lone", 0, 100, 300, 40), reported("f", "CUSTOM", 50, 200, 100, 50),
+        textBox("partial", 0, 300, 300, 40)],
+      texted('lIns="0" tIns="12700" rIns="25400" bIns="91425"', 0, 0, 300, 40) + exported(freeform(), 50, 200, 100, 50) +
+      texted('lIns="0"', 0, 300, 300, 40));
+
+    expect(found).toEqual({
+      t: { insets: { top: 1, right: 2, bottom: 7.2, left: 0 } }, f: { geometry: { paths: [TRIANGLE_PATH] } },
+    });
+  });
+
+  it("takes no insets for a text box from another stacked on the same spot", async () => {
+    let found = await exportedOf([textBox("bare", 0, 0, 300, 40), textBox("set", 0, 0, 300, 40)],
+      texted('lIns="0"', 0, 0, 300, 40) + texted('lIns="0" tIns="0" rIns="0" bIns="0"', 0, 0, 300, 40));
+
+    expect(found).toEqual({ set: { insets: { top: 0, right: 0, bottom: 0, left: 0 } } });
   });
 
   it("matches each shape to the one at its place in the page's order, shapes stacked on one spot too", async () => {
@@ -282,25 +316,25 @@ describe("matching the export's shapes to the API's", () => {
   });
 
   it("matches none of a page's shapes when one of them is nowhere in the export's page", async () => {
-    let geometry = new Map<string, ShapeGeometry>();
+    let found = new Map<string, ExportedShape>();
     let page = await pageOf(exported(freeform(), 50, 50, 100, 50) + exported(freeform(), 300, 50, 100, 50));
     let elements = [reported("f", "CUSTOM", 50, 50, 100, 50), reported("g", "CUSTOM", 300, 80, 100, 50)];
 
-    expect(matchGeometry(elements, page, geometry)).toBe(false);
-    expect(geometry.size).toBe(0);
+    expect(matchShapes(elements, page, found)).toBe(false);
+    expect(found.size).toBe(0);
     // A freeform whose outline could not be read is still where it should be: the others match.
     let unread = await pageOf(exported(freeform(), 50, 50, 100, 50) + exported(freeform(line(7000)), 300, 80, 100, 50));
-    expect(matchGeometry(elements, unread, geometry)).toBe(true);
-    expect([...geometry.keys()]).toEqual(["f"]);
+    expect(matchShapes(elements, unread, found)).toBe(true);
+    expect([...found.keys()]).toEqual(["f"]);
   });
 });
 
 
 describe("matching a presentation's pages to the export's", () => {
   let shape = (x: number) => exported(freeform(), x, 50, 100, 50);
-  let found = (deck: Awaited<ReturnType<typeof readExport>>, slides: Parameters<typeof resolveGeometry>[1],
+  let found = (deck: Awaited<ReturnType<typeof readExport>>, slides: Parameters<typeof resolveShapes>[1],
     pages: RestPageElement[][], under: { objectId: string; pageElements: RestPageElement[] }[] = []) =>
-    resolveGeometry(deck, slides, pages.map((pageElements, index) => ({ objectId: `s${index + 1}`, pageElements })), under);
+    resolveShapes(deck, slides, pages.map((pageElements, index) => ({ objectId: `s${index + 1}`, pageElements })), under);
   let listed = (...skipped: boolean[]) => skipped.map((skip, index) => ({ id: `s${index + 1}`, layout: "l", master: "m", skipped: skip }));
   let own = (x: number, id = "f") => [reported(id, "CUSTOM", x, 50, 100, 50)];
 
@@ -349,7 +383,7 @@ describe("matching a presentation's pages to the export's", () => {
 
     // No saved slide is drawn: the new slide's layout is still found.
     expect(Object.fromEntries(found(deck, listed(false), [], under)!)).toEqual({
-      "on-layout": { paths: [TRIANGLE_PATH] }, "on-master": { preset: "blockArc", adjust: [1] },
+      "on-layout": { geometry: { paths: [TRIANGLE_PATH] } }, "on-master": { geometry: { preset: "blockArc", adjust: [1] } },
     });
   });
 });

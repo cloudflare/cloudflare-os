@@ -29,7 +29,7 @@ import {
 } from "./slides-api";
 import { drawSlide, fontsOf, type DrawnPage, type ElementChanges } from "./slides-drawing";
 import {
-  exportFor, logLoss, needsExport, releaseExport, resolveGeometry, type ShapeGeometry,
+  exportFor, logLoss, needsExport, releaseExport, resolveShapes, type ExportedShape,
 } from "./slides-export";
 import { DRAWN_SLIDE_FIELDS } from "./slides-fields";
 import { emu, points } from "./slides-geometry";
@@ -598,19 +598,20 @@ export class GooglePresentationSessionImpl extends RpcTarget
   }
 
   /**
-   * The outlines Google's export holds for the shapes `saved` and `pending` draw: `saved`'s slides,
-   * and the layouts and masters under the slides of either. A shape that `changes` copy takes its
-   * source's. None when no shape is drawn from the export, which is then not asked for, or when
-   * there is none; `waiting` are the pages whose shapes' outlines are still being fetched.
+   * What Google's export says of the shapes `saved` and `pending` draw, their outlines and their
+   * text's insets: `saved`'s slides, and the layouts and masters under the slides of either. A
+   * shape that `changes` copy takes its source's. None when no shape is drawn from the export,
+   * which is then not asked for, or when there is none; `waiting` are the pages whose shapes are
+   * still waiting for it.
    */
-  async #geometry(
+  async #exported(
     outline: RestPresentation, saved: Deck, pending: Deck, changes: readonly QueuedChange[],
-  ): Promise<{ geometry: ReadonlyMap<string, ShapeGeometry>; waiting: ReadonlySet<string | undefined> }> {
+  ): Promise<{ shapes: ReadonlyMap<string, ExportedShape>; waiting: ReadonlySet<string | undefined> }> {
     let under = new Set([saved, pending].flatMap(deck => [...deck.slides.values()].flatMap(slide =>
       [slide.slideProperties?.layoutObjectId, deck.masters.get(slide.objectId ?? "")])));
     let pages = [...under].flatMap(id => saved.themePages.get(id ?? "") ?? []);
     let wanting = [...saved.slides.values(), ...pages].filter(page => needsExport(page.pageElements));
-    let none = { geometry: new Map<string, ShapeGeometry>(), waiting: new Set<string | undefined>() };
+    let none = { shapes: new Map<string, ExportedShape>(), waiting: new Set<string | undefined>() };
     if (wanting.length === 0) return none;
     let deck = await exportFor(this, outline.revisionId, () => this.#api.exportPptx(this.#presentationId));
     if (deck === "pending") {
@@ -621,20 +622,20 @@ export class GooglePresentationSessionImpl extends RpcTarget
       }
       return { ...none, waiting };
     }
-    let geometry = deck && resolveGeometry(deck, (outline.slides ?? []).map(slide => ({
+    let shapes = deck && resolveShapes(deck, (outline.slides ?? []).map(slide => ({
       id: slide.objectId ?? "", layout: slide.slideProperties?.layoutObjectId,
       master: slide.slideProperties?.masterObjectId, skipped: slide.slideProperties?.isSkipped,
     })), saved.slides.values(), pages);
-    if (deck && !geometry) logLoss(this, "slide-count");
-    if (!geometry) return none;
+    if (deck && !shapes) logLoss(this, "slide-count");
+    if (!shapes) return none;
     for (let { action } of changes) {
       if (action.kind !== "duplicateSlide") continue;
       for (let [source, copy] of Object.entries(action.payload.objectIds)) {
-        let copied = geometry.get(source);
-        if (copied) geometry.set(copy, copied);
+        let copied = shapes.get(source);
+        if (copied) shapes.set(copy, copied);
       }
     }
-    return { ...none, geometry };
+    return { ...none, shapes };
   }
 
   /**
@@ -664,7 +665,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
       return { outline, theme, changes, base, deck, touched: elementChanges(changes.filter(change => !stale.includes(change))) };
     });
     // Drive's export is waited for once the snapshot is let go: a decision waits for neither.
-    let { geometry, waiting } = await this.#geometry(outline, base, deck, changes);
+    let { shapes, waiting } = await this.#exported(outline, base, deck, changes);
     // A slide waits for what it shows of those: its own shapes, its layout's and its master's.
     let waits = (id: string) => [base, deck].some(from => {
       let slide = from.slides.get(id);
@@ -673,7 +674,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
     let slideWidth = points(emu(theme.pageSize?.width));
     let pictures = new Map<string, NamedPicture>();
     let draw = (from: Deck, id: string, changesOf?: ElementChanges) => {
-      let page = from.order.includes(id) ? drawSlide(from, id, changesOf, geometry) : undefined;
+      let page = from.order.includes(id) ? drawSlide(from, id, changesOf, shapes) : undefined;
       for (let [picture, { contentUrl, side }] of page?.pictures ?? []) {
         // As large as the largest it is drawn.
         let pixels = Math.max(picturePixels(side, slideWidth), pictures.get(picture)?.pixels ?? 0);

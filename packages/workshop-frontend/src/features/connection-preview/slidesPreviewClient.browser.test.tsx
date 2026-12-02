@@ -254,6 +254,7 @@ it('sets the text of an ellipse in the box inscribed in it, with the gap inside 
     shape('text', 160, 160, 'TEXT_BOX', 240, 120),
     shape('turned', 420, 160, 'ELLIPSE', 240, 120, { flipped: true, contentAlignment: 'middle' }),
     shape('tiny', 20, 300, 'ELLIPSE', 10, 10, { flipped: true }),
+    shape('padded', 160, 300, 'ELLIPSE', 240, 100, { insets: { top: 2, right: 20, bottom: 4, left: 10 } }),
   ]) } } })
   const stage = card('s1').querySelector<HTMLElement>('.sheet > .stage')!
   const k = () => stage.getBoundingClientRect().width / 720
@@ -289,6 +290,11 @@ it('sets the text of an ellipse in the box inscribed in it, with the gap inside 
   const spilt = words('tiny').querySelector('p')!
   expect(within('tiny', spilt).every(Number.isFinite)).toBe(true)
   expect(spilt.offsetHeight).toBeGreaterThan(10)
+  // The gap Google's export of the deck gives the shape is inside the box inscribed in it too.
+  near(within('padded'), inscribed(240, 100))
+  expect(getComputedStyle(words('padded')).padding).toBe('2px 20px 4px 10px')
+  const [left, top] = within('padded', words('padded').querySelector('p')!)
+  near([left, top], [inset * 240 + 10 - .5, inset * 100 + 2])
 })
 
 it('rings what a pending change touches, names it under the slide, and shows the slide as saved on request', async () => {

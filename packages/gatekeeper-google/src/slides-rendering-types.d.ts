@@ -125,6 +125,11 @@ export type DrawnElement = {
      * known, as for a shape not saved yet or a kind drawn without them: draw it at its defaults.
      */
     adjust?: number[];
+    /**
+     * How far the shape's text keeps from each edge, in points, as Google's export of the
+     * presentation says. Absent when not known, as for a deck too large to export: 7.2 all round.
+     */
+    insets?: { top: number; right: number; bottom: number; left: number };
     outline?: DrawnStroke;
     shadow?: DrawnShadow;
   })

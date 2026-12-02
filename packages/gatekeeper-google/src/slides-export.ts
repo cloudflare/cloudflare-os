@@ -1,11 +1,13 @@
 /**
- * The outlines of shapes that Google's Slides API does not report: a freeform's path, and how far
- * the handles of a preset shape were dragged. Google's PowerPoint export of the presentation holds
- * both, so a drawing takes them from there and everything else from the API.
+ * What Google's Slides API does not report of a shape: a freeform's path, how far the handles of
+ * a preset shape were dragged, and how far the shape's text keeps from its edges. Google's
+ * PowerPoint export of the presentation holds all three, so a drawing takes them from there and
+ * everything else from the API.
  *
  * The export numbers its shapes anew, so each is matched to the API's by where it comes in its
  * page and checked against the API's own account of where the shape is. A shape that cannot be
- * told for certain gets no outline, and is drawn as one whose outline is unknown.
+ * told for certain gets no outline, and is drawn as one whose outline is unknown; its text keeps
+ * the gap Google gives a new shape's.
  */
 
 import { findMainPart, findRelationship, readRelationships } from "@gadgets/office-content/ooxml";
@@ -16,7 +18,7 @@ import { openZip, ZipError, type ZipLimits } from "@gadgets/office-content/zip";
 import { obsContext } from "./observability";
 import type { RestPageElement } from "./slides-api";
 import {
-  IDENTITY, localBox, matrixOf, multiply, placementOf, type Box, type Matrix, type Placement,
+  IDENTITY, localBox, matrixOf, multiply, placementOf, points as inPoints, type Box, type Matrix, type Placement,
 } from "./slides-geometry";
 import type { DrawnPath } from "./slides-rendering-types";
 
@@ -76,11 +78,17 @@ export const ADJUSTED_PRESETS: ReadonlyMap<string, string> = new Map(Object.entr
 /** What the export says of one shape's outline: a freeform's paths, or a preset's adjust values. */
 export type ShapeGeometry = { paths: DrawnPath[] } | { preset: string; adjust: number[] };
 
+/** How far a shape's text keeps from each of its edges, in points. */
+export type TextInsets = { top: number; right: number; bottom: number; left: number };
+
+/** What the export says of one shape that the API does not, as far as the export could be read. */
+export type ExportedShape = { geometry?: ShapeGeometry; insets?: TextInsets };
+
 /**
  * One shape, picture, line or table of an exported page, a group's each on its own. `kind` is what
  * outline a shape has, `"paths"` or a preset's name, whether or not it could be read.
  */
-type Leaf = { placement?: Placement; kind?: string; geometry?: ShapeGeometry };
+type Leaf = { placement?: Placement; kind?: string; geometry?: ShapeGeometry; insets?: TextInsets };
 
 /** A page of the export: its elements in document order, and the layout or master it is laid over. */
 export type ExportPage = { leaves: Leaf[]; over?: string };
@@ -182,6 +190,14 @@ function outlineOf(shape: XmlElement, box: Box | undefined, budget: Budget): Pic
   return preset && name ? { kind: name, geometry: { preset: name, adjust: adjustOf(preset) } } : {};
 }
 
+/** The insets a shape's text body states, none unless it states all four. */
+function insetsOf(shape: XmlElement): Pick<Leaf, "insets"> {
+  let body = childAt(shape, "p:txBody", "a:bodyPr");
+  let [left, top, right, bottom] = ["lIns", "tIns", "rIns", "bIns"].map(side => integer(body, side));
+  if (left === undefined || top === undefined || right === undefined || bottom === undefined) return {};
+  return { insets: { top: inPoints(top), right: inPoints(right), bottom: inPoints(bottom), left: inPoints(left) } };
+}
+
 /** Lists `child` of a shape tree, a group's elements in the group's place, each placed on its page. */
 function listLeaves(child: XmlElement, frame: Matrix | undefined, leaves: Leaf[], budget: Budget): void {
   if (child.name === "p:grpSp") {
@@ -193,7 +209,10 @@ function listLeaves(child: XmlElement, frame: Matrix | undefined, leaves: Leaf[]
   if (--budget.shapes < 0) throw new XmlError("limit", "The export holds too many shapes");
   let own = placed(child.name === "p:graphicFrame" ? firstChild(child, "p:xfrm") : childAt(child, "p:spPr", "a:xfrm"));
   let placement = frame && own && placementOf(multiply(frame, own.matrix), own.box);
-  leaves.push({ ...(placement ? { placement } : {}), ...(child.name === "p:sp" ? outlineOf(child, own?.box, budget) : {}) });
+  leaves.push({
+    ...(placement ? { placement } : {}),
+    ...(child.name === "p:sp" ? { ...outlineOf(child, own?.box, budget), ...insetsOf(child) } : {}),
+  });
 }
 
 // As `@gadgets/office-content/ooxml` names them, in the namespaces Office and Google write.
@@ -270,15 +289,19 @@ export async function readExport(bytes: Uint8Array, lost: (why: ExportLoss) => v
   return { slides, pages, numbers: MAX_DECK_NUMBERS - left.numbers };
 }
 
-/** What the export would have to say of an element: a freeform's paths, or a preset by name. */
+/** What outline the export would have to say of an element: a freeform's paths, or a preset by name. */
 function wanted(element: RestPageElement): "paths" | string | undefined {
   let type = element.shape?.shapeType;
   return type === "CUSTOM" ? "paths" : ADJUSTED_PRESETS.get(type ?? "");
 }
 
-/** Whether any of `elements`, or of the groups among them, is drawn from the export. */
+/**
+ * Whether any of `elements`, or of the groups among them, is drawn from the export: a shape with
+ * an outline the API leaves out, or with text, whose insets the API leaves out.
+ */
 export function needsExport(elements: readonly RestPageElement[] | undefined): boolean {
-  return (elements ?? []).some(element => wanted(element) !== undefined || needsExport(element.elementGroup?.children));
+  return (elements ?? []).some(element =>
+    wanted(element) !== undefined || element.shape?.text !== undefined || needsExport(element.elementGroup?.children));
 }
 
 function near(a: Placement, b: Placement): boolean {
@@ -288,14 +311,16 @@ function near(a: Placement, b: Placement): boolean {
 }
 
 /**
- * Adds to `into` the geometry of each of `elements`, a page's as the API reports them, that
- * `page`, the same page of the export, is certain to hold: one that comes at the same place in the
- * page's order, or failing that the only one there could be, and that is the same kind of shape in
- * the same place, at the same size and turn. Adds none, and returns false, when some shape has no
- * such shape in `page` at all: it is then some other page, or the page at some other time.
+ * Adds to `into` what the export says of each of `elements`, a page's as the API reports them,
+ * that `page`, the same page of the export, is certain to hold: one that comes at the same place
+ * in the page's order, or failing that the only one there could be, in the same place, at the
+ * same size and turn. An outline is taken only from the same kind of shape, and insets only from
+ * a shape with text. Adds none, and returns false, when some shape whose outline the API leaves
+ * out has no such shape in `page` at all: it is then some other page, or the page at some other
+ * time. A shape with only text to match is left out alone, and keeps the gap Google gives a new one.
  */
-export function matchGeometry(
-  elements: readonly RestPageElement[] | undefined, page: ExportPage, into: Map<string, ShapeGeometry>,
+export function matchShapes(
+  elements: readonly RestPageElement[] | undefined, page: ExportPage, into: Map<string, ExportedShape>,
 ): boolean {
   let own: { element: RestPageElement; placement: Placement | undefined }[] = [];
   let list = (within: readonly RestPageElement[] | undefined, frame: Matrix | undefined) => {
@@ -311,16 +336,23 @@ export function matchGeometry(
   };
   list(elements, IDENTITY);
   let inOrder = own.length === page.leaves.length;
-  let found = new Map<string, ShapeGeometry>();
+  let found = new Map<string, ExportedShape>();
   for (let [at, { element, placement }] of own.entries()) {
+    if (!element.shape || !placement || !element.objectId) continue;
+    let only = (fits: (leaf: Leaf) => boolean) => {
+      let candidates = inOrder && fits(page.leaves[at]) ? [page.leaves[at]] : page.leaves.filter(fits);
+      return { any: candidates.length > 0, leaf: candidates.length === 1 ? candidates[0] : undefined };
+    };
+    let atPlace = (leaf: Leaf) => !!leaf.placement && near(placement, leaf.placement);
     let kind = wanted(element);
-    if (!kind || !placement || !element.objectId) continue;
-    let fits = (leaf: Leaf) => leaf.kind === kind && !!leaf.placement && near(placement, leaf.placement);
-    let candidates = inOrder && fits(page.leaves[at]) ? [page.leaves[at]] : page.leaves.filter(fits);
-    if (candidates.length === 0) return false;
-    if (candidates.length === 1 && candidates[0].geometry) found.set(element.objectId, candidates[0].geometry);
+    let outlined = kind ? only(leaf => leaf.kind === kind && atPlace(leaf)) : undefined;
+    if (outlined && !outlined.any) return false;
+    let geometry = outlined?.leaf?.geometry;
+    // The shape is chosen by its place alone, so one stacked on another never takes the other's.
+    let insets = element.shape.text ? only(atPlace).leaf?.insets : undefined;
+    if (geometry || insets) found.set(element.objectId, { ...(geometry ? { geometry } : {}), ...(insets ? { insets } : {}) });
   }
-  for (let [id, geometry] of found) into.set(id, geometry);
+  for (let [id, shape] of found) into.set(id, shape);
   return true;
 }
 
@@ -331,7 +363,7 @@ export type ListedSlide = { id: string; layout?: string; master?: string; skippe
  * The part of `deck` each of `slides`, the saved presentation's in order, is in: by its place, or
  * by its place among the slides that are not skipped when the export holds only as many as those.
  * Undefined when the export is of some other number of slides, so of the presentation at another
- * time. A slide's part is still only where to look: `matchGeometry()` holds each to its shapes.
+ * time. A slide's part is still only where to look: `matchShapes()` holds each to its shapes.
  */
 export function exportedSlides(deck: DeckExport, slides: readonly ListedSlide[]): Map<string, string> | undefined {
   let shown = slides.filter(slide => !slide.skipped);
@@ -340,21 +372,21 @@ export function exportedSlides(deck: DeckExport, slides: readonly ListedSlide[])
 }
 
 /**
- * The geometry `deck` holds for the shapes of `pages`, saved slides with their elements, and of
- * `under`, layouts and masters. A layout or master is looked for under each slide of `slides` that
- * is laid over it, so one a slide not saved yet names is found through the saved slides that share it.
+ * What `deck` says of the shapes of `pages`, saved slides with their elements, and of `under`,
+ * layouts and masters. A layout or master is looked for under each slide of `slides` that is laid
+ * over it, so one a slide not saved yet names is found through the saved slides that share it.
  */
-export function resolveGeometry(
+export function resolveShapes(
   deck: DeckExport, slides: readonly ListedSlide[],
   pages: Iterable<{ objectId?: string; pageElements?: RestPageElement[] }>,
   under: Iterable<{ objectId?: string; pageElements?: RestPageElement[] }>,
-): Map<string, ShapeGeometry> | undefined {
+): Map<string, ExportedShape> | undefined {
   let parts = exportedSlides(deck, slides);
   if (!parts) return undefined;
-  let geometry = new Map<string, ShapeGeometry>();
+  let shapes = new Map<string, ExportedShape>();
   for (let page of pages) {
     let exported = deck.pages.get(parts.get(page.objectId ?? "") ?? "");
-    if (exported) matchGeometry(page.pageElements, exported, geometry);
+    if (exported) matchShapes(page.pageElements, exported, shapes);
   }
   let candidates = new Map<string, Set<string>>();
   for (let { id, layout, master } of slides) {
@@ -368,10 +400,10 @@ export function resolveGeometry(
     if (!needsExport(page.pageElements)) continue;
     for (let part of candidates.get(page.objectId ?? "") ?? []) {
       let exported = deck.pages.get(part);
-      if (exported && matchGeometry(page.pageElements, exported, geometry)) break;
+      if (exported && matchShapes(page.pageElements, exported, shapes)) break;
     }
   }
-  return geometry;
+  return shapes;
 }
 
 // An export is kept while its presentation's revision stands, but no longer than this.

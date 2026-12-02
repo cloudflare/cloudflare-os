@@ -188,6 +188,8 @@ function drawShape(node, element, follow, pending) {
       words.style.inset = `${INSCRIBED * height}px ${INSCRIBED * width}px`;
       words.style.transformOrigin = `${Math.SQRT1_2 * width / 2}px ${Math.SQRT1_2 * height / 2}px`;
     }
+    // The shape's own gap, in place of INSET, where Google's export of the deck tells it.
+    if (element.insets) words.style.padding = ['top', 'right', 'bottom', 'left'].map(side => `${element.insets[side]}px`).join(' ');
     drawText(words, element.text, follow);
     if (element.flipped) words.style.transform = 'rotate(180deg)';
   }

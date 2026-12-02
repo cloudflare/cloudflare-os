@@ -254,7 +254,7 @@ describe("a shape as drawn", () => {
   it("draws a freeform with the outline found for it, and a preset with the handles found for its own kind", () => {
     let path = { width: 100, height: 50, ops: "MLZ", points: [0, 0, 100, 50] };
     let drawn = (shapeType: string, geometry: ShapeGeometry) => drawSlide(
-      deckOf([{ ...box, shape: { shapeType } }]), "s", undefined, new Map([["b", geometry]]),
+      deckOf([{ ...box, shape: { shapeType } }]), "s", undefined, new Map([["b", { geometry }]]),
     )!.slide.elements[0];
 
     expect(drawn("CUSTOM", { paths: [path] })).toMatchObject({ shapeType: "CUSTOM", paths: [path] });
@@ -267,6 +267,16 @@ describe("a shape as drawn", () => {
       expect(unmatched).not.toHaveProperty("paths");
       expect(unmatched).not.toHaveProperty("adjust");
     }
+  });
+
+  // Nor is how far a shape's text keeps from its edges, which only a shape with text is drawn with.
+  it("sets a shape's text as far from its edges as the export says", () => {
+    let insets = { top: 0, right: 1, bottom: 2, left: 3 };
+    let drawn = (shape: RestPageElement["shape"]) =>
+      drawSlide(deckOf([{ ...box, shape }]), "s", undefined, new Map([["b", { insets }]]))!.slide.elements[0];
+
+    expect(drawn({ shapeType: "TEXT_BOX", text: text(["Words"]) })).toMatchObject({ insets });
+    expect(drawn({ shapeType: "RECTANGLE" })).not.toHaveProperty("insets");
   });
 
   it("draws a shadow by its offset, blur and colour, and none that is switched off", () => {
