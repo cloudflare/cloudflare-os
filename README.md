@@ -17,11 +17,19 @@ We are making Cloudflare OS open source so that others can copy it and customize
 
 ## About this fork: the `serspace` branch
 
-This repository is Serspace Labs' fork of [cloudflare/cloudflare-os](https://github.com/cloudflare/cloudflare-os). The `main` branch tracks upstream, while the **`serspace` branch is the one used to build and run Serspace OS**, Serspace Labs' internal instance. It is regularly rebased onto upstream `main` and carries additions that are not part of the official Cloudflare OS release:
+This repository is Serspace Labs' fork of [cloudflare/cloudflare-os](https://github.com/cloudflare/cloudflare-os). The `main` branch tracks upstream, while the **`serspace` branch is the one used to build and run Serspace OS**, Serspace Labs' internal instance.
 
-* **An extended GitHub Gatekeeper** — read and write access to GitHub Projects, milestones, and assignees, with project field edits gated behind explicit human approval.
-* **Nested Gatekeeper app routes** — the frontend serves Gatekeeper apps under scoped nested routes, so a Gadget can own a multi-page URL space instead of a single path.
-* **Upstream sync tooling** — a `pnpm sync:upstream` workflow (plus fork-aware CI) that pulls `cloudflare/cloudflare-os` into this fork reproducibly.
+`serspace` is a *patch stack*: upstream `main`, plus one squashed commit per maintained addition. Our aim is to keep taking Cloudflare's upstream work continuously and make our customizations keep working on top of it, rather than letting the fork drift into a separate product. So the branch is rebased onto upstream `main` rather than merged into, and fork pull requests are squashed rather than merged, which keeps "Cloudflare's changes" and "our changes" separable at every sync. A change to Cloudflare OS itself belongs upstream and reaches us through the next sync; only the additions below are maintained here.
+
+### What this branch adds on top of Cloudflare OS
+
+* **An extended GitHub Gatekeeper** — reads and writes GitHub Projects, milestones and assignees, with issue/PR planning cursors for paging large boards. Project field edits go through the normal Gatekeeper queue with recorded revert information, so they stay subject to human approval.
+* **Per-user model entitlements** — model access is stored per user and enforced in the backend, with a Users tab in the admin page, and a per-user detail view, for assigning policies and reviewing usage. With `DENY_NEW_ACCOUNT_MODELS=on`, a new non-admin account starts with no model access until an admin grants it; the default leaves the gate off so existing deployments are unaffected.
+* **Connector-scoped connection principals** — a connector can ask for a stable, random per-user/per-vendor identifier (`callback.getConnectionPrincipal()`) that is unrelated to the user's email or Workshop ID. It is an identity hint only: it carries no bearer authority and does not replace the browser handoff. See [`docs/connect-handoff.md`](docs/connect-handoff.md).
+* **Upstream sync tooling** — `pnpm sync:upstream` rehearses the rebase locally (and can open the resulting PR), and the fork-only **Sync upstream** workflow performs the same rebase in CI in check-then-apply mode.
+* **Fork-aware CI** — upstream's Cloudflare-only workflows are held back in two layers, narrowed triggers and repository-guarded jobs, so they neither run here nor conflict on every sync. `scripts/fork-workflows.test.ts` enforces both layers.
+
+[`docs/fork-automation.md`](docs/fork-automation.md) documents the sync workflow, the per-workflow fork policy and the patch-stack invariant; [`CONTRIBUTING.md`](CONTRIBUTING.md) covers where a given change belongs.
 
 Everything below describes Cloudflare OS itself and applies to this branch as well.
 

@@ -9,8 +9,10 @@ project owns the code it touches:
 
 - **A change to Cloudflare OS itself** belongs upstream, under Cloudflare's policy below. It
   reaches this fork through the next `sync-upstream` rebase.
-- **A change to the Serspace additions** — the extended GitHub Gatekeeper, nested Gatekeeper app
-  routes, or the sync tooling — belongs here, as a pull request against the `serspace` branch.
+- **A change to the Serspace additions** — the extended GitHub Gatekeeper, per-user model
+  entitlements, connector-scoped connection principals, or the fork tooling and CI — belongs
+  here, as a pull request against the `serspace` branch. The
+  [README](README.md#about-this-fork-the-serspace-branch) lists them.
 
 Fork pull requests are squashed into a single commit, never merged, because `serspace` is a
 patch stack replayed onto upstream `main` by rebase. See
