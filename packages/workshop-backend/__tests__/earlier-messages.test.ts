@@ -86,12 +86,13 @@ describe("earlier messages", () => {
     await compact(impl, "They discussed a launch.");
 
     say(impl, USER, "What was the code?");
-    let [, afterGrep] = await turn(impl, calls(earlier("grep", {pattern: "zebra-\\d+"})), done());
+    let [beforeGrep, afterGrep] =
+        await turn(impl, calls(earlier("grep", {pattern: "zebra-\\d+"})), done());
     let [grep] = toolResults(afterGrep);
     expect(grep.isError).toBe(false);
     expect(grep.text).toContain("The launch code is zebra-42.");
     // Nothing kept in the prompt holds the text: the search read the files.
-    expect(JSON.stringify(afterGrep[0])).not.toContain("zebra-42");
+    expect(JSON.stringify(beforeGrep)).not.toContain("zebra-42");
 
     say(impl, USER, "Read that message.");
     let path = firstPath(grep.text);
@@ -273,7 +274,7 @@ describe("earlier message files", () => {
     expect(earlierMessageFiles(structuredClone(rows), 3)).toEqual(files);
   });
 
-  it("keeps what was said, each tool call and its stored result, and none of the code", () => {
+  it("keeps what was said, each tool call and its stored result, and no file a tool wrote", () => {
     let text = [...earlierMessageFiles(rows, 3).values()].join("");
     for (let kept of ["Call me Ishmael.", "Writing it down.", "name.txt", "return 1 +\n  1;",
                       "2\\0two", "no such file"]) {
