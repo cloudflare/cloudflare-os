@@ -139,9 +139,11 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 ### Sharing (`sharing.ts`, `overseer.ts`, `api.ts`, `ShareModal.tsx`)
 
 - Storage: `ownerPrivateData: singleton<"held" | "disclosed" | undefined>`.
-- `held` is set by a marked chat. `Overseer.discloseOwnerPrivateData()` (owner only) moves `held`
-  to `disclosed`. A later mark moves it back to `held`; that needs an unshared workspace, so no
-  `build` collaborator exists then.
+- `held` is set by a marked chat. `Overseer.discloseOwnerPrivateData(chatIds)` (owner only)
+  moves `held` to `disclosed`. It takes the marked chats the owner was shown, and refuses if a
+  marked chat is not among them: `held` does not say which chats it covers, and a chat can be
+  marked after the owner was shown the list. A later mark moves the state back to `held`; that
+  needs an unshared workspace, so no `build` collaborator exists then.
 - `SharingManager` takes a second hook beside `ownerInvitesOnly`. `addCollaborator` and
   `createShareLink` check it right before their writes. Redeeming a link and copying one need no
   check: the state becomes `held` only while no link is live, and no link that gives `build` is

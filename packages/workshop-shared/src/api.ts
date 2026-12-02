@@ -5882,10 +5882,13 @@ export interface Overseer extends RpcTarget {
    * Let "build" members read the owner's private data this workspace holds (see
    * `WorkspaceMetadata.ownerPrivateData`): moves "held" to "disclosed", after which "build" can
    * be granted again. A builder then reads every chat marked `holdsOwnerPrivateData`, and every
-   * action the activity log records, including those of chats since deleted. Owner only. Does
-   * nothing unless the state is "held". A chat given such data afterwards makes it "held" again.
+   * action the activity log records, including those of chats since deleted. `chatIds` names
+   * the marked chats the owner was shown. Throws, changing nothing, if a marked chat is not
+   * among them: it was given the data after the owner was shown the list. An id of a chat
+   * since deleted is ignored. Owner only. Does nothing more unless the state is "held". A chat
+   * given such data afterwards makes it "held" again.
    */
-  discloseOwnerPrivateData(): Promise<void>;
+  discloseOwnerPrivateData(chatIds: number[]): Promise<void>;
 
   /**
    * Update a share link's management metadata. The raw secrets are not available after creation;

@@ -362,7 +362,7 @@ describe("a workspace that holds the owner's private data", () => {
     expect(await client.listCollaborators()).toEqual([]);
     expect(await client.listShareLinks()).toEqual([]);
 
-    await client.discloseOwnerPrivateData();
+    await client.discloseOwnerPrivateData([CHAT]);
     expect(await client.getMetadata()).toMatchObject({ ownerPrivateData: "disclosed" });
     let { linkId } = await client.createShareLink("workspace");
     await client.revokeShareLink(linkId, []);
@@ -393,7 +393,26 @@ describe("a workspace that holds the owner's private data", () => {
       },
     });
 
-    await expect(bob.discloseOwnerPrivateData()).rejects.toThrow();
+    await expect(bob.discloseOwnerPrivateData([CHAT])).rejects.toThrow();
     expect(await owner.getMetadata()).toMatchObject({ ownerPrivateData: "held" });
+  }));
+
+  it("is disclosed only when the owner was shown every chat that holds it",
+      () => withWorkspace(async (impl, client) => {
+    await impl.authorizeObservation(CONNECTION, READ, AGENT);
+    // The owner is shown the first chat. A second chat is given the data before they agree.
+    seedChat(impl, 2);
+    seedTurn(impl, 2);
+    await impl.authorizeObservation(CONNECTION, READ, { from: "agent", chatId: 2 });
+
+    let before = trace(impl);
+    await expect(client.discloseOwnerPrivateData([CHAT])).rejects.toThrow();
+    expect(trace(impl)).toEqual(before);
+    await expect(client.addCollaborator(BOB.id, "workspace")).rejects.toThrow();
+
+    // A chat the owner was shown and has since deleted holds nothing they were not shown.
+    await client.deleteChat(CHAT);
+    await client.discloseOwnerPrivateData([CHAT, 2]);
+    expect(await client.getMetadata()).toMatchObject({ ownerPrivateData: "disclosed" });
   }));
 });
