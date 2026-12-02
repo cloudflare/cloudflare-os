@@ -195,13 +195,16 @@ it("gives a model's concurrent trials one Workshop with a session each", async (
   expect(fakes.server.close).toHaveBeenCalledOnce();
 });
 
-/** A log line as the Workshop's logger prints it. */
-function logged(workspaceId: string, event: string): { message: string } {
-  return { message: `{ gadgetId: '${workspaceId}', chatId: 0, event: '${event}', error: 'Error' }` };
+/** A log line as the Workshop's logger prints it, for a failure whose error reads `error`. */
+function logged(workspaceId: string, event: string, statusCode: number | undefined, error: string)
+    : { message: string } {
+  return { message: `{ gadgetId: '${workspaceId}', chatId: 0, event: '${event}', ` +
+    `statusCode: ${statusCode}, error: '${error}', errorStack: '${error}\\n    at runAgentPass' }` };
 }
 
-// Trials of one model share a Workshop, and so its log.
-it("lists the compaction failures of a trial's own workspace, and no other event", async () => {
+// Trials of one model share a Workshop, and so its log. A trial's result is uploaded, and an
+// error's text can be a provider's response body.
+it("lists a trial's own compaction failures by event, status and the Workshop's own words", async () => {
   fakes.openSession
     .mockResolvedValueOnce({ ...fakes.session, workspaceId: "workspace-a" })
     .mockResolvedValueOnce({ ...fakes.session, workspaceId: "workspace-b" });
@@ -209,15 +212,22 @@ it("lists the compaction failures of a trial's own workspace, and no other event
     openLocalEvalTarget(DIRECT, WORKERS_AI_MODEL, 25),
     openLocalEvalTarget(DIRECT, WORKERS_AI_MODEL, 25),
   ]);
-  const failed = logged("workspace-a", "agent.compaction.failed");
-  const notKept = logged("workspace-b", "agent.compaction.earlier.messages.failed");
   fakes.server.getLogs.mockReturnValue([
-    failed, notKept, logged("workspace-a", "agent.compaction.started"),
-    logged("workspace-a", "agent.run.finished"),
+    logged("workspace-a", "agent.compaction.failed", 400,
+        `Error: 400 {"error":{"message":"PROVIDER-BODY"}}`),
+    logged("workspace-a", "agent.compaction.failed", undefined,
+        "Error: Compaction produced no summary (stop reason tool_use)."),
+    logged("workspace-b", "agent.compaction.earlier.messages.failed", undefined,
+        "Error: PROVIDER-BODY"),
+    logged("workspace-a", "agent.compaction.started", undefined, ""),
+    logged("workspace-a", "agent.run.finished", undefined, ""),
   ]);
 
-  expect(first.compactionFailures()).toEqual([failed.message]);
-  expect(second.compactionFailures()).toEqual([notKept.message]);
+  expect(first.compactionFailures()).toEqual([
+    "agent.compaction.failed (HTTP 400)",
+    "agent.compaction.failed: Compaction produced no summary (stop reason tool_use).",
+  ]);
+  expect(second.compactionFailures()).toEqual(["agent.compaction.earlier.messages.failed"]);
 });
 
 it("keeps counting a Workshop that failed to stop", async () => {
