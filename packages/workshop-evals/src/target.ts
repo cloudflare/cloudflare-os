@@ -59,7 +59,15 @@ const GATEWAY_ROUTES: Readonly<Partial<Record<AiModelProvider, string>>> = {
   google: "google-ai-studio",
 };
 
-export type LocalEvalTarget = AsyncDisposable & { session: WorkshopAgentSession };
+export type LocalEvalTarget = AsyncDisposable & {
+  session: WorkshopAgentSession;
+  /**
+   * What the Workshop logged each time a compaction failed, or could not keep the messages it
+   * summarized as files. The chat records neither, so the log alone says why. Trials that share
+   * a Workshop share its log: with several trials of a model, each lists the failures of all.
+   */
+  compactionFailures(): string[];
+};
 
 // Workshops started and not yet confirmed stopped, whether still running or refusing to shut down.
 // Such a workerd may still run model-authored code whose requests route through this process's
@@ -296,7 +304,13 @@ export async function openLocalEvalTarget(
     },
   };
   const session = await openAgentSession(workshop.url, options);
-  return { session, [Symbol.asyncDispose]: () => session.close() };
+  return {
+    session,
+    // The events agent.ts logs under "agent.compaction.".
+    compactionFailures: () => workshop.server.getLogs().flatMap(({ message }) =>
+      message.includes("agent.compaction.") ? [message] : []),
+    [Symbol.asyncDispose]: () => session.close(),
+  };
 }
 
 /**
