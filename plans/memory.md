@@ -235,7 +235,9 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   call that adds a new key under the caps goes straight to `submitAction`; every other outcome
   (a duplicate, a replacement, a removal, a cap, Memory off) authorizes an `ownerPrivate`
   observation first. An ineligible caller therefore gets the same refusal whatever Memory holds.
-- At a cap the call fails and returns the list. An exact duplicate is ignored.
+- At a cap the call fails and says how full Memory is. It names no entry: the failure is copied
+  into the tool's result, and the agent was given the list already. An exact duplicate is
+  ignored.
 - `applyAction` runs in one collection transaction. It returns the recorded outcome if this
   operation id was already applied. Otherwise it checks the generation and the revision the
   action saw, enforces the caps, and writes the entry and the outcome together. A stale revision
@@ -366,9 +368,17 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
   what capture proposes. Until they decide that card, or a removal, the agent's later saves in
   that workspace wait behind it: the Workshop applies a connection's actions in order and
   never past one that waits for a person.
-- If Memory is turned off and on again while no turn of a chat begins, that chat's next pass
-  still reads what the person wrote there before, fewer than three messages, and can propose
-  from it. The Workshop is told that Memory changed, not that it was emptied.
+- If Memory is turned off and on again while no turn of a chat begins, or while a capture pass
+  waits for the quick model, that chat's next pass still reads what the person wrote there
+  before, fewer than three messages, and can propose from it. The Workshop is told that Memory
+  changed, not that it was emptied. A memory that is off when the pass begins is sent nothing.
+- A save card from before Memory was turned off stays in its workspace until the owner decides
+  it, and can no longer apply. While it waits, capture in that workspace is told that its fact
+  is known, and does not propose the fact again. The Workshop cannot tell such a card from a
+  live one.
+- A failed turn's log and issue report hold the provider's error text, as before Memory. If a
+  provider quotes the request in its error, that text can now include Memory entries. Capture's
+  own request logs the status only.
 
 ## Open questions
 
@@ -384,5 +394,15 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
   | Local, GLM 5.3 with Llama 3.3 70B for capture, 6 trials, at `ebb420859` (2026-12-02) | 14 of 18 | the other 4, and nothing else | 18 of 18 |
   | The same, with the agent told to save a fact in the turn it is stated (2026-12-02) | 17 of 18 | the other 1, and one that is no fact | 18 of 18 |
 
-  The first run and the others differ in the agent's model, so they do not compare. A run on
-  CI's model with these changes is still to come.
+  | CI at `2f3e3555c`, gpt-6-luna, 10 trials (2026-12-02) | 20 of 30: role 1 of 10, answer style 9, deck theme 10 | 0 | 20 of 30 |
+
+  The CI rows and the local rows differ in the agent's model, so they do not compare. Each
+  figure is by the eval's checks, which match a pattern against the save.
+
+  CI's rows show the agent alone, because capture cannot run there. Over HTTPS the eval's egress
+  filter passes only the gateway routes of the run's own models (`allowsModelEgress` in
+  `workshop-evals/src/target.ts`, held by a test), and capture asks the deployment's quick
+  model, a Workers AI model. With gpt-6-luna as the only model its request is refused. The
+  first CI row has a second cause, the rule it names. Until the eval can reach the quick model
+  on CI, capture's effect on gpt-6-luna is unmeasured: the role fact, which that model saves in
+  1 trial of 10, is the case capture is for.

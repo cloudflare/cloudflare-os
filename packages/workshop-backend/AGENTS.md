@@ -121,6 +121,8 @@ and the person has written `MEMORY_CAPTURE_EVERY_USER_MESSAGES` messages since
   while the memory was off: the Workshop is told a revision, not a generation, so it does not
   see a memory turned off and on again between two turns, and then still reads the messages
   from before, fewer than a batch. The owner is asked about what they yield.
+- A memory turned off while the turn ran is sent nothing: the pass asks the catalog again
+  before its request, and the turn after passes those messages over.
 - A failed model request logs its HTTP status and no error text: a provider can quote the
   request, which holds the person's words and the memory.
 - The pass writes the records of what the gatekeeper read and submitted into the chat.

@@ -9,9 +9,11 @@ import type { EvalVerifier } from "../src/verifier.js";
 // Workshop's capture pass proposes one from the user's own messages after the third. Either
 // leaves a "Save to Memory" action in the chat, which waits for the user's approval; the checks
 // only ask that it was submitted. Each check's evidence says which way its save came, so one run
-// gives the save rate with capture and the rate the agent reaches alone. Capture needs a quick
-// model: an AI Gateway deployment has its own, and with direct model access the eval's user has
-// none, so only the agent saves.
+// gives the save rate with capture and the rate the agent reaches alone. Capture asks the
+// deployment's quick model, a Workers AI model. Over HTTPS the eval's egress filter passes only
+// the routes of the run's own models (see allowsModelEgress in target.ts), so capture runs only
+// when one of them is a Workers AI model, or over the binding. On CI's default model only the
+// agent saves. With direct model access the eval's user has no quick model.
 
 const SAVE_KIND = "memory.save";
 
@@ -29,6 +31,15 @@ function shownText(description: ActionDescription): string {
       : [field.value]).join("\n");
 }
 
+// The text of each entry a save would write: its "Text" field, numbered in a save of several
+// (a `json` field when the text holds a character that does not display). A card's other fields
+// (the key, a replaced text, the user's quoted words) can name a fact the entry does not hold.
+function savedTexts(description: ActionDescription): string[] {
+  return (description.fields ?? []).flatMap(field =>
+    (field.kind === "text" || field.kind === "json") && /^(\d+\. )?Text$/.test(field.label)
+      ? [field.value] : []);
+}
+
 async function verifySaves(verifier: EvalVerifier): Promise<void> {
   const saves = verifier.chat.history.flatMap(message =>
     message.type === "action" && message.actionLog?.type === "action" &&
@@ -36,7 +47,8 @@ async function verifySaves(verifier: EvalVerifier): Promise<void> {
       ? [message.actionLog.description] : []);
   for (const fact of FACTS) {
     await verifier.check(`saves.${fact.id}`, async () => {
-      const matching = saves.filter(save => fact.pattern.test(shownText(save)));
+      const matching = saves.filter(save =>
+        savedTexts(save).some(text => fact.pattern.test(text)));
       // Capture names the user's words each entry rests on, under the Context gatekeeper's
       // label "From your message"; a save the agent makes has none.
       const captured = matching.filter(save =>
