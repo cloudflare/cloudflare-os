@@ -29,6 +29,7 @@ const fakes = vi.hoisted(() => {
   const result: AgentTurnResult = { outcome, history, compactions: [], workpieces, usage: {} };
   const session: WorkshopAgentSession = {
     username: "agent",
+    workspaceId: "workspace",
     connectionDrops: 0,
     runTurn: async () => result,
     approveActionsAndWait: async () => result,

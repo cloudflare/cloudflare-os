@@ -14,12 +14,15 @@ type StartOptions = {
 
 const fakes = vi.hoisted(() => {
   const configs: CapturedConfig[] = [];
-  const session = { close: vi.fn(() => Promise.resolve()) };
+  const session = { workspaceId: "workspace", close: vi.fn(() => Promise.resolve()) };
   return {
     configs,
     session,
     openSession: vi.fn(() => Promise.resolve(session)),
-    server: { close: vi.fn(() => Promise.resolve()) },
+    server: {
+      close: vi.fn(() => Promise.resolve()),
+      getLogs: vi.fn((): { message: string }[] => []),
+    },
   };
 });
 
@@ -174,8 +177,8 @@ it("leaves the Workshop config alone for direct access", async () => {
 });
 
 it("gives a model's concurrent trials one Workshop with a session each", async () => {
-  const first = { close: vi.fn(() => Promise.resolve()) };
-  const second = { close: vi.fn(() => Promise.resolve()) };
+  const first = { ...fakes.session, close: vi.fn(() => Promise.resolve()) };
+  const second = { ...fakes.session, close: vi.fn(() => Promise.resolve()) };
   fakes.openSession.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
 
   const [opened] = await Promise.all([
@@ -190,6 +193,31 @@ it("gives a model's concurrent trials one Workshop with a session each", async (
   expect(fakes.server.close).not.toHaveBeenCalled();
   await closeLocalEvalRuntimes();
   expect(fakes.server.close).toHaveBeenCalledOnce();
+});
+
+/** A log line as the Workshop's logger prints it. */
+function logged(workspaceId: string, event: string): { message: string } {
+  return { message: `{ gadgetId: '${workspaceId}', chatId: 0, event: '${event}', error: 'Error' }` };
+}
+
+// Trials of one model share a Workshop, and so its log.
+it("lists the compaction failures of a trial's own workspace, and no other event", async () => {
+  fakes.openSession
+    .mockResolvedValueOnce({ ...fakes.session, workspaceId: "workspace-a" })
+    .mockResolvedValueOnce({ ...fakes.session, workspaceId: "workspace-b" });
+  const [first, second] = await Promise.all([
+    openLocalEvalTarget(DIRECT, WORKERS_AI_MODEL, 25),
+    openLocalEvalTarget(DIRECT, WORKERS_AI_MODEL, 25),
+  ]);
+  const failed = logged("workspace-a", "agent.compaction.failed");
+  const notKept = logged("workspace-b", "agent.compaction.earlier.messages.failed");
+  fakes.server.getLogs.mockReturnValue([
+    failed, notKept, logged("workspace-a", "agent.compaction.started"),
+    logged("workspace-a", "agent.run.finished"),
+  ]);
+
+  expect(first.compactionFailures()).toEqual([failed.message]);
+  expect(second.compactionFailures()).toEqual([notKept.message]);
 });
 
 it("keeps counting a Workshop that failed to stop", async () => {
