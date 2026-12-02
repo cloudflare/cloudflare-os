@@ -1,6 +1,6 @@
 import type {RpcStub} from "cloudflare:workers";
 import type {
-  Gatekeeper, ObservationAuthorizer, SlashCommandResult,
+  Gatekeeper, SlashCommandAuthorizer, SlashCommandResult,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type {
   SlashCommandChoice, SlashCommandRequest,
@@ -47,7 +47,7 @@ export async function collectSlashCommands(
 /** Invoke one command on its selected attached Gatekeeper. */
 export async function invokeSlashCommand(
     gatekeeper: Fetcher<Gatekeeper<any>>, request: SlashCommandRequest,
-    authorizer: RpcStub<ObservationAuthorizer>): Promise<SlashCommandResult> {
+    authorizer: RpcStub<SlashCommandAuthorizer>): Promise<SlashCommandResult> {
   using provider = await (gatekeeper as SlashCommandGatekeeper).getSlashCommandProvider();
   return await provider.invoke(request.id.commandId, request.args, authorizer);
 }

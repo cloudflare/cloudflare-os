@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionLogEntry } from '@gadgets/workshop-shared/api'
-import { blockedBy, canOfferAlwaysApprove, isAutoApproved } from './autoApprovalRules'
+import { blockedBy, canApprove, canOfferAlwaysApprove, isAutoApproved } from './autoApprovalRules'
 import type { PendingChange } from './pendingChangeGroups'
 
 const APPEND = { tag: 'append', label: 'Append a slide' }
@@ -34,6 +34,8 @@ function rules(tags: string[], restricted = false) {
   return {
     isEnabled: (gatekeeperId: number, tag: string) => gatekeeperId === 1 && tags.includes(tag),
     restricted,
+    isOwner: true,
+    accountRulesSuspended: false,
   }
 }
 
@@ -90,5 +92,35 @@ describe('blockedBy', () => {
     // It is not waiting on anything: the user is what it is waiting for.
     expect(blockedBy(request(2), [request(1, { autoApprovable: false })], rules([])))
       .toBeUndefined()
+  })
+})
+
+describe('an always-available connection\'s rule', () => {
+  const save = { ...request(1), alwaysAvailable: true as const }
+
+  it('is offered to the workspace owner only', () => {
+    expect(canOfferAlwaysApprove(save, { ...rules([]), isOwner: true })).toBe(true)
+    expect(canOfferAlwaysApprove(save, { ...rules([]), isOwner: false })).toBe(false)
+    // Any member may still set an ordinary connection's rule.
+    expect(canOfferAlwaysApprove(request(1), { ...rules([]), isOwner: false })).toBe(true)
+  })
+
+  it('neither applies nor is offered while the deployment suspends such rules', () => {
+    const suspended = { ...rules(['append']), isOwner: true, accountRulesSuspended: true }
+    expect(isAutoApproved(save, suspended)).toBe(false)
+    expect(canOfferAlwaysApprove(save, { ...suspended, isEnabled: () => false })).toBe(false)
+    // The suspension is of always-available connections' rules alone.
+    expect(isAutoApproved(request(1), suspended)).toBe(true)
+  })
+})
+
+describe('canApprove', () => {
+  it('keeps a request that writes the owner\'s private data for the owner', () => {
+    const privateSave = {
+      description: { ...request(1).description, ownerPrivate: true },
+    }
+    expect(canApprove(privateSave, { isOwner: true })).toBe(true)
+    expect(canApprove(privateSave, { isOwner: false })).toBe(false)
+    expect(canApprove(request(1), { isOwner: false })).toBe(true)
   })
 })

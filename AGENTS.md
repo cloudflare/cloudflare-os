@@ -18,7 +18,7 @@ reviewing or answering questions about code under its directory:
 | `packages/ui/AGENTS.md` | shared React UI ownership |
 | `packages/configurator-ui/AGENTS.md` | configurator frames, their runtime and build |
 | `packages/gatekeeper-kit/AGENTS.md` | the shared gatekeeper library |
-| `packages/gatekeeper-context/AGENTS.md` | Context Library collections and sharing |
+| `packages/gatekeeper-context/AGENTS.md` | Context Library collections and sharing; Memory: the guarded collection it lives in, its lifecycle, and why a save consults the Workshop before any outcome that depends on what Memory holds |
 | `packages/gatekeeper-cloudflare/AGENTS.md` | Cloudflare OAuth, billing, Workers Observability |
 | `packages/gatekeeper-x/AGENTS.md` | X, whose reads are billed |
 | `packages/gatekeeper-microsoft/AGENTS.md` | Microsoft 365: SharePoint, Outlook, Calendar |

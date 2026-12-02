@@ -128,7 +128,7 @@ export class ActionOutcomeUnknownError extends Error {}
 export const APPLY_OUTCOME_UNKNOWN_MESSAGE = "This action was interrupted after it was dispatched, "
   + "so it may or may not have taken effect. Check the provider before submitting it again.";
 
-type KitOwnedField = "awaitDecision" | "autoApprovable" | "actionKind";
+type KitOwnedField = "awaitDecision" | "autoApprovable" | "actionKind" | "ownerPrivate";
 type ProviderOwnedField =
   | "title" | "description" | "fields" | "location" | "descriptionIsComplete" | "pushedCommits"
   | "implementsRevert";
@@ -192,6 +192,13 @@ export type ActionDefinition<Payload, Host> = {
   autoApprovable: boolean;
   /** Whether pending effects are simulated or the agent must await the decision. */
   delivery: "continue-with-simulation" | "await-decision";
+  /**
+   * Sent as `ActionDescription.ownerPrivate`: the action writes data private to the workspace's
+   * owner, so the Workshop queues it only where it would authorize an owner-private read, and only
+   * the owner can approve it. A session that shows existing private data in the description
+   * authorizes that read first, through an `ownerPrivate` observation scope.
+   */
+  ownerPrivate?: boolean;
   /**
    * Durably claims an irreversible provider call so a crash becomes a terminal unknown outcome. A
    * plain handler error restores pending; `ActionApplyError` records a terminal failure.
@@ -786,6 +793,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             autoApprovable: definition.autoApprovable,
             actionKind: definition.kind,
             ...(definition.delivery === "await-decision" ? { awaitDecision: true } : {}),
+            ...(definition.ownerPrivate ? { ownerPrivate: true } : {}),
           }, staged, () => {
             const unbound = (definition.dependsOn?.(payload) ?? [])
               .filter(ref => options.isResolvedReference?.(host, ref) !== true);

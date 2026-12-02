@@ -184,7 +184,11 @@ describe('toChatFeed', () => {
     it('hides what is only for the model, and agent steps that left nothing to show', () => {
       const nudge: MessageDraft = { type: 'agentNudge', text: 'continue', author: AGENT }
       const catalog: MessageDraft = { type: 'catalogChange', resources: [], author: AGENT }
-      expect(rows(feed(nudge, catalog, agent(), agent({ reasoning: 'only thinking' })))).toEqual([])
+      const memory: MessageDraft = {
+        type: 'memory', bindingName: 'CONTEXT', revision: 'one', instructions: '', author: AGENT,
+        entries: [{ key: 'units', text: 'Prefers metric units', updated: new Date(0) }],
+      }
+      expect(rows(feed(nudge, catalog, memory, agent(), agent({ reasoning: 'only thinking' })))).toEqual([])
     })
 
     it('gives a kind it does not know a quiet row instead of failing', () => {

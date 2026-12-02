@@ -528,6 +528,7 @@ export type ActionRecord = {
   description: StoredActionDescription;
   resolvedBy?: AiChatAuthorInfo;  // set when resolved (approved/rejected); absent while pending (or legacy)
   autoApproved?: boolean;         // set when applied by an auto-approval rule rather than a human
+  alwaysAvailable?: true;         // denormalized: its connection is always-available (ambient)
 } | {
   type: "observation";
 
@@ -771,6 +772,15 @@ export type AiChatAgentContext = {
    * list.
    */
   alwaysAvailableResources?: AlwaysAvailableResource[];
+
+  /**
+   * Where automatic capture stands in this chat (see OverseerImpl.captureAgentMemory): `memory`
+   * is the sequence of the chat's newest "memory" message, and `through` the sequence up to
+   * which the person's messages were read, or passed over because the memory was off. `off` is
+   * true while the turn that last began found no memory (see prepareChatBindings). Absent until
+   * the chat's first "memory" message, so a chat that was never given a memory is never scanned.
+   */
+  memoryCapture?: {memory: number, through: number, off?: boolean};
 };
 
 /**
@@ -1486,6 +1496,13 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // its `ObservationDescription`. Share links stop working and only the owner can add
       // collaborators (enforced by SharingManager).
       ownerInvitesOnly: singleton(false),
+
+      // Present once a chat here was given data private to the owner (see
+      // `ObservationDescription.ownerPrivate`): "held" until the owner discloses it, "disclosed"
+      // after, and "held" again once a chat is next given such data. While "held", nobody is
+      // granted "build" (enforced by SharingManager). Never absent again: deleting the chat or
+      // the connection leaves the data in the action log.
+      ownerPrivateData: <"held" | "disclosed" | undefined>undefined,
 
       // A random string, created on the workspace's first agent turn, that leads the
       // project-specific part of the agent's system prompt, so nobody without that prompt can

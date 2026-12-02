@@ -1976,6 +1976,7 @@ export default function GadgetEditor() {
             overseer={overseer.stub}
             onViewActivity={openActivity}
             restricted={metadata?.containsRestrictedData === true}
+            isOwner={!metadata.owner}
           />
 
           {showReconnecting && <ReconnectingChip />}
@@ -2246,6 +2247,7 @@ export default function GadgetEditor() {
                   workspaceId={id}
                   overseer={overseer.stub}
                   restricted={metadata?.containsRestrictedData === true}
+                  isOwner={metadata != null && !metadata.owner}
                   selectedChatId={shownChatId}
                   codeChatId={paneChatId}
                   returnChatId={agentChatId !== null ? workingChatId : null}
@@ -2441,6 +2443,7 @@ export default function GadgetEditor() {
                 <Activity
                   overseer={overseer.stub}
                   restricted={metadata?.containsRestrictedData === true}
+                  isOwner={metadata != null && !metadata.owner}
                   view={activityView}
                   onViewChange={setActivityView}
                   autoApproval={autoApproval}

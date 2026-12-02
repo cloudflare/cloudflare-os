@@ -195,6 +195,14 @@ export class SharingManager {
    * direct owner grants once it is set. Grants call it after their last await, right before the
    * storage write, so an observation that sets the flag mid-call cannot slip a grant through.
    *
+   * `ownerPrivateHeld` reports whether the workspace holds its owner's private data that the
+   * owner has not disclosed (the Overseer's `ownerPrivateData` is "held"; see
+   * `ObservationDescription.ownerPrivate`). While it does, nobody is given "build": a builder
+   * reads every chat and the whole action log. addCollaborator() and createShareLink() check it
+   * right before their writes, as they check `ownerInvitesOnly`. Redeeming a link and copying
+   * one need no check: the data becomes held only while isShared() is false, so no link is live
+   * then, and none that gives "build" is created until the owner discloses.
+   *
    * `gadgetExists` reports whether a gadget can be shared: it exists and is no longer provisional
    * to a chat. A grant naming a gadget that doesn't confers nothing, and none can be made.
    */
@@ -202,6 +210,7 @@ export class SharingManager {
       private storage: SharingStorage,
       private ownerProfileId: string,
       private ownerInvitesOnly: () => boolean,
+      private ownerPrivateHeld: () => boolean,
       private gadgetExists: (gadgetId: WorkpieceId) => boolean) {}
 
   // Throw if share links are disabled by `ownerInvitesOnly`. Redemption refusals surface
@@ -211,6 +220,15 @@ export class SharingManager {
     if (this.ownerInvitesOnly()) {
       let error = createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled);
       throw opts?.redeeming ? error : new Error(error.message);
+    }
+  }
+
+  // Throw if `granted` is "build" while `ownerPrivateHeld`.
+  #requireBuildAllowed(granted: CollaboratorAccess): void {
+    if (granted.role === "build" && this.ownerPrivateHeld()) {
+      throw new Error(
+          "This workspace holds data that is private to its owner. Nobody else can be given " +
+          "full access until the owner agrees to share it.");
     }
   }
 
@@ -282,6 +300,17 @@ export class SharingManager {
   getEffectiveAccess(profileId: string): CollaboratorAccess | undefined {
     if (profileId === this.ownerProfileId) return BUILD;
     return this.computeEffectiveAccess().get(profileId);
+  }
+
+  /**
+   * Whether anyone but the owner can open the workspace now, or could by redeeming a link. A
+   * collaborator record with no live path from the owner does not count (see LAZY REVOCATION
+   * MODEL). A link counts even if its creator has lost "build", since re-adding them revives it,
+   * but not once `ownerInvitesOnly` is set, when no link can be redeemed again.
+   */
+  isShared(): boolean {
+    return this.computeEffectiveAccess().size > 0 ||
+        (!this.ownerInvitesOnly() && this.listShareLinkRecords().length > 0);
   }
 
   /**
@@ -401,6 +430,7 @@ export class SharingManager {
     }
 
     let fields = this.#sharedGrantFields(opts.caller, opts.grant);
+    this.#requireBuildAllowed(ceilingOf(fields));
 
     let record = this.storage.collaborators.get(opts.profile.id) ??
         {profile: opts.profile, addedBy: []};
@@ -544,6 +574,7 @@ export class SharingManager {
 
     let { key, hash } = await this.#mintKey();
     this.#requireShareLinksAllowed();
+    this.#requireBuildAllowed(ceilingOf(fields));
 
     // Looked up after the await, right before the write, so that concurrent calls cannot both
     // create the caller's default link: the later one becomes a copy of the earlier.

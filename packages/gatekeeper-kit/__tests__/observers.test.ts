@@ -823,6 +823,27 @@ describe("ObservationGate", () => {
     await expect(strategy.addObserver("z", user(verifier("after", "other")))).rejects.toThrow(OBSERVER_DENIED);
   });
 
+  it("marks an owner-private read and leaves it to the Workshop: no exclusion, no subresource, no fence", async () => {
+    const authorizeObservation = vi.fn(async () => {});
+    const kv = fakeKv();
+    const strategy = trackedCollectionObservers<V>({
+      kv,
+      hasCollectionAccess: async (value, collectionIds) =>
+        collectionIds.map(collectionId => value.allowed.includes(collectionId)),
+    });
+    const gate = new ObservationGate(fakeAuthorizer(authorizeObservation), strategy);
+    await strategy.addObserver("x", user(verifier()));
+
+    await gate.authorize(read, { kind: "ownerPrivate" });
+
+    // An observer is admitted and reaches nothing, yet the read names nobody to exclude: the
+    // Workshop refuses it while anyone else has access at all.
+    expect(authorizeObservation).toHaveBeenLastCalledWith({ ...read, ownerPrivate: true });
+    // A builder the owner later discloses to is admitted, which a withheld read would prevent.
+    expect(withholdMarkers(kv)).toEqual([]);
+    await expect(strategy.addObserver("y", user(verifier()))).resolves.toBeUndefined();
+  });
+
   it("reports an empty subresource list rather than omitting it, which would make the read legacy", async () => {
     // Where the strategy checks only at admission, as for a single-ACL binding.
     const authorizeObservation = vi.fn(async () => {});

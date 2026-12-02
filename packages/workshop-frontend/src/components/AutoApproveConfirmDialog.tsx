@@ -8,6 +8,9 @@ interface AutoApproveConfirmDialogProps {
   actionLabel: string
   // Title of the connection (gatekeeper) the rule applies to, e.g. "My Google Doc".
   resourceTitle: string
+  // The connection is always-available, so the rule is the owner's and holds in every workspace
+  // they own, not only this one.
+  allWorkspaces?: boolean
   isProcessing?: boolean
   onOpenChange: (open: boolean) => void
   onConfirm: () => void
@@ -21,6 +24,7 @@ export default function AutoApproveConfirmDialog({
   open,
   actionLabel,
   resourceTitle,
+  allWorkspaces = false,
   isProcessing = false,
   onOpenChange,
   onConfirm,
@@ -44,7 +48,8 @@ export default function AutoApproveConfirmDialog({
             <Dialog.Description className="mt-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
               Future <span className="font-medium text-kumo-default">{actionLabel}</span> actions on{' '}
               <span className="font-medium text-kumo-default">{resourceTitle}</span> will be applied
-              automatically, without asking for approval. This action will be applied now too.
+              automatically{allWorkspaces ? ', in all of your workspaces' : ''}, without asking for
+              approval. This action will be applied now too.
             </Dialog.Description>
           </div>
           <Dialog.Close

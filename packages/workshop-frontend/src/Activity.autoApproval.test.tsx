@@ -3,9 +3,10 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Overseer } from '@gadgets/workshop-shared/api'
+import type { Overseer, ServerConfig } from '@gadgets/workshop-shared/api'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { RpcStub } from 'capnweb'
+import { ServerConfigContext } from './ServerConfigContext'
 
 vi.mock('@cloudflare/kumo', async (importOriginal) => ({
   ...await importOriginal() as typeof import('@cloudflare/kumo'),
@@ -129,5 +130,71 @@ describe('Activity auto-approval rules', () => {
     // single local completion -- is what the counter is for, and is reachable in a browser under
     // automatic batching but not under jsdom. This pins the interleaving; that case is uncovered.
     expect(panel.ruleReads).toBe(atMount + 2)
+  })
+})
+
+// A rule for an always-available connection is its owner's and holds in all of their workspaces:
+// only the owner's switch works, and nobody can turn one on while the deployment suspends them.
+describe('Activity auto-approval rules of an always-available connection', () => {
+  const SAVE: ActionKind = { tag: 'memory.save', label: 'Save to Memory' }
+
+  // The one rule switch the panel shows, for a kind connection 5 offers (unless `offered` is
+  // false) and a rule for it that is on or off.
+  async function ruleSwitch(options: {
+    isOwner: boolean
+    alwaysAvailable?: boolean
+    enabled?: boolean
+    offered?: boolean
+    suspended?: boolean
+  }) {
+    const scope = options.alwaysAvailable === false ? {} : { alwaysAvailable: true as const }
+    const overseer = {
+      subscribeToActions: async () => ({ [Symbol.dispose]: () => {} }),
+      listActions: async () => ({ entries: [], cursor: undefined }),
+      listPreApprovableActions: async () => options.offered === false ? [] : [{
+        gatekeeperId: 5, resourceTitle: 'Memory', actionKind: SAVE,
+        alreadyEnabled: options.enabled === true, ...scope,
+      }],
+      listAutoApprovedActionKinds: async () =>
+        options.enabled ? [{ gatekeeperId: 5, actionKind: SAVE, ...scope }] : [],
+      [Symbol.dispose]: () => {},
+    } as unknown as RpcStub<Overseer>
+    const container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () => root!.render(
+      <ServerConfigContext.Provider value={{ accountAutoApproval: !options.suspended } as ServerConfig}>
+        <Activity isOwner={options.isOwner} overseer={overseer} view="auto" onViewChange={() => {}} />
+      </ServerConfigContext.Provider>,
+    ))
+    const checkbox = container.querySelector('[role="switch"]')?.nextElementSibling
+    if (!(checkbox instanceof HTMLInputElement)) throw new Error('No rule switch')
+    return checkbox
+  }
+
+  it('lets the owner turn the rule on and off, and nobody else', async () => {
+    expect((await ruleSwitch({ isOwner: true })).disabled).toBe(false)
+    act(() => root?.unmount())
+    expect((await ruleSwitch({ isOwner: true, enabled: true })).disabled).toBe(false)
+    act(() => root?.unmount())
+    expect((await ruleSwitch({ isOwner: false })).disabled).toBe(true)
+    act(() => root?.unmount())
+    expect((await ruleSwitch({ isOwner: false, enabled: true })).disabled).toBe(true)
+  })
+
+  it('leaves an ordinary connection’s rule to any member', async () => {
+    expect((await ruleSwitch({ isOwner: false, alwaysAvailable: false })).disabled).toBe(false)
+  })
+
+  it('keeps a rule the connection no longer offers from anyone but the owner', async () => {
+    expect((await ruleSwitch({ isOwner: false, enabled: true, offered: false })).disabled).toBe(true)
+    act(() => root?.unmount())
+    expect((await ruleSwitch({ isOwner: true, enabled: true, offered: false })).disabled).toBe(false)
+  })
+
+  it('while the deployment suspends such rules, lets the owner turn one off but not on', async () => {
+    expect((await ruleSwitch({ isOwner: true, suspended: true })).disabled).toBe(true)
+    act(() => root?.unmount())
+    expect((await ruleSwitch({ isOwner: true, enabled: true, suspended: true })).disabled).toBe(false)
   })
 })

@@ -116,9 +116,9 @@ describe("a binding that fails verification", () => {
       // admission is the whole enforcement and nobody unverified can be watching.
       let restricted = { title: "t", description: "d", containsRestrictedData: true };
       await expect(impl.authorizeObservation(1, restricted, { from: "user" }))
-          .resolves.toBeUndefined();
+          .resolves.toEqual(expect.any(Number));
       await expect(impl.authorizeObservation(2, restricted, { from: "user" }))
-          .resolves.toBeUndefined();
+          .resolves.toEqual(expect.any(Number));
     });
   });
 

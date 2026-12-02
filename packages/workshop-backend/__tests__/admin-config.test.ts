@@ -43,6 +43,17 @@ describe("parseAdminConfig", () => {
         .toBe(false);
   });
 
+  it("lets account auto-approval rules apply unless that is stored as off", () => {
+    expect(parseAdminConfig(null).accountAutoApproval).toBe(true);
+    for (let stored of ['{"signupsEnabled":false}', '{"accountAutoApproval":null}',
+        '{"accountAutoApproval":"false"}']) {
+      expect(parseAdminConfig(stored).accountAutoApproval, stored).toBe(true);
+    }
+    expect(parseAdminConfig(serializeAdminConfig(
+        { ...DEFAULT_ADMIN_CONFIG, accountAutoApproval: false })).accountAutoApproval)
+        .toBe(false);
+  });
+
   it("drops malformed format entries rather than the whole list", () => {
     let config = parseAdminConfig(JSON.stringify({
       formats: [

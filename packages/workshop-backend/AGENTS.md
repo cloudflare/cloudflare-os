@@ -50,6 +50,90 @@ spawner's name (`spawnerName`), and a run not started by a gadget has no gadget 
 `listAgentSpawners()` lists each spawner with every gadget bound to it, leaving out bindings
 still provisional to any chat but the one asked about.
 
+## Agent memory and capture
+
+Design record: `plans/memory.md`. Everything here is under the `ownerPrivate` rule
+(`OverseerImpl.ownerPrivateRefusal`): a chat a person started, on a turn the workspace's owner
+started, in a workspace nobody else can open.
+
+**Memory in a chat.** An always-available connection's catalog may carry `memoryRevision`.
+`prepareChatBindings` takes it from the raw catalog into `SeedBindingInfo.memoryRevision`. It
+never enters the normalized catalog, which the agent is shown. Where the agent writes `catalogChange`
+(`runAgentPass` in `agent.ts`, after the `/compact` and skipped-turn returns), it compares that
+revision with the newest `memory` message among the rows the request replays, and calls
+`recordAgentMemory` when they differ. The Overseer checks the rule, calls `readAgentMemory()`,
+bounds the result (`normalizeAgentMemory`), and in one synchronous step checks the rule again,
+appends the `memory` message and, if it has entries, calls `markOwnerPrivate`. A refusal or a
+failed read writes nothing, and the next pass asks again. A resource that reports no revision
+(Memory turned off, the account disconnected) writes nothing: the chat keeps what it was given.
+
+Replay shows the first `memory` message of a binding that a request replays whole, and a later
+one as what changed (`formatAgentMemory`). So a request after a compaction holds the whole list:
+from a kept message, or from a new one written because the kept rows hold none. A `memory`
+message is the newest row when written, so each request is a prefix of the next.
+`buildSummaryPrompt` skips them. Anthropic's native compaction summarizes the prefix as it was
+sent, so a summary it writes can restate an entry.
+
+Nothing carries a `memory` message over a compaction's boundary. A message the compaction
+keeps still replays. Once the boundary has passed the chat's `memory` messages, and the chat
+may not read the memory then (it was turned off, the workspace was shared, the turn is a
+callback's), the requests after hold no `memory` message, until a turn that may read it. A
+summary Anthropic wrote can still restate an entry, as said above. That is meant: the rule
+decides what a chat is given, and a list its owner emptied or may no longer load should not
+stay in a prompt for the life of the chat.
+
+**Capture.** `captureAgentMemory` follows the agent in each turn and the turn waits for it,
+because the action it leads to is allowed only while the turn's `ActiveAgentRecord` exists. It
+runs when the chat has a `memory` message, the rule allows the turn, the turn is not `/compact`,
+and the person has written `MEMORY_CAPTURE_EVERY_USER_MESSAGES` messages since
+`AiChatAgentContext.memoryCapture.through`.
+
+- It reads every message of the batch. A pass that read them all proposed the agent's own
+  saves again in three runs of three (GLM 5.3 as the agent, 2026-12-01), and a pass that left
+  out what came before the agent's last save proposed nothing in ten runs of ten where the
+  agent saved one fact of three (CI's `memory-save` eval, 2026-12-01). So the quick model is
+  told what is known, to leave it out: the entries of the chat's newest `memory` message, each
+  `ownerPrivate` action still waiting on the memory's connection, and each one the chat has
+  had since `through`, whoever asked for it and whatever became of it. An action is given as
+  its approver is shown it, folded to one line.
+- It drops any item whose quote is not in the messages (`parseMemoryCapture`) and calls
+  `proposeAgentMemory`, which only adds: the gatekeeper drops a proposal under a key the memory
+  holds or has a save waiting for.
+- What a pass proposes always asks the owner. `MemoryCaptureQueue` submits the gatekeeper's
+  action as not `autoApprovable`, so no rule of the owner's applies it. A small model drew it
+  from messages that can hold pasted text, and an entry is loaded into every later chat. Such
+  a card is a manual gate: until the owner decides it, the drain applies nothing queued after
+  it on the connection (`AutoApprovalDrainer`), so a save the owner's rule covers waits too.
+- The prompt's wording is measured on Llama 3.3 70B (see `formatMemoryCapturePrompt` and
+  `plans/memory.md`). Measure a change to it the same way before it lands: one wording that
+  read well proposed a pasted instruction in 7 runs of 10.
+- Unlike title generation, its request uses the turn's gateway routing and is added to the
+  chat's prompt tokens and cost.
+- `through` stays where it was, so a later pass reads the messages again, when the gatekeeper
+  cannot be reached, when the model request fails, and when the turn is stopped or the
+  workspace is shared as the pass proposes. It moves on when the gatekeeper refuses the
+  proposal (a full memory, say), so the same messages are not billed again every turn.
+- A turn that learns of no memory (`prepareChatBindings` gets no `memoryRevision`: it is off, or
+  its catalog failed) moves `through` past everything written so far and marks the place `off`,
+  so that turn makes no pass. The turn after moves `through` again, past what was sent into the
+  off turn while it ran (and past its own prompt). Turning a memory off empties it, and this
+  keeps what was said before from refilling it. It does so only if a turn of the chat began
+  while the memory was off: the Workshop is told a revision, not a generation, so it does not
+  see a memory turned off and on again between two turns, and then still reads the messages
+  from before, fewer than a batch. The owner is asked about what they yield.
+- A memory turned off while the turn ran is sent nothing: the pass asks the catalog again
+  before its request, and the turn after passes those messages over.
+- A failed model request logs its HTTP status and no error text: a provider can quote the
+  request, which holds the person's words and the memory.
+- The pass writes the records of what the gatekeeper read and submitted into the chat.
+  `memoryCapture` is set when the chat's first `memory` message is written, so a chat with none
+  is never scanned.
+
+**Slash commands.** A provider's `invoke` gets a `SlashCommandAuthorizer`, which can submit
+actions and cannot bind a hook. `#commitPreparedChatMessage` writes the actions after the
+`slashCommand` row. `newChat` generates no title when the command submitted an `ownerPrivate`
+action: the title is the only place a command's arguments leave the chat.
+
 ## Auto-provisioned gatekeepers
 
 A gatekeeper may declare `VendorDescription.autoProvisionsAccount`: it can mint a connected account

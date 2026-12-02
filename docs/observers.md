@@ -58,7 +58,12 @@ against the producing gatekeeper, and anything that widens what they must be ver
 restarts every live session. An observation that also carries **`ownerInvitesOnly`** sets that
 flag on the workspace: from then on only direct grants from the owner count, so share links admit
 nobody, people who joined through a link or another collaborator lose access, and only the owner
-can add collaborators; see `sharing.md`, "`ownerInvitesOnly`".)
+can add collaborators; see `sharing.md`, "`ownerInvitesOnly`". An observation that carries
+**`ownerPrivate`** is not checked against observers at all: it is allowed only while nobody else
+can open the workspace, marks the chat that made it, and from then on nobody is granted `build`
+until the owner discloses; see `sharing.md`, "Owner-private data". That mark lives on the
+workspace and the chat, not in the action log's requirements, so removing the connection does not
+lift it.)
 
 The check works as follows:
 
@@ -189,6 +194,7 @@ gives the admin access to anything in the workspace. Its compensating controls a
 | Access resolution / permission graph | `packages/workshop-backend/src/sharing.ts` (`getEffectiveAccess`, `computeEffectiveAccess`) |
 | `containsRestrictedData` enforcement | `overseer.ts` (`authorizeObservation` sets `containsRestrictedData`; `authorizeFetch`, `submitAction`) |
 | `ownerInvitesOnly` enforcement | `overseer.ts` (`authorizeObservation` sets `ownerInvitesOnly` and restarts the workspace if anyone lost access); `sharing.ts` (`computeEffectiveAccess` counts only direct owner grants; the `ownerInvitesOnly` hook in `redeemShareKey`, `addCollaborator`, `createShareLink`, `newShareLinkKey`) |
+| `ownerPrivate` enforcement | `overseer.ts` (`ownerPrivateRefusal`, decided in `authorizeObservation` before the ledger and again at its commit, and in `submitAction`; `markOwnerPrivate`; `discloseOwnerPrivateData`); `sharing.ts` (`isShared`; the `ownerPrivateHeld` hook in `addCollaborator` and `createShareLink`) |
 | Observation recording | `overseer.ts` `authorizeObservation()`; `ApprovalQueueImpl` |
 | Gatekeeper storage record | `overseer-storage.ts` `GatekeeperRecord` (has `creationSpec.vendorId`) |
 | `GatekeeperCreationSpec` | `packages/workshop-shared/src/api.ts` |

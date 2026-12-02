@@ -9,7 +9,7 @@ import { resolveEvalModel, type EvalIdentity } from "./config.js";
 import type { EvalCheck, EvalRunInput, EvalRunOutput, EvalTask, EvalTurnResult } from "./task.js";
 import { measureHistory, toTranscriptEvents } from "./transcript.js";
 import {
-  addSkills, openLocalEvalTarget, type LocalEvalTarget, type LocalModelAccess,
+  addMemory, addSkills, openLocalEvalTarget, type LocalEvalTarget, type LocalModelAccess,
 } from "./target.js";
 import { EvalVerifier } from "./verifier.js";
 
@@ -68,6 +68,7 @@ export function createWorkshopHarness(
 
         for (const turn of task.turns) {
           if (turn.skills !== undefined) await addSkills(opened.session, turn.skills);
+          if (turn.memory !== undefined) await addMemory(opened.session, turn.memory);
           const turnStartedAt = Date.now();
           const previousSequence = history.at(-1)?.sequence ?? -1;
           unrecordedPrompt = turn.prompt;

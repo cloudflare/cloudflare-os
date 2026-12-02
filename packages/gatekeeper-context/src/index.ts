@@ -1,5 +1,6 @@
 // Context Library worker: private per-account collections plus public per-domain collections. The
-// vendor auto-provisions accounts that expose a read-only agent singleton and a management UI.
+// vendor auto-provisions accounts that expose an agent singleton and a management UI. The
+// singleton reads the library and keeps its owner's Memory.
 
 export { ContextCollectionDurableObject } from "./context-collection.js";
 export { UserLibraryDurableObject } from "./user-library.js";

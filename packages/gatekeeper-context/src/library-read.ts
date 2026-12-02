@@ -22,7 +22,8 @@ const logger = obsContext.createLogger({
 });
 
 @validateRpc()
-export class LibraryReadSession extends RpcTarget implements ContextLibrary {
+export class LibraryReadSession extends RpcTarget
+    implements Pick<ContextLibrary, "search" | "list" | "read"> {
   // Cache public discovery, not existence: every use checks that each collection is still public
   // and live. Private membership is never cached, so existing sessions honor revocations and new
   // shares made after they started.

@@ -182,11 +182,11 @@ test("a chain left open says how to finish it, in commands that run as typed", (
   }
   assert.match(incompleteChain(realTable, parseInvocation(realTable, ["open-workspace", "my id"])), /as in `cf-os api open-workspace 'my id' get-metadata`; `cf-os api open-workspace 'my id' --help` lists them\.$/);
   // One left open on a property names the command it is read on: on the node an argument types it
-  // as, or untyped.
-  assert.equal(incompleteChain(realTable, parseInvocation(realTable, ["get-gatekeeper-app", "context", "ui"])),
-    "get-gatekeeper-app's `ui` is a capability (context:ContextApi), so the chain goes on: nothing was sent. Finish it with " +
-    "one of context:ContextApi's commands, as in `cf-os api get-gatekeeper-app context ui get-viewer-info`; " +
-    "`cf-os api get-gatekeeper-app context ui --help` lists them.");
+  // as, or untyped. Which of the node's commands the example names is the node's business.
+  assert.match(incompleteChain(realTable, parseInvocation(realTable, ["get-gatekeeper-app", "context", "ui"])),
+    new RegExp("^get-gatekeeper-app's `ui` is a capability \\(context:ContextApi\\), so the chain goes on: nothing was sent\\. " +
+      "Finish it with one of context:ContextApi's commands, as in `cf-os api get-gatekeeper-app context ui [a-z-]+`; " +
+      "`cf-os api get-gatekeeper-app context ui --help` lists them\\.$"));
   assert.equal(incompleteChain(realTable, parseInvocation(realTable, ["get-gatekeeper-app", "websearch", "ui"])),
     "get-gatekeeper-app's `ui` is an untyped capability, so the chain goes on: nothing was sent. Finish it with " +
     "`call <method> [json-args...]`, as in `cf-os api get-gatekeeper-app websearch ui call <method>`; " +

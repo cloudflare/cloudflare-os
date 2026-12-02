@@ -267,6 +267,8 @@ const AUTO_DESCRIPTION: AccountDescription = {
   grantedResourceUrlPatterns: ["context://*"], singleton: { tsType: "ContextSession" },
   providesUi: { title: "Context" },
 };
+// The one account auto-approval rule the user has, on the auto-provisioned account.
+const SAVE_KIND = { tag: "memory.save", label: "Save to Memory" };
 // Made-up credentials, each occurring nowhere else in the seed, so a hit can only be a leak.
 const MODEL_TOKEN = "model-token-5d1f7a";
 const MODEL_URL_PASSWORD = "url-password-83c2e1";
@@ -342,12 +344,14 @@ async function seed(user: Live): Promise<Seeded> {
   await instance.markCredentialsExpired(linked);
 
   // Auto-provisioned, with no expiry and not expired. Only the object's own provisioning writes
-  // that flag, and it needs a vendor binding the pool does not have.
+  // that flag, and it needs a vendor binding the pool does not have. The user lets it apply one
+  // kind of action with no person. The stored kind holds more than the view may show.
   let autoName = `auto-${id}`;
   let autoId = storage.nextAccountId.get();
+  let storedKind = { ...SAVE_KIND, more: "not part of a kind" };
   storage.connectedAccounts.put({
     id: autoId, account: fakeAccount(user, autoName), description: AUTO_DESCRIPTION,
-    vendorId: "context", autoProvisioned: true,
+    vendorId: "context", autoProvisioned: true, autoApprovedActionKinds: [storedKind],
   });
   storage.nextAccountId.put(autoId + 1);
   storage.gadgets.put(
@@ -651,7 +655,10 @@ describe("a view's answers", () => {
         id: 0, vendorId: VENDOR, autoProvisioned: false,
         credentialExpiresAt: CREDENTIAL_EXPIRES, credentialsExpired: true,
       },
-      { id: 1, vendorId: "context", autoProvisioned: true, credentialsExpired: false },
+      {
+        id: 1, vendorId: "context", autoProvisioned: true, credentialsExpired: false,
+        autoApprovedActionKinds: [SAVE_KIND],
+      },
     ]);
 
     expect(answers.listModels).toStrictEqual({

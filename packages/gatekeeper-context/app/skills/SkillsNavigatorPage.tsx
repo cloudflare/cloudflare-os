@@ -8,6 +8,7 @@ import {
   Tooltip,
 } from "@cloudflare/kumo";
 import {
+  Brain,
   FolderPlus,
   MagnifyingGlassIcon,
   PlusIcon,
@@ -33,9 +34,14 @@ import { useSkillsNavigatorData } from "./useSkillsNavigatorData";
 type SkillsNavigatorPageProps = {
   onSelectSkill: (collectionId: string, manifestPath: string) => void;
   onOpenCollection: (collectionId: string) => void;
+  onOpenMemory: () => void;
 };
 
-export const SkillsNavigatorPage = ({ onSelectSkill, onOpenCollection }: SkillsNavigatorPageProps) => {
+export const SkillsNavigatorPage = ({
+  onSelectSkill,
+  onOpenCollection,
+  onOpenMemory,
+}: SkillsNavigatorPageProps) => {
   const context = useContextApi();
   const [reloadKey, setReloadKey] = useState(0);
   const {
@@ -82,11 +88,16 @@ export const SkillsNavigatorPage = ({ onSelectSkill, onOpenCollection }: SkillsN
   return (
     <main className="h-full overflow-y-auto bg-kumo-base px-5 py-8 sm:px-10 sm:py-10">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
-        <header>
-          <Text as="h1" variant="heading" size="lg">Skills</Text>
-          <Text variant="secondary" size="sm" DANGEROUS_className="mt-1 max-w-2xl">
-            Skills your agents can use, organized by collection.
-          </Text>
+        <header className="flex items-start justify-between gap-4">
+          <div>
+            <Text as="h1" variant="heading" size="lg">Skills</Text>
+            <Text variant="secondary" size="sm" DANGEROUS_className="mt-1 max-w-2xl">
+              Skills your agents can use, organized by collection.
+            </Text>
+          </div>
+          <Button variant="secondary" icon={<Brain size={16} />} onClick={onOpenMemory}>
+            Memory
+          </Button>
         </header>
 
         <div className="flex items-center gap-3">

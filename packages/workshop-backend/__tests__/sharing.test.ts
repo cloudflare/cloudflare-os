@@ -40,19 +40,24 @@ const OWNER = "owner@example.com";
 // being published or deleted.
 function makeManager(opts: {
   ownerInvitesOnly?: () => boolean;
+  ownerPrivateHeld?: () => boolean;
   gadgets?: Iterable<WorkpieceId>;
 } = {}) {
   let storage = makeStorage();
   let gadgets = new Set<WorkpieceId>(opts.gadgets ?? [1, 2, 3]);
   let mgr = new SharingManager(
-      storage, OWNER, opts.ownerInvitesOnly ?? (() => false), id => gadgets.has(id));
+      storage, OWNER, opts.ownerInvitesOnly ?? (() => false),
+      opts.ownerPrivateHeld ?? (() => false), id => gadgets.has(id));
   return { storage, gadgets, mgr };
 }
 
-// A manager whose `ownerInvitesOnly` flag the test can flip at any point.
+// A manager whose `ownerInvitesOnly` and `ownerPrivateHeld` flags the test can flip at any point.
 function makeManagerWithFlag() {
-  let flags = { ownerInvitesOnly: false };
-  return { flags, ...makeManager({ ownerInvitesOnly: () => flags.ownerInvitesOnly }) };
+  let flags = { ownerInvitesOnly: false, ownerPrivateHeld: false };
+  return { flags, ...makeManager({
+    ownerInvitesOnly: () => flags.ownerInvitesOnly,
+    ownerPrivateHeld: () => flags.ownerPrivateHeld,
+  }) };
 }
 
 const BUILD: CollaboratorAccess = { role: "build" };
@@ -162,6 +167,31 @@ describe("authorization", () => {
     let { storage, mgr } = makeManager();
     seedCollaborator(storage, "a", [{ type: "user", sharer: OWNER, created: new Date() }]);
     expect(mgr.getEffectiveAccess("a")).toEqual(BUILD);
+  });
+
+  it("isShared counts live access and live links, not records that grant nothing", async () => {
+    let { storage, mgr, flags } = makeManagerWithFlag();
+    expect(mgr.isShared()).toBe(false);
+
+    // Dana's only edge is from Bob, who has no access himself.
+    seedCollaborator(storage, "bob", []);
+    seedCollaborator(storage, "dana", [userEdge("bob")]);
+    expect(mgr.isShared()).toBe(false);
+
+    seedCollaborator(storage, "viewer", [gadgetEdge(OWNER, 2)]);
+    expect(mgr.isShared()).toBe(true);
+    mgr.removeCollaborator(owner, "viewer", []);
+    expect(mgr.isShared()).toBe(false);
+
+    let { linkId } = await mgr.createShareLink({ caller: owner, grant: { gadgetId: 2 } });
+    expect(mgr.isShared()).toBe(true);
+    mgr.revokeShareLink(owner, linkId, []);
+    expect(mgr.isShared()).toBe(false);
+
+    // A link nobody can redeem any more is not a way in.
+    await mgr.createShareLink({ caller: owner, grant: "workspace" });
+    flags.ownerInvitesOnly = true;
+    expect(mgr.isShared()).toBe(false);
   });
 });
 
@@ -1756,6 +1786,43 @@ async function replaySharing(steps: Step[]) {
   }
 }
 
+// While the owner's private data is held, nobody is given "build"; once the owner discloses (the
+// flag drops), the grant passes again.
+describe("ownerPrivateHeld", () => {
+  it("refuses a build invite, lets a gadget invite through, and passes after disclosure", () => {
+    let { flags, mgr } = makeManagerWithFlag();
+    flags.ownerPrivateHeld = true;
+
+    expect(() => mgr.addCollaborator({ caller: owner, profile: profile("a"), grant: "workspace" }))
+        .toThrow();
+    expect(mgr.isCollaborator("a")).toBe(false);
+    mgr.addCollaborator({ caller: owner, profile: profile("a"), grant: { gadgetId: 1 } });
+    expect(mgr.getEffectiveAccess("a")).toEqual(only(1));
+    // Nor can the gadget's recipient be raised to the workspace.
+    expect(() => mgr.addCollaborator({ caller: owner, profile: profile("a"), grant: "workspace" }))
+        .toThrow();
+    expect(mgr.getEffectiveAccess("a")).toEqual(only(1));
+
+    flags.ownerPrivateHeld = false;
+    mgr.addCollaborator({ caller: owner, profile: profile("a"), grant: "workspace" });
+    expect(mgr.getEffectiveAccess("a")).toEqual(BUILD);
+  });
+
+  it("refuses a build link, lets a gadget's through, and passes after disclosure", async () => {
+    let { flags, mgr } = makeManagerWithFlag();
+    flags.ownerPrivateHeld = true;
+
+    await expect(mgr.createShareLink({ caller: owner, grant: "workspace" })).rejects.toThrow();
+    expect(mgr.listShareLinkRecords()).toEqual([]);
+    await mgr.createShareLink({ caller: owner, grant: { gadgetId: 1 } });
+    expect(mgr.listShareLinkRecords()).toHaveLength(1);
+
+    flags.ownerPrivateHeld = false;
+    await mgr.createShareLink({ caller: owner, grant: "workspace" });
+    expect(mgr.listShareLinkRecords()).toHaveLength(2);
+  });
+});
+
 describe("sharing graph property", () => {
   const grant = fc.oneof(
       fc.constant<CollaboratorGrant>("workspace"),
@@ -1863,7 +1930,7 @@ describe("migrateToFrozenGadgetGrants", () => {
       });
     }
     let gadgets = new Set(gadgetIds);
-    let mgr = new SharingManager(storage, OWNER, () => false, id => gadgets.has(id));
+    let mgr = new SharingManager(storage, OWNER, () => false, () => false, id => gadgets.has(id));
     // Only storage, transactions and logging are used by this synchronous migration.
     let host = {
       storage, ctx: {storage: raw}, logger: createWorkshopLogger("test.sharing-migration"),

@@ -14,6 +14,7 @@ import {
   type ActivityView,
 } from './Activity'
 import { formatRelativeTime } from './utils/formatRelativeTime'
+import { canApprove } from './features/approvals/autoApprovalRules'
 import { useActions } from './useActions'
 import { useResolveAction } from './useResolveAction'
 
@@ -23,6 +24,9 @@ interface ActivityNotificationsProps {
   // True once the workspace has read restricted data (WorkspaceMetadata.containsRestrictedData):
   // the approver is the leak check, so each request is shown in full with a notice saying so.
   restricted?: boolean
+  // Whether the viewer owns the workspace (absent: not the owner). Nobody else is offered
+  // Approve on a request that writes the owner's private data; Activity says why.
+  isOwner?: boolean
 }
 
 const PREVIEW_LIMIT = 3
@@ -31,6 +35,7 @@ export default function ActivityNotifications({
   overseer,
   onViewActivity,
   restricted,
+  isOwner,
 }: ActivityNotificationsProps) {
   const [open, setOpen] = useState(false)
   const [processing, setProcessing] = useState<Set<number>>(new Set())
@@ -140,12 +145,14 @@ export default function ActivityNotifications({
                         onClick={() => void resolveAction(action, 'deny')}
                         describedBy={describedBy}
                       />
-                      <ResolveButton
-                        tone="approve"
-                        disabled={isProcessing}
-                        onClick={() => void resolveAction(action, 'approve')}
-                        describedBy={describedBy}
-                      />
+                      {(action.type !== 'action' || canApprove(action, { isOwner })) && (
+                        <ResolveButton
+                          tone="approve"
+                          disabled={isProcessing}
+                          onClick={() => void resolveAction(action, 'approve')}
+                          describedBy={describedBy}
+                        />
+                      )}
                     </div>
                   </div>
                   {fields.length > 0 && restricted && (

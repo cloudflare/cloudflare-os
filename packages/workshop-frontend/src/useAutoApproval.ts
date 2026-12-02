@@ -12,6 +12,11 @@ export interface AutoApprovalEntry {
   enabled: boolean
   /** Keep orphaned rules visible so a standing grant never becomes impossible to revoke. */
   orphaned: boolean
+  /**
+   * The connection is always-available, so the rule is the workspace owner's: it applies in all
+   * of their workspaces and only they can change it (`PreApprovableAction.alwaysAvailable`).
+   */
+  alwaysAvailable: boolean
 }
 
 export function autoApprovalKey(entry: { gatekeeperId: number; actionKind: ActionKind }): string {
@@ -21,7 +26,7 @@ export function autoApprovalKey(entry: { gatekeeperId: number; actionKind: Actio
 export function useAutoApproval(overseer: RpcStub<Overseer> | null) {
   const toasts = useKumoToastManager()
   const [catalog, setCatalog] = useState<PreApprovableAction[]>([])
-  const [rules, setRules] = useState<Array<{ gatekeeperId: number; actionKind: ActionKind }>>([])
+  const [rules, setRules] = useState<Awaited<ReturnType<Overseer['listAutoApprovedActionKinds']>>>([])
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
   const [pending, setPending] = useState<Set<string>>(new Set())
@@ -80,6 +85,7 @@ export function useAutoApproval(overseer: RpcStub<Overseer> | null) {
         actionKind: action.actionKind,
         enabled: action.alreadyEnabled,
         orphaned: false,
+        alwaysAvailable: action.alwaysAvailable === true,
       })
     }
     for (const rule of rules) {
@@ -93,6 +99,9 @@ export function useAutoApproval(overseer: RpcStub<Overseer> | null) {
           actionKind: rule.actionKind,
           enabled: true,
           orphaned: true,
+          // Read off the rule itself: the connection may offer no kind any more, or the catalog
+          // may not have loaded, and a rule only its owner can remove must still say so.
+          alwaysAvailable: rule.alwaysAvailable === true,
         })
       }
     }
@@ -106,7 +115,10 @@ export function useAutoApproval(overseer: RpcStub<Overseer> | null) {
     setCatalog(previous => previous.map(action =>
       autoApprovalKey(action) === key ? { ...action, alreadyEnabled: enabled } : action))
     setRules(previous => enabled
-      ? [...previous, { gatekeeperId: entry.gatekeeperId, actionKind: entry.actionKind }]
+      ? [...previous, {
+        gatekeeperId: entry.gatekeeperId, actionKind: entry.actionKind,
+        ...(entry.alwaysAvailable ? { alwaysAvailable: true as const } : {}),
+      }]
       : previous.filter(rule => autoApprovalKey(rule) !== key))
     try {
       if (enabled) await overseer.setAutoApprovedActionKind(entry.gatekeeperId, entry.actionKind)

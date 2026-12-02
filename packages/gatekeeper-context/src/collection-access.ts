@@ -10,6 +10,12 @@ import type {
 export type CollectionAccess = {
   /** False for an ID no collection was ever initialized under, or one since deleted. */
   exists: boolean;
+  /**
+   * Whether this is an account's Memory (see memory.ts). A guarded collection gives no one,
+   * its owner and admins included, any standing here: it is read and written only through its
+   * own Memory methods. Its `role` is always null.
+   */
+  guarded: boolean;
   visibility: ContextCollectionVisibility;
   /** The account's grant on a private collection; always null on a public one. */
   role: ContextCollectionRole | null;
@@ -22,18 +28,19 @@ export type CollectionAccess = {
 
 /** Whether the account may read every document in the collection. */
 export function canReadCollection(access: CollectionAccess): boolean {
-  if (!access.exists) return false;
+  if (!access.exists || access.guarded) return false;
   if (access.visibility === "public") return true;
   return access.role !== null || access.everyoneCanView;
 }
 
 /**
  * What the account may do. Public collections keep their rule: editable and deletable by admins.
- * Private collection roles retain their permissions even after the last owner disconnects.
+ * Private collection roles retain their permissions even after the last owner disconnects. A
+ * guarded collection permits nothing, so every caller treats it as not found.
  */
 export function collectionPermissions(
     access: CollectionAccess, isAdmin: boolean): ContextCollectionPermissions {
-  if (!access.exists) {
+  if (!access.exists || access.guarded) {
     return { canEdit: false, canShare: false, canManageOwners: false, canDelete: false };
   }
   if (access.visibility === "public") {

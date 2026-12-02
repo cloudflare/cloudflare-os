@@ -1,15 +1,20 @@
 // Per-account management API exposed to the library iframe. Accounts manage the private collections
-// they hold a role on; admins also manage public collections. Everything is sharing-domain scoped.
+// they hold a role on, and their own Memory; admins also manage public collections. Everything is
+// sharing-domain scoped.
 
 import { RpcTarget } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import { asVerifier } from "@gadgets/gatekeeper-kit/observers";
 import type { GatekeeperUserSelectionExchange } from "@gadgets/workshop-shared/gatekeeper";
 import {
+  AGENT_MEMORY_MAX_ENTRIES, AGENT_MEMORY_MAX_ENTRY_LENGTH, AGENT_MEMORY_MAX_KEY_LENGTH,
+  AGENT_MEMORY_MAX_LENGTH,
+} from "@gadgets/workshop-shared/gatekeeper";
+import {
   ContextApi, ContextCollectionContent, ContextCollectionMetadata, ContextCollectionPermissions,
   ContextCollectionRole, ContextCollectionSharing, ContextCollectionVisibility,
   ContextDocument, ContextDocumentSummary, ContextGitTokenCreateResult, ContextGitTokenList,
-  DEFAULT_GIT_BRANCH, EnabledCollectionInfo,
+  ContextMemory, ContextMemoryChange, DEFAULT_GIT_BRANCH, EnabledCollectionInfo,
 } from "./context-types.js";
 import type { ContextCollectionDurableObject } from "./context-collection.js";
 import type { UserLibraryDurableObject } from "./user-library.js";
@@ -18,11 +23,17 @@ import type { ContextVerifierApi } from "./context-observers.js";
 import { canReadCollection, collectionPermissions } from "./collection-access.js";
 import { metadataToSummary } from "./collection-kv.js";
 import { domainName } from "./domain.js";
+import {
+  AccountMemory, assertMemoryKey, assertMemoryText, MEMORY_FULL, MEMORY_OFF, memoryKeyFor,
+  type MemoryChange,
+} from "./memory.js";
 
 const NOT_FOUND = "Collection not found or you don't have access.";
 
 @validateRpc()
 export class ContextApiImpl extends RpcTarget implements ContextApi {
+  readonly #memory: AccountMemory;
+
   constructor(
     private env: Cloudflare.Env,
     private domain: string,
@@ -34,6 +45,7 @@ export class ContextApiImpl extends RpcTarget implements ContextApi {
     private userSelectionExchange: Fetcher<GatekeeperUserSelectionExchange>,
   ) {
     super();
+    this.#memory = new AccountMemory(collections, userLibraries, domain, accountId);
   }
 
   #collection(id: string) {
@@ -303,5 +315,70 @@ export class ContextApiImpl extends RpcTarget implements ContextApi {
   async setContextCollectionEveryoneCanView(
       collectionId: string, everyoneCanView: boolean): Promise<void> {
     await this.#collection(collectionId).setEveryoneCanView(this.accountId, everyoneCanView);
+  }
+
+  // --- Memory ---
+
+  async getMemory(): Promise<ContextMemory> {
+    let { on, entries } = await this.#memory.read();
+    return {
+      on,
+      entries: entries.map(({ key, text, updated, revision }) => ({ key, text, updated, revision })),
+      limits: {
+        entries: AGENT_MEMORY_MAX_ENTRIES,
+        entryLength: AGENT_MEMORY_MAX_ENTRY_LENGTH,
+        totalLength: AGENT_MEMORY_MAX_LENGTH,
+        keyLength: AGENT_MEMORY_MAX_KEY_LENGTH,
+      },
+    };
+  }
+
+  // The owner's own change, so written at once. False if an entry it names changed elsewhere.
+  async #writeMemory(change: MemoryChange): Promise<boolean> {
+    let { outcome } = await this.#memory.write(change);
+    if (outcome === "full") throw new Error(MEMORY_FULL);
+    // Gone: Memory was turned off while this was on its way.
+    if (outcome === "off" || outcome === "gone") throw new Error(MEMORY_OFF);
+    return outcome === "applied";
+  }
+
+  async addMemoryEntry(text: string, key?: string): Promise<ContextMemory> {
+    assertMemoryText(text);
+    if (key === undefined) {
+      let { entries } = await this.#memory.read();
+      key = memoryKeyFor(text, new Set(entries.map(entry => entry.key)));
+    } else {
+      assertMemoryKey(key);
+    }
+    if (!await this.#writeMemory({
+      saves: [{ key, text, expected: { revision: null } }], removes: [],
+    })) {
+      throw new Error("Memory already has an entry with this key.");
+    }
+    return this.getMemory();
+  }
+
+  async updateMemoryEntry(
+      key: string, text: string, revision: string): Promise<ContextMemoryChange> {
+    assertMemoryKey(key);
+    assertMemoryText(text);
+    let applied = await this.#writeMemory({
+      saves: [{ key, text, expected: { revision } }], removes: [],
+    });
+    return { applied, memory: await this.getMemory() };
+  }
+
+  async removeMemoryEntries(
+      entries: { key: string; revision: string }[]): Promise<ContextMemoryChange> {
+    let applied = await this.#writeMemory({
+      saves: [],
+      removes: entries.map(({ key, revision }) => ({ key, expected: { revision } })),
+    });
+    return { applied, memory: await this.getMemory() };
+  }
+
+  async setMemoryOn(on: boolean): Promise<ContextMemory> {
+    await this.#userLib().setMemoryOn(on);
+    return this.getMemory();
   }
 }

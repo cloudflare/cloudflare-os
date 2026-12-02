@@ -69,6 +69,9 @@ async function render(options: {
   groups: PendingChangeGroup[]
   enabledTags?: string[]
   restricted?: boolean
+  /** Whether the viewer owns the workspace; they do unless a test says otherwise. */
+  isOwner?: boolean
+  accountRulesSuspended?: boolean
   ready?: boolean
   bulk?: BulkResolve
   actions?: Partial<PendingChangeActions>
@@ -91,6 +94,8 @@ async function render(options: {
       rules={{
         isEnabled: (_gatekeeperId, tag) => (options.enabledTags ?? []).includes(tag),
         restricted: options.restricted === true,
+        isOwner: options.isOwner ?? true,
+        accountRulesSuspended: options.accountRulesSuspended === true,
       }}
       ready={options.ready ?? true}
       vendorIdByGatekeeper={new Map()}
@@ -300,5 +305,58 @@ describe('PendingChangesTray', () => {
     await render({ groups: [group(many)] })
 
     expect(document.body.textContent).toContain('holding 40 unresolved requests')
+  })
+})
+
+// An always-available connection's rule is its owner's, for all of their workspaces, and a request
+// that writes the owner's private data is theirs to approve: nobody else is offered either control,
+// since the workspace would refuse it.
+describe('PendingChangesTray for someone who is not the owner', () => {
+  const save = (id: number, more: object = {}): PendingChange =>
+    ({ ...request(id, { autoApprovable: true }), alwaysAvailable: true, ...more })
+  const privateSave = (id: number): PendingChange => {
+    const entry = request(id)
+    return { ...entry, description: { ...entry.description, ownerPrivate: true } }
+  }
+  const labelled = (text: string) => buttons().filter(b => b.textContent === text)
+
+  it('offers the rule of an always-available connection to the owner only', async () => {
+    await render({ groups: [group([save(1)])], isOwner: false })
+    await openGroup()
+    expect(labelled('Always approve')).toHaveLength(0)
+    // The request itself is still theirs to decide.
+    expect(labelled('Approve')).toHaveLength(1)
+    act(() => root?.unmount())
+
+    await render({ groups: [group([save(1)])], isOwner: true })
+    await openGroup()
+    expect(labelled('Always approve')).toHaveLength(1)
+  })
+
+  it('offers nobody that rule while the deployment has suspended such rules', async () => {
+    await render({ groups: [group([save(1), request(2, { autoApprovable: true })])],
+      isOwner: true, accountRulesSuspended: true })
+    await openGroup()
+
+    // Only the ordinary connection's request keeps the offer.
+    expect(labelled('Always approve')).toHaveLength(1)
+  })
+
+  it('offers only the owner Approve on a request that writes their private data', async () => {
+    const { calls } = await render({ groups: [group([privateSave(1), request(2)])], isOwner: false })
+    await openGroup()
+
+    expect(labelled('Approve')).toHaveLength(1)
+    expect(labelled('Deny')).toHaveLength(2)
+    await click(labelled('Approve')[0])
+    expect(calls).toEqual(['approve:2'])
+    // Applying the group together would stop at the request they cannot approve.
+    expect(button('Apply all 2')).toBeUndefined()
+    act(() => root?.unmount())
+
+    await render({ groups: [group([privateSave(1), request(2)])], isOwner: true })
+    await openGroup()
+    expect(labelled('Approve')).toHaveLength(2)
+    expect(buttons().some(b => b.textContent === 'Apply all 2')).toBe(true)
   })
 })

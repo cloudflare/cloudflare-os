@@ -69,12 +69,13 @@ import {
 import { extractDescription } from "../src/description-extractors";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { MemoryPage } from "./memory/MemoryPage";
 import { COLLECTION_ROLE_LABELS } from "./skills/collectionRole";
 import { ShareCollectionDialog } from "./skills/ShareCollectionDialog";
 import { SkillsNavigatorPage } from "./skills/SkillsNavigatorPage";
 import { fileToBase64, readUploadFile } from "./uploadFiles";
 import { reportIssue } from "./error-reporting";
-import { contextPath, parseContextPath } from "./navigation";
+import { MEMORY_PATH, contextPath, parseContextPath } from "./navigation";
 
 function baseName(path: string): string {
   const i = path.lastIndexOf("/");
@@ -462,6 +463,10 @@ export default function ContextLibraryPage() {
     );
   }
 
+  if (view.kind === "memory") {
+    return <MemoryPage onBack={() => go(null, null)} />;
+  }
+
   if (view.kind === "collection") {
     const { collectionId } = view;
     return (
@@ -481,6 +486,10 @@ export default function ContextLibraryPage() {
     <SkillsNavigatorPage
       onSelectSkill={(collectionId, manifestPath) => go(collectionId, manifestPath)}
       onOpenCollection={(collectionId) => go(collectionId, null)}
+      onOpenMemory={() => {
+        navigate(MEMORY_PATH)
+          .catch((error: unknown) => reportIssue("context.navigate", error));
+      }}
     />
   );
 }

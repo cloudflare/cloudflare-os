@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contextPath, parseContextPath } from "./navigation";
+import { MEMORY_PATH, contextPath, parseContextPath } from "./navigation";
 
 describe("Context app paths", () => {
   it.each([
@@ -19,6 +19,12 @@ describe("Context app paths", () => {
     const collectionId = "collectionId" in view ? view.collectionId : null;
     const documentPath = "documentPath" in view ? view.documentPath : null;
     expect(contextPath(collectionId, documentPath)).toBe(path);
+  });
+
+  it("addresses the Memory page, and nothing below it", () => {
+    expect(parseContextPath(MEMORY_PATH)).toEqual({ kind: "memory" });
+    expect(parseContextPath(`${MEMORY_PATH}/units`)).toEqual({ kind: "invalid" });
+    expect(parseContextPath(`${MEMORY_PATH}/`)).toEqual({ kind: "invalid" });
   });
 
   it.each([

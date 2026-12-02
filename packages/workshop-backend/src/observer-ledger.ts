@@ -205,12 +205,13 @@ export class ObserverLedger {
    * newly published observers, or changed account choices), checks the whole audience again.
    * Calls `commit` synchronously with the validated IDs at the final decision, so no admission
    * can publish between the audience check and the audit write; resolving a promise first would
-   * let one publish before the caller writes the requirement. The callback must not await.
+   * let one publish before the caller writes the requirement. The callback must not await. It
+   * returns the ID of the record it wrote, which this returns.
    */
   async authorizeObservation(
       gatekeeperId: WorkpieceId, description: ObservationDescription,
       caller: GatekeeperCaller, executionId: string | undefined,
-      commit: (subresources: string[] | undefined) => undefined): Promise<void> {
+      commit: (subresources: string[] | undefined) => number): Promise<number> {
     this.#assertUsable(gatekeeperId);
     if (description.subresources === undefined || this.host.creationPending(gatekeeperId)) {
       return commit(undefined);
