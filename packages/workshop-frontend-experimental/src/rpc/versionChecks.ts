@@ -38,7 +38,10 @@ export const fetchAppBuilds = async (): Promise<{ own?: string; latest?: string 
   const { assets } = await fetchVersions()
   if (assets !== undefined) return { own: import.meta.env.ASSETS_BUILD_ID, latest: assets }
   try {
-    const response = await fetch('/', { cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+    // As a page load asks: the backend sends the new UI's page only to a request accepting HTML.
+    const response = await fetch('/', {
+      cache: 'no-store', headers: { Accept: 'text/html' }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    })
     if (!response.ok) return {}
     const page = new DOMParser().parseFromString(await response.text(), 'text/html')
     return { own: entryScriptOf(document), latest: entryScriptOf(page) }
