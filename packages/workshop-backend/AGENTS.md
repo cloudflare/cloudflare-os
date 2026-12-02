@@ -95,8 +95,13 @@ and the person has written `MEMORY_CAPTURE_EVERY_USER_MESSAGES` messages since
   shown it, whoever asked for it and whatever became of it.
 - It drops any item whose quote is not in the messages (`parseMemoryCapture`) and calls
   `proposeAgentMemory`, which only adds: the gatekeeper drops a proposal under a key the memory
-  holds or has a save waiting for. The prompt shows the array it wants: told only the field
-  names, Llama 3.3 70B left the values unquoted (2026-12-01).
+  holds or has a save waiting for.
+- What a pass proposes always asks the owner. `MemoryCaptureQueue` submits the gatekeeper's
+  action as not `autoApprovable`, so no rule of the owner's applies it. A small model drew it
+  from messages that can hold pasted text, and an entry is loaded into every later chat.
+- The prompt's wording is measured on Llama 3.3 70B (see `formatMemoryCapturePrompt` and
+  `plans/memory.md`). Measure a change to it the same way before it lands: one wording that
+  read well proposed a pasted instruction in 7 runs of 10.
 - Unlike title generation, its request uses the turn's gateway routing and is added to the
   chat's prompt tokens and cost.
 - `through` stays where it was, so a later pass reads the messages again, when the model

@@ -17462,9 +17462,13 @@ class MemoryCaptureQueue extends ApprovalQueueImpl {
         await this.impl.authorizeObservation(this.gatekeeperId, description, this.caller));
   }
 
+  // What a pass proposes always asks its owner, whatever rule they have for the gatekeeper's
+  // saves. A small model drew it from messages that can hold text the person pasted, and what
+  // it saves is loaded into every later chat. One wording of the prompt had Llama 3.3 70B
+  // propose an instruction from a pasted page in 7 runs of 10 (2026-12-02).
   override async submitAction(action: number, description: ActionDescription): Promise<void> {
-    this.recordIds.push(
-        await this.impl.submitAction(this.gatekeeperId, action, description, this.caller));
+    this.recordIds.push(await this.impl.submitAction(
+        this.gatekeeperId, action, {...description, autoApprovable: false}, this.caller));
   }
 }
 

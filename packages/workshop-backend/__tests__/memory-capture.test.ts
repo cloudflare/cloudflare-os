@@ -40,9 +40,10 @@ const TURN_MODEL = {
   config: {provider: "anthropic" as const, model: "turn-model", apiToken: "test-key", apiUrl: PROVIDER},
 };
 const DOG: AgentMemoryEntry = {key: "dog", text: "Their dog is called Rex.", updated: new Date(0)};
+// As the Context gatekeeper describes a save: one a rule of its owner's may apply.
 const SAVE: ActionDescription = {
   title: "Save to Memory", description: "Saves what the test proposed.", ownerPrivate: true,
-  descriptionIsComplete: true, implementsRevert: false, autoApprovable: false,
+  descriptionIsComplete: true, implementsRevert: false, autoApprovable: true,
   actionKind: {tag: "memory.save", label: "Save to Memory"},
 };
 const READ: ObservationDescription = {
@@ -176,9 +177,10 @@ describe("automatic capture", () => {
       expect(prompts[0]).not.toContain(other);
     }
     expect(account.proposed).toEqual([[item("diet", "I am vegetarian."), item("city", "I live in Lisbon.")]]);
+    // A proposal waits for the owner whatever rule they have: no rule may apply it.
     expect(actionRows(impl)).toMatchObject([
       {type: "action", state: "pending", caller: {from: "agent", chatId: CHAT},
-       description: {ownerPrivate: true}}]);
+       description: {ownerPrivate: true, autoApprovable: false}}]);
     // The request is counted with the turn's own.
     expect(impl.getChatMetaOrThrow(CHAT).promptTokens).toBe(counted + CAPTURE_INPUT_TOKENS);
 
