@@ -14,7 +14,7 @@
     "import:bundled-blueprint": "node scripts/import-bundled-blueprint.ts"
   },
   "dependencies": {
-    "@cloudflare/puppeteer": "^1.4.0",
+    "@cloudflare/puppeteer": "^2.0.1",
     "@earendil-works/pi-agent-core": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
     "@gadgets/error-reporting": "workspace:*",
@@ -26,10 +26,10 @@
     "capnweb-validate": "catalog:",
     "diff": "catalog:",
     "diff3": "0.0.3",
-    "entities": "^8.1.0",
+    "entities": "^9.0.0",
     "es-module-lexer": "3.0.4",
-    "jose": "^6.2.16",
-    "typebox": "1.4.6",
+    "jose": "^6.2.18",
+    "typebox": "1.4.7",
     "yjs": "^13.6.33",
     "zod": "catalog:"
   },
@@ -37,7 +37,7 @@
     "@cloudflare/vitest-plugin": "catalog:",
     "@gadgets/bundled-blueprints": "workspace:*",
     "@gadgets/scripts": "workspace:*",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "esbuild": "^0.28.2",
     "fast-check": "catalog:",
     "miniflare": "catalog:",

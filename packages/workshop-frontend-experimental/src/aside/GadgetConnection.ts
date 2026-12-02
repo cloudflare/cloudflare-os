@@ -1,0 +1,554 @@
+import { RpcTarget, newMessagePortRpcSession, type RpcStub } from 'capnweb'
+import {
+  getAccessConfirmationErrorCode,
+  getOpenWorkspaceErrorCode,
+  getSnapshotSharingErrorCode,
+  OPEN_WORKSPACE_ERROR_CODES,
+  SNAPSHOT_SHARING_ERROR_CODES,
+  type AiChatAuthorInfo,
+  type AiChatMetadata,
+  type AiChatSubscriber,
+  type ConsoleLogEvent,
+  type GadgetUpstream,
+  type Overseer,
+  type PresenceParticipant,
+  type PresenceSubscriber,
+  type UiBundle,
+  type WorkpieceSummary,
+  type WorkpiecesSubscriber,
+} from '@gadgets/workshop-shared/api'
+import type { CodeChange } from '@gadgets/workshop-shared/code-change'
+import { GadgetFrameRoot, HANDSHAKE_MESSAGE, WorkshopGadgetHost, gadgetPage, logLocation } from './gadgetSandbox'
+
+/** A gadget's UI, as far as it has got. */
+export type GadgetUi =
+  | { status: 'loading' }
+  /**
+   * The page to show it in a frame. `load` is different each time it is loaded, for a frame that
+   * is made again with it: its page starts over, and connects again.
+   */
+  | { status: 'ready'; page: string; load: number }
+  /** The gadget has no UI: it is new, or an agent with no code. */
+  | { status: 'none' }
+  /**
+   * Shared with the user, it reads what is kept at other services, and their access to that was
+   * not confirmed (`ACCESS_CONFIRMATION_ERROR_CODES`): asking them again can put it right.
+   */
+  | { status: 'unconfirmed' }
+  /**
+   * It could not be loaded, and why: `refused` where its workspace does not let the viewer in, and
+   * `gone` where there is no such workspace, as one that was deleted.
+   */
+  | { status: 'failed'; message: string; reason?: 'refused' | 'gone' }
+
+export type GadgetSnapshot = {
+  ui: GadgetUi
+  /** Who else has the gadget's workspace open, each once. */
+  people: AiChatAuthorInfo[]
+  /** The gadget's title as it is now, once the workspace has said. */
+  title?: string
+  /** The commit its code was last kept in (its head), once the workspace has said: none before it has any. */
+  commitId?: string
+  /** The template it follows, and how much of it it has taken, where the workspace says (to whoever builds there). */
+  upstream?: GadgetUpstream
+  /**
+   * It is a static snapshot, as the viewer may only view it (`mayBeViewOnly`), taken at
+   * `refreshedAt` once the workspace has said.
+   */
+  viewOnly?: { refreshedAt?: Date }
+}
+
+/** A stub, which says when what it reaches can no longer be reached, such as when it restarted. */
+type Breakable = { onRpcBroken(callback: (error: unknown) => void): void }
+
+/** The part of a gadget the pane uses, and the lease that must be disposed. */
+export type GadgetHandle = {
+  getUiBundle(chatId?: number): Promise<UiBundle | null>
+  /**
+   * Its server side, for its page to call. Used before it resolves, as Cap'n Web's promises can
+   * be, so the result is a stub too.
+   */
+  connectToGadget(chatId?: number): Promise<Disposable & Breakable> & Disposable & Breakable
+} & Disposable & Breakable
+
+/** A static snapshot of a gadget, which can be taken again. */
+export type GadgetSnapshotHandle = GadgetHandle & {
+  getRefreshedAt(): Promise<Date>
+  /** Takes it again, as it is now, and says when. Its page's connection goes with the old copy. */
+  refresh(): Promise<Date>
+}
+
+/** The part of a workspace's Overseer the pane uses, and the lease that must be disposed. */
+export type GadgetOverseer = {
+  getGadget(id: number): GadgetHandle
+  /** A static snapshot of the gadget, for whoever may only view it (`isViewOnly`). */
+  getGadgetSnapshot(id: number): GadgetSnapshotHandle
+  isViewOnly(id: number): Promise<boolean>
+  subscribeToPresence(subscriber: Parameters<RpcStub<Overseer>['subscribeToPresence']>[0]): Promise<Disposable>
+  subscribeToChat(subscriber: Parameters<RpcStub<Overseer>['subscribeToChat']>[0]): Promise<Disposable>
+  subscribeToWorkpieces(subscriber: Parameters<RpcStub<Overseer>['subscribeToWorkpieces']>[0]): Promise<Disposable>
+} & Disposable & Breakable
+
+export type GadgetConnectionOptions = {
+  /** Shows the gadget with the changes proposed in this chat. */
+  chatId?: number
+  /** What is shown is a snapshot of the gadget, which its page is told (`gadgetPage`). */
+  renderMode?: 'snapshot'
+  /**
+   * Whether the viewer may be someone the gadget was shared with to view only, read each time it
+   * is opened: the workspace is then asked first (`isViewOnly`), and a gadget they may only view is
+   * opened as a static snapshot (`getGadgetSnapshot`), told so as with `renderMode`, without the
+   * chat's changes. Any other is opened live, verifying them as it always does: a live open that
+   * fails is never taken back to a snapshot. Left out, it is opened live without asking.
+   */
+  mayBeViewOnly?: () => boolean
+  /** The signed-in user, who is not among the `people`. */
+  viewerId?: string
+  /** Escape was pressed in the gadget's page, which keeps its keys from the app. */
+  onEscape?: () => void
+  /** The pointer moved over the gadget's page, to `y` pixels below its top, which the app does not hear of otherwise. */
+  onPointerAt?: (y: number) => void
+  /**
+   * Something the gadget's page logged, or an error it did not catch, with where it happened at
+   * the end of what it says.
+   */
+  onConsoleLog?: (log: ConsoleLogEvent) => void
+  /**
+   * Shows the chat of an agent the gadget started, named by its token (`GadgetHost`). Without it,
+   * the page's asking does nothing. `signal` aborts once the page's connection has gone.
+   */
+  onOpenAgentChat?: (chatToken: string, signal: AbortSignal) => Promise<void>
+  /**
+   * The app's connection to the backend, which may be `down` while it is made again. Meanwhile
+   * what is shown stays as it is, and `reconnect()` follows once it is back.
+   */
+  connection?: { readonly down: boolean }
+  /**
+   * Whether loading it waits on the viewer, as while they are asked to confirm their access to it:
+   * meanwhile it takes as long as it takes, rather than timing out.
+   */
+  waitsOnViewer?: () => boolean
+}
+
+// Not a latency budget: past this, the reply is taken to be never coming, and a retry is offered.
+const UI_TIMEOUT = 20_000
+// The agent edits a file at a time, often several in a row: the gadget is loaded again once they
+// have stopped coming for this long, not for each.
+const REFRESH_DELAY = 300
+const LOADING: GadgetUi = { status: 'loading' }
+// After the gadget was lost, it is connected to again at once, then after these, doubling.
+const RETRY_DELAY = { first: 1000, most: 10_000 }
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** What the server calls as people open and leave the workspace. A class, for a single stub. */
+class PresenceListener extends RpcTarget implements PresenceSubscriber {
+  constructor(private readonly changed: (participants: Map<string, PresenceParticipant>) => void) {
+    super()
+  }
+
+  #participants = new Map<string, PresenceParticipant>()
+
+  init(participants: PresenceParticipant[]) {
+    this.#participants = new Map(participants.map((participant) => [participant.key, participant]))
+    this.changed(this.#participants)
+  }
+
+  add(participant: PresenceParticipant) {
+    this.#participants.set(participant.key, participant)
+    this.changed(this.#participants)
+  }
+
+  remove(key: string) {
+    this.#participants.delete(key)
+    this.changed(this.#participants)
+  }
+}
+
+/**
+ * What the server calls with chat activity, of which only what changes the gadget's code in the
+ * chat it is shown with is of interest: a change to one of its files, and the chat's changes
+ * being accepted, reverted or discarded, which starts the chat's stream of changes over.
+ */
+class ChangeListener extends RpcTarget implements AiChatSubscriber {
+  constructor(
+    private readonly chatId: number,
+    private readonly gadgetId: number,
+    private readonly changed: () => void,
+  ) {
+    super()
+  }
+
+  #generation: number | undefined
+
+  metadata(chat: AiChatMetadata) {
+    if (chat.id !== this.chatId) return
+    const generation = chat.codeBase?.generation ?? 0
+    if (this.#generation !== undefined && generation !== this.#generation) this.changed()
+    this.#generation = generation
+  }
+
+  changeApplied(chatId: number, _generation: number, _revision: number, _author: AiChatAuthorInfo, change: CodeChange) {
+    if (chatId === this.chatId && Object.hasOwn(change, this.gadgetId)) this.changed()
+  }
+
+  streamGeneration() {}
+  message() {}
+  stream() {}
+  deleted() {}
+}
+
+/** What the server calls as the workspace's workpieces change: here, the gadget's head moving, and its title. */
+class HeadListener extends RpcTarget implements WorkpiecesSubscriber {
+  constructor(
+    private readonly gadgetId: number,
+    private readonly changed: () => void,
+    private readonly summarized: (summary: { title: string; commitId?: string; upstream?: GadgetUpstream }) => void,
+  ) {
+    super()
+  }
+
+  #head: { commitId?: string } | undefined
+
+  entry(summary: WorkpieceSummary) {
+    if (summary.id !== this.gadgetId || summary.type !== 'gadget') return
+    this.summarized({ title: summary.title, commitId: summary.commitId, upstream: summary.upstream })
+    // Its other changes, such as a new title, leave the code as it was.
+    if (this.#head && summary.commitId !== this.#head.commitId) this.changed()
+    this.#head = { commitId: summary.commitId }
+  }
+
+  removed() {}
+  ready() {}
+}
+
+/**
+ * One gadget's UI, live: its code, loaded into a page for a sandboxed frame, and the page
+ * connected to the gadget's server side once it asks. When its code changes, in the chat it is
+ * shown with or by its head moving, it is loaded again, and the new page takes the old one's place
+ * once it is there. Someone it was shared with to view only is shown a static snapshot of it
+ * instead (`mayBeViewOnly`). Observable through `subscribe`/`getSnapshot` (for `useSyncExternalStore`).
+ */
+export class GadgetConnection {
+  #listeners = new Set<() => void>()
+  #snapshot: GadgetSnapshot = { ui: LOADING, people: [] }
+  #run = 0
+  #loads = 0
+  #overseer: GadgetOverseer | undefined
+  #gadget: GadgetHandle | undefined
+  // The gadget open, where it is a static snapshot of it (`mayBeViewOnly`), which is mainline
+  // only: the chat's changes are not in it.
+  #snapshotHandle: GadgetSnapshotHandle | undefined
+  #subscriptions: Promise<Disposable>[] = []
+  #refresh: ReturnType<typeof setTimeout> | undefined
+  // The page's connection to the gadget's server side, and which handshake made it: one that is
+  // overtaken by another, or by a reload, is let go as soon as it is made.
+  #handshakes = 0
+  #link: { session: Disposable; server: Disposable; gone: AbortController } | undefined
+  // The modules of the page shown, by the data: URL each is loaded from, to name where a log came from.
+  #pathsByUrl: ReadonlyMap<string, string> = new Map()
+  #frame: () => Window | null | undefined = () => undefined
+  #started = false
+  // Between attempts to connect again after the gadget was lost: how long the next waits.
+  #retryDelay = 0
+  #retry: ReturnType<typeof setTimeout> | undefined
+
+  /** `open` connects to the gadget's workspace; the connection disposes what it returns. */
+  constructor(
+    private readonly open: () => GadgetOverseer,
+    private readonly workpieceId: number,
+    private readonly options: GadgetConnectionOptions = {},
+  ) {}
+
+  subscribe = (listener: () => void) => {
+    this.#listeners.add(listener)
+    return () => {
+      this.#listeners.delete(listener)
+    }
+  }
+
+  getSnapshot = () => this.#snapshot
+
+  /**
+   * Says which window the page is showing in. Only that one is listened to: anything can post to
+   * this window.
+   */
+  showIn = (frame: () => Window | null | undefined) => {
+    this.#frame = frame
+  }
+
+  start() {
+    this.#started = true
+    window.addEventListener('message', this.#received)
+    this.#open(++this.#run, false)
+  }
+
+  stop() {
+    this.#run++
+    this.#started = false
+    this.#retryDelay = 0
+    clearTimeout(this.#retry)
+    window.removeEventListener('message', this.#received)
+    this.#release()
+  }
+
+  /**
+   * Connects to the gadget again, such as over a new connection to the backend, and loads its UI
+   * again. The page shown stays until the new one takes its place. Nothing, when not started.
+   */
+  reconnect() {
+    if (!this.#started) return
+    this.#retryDelay = 0
+    this.#reconnect(0)
+  }
+
+  #reconnect(delay: number) {
+    const run = ++this.#run
+    clearTimeout(this.#retry)
+    // The page's connection went with the old one, so the page is only kept to be looked at.
+    const quietly = this.#snapshot.ui.status === 'ready'
+    this.#release()
+    if (delay === 0) return this.#open(run, quietly)
+    this.#retry = setTimeout(() => {
+      if (run === this.#run) this.#open(run, quietly)
+    }, delay)
+  }
+
+  /**
+   * Run `run` lost the gadget, such as when its workspace restarted, and with it the page's
+   * calls. A page that is shown is loaded again quietly, again and again with growing waits until
+   * one loads; anything else is left to the load, which says why it failed.
+   */
+  #lost(run: number) {
+    if (run !== this.#run || this.#snapshot.ui.status !== 'ready' || this.options.connection?.down) return
+    const delay = this.#retryDelay
+    this.#retryDelay = Math.min(delay ? delay * 2 : RETRY_DELAY.first, RETRY_DELAY.most)
+    this.#reconnect(delay)
+  }
+
+  /** Loads the UI again, and starts its page over. */
+  reload = () => {
+    clearTimeout(this.#refresh)
+    if (this.#gadget) void this.#load(this.#run)
+  }
+
+  /**
+   * Takes the snapshot shown again, as it is now, and starts its page over on the new copy, as the
+   * old one's connection went with it. Nothing for a gadget shown live. Rejects with why.
+   */
+  refreshSnapshot = async () => {
+    const snapshot = this.#snapshotHandle
+    const run = this.#run
+    if (!snapshot) return
+    const refreshedAt = await snapshot.refresh()
+    if (run !== this.#run) return
+    this.#publish({ viewOnly: { refreshedAt } })
+    this.reload()
+  }
+
+  #open(run: number, quietly: boolean) {
+    const overseer = (this.#overseer = this.open())
+    const changed = () => {
+      if (run !== this.#run) return
+      clearTimeout(this.#refresh)
+      this.#refresh = setTimeout(() => void this.#load(run, true), REFRESH_DELAY)
+    }
+    const { chatId } = this.options
+    // Before the code is loaded, so that no change can come between.
+    this.#subscriptions = [
+      overseer.subscribeToWorkpieces(new HeadListener(this.workpieceId, changed, ({ title, commitId, upstream }) => {
+        const was = this.#snapshot
+        const moved = upstream?.blueprintId !== was.upstream?.blueprintId || upstream?.commitId !== was.upstream?.commitId
+        if (run === this.#run && (title !== was.title || commitId !== was.commitId || moved)) this.#publish({ title, commitId, upstream })
+      })),
+      ...(chatId === undefined ? [] : [overseer.subscribeToChat(new ChangeListener(chatId, this.workpieceId, changed))]),
+      overseer.subscribeToPresence(
+        new PresenceListener((participants) => {
+          if (run === this.#run) this.#seen(participants)
+        }),
+      ),
+    ]
+    // Each is extra: the gadget shows without them.
+    for (const subscription of this.#subscriptions) subscription.catch(() => {})
+    if (this.options.mayBeViewOnly?.()) {
+      // Asked on every open, as a share can change between one and the next. A gadget the viewer
+      // holds live is opened live alone: there is no taking it back to a snapshot if that fails.
+      if (!quietly) {
+        this.#unlink()
+        this.#publish({ ui: LOADING })
+      }
+      overseer.isViewOnly(this.workpieceId).then(
+        (viewOnly) => {
+          if (run !== this.#run) return
+          if (viewOnly) {
+            const snapshot = overseer.getGadgetSnapshot(this.workpieceId)
+            this.#opened(run, snapshot, quietly, snapshot)
+          } else {
+            this.#opened(run, overseer.getGadget(this.workpieceId), quietly)
+          }
+        },
+        (error: unknown) => {
+          if (run !== this.#run || this.options.connection?.down) return
+          this.#unlink()
+          this.#failed(error)
+        },
+      )
+    } else {
+      this.#opened(run, overseer.getGadget(this.workpieceId), quietly)
+    }
+    // Last, as it can be called at once, for a workspace that cannot be reached.
+    overseer.onRpcBroken(() => this.#lost(run))
+  }
+
+  /** Run `run` has the gadget, live or, as `snapshot`, a static snapshot of it: its UI is loaded. */
+  #opened(run: number, gadget: GadgetHandle, quietly: boolean, snapshot?: GadgetSnapshotHandle) {
+    this.#gadget = gadget
+    this.#snapshotHandle = snapshot
+    if (snapshot) {
+      // When it was taken is extra: it shows without it.
+      this.#publish({ viewOnly: { refreshedAt: this.#snapshot.viewOnly?.refreshedAt } })
+      snapshot.getRefreshedAt().then((refreshedAt) => {
+        if (run === this.#run) this.#publish({ viewOnly: { refreshedAt } })
+      }, () => {})
+    } else if (this.#snapshot.viewOnly) {
+      this.#publish({ viewOnly: undefined })
+    }
+    void this.#load(run, quietly)
+    // After, as it can be called at once, for a gadget that cannot be reached.
+    gadget.onRpcBroken(() => this.#lost(run))
+  }
+
+  #release() {
+    clearTimeout(this.#refresh)
+    this.#unlink()
+    for (const subscription of this.#subscriptions.splice(0)) {
+      void subscription.then(
+        (lease) => lease[Symbol.dispose](),
+        () => {},
+      )
+    }
+    this.#gadget?.[Symbol.dispose]()
+    this.#overseer?.[Symbol.dispose]()
+    this.#gadget = this.#overseer = this.#snapshotHandle = undefined
+  }
+
+  #publish(snapshot: Partial<GadgetSnapshot>) {
+    this.#snapshot = { ...this.#snapshot, ...snapshot }
+    for (const listener of this.#listeners) listener()
+  }
+
+  #seen(participants: Map<string, PresenceParticipant>) {
+    const people = new Map<string, AiChatAuthorInfo>()
+    for (const { user } of participants.values()) if (user.id !== this.options.viewerId) people.set(user.id, user)
+    const before = this.#snapshot.people
+    if (before.length === people.size && before.every(({ id }) => people.has(id))) return
+    this.#publish({ people: [...people.values()] })
+  }
+
+  /**
+   * Loads the UI into a new page. `quietly`, for code that changed, the page shown stays until the
+   * new one is there, connected as it was: the new page's handshake lets that connection go.
+   */
+  async #load(run: number, quietly = false) {
+    const load = ++this.#loads
+    const current = () => run === this.#run && load === this.#loads
+    if (!quietly) {
+      this.#unlink()
+      this.#publish({ ui: LOADING })
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const bundle = await Promise.race([
+        this.#gadget!.getUiBundle(this.#snapshotHandle ? undefined : this.options.chatId),
+        new Promise<never>((_, reject) => {
+          const expire = () => {
+            if (this.options.waitsOnViewer?.()) timer = setTimeout(expire, UI_TIMEOUT)
+            else reject(new Error('Timed out loading this view.'))
+          }
+          timer = setTimeout(expire, UI_TIMEOUT)
+        }),
+      ])
+      if (!current()) return
+      this.#retryDelay = 0
+      if (!bundle) this.#unlink()
+      const page = bundle && gadgetPage(bundle, this.options.renderMode ?? (this.#snapshotHandle ? 'snapshot' : undefined))
+      if (page) this.#pathsByUrl = page.pathsByUrl
+      this.#publish({ ui: page ? { status: 'ready', page: page.html, load } : { status: 'none' } })
+    } catch (error) {
+      // Still loading, or showing what it did, until the connection is back.
+      if (!current() || this.options.connection?.down) return
+      this.#unlink()
+      this.#failed(error)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Says why the gadget could not be opened or its UI loaded. */
+  #failed(error: unknown) {
+    if (getAccessConfirmationErrorCode(error)) {
+      this.#publish({ ui: { status: 'unconfirmed' } })
+      return
+    }
+    if (getSnapshotSharingErrorCode(error) === SNAPSHOT_SHARING_ERROR_CODES.disabled) {
+      this.#publish({ ui: { status: 'failed', message: 'Viewing gadget snapshots is turned off on this deployment.' } })
+      return
+    }
+    const code = getOpenWorkspaceErrorCode(error)
+    const reason = code === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied ? 'refused' : code === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound ? 'gone' : undefined
+    this.#publish({ ui: { status: 'failed', message: messageOf(error), ...(reason ? { reason } : {}) } })
+  }
+
+  #received = (event: MessageEvent) => {
+    // The frame has no origin, which reads as "null". It cannot browse away, but just in case.
+    if (!event.source || event.source !== this.#frame() || event.origin !== 'null') return
+    if (event.data === HANDSHAKE_MESSAGE && event.ports[0]) this.#connect(event.ports[0])
+  }
+
+  #connect(port: MessagePort) {
+    this.#unlink()
+    const handshake = this.#handshakes
+    const run = this.#run
+    // Not waited for: the page's first calls are pipelined on it, so that they go as soon as the
+    // page makes them rather than a round trip later.
+    const server = this.#gadget!.connectToGadget(this.#snapshotHandle ? undefined : this.options.chatId)
+    let connected = false
+    server.then(
+      () => {
+        connected = true
+      },
+      (error: unknown) => {
+        if (handshake !== this.#handshakes) return
+        this.#unlink()
+        port.close()
+        this.#publish({ ui: { status: 'failed', message: `Couldn’t connect to the gadget: ${messageOf(error)}` } })
+      },
+    )
+    const gone = new AbortController()
+    const host = new WorkshopGadgetHost(async (chatToken) => {
+      await this.options.onOpenAgentChat?.(chatToken, gone.signal)
+    })
+    const root = new GadgetFrameRoot(server, host, {
+      reportConsole: (level, message, at) => {
+        const where = logLocation(at, this.#pathsByUrl)
+        this.options.onConsoleLog?.({ timestamp: new Date(), level, message: where ? [...message, `at ${where}`] : message })
+      },
+      escape: () => this.options.onEscape?.(),
+      pointerAt: (y) => this.options.onPointerAt?.(y),
+    })
+    this.#link = { server, session: newMessagePortRpcSession(port, root), gone }
+    // The page's calls go to the gadget's server side, which can go without the rest. One that
+    // never connected says so instead.
+    server.onRpcBroken(() => {
+      if (connected && this.#link?.server === server) this.#lost(run)
+    })
+  }
+
+  #unlink() {
+    this.#handshakes++
+    this.#link?.gone.abort(new Error('The gadget’s page was replaced.'))
+    this.#link?.session[Symbol.dispose]()
+    this.#link?.server[Symbol.dispose]()
+    this.#link = undefined
+  }
+}

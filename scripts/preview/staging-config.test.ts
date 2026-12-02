@@ -204,6 +204,31 @@ test("a reserved prefix shrinks the slug budget rather than overflowing it", () 
   assert.equal(slugifyPreviewName("feature/foo", { reserve: 9 }), "feature-foo");
 });
 
+test("the backend binds the configured account's Flagship app, and none without one", () => {
+  const packages = readDeployablePackages(PACKAGES_DIR);
+  const build = (flagshipAppId?: string) => buildPreviewConfigs({
+    previewName: PREVIEW_NAME,
+    packages,
+    accountId: ACCOUNT_ID,
+    workersDevHost: WORKERS_DEV_HOST,
+    flagshipAppId,
+  }).get("workshop-backend")!;
+
+  const bound = build("app-in-target-account");
+  const binding = [{ binding: "FLAGS", app_id: "app-in-target-account" }];
+  assert.deepEqual(bound.flagship, binding);
+  assert.deepEqual(bound.previews?.flagship, binding);
+
+  const unbound = build();
+  assert.equal(unbound.flagship, undefined);
+  assert.equal(unbound.previews && "flagship" in unbound.previews, false);
+
+  assert.equal(resolveTarget({ accountId: "abc", workersDevHost: "x.workers.dev",
+    flagshipAppId: "app" }).flagshipAppId, "app");
+  assert.equal(resolveTarget({ accountId: "abc", workersDevHost: "x.workers.dev",
+    flagshipAppId: "" }).flagshipAppId, undefined);
+});
+
 test("every deployable package gets a preview config, on the configured account", () => {
   const { packages, configs } = buildAll();
 
@@ -587,7 +612,7 @@ test("the target account has no default, in either direction", () => {
   // failing, and the two have to move together: BASE_URL comes from the host, the workers from
   // the account.
   assert.deepEqual(
-      resolveTarget({ accountId: "abc", workersDevHost: "x.workers.dev" }),
+      resolveTarget({ accountId: "abc", workersDevHost: "x.workers.dev", flagshipAppId: "" }),
       { accountId: "abc", workersDevHost: "x.workers.dev" });
   assert.throws(() => resolveTarget({ accountId: "", workersDevHost: "" }),
       /CLOUDFLARE_ACCOUNT_ID and PREVIEW_WORKERS_DEV_HOST/);

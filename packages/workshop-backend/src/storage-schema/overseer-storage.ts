@@ -483,7 +483,8 @@ export type GatekeeperCaller = {
    * ActionRecords persisted before multi-gadget support have no gadgetId. `defaultGadgetId`
    * should be assumed when `gadgetId` is absent -- except by observer tracking, which refuses
    * such a caller (see observerContextOf): the default gadget can change, and attribution must
-   * not.
+   * not. May name a connection instead, which is drawing itself as a gadget (see
+   * GatekeeperClient.connectToGadget()).
    */
   gadgetId?: WorkpieceId;
 } | {
@@ -1163,9 +1164,9 @@ export type ShareLinkRecord = {
   mode?: "view";
 
   /**
-   * Set on its creator's default link for what it grants (see Overseer.createShareLink). Each
-   * creator has at most one non-revoked default link per grant; links created before default
-   * links existed have none.
+   * Set on its creator's default link for its target, a gadget or the workspace (see
+   * Overseer.createShareLink). Each creator has at most one non-revoked default link per target;
+   * links created before default links existed have none.
    */
   default?: true;
 

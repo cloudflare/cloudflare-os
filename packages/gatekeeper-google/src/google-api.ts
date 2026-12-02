@@ -2475,13 +2475,28 @@ export function parseLegacyGmailDraft(message: GmailMessageRaw): Promise<GmailPa
   return parseGmailDraftContent(message, true);
 }
 
+/**
+ * A draft's attachment parts with their exact bytes, for reading them alone. Unlike
+ * `parseGmailDraft()` it takes a draft whose headers a rewrite could not preserve.
+ */
+export async function parseGmailDraftAttachments(message: GmailMessageRaw): Promise<GmailOutboundAttachment[]> {
+  return exactDraftAttachments(await parseMimeMessage(message.raw), false);
+}
+
+function exactDraftAttachments(
+    parsed: import("postal-mime").Email, legacyAttachments: boolean): GmailOutboundAttachment[] {
+  const reconstructionError = parsedMimeReconstructionErrors.get(parsed);
+  if (reconstructionError) throw new Error(reconstructionError);
+  const metadata = requireAttachmentMetadata(parsed);
+  return parsed.attachments.map((attachment, index) =>
+    attachmentFromPostal(attachment, metadata[index], legacyAttachments));
+}
+
 async function parseGmailDraftContent(
     message: GmailMessageRaw, legacyAttachments: boolean): Promise<GmailParsedDraft> {
   const parsed = await parseMimeMessage(message.raw);
   assertDraftHeadersAreModeled(parsed.headers.map(header => header.originalKey));
-  const reconstructionError = parsedMimeReconstructionErrors.get(parsed);
-  if (reconstructionError) throw new Error(reconstructionError);
-  const metadata = requireAttachmentMetadata(parsed);
+  const attachments = exactDraftAttachments(parsed, legacyAttachments);
   const date = parsed.headers.find(header => header.key === "date")?.value;
   return {
     ...(parsed.from ? {from: formatEmailAddress(postalAddressToEmailAddress(parsed.from))} : {}),
@@ -2496,8 +2511,7 @@ async function parseGmailDraftContent(
     ...(parsed.messageId ? {messageId: parsed.messageId} : {}),
     ...(parsed.inReplyTo ? {inReplyTo: parsed.inReplyTo} : {}),
     ...(parsed.references ? {references: parsed.references} : {}),
-    attachments: parsed.attachments.map((attachment, index) =>
-      attachmentFromPostal(attachment, metadata[index], legacyAttachments)),
+    attachments,
   };
 }
 
@@ -3376,10 +3390,12 @@ export class GmailApi {
     };
   }
 
-  async getDraft(draftId: string): Promise<GmailDraftRaw> {
+  /** Fetch a draft's MIME whole. `signal` ends the request, and the reading of its answer. */
+  async getDraft(draftId: string, signal?: AbortSignal): Promise<GmailDraftRaw> {
     validateGmailId(draftId, "draft ID");
     const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=raw`);
+      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=raw`,
+      signal && {signal});
     if (!response.ok) await gmailApiFailure("drafts.get", response);
     const draft = await response.json() as GmailDraftRaw;
     if (!draft.id || !draft.message?.id || !draft.message.raw) {
@@ -3388,11 +3404,15 @@ export class GmailApi {
     return draft;
   }
 
-  /** Fetch a draft MIME tree while retaining detached attachment bodies as lazy IDs. */
-  async getDraftFull(draftId: string): Promise<GmailDraftFull> {
+  /**
+   * Fetch a draft MIME tree while retaining detached attachment bodies as lazy IDs. `signal` ends
+   * the request, and the reading of its answer.
+   */
+  async getDraftFull(draftId: string, signal?: AbortSignal): Promise<GmailDraftFull> {
     validateGmailId(draftId, "draft ID");
     const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=full`);
+      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=full`,
+      signal && {signal});
     if (!response.ok) await gmailApiFailure("drafts.get", response);
     const draft = await response.json() as GmailDraftFull;
     if (!draft.id || !draft.message?.id) throw new Error("Gmail returned an invalid draft resource.");

@@ -104,9 +104,9 @@ export type DriveFile = {
  * asked about and must never see, so it fetches only what membership is decided from, plus what
  * this account may do, which a write is checked against in the same read. Each capability is what
  * one thing is decided from: `canComment` a comment, `canShare` a sharing change,
- * `canAddChildren` a move's destination, `canMoveItemWithinDrive` a move's file, `canRename` a
- * rename's file, `canEdit` an edit of a Doc, Sheet or Slides file. One a part does not carry is
- * absent here, which reads as "cannot".
+ * `canAddChildren` a move's or a copy's destination, `canMoveItemWithinDrive` a move's file,
+ * `canRename` a rename's file, `canCopy` a copy's file, `canEdit` an edit of a Doc, Sheet or Slides
+ * file. One a part does not carry is absent here, which reads as "cannot".
  */
 export type DriveScopeNode = {
   id: string;
@@ -127,6 +127,7 @@ export type DriveScopeNode = {
   canAddChildren?: boolean;
   canMoveItemWithinDrive?: boolean;
   canRename?: boolean;
+  canCopy?: boolean;
   canEdit?: boolean;
   /** A shortcut's target, which a folder binding's reads follow from the folder it sits in. */
   shortcutTargetId?: string;
@@ -135,7 +136,7 @@ export type DriveScopeNode = {
 /** Field mask for the facts {@link DriveApi.getScopeNodes} uses to prove scope. */
 const DRIVE_SCOPE_NODE_FIELDS = "id,mimeType,parents,driveId,trashed,shortcutDetails(targetId)," +
   "capabilities(canListChildren,canComment,canShare,canAddChildren,canMoveItemWithinDrive," +
-  "canRename,canEdit)";
+  "canRename,canCopy,canEdit)";
 
 /** Field mask for {@link DriveApi.findShortcut}: what proves a shortcut a folder's child. */
 const SHORTCUT_NODE_FIELDS = "id,mimeType,parents,driveId,trashed,shortcutDetails(targetId)";
@@ -222,6 +223,17 @@ const CONVERTED_COPY_FIELDS =
 export const CONVERTED_FROM_PROPERTY = "gadgetsConvertedFrom";
 /** The app property recording the source's `modifiedTime` when it was copied. */
 export const SOURCE_MODIFIED_PROPERTY = "gadgetsSourceModified";
+/**
+ * The app property a copy queued for approval is made with, holding a random token of its own, so
+ * that a send whose answer was lost can find what it made.
+ */
+export const COPY_TOKEN_PROPERTY = "gadgetsCopyToken";
+
+/** What Drive made of a copy: its ID and type. */
+export type DriveMadeCopy = { id: string; mimeType?: string };
+
+/** Field mask for {@link DriveMadeCopy}. */
+const MADE_COPY_FIELDS = "id,mimeType";
 
 /** Where a native copy landed: in the source's folder, or in My Drive when that could not take it. */
 export type DriveCopyLocation = "besideOriginal" | "myDrive";
@@ -702,6 +714,7 @@ function scopeNodeFrom(value: Record<string, unknown>, fileId: string): DriveSco
   let canAddChildren = optionalCapability(value.capabilities, "canAddChildren");
   let canMoveItemWithinDrive = optionalCapability(value.capabilities, "canMoveItemWithinDrive");
   let canRename = optionalCapability(value.capabilities, "canRename");
+  let canCopy = optionalCapability(value.capabilities, "canCopy");
   let canEdit = optionalCapability(value.capabilities, "canEdit");
   let shortcutTargetId: string | undefined;
   if (value.shortcutDetails !== undefined) {
@@ -720,6 +733,7 @@ function scopeNodeFrom(value: Record<string, unknown>, fileId: string): DriveSco
     ...(canAddChildren === undefined ? {} : { canAddChildren }),
     ...(canMoveItemWithinDrive === undefined ? {} : { canMoveItemWithinDrive }),
     ...(canRename === undefined ? {} : { canRename }),
+    ...(canCopy === undefined ? {} : { canCopy }),
     ...(canEdit === undefined ? {} : { canEdit }),
     ...(shortcutTargetId === undefined ? {} : { shortcutTargetId }),
   };
@@ -910,6 +924,13 @@ const WRITE_TIMEOUT_MS = 20_000;
  * A write through Docs has its own bound, `DOCS_WRITE_MAX_MS`.
  */
 export const COMMENT_WRITE_MAX_MS = 3 * WRITE_TIMEOUT_MS;
+
+/**
+ * The longest an approval's own reads of Drive, beyond its scope proof, wait for Drive, all told,
+ * however many requests or pages they take: an approval holds the binding's decisions until it
+ * settles.
+ */
+export const APPROVAL_READ_MAX_MS = 30_000;
 
 /** A comment's or reply's author, as Drive describes them to the connected account. */
 export type DriveCommentAuthorRecord = {
@@ -1205,8 +1226,8 @@ const WRITE_RATE_LIMIT_REASONS: ReadonlySet<string> =
  *   a missing permission or scope, content over Google's limit, an organization's rule), so it is
  *   safe to give up.
  * - `rateLimited`: nothing was changed, and the same write may succeed later.
- * - `unauthorized`: the token of a write that can be repeated was not accepted. Nothing was
- *   changed, and the write is worth approving again under the account's token as it is by then.
+ * - `unauthorized`: the write's token was not accepted. Nothing was changed, and the write is
+ *   worth approving again under the account's token as it is by then.
  * - `unknown`: anything else. Drive can make a write and still answer 400, and a 5xx, a network
  *   failure or an unreadable success leaves the outcome open too, so the write must be looked for
  *   before it is sent again.
@@ -1219,10 +1240,11 @@ export type DriveWriteFailure = "absent" | "rateLimited" | "unauthorized" | "unk
  * 400 is a refusal, since reading it wrongly costs a wrong failure and never a second change. One
  * 400 is not: Google answers `invalidParameter` for a response mask it does not accept after it
  * has made the write, so that reason leaves the outcome open for every write. For a write that
- * cannot be repeated, so does any 400. A 401 of a write that can be repeated is `unauthorized`:
- * its token was not accepted, and the write is worth approving again under the account's token
- * as it is by then. For one that cannot, a 401 is `absent`, as it has been tried under a
- * refreshed token by then.
+ * cannot be repeated, so does any 400. A 401 is `unauthorized` for every write: Google
+ * authenticates before it acts, so its token was refused before anything was made
+ * (https://developers.google.com/workspace/drive/api/guides/handle-errors#authError), and the
+ * write is worth approving again under the account's token as it is by then. An approval sends
+ * under the one token it verified the account with, which is not refreshed when Drive refuses it.
  */
 export function driveWriteFailure(
   error: unknown, options: { repeatable: boolean },
@@ -1232,10 +1254,10 @@ export function driveWriteFailure(
   let { status, reason } = error;
   let rateLimited = status === 403 && reason !== undefined && WRITE_RATE_LIMIT_REASONS.has(reason);
   if (status === 429 || rateLimited) return "rateLimited";
-  if (status === 401) return options.repeatable ? "unauthorized" : "absent";
-  // Google authenticates and authorizes before it acts. A 403 here is a refused permission or
-  // scope, an invisible file, an organization's rule, or `commentLengthLimitExceeded`; a 404 an
-  // absent file, comment or permission.
+  // Google authenticates and authorizes before it acts. A 401 is a refused token; a 403 a refused
+  // permission or scope, an invisible file, an organization's rule, or
+  // `commentLengthLimitExceeded`; a 404 an absent file, comment or permission.
+  if (status === 401) return "unauthorized";
   if (status === 403 || status === 404) return "absent";
   if (status === 400 && options.repeatable && reason !== "invalidParameter") return "absent";
   return "unknown";
@@ -1436,10 +1458,11 @@ export class DriveApi {
     return optionalBoolean(capabilities?.canEdit, "file capabilities") === true;
   }
 
-  /** What converting `fileId` needs to know about it. */
-  async getConversionSource(fileId: string): Promise<DriveConversionSource> {
+  /** What converting `fileId` needs to know about it, given up on when `signal` aborts. */
+  async getConversionSource(fileId: string, signal?: AbortSignal): Promise<DriveConversionSource> {
     let params = new URLSearchParams({ fields: CONVERSION_SOURCE_FIELDS, supportsAllDrives: "true" });
-    return parseConversionSource(await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params));
+    return parseConversionSource(
+      await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params, signal));
   }
 
   /** A copy {@link copyAsNative} may have made, with the app properties that say what from. */
@@ -1525,9 +1548,13 @@ export class DriveApi {
     return optionalBoolean(capabilities?.canAddChildren, "file capabilities") === true;
   }
 
-  /** The largest file, in bytes, Drive converts into native `mimeType`, if it says. */
-  async getMaxImportSize(mimeType: string): Promise<number | undefined> {
-    let body = await this.#getUnknown("/about", new URLSearchParams({ fields: "maxImportSizes" }));
+  /**
+   * The largest file, in bytes, Drive converts into native `mimeType`, if it says, given up on
+   * when `signal` aborts.
+   */
+  async getMaxImportSize(mimeType: string, signal?: AbortSignal): Promise<number | undefined> {
+    let body = await this.#getUnknown(
+      "/about", new URLSearchParams({ fields: "maxImportSizes" }), signal);
     let sizes = isRecord(body) ? body.maxImportSizes : undefined;
     if (!isRecord(sizes)) return undefined;
     let size = Number(optionalString(sizes[mimeType], "maxImportSizes"));
@@ -1674,6 +1701,135 @@ export class DriveApi {
     return { copy, location: besideOriginal ? "besideOriginal" : "myDrive" };
   }
 
+  /**
+   * Copies `fileId` into the one folder `copy.parents` names, named `copy.name`; with `mimeType`,
+   * converted to that native type. With `id`, from generateFileId(), the copy is made under that ID:
+   * Drive answers a copy under an ID already used with 409 and makes nothing, so a request whose
+   * answer was lost can be sent again, and `undefined` means an earlier request made it. Drive takes
+   * no such ID for a copy that is or becomes a Google Docs, Sheets or Slides file; its
+   * `appProperties` are how {@link findCopy} finds a copy a lost answer may still have made. Drive
+   * patches those over the file's own: a property left out is kept from the file, and one set to
+   * `null` is cleared. Each request has a write's timeout, so a stalled copy releases the approval
+   * that sent it, and is sent once: a copy is sent again only by a later approval, after it proves
+   * again that the folder is still the binding's, which a resend here would skip.
+   *
+   * Sent with `ignoreDefaultVisibility`, so that a domain's default of making new files visible to
+   * the domain is not applied, and the copy has only the access it inherits from its folder:
+   * https://developers.google.com/workspace/drive/api/reference/rest/v3/files/copy
+   */
+  async copyFile(fileId: string, copy: {
+    name: string;
+    parents: [string];
+    id?: string;
+    mimeType?: string;
+    appProperties?: Record<string, string | null>;
+  }): Promise<DriveMadeCopy | undefined> {
+    requireDriveFileId(fileId);
+    requireDriveFileId(copy.parents[0]);
+    if (copy.id !== undefined) requireDriveFileId(copy.id);
+    let params = new URLSearchParams({
+      supportsAllDrives: "true", ignoreDefaultVisibility: "true", fields: MADE_COPY_FIELDS,
+    });
+    let response = await fetchWithAuthRetry(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/copy?${params}`,
+      {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(copy.id === undefined ? {} : { id: copy.id }),
+          name: copy.name,
+          parents: copy.parents,
+          ...(copy.mimeType === undefined ? {} : { mimeType: copy.mimeType }),
+          ...(copy.appProperties === undefined ? {} : { appProperties: copy.appProperties }),
+        }),
+      },
+      this.getAccessToken, { retries: 1, timeoutMs: WRITE_TIMEOUT_MS });
+    if (copy.id !== undefined && response.status === 409) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    if (!response.ok) throw await driveError(response);
+    let text = await readBoundedText(
+      response, MAX_JSON_RESPONSE_BYTES, "Google Drive response was too large");
+    let made = parseDriveJson(text, "response");
+    if (!isRecord(made) || typeof made.id !== "string" ||
+        (copy.id !== undefined && made.id !== copy.id)) {
+      throw new Error("Google Drive answered a copy with another file than the one asked for");
+    }
+    let mimeType = optionalString(made.mimeType, "file mimeType");
+    return { id: made.id, ...(mimeType === undefined ? {} : { mimeType }) };
+  }
+
+  /**
+   * The file whose {@link COPY_TOKEN_PROPERTY} is `token`, searched for in `corpus`, the corpus of
+   * the folder the copy went into when it was queued, or `undefined` when Drive shows none. App
+   * properties are private to the client that set them, and the token is random, so only the copy
+   * made with it can match, wherever it is found. A copy in the trash is found too: it proves the
+   * copy was made. Drive's search is updated some time after a file is made, so not finding it
+   * proves nothing. Every page is read: Drive may answer one short, or empty, before the last
+   * (https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list).
+   *
+   * A shared drive's corpus that misses it, or that Drive refuses because the account is not the
+   * drive's member (https://developers.google.com/workspace/drive/api/guides/handle-errors#teamDriveMembershipRequired),
+   * is followed by the account's own, which with `includeItemsFromAllDrives` spans the files it
+   * has reached in every drive
+   * (https://developers.google.com/workspace/drive/api/guides/enable-shareddrives#search-for-content-on-a-shared-drive):
+   * the folder may have moved to another shared drive since
+   * (https://support.google.com/a/users/answer/12380484?hl=en#moves), or be shared with an account
+   * that is not the drive's member. The whole search is given up on when `signal` aborts.
+   */
+  async findCopy(
+    token: string, corpus: DriveCorpus, signal?: AbortSignal,
+  ): Promise<DriveMadeCopy | undefined> {
+    if (corpus.kind === "drive") {
+      let found = await this.#findCopyIn(token, corpus, signal).catch((error: unknown) => {
+        if (error instanceof DriveApiRequestError && error.status === 403 &&
+            error.reason === "teamDriveMembershipRequired") {
+          return undefined;
+        }
+        throw error;
+      });
+      if (found) return found;
+    }
+    return this.#findCopyIn(token, corpus.kind === "drive" ? { kind: "user" } : corpus, signal);
+  }
+
+  /** {@link findCopy}'s search of one corpus. */
+  async #findCopyIn(
+    token: string, corpus: DriveCorpus, signal: AbortSignal | undefined,
+  ): Promise<DriveMadeCopy | undefined> {
+    let pageToken: string | undefined;
+    do {
+      let params = new URLSearchParams({
+        q: `appProperties has { key='${COPY_TOKEN_PROPERTY}' and value='${
+          escapeDriveQueryLiteral(token)}' }`,
+        pageSize: "2",
+        fields: `nextPageToken,files(${MADE_COPY_FIELDS},appProperties)`,
+        spaces: "drive",
+        corpora: corpus.kind,
+        supportsAllDrives: "true",
+        includeItemsFromAllDrives: "true",
+      });
+      if (corpus.kind === "drive") params.set("driveId", corpus.driveId);
+      if (pageToken) params.set("pageToken", pageToken);
+      let body = await this.#getUnknown("/files", params, signal);
+      if (!isRecord(body)) throw new Error("Invalid Google Drive file-list response");
+      if (body.files !== undefined && !Array.isArray(body.files)) {
+        throw new Error("Invalid Google Drive file-list response");
+      }
+      for (let file of (body.files ?? []) as unknown[]) {
+        if (!isRecord(file) || typeof file.id !== "string") {
+          throw new Error("Invalid Google Drive file-list response");
+        }
+        if (optionalAppProperties(file.appProperties)?.[COPY_TOKEN_PROPERTY] !== token) continue;
+        let mimeType = optionalString(file.mimeType, "file mimeType");
+        return { id: file.id, ...(mimeType === undefined ? {} : { mimeType }) };
+      }
+      pageToken = optionalString(body.nextPageToken, "nextPageToken");
+    } while (pageToken);
+    return undefined;
+  }
+
   /** Whether the connected account may comment on a file, as Drive reports it. */
   async canComment(fileId: string): Promise<boolean> {
     return this.#hasCapability(fileId, "canComment");
@@ -1701,10 +1857,12 @@ export class DriveApi {
    * tells the account by it; the address is only asked for, so an answer without one is not a
    * failure.
    */
-  async getAccountIdentity(): Promise<{ permissionId: string; emailAddress?: string }> {
+  async getAccountIdentity(
+    signal?: AbortSignal,
+  ): Promise<{ permissionId: string; emailAddress?: string }> {
     // `about.get` takes no `supportsAllDrives`: the account is the same in every drive.
     let body = await this.#getUnknown(
-      "/about", new URLSearchParams({ fields: "user(permissionId,emailAddress)" }));
+      "/about", new URLSearchParams({ fields: "user(permissionId,emailAddress)" }), signal);
     let user = isRecord(body) ? body.user : undefined;
     if (!isRecord(user) || typeof user.permissionId !== "string" || !user.permissionId) {
       throw new Error("Invalid Google Drive account identity response");
@@ -1960,31 +2118,33 @@ export class DriveApi {
    * block, malformed multipart, a bad Content-ID, and a body answering for another file all throw,
    * so none of them can be read as "not a descendant" and quietly narrow a listing. A 403 whose
    * reason Google does not document as account-wide still counts as a denial. `nameOf` is the one
-   * file whose name is read too, in the same batch: a rename's target.
+   * file whose name is read too, in the same batch: a rename's target. Given up on when `signal`
+   * aborts.
    */
   async getScopeNodes(
-    fileIds: readonly string[], options: { nameOf?: string } = {},
+    fileIds: readonly string[], options: { nameOf?: string; signal?: AbortSignal } = {},
   ): Promise<(DriveScopeNode | undefined)[]> {
-    let { nameOf } = options;
+    let { nameOf, signal } = options;
     return this.#batchGetFiles(fileIds,
       fileId => fileId === nameOf ? `${DRIVE_SCOPE_NODE_FIELDS},name` : DRIVE_SCOPE_NODE_FIELDS,
       (part, fileId) =>
-        batchPartAllowed(part) ? parseDriveScopeNode(part.body, fileId) : undefined);
+        batchPartAllowed(part) ? parseDriveScopeNode(part.body, fileId) : undefined, signal);
   }
 
   /**
-   * Runs `files.get` batches of at most 100 IDs, mapping each placed part back to its ID. `fields`
-   * is every part's mask, or the mask of each file by its ID.
+   * Runs `files.get` batches of at most 100 IDs, mapping each placed part back to its ID, until
+   * `signal` aborts. `fields` is every part's mask, or the mask of each file by its ID.
    */
   async #batchGetFiles<T>(
     fileIds: readonly string[],
     fields: string | ((fileId: string) => string),
     mapPart: (part: BatchAccessPart, fileId: string, index: number) => T,
+    signal?: AbortSignal,
   ): Promise<T[]> {
     let result: T[] = [];
     for (let offset = 0; offset < fileIds.length; offset += MAX_BATCH_FILES) {
       let chunk = fileIds.slice(offset, offset + MAX_BATCH_FILES);
-      let parts = await this.#batchGetChunk(chunk, fields);
+      let parts = await this.#batchGetChunk(chunk, fields, signal);
       result.push(...parts.map((part, index) => mapPart(part, chunk[index], offset + index)));
     }
     return result;
@@ -1992,6 +2152,7 @@ export class DriveApi {
 
   async #batchGetChunk(
     fileIds: readonly string[], fields: string | ((fileId: string) => string),
+    signal: AbortSignal | undefined,
   ): Promise<BatchAccessPart[]> {
     let boundary = `gadgets_drive_${crypto.randomUUID()}`;
     let parts = fileIds.map((fileId, index) => [
@@ -2025,7 +2186,7 @@ export class DriveApi {
           Accept: "multipart/mixed",
           "Content-Type": `multipart/mixed; boundary=${boundary}`,
         },
-        body,
+        body, ...(signal ? { signal } : {}),
       }, getToken, { idempotent: true });
       if (!response.ok) throw await driveError(response);
 
@@ -2083,10 +2244,10 @@ export class DriveApi {
     return parseDriveJson(text, "response");
   }
 
-  async #getUnknown(path: string, params: URLSearchParams): Promise<unknown> {
+  async #getUnknown(path: string, params: URLSearchParams, signal?: AbortSignal): Promise<unknown> {
     let response = await fetchWithAuthRetry(
       `${DRIVE_API_BASE}${path}?${params}`,
-      { headers: { Accept: "application/json" } },
+      { headers: { Accept: "application/json" }, ...(signal ? { signal } : {}) },
       this.getAccessToken);
     if (!response.ok) throw await driveError(response);
     let text = await readBoundedText(

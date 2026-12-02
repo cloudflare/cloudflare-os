@@ -15,6 +15,10 @@
       "types": "./src/gatekeeper.ts",
       "import": "./src/gatekeeper.ts"
     },
+    "./gadget-ui": {
+      "types": "./src/gadget-ui.ts",
+      "import": "./src/gadget-ui.ts"
+    },
     "./worktree-replica": {
       "types": "./src/worktree-replica.ts",
       "import": "./src/worktree-replica.ts"
