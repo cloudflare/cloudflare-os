@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserEntitlementView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, UserModelEntitlement, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -1531,8 +1531,53 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     // Built field by field, so that nothing else the client sent reaches the directory.
     let { users, nextCursor } = await this.directories.getByName("").listUsers(
         { query: options.query, cursor: options.cursor, limit });
-    let page = users.map(user => ({ ...user, isAdmin: isDeploymentAdmin(this.env, user.id) }));
+    let page = users.map(user => ({
+      ...user,
+      isAdmin: isDeploymentAdmin(this.env, user.id),
+      token: this.users.idFromName(user.id).toString(),
+    }));
     return nextCursor === undefined ? { users: page } : { users: page, nextCursor };
+  }
+
+  // The account a token names, or a "userNotFound" refusal. Reaching it by id creates none: the
+  // view is only returned for an account that exists, and a token is only ever minted from one.
+  #userByToken(token: string): DurableObjectStub<UserDurableObject> {
+    if (!isDeploymentAdmin(this.env, this.adminUserId)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+    try {
+      return this.users.get(this.users.idFromString(token));
+    } catch {
+      // Not a Durable Object id at all: the same answer as a well-formed one that names nobody,
+      // so a caller cannot tell the two apart by probing.
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.userNotFound);
+    }
+  }
+
+  async getUserModelEntitlement(token: string): Promise<AdminUserEntitlementView> {
+    const user = this.#userByToken(token);
+    const profile = await user.whoamiIfExists();
+    if (!profile) throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.userNotFound);
+    // The account's own added models are deliberately not read here: those ids and names are the
+    // user's text, and reporting them is the audited AdminUserView.listModels()'s job, under
+    // inspectUser()'s reason and access level. The editor offers the deployment's own catalog
+    // instead (AdminSettingsView.gatewayModels), and assignModelEntitlement() still refuses an id
+    // the account cannot run.
+    return {
+      user: {
+        id: profile.id,
+        name: profile.name,
+        isAdmin: isDeploymentAdmin(this.env, profile.id),
+        token,
+      },
+      policy: await user.getModelEntitlement(),
+      usage: await user.getModelEntitlementUsage(),
+    };
+  }
+
+  async setUserModelEntitlement(token: string, policy: UserModelEntitlement | null): Promise<void> {
+    await this.#userByToken(token)
+        .assignModelEntitlement(policy, this.#actor("setUserModelEntitlement"));
   }
 
   async listWorkspaces(options: AdminWorkspaceQuery = {}): Promise<AdminWorkspacePage> {

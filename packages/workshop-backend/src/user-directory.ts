@@ -41,7 +41,7 @@ export type WorkspaceDirectoryEntry = {
 
 /** One page of UserDirectoryDurableObject.listUsers(): AdminUserRecord without `isAdmin`, which
  * AdminApiImpl adds from ADMINS. */
-export type UserDirectoryPage = { users: Omit<AdminUserRecord, "isAdmin">[]; nextCursor?: string };
+export type UserDirectoryPage = { users: Omit<AdminUserRecord, "isAdmin" | "token">[]; nextCursor?: string };
 
 // A display name or title as the directory keeps and lists it: its first MAX_DIRECTORY_TEXT_LENGTH
 // characters, one fewer rather than half of a surrogate pair.

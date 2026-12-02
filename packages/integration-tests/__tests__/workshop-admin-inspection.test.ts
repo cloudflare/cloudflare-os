@@ -325,6 +325,9 @@ it("lists users and workspaces from the deployment directory", async () => {
   expect(listed).toEqual({
     id: ownerName, name: "Dir Owner", created: expect.any(Date), lastLogin: expect.any(Date),
     isAdmin: false,
+    // The opaque handle the admin UI addresses the account by, so neither a list nor a link
+    // carries an email address. A Durable Object id: 64 hex digits.
+    token: expect.stringMatching(/^[0-9a-f]{64}$/),
   });
   // Asked through the second admin's capability, which lists the same directory.
   for (const username of [ADMIN_USERNAME, AUDITOR_USERNAME]) {

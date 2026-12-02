@@ -11,6 +11,7 @@ import SiteLogo from './components/SiteLogo'
 import { useDocumentTitle } from './useDocumentTitle'
 import AdminFormatsPanel from './components/format/AdminFormatsPanel'
 import { AdminModelsPanel } from './features/ai-models/AdminModelsPanel'
+import { AdminUsersPanel } from './features/user-management/AdminUsersPanel'
 import { AdminUpdatesPanel } from './features/deployment-updates/AdminUpdatesPanel'
 import { AdminAuditPanel } from './features/admin-audit/AdminAuditPanel'
 import { auditSettingsOf, type AuditSettings } from './features/admin-audit/auditSettings'
@@ -511,6 +512,7 @@ export default function AdminPage() {
           { value: 'formats', label: 'Formats' },
           { value: 'models', label: 'Models' },
           { value: 'access', label: 'Access' },
+          { value: 'users', label: 'Users' },
           ...(auditSettings !== null ? [{ value: 'audit', label: 'Audit' }] : []),
           // Also listed while a requested Updates tab waits for the status, so it shows as selected.
           ...(activeTab === 'updates' || (updateStatus !== null && updateStatus !== 'pending')
@@ -582,6 +584,10 @@ export default function AdminPage() {
                 <p className="text-sm text-kumo-subtle mt-0.5">
                   When off, existing users can still log in but no new accounts can be created.
                 </p>
+                <p className="text-sm text-kumo-subtle mt-2">
+                  This setting controls OS account creation, not who can reach the site. If Cloudflare
+                  Access protects this deployment, manage admission separately in the Access policy.
+                </p>
               </div>
               <Switch
                 aria-label="Allow new sign-ups"
@@ -637,6 +643,11 @@ export default function AdminPage() {
             </div>
           </div>
         </>
+      )}
+
+      {/* Per-user model access */}
+      {activeTab === 'users' && (
+        <AdminUsersPanel admin={admin.api} />
       )}
 
       {/* Site name */}

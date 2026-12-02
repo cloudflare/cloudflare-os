@@ -13,8 +13,9 @@ import {
   makeUserStorage, type BlueprintUserRecord, type CloudflareBilling, type ConnectedAccountRecord,
   type GadgetRecord, type PendingConnectFlow, type PendingDeviceHandoffRecord,
   type PendingHandoffRecord, type UserAiModelRecord, type UserStorage, type WorkspaceOutputEntry,
-  type ChatReadCursor,
+  type ChatReadCursor, type UserModelEntitlement,
 } from "./storage-schema/user-storage.js";
+import type { UserModelEntitlementUsage } from "@gadgets/workshop-shared/api";
 import { chatKey, chatKeyPrefix } from "./storage-schema/overseer-storage.js";
 import { recordAnalytics } from "./analytics";
 import { createWorkshopLogger } from "./observability";
@@ -35,9 +36,11 @@ import {
   type DeviceSessionCredential, type DeviceSessionHandoff,
 } from "./auth/device-session-handoff.js";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryActivity } from "./user-directory.js";
-import type { AdminViewTerms } from "./admin-access.js";
+import { adminAccessPolicy, adminSettingChange, type AdminSettingActor, type AdminViewTerms } from "./admin-access.js";
 import { openAdminUserView } from "./admin-user-view.js";
 import { UserSubscriptions } from "./user-subscriptions.js";
+import { ModelEntitlementError, denyNewAccountModels, sanitizeModelEntitlement } from "./model-entitlement.js";
+import { isDeploymentAdmin } from "./auth/config.js";
 
 const logger = createWorkshopLogger("workshop.user");
 
@@ -525,6 +528,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         throw new Error("New sign-ups are currently disabled on this deployment.");
       }
       // Create on first use.
+      this.initializeModelEntitlement(email);
       this.storage.created.put(true);
       this.storage.createdAt.put(new Date());
       this.storage.profile.put({
@@ -665,6 +669,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       return null;
     }
 
+    this.initializeModelEntitlement(username);
     this.storage.created.put(true);
     this.storage.createdAt.put(new Date());
     this.storage.profile.put({
@@ -696,6 +701,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async loginOrCreateViaGatekeeper(email: string, allowCreate: boolean): Promise<string | null> {
     if (!this.storage.created.get()) {
       if (!allowCreate) return null;
+      this.initializeModelEntitlement(email);
       this.storage.created.put(true);
       this.storage.createdAt.put(new Date());
       this.storage.profile.put({
@@ -1594,6 +1600,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (this.storage.aiModels.get(profile.id) || models?.get(profile.id)) {
       throw new Error(`A model with ID "${profile.id}" already exists.`);
     }
+    this.#refuseEntitledModelChange(profile.id);
     this.#putModel(profile, resolveWithheldSecrets(config, source), models);
   }
 
@@ -1605,6 +1612,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async updateModel(profile: AiChatAuthorInfo, config: RedactedAiModelConfig): Promise<void> {
     let models = await getGatewayModels(this.env);
     models?.refuseUserModel();
+    this.#refuseEntitledModelChange(profile.id);
     let stored = this.#getHandAddedModel(profile.id, models).config;
     if (config.provider !== stored.provider || config.model !== stored.model) {
       throw new Error("A model's provider and model ID can't be changed.");
@@ -1647,6 +1655,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // In AI Gateway mode, don't allow deleting the gateway's own models, whatever their mode.
     let model = (await getGatewayModels(this.env))?.get(id);
     if (model) throw new Error(`Cannot delete built-in model "${model.name}".`);
+    this.#refuseEntitledModelChange(id);
 
     this.storage.aiModels.delete(id);
   }
@@ -1742,6 +1751,168 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     this.storage.cloudflareBilling.put(record);
   }
 
+  private entitlementMutationTail: Promise<void> = Promise.resolve();
+
+  /** Internal admin entrypoint. Serializes audit-before-write across concurrent admin sessions. */
+  async assignModelEntitlement(policy: UserModelEntitlement | null, actor: AdminSettingActor): Promise<void> {
+    const next = sanitizeModelEntitlement(policy);
+    const apply = async () => {
+      if (!isDeploymentAdmin(this.env, actor.admin) || actor.method !== "setUserModelEntitlement") {
+        throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+      }
+      if (!this.storage.created.get()) {
+        throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.userNotFound);
+      }
+      if (next !== null && next.allowedModelIds.length > 0) {
+        const models = [...await this.listModels("language"), ...await this.listModels("decision")];
+        if (next.allowedModelIds.some(id => !models.some(model => model.id === id))) {
+          throw new Error("The policy names a model unavailable to this account.");
+        }
+      }
+      const change = adminSettingChange("userModelEntitlement", this.storage.profile.get().id,
+          this.storage.modelEntitlement.get(), next);
+      if (!change) return;
+      const config = await this.adminSettings.getByName("").committedAdminConfig();
+      await this.ctx.exports.AdminAuditDurableObject.getByName("").append({
+        ...actor, kind: "setting", at: new Date(), changes: [change],
+      }, adminAccessPolicy(config, this.env).retentionDays);
+      this.storage.modelEntitlement.put(next);
+    };
+    const pending = this.entitlementMutationTail.then(apply);
+    this.entitlementMutationTail = pending.catch(() => {});
+    await pending;
+  }
+
+  /** Today's spend against the account's cap, and when it resets. Null bounds while no policy
+   * caps the account: a legacy account's usage is counted by nothing. */
+  getModelEntitlementUsage(): UserModelEntitlementUsage {
+    const policy = this.storage.modelEntitlement.get();
+    const stored = this.storage.entitlementUsage.get();
+    const used = stored?.day === utcDayKey() ? stored.count : 0;
+    const limit = policy?.dailyCallLimit ?? null;
+    const totals = this.storage.modelUsage.get();
+    const spendLimitUsd = policy?.spendLimitUsd ?? null;
+    return {
+      used, limit, remaining: limit === null ? null : Math.max(0, limit - used),
+      resetAt: nextUtcMidnightIso(),
+      spentUsd: totals.spendUsd,
+      spendLimitUsd,
+      remainingUsd:
+          spendLimitUsd === null ? null : Math.max(0, spendLimitUsd - totals.spendUsd),
+      inputTokens: totals.inputTokens,
+      outputTokens: totals.outputTokens,
+      cacheReadTokens: totals.cacheReadTokens,
+      requests: totals.requests,
+    };
+  }
+
+  /**
+   * Internal only: add a model request's estimated cost to the account's running total, which the
+   * allowance is checked against. Best-effort by nature -- the figure comes from the deployment's
+   * own accounting, which an AI Gateway log can revise and a Durable Object restart can lose (see
+   * OverseerDurableObject's #addRequestCost) -- so it never throws and never refuses: a caller
+   * recording a cost has already incurred it.
+   */
+  recordModelSpend(usd: number): void {
+    if (!Number.isFinite(usd) || usd <= 0) return;
+    const totals = this.storage.modelUsage.get();
+    this.storage.modelUsage.put({ ...totals, spendUsd: totals.spendUsd + usd });
+  }
+
+  /**
+   * Internal only: add one model request's token counts to the account's running totals. Separate
+   * from recordModelSpend() because the two are known at different moments -- tokens the instant a
+   * request answers, its cost sometimes later, from an AI Gateway log. Best-effort for the same
+   * reasons, so it never throws: a caller recording usage has already incurred it.
+   */
+  recordModelTokens(tokens: { input: number, output: number, cacheRead: number }): void {
+    const whole = (value: number) =>
+        Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+    const totals = this.storage.modelUsage.get();
+    this.storage.modelUsage.put({
+      ...totals,
+      inputTokens: totals.inputTokens + whole(tokens.input),
+      outputTokens: totals.outputTokens + whole(tokens.output),
+      cacheReadTokens: totals.cacheReadTokens + whole(tokens.cacheRead),
+      requests: totals.requests + 1,
+    });
+  }
+
+  /**
+   * Internal only: check one model request against the account's policy and, unless `charge` is
+   * false, count it against the daily cap. `charge: false` is for a request the user did not ask
+   * for -- a chat title, a binding's name -- which must still respect the allowlist but would
+   * otherwise make the admin's cap unreadable, since one message would spend several.
+   *
+   * Throws MODEL_NOT_ENTITLED for a model outside the allowlist and MODEL_QUOTA_EXHAUSTED at the
+   * cap, so a caller can tell a policy refusal from a failure (see overseer's usage_limit).
+   */
+  async consumeModelRequest(config: AiModelConfig, modelId?: string, charge = true): Promise<void> {
+    // Catalog reads may yield. Read policy and usage only afterwards; there is no await between
+    // the final policy decision and the write, so parallel requests cannot oversubscribe a cap.
+    const models = await getGatewayModels(this.env);
+    const policy = this.storage.modelEntitlement.get();
+    if (policy === null) return; // Deliberate legacy-account migration policy.
+    // Without an id -- a helper request, or a binding minted before per-user entitlements -- any
+    // allowed model whose config matches admits the call. With one, only that model does.
+    const ids = modelId === undefined ? policy.allowedModelIds : [modelId];
+    const allowed = ids.some(id => {
+      if (!policy.allowedModelIds.includes(id)) return false;
+      const resolved = this.#resolveModel(id, models);
+      return resolved && resolved.config.provider === config.provider &&
+          resolved.config.model === config.model && resolved.config.apiUrl === config.apiUrl;
+    });
+    if (!allowed) throw new ModelEntitlementError("MODEL_NOT_ENTITLED");
+    const usage = this.getModelEntitlementUsage();
+    // Checked even for an uncharged helper request: an account that has spent its allowance
+    // should stop costing money, whoever asked for the request.
+    if (usage.remainingUsd === 0) throw new ModelEntitlementError("MODEL_ALLOWANCE_SPENT");
+    if (!charge) return;
+    if (usage.remaining === 0) throw new ModelEntitlementError("MODEL_QUOTA_EXHAUSTED", usage.resetAt);
+    this.storage.entitlementUsage.put({ day: utcDayKey(), count: usage.used + 1 });
+  }
+
+  /** Whether the account's own policy names `id`, so that the user may not repoint it (see
+   * #refuseEntitledModelChange()). */
+  #isEntitledModelId(id: string): boolean {
+    return this.storage.modelEntitlement.get()?.allowedModelIds.includes(id) ?? false;
+  }
+
+  /**
+   * Refuse a change to a model the account's policy allows. An allowlist entry names a model id,
+   * and for a model the user added the user owns what that id resolves to -- so without this, an
+   * allowed id could be deleted and re-added pointing at any provider or model, which would make
+   * the allowlist advisory. A model the deployment provides is already the user's to change.
+   */
+  #refuseEntitledModelChange(id: string): void {
+    if (this.#isEntitledModelId(id)) {
+      throw new Error(`The model "${id}" is assigned to your account by an administrator, ` +
+          "so it cannot be changed or removed.");
+    }
+  }
+
+  /**
+   * Where the deployment gates registration (DENY_NEW_ACCOUNT_MODELS), a new non-admin account is
+   * created with no model access until an admin assigns it a policy. Off by default, so a
+   * deployment that does not manage per-user limits creates accounts exactly as it did before.
+   * Existing accounts are never migrated either way.
+   */
+  private initializeModelEntitlement(userId: string): void {
+    if (denyNewAccountModels(this.env) && !isDeploymentAdmin(this.env, userId)) {
+      // No models, no requests, and no allowance to spend until an admin assigns one.
+      this.storage.modelEntitlement.put(
+          { allowedModelIds: [], dailyCallLimit: 0, spendLimitUsd: 0 });
+    }
+  }
+
+  /** Read the deployment-admin-assigned model allowlist and daily quota. */
+  getModelEntitlement(): UserModelEntitlement | null {
+    return this.storage.modelEntitlement.get();
+  }
+
+  // A policy is written only by assignModelEntitlement(), which records it first: there is
+  // deliberately no unaudited setter beside it.
+
   // ---------------------------------------------------------------------------------------------
   // Free-tier daily LLM-call counter (folded in from the former standalone RateLimitDO). Only used
   // when ENABLE_CLOUDFLARE_LIMITS is on. Single-threaded DO execution makes the read-modify-write
@@ -1781,6 +1952,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /** DO NOT MAKE PUBLIC -- returns API keys. Pure read: call sites replay it across DO resets
    * via retryOnDoReset, so it must stay free of writes and side effects. */
   async getChatContext(modelId: string | null): Promise<UserChatContext> {
+    if (modelId !== null) {
+      let entitlement = this.storage.modelEntitlement.get();
+      if (entitlement && !entitlement.allowedModelIds.includes(modelId)) {
+        // The same refusal class consumeModelRequest() throws, so a caller that classifies one
+        // classifies both (see overseer's usage_limit).
+        throw new ModelEntitlementError("MODEL_NOT_ENTITLED");
+      }
+    }
     let models = await getGatewayModels(this.env);
     let result: UserChatContext = {
       profile: this.storage.profile.get()

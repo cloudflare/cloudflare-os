@@ -1093,6 +1093,18 @@ export interface AuthenticatedApi extends RpcTarget {
   listModels(kind?: ModelKind): Promise<AiChatAuthorInfo[]>;
 
   /**
+   * What this account has spent on models and what its policy allows, as the profile page shows
+   * it: the same figures AdminApi.getUserModelEntitlement() reports to an admin, for the caller's
+   * own account only. An account with no policy sees its totals and null limits.
+   *
+   * The money is an estimate. It is the deployment's own best-effort accounting, which an AI
+   * Gateway log can revise and a Durable Object restart can lose, so it is shown as an estimate
+   * and is not a billing record. Costs are attributed to the account that owns the workspace a
+   * request ran in, not to whoever sent the message.
+   */
+  getOwnModelUsage(): Promise<UserModelEntitlementUsage>;
+
+  /**
    * Adds a new model to the user's configured set. The ID must not name a model the user already
    * added; use `updateModel()` to replace one.
    *
@@ -2046,6 +2058,13 @@ export const ADMIN_LIST_MAX_LIMIT = 200;
  * the display name, at most MAX_DIRECTORY_TEXT_LENGTH characters (see UserDirectoryRecord).
  */
 export type AdminUserRecord = UserDirectoryRecord & {
+  /**
+   * An opaque, stable handle for the account: the id of its Durable Object, which is derived from
+   * the account id but not reversible without the deployment's own namespace. It is what the admin
+   * UI puts in a URL and shows in a list, so neither a browser history nor a shoulder carries an
+   * email address, and what AdminApi's per-user methods take in place of one.
+   */
+  token: string;
   /** When the account was created. Absent for one created before the deployment recorded it. */
   created?: Date;
   /** When the user last started a session (signed in, or connected with a stored session), to
@@ -2053,6 +2072,84 @@ export type AdminUserRecord = UserDirectoryRecord & {
   lastLogin?: Date;
   /** Whether the user is a deployment admin now: named in the deployment's ADMINS variable. */
   isAdmin: boolean;
+};
+
+/**
+ * One account's model policy, as a deployment admin assigns it
+ * (AdminApi.setUserModelEntitlement()). Null in place of a policy means the account predates
+ * per-user limits and keeps the deployment's defaults; a policy whose allowlist is empty denies
+ * every model. The backend enforces both at the model-execution boundary, so neither depends on
+ * the model picker.
+ */
+export type UserModelEntitlement = {
+  /** The model ids the account may run. Empty denies every model. Each id must name a model the
+   * account can run: the deployment's catalog, or one the user added where the deployment allows
+   * user-added models. */
+  allowedModelIds: string[];
+  /** How many model requests the account may make per UTC day, 0 to 1,000,000. One agent turn and
+   * each call a gadget makes through a model binding count as one. */
+  dailyCallLimit: number;
+  /**
+   * What the account may spend on inference in total, in US dollars, across its whole life -- an
+   * allowance, not a rate: it does not reset, and an admin raises it when the account needs more.
+   * Null leaves spend uncapped, and is what an account assigned a policy before this field
+   * existed carries.
+   *
+   * It bounds an estimate. Inference cost is only known after a request answers, so a request
+   * starts whenever the allowance is not already spent and the one that crosses the line is
+   * paid for, not refused; and the figures behind it are the deployment's own best-effort
+   * accounting (see OverseerDurableObject's #addRequestCost), not a billing record. Treat it as
+   * a guard rail with a margin, not a hard ceiling to the cent.
+   */
+  spendLimitUsd: number | null;
+};
+
+/**
+ * One account's model policy and today's usage, as AdminApi.getUserModelEntitlement() reports
+ * them. It names no model of the account's own: the models a user added are the audited
+ * AdminUserView.listModels()'s to report, so the policy editor offers the deployment's own
+ * catalog (AdminSettingsView.gatewayModels) and shows any other allowed id as text.
+ */
+export type AdminUserEntitlementView = {
+  /** Who the account is, so a page addressed only by token can name it. */
+  user: AdminUserRecord;
+  /** The account's assigned policy, or null while it has none. */
+  policy: UserModelEntitlement | null;
+  /** Today's usage against the policy's cap. `limit` and `remaining` are null while no policy
+   * caps the account. */
+  usage: UserModelEntitlementUsage;
+};
+
+/**
+ * What an account has spent against its policy: requests against today's cap, and dollars against
+ * its lifetime allowance. The two are independent -- an account can be stopped by either.
+ */
+export type UserModelEntitlementUsage = {
+  /** Requests charged to the account so far in the current UTC day. */
+  used: number;
+  /** The policy's daily request cap, or null while the account has no policy. */
+  limit: number | null;
+  /** How many requests remain today, or null while the account has no policy. */
+  remaining: number | null;
+  /** When the request count resets: the next UTC midnight, as an ISO 8601 string. */
+  resetAt: string;
+  /**
+   * Estimated US dollars of inference charged to the account since its allowance was last
+   * raised from zero -- a running total that no reset clears (see UserModelEntitlement).
+   */
+  spentUsd: number;
+  /** The policy's lifetime spend allowance, or null while spend is uncapped. */
+  spendLimitUsd: number | null;
+  /** Dollars left of the allowance, floored at zero; null while spend is uncapped. */
+  remainingUsd: number | null;
+  /** Tokens the account has sent to models, cached ones included, over its whole life. */
+  inputTokens: number;
+  /** Tokens models have returned to it over its whole life. */
+  outputTokens: number;
+  /** How many of `inputTokens` a provider served from its prompt cache, which cost less. */
+  cacheReadTokens: number;
+  /** Model requests the account has made over its whole life, however many days that spans. */
+  requests: number;
 };
 
 /** Options for AdminApi.listUsers(). */
@@ -2225,7 +2322,7 @@ export const ADMIN_SETTING_METHODS = [
   "setUpdateChecksEnabled", "setUpdateCheckIntervalMinutes", "setUpdateMinimumAgeHours",
   "setUpdateNoticeSnoozeHours", "setRestrictedWebFetchHosts", "setRestrictedWebFetchApprovals",
   "setAdminWorkspaceAccess", "setAdminAuditRetentionDays", "setGatewayProviderOrder",
-  "setGatewayModelOrder", "setSnapshotSharingEnabled",
+  "setGatewayModelOrder", "setSnapshotSharingEnabled", "setUserModelEntitlement",
 ] as const satisfies readonly (keyof AdminApi)[];
 
 /** One of ADMIN_SETTING_METHODS. */
@@ -2864,6 +2961,26 @@ export interface AdminApi {
    * is not a whole number from 1 to ADMIN_LIST_MAX_LIMIT.
    */
   listUsers(options?: AdminUserQuery): Promise<AdminUserPage>;
+
+  /**
+   * The model policy a deployment admin assigned the account `token` names, and its usage against
+   * that policy.
+   * Reads nothing the account itself authored, so it is not recorded, as listUsers() is not: the
+   * models a user added are AdminUserView.listModels()'s to report, under inspectUser()'s reason
+   * and access level. Throws "userNotFound" for an id that names no account, and "notAdmin" for a
+   * caller who is not a deployment admin.
+   */
+  getUserModelEntitlement(token: string): Promise<AdminUserEntitlementView>;
+
+  /**
+   * Assign the account `token` names a model policy, or pass null to remove one. Recorded as an AdminSettingRecord
+   * before it takes effect, and refused if that record cannot be written. Removing a policy leaves
+   * the account **unrestricted**, which for an account created with a policy is a grant, not a
+   * reset. Throws "userNotFound" for a token that names no account, "notAdmin" for a caller who is
+   * not a deployment admin, and a TypeError for a policy outside the bounds in
+   * UserModelEntitlement.
+   */
+  setUserModelEntitlement(token: string, policy: UserModelEntitlement | null): Promise<void>;
 
   /**
    * One page of the deployment's workspaces, in id order: every workspace opened since the

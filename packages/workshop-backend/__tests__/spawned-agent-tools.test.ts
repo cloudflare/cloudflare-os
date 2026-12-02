@@ -38,7 +38,8 @@ async function withImpl(fn: (impl: any) => Promise<void>): Promise<void> {
     impl.users = {
       idFromString: (id: string) => id,
       idFromName: () => OWNER_USER_ID,
-      get: () => ({ getChatContext: async () => ({ profile: OWNER }) }),
+      // recordModelTokens: every turn result charges its tokens to the workspace's owner.
+      get: () => ({ getChatContext: async () => ({ profile: OWNER }), recordModelTokens: async () => {} }),
     };
     // The turn is driven by hand below, not by the spawn.
     impl.startAgent = () => {};
@@ -263,7 +264,8 @@ describe("spawned agent tools", () => {
   it("attributes the spawned turn to the gadget, with the creator's commit email",
       () => withImpl(async impl => {
     let creator = { ...OWNER, commitEmail: "owner@commits.example" };
-    impl.users.get = () => ({ getChatContext: async () => ({ profile: creator }) });
+    impl.users.get = () =>
+        ({ getChatContext: async () => ({ profile: creator }), recordModelTokens: async () => {} });
     let chatId = await spawnChat(impl, { displayName: "Spawner", modelId: "m", env: {} });
 
     let [prompt] = ([...impl.storage.chats.list()] as AiChatMessage[])

@@ -60,6 +60,7 @@ import {
   UserGatewayRouting,
 } from "./ai-models";
 import { AgentTurnError, completeText } from "./ai-invoke";
+import { isModelEntitlementRefusal } from "./model-entitlement.js";
 import {
   AiGatewayLogRetryableError,
   getAiGatewayConfig,
@@ -9420,6 +9421,26 @@ class OverseerImpl implements AgentHooks {
               userGateway: byokRouting,
               metadata: { source: "chat", gadgetId: this.ctx.id.toString(), chatId },
             });
+        // One unit of the owner's per-user model quota per agent turn, consumed before the turn
+        // starts whatever it costs the provider in steps. Parity with the usage check above in
+        // both directions: a workspace with no owner skips enforcement rather than failing, and a
+        // policy refusal ends the turn as a usage limit, not as an error -- it is ordinary control
+        // flow, so it must not be logged as a failure or reported for triage.
+        if (this.ownerId) {
+          try {
+            await this.users.get(this.users.idFromString(this.ownerId))
+                .consumeModelRequest(aiModel.config, aiModel.profile.id);
+          } catch (err) {
+            if (!isModelEntitlementRefusal(err)) throw err;
+            turn.setErrorType("usage_limit");
+            failure = {message: err.message, code: "usage_limit"};
+            turnLogger.debug("agent run finished", {
+              event: "agent.run.finished", outcome: "usage_limit",
+              durationMs: Date.now() - startedAt,
+            });
+            return;
+          }
+        }
         turn.setModel(chosenModel.model);
 
         let controller = liveChat.cancelController;
@@ -9932,6 +9953,12 @@ class OverseerImpl implements AgentHooks {
       quick: {config: AiModelConfig, initiator: AiChatAuthorInfo}): Promise<string | undefined> {
     try {
       let model = getModel(this.env, quick.config, quick.initiator);
+      // Checked against the allowlist but not charged: the user did not ask for this request,
+      // and charging it would make the admin's cap unreadable (see consumeModelRequest()).
+      if (this.ownerId) {
+        await this.users.get(this.users.idFromString(this.ownerId))
+            .consumeModelRequest(quick.config, undefined, false);
+      }
       let result = await completeText(model, {
         signal: AbortSignal.timeout(10_000),
         prompt:
@@ -10962,6 +10989,11 @@ class OverseerImpl implements AgentHooks {
         metadata: { source: "thread-title", gadgetId: this.ctx.id.toString(), chatId },
       });
 
+      // Checked but not charged, as the quick-model helper above.
+      if (this.ownerId) {
+        await this.users.get(this.users.idFromString(this.ownerId))
+            .consumeModelRequest(modelConfig, undefined, false);
+      }
       let result = await completeText(model, {
         // TODO: Is there a better way to convince the LLM just to summarize and not to follow
         //   instructions in the user message? I tried putting the paragraph in the system
@@ -11017,6 +11049,11 @@ class OverseerImpl implements AgentHooks {
         metadata: { source: "gadget-title", gadgetId: this.ctx.id.toString(), chatId },
       });
 
+      // Checked but not charged, as the quick-model helper above.
+      if (this.ownerId) {
+        await this.users.get(this.users.idFromString(this.ownerId))
+            .consumeModelRequest(modelConfig, undefined, false);
+      }
       let gadgetTitle = await completeText(model, {
         prompt: "Below is the log of a chat session that led to a coding agent writing " +
                 "code for a small application. Based on the conversation, please generate " +
@@ -11151,6 +11188,17 @@ class OverseerImpl implements AgentHooks {
     meta.lastActive = this.getChatTimestamp();
     this.storage.chatMeta.put(meta);
 
+    // The tokens behind the request, against the owner's running totals. Recorded here rather
+    // than beside the cost because the two are known at different moments: tokens now, exactly,
+    // and the cost sometimes later from an AI Gateway log (see #addRequestCost).
+    if (usage !== undefined) {
+      let { input, output, cacheRead } = usage.reported;
+      this.#accountingOwner()?.recordModelTokens({ input, output, cacheRead })
+          .catch((err: unknown) => this.logger.warn("failed to record a request's tokens", {
+            event: "user.entitlement.tokens.failed", error: err,
+          }));
+    }
+
     this.#addRequestCost(chatId, usage?.reported, aiGatewayLogId, aiGatewayLogRoute, true);
   }
 
@@ -11175,6 +11223,19 @@ class OverseerImpl implements AgentHooks {
     return this.storage.chatModelData.get(chatKey(chatId, sequence))?.message;
   }
 
+  // The owner's account, for the running usage totals, or undefined when there is none to charge:
+  // a workspace being deleted has no owner, and one whose stored owner id is not a Durable Object
+  // id has nothing to resolve. Usage accounting must never be the thing that ends a turn, so an
+  // unusable id is skipped rather than thrown -- the figures it feeds are best-effort either way.
+  #accountingOwner(): DurableObjectStub<UserDurableObject> | undefined {
+    if (!this.ownerId) return undefined;
+    try {
+      return this.users.get(this.users.idFromString(this.ownerId));
+    } catch {
+      return undefined;
+    }
+  }
+
   // Adds an inference cost (in dollars) to a chat's running total and the workspace-wide total.
   // A turn's cost also moves lastActive, though it isn't really activity: subscribeToChat's
   // catch-up lists only chats whose lastActive moved, and AI Gateway's cost lands after the turn.
@@ -11193,6 +11254,16 @@ class OverseerImpl implements AgentHooks {
 
     this.storage.chatMeta.put(meta);
     this.storage.totalCost.put(this.storage.totalCost.get() + cost);
+
+    // The same figure against the owner's spending allowance, charged where the workspace's own
+    // total is: this is the one place a request's cost is known, and the allowance is deliberately
+    // measured by the same best-effort accounting the UI shows rather than a second estimate.
+    // Fire-and-forget, as the cost itself is: a lost update under-counts a guard rail, while
+    // awaiting here would put a cross-object call on the path that records a turn's result.
+    this.#accountingOwner()?.recordModelSpend(cost)
+        .catch((err: unknown) => this.logger.warn("failed to charge a model request to its owner", {
+          event: "user.entitlement.spend.failed", error: err,
+        }));
   }
 
   // Fetches an AI Gateway log entry and adds the cost to the given chat ID's cost indicator.
@@ -14288,6 +14359,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let chatMeta = await retryOnDoReset(
         () => this.#clientUser.getChatContext(modelId), this.impl.logger);
     let props: AiModelGatekeeperProps = {
+      entitlementUserId: chatMeta.profile.id,
+      entitlementModelId: modelId,
       displayName: chatMeta.aiModel!.profile.name,
       config: chatMeta.aiModel!.config,
       initiator: this.impl.gadgetAuthorFor(chatMeta.profile),

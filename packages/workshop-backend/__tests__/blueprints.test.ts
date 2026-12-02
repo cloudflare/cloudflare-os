@@ -99,6 +99,7 @@ async function withWorkspace(fn: (workspace: Workspace) => Promise<void>): Promi
       getChatContext: async (modelId: string | null) =>
           ({ profile: OWNER, ...(modelId ? { aiModel: AI_MODEL } : {}) }),
       listGatekeeperVendors: async () => [],  // asked at the start of every agent turn
+      recordModelTokens: async () => {},  // every turn result charges its tokens to the owner
       updateBlueprint: async () => false,  // not featured
       syncWorkspaceListing: () => {},
       deleteBlueprint: async () => {},
@@ -978,6 +979,7 @@ describe("marking the releases a gadget merges", () => {
       Object.assign(owner, {
         whoami: async () => profile,
         getChatContext: async () => ({ profile }),
+        recordModelTokens: async () => {},
       });
 
       await instantiate(instance, alice.blueprintId);

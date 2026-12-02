@@ -25,6 +25,7 @@ import { Route as BlueprintIdRouteImport } from './routes/blueprint.$id'
 import { Route as ConnectHandoffRouteImport } from './routes/connect.handoff'
 import { Route as GadgetIdRouteImport } from './routes/gadget.$id'
 import { Route as WorkspaceIdRouteImport } from './routes/workspace.$id'
+import { Route as AdminUsersTokenRouteImport } from './routes/admin_.users.$token'
 import { Route as GatekeepersAppIdSplatRouteImport } from './routes/gatekeepers_.$appId.$'
 
 const IndexRoute = IndexRouteImport.update({
@@ -107,6 +108,11 @@ const WorkspaceIdRoute = WorkspaceIdRouteImport.update({
   path: '/workspace/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AdminUsersTokenRoute = AdminUsersTokenRouteImport.update({
+  id: '/admin_/users/$token',
+  path: '/admin/users/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const GatekeepersAppIdSplatRoute = GatekeepersAppIdSplatRouteImport.update({
   id: '/gatekeepers_/$appId/$',
   path: '/gatekeepers/$appId/$',
@@ -130,6 +136,7 @@ export interface FileRoutesByFullPath {
   '/connect/handoff': typeof ConnectHandoffRoute
   '/gadget/$id': typeof GadgetIdRoute
   '/workspace/$id': typeof WorkspaceIdRoute
+  '/admin/users/$token': typeof AdminUsersTokenRoute
   '/gatekeepers/$appId/$': typeof GatekeepersAppIdSplatRoute
 }
 export interface FileRoutesByTo {
@@ -149,6 +156,7 @@ export interface FileRoutesByTo {
   '/connect/handoff': typeof ConnectHandoffRoute
   '/gadget/$id': typeof GadgetIdRoute
   '/workspace/$id': typeof WorkspaceIdRoute
+  '/admin/users/$token': typeof AdminUsersTokenRoute
   '/gatekeepers/$appId/$': typeof GatekeepersAppIdSplatRoute
 }
 export interface FileRoutesById {
@@ -169,6 +177,7 @@ export interface FileRoutesById {
   '/connect/handoff': typeof ConnectHandoffRoute
   '/gadget/$id': typeof GadgetIdRoute
   '/workspace/$id': typeof WorkspaceIdRoute
+  '/admin_/users/$token': typeof AdminUsersTokenRoute
   '/gatekeepers_/$appId/$': typeof GatekeepersAppIdSplatRoute
 }
 export interface FileRouteTypes {
@@ -190,6 +199,7 @@ export interface FileRouteTypes {
     | '/connect/handoff'
     | '/gadget/$id'
     | '/workspace/$id'
+    | '/admin/users/$token'
     | '/gatekeepers/$appId/$'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -209,6 +219,7 @@ export interface FileRouteTypes {
     | '/connect/handoff'
     | '/gadget/$id'
     | '/workspace/$id'
+    | '/admin/users/$token'
     | '/gatekeepers/$appId/$'
   id:
     | '__root__'
@@ -228,6 +239,7 @@ export interface FileRouteTypes {
     | '/connect/handoff'
     | '/gadget/$id'
     | '/workspace/$id'
+    | '/admin_/users/$token'
     | '/gatekeepers_/$appId/$'
   fileRoutesById: FileRoutesById
 }
@@ -248,6 +260,7 @@ export interface RootRouteChildren {
   ConnectHandoffRoute: typeof ConnectHandoffRoute
   GadgetIdRoute: typeof GadgetIdRoute
   WorkspaceIdRoute: typeof WorkspaceIdRoute
+  AdminUsersTokenRoute: typeof AdminUsersTokenRoute
   GatekeepersAppIdSplatRoute: typeof GatekeepersAppIdSplatRoute
 }
 
@@ -365,6 +378,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WorkspaceIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/admin_/users/$token': {
+      id: '/admin_/users/$token'
+      path: '/admin/users/$token'
+      fullPath: '/admin/users/$token'
+      preLoaderRoute: typeof AdminUsersTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/gatekeepers_/$appId/$': {
       id: '/gatekeepers_/$appId/$'
       path: '/gatekeepers/$appId/$'
@@ -392,6 +412,7 @@ const rootRouteChildren: RootRouteChildren = {
   ConnectHandoffRoute: ConnectHandoffRoute,
   GadgetIdRoute: GadgetIdRoute,
   WorkspaceIdRoute: WorkspaceIdRoute,
+  AdminUsersTokenRoute: AdminUsersTokenRoute,
   GatekeepersAppIdSplatRoute: GatekeepersAppIdSplatRoute,
 }
 export const routeTree = rootRouteImport

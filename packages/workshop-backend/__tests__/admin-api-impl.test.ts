@@ -49,6 +49,8 @@ function deployment(options: {
     },
   });
   const namespace = (target: string) => ({
+    // listUsers() mints each row's opaque handle from the account id, with no call out.
+    idFromName: (name: string) => ({ toString: () => `do-id-of-${name}` }),
     getByName: (name: string) => {
       calls.push({ target: `${target}s`, method: "getByName", args: [name] });
       return stub(target);
@@ -459,8 +461,10 @@ describe("AdminApiImpl directory listings", () => {
     const page = await mint().listUsers(query as Parameters<AdminApiImpl["listUsers"]>[0]);
     expect(page).toEqual({
       users: [
-        { id: ADMIN, name: "Admin", isAdmin: true },
-        { id: "user", name: "User", isAdmin: false },
+        // Each row carries the opaque handle the admin UI addresses it by, so a list, a link and
+        // a browser history never need the account's email address.
+        { id: ADMIN, name: "Admin", isAdmin: true, token: `do-id-of-${ADMIN}` },
+        { id: "user", name: "User", isAdmin: false, token: "do-id-of-user" },
       ],
       nextCursor: "user",
     });

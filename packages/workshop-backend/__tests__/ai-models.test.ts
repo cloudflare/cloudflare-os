@@ -1598,6 +1598,9 @@ describe("LanguageModelGatekeeper.startSession", () => {
       'The "Claude Opus 5.5" model is disabled on this deployment by an administrator.';
 
   // The session of a binding minted for `config`, on a deployment whose admin config is `admin`.
+  // startSession() resolves the account whose quota the binding consumes through
+  // ctx.exports.UserDurableObject (see OverseerClientInterface.newAiModelGatekeeper); the stub's
+  // consumeModelRequest() charges nothing, so these tests observe the requests alone.
   function startSession(config: AiModelConfig, admin: Partial<AdminConfig>,
                         overrides: Partial<Cloudflare.Env> = {}) {
     const getConfig = vi.fn(
@@ -1605,7 +1608,10 @@ describe("LanguageModelGatekeeper.startSession", () => {
     const gatekeeper = Object.create(LanguageModelGatekeeper.prototype) as LanguageModelGatekeeper;
     Object.assign(gatekeeper, {
       env: env({ BLUEPRINTS: { get: getConfig } as unknown as KVNamespace, ...overrides }),
-      ctx: { props: { displayName: "Model", config, initiator: GADGET_INITIATOR } },
+      ctx: { props: { displayName: "Model", config, initiator: GADGET_INITIATOR },
+             exports: { UserDurableObject: { getByName: () => ({
+               consumeModelRequest: async () => {},
+             }) } } },
     });
     // The binding implements no actions, so a session never touches its approval queue.
     return { session: gatekeeper.startSession(undefined as never), getConfig };
@@ -1740,7 +1746,10 @@ describe("DecisionModelGatekeeper.startSession", () => {
         displayName: "Clef",
         config: { provider: "cloudflare", model: "@cf/cloudflare/clef", apiToken: "" },
         initiator: GADGET_INITIATOR,
-      } },
+      },
+             exports: { UserDurableObject: { getByName: () => ({
+               consumeModelRequest: async () => {},
+             }) } } },
     });
     await expect(gatekeeper.startSession(undefined as never)).rejects.toThrow(new Error(
         'The "Clef (Workers AI)" model is disabled on this deployment by an administrator.'));
