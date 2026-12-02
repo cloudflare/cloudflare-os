@@ -895,13 +895,26 @@ describe("the owner's own edits", () => {
     await fill(FULL - 1);
     await expect(owner.addMemoryEntry("z".repeat(AGENT_MEMORY_MAX_ENTRY_LENGTH)))
       .rejects.toThrow("Memory is full");
+  });
 
+  it("names no entry of a new list by a revision of the list it replaced, though the clock stood still", async () => {
+    let owner = api("alice");
     // A page left open across turning Memory off and on holds revisions of the list that was
-    // deleted. They name nothing in the new one, even under the same key and written first again.
-    await owner.setMemoryOn(false);
-    await owner.setMemoryOn(true);
-    await owner.addMemoryEntry("Prefers imperial units", units!.key);
-    expect((await owner.updateMemoryEntry(units!.key, "Overwritten", units!.revision)).applied).toBe(false);
-    expect(await entries("alice")).toEqual({ [units!.key]: "Prefers imperial units" });
+    // deleted. Both lists are written within one tick of the clock.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let [held] = (await owner.addMemoryEntry("Prefers metric units", "units")).entries;
+      await owner.setMemoryOn(false);
+      await owner.setMemoryOn(true);
+      await owner.addMemoryEntry("Prefers imperial units", "units");
+
+      let changed = await owner.updateMemoryEntry("units", "Overwritten", held!.revision);
+      expect(changed.applied).toBe(false);
+      let removed = await owner.removeMemoryEntries([{ key: "units", revision: held!.revision }]);
+      expect(removed.applied).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await entries("alice")).toEqual({ units: "Prefers imperial units" });
   });
 });

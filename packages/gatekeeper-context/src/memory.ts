@@ -31,8 +31,8 @@ export type MemoryEntry = {
   key: string;
   text: string;
   updated: Date;
-  /** Names this version of the entry: from a counter that never repeats in its collection. */
-  revision: number;
+  /** Names this version of the entry: a new UUID with every write, so none names two. */
+  revision: string;
   /** The action that wrote this version (its operation ID). Absent for the owner's own edit. */
   writtenBy?: string;
 };
@@ -53,7 +53,7 @@ export type MemorySnapshot = {
  */
 export type MemoryExpectation = {
   /** The entry's revision, or null for a key that had no entry. */
-  revision: number | null;
+  revision: string | null;
   /**
    * Saves of this key still waiting for approval in the same workspace when the change was made,
    * by operation ID. The change also applies to an entry one of them wrote since, because its own

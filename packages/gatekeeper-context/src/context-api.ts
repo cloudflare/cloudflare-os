@@ -359,7 +359,7 @@ export class ContextApiImpl extends RpcTarget implements ContextApi {
   }
 
   async updateMemoryEntry(
-      key: string, text: string, revision: number): Promise<ContextMemoryChange> {
+      key: string, text: string, revision: string): Promise<ContextMemoryChange> {
     assertMemoryKey(key);
     assertMemoryText(text);
     let applied = await this.#writeMemory({
@@ -369,7 +369,7 @@ export class ContextApiImpl extends RpcTarget implements ContextApi {
   }
 
   async removeMemoryEntries(
-      entries: { key: string; revision: number }[]): Promise<ContextMemoryChange> {
+      entries: { key: string; revision: string }[]): Promise<ContextMemoryChange> {
     let applied = await this.#writeMemory({
       saves: [],
       removes: entries.map(({ key, revision }) => ({ key, expected: { revision } })),

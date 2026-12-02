@@ -269,7 +269,7 @@ export type ContextMemoryEntry = {
   text: string;
   updated: Date;
   /** Names this version of the entry. Pass it back to change or remove the entry. */
-  revision: number;
+  revision: string;
 };
 
 /** The account's Memory: a short private list of facts loaded into its owner's own chats. */
@@ -480,9 +480,9 @@ export interface ContextApi extends RpcTarget {
    * taken, the text is too long or looks like a credential, Memory is full, or Memory is off.
    */
   addMemoryEntry(text: string, key?: string): Promise<ContextMemory>;
-  updateMemoryEntry(key: string, text: string, revision: number): Promise<ContextMemoryChange>;
+  updateMemoryEntry(key: string, text: string, revision: string): Promise<ContextMemoryChange>;
   /** An entry already gone counts as removed. */
-  removeMemoryEntries(entries: { key: string; revision: number }[]): Promise<ContextMemoryChange>;
+  removeMemoryEntries(entries: { key: string; revision: string }[]): Promise<ContextMemoryChange>;
   /**
    * Off deletes the list and fails every save an agent queued before; chats keep what they had
    * loaded, and each workspace's activity log keeps its Memory actions. On lets the next save

@@ -212,8 +212,9 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 
 ### Entries and saving (`packages/gatekeeper-context`, `packages/gatekeeper-kit`)
 
-- One document per entry. The key is the path. Each entry has a revision from a counter that
-  never repeats in the collection.
+- One document per entry. The key is the path. Each write gives the entry a new revision, a
+  random UUID, so a revision names one version of one entry, also across Memory being turned off
+  and on.
 - `remember(key, text)` and `forget(keys)` on `ContextLibrary`. Each is one action with
   `ownerPrivate`, a kind, and `descriptionIsComplete`. A save is `autoApprovable`. A removal is
   not: it deletes content and has no revert, so it always asks the owner. The kit declares

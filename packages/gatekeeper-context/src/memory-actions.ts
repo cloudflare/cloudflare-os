@@ -239,9 +239,9 @@ export class MemorySession implements Disposable {
   // first. One queued before Memory was last turned off can no longer be applied, so it counts
   // for nothing.
   #queued({ generation }: MemorySnapshot):
-      { saves: QueuedSave[]; removals: { key: string; revision: number | null }[] } {
+      { saves: QueuedSave[]; removals: { key: string; revision: string | null }[] } {
     let saves: QueuedSave[] = [];
-    let removals: { key: string; revision: number | null }[] = [];
+    let removals: { key: string; revision: string | null }[] = [];
     for (let { action } of this.journal.listPending()) {
       if (action.payload.generation !== generation) continue;
       if (action.kind === "save") {

@@ -57,8 +57,10 @@ queued).
 
 ### Where it lives
 
-- One **guarded collection** per account, a document per entry, the key as the path. Each entry
-  has a revision from a counter that never repeats, and the collection has a revision (a new UUID
+- One **guarded collection** per account, a document per entry, the key as the path. Each write
+  of an entry gives it a new revision (a UUID), which names that one version of that entry. A
+  change names the version it was made against by key and revision, and applies to no other,
+  also after Memory was turned off and on. The collection has a revision of its own (a new UUID
   with every change) that names the list's state.
 - `UserLibraryDurableObject` holds whether Memory is on (it is by default), a **generation**, and
   the only reference to the collection, which is in neither library index.

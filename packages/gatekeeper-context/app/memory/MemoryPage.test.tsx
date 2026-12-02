@@ -21,21 +21,20 @@ class FakeMemoryApi {
   on = true;
   failLoads = false;
   #entries: ContextMemoryEntry[];
-  #revision = 100;
 
   constructor(entries: Record<string, string> = {}) {
     this.#entries = Object.entries(entries).map(([key, text]) => this.#entry(key, text));
   }
 
   #entry(key: string, text: string): ContextMemoryEntry {
-    return { key, text, updated: new Date(2026, 10, 30), revision: this.#revision++ };
+    return { key, text, updated: new Date(2026, 10, 30), revision: crypto.randomUUID() };
   }
 
   #memory(): ContextMemory {
     return { on: this.on, entries: this.on ? [...this.#entries] : [], limits };
   }
 
-  #change(change: () => void, expected: { key: string; revision: number }[]): ContextMemoryChange {
+  #change(change: () => void, expected: { key: string; revision: string }[]): ContextMemoryChange {
     const applied = expected.every(({ key, revision }) =>
       this.#entries.find((entry) => entry.key === key)?.revision === revision);
     if (applied) change();
