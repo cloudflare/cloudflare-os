@@ -1979,9 +1979,15 @@ export class GoogleChatGatekeeperImpl
             try {
               exact = await hasExactly(api, spaceName, recipients);
             } catch (error) {
-              // A resend follows an attempt that may have posted, so a failed check must not read
-              // as Google refusing the post, which would clear the attempt mark.
-              if (!resending || !(error instanceof ChatApiError)) throw error;
+              // A first attempt whose check failed was never sent. A resend follows an attempt that
+              // may have posted, so its failed check must not read as Google refusing the post,
+              // which would clear the attempt mark.
+              if (!resending) {
+                throw new UnsentWriteError("Couldn't check who is in this Google Chat conversation, so " +
+                  `this attempt posted nothing.${retried ? " An earlier attempt may already have posted it." : ""}`,
+                  { cause: error });
+              }
+              if (!(error instanceof ChatApiError)) throw error;
               throw new Error("Couldn't check who is in this Google Chat conversation before trying " +
                 "the post again. An earlier attempt may already have posted it.", { cause: error });
             }

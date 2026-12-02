@@ -1998,6 +1998,12 @@ describe("Starting Google Chat conversations", () => {
     await expect(chat.applyAction(1)).rejects.toThrow(/no longer holds exactly the people/);
     expect(backend.state.creates).toEqual([]);
     expect(await chat.storageKeys("chat:attempted:")).toEqual([]);
+    // Nor one whose check couldn't read the members.
+    backend.state.members.pop();
+    backend.state.membersFailure = 503;
+    await expect(chat.applyAction(1)).rejects.toThrow(/Couldn't check who is in this Google Chat conversation/);
+    expect(backend.state.creates).toEqual([]);
+    expect(await chat.storageKeys("chat:attempted:")).toEqual([]);
   });
 
   it("still finds a post whose response was lost when its retry can't read the members", async () => {
