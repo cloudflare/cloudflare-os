@@ -317,9 +317,21 @@ class ChatStore {
    * resolves to it, and later sends to the same `people` (everyone else in it, by sorted id) reuse
    * it rather than its setup.
    */
-  setConversation(requestId: string, people: string, spaceName: string): void {
+  setConversation(requestId: string, people: string, spaceName: string, ids: readonly string[]): void {
     this.#kv.put(`chat:conversation:${requestId}`, spaceName);
+    // The ids its email aliases resolved to, which a retry checks rather than resolving them again.
+    this.#kv.put(`chat:conversationIds:${requestId}`, ids);
     this.#kv.put(`chat:with:${people}`, spaceName);
+    this.#kv.put(`chat:withIds:${people}`, ids);
+    // A send naming the same people by id finds it too.
+    const byId = ids.toSorted().join(",");
+    if (byId !== people) this.#kv.put(`chat:with:${byId}`, spaceName);
+    if (ids.length > 1) {
+      const recent = (this.#kv.get<Array<{ spaceName: string; size: number }>>("chat:recentGroupChats") ?? [])
+        .filter(group => group.spaceName !== spaceName);
+      this.#kv.put("chat:recentGroupChats",
+        [{ spaceName, size: ids.length }, ...recent].slice(0, MAX_RECENT_GROUP_CHATS));
+    }
     this.settleSetupWith(people);
   }
 
@@ -328,8 +340,25 @@ class ChatStore {
     return this.#kv.get<string>(`chat:with:${people}`);
   }
 
+  /** The `users/{user}` ids of the people in {@link conversationWith}, as its setup found them. */
+  idsWith(people: string): string[] | undefined {
+    return this.#kv.get<string[]>(`chat:withIds:${people}`);
+  }
+
+  /** The `users/{user}` ids of the people a send's conversation was set up with, by its setup `requestId`. */
+  conversationIds(requestId: string): string[] | undefined {
+    return this.#kv.get<string[]>(`chat:conversationIds:${requestId}`);
+  }
+
+  /** The group chats sends set up most recently with `size` people besides the connected user, newest first. */
+  recentGroupChats(size: number): string[] {
+    return (this.#kv.get<Array<{ spaceName: string; size: number }>>("chat:recentGroupChats") ?? [])
+      .filter(group => group.size === size).map(group => group.spaceName);
+  }
+
   forgetConversationWith(people: string): void {
     this.#kv.delete(`chat:with:${people}`);
+    this.#kv.delete(`chat:withIds:${people}`);
   }
 
   /**
@@ -796,6 +825,8 @@ async function queueChatMessage(
 const MAX_CONVERSATION_PEOPLE = 49;
 /** Sends denied after an attempt that are remembered; the oldest go first. */
 const MAX_WITHDRAWN_ATTEMPTS = 100;
+/** How many of the group chats sends set up most recently a send by email alias checks before its own. */
+const MAX_RECENT_GROUP_CHATS = 20;
 const WITHDRAWN_ATTEMPT = "but an earlier attempt may already have posted it in Google Chat. " +
   "Read the conversation before posting it again.";
 
@@ -934,23 +965,35 @@ async function queueDirectMessage(
 }
 
 /**
- * The conversation with exactly the connected user and `members`: the one an earlier send set up,
- * or else the one Google's lookup finds, or else a new one.
+ * The conversation with exactly the connected user and `members`, and their `users/{user}` ids:
+ * the one an earlier send set up, or else the one Google's lookup finds, or else a new one.
  */
 async function openConversation(
   api: ChatApi, store: ChatStore, actionId: number, self: string, people: string,
   { members, requestId }: ChatNewConversation,
-): Promise<string> {
+): Promise<{ spaceName: string; ids: string[] }> {
   const ids = members.map(member => member.id);
-  const known = store.conversationWith(people);
-  if (known !== undefined) {
-    // Unless it is gone, or someone has joined or left it since.
-    const unchanged = await hasExactly(api, known, self, ids, { internal: true }).catch((error: unknown) => {
-      if (isChatNoAccessError(error)) return false;
+  const reuse = (spaceName: string, named: readonly string[]) =>
+    exactly(api, spaceName, self, named, { internal: true }).catch((error: unknown) => {
+      if (isChatNoAccessError(error)) return null;
       throw error;
     });
-    if (unchanged) return known;
+  const known = store.conversationWith(people);
+  if (known !== undefined) {
+    // Unless it is gone, or someone has joined or left it since, checked as the people it was set up
+    // with: an email address can pass to someone else.
+    const unchanged = await reuse(known, store.idsWith(people) ?? ids);
+    if (unchanged) return { spaceName: known, ids: unchanged };
     store.forgetConversationWith(people);
+  }
+  // Another send may have just set up this group chat naming its people another way, and Google's
+  // lookup may not show it yet. Only an email alias needs the conversation to resolve it; sends by
+  // id share one through `people`.
+  if (ids.length > 1 && ids.some(id => id.includes("@"))) {
+    for (const recent of store.recentGroupChats(ids.length)) {
+      const same = await reuse(recent, ids);
+      if (same) return { spaceName: recent, ids: same };
+    }
   }
   // spaces.setup returns an existing direct message itself, but would add a second group chat. A
   // group chat the lookup finds has exactly these people already.
@@ -962,7 +1005,7 @@ async function openConversation(
     throw new Error(`${peopleNames([members[you]])} turned out to be you, so the conversation isn't the ` +
       "one approved, so nothing was posted. Reject this message.");
   }
-  if (found) return found.spaceName;
+  if (found) return found;
   const spaceName = await store.attemptWrite(actionId,
     () => api.setupConversation(ids, store.setupRequestWith(people, requestId)));
   // An empty conversation shows nobody anything, so a retry has nothing to look for until it posts.
@@ -970,37 +1013,35 @@ async function openConversation(
   // Google leaves out of a group chat anyone who blocks the caller, and a replayed setup returns the
   // group as it is now, so posting could reach other people than were approved.
   const missing: typeof members = [];
-  const outside: typeof members = [];
   // An email alias names whoever Chat resolves it to, who may be someone also named by id, or you:
   // Google drops a repeated membership, so the approved number of places would leave one for anyone.
   const resolved = new Map<string, typeof members>();
-  // One at a time, as Chat allows 15 reads a second per space.
   for (const member of members) {
-    const person = member.id.includes("@")
-      ? await api.residentIn(spaceName, member.id) : { id: member.id, internal: true };
-    if (person === undefined) {
+    const id = member.id.includes("@") ? await api.residentIn(spaceName, member.id) : member.id;
+    if (id === undefined) {
       missing.push(member);
       continue;
     }
-    // An address at the organization's domain can belong to a personal Google account.
-    if (!person.internal) outside.push(member);
-    resolved.set(person.id, [...resolved.get(person.id) ?? [], member]);
+    resolved.set(id, [...resolved.get(id) ?? [], member]);
   }
-  // Google's word that an alias is in the organization means yours only in a conversation it owns.
-  const vouched = !members.some(member => member.id.includes("@")) ||
-    (await api.residentIn(spaceName, self))?.internal === true;
   // Read after the lookups, which anyone could join during.
-  const present = await api.audienceIn(spaceName);
+  const present = await api.membersIn(spaceName);
   for (const [id, named] of resolved) {
     if (present.has(id)) continue;
     missing.push(...named);
     resolved.delete(id);
   }
-  const unvouched = missing.length === 0 && outside.length === 0 && !vouched;
+  // Setup holds a user ID to the organization itself; an email alias, only Google's word that the
+  // organization manages whoever it names, which means yours only in a conversation it owns.
+  const aliased = members.some(member => member.id.includes("@"));
+  // An address at the organization's domain can belong to a personal Google account.
+  const outside = aliased
+    ? [...resolved].filter(([id]) => present.get(id) !== "INTERNAL").flatMap(([, named]) => named) : [];
+  const unvouched = missing.length === 0 && outside.length === 0 && aliased && present.get(self) !== "INTERNAL";
   const repeated = [...resolved].filter(([id, named]) => id !== self && named.length > 1);
   if (missing.length === 0 && outside.length === 0 && !unvouched && repeated.length === 0 &&
       !resolved.has(self) && present.size === resolved.size + 1) {
-    return spaceName;
+    return { spaceName, ids: [...resolved.keys()] };
   }
   // Replaying its setup would return this same conversation.
   store.settleSetupWith(people);
@@ -1028,9 +1069,16 @@ async function openConversation(
 async function hasExactly(
   api: ChatApi, spaceName: string, self: string, ids: readonly string[], options: { internal?: boolean } = {},
 ): Promise<boolean> {
+  return await exactly(api, spaceName, self, ids, options) !== null;
+}
+
+/** The `users/{user}` ids of the people `ids` name, if {@link hasExactly}. */
+async function exactly(
+  api: ChatApi, spaceName: string, self: string, ids: readonly string[], options: { internal?: boolean } = {},
+): Promise<string[] | null> {
   // An alias that resolves to you would leave your own place to someone not named.
   const found = await api.onlyIn(spaceName, ids, self, options);
-  return found !== null && !found.includes(self);
+  return found === null || found.includes(self) ? null : found;
 }
 
 /**
@@ -1625,6 +1673,8 @@ export class GoogleChatGatekeeperImpl
   #inFlight = new Set<number>();
   /** Conversation setups in flight by who they are with: two applied at once would make two group chats. */
   #settingUp = new SingleFlight();
+  /** The last group chat setup in line (see {@link #oneGroupChatSetupAtATime}). */
+  #groupChatSetups: Promise<unknown> = Promise.resolve();
   #tokens = new AccessTokenCache(async opts => {
     const account = this.ctx.exports.UserAccount.get(
       this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
@@ -1835,6 +1885,17 @@ export class GoogleChatGatekeeperImpl
   }
 
   /**
+   * Run `setup` once every group chat setup before it has settled: two sends to the same people,
+   * one by email address and one by `users/{email}` alias, would otherwise each set up a group
+   * chat, as neither knows who the other's people are until Chat resolves them.
+   */
+  #oneGroupChatSetupAtATime<T>(setup: () => Promise<T>): Promise<T> {
+    const run = this.#groupChatSetups.then(setup, setup);
+    this.#groupChatSetups = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
    * Where a send to exactly some people posts, and what an earlier attempt posted there, if Google
    * shows it. A conversation the send creates is created on its first apply: a retry reuses it
    * whether or not its response arrived, and sends to the same people share one. Otherwise the
@@ -1847,12 +1908,18 @@ export class GoogleChatGatekeeperImpl
     const { spaceName, newConversation: conversation } = action;
     if (conversation && pendingSpaceRequestId(spaceName) !== undefined) {
       const people = recipients.toSorted().join(",");
-      const created = await this.#settingUp.run(people,
-        () => openConversation(api, store, actionId, self.id, people, conversation));
-      store.setConversation(conversation.requestId, people, created);
+      const open = async () => {
+        const opened = await openConversation(api, store, actionId, self.id, people, conversation);
+        // Before the next group chat setup, which may be with the same people named another way.
+        store.setConversation(conversation.requestId, people, opened.spaceName, opened.ids);
+        return opened;
+      };
+      const opened = await this.#settingUp.run(people,
+        () => recipients.length > 1 ? this.#oneGroupChatSetupAtATime(open) : open());
+      store.setConversation(conversation.requestId, people, opened.spaceName, opened.ids);
       // A send that joined another's setup still carries any mark from its own earlier attempt.
       store.clearAttempt(actionId);
-      return { spaceName: created };
+      return { spaceName: opened.spaceName };
     }
     const retried = store.wasAttempted(actionId);
     if (retried) {
@@ -1868,7 +1935,9 @@ export class GoogleChatGatekeeperImpl
     }
     // A retry may follow a post that landed, so it leaves the attempt mark as it is.
     // A conversation this send started holds only people in the organization.
-    if (!await hasExactly(api, spaceName, self.id, recipients, { internal: conversation !== undefined })) {
+    // Checked as the people its setup found, not whoever an email address names by now.
+    const pinned = conversation && store.conversationIds(conversation.requestId);
+    if (!await hasExactly(api, spaceName, self.id, pinned ?? recipients, { internal: conversation !== undefined })) {
       throw new Error("This Google Chat conversation no longer holds exactly the people this message is for, " +
         `so this attempt posted nothing.${retried ? " An earlier attempt may already have posted it." : ""} ` +
         "Deny this message to clear it.");

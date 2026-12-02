@@ -21,6 +21,8 @@ import type {
 } from "./chat-types";
 
 const CHAT_API_BASE = "https://chat.googleapis.com/v1";
+/** Chat allows 15 reads a second per space; one short of that leaves room for a clock's rounding. */
+const MEMBERSHIP_READS_PER_SECOND = 14;
 const PEOPLE_API_BASE = "https://people.googleapis.com/v1";
 
 type PeopleNameRaw = { displayName?: unknown; metadata?: { primary?: boolean } };
@@ -698,6 +700,9 @@ export type ChatSearchMessagesRequest = {
 };
 
 export class ChatApi {
+  /** When each membership read of the last second started, by space ID (see {@link #membershipRead}). */
+  readonly #membershipReads = new Map<string, number[]>();
+
   constructor(private getAccessToken: AccessTokenProvider) {}
 
   async #request<T>(
@@ -822,54 +827,38 @@ export class ChatApi {
    * The `users/{user}` ids of `users`, each a `users/{user}` id or email address, if they and the
    * connected user `self` are everyone in `spaceName`. An address that resolves to `self` is
    * returned as such, for the caller to refuse. With `internal`, for a conversation about to be
-   * started rather than one already joined, an email address counts only for someone Google says
-   * the organization that owns the conversation manages, and only in a conversation that Google
-   * says it manages `self` in too: an address at the organization's domain can belong to a
-   * personal Google account.
+   * started rather than one already joined, only in a conversation where Google says the
+   * organization that owns it manages everyone, `self` included, however they were named: an
+   * address at the organization's domain can belong to a personal Google account, and a user ID
+   * is held to the organization only by a setup, which a conversation found or reused skips.
    */
   async onlyIn(
     spaceName: string, users: readonly string[], self: string, { internal = false }: { internal?: boolean } = {},
   ): Promise<string[] | null> {
-    const before = await this.audienceIn(spaceName);
+    const before = await this.membersIn(spaceName);
     if (before.size !== users.length + 1) return null;
     const ids = new Set<string>();
     const names = users.map(chatUserName);
-    // One at a time, as Chat allows 15 reads a second per space.
     for (const user of names) {
       // A `users/{user}` id is its own membership's; only an email address needs looking up.
-      const person = user.includes("@") ? await this.residentIn(spaceName, user) : { id: user, internal: true };
-      if (person === undefined || (internal && !person.internal) || !before.has(person.id)) return null;
-      ids.add(person.id);
+      const id = user.includes("@") ? await this.residentIn(spaceName, user) : user;
+      if (id === undefined || !before.has(id)) return null;
+      ids.add(id);
     }
     // Two references to one person would leave room for someone else.
     if (ids.size !== users.length) return null;
-    if (!names.some(user => user.includes("@"))) return [...ids];
-    if (internal && !ids.has(self) && !(await this.residentIn(spaceName, self))?.internal) return null;
     // Someone may have joined during the lookups, the connected user's included.
-    const now = await this.audienceIn(spaceName);
-    return now.size === users.length + 1 && [...ids].every(id => now.has(id)) ? [...ids] : null;
+    const now = names.some(user => user.includes("@")) ? await this.membersIn(spaceName) : before;
+    if (now.size !== users.length + 1 || ![...ids].every(id => now.has(id))) return null;
+    return internal && ![...ids, self].every(id => now.get(id) === "INTERNAL") ? null : [...ids];
   }
 
   /**
    * The `users/{user}` id of the person `user`, a `users/{user}` id or email address, names in
-   * `spaceName`, or undefined when they aren't in it; and whether Google says the Workspace
-   * organization that owns the conversation manages their account.
+   * `spaceName`, or undefined when they aren't in it.
    */
-  async residentIn(spaceName: string, user: string): Promise<{ id: string; internal: boolean } | undefined> {
-    const spaceId = chatSpaceId(spaceName);
-    // A person's membership ID is their user ID, or their email address as its alias.
-    const member = chatUserName(user).slice("users/".length);
-    let raw: ChatMembershipRaw;
-    try {
-      raw = await this.#request<ChatMembershipRaw>(
-        "members.get", `/spaces/${spaceId}/members/${encodeURIComponent(member)}`);
-    } catch (error) {
-      // 404 is "not a member".
-      if (isChatUserNotFound(error)) return undefined;
-      throw error;
-    }
-    const id = personIn(chatMembershipFromRaw(raw) ?? null);
-    return id === undefined ? undefined : { id, internal: raw.affiliation === "INTERNAL" };
+  async residentIn(spaceName: string, user: string): Promise<string | undefined> {
+    return personIn(await this.getMembership(spaceName, user));
   }
 
   /**
@@ -1080,6 +1069,16 @@ export class ChatApi {
     spaceName: string,
     options: { pageToken?: string; pageSize?: number } = {},
   ): Promise<ChatPage<ChatMembership>> {
+    const body = await this.#membershipsPage(spaceName, options);
+    return {
+      items: (body.memberships ?? []).flatMap(raw => chatMembershipFromRaw(raw) ?? []),
+      ...(body.nextPageToken ? { nextPageToken: body.nextPageToken } : {}),
+    };
+  }
+
+  async #membershipsPage(
+    spaceName: string, options: { pageToken?: string; pageSize?: number },
+  ): Promise<{ memberships?: ChatMembershipRaw[]; nextPageToken?: string }> {
     const spaceId = chatSpaceId(spaceName);
     const params = new URLSearchParams({
       pageSize: String(options.pageSize ?? 100),
@@ -1087,14 +1086,10 @@ export class ChatApi {
       showInvited: "true",
     });
     if (options.pageToken) params.set("pageToken", options.pageToken);
-    const body = await this.#request<{
+    return this.#membershipRead(spaceId, () => this.#request<{
       memberships?: ChatMembershipRaw[];
       nextPageToken?: string;
-    }>("members.list", `/spaces/${spaceId}/members?${params}`);
-    return {
-      items: (body.memberships ?? []).flatMap(raw => chatMembershipFromRaw(raw) ?? []),
-      ...(body.nextPageToken ? { nextPageToken: body.nextPageToken } : {}),
-    };
+    }>("members.list", `/spaces/${spaceId}/members?${params}`));
   }
 
   /**
@@ -1103,13 +1098,22 @@ export class ChatApi {
    * Google Group.
    */
   async audienceIn(spaceName: string): Promise<Set<string>> {
-    const audience = new Set<string>();
+    return new Set((await this.membersIn(spaceName)).keys());
+  }
+
+  /**
+   * {@link audienceIn}, each with the affiliation Google reports for them to the Workspace
+   * organization that owns the conversation, such as `INTERNAL`.
+   */
+  async membersIn(spaceName: string): Promise<Map<string, string | undefined>> {
+    const audience = new Map<string, string | undefined>();
     let pageToken: string | undefined;
     do {
-      const page = await this.listMembers(spaceName, pageToken ? { pageToken } : {});
-      for (const membership of page.items) {
-        if (membership.state === "notMember") continue;
-        audience.add(membership.kind === "group" ? membership.groupId : membership.user.id);
+      const page = await this.#membershipsPage(spaceName, pageToken ? { pageToken } : {});
+      for (const raw of page.memberships ?? []) {
+        const membership = chatMembershipFromRaw(raw);
+        if (membership === undefined || membership.state === "notMember") continue;
+        audience.set(membership.kind === "group" ? membership.groupId : membership.user.id, raw.affiliation);
       }
       pageToken = page.nextPageToken;
     } while (pageToken);
@@ -1119,15 +1123,31 @@ export class ChatApi {
   /** Returns null when the named user is not a member of the space or does not exist. */
   async getMembership(spaceName: string, user: string): Promise<ChatMembership | null> {
     const spaceId = chatSpaceId(spaceName);
-    // A person's membership ID is their user ID.
+    // A person's membership ID is their user ID, or their email address as its alias.
     const member = chatUserName(user).slice("users/".length);
     try {
-      return chatMembershipFromRaw(await this.#request<ChatMembershipRaw>(
-        "members.get", `/spaces/${spaceId}/members/${encodeURIComponent(member)}`)) ?? null;
+      return chatMembershipFromRaw(await this.#membershipRead(spaceId, () => this.#request<ChatMembershipRaw>(
+        "members.get", `/spaces/${spaceId}/members/${encodeURIComponent(member)}`))) ?? null;
     } catch (error) {
       // 404 is "not a member".
       if (isChatUserNotFound(error)) return null;
       throw error;
+    }
+  }
+
+  /**
+   * Run one read of a space's memberships within Chat's quota of 15 reads a second per space: a
+   * send that checks each of 49 people is more than that.
+   */
+  async #membershipRead<T>(spaceId: string, read: () => Promise<T>): Promise<T> {
+    for (;;) {
+      const now = Date.now();
+      const recent = (this.#membershipReads.get(spaceId) ?? []).filter(start => now - start < 1000);
+      if (recent.length < MEMBERSHIP_READS_PER_SECOND) {
+        this.#membershipReads.set(spaceId, [...recent, now]);
+        return read();
+      }
+      await new Promise(resolve => setTimeout(resolve, recent[0] + 1000 - now));
     }
   }
 

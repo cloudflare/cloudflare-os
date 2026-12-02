@@ -144,8 +144,8 @@ function chatBackend() {
     externalMembers: [] as string[],
     /** Runs once, as Chat reads a membership by email alias, then clears. */
     onAliasRead: undefined as (() => void) | undefined,
-    /** Runs once, as Chat reads the connected user's own membership, then clears. */
-    onSelfRead: undefined as (() => void) | undefined,
+    /** When each membership read started, to hold the test to Chat's 15 reads a second per space. */
+    memberReads: [] as number[],
     /** External shared contacts, which only a directory search for domain contacts returns. */
     externalContacts: [] as Array<{id: string; name: string; email: string}>,
     /** Group chats findGroupChats returns, a page at a time; each has `members` unless in `otherMembers`. */
@@ -166,6 +166,9 @@ function chatBackend() {
     const end = start + Math.min(Number(url.searchParams.get("pageSize")), state.pageSize);
     return {items: items.slice(start, end), ...(end < items.length ? {nextPageToken: String(end)} : {})};
   };
+  /** A membership as Chat returns it, with whether the organization that owns the conversation manages the member. */
+  const affiliated = (membership: ChatMembershipRaw) => ({...membership,
+    affiliation: state.externalMembers.includes(membership.name?.split("/").at(-1) ?? "") ? "EXTERNAL" : "INTERNAL"});
   /** The user ID Chat resolves an email alias to; anything else is its own. */
   const resolveAlias = (member: string) =>
     [...state.directory, ...state.personalAccounts].find(person => person.email === member)?.id ?? member;
@@ -257,24 +260,25 @@ function chatBackend() {
     const membersOf = /^\/v1\/(spaces\/[^/]+)\/members$/.exec(url.pathname)?.[1];
     if (membersOf) {
       state.memberRequests++;
+      state.memberReads.push(Date.now());
       const rejected = new Headers(init.headers).get("Authorization") === `Bearer ${state.membersRejectedToken}`;
       if (state.membersFailure || rejected) return json({}, state.membersFailure || 403);
       const {items, ...next} = pageOf(state.otherMembers.get(membersOf) ?? state.members, url);
-      return json({memberships: items, ...next});
+      return json({memberships: items.map(affiliated), ...next});
     }
     if (url.pathname.startsWith(`/v1/spaces/${SPACE_ID}/members/`)) {
+      state.memberReads.push(Date.now());
       // A person's email address stands in for their user ID.
       const member = decodeURIComponent(url.pathname.split("/").at(-1)!);
       const id = resolveAlias(member);
-      const hook = member.includes("@") ? "onAliasRead" : id === state.self ? "onSelfRead" : undefined;
-      const run = hook && state[hook];
-      if (hook && run) {
-        state[hook] = undefined;
+      if (member.includes("@") && state.onAliasRead) {
+        const run = state.onAliasRead;
+        state.onAliasRead = undefined;
         run();
       }
       const membership = state.members.find(item => item.name === `${SPACE_NAME}/members/${id}`);
       if (!membership) return json({}, 404);
-      return json({...membership, affiliation: state.externalMembers.includes(id) ? "EXTERNAL" : "INTERNAL"});
+      return json(affiliated(membership));
     }
     if (url.pathname === `/v1/spaces/${SPACE_ID}/messages`) {
       if (method === "GET") {
@@ -2132,30 +2136,6 @@ describe("Starting Google Chat conversations", () => {
     await chat.rejectAction(1);
   });
 
-  // Your own membership is a round trip too, so who's there is read after it.
-  it("posts nothing when someone joins a new group chat while your own membership is looked up", async () => {
-    const {backend, chat} = accountChat();
-    using account = await chat.account();
-    using _message = (await account.sendDirectMessage(
-      [`users/${BOB.email}`, `users/${CAROL.email}`], "hi both")).message;
-    backend.state.onSelfRead = () => backend.state.members.push(CHAT_APP);
-    await expect(chat.applyAction(1)).rejects.toThrow(/Someone who wasn't approved.*nothing was posted/);
-    expect(backend.state.creates).toEqual([]);
-    await chat.rejectAction(1);
-  });
-
-  it("doesn't start a conversation in a group chat someone joins while your own membership there is looked up", async () => {
-    const {backend, chat} = accountChat();
-    using account = await chat.account();
-    using _message = (await account.sendDirectMessage(
-      [`users/${BOB.email}`, `users/${CAROL.email}`], "hi both")).message;
-    Object.assign(backend.state, {groupChats: [SPACE_NAME], members: ["100", BOB.id, CAROL.id].map(joined)});
-    backend.state.onSelfRead = () => backend.state.members.push(CHAT_APP);
-    await chat.applyAction(1);
-    // The group chat found is passed over for a new one.
-    expect(backend.state.setups).toHaveLength(1);
-  });
-
   it("doesn't count a group chat Google's lookup finds when someone joins it while its aliases are looked up", async () => {
     const {backend, chat} = accountChat({groupChat: true});
     backend.state.onAliasRead = () => backend.state.members.push(CHAT_APP);
@@ -2164,6 +2144,56 @@ describe("Starting Google Chat conversations", () => {
       [`users/${BOB.email}`, `users/${CAROL.email}`], "hi both")).message;
     expect((await chat.readQueue()).submissions[0].description)
       .toMatchObject({actionKind: {tag: "chatStartConversation"}});
+  });
+
+  // Google holds a user ID to the organization only in spaces.setup, which a group chat its lookup
+  // finds skips.
+  it("doesn't start a conversation in a group chat Google's lookup finds with someone named by ID outside the organization", async () => {
+    const {backend, chat} = withPersonalAccount();
+    backend.state.directoryFailure = 403;
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([BOB.email, `users/${MALLORY.id}`], "hi")).message;
+    expect((await chat.readQueue()).submissions[0].description)
+      .toMatchObject({actionKind: {tag: "chatStartConversation"}});
+    // The group chat appears while the send awaits approval.
+    Object.assign(backend.state, {groupChats: [SPACE_NAME], members: ["100", BOB.id, MALLORY.id].map(joined)});
+    await expect(chat.applyAction(1)).rejects.toThrow(/doesn't manage users\/900/);
+    expect(backend.state.setups).toHaveLength(1);
+    expect(backend.state.creates).toEqual([]);
+    await chat.rejectAction(1);
+  });
+
+  it("posts nothing on a retry once an email address it resolved names someone else", async () => {
+    const {backend, chat} = accountChat();
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage(
+      [`users/${BOB.email}`, `users/${CAROL.email}`], "hi both")).message;
+    backend.state.createFailure = 403;
+    await expect(chat.applyAction(1)).rejects.toThrow(/http=403/);
+    backend.state.createFailure = 0;
+    // Bob's address passes to someone new, who takes his place in the group chat.
+    backend.state.directory = backend.state.directory.map(person => person.id === BOB.id ? {...person, id: "250"} : person);
+    backend.state.members = backend.state.members.map(member =>
+      member.name === `${SPACE_NAME}/members/${BOB.id}` ? joined("250") : member);
+    await expect(chat.applyAction(1)).rejects.toThrow(/no longer holds exactly/);
+    expect(backend.state.creates).toEqual([]);
+    await chat.rejectAction(1);
+  });
+
+  it("checks a new group chat's members by email alias within Chat's reads a second per space", async () => {
+    const {backend, chat} = accountChat();
+    backend.state.directoryFailure = 403;
+    const people = Array.from({length: 20}, (_, i) =>
+      ({id: String(500 + i), name: `Person ${i}`, email: `person${i}@example.com`}));
+    backend.state.directory.push(...people);
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage(people.map(person => person.email), "hi all")).message;
+    await chat.applyAction(1);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi all"]);
+    const reads = backend.state.memberReads;
+    expect(reads.length).toBeGreaterThan(15);
+    expect(Math.max(...reads.map(start => reads.filter(other => other >= start && other < start + 1000).length)))
+      .toBeLessThanOrEqual(15);
   });
 
   it.each([
@@ -2287,6 +2317,18 @@ describe("Starting Google Chat conversations", () => {
     using _first = (await account.sendDirectMessage([BOB.email, CAROL.email], "one")).message;
     using _second = (await account.sendDirectMessage([CAROL.email, BOB.email], "two")).message;
     await Promise.all([chat.applyAction(1), chat.applyAction(2)]);
+    expect(backend.state.setups).toHaveLength(1);
+    expect(backend.state.creates.map(create => create.body.text).toSorted()).toEqual(["one", "two"]);
+  });
+
+  it.each([["at once", [[1, 2]]], ["one after the other", [[1], [2]]], ["the other way round", [[2], [1]]]])(
+    "sets up one group chat for sends to the same people by email address and by alias, approved %s",
+    async (_case, rounds) => {
+    const {backend, chat} = accountChat();
+    using account = await chat.account();
+    using _first = (await account.sendDirectMessage([BOB.email, CAROL.email], "one")).message;
+    using _second = (await account.sendDirectMessage([`users/${CAROL.email}`, `users/${BOB.email}`], "two")).message;
+    for (const round of rounds) await Promise.all(round.map(id => chat.applyAction(id)));
     expect(backend.state.setups).toHaveLength(1);
     expect(backend.state.creates.map(create => create.body.text).toSorted()).toEqual(["one", "two"]);
   });
