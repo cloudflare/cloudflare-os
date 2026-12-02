@@ -40,7 +40,8 @@ type AccountProps = {
 type AccountActions = {
   /** Gives the account kinds of access it does not have. */
   onAddAccess: (access: string[]) => ActionResult
-  onReconnect: () => ActionResult
+  /** Re-authorizes the account in place; omitted for auto-provisioned ambient accounts. */
+  onReconnect?: () => ActionResult
   /** Connects another account of the service, where it takes more than one. */
   onConnectAnother?: () => ActionResult
   onDisconnect: () => ActionResult
@@ -117,7 +118,9 @@ const ManageConnectionDialogContent = ({ name, logoUrl, color, tagline, descript
           <Banner
             title="Sign-in expired"
             description={`Sign in to ${name} again to keep using this account.`}
-            action={{ label: waiting('reconnect') ? 'Opening…' : 'Reconnect', disabled: pending, onSelect: () => ask('reconnect', onReconnect) }}
+            action={onReconnect
+              ? { label: waiting('reconnect') ? 'Opening…' : 'Reconnect', disabled: pending, onSelect: () => ask('reconnect', onReconnect) }
+              : undefined}
           />
         )}
       </ServiceDialogBody>
@@ -138,6 +141,11 @@ const ManageConnectionDialogContent = ({ name, logoUrl, color, tagline, descript
             <>
               <ConfirmMenu {...disconnect} label={waiting('disconnect') ? 'Disconnecting…' : 'Disconnect'} align="start" />
               <span className="ms-auto flex items-center gap-2">
+                {!expired && onReconnect && (
+                  <Button disabled={pending} onClick={() => ask('reconnect', onReconnect)}>
+                    {waiting('reconnect') ? 'Opening…' : 'Reconnect'}
+                  </Button>
+                )}
                 {onConnectAnother && (
                   <Button icon={UserAdd01Icon} disabled={pending} onClick={() => ask('another', onConnectAnother)}>
                     {waiting('another') ? 'Opening…' : 'Add account'}
