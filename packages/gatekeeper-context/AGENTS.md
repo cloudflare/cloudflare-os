@@ -123,4 +123,8 @@ when it replaces an entry: that is an edit, and the save's description (`Replace
 replaced text in the workspace's activity log.
 
 The owner's own edits on the Memory page (`app/memory/`, `ContextApi.getMemory()` and the methods
-after it) are not actions. They apply the same limits and checks and write at once.
+after it) are not actions. They apply the same limits and checks and write at once. An edit or a
+removal sends the revision of the entry as the page showed it when the owner began
+(`MemoryEntryRow`), not the newest one the page holds: another row's save refreshes the list,
+and the owner has not seen what that brought. Turning Memory off names no revision. It deletes
+the list whatever it holds.

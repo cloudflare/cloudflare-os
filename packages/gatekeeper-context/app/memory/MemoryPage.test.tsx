@@ -47,6 +47,11 @@ class FakeMemoryApi {
     if (text !== null) this.#entries.push(this.#entry(key, text));
   }
 
+  /** What Memory holds now, by key. */
+  get texts(): Record<string, string> {
+    return Object.fromEntries(this.#entries.map((entry) => [entry.key, entry.text]));
+  }
+
   getMemory = vi.fn<ContextApi["getMemory"]>(async () => {
     if (this.failLoads) throw new Error("unreachable");
     return this.#memory();
@@ -225,6 +230,48 @@ describe("MemoryPage", () => {
     await click("Remove units");
     await click("Remove");
     expect(text()).not.toContain("Prefers imperial units");
+  });
+
+  it("does not save an edit over a change that reached the list while the form was open", async () => {
+    const api = new FakeMemoryApi({ units: "Prefers metric units", city: "Lives in Lisbon" });
+    await render(api);
+
+    await click("Edit units");
+    await type("textarea", "Prefers SI units");
+    // An agent's save changes the entry, and removing another entry brings the list up to date.
+    api.changeElsewhere("units", "Prefers imperial units");
+    await click("Remove city");
+    await click("Remove");
+    await act(async () => document.querySelector("form")!.requestSubmit());
+
+    // The owner began from the earlier text, so the edit waits until they see the change.
+    expect(api.texts).toEqual({ units: "Prefers imperial units" });
+    expect(text()).toContain("Prefers imperial units");
+    expect(draft()).toBe("Prefers SI units");
+
+    await act(async () => document.querySelector("form")!.requestSubmit());
+    expect(api.texts).toEqual({ units: "Prefers SI units" });
+    expect(document.querySelector("form")).toBeNull();
+  });
+
+  it("does not remove an entry that changed while the owner was asked to confirm", async () => {
+    const api = new FakeMemoryApi({ units: "Prefers metric units" });
+    await render(api);
+
+    await click("Remove units");
+    // An agent's save changes the entry, and adding another entry brings the list up to date.
+    api.changeElsewhere("units", "Prefers imperial units");
+    await click("Add entry");
+    await type("textarea", "Lives in Lisbon");
+    await act(async () => document.querySelector("form")!.requestSubmit());
+    await click("Remove");
+
+    expect(api.texts).toMatchObject({ units: "Prefers imperial units" });
+    expect(text()).toContain("Prefers imperial units");
+    // Asked again about the entry as it is now, the owner removes it.
+    await click("Remove units");
+    await click("Remove");
+    expect(api.texts).not.toHaveProperty("units");
   });
 
   it("turns Memory off only once confirmed, and on again with an empty list", async () => {

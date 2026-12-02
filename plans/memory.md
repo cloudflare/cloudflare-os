@@ -231,8 +231,11 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
   action saw, enforces the caps, and writes the entry and the outcome together. A stale revision
   or an old generation fails for good and returns no Memory text.
 - A person can also add, edit and remove entries, and turn Memory off and on, on the Memory page.
-  Those are the person's own edits in the gatekeeper's app, not actions. The page says that a
-  chat keeps what it loaded and that the workspace activity log keeps its Memory actions.
+  Those are the person's own edits in the gatekeeper's app, not actions. An edit or a removal
+  names the revision of the entry as the page showed it when the person began. If the entry
+  changed since, nothing is written, and the page shows the entry as it is now and asks again.
+  The page says that a chat keeps what it loaded and that the workspace activity log keeps its
+  Memory actions.
 
 ### Automatic capture (`overseer.ts`)
 

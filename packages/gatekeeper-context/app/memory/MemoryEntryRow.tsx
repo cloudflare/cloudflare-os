@@ -27,21 +27,26 @@ export const MemoryEntryRow = ({
 }: MemoryEntryRowProps) => {
   const context = useContextApi();
   const toasts = useKumoToastManager();
-  const [mode, setMode] = useState<"view" | "edit" | "confirm-remove">("view");
+  // The change the owner has open, with the revision of the entry as they were shown it: when
+  // they began, or when a conflict last showed them the entry. The write names that revision and
+  // not the newest in the list, so it never replaces or removes a version they did not see.
+  const [change, setChange] = useState<{ kind: "edit" | "remove"; revision: string } | null>(null);
   // Set when a change here found that the entry had changed elsewhere, so it was not written.
   const [conflict, setConflict] = useState<"edit" | "remove" | null>(null);
   const [removing, setRemoving] = useState(false);
 
-  const save = async (text: string) => {
+  const save = async (text: string, revision: string) => {
     const { applied, memory }: ContextMemoryChange =
-      await context.updateMemoryEntry(entry.key, text, entry.revision);
+      await context.updateMemoryEntry(entry.key, text, revision);
+    const current = memory.entries.find((candidate) => candidate.key === entry.key);
     if (applied) {
       setConflict(null);
-      setMode("view");
+      setChange(null);
       onChanged(memory);
-    } else if (memory.entries.some((current) => current.key === entry.key)) {
+    } else if (current) {
       // The form stays open over the entry as it is now, which the next save replaces.
       setConflict("edit");
+      setChange({ kind: "edit", revision: current.revision });
       onChanged(memory);
     } else {
       onChanged(memory);
@@ -49,15 +54,14 @@ export const MemoryEntryRow = ({
     }
   };
 
-  const remove = async () => {
+  const remove = async (revision: string) => {
     if (removing) return;
     setRemoving(true);
     try {
-      const { applied, memory }: ContextMemoryChange = await context.removeMemoryEntries([
-        { key: entry.key, revision: entry.revision },
-      ]);
+      const { applied, memory }: ContextMemoryChange =
+        await context.removeMemoryEntries([{ key: entry.key, revision }]);
       setConflict(applied ? null : "remove");
-      setMode("view");
+      setChange(null);
       onChanged(memory);
     } catch (error) {
       toasts.add({
@@ -91,13 +95,13 @@ export const MemoryEntryRow = ({
             </Text>
           </div>
           {/* The form holds the text while it is edited. A conflict shows what it would replace. */}
-          {(mode !== "edit" || conflict === "edit") && (
+          {(change?.kind !== "edit" || conflict === "edit") && (
             <Text size="sm" DANGEROUS_className="mt-1 whitespace-pre-wrap break-words">
               {entry.text}
             </Text>
           )}
         </div>
-        {mode === "view" && (
+        {change === null && (
           <div className="flex shrink-0 items-center gap-1">
             <Button
               variant="ghost"
@@ -105,7 +109,7 @@ export const MemoryEntryRow = ({
               shape="square"
               aria-label={`Edit ${entry.key}`}
               icon={<PencilSimple size={16} />}
-              onClick={() => setMode("edit")}
+              onClick={() => setChange({ kind: "edit", revision: entry.revision })}
             />
             <Button
               variant="ghost"
@@ -113,34 +117,39 @@ export const MemoryEntryRow = ({
               shape="square"
               aria-label={`Remove ${entry.key}`}
               icon={<TrashIcon size={16} />}
-              onClick={() => setMode("confirm-remove")}
+              onClick={() => setChange({ kind: "remove", revision: entry.revision })}
             />
           </div>
         )}
       </div>
-      {mode === "confirm-remove" && (
+      {change?.kind === "remove" && (
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Text variant="secondary" size="sm" DANGEROUS_className="mr-auto">
             Remove this entry? Chats that already loaded it keep it.
           </Text>
-          <Button variant="secondary" size="sm" disabled={removing} onClick={() => setMode("view")}>
+          <Button variant="secondary" size="sm" disabled={removing} onClick={() => setChange(null)}>
             Cancel
           </Button>
-          <Button variant="destructive" size="sm" loading={removing} onClick={() => void remove()}>
+          <Button
+            variant="destructive"
+            size="sm"
+            loading={removing}
+            onClick={() => void remove(change.revision)}
+          >
             Remove
           </Button>
         </div>
       )}
-      {mode === "edit" && (
+      {change?.kind === "edit" && (
         <MemoryEntryForm
           limits={limits}
           asksForKey={false}
           initialText={entry.text}
           submitLabel="Save"
-          onSubmit={save}
+          onSubmit={(text) => save(text, change.revision)}
           onCancel={() => {
             setConflict(null);
-            setMode("view");
+            setChange(null);
           }}
         />
       )}
