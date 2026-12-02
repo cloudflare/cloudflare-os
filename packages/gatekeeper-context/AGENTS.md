@@ -48,6 +48,13 @@ private data by its own generated `accountId`). The account exposes the agent re
 (`startAppUi({ isAdmin })`). The UI is a single-file React SPA in `app/` (Vite + Tailwind + Kumo)
 bundled by `build-app.ts` into `src/generated/app.txt`.
 
+The Workshop shows the app in a frame sandboxed with `allow-scripts allow-modals` and no
+`allow-forms` (`SandboxedGatekeeperApp` in `workshop-frontend`). In it a browser submits no
+form and fires no `submit` event, so a `<form onSubmit>` does nothing (seen in Chromium 150,
+2026-12-02). Save from a button's click, and from Enter in a one-line field. A component test
+in jsdom and a Vite preview of `app/` have no sandbox: `MemoryPage.test.tsx` takes the
+`submit` event away to stand in for it, and only the running Workshop shows the real frame.
+
 ## Memory
 
 Memory is a short private list of facts about an account's owner, which the Workshop loads into

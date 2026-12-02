@@ -17,7 +17,11 @@ type MemoryEntryFormProps = {
   onCancel: () => void;
 };
 
-/** The text of one Memory entry, and its key when the entry is new. */
+/**
+ * The text of one Memory entry, and its key when the entry is new. It is no `<form>`: the app's
+ * frame is sandboxed without `allow-forms`, where a browser submits none and fires no submit
+ * event. The button's click saves, and Enter in the one-line field.
+ */
 export const MemoryEntryForm = ({
   limits,
   asksForKey,
@@ -32,9 +36,10 @@ export const MemoryEntryForm = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const over = text.length - limits.entryLength;
+  const savable = text.trim() !== "" && over <= 0;
 
   const submit = async () => {
-    if (saving) return;
+    if (saving || !savable) return;
     setSaving(true);
     setError(null);
     try {
@@ -47,13 +52,7 @@ export const MemoryEntryForm = ({
   };
 
   return (
-    <form
-      className="flex flex-col gap-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
-    >
+    <div className="flex flex-col gap-3">
       {asksForKey && (
         <Input
           label="Key"
@@ -61,6 +60,7 @@ export const MemoryEntryForm = ({
           value={key}
           maxLength={limits.keyLength}
           onChange={(event) => setKey(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Enter") void submit(); }}
           placeholder="units"
           description="A short name for the entry: lower-case letters, digits and hyphens. Leave it blank to name the entry from its text."
           className="w-full font-mono"
@@ -89,14 +89,15 @@ export const MemoryEntryForm = ({
           Cancel
         </Button>
         <Button
-          type="submit"
+          type="button"
           variant="primary"
           loading={saving}
-          disabled={text.trim() === "" || over > 0}
+          disabled={!savable}
+          onClick={() => void submit()}
         >
           {submitLabel}
         </Button>
       </div>
-    </form>
+    </div>
   );
 };

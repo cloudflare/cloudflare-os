@@ -14,6 +14,14 @@ import { MemoryPage } from "./MemoryPage";
 // jsdom lacks PointerEvent, which Kumo's Base UI controls dispatch.
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, PointerEvent: MouseEvent });
 
+// The app ships in a frame that is sandboxed without `allow-forms` (SandboxedGatekeeperApp in
+// workshop-frontend). There a browser submits no form and fires no submit event. jsdom has no
+// sandbox, so the event is taken away here: a save must not need it.
+document.addEventListener("submit", (event) => {
+  event.stopImmediatePropagation();
+  event.preventDefault();
+}, true);
+
 const limits = { entries: 100, entryLength: 500, totalLength: 8000, keyLength: 64 };
 
 /** The account's Memory behind the page, which other tabs and approved saves change too. */
@@ -107,19 +115,29 @@ describe("MemoryPage", () => {
 
   const text = () => document.body.textContent ?? "";
 
-  // A button by its visible text or its accessible name.
+  // A button a person can press, by its visible text or its accessible name.
   function button(name: string): HTMLButtonElement {
     const match = [...document.querySelectorAll<HTMLButtonElement>("button")].find((candidate) =>
-      candidate.textContent?.trim() === name || candidate.getAttribute("aria-label") === name);
+      !candidate.disabled &&
+      (candidate.textContent?.trim() === name || candidate.getAttribute("aria-label") === name));
     if (!match) throw new Error(`Missing button "${name}"`);
     return match;
   }
 
   const click = (name: string) => act(async () => button(name).click());
 
-  async function type(selector: "textarea" | "input", value: string) {
-    const control = document.querySelector<HTMLTextAreaElement | HTMLInputElement>(`form ${selector}`);
-    if (!control) throw new Error(`No ${selector} is open`);
+  // The open form's field, by its label (Kumo adds "(optional)" to the key's).
+  function field(label: "Key" | "Text"): HTMLTextAreaElement | HTMLInputElement {
+    const control = [...document.querySelectorAll("label")].find((candidate) =>
+      candidate.textContent?.trim().startsWith(label))?.control;
+    if (!(control instanceof HTMLTextAreaElement || control instanceof HTMLInputElement)) {
+      throw new Error(`No "${label}" field is open`);
+    }
+    return control;
+  }
+
+  async function type(label: "Key" | "Text", value: string) {
+    const control = field(label);
     const prototype = control instanceof HTMLTextAreaElement
       ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     await act(async () => {
@@ -128,7 +146,7 @@ describe("MemoryPage", () => {
     });
   }
 
-  const draft = () => document.querySelector<HTMLTextAreaElement>("form textarea")?.value;
+  const draft = () => document.querySelector<HTMLTextAreaElement>("textarea")?.value;
 
   it("lists every entry with its key and text, and how full Memory is", async () => {
     const api = new FakeMemoryApi({ units: "Prefers metric units", city: "Lives in Lisbon" });
@@ -151,21 +169,23 @@ describe("MemoryPage", () => {
     await render(api);
 
     await click("Add entry");
-    await type("textarea", "Deploys with ghp_abc");
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await type("Text", "Deploys with ghp_abc");
+    await click("Add entry");
     expect(text()).toContain("This looks like a credential.");
     expect(draft()).toBe("Deploys with ghp_abc");
 
-    await type("textarea", "Prefers metric units");
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await type("Text", "Prefers metric units");
+    await click("Add entry");
     expect(api.addMemoryEntry).toHaveBeenLastCalledWith("Prefers metric units", undefined);
     expect(text()).toContain("generated-key");
-    expect(document.querySelector("form")).toBeNull();
+    expect(draft()).toBeUndefined();
 
     await click("Add entry");
-    await type("input", "city");
-    await type("textarea", "Lives in Lisbon");
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await type("Text", "Lives in Lisbon");
+    await type("Key", "city");
+    // Enter in the one-line field saves, as it does in the app's other dialogs.
+    await act(async () => field("Key").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(api.addMemoryEntry).toHaveBeenLastCalledWith("Lives in Lisbon", "city");
     expect(text()).toContain("Lives in Lisbon");
   });
@@ -176,19 +196,19 @@ describe("MemoryPage", () => {
 
     await click("Edit units");
     expect(draft()).toBe("Prefers metric units");
-    await type("textarea", "Prefers SI units");
+    await type("Text", "Prefers SI units");
     api.changeElsewhere("units", "Prefers imperial units");
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await click("Save");
 
     // Nothing was written; the page shows the entry as it is now beside the unsaved text.
     expect(api.updateMemoryEntry).toHaveBeenCalledTimes(1);
     expect(text()).toContain("Prefers imperial units");
     expect(draft()).toBe("Prefers SI units");
 
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await click("Save");
     const [, , revision] = api.updateMemoryEntry.mock.calls[1]!;
     expect(revision).not.toBe(api.updateMemoryEntry.mock.calls[0]![2]);
-    expect(document.querySelector("form")).toBeNull();
+    expect(draft()).toBeUndefined();
     expect(text()).toContain("Prefers SI units");
     expect(text()).not.toContain("Prefers imperial units");
   });
@@ -198,14 +218,14 @@ describe("MemoryPage", () => {
     await render(api);
 
     await click("Edit units");
-    await type("textarea", "Prefers SI units");
+    await type("Text", "Prefers SI units");
     api.changeElsewhere("units", null);
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await click("Save");
 
     expect(api.addMemoryEntry).not.toHaveBeenCalled();
     expect(text()).not.toContain("Prefers metric units");
     expect(draft()).toBe("Prefers SI units");
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await click("Add entry");
     expect(api.addMemoryEntry).toHaveBeenLastCalledWith("Prefers SI units", "units");
     expect(text()).toContain("Prefers SI units");
   });
@@ -237,21 +257,21 @@ describe("MemoryPage", () => {
     await render(api);
 
     await click("Edit units");
-    await type("textarea", "Prefers SI units");
+    await type("Text", "Prefers SI units");
     // An agent's save changes the entry, and removing another entry brings the list up to date.
     api.changeElsewhere("units", "Prefers imperial units");
     await click("Remove city");
     await click("Remove");
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await click("Save");
 
     // The owner began from the earlier text, so the edit waits until they see the change.
     expect(api.texts).toEqual({ units: "Prefers imperial units" });
     expect(text()).toContain("Prefers imperial units");
     expect(draft()).toBe("Prefers SI units");
 
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await click("Save");
     expect(api.texts).toEqual({ units: "Prefers SI units" });
-    expect(document.querySelector("form")).toBeNull();
+    expect(draft()).toBeUndefined();
   });
 
   it("does not remove an entry that changed while the owner was asked to confirm", async () => {
@@ -262,8 +282,8 @@ describe("MemoryPage", () => {
     // An agent's save changes the entry, and adding another entry brings the list up to date.
     api.changeElsewhere("units", "Prefers imperial units");
     await click("Add entry");
-    await type("textarea", "Lives in Lisbon");
-    await act(async () => document.querySelector("form")!.requestSubmit());
+    await type("Text", "Lives in Lisbon");
+    await click("Add entry");
     await click("Remove");
 
     expect(api.texts).toMatchObject({ units: "Prefers imperial units" });
