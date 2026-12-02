@@ -9,6 +9,7 @@ import {
 } from "../src/drive-api";
 import { FILE_READ_IDLE_MS } from "../src/drive-file-read";
 import { GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE, type DriveBindingScope } from "../src/drive-session";
+import { SHEET_FORMULAS_UNCHECKED } from "../src/drive-copies";
 import {
   captureUpload, DRIVE_UPLOAD_DEFINITIONS, DRIVE_UPLOADS, MAX_UPLOADS_WAITING_BYTES,
   ReadHeldUploads, replacedFile, replacedVersion, UPLOAD_FILE_STORE, uploadBytes, uploadContentType,
@@ -637,6 +638,13 @@ describe("Drive upload verdicts and approval cards", () => {
     expect(await converting.card("uploadConverted", await converting.converted("docx"))).toMatchObject({
       actionKind: DRIVE_UPLOADS, autoApprovable: true, awaitDecision: true,
     });
+    // Rule 4: Google runs the formulas a Sheet import holds, which nothing checks.
+    let sheeting = harness();
+    let sheet = await sheeting.card("uploadConvertedSheet", {
+      ...await sheeting.converted("a,b"), contentType: "text/csv", convertTo: "spreadsheet",
+    });
+    expect(sheet).toMatchObject({ actionKind: DRIVE_UPLOADS, autoApprovable: false, awaitDecision: true });
+    expect(sheet.description.split("\n\n")).toContain(SHEET_FORMULAS_UNCHECKED);
     // Rule 1: it replaces what the file holds.
     let replacing = harness();
     let replace = await replacing.card("replaceFile", await replacing.replacement("new"));

@@ -39,24 +39,27 @@ const DECLARED: Record<DriveWrite, { actionKind: ActionKind; autoApprovable: boo
   renameFile: { actionKind: RENAMES, autoApprovable: true },
   copyFile: { actionKind: COPIES, autoApprovable: true },
   copyNative: { actionKind: COPIES, autoApprovable: true },
+  copyNativeSheet: { actionKind: COPIES, autoApprovable: false },
   exportCopy: { actionKind: EXPORT_COPIES, autoApprovable: true },
   uploadFile: { actionKind: UPLOADS, autoApprovable: true },
   uploadConverted: { actionKind: UPLOADS, autoApprovable: true },
+  uploadConvertedSheet: { actionKind: UPLOADS, autoApprovable: false },
   replaceFile: { actionKind: UPLOADS, autoApprovable: false },
 };
 
-/** The names the fifteen definitions' records are stored under. */
+/** The names the seventeen definitions' records are stored under. */
 const NAMES = [
   "createComment", "createReply", "resolveComment", "suggestEdit", "createPermission",
   "updatePermission",
-  "deletePermission", "moveFile", "renameFile", "copyFile", "copyNative", "exportCopy",
-  "uploadFile", "uploadConverted", "replaceFile",
+  "deletePermission", "moveFile", "renameFile", "copyFile", "copyNative", "copyNativeSheet",
+  "exportCopy", "uploadFile", "uploadConverted", "uploadConvertedSheet", "replaceFile",
 ] as const satisfies readonly DriveWrite[];
 
 /** The kinds made as one Google account, which are staged and applied under a fence. */
 const FENCED: ReadonlySet<keyof DriveActions> = new Set([
   "createPermission", "updatePermission", "deletePermission", "moveFile", "copyFile", "copyNative",
-  "exportCopy", "uploadFile", "uploadConverted", "replaceFile",
+  "copyNativeSheet", "exportCopy", "uploadFile", "uploadConverted", "uploadConvertedSheet",
+  "replaceFile",
 ]);
 
 const REPLACED =
@@ -120,6 +123,9 @@ const UPLOAD: DriveActions["uploadFile"] = { ...UPLOAD_TO, fileId: "U" };
 const CONVERTED_UPLOAD: DriveActions["uploadConverted"] = {
   ...UPLOAD_TO, name: "Plan", contentType: "application/msword", convertTo: "document",
   token: "t0k3n",
+};
+const SHEET_UPLOAD: DriveActions["uploadConvertedSheet"] = {
+  ...UPLOAD_TO, name: "report", contentType: "text/csv", convertTo: "spreadsheet", token: "t0k3n",
 };
 const REPLACEMENT: DriveActions["replaceFile"] = {
   ...UPLOAD_TO, fileId: "F", replaced: { headRevisionId: "r1", sha256Checksum: "cd".repeat(32) },
@@ -293,7 +299,7 @@ function harness() {
 }
 
 describe("Drive actions", () => {
-  it("declares the fifteen Drive writes under seven kinds, none of which can be reverted", async () => {
+  it("declares the seventeen Drive writes under seven kinds, none of which can be reverted", async () => {
     let { actions, journal, described, submit } = harness();
     let ids: Record<DriveWrite, number> = {
       createComment: await submit("createComment", COMMENT),
@@ -307,9 +313,13 @@ describe("Drive actions", () => {
       renameFile: await submit("renameFile", RENAME),
       copyFile: await submit("copyFile", COPY),
       copyNative: await submit("copyNative", NATIVE_COPY),
+      copyNativeSheet: await submit("copyNativeSheet", {
+        ...NATIVE_COPY, mimeType: "application/vnd.google-apps.spreadsheet", convertTo: "spreadsheet",
+      }),
       exportCopy: await submit("exportCopy", EXPORT_COPY),
       uploadFile: await submit("uploadFile", UPLOAD),
       uploadConverted: await submit("uploadConverted", CONVERTED_UPLOAD),
+      uploadConvertedSheet: await submit("uploadConvertedSheet", SHEET_UPLOAD),
       replaceFile: await submit("replaceFile", REPLACEMENT),
     };
     // A queued write resolves its definition by the name its record is stored under.
@@ -321,7 +331,10 @@ describe("Drive actions", () => {
       expect(card, name).toMatchObject({ ...DECLARED[name], implementsRevert: false });
       // Only a move, a rename, a write Drive gives an ID once made, and a replacement wait for their
       // decision: every other write is shown as if made.
-      if (["moveFile", "renameFile", "copyNative", "uploadConverted", "replaceFile"].includes(name)) {
+      if ([
+        "moveFile", "renameFile", "copyNative", "copyNativeSheet", "uploadConverted",
+        "uploadConvertedSheet", "replaceFile",
+      ].includes(name)) {
         expect(card, name).toHaveProperty("awaitDecision", true);
       } else {
         expect(card, name).not.toHaveProperty("awaitDecision");

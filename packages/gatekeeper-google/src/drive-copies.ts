@@ -92,6 +92,11 @@ export type DriveCopyActions = {
     convertTo?: DriveNativeType;
   };
   /**
+   * An Office file's copy converted into a Google Sheet. Its own definition, which no rule
+   * applies: Google runs the formulas the file holds, which nothing here checks.
+   */
+  copyNativeSheet: DriveCopyActions["copyNative"];
+  /**
    * A Google Docs, Sheets or Slides file exported into `format` and uploaded as a new file, under
    * an ID reserved when it was queued.
    */
@@ -114,6 +119,14 @@ export const DRIVE_COPIES: ActionKind = { tag: "driveCopies", label: "Drive copi
 export const DRIVE_EXPORT_COPIES: ActionKind = {
   tag: "driveExportCopies", label: "Drive exported copies",
 };
+
+/**
+ * What the card of a conversion into a Google Sheet says of the formulas the file holds, which
+ * Google runs and nothing here checks as a Sheets edit's are: why it waits for the user.
+ */
+export const SHEET_FORMULAS_UNCHECKED =
+  "Google Sheets runs the formulas the file holds, which this gatekeeper does not check: one can " +
+  "make Google fetch a web address built from the sheet's contents.";
 
 /** What each native type is, as Drive and the Office conversion name it, and as a card says it. */
 export const NATIVE_TYPES: Record<DriveNativeType, {
@@ -263,7 +276,8 @@ export function simulatedCopy({ id, action }: { id: number; action: DriveCopyAct
   let { payload } = action;
   return {
     entry: {
-      id: action.kind === "copyNative" ? pendingId(id) : action.payload.copyId,
+      id: action.kind === "copyNative" || action.kind === "copyNativeSheet"
+        ? pendingId(id) : action.payload.copyId,
       name: payload.name,
       mimeType: payload.mimeType,
       isFolder: false,
@@ -634,6 +648,7 @@ function describeCopy(
   if (payload.convertTo !== undefined) {
     builder.prose(`The copy is converted to a ${NATIVE_TYPES[payload.convertTo].noun}.`);
   }
+  if (payload.convertTo === "spreadsheet") builder.prose(SHEET_FORMULAS_UNCHECKED);
   if (payload.format !== undefined) {
     builder.prose(`The copy is the file exported to ${payload.format}: Google's own conversion ` +
       "of the file as it is when this is approved. What it keeps depends on the format: a Word " +
@@ -658,10 +673,24 @@ function describeCopy(
   return { title: "Copy a Google Drive file", ...builder.finish(), implementsRevert: false };
 }
 
+/** A native copy's definition, which a conversion into a Google Sheet shares but for its verdict. */
+const COPY_NATIVE: ActionDefinition<DriveCopyActions["copyNative"], DriveCopiesHost> = {
+  kind: DRIVE_COPIES,
+  autoApprovable: true,
+  // Drive gives the copy its ID only once it is made, so nothing can show it under that ID.
+  delivery: "await-decision",
+  claimBeforeApply: true,
+  describe: describeCopy,
+  apply: async (payload, host, ctx) => {
+    await copyNative(host, ctx.id, payload);
+  },
+};
+
 /** The declared Drive copies, which drive-actions.ts combines with the other Drive writes. */
 export const DRIVE_COPY_DEFINITIONS: {
   copyFile: ActionDefinition<DriveCopyActions["copyFile"], DriveCopiesHost>;
   copyNative: ActionDefinition<DriveCopyActions["copyNative"], DriveCopiesHost>;
+  copyNativeSheet: ActionDefinition<DriveCopyActions["copyNativeSheet"], DriveCopiesHost>;
   exportCopy: ActionDefinition<DriveCopyActions["exportCopy"], DriveCopiesHost>;
 } = {
   copyFile: {
@@ -677,17 +706,9 @@ export const DRIVE_COPY_DEFINITIONS: {
         () => host.api.copyFile(fileId, { id: copyId, name, parents: [toFolderId] }));
     },
   },
-  copyNative: {
-    kind: DRIVE_COPIES,
-    autoApprovable: true,
-    // Drive gives the copy its ID only once it is made, so nothing can show it under that ID.
-    delivery: "await-decision",
-    claimBeforeApply: true,
-    describe: describeCopy,
-    apply: async (payload, host, ctx) => {
-      await copyNative(host, ctx.id, payload);
-    },
-  },
+  copyNative: COPY_NATIVE,
+  // Rule 4: Google runs the formulas the Office file holds, which no Sheets edit check sees.
+  copyNativeSheet: { ...COPY_NATIVE, autoApprovable: false },
   exportCopy: {
     kind: DRIVE_EXPORT_COPIES,
     autoApprovable: true,

@@ -3990,6 +3990,27 @@ describe("uploads", () => {
     expect(listed((await drive.callIn(["inner"], "list")).value)).toEqual(["nested-doc", "copy-2"]);
   });
 
+  // Rule 4: Google runs the formulas a Sheet import holds, which nothing here checks, so no rule
+  // the user made applies one; a conversion into a Doc still may.
+  it("asks the user about every conversion into a Google Sheet, an upload's or a copy's", async () => {
+    provider.files.set("book", file(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", [ROOT], { name: "book.xlsx" }));
+    let drive = binding();
+
+    let upload = await drive.queued("uploadFile", "report.csv", '=IMAGE("https://example.com/")',
+      { folderId: "elsewhere", convertTo: "spreadsheet" });
+    let copy = await drive.queued("copyFile", "book", { folderId: "elsewhere", convertTo: "spreadsheet" });
+    let doc = await drive.queued("uploadFile", "plan.docx", "docx bytes",
+      { folderId: "elsewhere", convertTo: "document" });
+
+    for (let { action } of [upload, copy]) {
+      expect(action).toMatchObject({ actionKind: expect.anything(), autoApprovable: false, awaitDecision: true });
+      expect(action.description).toContain("Google Sheets runs the formulas the file holds");
+    }
+    expect(doc.action).toMatchObject({ actionKind: UPLOADS, autoApprovable: true });
+    expect(doc.action.description).not.toContain("formulas");
+  });
+
   // Pending IDs are sequential, so any other answer would let a session probe for uploads queued
   // into folders it cannot see.
   it("tells a folder's session nothing of an upload waiting into another folder", async () => {

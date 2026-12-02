@@ -3718,9 +3718,10 @@ export class GoogleDriveSessionImpl extends RpcTarget
       ...base, token: generateToken(),
       ...(plan.convertTo === undefined ? {} : { convertTo: plan.convertTo }),
     };
-    let id = await this.#writes.submit(
-      this.#approvalQueue, "copyNative", payload, actorFence(actor));
-    return simulatedCopy({ id, action: { kind: "copyNative", payload } }).entry;
+    // A conversion into a Google Sheet runs formulas nothing checks, so no rule applies it.
+    let kind = plan.convertTo === "spreadsheet" ? "copyNativeSheet" as const : "copyNative" as const;
+    let id = await this.#writes.submit(this.#approvalQueue, kind, payload, actorFence(actor));
+    return simulatedCopy({ id, action: { kind, payload } }).entry;
   }
 
   async uploadFile(
@@ -3769,7 +3770,8 @@ export class GoogleDriveSessionImpl extends RpcTarget
         ? { kind: "replaceFile", payload: { ...base, fileId: replacing.id, replaced } }
         : options.convertTo !== undefined
           ? {
-            kind: "uploadConverted",
+            // A conversion into a Google Sheet runs formulas nothing checks, so no rule applies it.
+            kind: options.convertTo === "spreadsheet" ? "uploadConvertedSheet" : "uploadConverted",
             payload: { ...base, convertTo: options.convertTo, token: generateToken() },
           }
           : { kind: "uploadFile", payload: { ...base, fileId: await this.#driveApi.generateFileId(deadline) } };

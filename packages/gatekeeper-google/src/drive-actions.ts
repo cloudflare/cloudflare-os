@@ -57,8 +57,9 @@ export const DRIVE_ACTIONS = defineActions<DriveHost, DriveActions>({
   fence: "none",
   fenceOverrides: {
     createPermission: "authority", updatePermission: "authority", deletePermission: "authority",
-    moveFile: "authority", copyFile: "authority", copyNative: "authority", exportCopy: "authority",
-    uploadFile: "authority", uploadConverted: "authority", replaceFile: "authority",
+    moveFile: "authority", copyFile: "authority", copyNative: "authority",
+    copyNativeSheet: "authority", exportCopy: "authority", uploadFile: "authority",
+    uploadConverted: "authority", uploadConvertedSheet: "authority", replaceFile: "authority",
   },
   vendorId: "google",
 });

@@ -285,7 +285,9 @@ export type DriveCopyOptions = {
    * export is larger than the 10 MB Google exports. It fails for a file the connected account is
    * not allowed to download. While such a copy waits it has no `size`, and `readFile()` of it
    * fails: `exportFile(fileId, format)` reads the export of the file as it is now. Omitted, the
-   * copy is of the same type as the file.
+   * copy is of the same type as the file. A conversion into a `"spreadsheet"` always waits for the
+   * user's approval, whatever they let apply without asking: Google runs the formulas the file
+   * holds, which nothing here checks.
    */
   convertTo?: DriveNativeType | DriveExportFormat;
 };
@@ -308,8 +310,13 @@ export type DriveUploadOptions = {
    * Converts the upload into a Google-native file, as the upload's MIME type says: a .docx, .doc,
    * .odt or .rtf file to a `"document"`, an .xlsx, .xls, .xlsm, .ods, .csv or .tsv file to a
    * `"spreadsheet"`, a .pptx, .ppt or .odp file to a `"presentation"`. Any other type fails, as do
-   * an empty file and one larger than Google converts into that type. The file is named without
-   * that extension.
+   * an empty file and one larger than Google converts into that type. The file is named `name`
+   * without a suffix the conversion recognizes: `.docx`, `.doc`, `.odt` or `.rtf` for a
+   * `"document"`, `.pptx`, `.ppt` or `.odp` for a `"presentation"`, and for a `"spreadsheet"`
+   * `.xlsx`, `.xls`, `.xlsm` or `.ods`, or `.csv` or `.tsv` only when the content is that type; any
+   * other name is kept as given. A conversion into a `"spreadsheet"` always waits for the user's
+   * approval, whatever they let apply without asking: Google runs the formulas the file holds,
+   * which nothing here checks.
    */
   convertTo?: DriveNativeType;
   /**
@@ -428,11 +435,11 @@ export interface GoogleDriveSession
    * this fails until some are decided. With `convertTo`, it also fails past the size Google
    * converts into that type.
    *
-   * Fails when a file of the upload's name, `name` or with `convertTo` that name without its
-   * extension, is already in the folder, unless `overwrite: true` is passed to replace that file's
-   * content; choose another name otherwise. Fails whatever `overwrite` is when a copy or an upload
-   * of that name is waiting to go into the folder. An upload also fails when it is approved if a
-   * file of that name has appeared in the folder since.
+   * The upload's name is `name`, or with `convertTo` the converted file's name (see `convertTo`).
+   * Fails when a file of that name is already in the folder, unless `overwrite: true` is passed to
+   * replace that file's content; choose another name otherwise. Fails whatever `overwrite` is when
+   * a copy or an upload of that name is waiting to go into the folder. An upload also fails when it
+   * is approved if a file of that name has appeared in the folder since.
    *
    * A new file takes the sharing of the folder it goes into: everyone with access to that folder
    * can open it.

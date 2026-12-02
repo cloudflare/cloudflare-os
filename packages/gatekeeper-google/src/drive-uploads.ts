@@ -25,7 +25,9 @@ import {
   DriveApiRequestError, driveWriteFailure, FOLDER_MIME_TYPE, isListableFolderNode, UPLOAD_TOKEN_PROPERTY,
   type DriveApi, type DriveContentVersion, type DriveFile, type DriveMadeFile, type DriveScopeNode,
 } from "./drive-api";
-import { NATIVE_TYPES, nativeConversion, proveDestination, type MadeFiles } from "./drive-copies";
+import {
+  NATIVE_TYPES, nativeConversion, proveDestination, SHEET_FORMULAS_UNCHECKED, type MadeFiles,
+} from "./drive-copies";
 import { GOOGLE_NATIVE_PREFIX, readTimed } from "./drive-file-read";
 import { corpusOf, type SimulatedEntry } from "./drive-session";
 import type { DriveEntry, DriveNativeType } from "./drive-types";
@@ -214,6 +216,11 @@ export type DriveUploadActions = {
     token: string;
     convertTo: DriveNativeType;
   };
+  /**
+   * A new file Drive converts into a Google Sheet. Its own definition, which no rule applies: Google
+   * runs the formulas it holds, which nothing here checks.
+   */
+  uploadConvertedSheet: DriveUploadActions["uploadConverted"];
   /** New content for file `fileId`, which keeps its ID, name and sharing. */
   replaceFile: DriveUploadPayload & { fileId: string; replaced: ReplacedVersion };
 };
@@ -554,14 +561,14 @@ export function uploadFileOf({ action }: Pick<QueuedWrite, "action">): ActionFil
  */
 export function uploadEntry({ id, action }: { id: number; action: DriveUploadAction }): DriveEntry {
   let { payload } = action;
+  const converted = action.kind === "uploadConverted" || action.kind === "uploadConvertedSheet";
   return {
-    id: action.kind === "uploadConverted" ? pendingId(id) : action.payload.fileId,
+    id: converted ? pendingId(id) : action.payload.fileId,
     name: payload.name,
-    mimeType: action.kind === "uploadConverted"
-      ? NATIVE_TYPES[action.payload.convertTo].mimeType : payload.contentType,
+    mimeType: converted ? NATIVE_TYPES[action.payload.convertTo].mimeType : payload.contentType,
     isFolder: false,
     modifiedTime: new Date(payload.queuedAt),
-    ...(action.kind === "uploadConverted" ? {} : { size: payload.file.size }),
+    ...(converted ? {} : { size: payload.file.size }),
     parentId: payload.toFolderId,
     ...(payload.driveId ? { driveId: payload.driveId } : {}),
     pending: true,
@@ -849,6 +856,7 @@ function describeUpload(
   if (payload.convertTo !== undefined) {
     builder.prose(`Google Drive converts the upload into a ${NATIVE_TYPES[payload.convertTo].noun}.`);
   }
+  if (payload.convertTo === "spreadsheet") builder.prose(SHEET_FORMULAS_UNCHECKED);
   // No other account can see that folder, so the card names it in words of its own.
   if (payload.toMyDrive) {
     builder.prose("The folder it goes into is the top level of the connected account's My Drive.");
@@ -879,10 +887,24 @@ function describeUpload(
   };
 }
 
+/** A converted upload's definition, which a conversion into a Google Sheet shares but for its verdict. */
+const UPLOAD_CONVERTED: ActionDefinition<DriveUploadActions["uploadConverted"], DriveUploadsHost> = {
+  kind: DRIVE_UPLOADS,
+  autoApprovable: true,
+  // Drive gives the file its ID only once it is made, so nothing can show it under that ID.
+  delivery: "await-decision",
+  claimBeforeApply: true,
+  describe: describeUpload,
+  apply: async (payload, host, ctx) => {
+    await uploadConverted(host, ctx.id, payload);
+  },
+};
+
 /** The declared Drive uploads, which drive-actions.ts combines with the other Drive writes. */
 export const DRIVE_UPLOAD_DEFINITIONS: {
   uploadFile: ActionDefinition<DriveUploadActions["uploadFile"], DriveUploadsHost>;
   uploadConverted: ActionDefinition<DriveUploadActions["uploadConverted"], DriveUploadsHost>;
+  uploadConvertedSheet: ActionDefinition<DriveUploadActions["uploadConvertedSheet"], DriveUploadsHost>;
   replaceFile: ActionDefinition<DriveUploadActions["replaceFile"], DriveUploadsHost>;
 } = {
   uploadFile: {
@@ -896,17 +918,9 @@ export const DRIVE_UPLOAD_DEFINITIONS: {
       await uploadReserved(host, ctx.id, payload);
     },
   },
-  uploadConverted: {
-    kind: DRIVE_UPLOADS,
-    autoApprovable: true,
-    // Drive gives the file its ID only once it is made, so nothing can show it under that ID.
-    delivery: "await-decision",
-    claimBeforeApply: true,
-    describe: describeUpload,
-    apply: async (payload, host, ctx) => {
-      await uploadConverted(host, ctx.id, payload);
-    },
-  },
+  uploadConverted: UPLOAD_CONVERTED,
+  // Rule 4: Google runs the formulas the file holds, which no Sheets edit check sees.
+  uploadConvertedSheet: { ...UPLOAD_CONVERTED, autoApprovable: false },
   replaceFile: {
     kind: DRIVE_UPLOADS,
     // Rule 1: it replaces an existing file's content.

@@ -9,7 +9,7 @@ import {
 import { pendingFile, pendingFilesInto, waitingFile } from "../src/drive-actions";
 import {
   DRIVE_COPIES, DRIVE_COPY_DEFINITIONS, DRIVE_EXPORT_COPIES, madeFiles, pendingActionId, planCopy,
-  type DriveCopiesHost, type DriveCopyAction, type DriveCopyActions,
+  SHEET_FORMULAS_UNCHECKED, type DriveCopiesHost, type DriveCopyAction, type DriveCopyActions,
 } from "../src/drive-copies";
 import { FILE_READ_IDLE_MS } from "../src/drive-file-read";
 import {
@@ -272,6 +272,12 @@ describe("Drive copy verdict and approval card", () => {
     expect(await harness().card("copyNative", nativeIntoB())).toMatchObject({
       autoApprovable: true, actionKind: DRIVE_COPIES, awaitDecision: true,
     });
+    // Rule 4: Google runs the formulas an Office file converted into a Sheet holds.
+    let sheet = await harness().card("copyNativeSheet", nativeIntoB({
+      fileName: "Plan.xlsx", mimeType: GOOGLE_SHEET_MIME_TYPE, convertTo: "spreadsheet",
+    }));
+    expect(sheet).toMatchObject({ autoApprovable: false, actionKind: DRIVE_COPIES, awaitDecision: true });
+    expect(sheet.description.split("\n\n")).toContain(SHEET_FORMULAS_UNCHECKED);
     let exported = await harness().card("exportCopy", exportIntoB());
     expect(exported).toMatchObject({
       autoApprovable: true, actionKind: DRIVE_EXPORT_COPIES, implementsRevert: false,
