@@ -10767,7 +10767,10 @@ class OverseerImpl implements AgentHooks {
   // AgentHooks implementation: the commit a checkpoint keeps its summarized messages in (see
   // CompactionCheckpoint.earlierMessagesCommit). The tree is `parent`'s with `files` added, so
   // a compaction writes only the files of the messages it summarizes. Only the checkpoint names
-  // the commit. It is no worktree's head, so nothing writes to it.
+  // the commit. It is no worktree's head, so nothing writes to it. The tree is flat, so each
+  // commit's root tree names every file so far, in about 25 stored bytes a file, and is one row:
+  // 2 MB at 80,000 files. Deliberately flat: every search result repeats its file's path, and
+  // the tools take paths from the tree, so a later commit can add directories with no migration.
   async commitEarlierMessages(files: ReadonlyMap<string, string>, parent: string | undefined,
                               author: AiChatAuthorInfo): Promise<string | undefined> {
     if (files.size === 0) return parent;
@@ -17154,6 +17157,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
     // Delete the chat's messages and the attachment content referenced by them. Attachment metadata
     // is canonical in each message's ChatAttachmentRef, so no separate attachment index is needed.
+    // The copies of messages that compactions kept as files stay in the git store, where nothing
+    // names them once the checkpoints above are gone (see
+    // CompactionCheckpoint.earlierMessagesCommit).
     this.impl.ctx.storage.transactionSync(() => {
       for (let msg of this.impl.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
         if (msg.type === "message") {
