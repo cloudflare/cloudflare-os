@@ -4,12 +4,12 @@ import { deleteSkillNavigatorNode } from "./deleteSkillNavigatorNode";
 
 type DeleteApi = Pick<
   ContextApi,
-  "deleteContextCollection" | "deleteContextSkill" | "deleteContextDocumentTree"
+  "deleteContextCollection" | "deleteContextDocument" | "deleteContextDocumentTree"
 >;
 
 const createApi = (): DeleteApi => ({
   deleteContextCollection: vi.fn(),
-  deleteContextSkill: vi.fn(),
+  deleteContextDocument: vi.fn(),
   deleteContextDocumentTree: vi.fn(),
 });
 
@@ -23,10 +23,8 @@ describe("deleteSkillNavigatorNode", () => {
       path: "teams/review/SKILL.md",
     });
 
-    expect(context.deleteContextSkill).toHaveBeenCalledWith(
-      "collection",
-      "teams/review/SKILL.md",
-    );
+    expect(context.deleteContextDocumentTree).toHaveBeenCalledWith("collection", "teams/review");
+    expect(context.deleteContextDocument).not.toHaveBeenCalled();
   });
 
   it("deletes a complete directory subtree", async () => {
@@ -50,7 +48,7 @@ describe("deleteSkillNavigatorNode", () => {
       path: "SKILL.md",
     });
 
-    expect(context.deleteContextSkill).toHaveBeenCalledWith("collection", "SKILL.md");
+    expect(context.deleteContextDocument).toHaveBeenCalledWith("collection", "SKILL.md");
     expect(context.deleteContextDocumentTree).not.toHaveBeenCalled();
   });
 });

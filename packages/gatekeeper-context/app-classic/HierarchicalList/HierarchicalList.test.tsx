@@ -446,7 +446,7 @@ describe("HierarchicalList", () => {
         <HierarchicalList
           items={[{ id: "skill", name: "Review code", draggable: true }]}
           label="Skills"
-          dragAndDrop={{ onMove: vi.fn() }}
+          dragAndDrop={{ onMove: vi.fn<(item: HierarchicalListItem, destination: HierarchicalListDropDestination) => void>() }}
           renderContextMenu={() => <DropdownMenu.Item>Delete</DropdownMenu.Item>}
           rename={{
             isRenaming: (item) => renaming && item.id === "skill",

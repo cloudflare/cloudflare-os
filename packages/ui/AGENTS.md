@@ -11,9 +11,8 @@ patterns and composed components.
 - Keep product data fetching, routing, RPC, permissions, and domain workflows in the consuming app.
 - Check Kumo before adding a primitive. Do not wrap Kumo solely to restyle or rename it.
 - Export source directly. This package has no publish or emitted-build step and is marked private.
-- Consumers today are `workshop-app`, and the Context Library's app (`gatekeeper-context/app`),
-  which uses only `HierarchicalList` (`@gadgets/ui/hierarchical-list`). A change to a shared
-  component is made here, for all of them.
+- Consumers today are `workshop-app` and the Context Library's app (`gatekeeper-context/app`).
+  A change to a shared component is made here, for both.
 - Keep React and Kumo as peer dependencies so consumers use one runtime and design-system version.
 - A Tailwind consumer must include `packages/ui/src` as an `@source`, because the shared components'
   utility classes are compiled by the consuming app.
