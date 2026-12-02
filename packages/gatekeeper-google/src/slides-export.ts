@@ -406,11 +406,12 @@ export function resolveShapes(
   return shapes;
 }
 
-// An export is kept while its presentation's revision stands, but no longer than this.
+// An export, or that the presentation is too large to export, is kept while its revision stands,
+// but no longer than this.
 const HELD_MS = 10 * 60_000;
 // How long one is kept whatever the revision: for a viewer, who is told none; while an editor's
 // keeps moving, since each shape is held to where the API puts it now; and before Drive is asked
-// again for one it did not make.
+// again for one it did not make, unless the presentation was too large to export at this revision.
 const REFETCH_MS = 60_000;
 /** How long a read waits for the export: past it the read goes on without, and a later read has it. */
 export const EXPORT_WAIT_MS = 5_000;
@@ -421,7 +422,7 @@ const MAX_HELD_NUMBERS = 4 * MAX_DECK_NUMBERS;
 export const MAX_HELD_EXPORTS = 32;
 
 type Loading = { since: number; done?: Promise<void> };
-type Held = { revisionId?: string; at: number; deck?: DeckExport; loading?: Loading };
+type Held = { revisionId?: string; at: number; deck?: DeckExport; loading?: Loading; tooLarge?: string };
 // By the session that fetched it: an export is as private as the presentation.
 const held = new Map<object, Held>();
 const logged = new WeakMap<object, Set<ExportLoss>>();
@@ -459,7 +460,8 @@ export async function exportFor(
   let now = Date.now();
   for (let [key, entry] of held) if (now - entry.at > HELD_MS && !entry.loading) held.delete(key);
   let kept = held.get(holder);
-  let certain = kept?.deck !== undefined && revisionId !== undefined && kept.revisionId === revisionId;
+  let certain = revisionId !== undefined &&
+    (kept?.deck !== undefined && kept.revisionId === revisionId || kept?.tooLarge === revisionId);
   if (kept && (certain || now - kept.at < REFETCH_MS)) return kept.deck;
   let entry = kept ?? { at: 0 };
   if (stuck(entry.loading, now)) {
@@ -480,8 +482,10 @@ async function load(
 ): Promise<void> {
   // What an export that could not be had leaves is the one before it, if any.
   let found: Pick<Held, "deck" | "revisionId"> | undefined;
+  let tooLarge = false;
   try {
     let bytes = await fetch();
+    tooLarge = bytes === "too-large";
     if (typeof bytes === "string") logLoss(holder, bytes);
     else found = { deck: await readExport(bytes, why => logLoss(holder, why)), revisionId };
   } catch (error) {
@@ -491,6 +495,8 @@ async function load(
   // One given up on for a later fetch leaves what that fetch finds.
   if (entry.loading !== loading) return;
   Object.assign(entry, found, { at: Date.now(), loading: undefined });
+  // As large at the same revision: not asked for again until the presentation changes.
+  entry.tooLarge = tooLarge ? revisionId : undefined;
   if (held.get(holder) !== entry) return;
   // The oldest go first.
   held.delete(holder);

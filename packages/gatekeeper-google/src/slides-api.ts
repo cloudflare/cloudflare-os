@@ -1,5 +1,6 @@
 import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import { driveErrorReason } from "./drive-api";
 import { readGoogleJson } from "./google-response";
 import { EXPORT_TIMEOUT_MS, MAX_EXPORT_BYTES, PPTX_MIME_TYPE, type ExportLoss } from "./slides-export";
 import {
@@ -489,6 +490,8 @@ export class GoogleSlidesApi {
       request?.reloadStored && token !== undefined ? token : (token = await this.getAccessToken(request));
     let response = await fetchWithAuthRetry(url.toString(), {}, getToken, { timeoutMs: EXPORT_TIMEOUT_MS, retries: 1 });
     if (!response.ok) {
+      // Drive's refusal of a file larger than it exports, which it is until it is edited.
+      if (response.status === 403 && await driveErrorReason(response) === "exportSizeLimitExceeded") return "too-large";
       await response.body?.cancel();
       return response.status < 500 ? "http-4xx" : "http-5xx";
     }

@@ -477,14 +477,15 @@ function parseDriveJson(text: string, context: string): unknown {
   }
 }
 
-async function errorReason(response: Response): Promise<string | undefined> {
+/** The reason Drive gives for the failure `response` is, reading its body. */
+export async function driveErrorReason(response: Response): Promise<string | undefined> {
   let text = await readBoundedText(
     response, MAX_ERROR_BODY_BYTES, "Google Drive error response was too large").catch(() => "");
   return googleErrorReasonFromText(text);
 }
 
 async function driveError(response: Response): Promise<Error> {
-  let reason = await errorReason(response);
+  let reason = await driveErrorReason(response);
   if (response.status === 403 && reason === API_DISABLED_REASON) {
     return new DriveApiDisabledError(
       "the Google Drive API is not enabled for this OAuth project");

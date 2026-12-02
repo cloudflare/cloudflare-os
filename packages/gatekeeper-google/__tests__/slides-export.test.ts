@@ -431,7 +431,6 @@ describe("the export a session keeps", () => {
 
   it.each([
     ["Drive refuses it", async () => "http-4xx" as const, "http-4xx"],
-    ["it is larger than is read", async () => "too-large" as const, "too-large"],
     ["the request fails", async () => { throw new Error("network"); }, "failed"],
     ["it is no PowerPoint file", async () => new TextEncoder().encode("<!doctype html>"), "unreadable"],
   ])("is none, and no error, when %s: asked for again only after a minute, and logged once", async (_, answer, outcome) => {
@@ -446,6 +445,26 @@ describe("the export a session keeps", () => {
     await exportFor(holder, "rev-1", fetches);
     expect(fetches).toHaveBeenCalledTimes(2);
     expect(losses()).toEqual([outcome]);
+  });
+
+  it("is not asked for again while the revision it was too large at stands", async () => {
+    vi.useFakeTimers();
+    let fetches = vi.fn(async () => "too-large" as const);
+    let holder = {};
+
+    expect(await exportFor(holder, "rev-1", fetches)).toBeUndefined();
+    vi.advanceTimersByTime(61_000);
+    expect(await exportFor(holder, "rev-1", fetches)).toBeUndefined();
+    expect(fetches).toHaveBeenCalledTimes(1);
+    // Edited since, it may be small enough.
+    await exportFor(holder, "rev-2", fetches);
+    expect(fetches).toHaveBeenCalledTimes(2);
+    // A viewer is told no revision: the presentation may have changed by the minute.
+    let viewer = {};
+    await exportFor(viewer, undefined, fetches);
+    vi.advanceTimersByTime(61_000);
+    await exportFor(viewer, undefined, fetches);
+    expect(fetches).toHaveBeenCalledTimes(4);
   });
 
   it("keeps the export it has when Drive makes no newer one", async () => {
