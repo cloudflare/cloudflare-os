@@ -174,7 +174,8 @@ and its logo in the tab (`rpc/siteLook.ts`), its banner across the top of the wi
 and, over the foot of the window, that a newer version of the app is there (`UpdateNotice`),
 which only the user reloads for: the build id the page was built with
 (`import.meta.env.ASSETS_BUILD_ID`, `scripts/assets-build-id.ts`) against the one `VERSION_PATH`
-answers as `assets` (`usePageUpdate`). The announcement is said under the sidebar's logo, which is
+answers as `assets`, or, where it answers none (the backend serving the pages itself), the page's
+entry script against that of a fresh load of `/` (`fetchAppBuilds`, `usePageUpdate`). The announcement is said under the sidebar's logo, which is
 the deployment's own where it has one. A socket that outlived a deploy is made again
 (`useStaleBackendReconnect`, `Connection.reconnect`): each socket is asked its backend's version
 (`ServerConfig.backendVersion`), compared on each session check (shown again, back online, every

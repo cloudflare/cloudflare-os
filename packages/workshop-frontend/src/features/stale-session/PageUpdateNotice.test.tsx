@@ -132,15 +132,44 @@ describe('PageUpdateNotice', () => {
   it.each([
     ['the same frontend', serving(OWN_BUILD)],
     ['a frontend with no build id', serving(null)],
-    ['a router serving no frontend', () => Promise.resolve(Response.json({ version: 'v1' }))],
+    ['a backend naming no build, serving a page with no entry script', () => Promise.resolve(Response.json({ version: 'v1' }))],
     ['an error status', () => Promise.resolve(Response.json({ version: 'v1', assets: 'x' }, { status: 503 }))],
     ['a failed request', () => Promise.reject(new TypeError('Failed to fetch'))],
   ])('shows nothing for %s', async (_name, next) => {
     answer = next
     await render()
     await sessionCheck()
-    expect(fetch).toHaveBeenCalledOnce()
+    expect(fetch).toHaveBeenCalled()
     expect(toasts).toHaveLength(0)
+  })
+
+  describe('where VERSION_PATH names no build, as where the backend serves the pages', () => {
+    const pageWith = (entry: string) =>
+      `<!doctype html><html><head><script type="module" src="${entry}"></script></head></html>`
+    const backendServing = (entry: string) => (url: string) =>
+      url === '/' ? new Response(pageWith(entry)) : Response.json({ version: 'v1' })
+
+    beforeEach(() => {
+      document.head.innerHTML = '<script type="module" src="/assets/index-aaaa.js"></script>'
+    })
+    afterEach(() => {
+      document.head.innerHTML = ''
+    })
+
+    it('offers a reload when a fresh load of / has another entry script', async () => {
+      fetch.mockImplementation(async (url) => backendServing('/assets/index-bbbb.js')(String(url)))
+      await render()
+      await sessionCheck()
+      expect(fetch.mock.calls.at(-1)).toMatchObject(['/', { cache: 'no-store' }])
+      expect(liveToasts()).toHaveLength(1)
+    })
+
+    it('shows nothing when it has the same one', async () => {
+      fetch.mockImplementation(async (url) => backendServing('/assets/index-aaaa.js')(String(url)))
+      await render()
+      await sessionCheck()
+      expect(toasts).toHaveLength(0)
+    })
   })
 
   it('does not check a page with no build id of its own, as outside a build', async () => {

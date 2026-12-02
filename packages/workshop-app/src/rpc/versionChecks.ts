@@ -20,3 +20,29 @@ export const fetchVersions = async (): Promise<{ backend?: string; assets?: stri
     return {}
   }
 }
+
+/**
+ * The `src` of a page's entry script, its first module script: Vite names it by a hash of its
+ * content, so a new build has a new one.
+ */
+export const entryScriptOf = (page: Document): string | undefined =>
+  page.querySelector('script[type="module"][src]')?.getAttribute('src') ?? undefined
+
+/**
+ * What this page runs and what a fresh load gets, by one measure: the build id where
+ * `VERSION_PATH` says it (as the router does), otherwise the entry script of the page `/` serves
+ * (as where the backend serves the pages itself, picking this app by the `cfos-ui` cookie). Either
+ * is undefined where it cannot be told. Never rejects.
+ */
+export const fetchAppBuilds = async (): Promise<{ own?: string; latest?: string }> => {
+  const { assets } = await fetchVersions()
+  if (assets !== undefined) return { own: import.meta.env.ASSETS_BUILD_ID, latest: assets }
+  try {
+    const response = await fetch('/', { cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+    if (!response.ok) return {}
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html')
+    return { own: entryScriptOf(document), latest: entryScriptOf(page) }
+  } catch {
+    return {}
+  }
+}

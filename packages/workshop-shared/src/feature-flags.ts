@@ -4,7 +4,7 @@ type UiFeatureFlagDefinition = {
   default: boolean;
 };
 
-/** UI feature flags resolved by `workshop-backend` for `workshop-frontend`. */
+/** UI feature flags resolved by `workshop-backend` for `workshop-frontend` and `workshop-app`. */
 export const UI_FEATURE_FLAGS = [
   // Who may choose the new Workshop UI (`workshop-app`) over `workshop-frontend`, which they then
   // get by `UI_VARIANT_COOKIE`.
@@ -24,9 +24,9 @@ export const NEXT_UI_VARIANT = "next";
 
 /**
  * The name the new UI gives the frames it hosts gatekeeper apps in, which a frame reads as its own
- * `window.name` on load. A gatekeeper app that ships its old design beside its new one (the
- * Context Library's Skills app) draws the new one only under this name, so it follows whichever
- * Workshop UI the user is in. A hint for which design to draw, not a permission.
+ * `window.name` on load. A gatekeeper app that ships its old design beside a new one may draw the
+ * new one only under this name, so it follows whichever Workshop UI the user is in. A hint for
+ * which design to draw, not a permission.
  */
 export const NEXT_UI_FRAME_NAME = "cfos-ui-next";
 

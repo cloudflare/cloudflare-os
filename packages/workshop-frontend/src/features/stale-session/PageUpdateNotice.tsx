@@ -1,14 +1,14 @@
 import { useEffect, useRef } from 'react'
 import { useKumoToastManager } from '@cloudflare/kumo'
 import { useSiteName } from '../../ServerConfigContext'
-import { fetchVersions, reloadPage } from './versionChecks'
+import { fetchFrontendBuilds, reloadPage } from './versionChecks'
 import { useSessionCheck } from './useSessionCheck'
 
 /**
  * Tells the user, with a persistent toast, that a fresh load would serve a newer frontend than
- * this page runs (its build id against the one VERSION_PATH answers), and offers to reload. Never
- * reloads by itself, so nothing typed is lost. Shown once per new frontend, on the session checks.
- * Renders nothing itself.
+ * this page runs (by build id, or by entry script where VERSION_PATH names no build), and offers to
+ * reload. Never reloads by itself, so nothing typed is lost. Shown once per new frontend, on the
+ * session checks. Renders nothing itself.
  */
 export const PageUpdateNotice = () => {
   const siteName = useSiteName()
@@ -21,13 +21,13 @@ export const PageUpdateNotice = () => {
   const notified = useRef<{ buildId: string; toastId: string } | null>(null)
 
   useSessionCheck(() => {
-    const own = import.meta.env.ASSETS_BUILD_ID
-    if (checking.current || own === undefined) return
+    if (checking.current || import.meta.env.ASSETS_BUILD_ID === undefined) return
     checking.current = true
-    void fetchVersions().then(({ assets: latest }) => {
+    void fetchFrontendBuilds().then(({ own, latest }) => {
       checking.current = false
       if (!mounted.current) return
-      if (latest === undefined || latest === own || latest === notified.current?.buildId) return
+      if (own === undefined || latest === undefined || latest === own) return
+      if (latest === notified.current?.buildId) return
       if (notified.current) toastsRef.current.close(notified.current.toastId)
       notified.current = {
         buildId: latest,

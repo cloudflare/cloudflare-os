@@ -4,7 +4,7 @@ import type { PublicApi } from '@gadgets/workshop-shared/api'
 import type { Connection } from './Connection'
 import { PageUpdates, StaleBackend } from './staleSession'
 import { useSessionCheck } from './useSessionCheck'
-import { fetchVersions } from './versionChecks'
+import { fetchAppBuilds, fetchVersions } from './versionChecks'
 
 /**
  * Makes `connection` again once its socket has outlived a deploy (`StaleBackend`): each socket is
@@ -49,8 +49,8 @@ export const useStaleBackendReconnect = (connection: Connection) => {
 }
 
 /**
- * Whether to say that a fresh load would get a newer app than this page runs (`PageUpdates`): the
- * build id this page was built with against the one `VERSION_PATH` answers, on each session check.
+ * Whether to say that a fresh load would get a newer app than this page runs (`PageUpdates`), by
+ * `fetchAppBuilds` on each session check.
  * The page is never reloaded for the user, which could lose what they were writing: they are told,
  * and choose.
  */
@@ -60,12 +60,11 @@ export const usePageUpdate = (): { available: boolean; dismiss: () => void } => 
   const checking = useRef(false)
 
   useSessionCheck(() => {
-    const own = import.meta.env.ASSETS_BUILD_ID
-    if (checking.current || own === undefined) return
+    if (checking.current || import.meta.env.ASSETS_BUILD_ID === undefined) return
     checking.current = true
-    void fetchVersions().then(({ assets }) => {
+    void fetchAppBuilds().then(({ own, latest }) => {
       checking.current = false
-      if (updates.newer(own, assets)) setAvailable(true)
+      if (updates.newer(own, latest)) setAvailable(true)
     })
   })
 
