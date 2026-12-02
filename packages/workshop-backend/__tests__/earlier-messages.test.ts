@@ -7,8 +7,8 @@ import {
 } from "@earendil-works/pi-ai";
 import type {AiChatAuthorInfo, AiChatMessage, AiToolCall} from "@gadgets/workshop-shared/api";
 import type {OverseerDurableObject} from "../src/overseer";
-import {EARLIER_MESSAGES_BINDING_NAME, runAgent} from "../src/agent";
-import {earlierMessageFiles} from "../src/agent-compaction";
+import {runAgent} from "../src/agent";
+import {EARLIER_MESSAGES_BINDING_NAME, earlierMessageFiles} from "../src/agent-compaction";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {

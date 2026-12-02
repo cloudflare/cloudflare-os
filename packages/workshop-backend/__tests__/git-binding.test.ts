@@ -364,14 +364,15 @@ describe("env.GIT presence", () => {
         .toEqual({ GIT: { type: "gatekeeper", id: 1, executionId: "exec-1" } });
   }));
 
-  it("reserves the name for new gadget bindings", () => withImpl(async impl => {
+  // The name the file tools read a chat's earlier messages under is reserved the same way.
+  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s for new gadget bindings",
+      name => withImpl(async impl => {
     impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
     seedGadget(impl, 100, { CONN: { target: 1 } });
-    expect(() => impl.bindWorkpiece(100, "GIT", 1)).toThrow(/`GIT` is reserved/);
-    expect(() => impl.renameBinding(100, "CONN", "GIT")).toThrow(/`GIT` is reserved/);
+    expect(() => impl.bindWorkpiece(100, name, 1)).toThrow(`\`${name}\` is reserved`);
+    expect(() => impl.renameBinding(100, "CONN", name)).toThrow(`\`${name}\` is reserved`);
   }));
 
-  // The name the file tools read a chat's earlier messages under is reserved the same way.
   it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in new chat seeds, renaming legacy entries",
       name => withImpl(async impl => {
     // A legacy gadget binding of that name (in the default binding list), and an ambient
@@ -401,7 +402,7 @@ describe("env.GIT presence", () => {
     expect(impl.getChatAgentContext(2).bindings).toMatchObject({ [name]: 1 });
   }));
 
-  it("reserves the name in agent spawner envs", async () => {
+  it.each(["GIT", "EARLIER_MESSAGES"])("reserves %s in agent spawner envs", async name => {
     let stub = env.TEST_OVERSEER.getByName(`git-binding-${++doCounter}`);
     await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
       let impl = (instance as unknown as { impl: any }).impl;
@@ -413,8 +414,8 @@ describe("env.GIT presence", () => {
           ownerId, "owner-profile", new RpcStub<() => void>(() => {}));
       seedGadget(impl, 100);
       await expect(client.newAgentSpawnerGatekeeper(
-          { displayName: "Spawner", modelId: "m", env: { GIT: 100 } }))
-          .rejects.toThrow(/`GIT` is reserved/);
+          { displayName: "Spawner", modelId: "m", env: { [name]: 100 } }))
+          .rejects.toThrow(`\`${name}\` is reserved`);
     });
   });
 

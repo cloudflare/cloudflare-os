@@ -8,7 +8,8 @@ import {
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { AiChatAuthorInfo, AiChatMessage, AiChatMetadata } from "@gadgets/workshop-shared/api";
-import { EARLIER_MESSAGES_BINDING_NAME, runAgent, type AgentHooks } from "../src/agent.js";
+import { runAgent, type AgentHooks } from "../src/agent.js";
+import { EARLIER_MESSAGES_BINDING_NAME } from "../src/agent-compaction.js";
 import { AgentTurnError, zeroUsage } from "../src/ai-invoke.js";
 import { getModel } from "../src/ai-models.js";
 import {
