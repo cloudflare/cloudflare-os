@@ -200,15 +200,16 @@ function planSaves(
   return { saves: [...saves.values()], reads };
 }
 
-// What an agent is told when its save does not fit: the list, so it can merge entries.
+// What an agent is told when its save does not fit. It names no entry: the Workshop copies an
+// uncaught rejection into the tool's result, which stays in the chat and can be summarized, and
+// the agent was given the list when the chat loaded Memory.
 function memoryFullWith(entries: MemoryEntry[]): Error {
   let length = 0;
   for (let entry of entries) length += entry.text.length;
   return new Error(
     `Memory is full, so this was not saved: it holds ${entries.length} of ` +
     `${AGENT_MEMORY_MAX_ENTRIES} entries and ${length} of ${AGENT_MEMORY_MAX_LENGTH} characters. ` +
-    "Merge entries that overlap or forget ones that no longer hold, then save again. Memory " +
-    "holds:\n" + entries.map(entry => `${entry.key}: ${entry.text}`).join("\n"));
+    "Merge entries that overlap or forget ones that no longer hold, then save again.");
 }
 
 const MEMORY_READ = {

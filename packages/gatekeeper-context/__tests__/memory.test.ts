@@ -15,6 +15,7 @@ import type { LibraryRegistryDurableObject } from "../src/registry-do.js";
 import { publicCollectionsKvKey } from "../src/collection-kv.js";
 import { domainName } from "../src/domain.js";
 import { ContextAccount, ContextGatekeeper, ContextVerifier } from "../src/library-gatekeeper.js";
+import { AccountMemory } from "../src/memory.js";
 
 // Storage persists across the file's tests, so each gets its own sharing domain.
 let domain = "";
@@ -501,7 +502,7 @@ describe("remember and forget", () => {
     });
   });
 
-  it("fails at a limit with the list, so the agent can merge entries", async () => {
+  it("fails at a limit without the list, which the agent was given", async () => {
     await fill(FULL);
     let queue = new FakeQueue();
 
@@ -510,7 +511,8 @@ describe("remember and forget", () => {
       let failure = await session.remember("city", "Lives in Lisbon").then(
         () => "saved", (error: Error) => error.message);
       expect(failure).toContain("Memory is full");
-      for (let n = 0; n < FULL; n++) expect(failure).toContain(`filler-${n}: xxx`);
+      // The Workshop copies the failure into the tool's result, which outlives the Memory row.
+      expect(failure).not.toContain("xxx");
       expect(queue.observations).toHaveLength(1);
       expect(queue.actions).toEqual([]);
 
@@ -843,6 +845,25 @@ describe("the catalog's memoryRevision", () => {
       await changed();
       await api("alice").addMemoryEntry("Prefers metric units", "units");
       await changed();
+    });
+  });
+
+  it("is absent, and the catalog still lists skills, when Memory cannot be read", async () => {
+    await api("alice").addMemoryEntry("Prefers metric units", "units");
+    await inWorkspace("w", "alice", async gatekeeper => {
+      let whole = await gatekeeper.getAgentCatalog();
+      expect(whole.memoryRevision).toBeTypeOf("string");
+
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(AccountMemory.prototype, "read").mockRejectedValueOnce(new Error("unreachable"));
+      try {
+        let { memoryRevision, ...catalog } = await gatekeeper.getAgentCatalog();
+        expect(memoryRevision).toBeUndefined();
+        let { memoryRevision: _, ...expected } = whole;
+        expect(catalog).toEqual(expected);
+      } finally {
+        vi.restoreAllMocks();
+      }
     });
   });
 });

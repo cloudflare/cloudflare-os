@@ -427,7 +427,9 @@ export class ContextGatekeeper
   /**
    * Not an observation: the catalog reaches every chat's prompt automatically, so nothing in it may
    * need observer verification. Reading an item through the session is the observation. Memory
-   * adds only the revision naming its state, which shows that it changed and nothing of it.
+   * adds only the revision naming its state, which shows that it changed and nothing of it. A
+   * Memory that cannot be read costs the turn its Memory and not its skills: with no revision
+   * the Workshop asks for none.
    */
   async getAgentCatalog(): Promise<AgentCatalog> {
     let domain = this.ctx.props.sharingDomain;
@@ -435,10 +437,13 @@ export class ContextGatekeeper
       this.#userLibraries().idFromName(domainName(domain, this.ctx.props.accountId)));
     let [collections, memory] = await Promise.all([
       userLibrary.listLibrary(domain, this.ctx.props.accountId),
-      this.#memory.read(),
+      this.#memory.read().catch((error: unknown) => {
+        console.error("Failed to read Memory for the agent catalog:", { error });
+        return null;
+      }),
     ]);
     let catalog = buildContextCatalog(collections, await this.#loadSkills(collections));
-    return memory.on ? { ...catalog, memoryRevision: memory.revision } : catalog;
+    return memory?.on ? { ...catalog, memoryRevision: memory.revision } : catalog;
   }
 
   /**
