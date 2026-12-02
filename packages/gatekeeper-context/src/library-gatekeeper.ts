@@ -76,11 +76,12 @@ class ContextSlashCommandProvider extends NativeRpcTarget
   [Symbol.dispose]() {}
 }
 
-// Saves what follows it to Memory, as typed. Its ID has no slash, so it is no document's.
+// Saves what follows it to Memory, as typed. Its ID has no slash, so it is no document's. A member
+// of a shared workspace is offered it too, so its description names whose Memory it is.
 const REMEMBER_COMMAND: SlashCommandDescriptor = {
   id: "remember",
   name: "remember",
-  description: "Save what you type to your Memory",
+  description: "Save what you type to the workspace owner's Memory",
   resourceLabel: "Memory",
 };
 

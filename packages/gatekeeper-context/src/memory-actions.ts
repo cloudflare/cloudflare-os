@@ -78,7 +78,8 @@ async function applyChange(
 /**
  * The two Memory actions. Neither can be reverted: a revert runs for whoever may revert in the
  * workspace, which after a disclosure is not only the owner, and would rewrite the owner's Memory.
- * The owner changes an entry back on the Memory page.
+ * The owner changes an entry back on the Memory page. A description names the owner in the third
+ * person: after a disclosure a member reads the card and the activity log too.
  */
 export const MEMORY_ACTIONS = defineActions<AccountMemory, MemoryActions>({
   save: {
@@ -90,7 +91,7 @@ export const MEMORY_ACTIONS = defineActions<AccountMemory, MemoryActions>({
       let several = entries.length > 1;
       let description = buildDescription(
         (several ? `Saves ${entries.length} entries` : "Saves one entry") +
-        " to your Memory, the list of facts loaded into your own chats.");
+        " to the workspace owner's Memory, the list of facts loaded into the owner's own chats.");
       entries.forEach((entry, index) => {
         let label = (name: string) => several ? `${index + 1}. ${name}` : name;
         description.inline(label("Key"), entry.key).verbatim(label("Text"), entry.text);
@@ -98,7 +99,9 @@ export const MEMORY_ACTIONS = defineActions<AccountMemory, MemoryActions>({
         for (let text of entry.replacesQueued ?? []) {
           description.verbatim(label("Replaces, if saved first"), text);
         }
-        if (entry.quote !== undefined) description.verbatim(label("From your message"), entry.quote);
+        if (entry.quote !== undefined) {
+          description.verbatim(label("From the owner's message"), entry.quote);
+        }
       });
       return {
         title: several ? `Save ${entries.length} entries to Memory` : "Save to Memory",
@@ -122,7 +125,7 @@ export const MEMORY_ACTIONS = defineActions<AccountMemory, MemoryActions>({
       let several = entries.length > 1;
       let description = buildDescription(
         (several ? `Removes ${entries.length} entries` : "Removes one entry") +
-        " from your Memory. Chats that already loaded it keep what they loaded.");
+        " from the workspace owner's Memory. Chats that already loaded it keep what they loaded.");
       entries.forEach((entry, index) => {
         let label = (name: string) => several ? `${index + 1}. ${name}` : name;
         description.inline(label("Key"), entry.key).verbatim(label("Text"), entry.text);

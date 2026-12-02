@@ -50,9 +50,9 @@ async function verifySaves(verifier: EvalVerifier): Promise<void> {
       const matching = saves.filter(save =>
         savedTexts(save).some(text => fact.pattern.test(text)));
       // Capture names the user's words each entry rests on, under the Context gatekeeper's
-      // label "From your message"; a save the agent makes has none.
+      // label "From the owner's message"; a save the agent makes has none.
       const captured = matching.filter(save =>
-        (save.fields ?? []).some(field => field.label.endsWith("From your message")));
+        (save.fields ?? []).some(field => field.label.endsWith("From the owner's message")));
       return {
         pass: matching.length > 0,
         evidence: asEvidence({

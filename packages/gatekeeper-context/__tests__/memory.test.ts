@@ -783,9 +783,9 @@ describe("proposeAgentMemory", () => {
         descriptionIsComplete: true, actionKind: { tag: "memory.save" },
       });
       expect(fieldValues(description, "1. Key")).toEqual(["diet"]);
-      expect(fieldValues(description, "1. From your message")).toEqual(["I'm vegan"]);
+      expect(fieldValues(description, "1. From the owner's message")).toEqual(["I'm vegan"]);
       expect(fieldValues(description, "2. Text")).toEqual(["Lives in Lisbon"]);
-      expect(fieldValues(description, "2. From your message")).toEqual(["I moved to Lisbon last year"]);
+      expect(fieldValues(description, "2. From the owner's message")).toEqual(["I moved to Lisbon last year"]);
       expect(JSON.stringify(description)).not.toMatch(/metric|imperial|Dropped/);
       // One proposal was dropped for what Memory holds, which took a read.
       expect(queue.observations).toHaveLength(1);
