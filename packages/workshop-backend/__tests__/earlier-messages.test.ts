@@ -136,7 +136,8 @@ describe("earlier messages", () => {
     expect(second[1].content).toEqual(first[1].content);
   }));
 
-  // A result kept in a file would be found by the next search, beside the message it quotes.
+  // A search's query or its result, kept in a file, would be found by the next search for the
+  // same words, beside the message that holds them.
   it("finds a summarized message once, however often it was searched for",
       () => inChat(async impl => {
     say(impl, USER, "The launch code is zebra-42.");
@@ -144,7 +145,7 @@ describe("earlier messages", () => {
     await compact(impl, "A launch code was given.");
 
     say(impl, USER, "What was the code?");
-    let [, first] = await turn(impl, calls(earlier("grep", {pattern: "zebra-\\d+"})), done());
+    let [, first] = await turn(impl, calls(earlier("grep", {pattern: "zebra-42"})), done());
     say(impl, USER, "Thanks.");
     await turn(impl, done());
     await compact(impl, "The launch code was asked for.");
@@ -152,7 +153,7 @@ describe("earlier messages", () => {
         message.type === "message" && message.toolCalls !== undefined)).toBe(false);
 
     say(impl, USER, "Once more.");
-    let [, second] = await turn(impl, calls(earlier("grep", {pattern: "zebra-\\d+"})), done());
+    let [, second] = await turn(impl, calls(earlier("grep", {pattern: "zebra-42"})), done());
     expect(toolResults(second)).toEqual(toolResults(first));
   }));
 

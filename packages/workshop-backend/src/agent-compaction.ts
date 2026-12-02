@@ -314,8 +314,9 @@ export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
 // One tool call of an earlier message: its name, each input and the stored result, a multi-line
 // value on lines of its own so that grep reports one line of it and readFile can window it. The
 // text writeFile or editFile put in a file is left out: the file is in the workspace, and a copy
-// here would still describe it after a revert. A search of these files is left without its
-// result, which the next search would find beside the messages it quotes.
+// here would still describe it after a revert. A search of these files is written as its name
+// and workpiece alone: the next search for the same words would find its query and its result
+// beside the messages that hold them.
 function formatEarlierToolCall(call: AiToolCall): string {
   // A call its tool's schema refused is stored with the arguments the model sent, so `input` can
   // be any JSON value, and a field of it of any type. Rendering must not throw on one: that
@@ -325,13 +326,13 @@ function formatEarlierToolCall(call: AiToolCall): string {
   let searchedThese = call.toolName === "grep" && typeof workpiece === "string" &&
       workpiece.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME;
   let shown = call.toolName === "writeFile" || call.toolName === "editFile"
-      ? ["workpiece", "filename"] : undefined;
+      ? ["workpiece", "filename"] : searchedThese ? ["workpiece"] : undefined;
   // (A call recorded before tools took a workpiece has none to show.)
   let fields = Object.entries(input).filter(([name, value]) =>
       value !== undefined && (shown === undefined || shown.includes(name)));
-  if (call.error !== undefined) fields.push(["error", call.error]);
-  else if ("output" in call && call.output !== undefined && !searchedThese) {
-    fields.push(["result", call.output]);
+  if (!searchedThese) {
+    if (call.error !== undefined) fields.push(["error", call.error]);
+    else if ("output" in call && call.output !== undefined) fields.push(["result", call.output]);
   }
   return [`[${call.toolName}]`, ...fields.map(([name, value]) =>
       typeof value !== "string" ? `${name}: ${JSON.stringify(value)}`
