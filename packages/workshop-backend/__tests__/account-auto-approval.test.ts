@@ -149,7 +149,9 @@ describe("a rule for an always-available connection", () => {
     await second.submit(SAVE);
     expect(await second.settledStates()).toEqual(["pending"]);
 
-    await first.visit((_, client) => client.setAutoApprovedActionKind(CONNECTION, SAVE_KIND));
+    // A client can send more than a kind has. Only the kind is kept.
+    let padded = { ...SAVE_KIND, more: "not part of a kind" };
+    await first.visit((_, client) => client.setAutoApprovedActionKind(CONNECTION, padded));
 
     // Submitting is what applies them: nothing else here asks for a drain.
     await second.submit(SAVE);

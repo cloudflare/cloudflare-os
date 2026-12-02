@@ -345,12 +345,13 @@ async function seed(user: Live): Promise<Seeded> {
 
   // Auto-provisioned, with no expiry and not expired. Only the object's own provisioning writes
   // that flag, and it needs a vendor binding the pool does not have. The user lets it apply one
-  // kind of action with no person.
+  // kind of action with no person. The stored kind holds more than the view may show.
   let autoName = `auto-${id}`;
   let autoId = storage.nextAccountId.get();
+  let storedKind = { ...SAVE_KIND, more: "not part of a kind" };
   storage.connectedAccounts.put({
     id: autoId, account: fakeAccount(user, autoName), description: AUTO_DESCRIPTION,
-    vendorId: "context", autoProvisioned: true, autoApprovedActionKinds: [SAVE_KIND],
+    vendorId: "context", autoProvisioned: true, autoApprovedActionKinds: [storedKind],
   });
   storage.nextAccountId.put(autoId + 1);
   storage.gadgets.put(
