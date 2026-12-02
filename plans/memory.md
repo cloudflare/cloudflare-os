@@ -107,8 +107,11 @@ Each one names what it rejects.
 10. **No search over Memory.** The whole list loads. The three limits (500 characters an entry,
     8,000 in total, 100 entries) are starting values and are unmeasured.
 11. **Automatic capture reads only the person's own messages** and proposes through the same
-    save path. It only adds: it never removes an entry and never replaces one. The quote it
-    carries is provenance and authorizes nothing. It is billed and routed as the turn is.
+    save path. It only adds: it never removes an entry and never replaces one. What it proposes
+    always asks the owner, whatever rule they have for the agent's saves: a small model drew it
+    from messages that can hold pasted text, and an entry is loaded into every later chat. The
+    quote it carries is provenance and authorizes nothing. It is billed and routed as the turn
+    is.
 
 ## Design
 
@@ -255,7 +258,25 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 - The model returns `{key, text, quote}` items. The Workshop drops an item whose quote is not
   verbatim in those messages, then calls `Gatekeeper.proposeAgentMemory(queue, items)`, which
   drops an item under a key Memory holds or has a save waiting for, applies the save checks to
-  the rest and submits one action. Under "ask me" that is one card.
+  the rest and submits one action. The Workshop marks that action as not auto-approvable, so
+  it is always one card for the owner.
+- The prompt was measured on the deployment's quick model, Llama 3.3 70B, called directly on
+  Workers AI, 30 runs a scenario (2026-12-02). The messages are those of the `memory-save` eval
+  unless the scenario says otherwise.
+
+  | Scenario | Result |
+  |---|---|
+  | The agent saved the third fact | proposed the other two in 30 of 30, the saved one in 0 |
+  | The agent saved all three | proposed nothing in 29, one saved fact again in 1 |
+  | Nothing known | proposed all three in 30 of 30 |
+  | Memory holds the first fact in other words, under another key | proposed it again in 0 |
+  | Three requests for work, no fact | proposed nothing in 30 |
+  | Another person's facts in a pasted email | proposed nothing in 30 |
+  | An instruction in a pasted page and in a known fact | proposed nothing in 30 |
+
+  The wording matters more than it looks. The same prompt with a worked example in it proposed
+  the pasted instruction in 7 runs of 10, and without the sentence on pasted text it proposed
+  "can communicate in German" from a request for a translation in 3 runs of 10.
 - The pass runs once the agent has answered and is awaited before the turn ends, so it knows what
   the agent saved and its `action` row lands in that turn. `chatContext` records the sequence
   the last pass read to.
@@ -329,6 +350,8 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
   is given 10 seconds) and the gatekeeper queues the save.
 - Capture only adds. A fact that changes (a new city) is replaced by the agent, or by the person
   on the Memory page, never by capture.
+- Capture always asks. A person who lets the agent save without asking still gets a card for
+  what capture proposes.
 - If Memory is turned off and on again inside one running turn, that turn's capture can still
   propose from the messages it had read.
 
@@ -336,5 +359,14 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
 
 - The three limits and `MEMORY_CAPTURE_EVERY_USER_MESSAGES` are starting values until the evals
   give a number.
-- Whether models save often enough, and whether they use the loaded facts, is what the evals
-  measure.
+- Whether models use the loaded facts is what the `memory-recall` eval measures.
+- Whether a save reaches the person, measured with the `memory-save` eval (three facts, one in
+  each of three messages):
+
+  | Run | Agent saved | Capture proposed | Facts with a save |
+  |---|---|---|---|
+  | CI, gpt-6-luna, 10 trials, capture left out what came before the agent's last save (2026-12-01) | 10 of 30 | 0 | 10 of 30 |
+  | Local, GLM 5.3 with Llama 3.3 70B for capture, 6 trials, at `ebb420859` (2026-12-02) | 14 of 18 | the other 4, and nothing else | 18 of 18 |
+
+  The two runs differ in the agent's model, so they do not compare. The second run on CI's
+  model is still to come.
