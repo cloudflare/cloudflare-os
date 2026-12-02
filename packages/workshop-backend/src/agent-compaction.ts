@@ -316,10 +316,16 @@ export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
 // text a write put in a file is left out: the file is in the workspace, and a copy here would
 // still describe it after a revert.
 function formatEarlierToolCall(call: AiToolCall): string {
+  // (A call recorded before tools took a workpiece has none to show.)
   let fields = Object.entries(call.toolName === "writeFile" || call.toolName === "editFile"
-      ? {workpiece: call.input.workpiece, filename: call.input.filename} : call.input);
+      ? {workpiece: call.input.workpiece, filename: call.input.filename} : call.input)
+      .filter(([, value]) => value !== undefined);
+  let searchedThese = call.toolName === "grep" &&
+      call.input.workpiece?.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME;
   if (call.error !== undefined) fields.push(["error", call.error]);
-  else if ("output" in call && call.output !== undefined) fields.push(["result", call.output]);
+  else if ("output" in call && call.output !== undefined && !searchedThese) {
+    fields.push(["result", call.output]);
+  }
   return [`[${call.toolName}]`, ...fields.map(([name, value]) =>
       typeof value !== "string" ? `${name}: ${JSON.stringify(value)}`
       : value.includes("\n") ? `${name}:\n${value}` : `${name}: ${value}`)].join("\n");
@@ -329,9 +335,11 @@ function formatEarlierToolCall(call: AiToolCall): string {
  * The files a compaction keeps of the messages it summarizes: one for each record below
  * `compactedTo` that holds what someone said, named by its sequence and its speaker. Those are a
  * person's or a gadget's message, an agent step with its tool calls and the results the log
- * stores, and a call delivered to the agent. Every other record is left out, code changes among
- * them, so the files hold no file a tool wrote. A stored result or a reply can still quote one.
- * A file is rendered from its record alone, so the same record always gives the same bytes.
+ * stores, and a call delivered to the agent. Every other record is left out: code changes, and
+ * reverts, merges and a person's own edits, so the files do not say which steps still stand.
+ * They hold no text that writeFile or editFile wrote. The code executeCode ran is kept, as is
+ * each stored result, and either can hold a file's text. A file is rendered from its record
+ * alone, so the same record always gives the same bytes.
  */
 export function earlierMessageFiles(
     messages: AiChatMessage[], compactedTo: number): Map<string, string> {
