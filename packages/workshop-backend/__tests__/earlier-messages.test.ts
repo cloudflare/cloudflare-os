@@ -181,6 +181,22 @@ describe("earlier messages", () => {
     expect(request[1].content).not.toContain(EARLIER_MESSAGES_BINDING_NAME);
   }));
 
+  // pi checks a copy of a call's arguments against the tool's schema, and the step is stored
+  // with the arguments the model sent.
+  it("keeps the messages around a call its tool refused", () => inChat(async impl => {
+    say(impl, USER, "The door code is sigma-5.");
+    let [, afterRefusal] = await turn(impl, calls(fauxToolCall("grep",
+        {workpiece: {name: EARLIER_MESSAGES_BINDING_NAME}, pattern: 5})), done());
+    expect(toolResults(afterRefusal)[0].isError).toBe(true);
+    say(impl, USER, "Never mind.");
+    await turn(impl, done());
+    await compact(impl, "A door code was given.");
+
+    say(impl, USER, "What was the code?");
+    let [, afterGrep] = await turn(impl, calls(earlier("grep", {pattern: "sigma-\\d"})), done());
+    expect(toolResults(afterGrep).at(-1)?.text).toContain("The door code is sigma-5.");
+  }));
+
   it("keeps the files of every compaction before it", () => inChat(async impl => {
     say(impl, USER, "The first secret is alpha-1.");
     say(impl, AGENT, "Noted.");
@@ -329,6 +345,20 @@ describe("earlier message files", () => {
     for (let left of ["SECRET-FILE-BODY", "SECRET-OLD", "SECRET-NEW", "CHANGE-PAYLOAD",
                       "After the boundary.", "\0", "undefined"]) {
       expect(text).not.toContain(left);
+    }
+  });
+
+  // As a refused call is stored: the arguments the model sent, of any shape.
+  it("renders a call whose arguments are no object, or hold a field of another type", () => {
+    let refused: AiToolCall[] = JSON.parse(`[
+      {"toolCallId": "a", "toolName": "readFile", "input": null, "error": "refused: null"},
+      {"toolCallId": "b", "toolName": "grep", "input": "x", "error": "refused: text"},
+      {"toolCallId": "c", "toolName": "writeFile", "input": {"workpiece": ["NOTES"]},
+       "error": "refused: list"}
+    ]`);
+    let [text] = earlierMessageFiles([record(0, AGENT, "Trying.", refused)], 1).values();
+    for (let kept of ["Trying.", "refused: null", "refused: text", "refused: list", `["NOTES"]`]) {
+      expect(text).toContain(kept);
     }
   });
 });

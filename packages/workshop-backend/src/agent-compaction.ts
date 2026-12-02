@@ -317,12 +317,18 @@ export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
 // here would still describe it after a revert. A search of these files is left without its
 // result, which the next search would find beside the messages it quotes.
 function formatEarlierToolCall(call: AiToolCall): string {
+  // A call its tool's schema refused is stored with the arguments the model sent, so `input` can
+  // be any JSON value, and a field of it of any type. Rendering must not throw on one: that
+  // would cost the whole span its files.
+  let input = typeof call.input === "object" && call.input !== null ? call.input : {};
+  let workpiece = "workpiece" in input ? input.workpiece : undefined;
+  let searchedThese = call.toolName === "grep" && typeof workpiece === "string" &&
+      workpiece.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME;
+  let shown = call.toolName === "writeFile" || call.toolName === "editFile"
+      ? ["workpiece", "filename"] : undefined;
   // (A call recorded before tools took a workpiece has none to show.)
-  let fields = Object.entries(call.toolName === "writeFile" || call.toolName === "editFile"
-      ? {workpiece: call.input.workpiece, filename: call.input.filename} : call.input)
-      .filter(([, value]) => value !== undefined);
-  let searchedThese = call.toolName === "grep" &&
-      call.input.workpiece?.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME;
+  let fields = Object.entries(input).filter(([name, value]) =>
+      value !== undefined && (shown === undefined || shown.includes(name)));
   if (call.error !== undefined) fields.push(["error", call.error]);
   else if ("output" in call && call.output !== undefined && !searchedThese) {
     fields.push(["result", call.output]);
