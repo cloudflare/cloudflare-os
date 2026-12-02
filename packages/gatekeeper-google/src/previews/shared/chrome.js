@@ -578,12 +578,19 @@ export function showStale(count, resource) {
 /** What the status says is going on, or nothing. */
 export const status = text => { statusLine.textContent = text; };
 
-/** Gives the navigator the places to step through: for each, the elements drawn there. */
-export function setStops(places) {
-  // The place stepped to is marked no longer: what stood for it may still be drawn.
-  for (const element of stops[stop] ?? []) element.classList.remove('here');
+/**
+ * Gives the navigator the places to step through: for each, the elements drawn there. With
+ * `keep`, the place last stepped to stays the one steps go on from, marked in what now stands for
+ * it, or the first of the places it now holds.
+ */
+export function setStops(places, keep = false) {
+  // Without `keep` the place stepped to is marked no longer: what stood for it may still be drawn.
+  const held = stops[stop] ?? [];
+  const was = keep ? held[0] : undefined;
   stops = places;
-  stop = -1;
+  stop = was?.isConnected ? places.findIndex(([first]) => was.contains(first)) : -1;
+  for (const element of held) element.classList.remove('here');
+  for (const element of stops[stop] ?? []) element.classList.add('here');
   nav.hidden = stops.length === 0;
   // Places, not requests: changes side by side are one place, and the Workshop counts the requests.
   nav.setAttribute('aria-label', stops.length === 1 ? '1 changed place' : `${stops.length} changed places`);

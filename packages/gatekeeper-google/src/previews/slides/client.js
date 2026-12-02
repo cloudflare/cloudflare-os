@@ -19,8 +19,10 @@ import { boxOf, drawSlide, slideStyles, LINE_HEIGHT } from './slide.js';
 // The session main() is handed, which every read below goes through.
 let gadget;
 
-// How many slides are drawn, the rest being listed by title, and how many are read at once.
-const MAX_DRAWN = 50;
+// How many slides are read with the deck, the rest as they come near the view; how many are drawn
+// at most, those far from the view making room for those near it; and how many are read at once.
+const FIRST_READ = 50;
+const MAX_DRAWN = 100;
 const BATCH = 10;
 // How much picture data is held at once, as data: URL text. Most decks fit whole.
 const MAX_PICTURE_CHARS = 32 * 2 ** 20;
@@ -40,8 +42,7 @@ styleSheet.textContent = `
   #page { box-sizing: border-box; max-width: var(--width); margin: 0 auto 120px; padding: 46px 16px 0;
     overflow-x: clip; animation: arrive .25s ease-out; }
   #page > .ghost { max-width: 100%; }
-  .limit, .empty { margin: 0 0 18px; font-size: 12px; color: var(--dim); }
-  .empty { margin: 96px 0; text-align: center; font-size: 13px; }
+  .empty { margin: 96px 0; text-align: center; font-size: 13px; color: var(--dim); }
   .card { margin: 0 0 30px; scroll-margin-top: ${HEAD}px; }
   /* Room under the last slide, so that it too scrolls up to where a slide is the one being read. */
   .card:not(.listed):last-child { min-height: 67vh; }
@@ -68,6 +69,7 @@ styleSheet.textContent = `
   .sheet { position: absolute; inset: 0; overflow: hidden; border-radius: 2px; background-color: #fff;
     box-shadow: var(--paper); transition: box-shadow .2s ease-out; }
   .card:is(.added, .gone) .sheet { box-shadow: 0 0 0 2px var(--ring), 0 0 0 6px var(--halo), var(--paper); }
+  .wait.far { animation: none; }
   .card.gone .stage, .film.gone .stage { opacity: .45; filter: grayscale(1); }
   .card.here .sheet { box-shadow: 0 0 0 3px var(--ring), 0 0 0 9px var(--halo), var(--float); }
   .stage.first { animation: arrive .3s ease-out; }
@@ -219,11 +221,12 @@ function listSlides({ changes, savedPresentation, presentation }) {
   return rows;
 }
 
-// The slides to draw: the ones the changes touch, then the ones beside those, then the rest.
+// The slides read with the deck: the ones the changes touch, then the ones beside those, then the
+// rest from the first. The others are read as they come near the view (drawNear()).
 function pick(rows) {
   const changed = rows.flatMap((row, n) => row.touched ? [n] : []);
   const order = [...changed, ...changed.flatMap(n => [n - 1, n + 1]), ...rows.keys()];
-  return new Set([...new Set(order)].filter(n => rows[n]).slice(0, MAX_DRAWN).map(n => rows[n].id));
+  return new Set([...new Set(order)].filter(n => rows[n]).slice(0, FIRST_READ).map(n => rows[n].id));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -371,15 +374,35 @@ const showFonts = slides => readFonts(slides.flatMap(({ drawing, saved }) => [dr
 // read once.
 const pictures = new Map();
 let reads = 0;
-// The slides and filmstrip thumbnails in view or near it, whose pictures are read and kept: past
-// MAX_PICTURE_CHARS, those of slides far from the view make room, and are read again when the
-// reader comes back to them.
+// The slides and filmstrip thumbnails in view or within a screen of it, which are drawn and whose
+// pictures are read and kept: past MAX_PICTURE_CHARS, those of slides far from the view make room,
+// and are read again when the reader comes back to them.
 const near = new Set();
 let nearby;
 // Whether `box`, a slide or its thumbnail, is near the view. A thumbnail in the closed filmstrip
 // is not: the filmstrip is still laid out, and where motion is reduced nothing folds it out of the
 // observer's sight.
 const isNear = box => near.has(box) && !(outline.hidden && outline.contains(box));
+
+// Watches the slides and thumbnails for how near the view they are. The frame's own document is
+// the root, as a margin round the viewport of the page it is in does not reach into a sandboxed
+// frame; the margin is in pixels, since a percentage of it is of the frame's width.
+function watchNear() {
+  nearby?.disconnect();
+  near.clear();
+  nearby = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (isIntersecting) near.add(target);
+      else near.delete(target);
+      // One waiting far from it is not being read, and does not shimmer as one being read does.
+      target.classList.toggle('far', !isIntersecting);
+    }
+    showPictures();
+    void drawNear();
+  }, { root: document, rootMargin: `${innerHeight}px 0px` });
+  for (const { sheet, mini } of cards.values()) [sheet, mini].forEach(box => nearby.observe(box));
+}
+
 // The data: URL each <img> was last given, so one is not given it again.
 const given = new WeakMap();
 
@@ -452,15 +475,19 @@ function readPictures() {
   }
 }
 
-// Where the nearest shown <img> of picture `id` comes in reading it: one in the view by how far
-// down it is, then one out of it by how far, a filmstrip thumbnail after every slide's.
+// Where `node`, a slide or a filmstrip thumbnail, comes in reading what it shows: one in the view
+// by how far down it is, then one out of it by how far, a thumbnail after every slide.
+function distanceOf(node) {
+  const { top, bottom } = node.getBoundingClientRect();
+  const outside = Math.max(top - innerHeight, -bottom, 0);
+  return (node.closest('.mini') ? 2e6 : 0) + (outside ? 1e6 + outside : Math.max(top, 0));
+}
+
+// Where the nearest shown <img> of picture `id` comes in reading it.
 function distanceFromView(id) {
   let nearest = Infinity;
   for (const image of document.querySelectorAll(`img[data-picture="${CSS.escape(id)}"]`)) {
-    if (!image.checkVisibility()) continue;
-    const { top, bottom } = image.getBoundingClientRect();
-    const outside = Math.max(top - innerHeight, -bottom, 0);
-    nearest = Math.min(nearest, (image.closest('.mini') ? 2e6 : 0) + (outside ? 1e6 + outside : Math.max(top, 0)));
+    if (image.checkVisibility()) nearest = Math.min(nearest, distanceOf(image));
   }
   return nearest;
 }
@@ -474,16 +501,26 @@ function forgetPictures(slideId) {
   }
 }
 
+// Takes a card's slide away, which waits as a box to be drawn again when it is next near.
+function fold(card) {
+  card.stages = [];
+  card.sheet.replaceChildren();
+  card.mini.replaceChildren(...card.mini.querySelectorAll('.tags'));
+  for (const node of [card.sheet, card.mini]) node.classList.add('wait');
+}
+
 // Lets go of a card's drawing, and with it of the room its slide's own pictures took among those
-// read, which the slides still drawn then have.
+// read, which the slides still drawn then have, and of what it showed changing on it and its notes.
 function letGo(card) {
   forgetPictures(card.id);
   drawings.delete(card.id);
-  card.stages = [];
-  for (const node of [card.sheet, card.mini]) {
-    node.replaceChildren();
-    node.classList.add('wait');
-  }
+  fold(card);
+  Object.assign(card, { after: undefined, before: undefined, differs: false, spots: [], stops: [] });
+  card.marks.replaceChildren();
+  card.changes.replaceChildren();
+  card.changes.hidden = true;
+  card.node.querySelector('.notes')?.remove();
+  showViews(card);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -660,6 +697,8 @@ function fill(card, slide) {
     const [first, second] = [a.after ?? a.before, b.after ?? b.before];
     return first.y - second.y || first.x - second.x;
   });
+  // What it shows changing, which stays what it last showed while it is let go of and not read.
+  card.shows = String(card.spots.map(({ id, name }) => id + name));
   // Each is a ring on the slide and a name under it, which share a number.
   for (const [n, spot] of card.spots.entries()) {
     // Colored as the filmstrip's rings are: what is added, what is deleted, and what is edited.
@@ -767,13 +806,13 @@ function markSlide() {
 
 let loaded = false;
 let generation = 0;
-// What the last drawing showed as changed, so the next one can tell what is new.
-let shown = new Set();
+// What the last drawing showed as changed, by slide, so the next one can tell what is new.
+let shown = new Map();
 // The theme the last drawing was made over, which every slide and every shared picture hangs on.
 let themeDrawn;
 
-// Puts a card on the page for each slide, in order: drawn, or past the limit only named.
-function layOut(drawn) {
+// Puts a card on the page for each slide, in order: drawn, waiting to be, or too large and named.
+function layOut() {
   let number = 0;
   for (const [id, { sheet, mini }] of cards) {
     if (rows.some(row => row.id === id)) continue;
@@ -789,14 +828,13 @@ function layOut(drawn) {
   const nodes = rows.map(row => {
     const card = cards.get(row.id) ?? makeCard(row.id);
     cards.set(row.id, card);
-    card.listed = !drawn.has(row.id) || tooLarge(row);
+    // Only one too large to read is listed by title: the rest wait, as boxes, to be read.
+    card.listed = tooLarge(row);
     card.node.classList.toggle('listed', card.listed);
     card.frame.hidden = card.listed;
     const notes = card.node.querySelector('.notes');
     if (card.listed) notes?.remove();
     if (card.listed) card.changes.hidden = true;
-    // And keeps nothing of its drawing: drawn again, it is read and filled again.
-    if (card.listed && !tooLarge(row)) letGo(card);
     // Room for the notes the listing says the slide has, so the slides under it stay put.
     else if (!notes && (row.slide ?? row.was).hasSpeakerNotes) card.node.appendChild(make('div', 'notes same')).append(make('div', 'ghost'));
     showHeader(card, row, row.slide ? String(++number) : '–');
@@ -805,12 +843,10 @@ function layOut(drawn) {
     else showViews(card);
     return card.node;
   });
-  const limit = rows.length > drawn.size && make('p', 'limit',
-    `${drawn.size} of ${rows.length} slides are drawn, starting with the ones that change. The others are listed by title.`);
   page.style.setProperty('--ratio', `${size.width} / ${size.height}`);
   outlineList.style.setProperty('--ratio', `${size.width} / ${size.height}`);
   const empty = rows.length === 0 && make('p', 'empty', 'This presentation has no slides.');
-  page.replaceChildren(...[limit, empty].filter(Boolean), ...nodes);
+  page.replaceChildren(...[empty].filter(Boolean), ...nodes);
 }
 
 // What a read returned, each slide with what its master and layout put behind it, which comes
@@ -844,10 +880,11 @@ async function awaitOutlines(now, ids) {
           drawings.set(slide.slideId, { ...slide, seen: drawings.get(slide.slideId)?.seen });
           card.pending = false;
           // What changes on it is what it was: were it not, the slide is taken as one read afresh.
+          // One far from the view since is drawn with its outlines when it next comes near.
           if ((slide.saved !== undefined) !== card.differs) fill(card, slide);
           else {
             take(card, slide);
-            paint(card);
+            if (card.stages.length) paint(card);
           }
         }
       }
@@ -861,7 +898,7 @@ async function awaitOutlines(now, ids) {
     const card = cards.get(id);
     if (!card) continue;
     card.pending = false;
-    if (!card.listed) paint(card);
+    if (!card.listed && card.stages.length) paint(card);
   }
   showPictures();
 }
@@ -884,7 +921,7 @@ async function* drawingsOf(ids) {
 // Reads the drawings of `stale`, rows of the listing, and fills their cards: one too large to
 // read is then only named. Returns the slides whose shapes' outlines are still on their way, or
 // nothing when a load since `now` has taken over.
-async function readDrawings(now, stale, drawn) {
+async function readDrawings(now, stale) {
   const waiting = [];
   const seen = new Map(stale.map(row => [row.id, row.seen]));
   for await (const { batch: [id], answer } of drawingsOf([...seen.keys()])) {
@@ -892,7 +929,7 @@ async function readDrawings(now, stale, drawn) {
     if (!answer) {
       letGo(cards.get(id));
       drawings.set(id, { large: true, seen: seen.get(id) });
-      layOut(drawn);
+      layOut();
       renderFilmstrip();
       continue;
     }
@@ -913,29 +950,103 @@ async function readDrawings(now, stale, drawn) {
   return waiting;
 }
 
+// The load whose slides are read, after which those near the view are; whether drawNear() is
+// reading; the last load that could not read the deck again, whose retry is offered until
+// another load starts; and the slides a read near the view failed for since the last load, which
+// wait till the reader asks again.
+let ready;
+let reading = false;
+let unrefreshed;
+const failed = new Set();
+
+// Where the slide `id` comes in reading it: as near as the nearer of it and its thumbnail.
+const nearness = id => Math.min(...[cards.get(id).sheet, cards.get(id).mini].filter(isNear).map(distanceOf));
+
+// Draws the slides in view and within a screen of it, in the deck and in the filmstrip: one read
+// before from what was read, the rest read, nearest first, BATCH at a time.
+async function drawNear() {
+  const now = generation;
+  if (reading || ready !== now) return;
+  const waiting = rows.filter(row => {
+    const card = cards.get(row.id);
+    return !card.listed && !card.stages.length && (isNear(card.sheet) || isNear(card.mini));
+  });
+  // One drawn before from what is still kept of it is drawn again as it was, its marks and the
+  // navigator's places on it kept.
+  for (const row of waiting) if (drawings.has(row.id) && !drawings.get(row.id).large) paint(cards.get(row.id));
+  const unread = waiting.filter(row => !drawings.has(row.id) && !failed.has(row.id)).map(row => [row, nearness(row.id)])
+    .toSorted((a, b) => a[1] - b[1]).slice(0, BATCH).map(([row]) => row);
+  let outlines;
+  if (unread.length) {
+    reading = true;
+    try {
+      outlines = await readDrawings(now, unread);
+    } catch {
+      // Those not read wait, as boxes, till the reader asks again: by the retry of a refresh that
+      // failed, if one is offered, which reads the deck and then them.
+      if (now === generation) {
+        for (const row of unread) if (!drawings.has(row.id)) failed.add(row.id);
+        if (unrefreshed !== now) {
+          miss('Some slides could not be read', () => {
+            failed.clear();
+            void drawNear();
+          });
+        }
+      }
+    }
+    reading = false;
+    if (outlines) void awaitOutlines(now, outlines);
+  }
+  // A slide read has its places for the navigator as it is now, which may be none: none new to the
+  // reader, which the navigator would take them to.
+  if (now === generation && unread.length) showStops(true);
+  makeRoom();
+  showPictures();
+  // What has come near while those were read or failed to be, or what a load since has left to read.
+  if (unread.length || ready !== now) void drawNear();
+}
+
+// Takes away the slides drawn farthest from the view, past MAX_DRAWN, keeping what was read of
+// them: those no change touches first.
+function makeRoom() {
+  const drawn = rows.filter(row => cards.get(row.id).stages.length);
+  const far = drawn.flatMap(row => {
+    const card = cards.get(row.id);
+    const spare = !isNear(card.sheet) && !isNear(card.mini);
+    return spare ? [[card, row.touched, distanceOf(card.sheet)]] : [];
+  }).toSorted((a, b) => a[1] - b[1] || b[2] - a[2]);
+  for (const [card] of far.slice(0, Math.max(drawn.length - MAX_DRAWN, 0))) fold(card);
+}
+
 // Gives the navigator its places: each changed element, and each slide changed as a whole. A
 // change the last drawing did not show is what to look at; on opening, so is the first there is.
-function showStops() {
-  const marked = new Set();
+// `quiet` when slides are only drawn, not read afresh: what they show is nothing new.
+function showStops(quiet = false) {
+  const marked = new Map();
   let firstFresh;
   const stops = rows.flatMap(row => {
     const card = cards.get(row.id);
     const places = card.listed ? [] : card.stops;
-    const key = `${row.id}\u0000${row.tags.map(({ text }) => text)}\u0000${card.spots.map(({ id, name }) => id + name)}`;
-    if (row.touched) marked.add(key);
-    if (loaded && row.touched && !shown.has(key)) {
+    const was = shown.get(row.id);
+    const tags = String(row.tags.map(({ text }) => text));
+    if (row.touched) marked.set(row.id, { tags, shows: card.shows });
+    // A slide not read before shows nothing new for being read now.
+    const fresh = !was || was.tags !== tags || was.shows !== undefined && was.shows !== card.shows;
+    if (loaded && !quiet && row.touched && fresh) {
       for (const [node] of places.length ? places : [[card.node]]) node.classList.add('fresh');
       firstFresh ??= places[0]?.[0] ?? card.node;
     }
     return places.length ? places : row.touched ? [[card.node]] : [];
   });
   shown = marked;
-  setStops(stops);
+  setStops(stops, quiet);
   (firstFresh ?? (loaded ? undefined : stops[0]?.[0]))?.scrollIntoView({ block: 'center', behavior: motion() });
 }
 
 async function load() {
   const now = ++generation;
+  // The slides a read near the view failed for are read again as they come near.
+  failed.clear();
   listing = undefined;
   if (loaded) status('Updating…');
   else showLoading();
@@ -955,20 +1066,28 @@ async function load() {
     themeDrawn = theme;
     rows = listSlides(pending);
     for (const row of rows) row.seen += theme;
-    const drawn = pick(rows);
+    const wanted = pick(rows);
     const scrollTop = document.scrollingElement.scrollTop;
-    layOut(drawn);
+    layOut();
     showStale(pending.changes.filter(change => change.stale).length, 'presentation');
     lift(pending.changes.length > 0);
     showPage();
     renderFilmstrip();
     document.scrollingElement.scrollTop = scrollTop;
 
-    // Read again, the touched first: what is touched now, what is drawn with changes on it, which
-    // may be gone, and what the listing says has changed.
-    const stale = rows.filter(row => drawn.has(row.id) && !tooLarge(row) &&
+    // One read before but drawn no longer is read again when it next comes near, if the listing
+    // says it has changed, or the changes touch it or did: as one drawn is read again now.
+    for (const row of rows) {
+      const card = cards.get(row.id);
+      if (card.stages.length || tooLarge(row) || !drawings.has(row.id)) continue;
+      if (row.touched || card.differs || card.pending || drawings.get(row.id).seen !== row.seen) letGo(card);
+    }
+    // Read again, the touched first: what is touched now and what is beside it, what else is read
+    // with the deck, and of what is drawn, what has changes on it, which may be gone, and what the
+    // listing says has changed.
+    const stale = rows.filter(row => !tooLarge(row) && (wanted.has(row.id) || cards.get(row.id).stages.length) &&
       (row.touched || cards.get(row.id).differs || cards.get(row.id).pending || drawings.get(row.id)?.seen !== row.seen));
-    const waiting = await readDrawings(now, stale.toSorted((a, b) => b.touched - a.touched), drawn).catch(error => {
+    const waiting = await readDrawings(now, stale.toSorted((a, b) => b.touched - a.touched)).catch(error => {
       // The slides read before one that could not be are drawn again, so the navigator is given
       // its places as they now are.
       if (loaded && now === generation) showStops();
@@ -983,12 +1102,18 @@ async function load() {
     status('');
     loaded = true;
     void awaitOutlines(now, waiting);
+    ready = now;
+    void drawNear();
   } catch (error) {
     if (now !== generation) return;
     status('');
+    if (!loaded) return showError(error, 'presentation', load);
     // Slides already drawn stay, with the failure said under them.
-    if (loaded) miss('This presentation could not be updated', load);
-    else showError(error, 'presentation', load);
+    miss('This presentation could not be updated', load);
+    unrefreshed = now;
+    // The slides still shown are drawn on as the reader comes near them.
+    ready = now;
+    void drawNear();
   }
 }
 
@@ -1000,19 +1125,19 @@ export default {
     document.head.append(slideStyles, styleSheet);
     pager = partNavigator('slide');
     sized = new ResizeObserver(entries => entries.forEach(({ target }) => scale(target)));
-    // Within a screen of the view, so a slide's pictures are there by the time it is scrolled to.
-    nearby = new IntersectionObserver(entries => {
-      for (const { target, isIntersecting } of entries) {
-        if (isIntersecting) near.add(target);
-        else near.delete(target);
-      }
-      showPictures();
-    }, { rootMargin: '100% 0px' });
+    watchNear();
+    let height = innerHeight;
+    addEventListener('resize', () => {
+      if (innerHeight === height) return;
+      height = innerHeight;
+      watchNear();
+    });
     addEventListener('scroll', () => requestAnimationFrame(markSlide), { passive: true });
     // The filmstrip opened or closed brings its thumbnails near the view or takes them from it.
     outline.addEventListener('outlinechange', () => {
       markSlide();
       showPictures();
+      void drawNear();
     });
     // Text is copied as the deck has it, without the joiners slide.js sets its lines with.
     addEventListener('copy', event => {
