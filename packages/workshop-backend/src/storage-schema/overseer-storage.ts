@@ -813,7 +813,10 @@ export type CompactionCheckpoint = {
    * was said and returned at the time, so a revert's refold leaves the commit as it is, results
    * the revert made stale included. The write is best effort (see runAgentPass): a checkpoint
    * whose write failed names the commit of the one before it, or none. Absent, too, on
-   * checkpoints written before this field existed.
+   * checkpoints written before this field existed, and in a chat whose binding took the name
+   * before it was reserved. Nothing deletes the commit: its files outlive the checkpoint and
+   * the chat (see deleteChat), and so do those of a compaction that wrote them as its chat was
+   * deleted.
    */
   earlierMessagesCommit?: string;
 
