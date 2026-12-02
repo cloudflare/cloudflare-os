@@ -1,6 +1,6 @@
 # Agents as entities
 
-Design record for how the reworked Workshop (`packages/workshop-app`) shows what the backend calls
+Design record for how the reworked Workshop (`packages/workshop-frontend-experimental`, formerly `packages/workshop-app`) shows what the backend calls
 agent spawners. Branch `pjones/workshop-app-port`; no kernel changes.
 
 ## Problem

@@ -31,7 +31,7 @@ confirming access to one, gadget settings and View code (with editing), template
 automations (listed on a workspace's tab, a chat's settings and a page of every workspace's, and
 switched on and off, not made or edited), agents and their runs, what waits on the user, unread
 and notifications, ⌘K search, the Library's Recent tab, and gatekeepers' management apps.
-`packages/workshop-app/AGENTS.md` says how each works. Skills and their collections moved out of
+`packages/workshop-frontend-experimental/AGENTS.md` says how each works. Skills and their collections moved out of
 the Workshop into the Context Library's own app (`packages/gatekeeper-context/app/skills/README.md`).
 
 That leaves two lists. The first is what works today only because the browser makes up for
