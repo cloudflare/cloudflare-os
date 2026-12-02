@@ -4011,6 +4011,22 @@ describe("uploads", () => {
     expect(doc.action.description).not.toContain("formulas");
   });
 
+  // The read tells nothing once the upload is decided, so it records no folder for it.
+  it("reports nothing of a folder session's read of an upload rejected while the folder is proved", async () => {
+    let drive = binding(FOLDER);
+    let queued = await drive.queued("uploadFile", "notes.txt", "hello");
+    let proof = provider.stallNext("batch", ROOT);
+
+    let reading = drive.call("readFile", "copy-1");
+    await vi.waitFor(() => expect(proof.reached).toBe(true));
+    expect(await drive.reject(queued.actionId)).toBeNull();
+    proof.released = true;
+
+    let read = await reading;
+    expect(read.error).toBeDefined();
+    expect(read.reports.flatMap(({ subresources }) => subresources ?? [])).toEqual([]);
+  });
+
   // Pending IDs are sequential, so any other answer would let a session probe for uploads queued
   // into folders it cannot see.
   it("tells a folder's session nothing of an upload waiting into another folder", async () => {

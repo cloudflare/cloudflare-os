@@ -3320,9 +3320,11 @@ export class GoogleDriveSessionImpl extends RpcTarget
     let { entry } = waiting;
     let { offset } = range;
     let length = Math.max(0, Math.min(range.length, file.size - offset));
+    // Once the read's last check has passed, so that a read of an upload decided meanwhile, as a
+    // folder binding proves its path, reports nothing.
     await this.#core.authorizeSimulated(waiting, "Read file from Google Drive",
       `Read ${length} bytes of ${entry.id}, an upload into folder ${entry.parentId} waiting for ` +
-      `approval, from byte ${offset}.`);
+      `approval, from byte ${offset}.`, undefined, stillWaiting);
     // Told only once the read is authorized, since it tells the upload's size.
     if (offset > file.size) {
       throw new Error(
