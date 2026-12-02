@@ -17157,9 +17157,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
     // Delete the chat's messages and the attachment content referenced by them. Attachment metadata
     // is canonical in each message's ChatAttachmentRef, so no separate attachment index is needed.
-    // The copies of messages that compactions kept as files stay in the git store, where nothing
-    // names them once the checkpoints above are gone (see
-    // CompactionCheckpoint.earlierMessagesCommit).
+    // The copies of messages that compactions kept as files stay in the git store (see
+    // CompactionCheckpoint.earlierMessagesCommit). Nothing names their commit once the checkpoints
+    // above are gone, so they cannot be listed. A build client that kept a readFile call's
+    // `observedOid` can still fetch that one file with readBlob(), as it can a committed file an
+    // agent read or an attachment.
     this.impl.ctx.storage.transactionSync(() => {
       for (let msg of this.impl.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
         if (msg.type === "message") {
