@@ -7034,11 +7034,13 @@ class OverseerImpl implements AgentHooks {
   // allowed (see ObservationDescription.ownerPrivate). Synchronous, so that the decision and the
   // write it permits are one step; the caller must have awaited getSharingManager() once before.
   //
-  // An agent caller needs its chat's turn to be running and not started by a callback. A session
-  // its code opened (`executionId`, see ApprovalQueueImpl) acts only while that code runs: one
-  // that a gadget kept would otherwise act in a later turn, on nobody's request. The Workshop's
-  // own reads and saves for a turn come through no execution. A read needs a chat to mark, so a
-  // person's session outside any chat may only submit an action.
+  // An agent caller needs its chat's turn to be running, started by the workspace's owner and
+  // not by a callback. Someone else's turn can outlive their access, and would hand the owner's
+  // data to the model they chose. A session its code opened (`executionId`, see
+  // ApprovalQueueImpl) acts only while that code runs: one that a gadget kept would otherwise act
+  // in a later turn, on nobody's request. The Workshop's own reads and saves for a turn come
+  // through no execution. A read needs a chat to mark, so a person's session outside any chat
+  // may only submit an action.
   //
   // Nobody else may have the workspace open, either: a person just removed keeps their session
   // until the restart that ends it.
@@ -7055,8 +7057,9 @@ class OverseerImpl implements AgentHooks {
       if (!meta || isAgentRun(meta) || this.storage.chatContext.get(chatId)?.spawnerConfig) {
         return OWNER_PRIVATE_REFUSED;
       }
+      let turn = this.storage.activeAgents.get(chatId);
       if (caller.from === "agent" &&
-          (this.storage.activeAgents.get(chatId)?.callbackInitiated !== false ||
+          (turn?.callbackInitiated !== false || turn.initiatorUserId !== this.ownerId ||
            (executionId !== undefined && !this.isLiveExecution(chatId, executionId)))) {
         return OWNER_PRIVATE_REFUSED;
       }

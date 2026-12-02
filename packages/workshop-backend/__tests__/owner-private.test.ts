@@ -286,6 +286,17 @@ describe("an ownerPrivate read and action are both refused, leaving no trace", (
     await expectRefused(impl, { from: "user" });
   }));
 
+  it("on a turn someone else started, which is still running after they lost their access",
+      () => withWorkspace(async impl => {
+    // Its model is the one they chose. Nobody else can open the workspace now, and none has it
+    // open.
+    impl.storage.activeAgents.put({
+      chatId: CHAT, initiatorUserId: "bob-user-do", modelId: "model", initiator: BOB,
+      callbackInitiated: false,
+    });
+    await expectRefused(impl, AGENT);
+  }));
+
   it("for a gadget and for a hook", () => withWorkspace(async impl => {
     await expectRefused(impl, { from: "gadget", chatId: CHAT, gadgetId: 100 });
     await expectRefused(impl, { from: "hook", gadgetId: 100 });

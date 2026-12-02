@@ -127,6 +127,8 @@ async function withCapture(test: (impl: Impl, account: Account) => Promise<void>
       creationSpec: {type: "ambient", vendorId: "context", accountId: 1},
     });
     impl.ownerProfileId = OWNER.id;
+    // The owner's account is where the quick model comes from, and the owner starts every turn.
+    impl.ownerId = impl.users.newUniqueId().toString();
     impl.storage.chatMeta.put({id: CHAT, title: "Chat", started: new Date(0), lastActive: new Date(0)});
     startTurn(impl, false);
 
@@ -136,14 +138,13 @@ async function withCapture(test: (impl: Impl, account: Account) => Promise<void>
     faux.setResponses([fauxAssistantMessage(fauxText("ASSISTANT-REPLY"))]);
     await runAgent(impl, {model: faux.getModel(), stream: faux.stream}, CHAT, AGENT,
         new AbortController().signal, OWNER, {provider: "cloudflare", model: "faux-model", apiToken: ""});
-    // The owner's account is where the quick model comes from.
-    impl.ownerId = impl.users.newUniqueId().toString();
     await test(impl, account);
   });
 }
 
 const startTurn = (impl: Impl, callbackInitiated: boolean) => impl.storage.activeAgents.put({
-  chatId: CHAT, initiatorUserId: "owner", modelId: AGENT.id, initiator: OWNER, callbackInitiated,
+  chatId: CHAT, initiatorUserId: String(impl.ownerId), modelId: AGENT.id, initiator: OWNER,
+  callbackInitiated,
 });
 const say = (impl: Impl, message: string, author = OWNER) =>
     impl.addChatMessages(CHAT, author, [{type: "message", message}]);
@@ -379,7 +380,7 @@ describe("automatic capture", () => {
     });
     impl.storage.activeAgents.delete(CHAT);
 
-    impl.startAgent(CHAT, TURN_MODEL, OWNER, impl.users.newUniqueId().toString());
+    impl.startAgent(CHAT, TURN_MODEL, OWNER, String(impl.ownerId));
     await vi.waitFor(() => expect(newestAtRequest).toBeDefined());
     expect(newestAtRequest).toMatchObject({type: "message", message: "Done."});
     answered.resolve(JSON.stringify([item("city", "I live in Lisbon.")]));

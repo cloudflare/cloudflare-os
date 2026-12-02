@@ -84,6 +84,7 @@ async function withMemory(test: (impl: Impl, account: Account) => Promise<void>)
       creationSpec: {type: "ambient", vendorId: "context", accountId: 1},
     });
     impl.ownerProfileId = OWNER.id;
+    impl.ownerId = "owner";
     impl.storage.chatMeta.put({id: CHAT, title: "Chat", started: new Date(0), lastActive: new Date(0)});
     startTurn(impl, false);
     await test(impl, account);
