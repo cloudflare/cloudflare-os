@@ -181,36 +181,6 @@ it.each([
   expect(onConnectionsChange).toHaveBeenCalledOnce()
 })
 
-it('binds the admin connection to the gadget itself, not as a draft of the open chat', async () => {
-  const gadget = gadgetStub(async () => 'ADMIN')
-  const { overseer } = workspace()
-  await renderConnections(overseer, { gadget, chatId: 1 })
-
-  const admin = { ...CREATED, creationSpec: Promise.resolve({ type: 'admin' as const }) }
-  await act(() => modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9, admin))
-  expect(gadget.bindWithSuggestedName).toHaveBeenLastCalledWith(9, undefined)
-
-  await act(() => modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 10, CREATED))
-  expect(gadget.bindWithSuggestedName).toHaveBeenLastCalledWith(10, 1)
-})
-
-it("offers the admin connection for no draft gadget, whose discard would leave it undeletable", async () => {
-  const { overseer } = workspace()
-  await view.render(
-    <Connections overseer={overseer as never} gadget={gadgetStub(async () => 'X') as never} chatId={1}
-      authenticatedApi={{ listGatekeeperVendors: async () => [] } as never} ownsWorkspace draftGadget />,
-  )
-  await act(async () => {})
-  expect(modal.props?.ownsWorkspace).toBe(false)
-
-  await view.render(
-    <Connections overseer={overseer as never} gadget={gadgetStub(async () => 'X') as never} chatId={1}
-      authenticatedApi={{ listGatekeeperVendors: async () => [] } as never} ownsWorkspace />,
-  )
-  await act(async () => {})
-  expect(modal.props?.ownsWorkspace).toBe(true)
-})
-
 it.each([
   ['a missing chat', new Error('No such chat: 1')],
   // Reset downstream of a healthy session (the vendor's describe()): no reconnect follows.
@@ -230,7 +200,7 @@ it.each([
   expect(reconnected.bindWithSuggestedName).not.toHaveBeenCalled()
 })
 
-it('removes the admin connection itself by its id when its binding is deleted, draft or not, and only unbinds any other', async () => {
+it('unbinds the admin connection from the gadget by name when its binding is deleted, removing no connection', async () => {
   const removed: number[] = []
   const unbind = vi.fn<(name: string) => Promise<void>>(async () => {})
   const { overseer } = workspace()
@@ -240,16 +210,12 @@ it('removes the admin connection itself by its id when its binding is deleted, d
       [Symbol.dispose]: () => {},
     }),
   })
-  // The admin binding is a draft of the open chat, which no lookup by name finds, and a name can
-  // be bound anew before the deletion is confirmed: the row's target is what is read and removed.
   const gadget = {
     getId: async () => 'triage',
     getTitle: async () => 'Triage',
     listBindings: async () => [
       { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin', chatId: 1, kind: 'admin' },
-      { name: 'LLM', target: 4, resourceTitle: 'Model', kind: 'aiModel' },
     ],
-    getBinding: async () => { throw new Error('looked up by name') },
     unbind,
   }
   await renderConnections(overseer, { gadget, chatId: 1 })
@@ -257,34 +223,17 @@ it('removes the admin connection itself by its id when its binding is deleted, d
     if (!button) throw new Error('No such button')
     await act(async () => { (button as HTMLElement).click() })
   }
-  const deleteButtons = () => [...document.querySelectorAll('button[aria-label="Delete connection"]')]
-  const confirm = () => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete')
 
-  await click(deleteButtons()[0])
-  expect(document.body.textContent).toContain('The connection will be removed from the whole workspace. ' +
-    'Collaborators who are not deployment admins can then open it again, including chats and gadget data ' +
-    'that hold what it read.')
-  await click(confirm())
-  expect(removed).toEqual([3])
-  expect(unbind).not.toHaveBeenCalled()
-
-  await click(deleteButtons()[1])
-  expect(document.body.textContent).toContain('will be removed from this gadget.')
-  await click(confirm())
-  expect(unbind).toHaveBeenCalledWith('LLM')
-  expect(removed).toEqual([3])
+  await click(document.querySelector('button[aria-label="Delete connection"]') ?? undefined)
+  expect(document.body.textContent).toContain('The binding ADMIN will be removed from this gadget.')
+  await click([...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete'))
+  expect(unbind).toHaveBeenCalledExactlyOnceWith('ADMIN')
+  expect(removed).toEqual([])
 })
 
-it('drops the confirmation when its binding is replaced under the same name, removing nothing', async () => {
-  const removed: number[] = []
+it('drops the confirmation when its binding is replaced under the same name, unbinding nothing', async () => {
   const unbind = vi.fn<(name: string) => Promise<void>>(async () => {})
   const { overseer } = workspace()
-  Object.assign(overseer, {
-    getGatekeeperById: (id: number) => Object.assign(Promise.resolve(), {
-      remove: async () => { removed.push(id) },
-      [Symbol.dispose]: () => {},
-    }),
-  })
   const gadgetWith = (target: number, resourceTitle: string) => ({
     getId: async () => 'triage',
     getTitle: async () => 'Triage',
@@ -304,7 +253,6 @@ it('drops the confirmation when its binding is replaced under the same name, rem
   expect(document.body.textContent).not.toContain('Delete ')
   expect([...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete'))
       .toBeUndefined()
-  expect(removed).toEqual([])
   expect(unbind).not.toHaveBeenCalled()
 })
 

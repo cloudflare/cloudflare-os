@@ -38,17 +38,13 @@ interface ConnectionsProps {
   onHasGatekeepersChange?: (hasGatekeepers: boolean) => void
   // Whether the user owns the workspace (see GatekeeperModal's ownsWorkspace).
   ownsWorkspace?: boolean
-  // Whether the gadget is still a draft of a chat. It is offered no admin connection: discarding
-  // the draft removes its bindings, and the connection, workspace-wide, would be left with no row
-  // to delete it from.
-  draftGadget?: boolean
 }
 
 /**
  * Auto-approval rules live in Activity because they apply across the workspace, while this view is
  * scoped to one gadget.
  */
-export default function Connections({ overseer, gadget, chatId, authenticatedApi, onConnectionsChange, isVisible, onHasGatekeepersChange, ownsWorkspace, draftGadget }: ConnectionsProps) {
+export default function Connections({ overseer, gadget, chatId, authenticatedApi, onConnectionsChange, isVisible, onHasGatekeepersChange, ownsWorkspace }: ConnectionsProps) {
   const [bindings, setBindings] = useState<GadgetBindingInfo[]>([])
   // Identity of the gadget this tab is showing, needed to offer it to agent spawners.
   const [gadgetInfo, setGadgetInfo] = useState<{ id: WorkpieceId; title: string } | null>(null)
@@ -58,11 +54,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const [editingBinding, setEditingBinding] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
   const [isNewConnectionModalVisible, setIsNewConnectionModalVisible] = useState(false)
-  // `removesConnection`: the binding is to the admin connection, whose deletion removes it from the
-  // workspace. While it exists only deployment admins can open the workspace, and it has no other
-  // place to be removed from.
   const [deleteTarget, setDeleteTarget] = useState<{
-    name: string; resourceTitle: string; target: WorkpieceId; removesConnection: boolean
+    name: string; resourceTitle: string; target: WorkpieceId
   } | null>(null)
   const [deleteHookTarget, setDeleteHookTarget] = useState<{ id: number; title: string } | null>(null)
   const [togglingHooks, setTogglingHooks] = useState<Set<number>>(new Set())
@@ -233,10 +226,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   // Keyed by the binding's target, which a draft binding has too and which a later binding of the
   // same name cannot change.
   const handleDeleteStart = (binding: GadgetBindingInfo) => {
-    setDeleteTarget({
-      name: binding.name, resourceTitle: binding.resourceTitle, target: binding.target,
-      removesConnection: binding.kind === 'admin',
-    })
+    setDeleteTarget({ name: binding.name, resourceTitle: binding.resourceTitle, target: binding.target })
   }
 
   // The confirmation holds only while its row, by name and connection, is still listed: a reload
@@ -248,12 +238,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const handleDeleteConfirm = async () => {
     if (!confirming) return
     try {
-      if (confirming.removesConnection) {
-        using connection = overseer.getGatekeeperById(confirming.target)
-        await connection.remove()
-      } else {
-        await gadget.unbind(confirming.name)
-      }
+      await gadget.unbind(confirming.name)
       await loadGatekeepers()
       onConnectionsChange?.()
     } catch (err) {
@@ -317,10 +302,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                           <p className="truncate text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-danger">
                             Delete {confirming?.resourceTitle}?
                           </p>
-                          <p className={`${confirming?.removesConnection ? '' : 'truncate '}text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle`}>
-                            {confirming?.removesConnection
-                              ? 'The connection will be removed from the whole workspace. Collaborators who are not deployment admins can then open it again, including chats and gadget data that hold what it read.'
-                              : <>The binding <span className="font-mono">{gk.name}</span> will be removed from this gadget.</>}
+                          <p className="truncate text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
+                            The binding <span className="font-mono">{gk.name}</span> will be removed from this gadget.
                           </p>
                         </div>
                         <WorkshopButton
@@ -524,16 +507,11 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         onClose={() => setIsNewConnectionModalVisible(false)}
         getOverseer={() => overseer}
         spawnerEnvCandidates={spawnerEnvCandidates}
-        ownsWorkspace={ownsWorkspace && !draftGadget}
-        onCreated={async (gk, gatekeeperId, created) => {
+        ownsWorkspace={ownsWorkspace}
+        onCreated={async (gk, gatekeeperId) => {
           gk[Symbol.dispose]()
-          // The admin connection is bound to the gadget itself, not as a draft of the open chat:
-          // it is workspace-wide from its creation (only deployment admins can then open the
-          // workspace), and discarding a draft would leave it with no row to delete it from.
-          const kind = await created.creationSpec.then(spec => spec.type, () => undefined)
-          const bindChatId = kind === 'admin' ? undefined : chatId
           try {
-            await bindConnection(gatekeeperId, bindChatId)
+            await bindConnection(gatekeeperId, chatId)
           } catch (err) {
             // Only the refusal and the browser losing its session are cured by the replacement
             // session. A flagged reset can come from downstream (the vendor's describe()) over a
@@ -541,7 +519,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
             const pendingRestart = getGatekeeperErrorCode(err) === GATEKEEPER_ERROR_CODES.pendingRestart
             if (!pendingRestart && classifyRpcError(err) !== 'connection') throw err
             console.debug('Binding the new connection once the session is replaced:', err)
-            pendingBind.current = { gatekeeperId, chatId: bindChatId }
+            pendingBind.current = { gatekeeperId, chatId }
           }
         }}
       />

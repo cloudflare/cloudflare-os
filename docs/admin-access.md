@@ -533,13 +533,9 @@ Admin API's rules (`validateAdminAccessReason()`), and the arguments stay in tha
 observations. The records do not say which chat the call came from.
 
 **Limits.** While a workspace holds the connection, only deployment admins can open it, so the
-picker says so. A draft gadget's Connections tab does not offer it, since discarding the draft would leave it with
-no row to delete it from. Deleting its binding from a gadget's Connections tab removes the
-connection itself, and the
-confirmation says that collaborators who are not deployment admins can then open the workspace
-again, chats and gadget data that hold what it read included;
-one bound to no gadget, only to a chat, is removed only through the API
-(`GatekeeperClient.remove()`). An admin demoted while admitted keeps that admission until
+picker says so. Deleting its binding from a gadget's Connections tab unbinds it, as for any
+connection; the connection itself is removed only through the API (`GatekeeperClient.remove()`),
+and until then only deployment admins can open the workspace. An admin demoted while admitted keeps that admission until
 their next open, as a collaborator whose account lapses does: their live sessions block its reads
 meanwhile, and the workspace sends them no chat state in the background from then on. A view-only collaborator's static snapshots can show what a gadget stored, as for any connection.
 
