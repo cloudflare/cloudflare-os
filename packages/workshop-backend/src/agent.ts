@@ -41,9 +41,9 @@ import type {
 } from "./storage-schema/overseer-storage";
 import {
   buildCompactionState, buildSummaryPrompt, chatChangeStatuses, COMPACTION_SYSTEM_PROMPT,
-  earlierMessageFiles, estimateProjectionTokens, findCompactionBoundary,
-  findProtectedFromSequence, foldProposedChanges, getModelTokenLimits, isCompactionTurn,
-  shouldCompactChat, type CompactionProjectionMessage,
+  EARLIER_MESSAGES_BINDING_NAME, earlierMessageFiles, estimateProjectionTokens,
+  findCompactionBoundary, findProtectedFromSequence, foldProposedChanges, getModelTokenLimits,
+  isCompactionTurn, shouldCompactChat, type CompactionProjectionMessage,
 } from "./agent-compaction";
 import {
   requestAnthropicCompaction, supportsAnthropicCompaction, withAnthropicCompactionBlock,
@@ -264,12 +264,12 @@ export type AgentGadgetInfo = {
 export const GIT_BINDING_NAME = "GIT";
 
 /**
- * The name readFile and grep take in place of a workpiece's to read the messages a chat's
- * compactions summarized, one file per message (see CompactionCheckpoint.earlierMessagesCommit).
- * No other tool accepts it, so the files cannot be written. Like GIT_BINDING_NAME, it is refused
- * to a new chat binding, and a binding that already took it keeps resolving as it did.
+ * The names no new binding may take, in a gadget, an agent spawner or a chat: the automatic
+ * env.GIT's, which the binding would shadow, and the one the file tools read a chat's earlier
+ * messages under. A binding that took one before it was reserved keeps resolving as it did.
  */
-export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
+export const RESERVED_BINDING_NAMES: readonly string[] =
+    [GIT_BINDING_NAME, EARLIER_MESSAGES_BINDING_NAME];
 
 // Describes the binding named by a `describeBinding` tool call: a name in the chat's env or,
 // given `gadget`, in that gadget's own env.
@@ -2044,13 +2044,11 @@ async function runAgentPass(
   // to anything yet. A denied request releases its name (log-derived, so replay agrees).
   let claimedNames = new Set<string>();
 
-  // Whether a name is unavailable for a new chat binding. GIT_BINDING_NAME counts as in scope
-  // because the automatic env.GIT occupies it, and EARLIER_MESSAGES_BINDING_NAME because the file
-  // tools read it; only new bindings are refused -- a chat binding that already took the name
-  // (from before either existed) keeps resolving as it did.
+  // Whether a name is unavailable for a new chat binding. A reserved name counts as in scope (see
+  // RESERVED_BINDING_NAMES); only new bindings are refused -- a chat binding that already took
+  // the name (from before it was reserved) keeps resolving as it did.
   let isNameInScope = (name: string) =>
-      name === GIT_BINDING_NAME || name === EARLIER_MESSAGES_BINDING_NAME ||
-      chatBindings.has(name) || claimedNames.has(name);
+      RESERVED_BINDING_NAMES.includes(name) || chatBindings.has(name) || claimedNames.has(name);
 
   // Reverse lookup: the chat env name for a workpiece, if the agent holds one.
   let chatNameFor = (id: WorkpieceId): string | undefined => {
