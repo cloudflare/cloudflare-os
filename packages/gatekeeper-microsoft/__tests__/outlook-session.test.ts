@@ -176,13 +176,15 @@ function fakeGraph(options: FakeOptions = {}) {
   return { api: new GraphApi("token", { fetch }), calls };
 }
 
-type SessionOptions = FakeOptions & { ownDrafts?: string[] };
+type SessionOptions = FakeOptions & { ownDrafts?: string[]; /** Whether the file store has no room. */ noRoom?: boolean };
 
 /** A session over a scope, recording what it observes and proposes. */
 function session(scope: OutlookScope, access: OutlookAccessLevel = "read", options: SessionOptions = {}) {
   const graph = fakeGraph(options);
   const observations: ObservationDescription[] = [];
   const submitted: { kind: keyof OutlookActions; payload: OutlookActions[keyof OutlookActions] }[] = [];
+  /** What was asked of the file store, in order. */
+  const files: string[] = [];
   let sequence = 0;
   const host: OutlookSessionHost = {
     scope, access,
@@ -197,7 +199,15 @@ function session(scope: OutlookScope, access: OutlookAccessLevel = "read", optio
       submitted.push({ kind, payload });
       return submitted.length;
     },
-    capture: async () => ({ handle: "file" }) as never,
+    ensureRoom: async asked => {
+      files.push(`room for ${asked.map(bytes => bytes.byteLength).join("+")}`);
+      if (options.noRoom) throw new Error("no room");
+    },
+    capture: async bytes => {
+      files.push(`capture ${bytes.byteLength}`);
+      return { handle: "file" } as never;
+    },
+    discard: () => {},
     ownDrafts: () => new Set(options.ownDrafts ?? []),
     subscribe: async () => {},
   };
@@ -215,7 +225,7 @@ function session(scope: OutlookScope, access: OutlookAccessLevel = "read", optio
   };
   const ctx = new OutlookContext(host, queue, observers);
   const reader = access === "read" ? new OutlookReaderImpl(ctx) : new OutlookSessionImpl(ctx);
-  return { reader, writer: reader as OutlookSessionImpl, graph, observations, submitted };
+  return { reader, writer: reader as OutlookSessionImpl, graph, observations, submitted, files };
 }
 
 const whole = (access: OutlookAccessLevel = "read"): OutlookScope => ({ mailbox: { kind: "me" }, access });
@@ -352,6 +362,22 @@ describe("a whole-mailbox binding", () => {
     const own = await writer.createDraft({ to: ["grace@contoso.com"], subject: "Mine", body: "Hello" });
     await writer.updateDraft(own.id, { body: "Hello again" });
     expect(submitted[3]!.payload).not.toHaveProperty("keepsQuote");
+  });
+
+  it("asks whether a message's attachments all fit before it captures the first", async () => {
+    const attachments = [
+      { name: "one.txt", content: new TextEncoder().encode("one") },
+      { name: "two.txt", content: new TextEncoder().encode("second") },
+    ];
+    const held = session(whole("send"), "send");
+    await held.writer.createDraft({ to: ["grace@contoso.com"], subject: "Files", body: "Hello", attachments });
+    expect(held.files).toEqual(["room for 3+6", "capture 3", "capture 6"]);
+
+    const full = session(whole("send"), "send", { noRoom: true });
+    await expect(full.writer.createDraft(
+      { to: ["grace@contoso.com"], subject: "Files", body: "Hello", attachments })).rejects.toThrow("no room");
+    expect(full.files).toEqual(["room for 3+6"]);
+    expect(full.submitted).toEqual([]);
   });
 
   it("counts the message a reply is to as read, since the reply it returns describes it", async () => {

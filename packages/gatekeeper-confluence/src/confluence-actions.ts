@@ -103,8 +103,8 @@ type Storage = Pick<DurableObjectStorage, "kv" | "transactionSync">;
 const CONTENT_TTL_MS = 30_000;
 const MAX_ATTACHMENT_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_ATTACHMENT_TOTAL_BYTES = 50 * 1024 * 1024;
-// How long an attachment file may go unreferenced by a pending action before it is swept: long
-// enough that no staging still in flight could be about to reference it.
+// How long an attachment file no pending action names is kept before it is swept: long enough
+// that no staging still in flight could be about to name it.
 const ATTACHMENT_FILE_GRACE_MS = 60 * 60 * 1000;
 
 type ContentCache = { fetchedAt: number; content: ContentResponse };
@@ -122,6 +122,11 @@ export class ConfluenceStore {
       allocationPrefix: "confluence:actionFileAllocation:",
       maxFileBytes: MAX_ATTACHMENT_FILE_BYTES,
       maxTotalBytes: MAX_ATTACHMENT_TOTAL_BYTES,
+      // Legacy inline records have no `file`; nothing of theirs lives in the chunk store.
+      liveHandles: () => this.pendingActions().flatMap(({ action }) =>
+        action.type === "uploadAttachment" && action.file ? [action.file.handle] : []),
+      orphanGraceMs: ATTACHMENT_FILE_GRACE_MS,
+      vendorId: "confluence",
     });
   }
 
@@ -181,17 +186,11 @@ export class ConfluenceStore {
   // --- attachment files ---
 
   /**
-   * Retains upload bytes for a pending action. Files no pending action references (a staging that
-   * failed after capture, or an apply cut short before releasing them) are swept first, once old
-   * enough that no in-flight staging could still be about to reference them.
+   * Retains upload bytes for a pending action. The store first sweeps the files no pending action
+   * names (a staging cut short after capture, or an apply cut short before releasing them), once
+   * old enough that no in-flight staging could still be about to name them.
    */
   captureAttachment(data: Uint8Array): Promise<ActionFileReference> {
-    const referenced = new Set<string>();
-    for (const { action } of this.pendingActions()) {
-      // Legacy inline records have no `file`; nothing of theirs lives in the chunk store.
-      if (action.type === "uploadAttachment" && action.file) referenced.add(action.file.handle);
-    }
-    this.#files.pruneUnreferenced(referenced, Date.now() - ATTACHMENT_FILE_GRACE_MS);
     return this.#files.capture(data);
   }
 

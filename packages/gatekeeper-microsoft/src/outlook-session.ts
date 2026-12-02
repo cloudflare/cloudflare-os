@@ -82,7 +82,11 @@ export type OutlookSessionHost = ReadAuthority & {
   resolve(id: string): string;
   allocate(kind: string): string;
   submit<K extends keyof OutlookActions>(queue: ActionSubmitter, kind: K, payload: OutlookActions[K]): Promise<number>;
+  /** Refuses unless the files all fit beside those that waiting actions hold. */
+  ensureRoom(files: readonly Uint8Array[]): Promise<void>;
   capture(bytes: Uint8Array): Promise<ActionFileReference>;
+  /** Lets go of files captured for an action that will not be submitted. */
+  discard(files: readonly ActionFileReference[]): void;
   /** Drafts this binding created, which it covers whatever its narrowing. */
   ownDrafts(): ReadonlySet<string>;
   subscribe(ctx: OutlookContext, hook: RpcStub<OutlookHookTarget>): Promise<void>;
@@ -445,14 +449,22 @@ export class OutlookContext implements Disposable {
     const checked = (list as AttachmentInput[]).map(attachmentBytes);
     const total = checked.reduce((sum, attachment) => sum + attachment.bytes.byteLength, 0);
     if (total > MAX_ATTACHMENTS_BYTES) throw new Error("Attachments can add up to at most 20 MB per message.");
+    // Refused whole before any is captured, so the refusal is about what was held before them.
+    if (checked.length > 0) await this.host.ensureRoom(checked.map(attachment => attachment.bytes));
     const uploads: AttachmentUpload[] = [];
-    for (const attachment of checked) {
-      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", attachment.bytes));
-      uploads.push({
-        name: attachment.name, contentType: attachment.contentType, size: attachment.bytes.byteLength,
-        sha256: [...digest].map(byte => byte.toString(16).padStart(2, "0")).join(""),
-        file: await this.host.capture(attachment.bytes),
-      });
+    try {
+      for (const attachment of checked) {
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", attachment.bytes));
+        uploads.push({
+          name: attachment.name, contentType: attachment.contentType, size: attachment.bytes.byteLength,
+          sha256: [...digest].map(byte => byte.toString(16).padStart(2, "0")).join(""),
+          file: await this.host.capture(attachment.bytes),
+        });
+      }
+    } catch (error) {
+      // The message is captured whole or not at all.
+      this.host.discard(uploads.map(upload => upload.file));
+      throw error;
     }
     return uploads;
   }

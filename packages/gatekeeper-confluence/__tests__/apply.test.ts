@@ -11,6 +11,7 @@ import {
 } from "../src/confluence-actions";
 import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
 import type { ConfluenceApi } from "../src/confluence-api";
+import { expectActionFilesQuiescent } from "../../gatekeeper-kit/__tests__/action-files-quiescence";
 
 type Storage = ConstructorParameters<typeof ConfluenceStore>[0];
 
@@ -67,8 +68,15 @@ function makeApi(contentType: "page" | "blogpost" = "page", status: string = "cu
   return { api, calls };
 }
 
-function storeWith(api: ConfluenceApi) {
-  return new ConfluenceStore(makeStorage(), api);
+function storeWith(api: ConfluenceApi, storage = makeStorage()) {
+  return new ConfluenceStore(storage, api);
+}
+
+/** Asserts that the binding holds no attachment file, as it must once no upload is pending. */
+function expectNoAttachmentFiles(storage: Storage): void {
+  expectActionFilesQuiescent(storage.kv.list({ prefix: "confluence:" }), {
+    filePrefix: "confluence:actionFile:", allocationPrefix: "confluence:actionFileAllocation:",
+  });
 }
 
 function stage(store: ConfluenceStore, action: ConfluenceAction): number {
@@ -142,7 +150,8 @@ describe("applyStoredAction", () => {
 
   it("reassembles attachment bytes, uploads once across a retried apply, and releases the file", async () => {
     const { api, calls } = makeApi();
-    const store = storeWith(api);
+    const storage = makeStorage();
+    const store = storeWith(api, storage);
     const data = Uint8Array.from([0, 1, 127, 128, 255]);
     const action = await uploadAction(store, data);
     const id = stage(store, action);
@@ -153,6 +162,7 @@ describe("applyStoredAction", () => {
     expect(calls.uploadAttachment).toEqual([{ id: "123", filename: "example.bin", data }]);
     expect(store.getAction(id)).toMatchObject({ state: "applied", createdAttachmentId: "attachment-1" });
     await expect(store.readAttachment(action)).rejects.toThrow(/incomplete or corrupted/);
+    expectNoAttachmentFiles(storage);
   });
 
   it("retains attachment bytes after a retryable upload failure", async () => {
@@ -219,7 +229,8 @@ describe("staging an action", () => {
 describe("attachment files", () => {
   it("are deleted when approval submission fails", async () => {
     const { api } = makeApi();
-    const store = storeWith(api);
+    const storage = makeStorage();
+    const store = storeWith(api, storage);
     const action = await uploadAction(store, Uint8Array.from([1, 2, 3]));
     const queue = { submitAction: async () => { throw new Error("submission failed"); } };
 
@@ -227,11 +238,13 @@ describe("attachment files", () => {
 
     expect(store.getAction(1)).toBeUndefined();
     await expect(store.readAttachment(action)).rejects.toThrow(/incomplete or corrupted/);
+    expectNoAttachmentFiles(storage);
   });
 
   it("are deleted on direct and cascaded rejection", async () => {
     const { api } = makeApi();
-    const store = storeWith(api);
+    const storage = makeStorage();
+    const store = storeWith(api, storage);
     const direct = await uploadAction(store, Uint8Array.from([1]));
     rejectStoredAction(store, stage(store, direct));
 
@@ -245,6 +258,7 @@ describe("attachment files", () => {
 
     await expect(store.readAttachment(direct)).rejects.toThrow(/incomplete or corrupted/);
     await expect(store.readAttachment(cascaded)).rejects.toThrow(/incomplete or corrupted/);
+    expectNoAttachmentFiles(storage);
   });
 
   it("are swept on the next capture once stale and unreferenced by a pending action", async () => {

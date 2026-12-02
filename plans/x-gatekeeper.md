@@ -728,8 +728,11 @@ previous grant's rows; every TTL is far inside X's 24-hour deletion rule:
 | A listing page, keyed by endpoint + params + token | 60 s — absorbs gadgets polling one first page |
 | Identity (account DO) | 24 h |
 
-**Media.** `ActionFileStore` with `maxFileBytes` 5 MiB and `maxTotalBytes` 64 MiB across pending
-posts, `pruneUnreferenced` before each capture, refs released when a record retires. Apply uploads
+**Media.** `ActionFileStore` with `maxFileBytes` 5 MiB and `maxTotalBytes` 64 MiB across unsettled
+posts, given `liveHandles` so each capture first sweeps images no unsettled action names. Only
+such an action holds an image: its images are deleted when it is published, rejected or fails for
+good, and when its submission fails. A post or thread asks `ensureRoom` for all its images before
+capturing the first, so one that cannot fit is refused whole. Apply uploads
 each image (`media_category: tweet_image`), sets alt text through `/2/media/metadata`, then posts
 with `media.media_ids` and `made_with_ai`.
 

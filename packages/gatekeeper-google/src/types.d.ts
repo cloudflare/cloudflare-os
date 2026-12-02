@@ -111,6 +111,9 @@ export type EmailContent = {
 /**
  * A regular file attachment to upload. Inline parts and Content-IDs are not supported.
  * Each file may contain at most 10 MiB (10,485,760 bytes).
+ *
+ * This connection holds at most 256 MiB of uploaded files and forwarded messages at a time, and
+ * refuses an upload past that.
  */
 export type GmailAttachmentInput = {
   /**
@@ -690,7 +693,9 @@ export interface GmailDraft {
    * Replace selected fields while preserving omitted fields. A reply draft's
    * subject cannot be changed, so it remains in its source thread. A forward
    * draft's source message and quoted content cannot be changed or removed by
-   * this method.
+   * this method. Changing a forward draft throws once the message it forwards
+   * is no longer available, or the draft's body or attachments were changed
+   * in Gmail; it can still be deleted, and sent unless it is too long.
    */
   update(patch: GmailDraftPatch): Promise<void>;
 

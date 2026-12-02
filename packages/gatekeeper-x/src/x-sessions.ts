@@ -74,8 +74,16 @@ export type XSessionHost = {
   resolve(id: string): string;
   /** Allocates a temporary ID for a post or List this session creates. */
   allocate(kind: "post" | "list"): string;
+  /**
+   * Stages an action. One that names captured images owns them from here: they are let go when it
+   * is published or withdrawn, and when staging fails.
+   */
   submit<K extends keyof XActions>(queue: ActionSubmitter, kind: K, payload: XActions[K]): Promise<number>;
+  /** Refuses unless the images fit beside those that waiting posts hold, one already held needing no room. */
+  ensureImageRoom(images: readonly Uint8Array[]): Promise<void>;
   captureImage(bytes: Uint8Array): Promise<ActionFileReference>;
+  /** Lets go of images captured for drafts that will not be submitted. */
+  discardImages(files: readonly ActionFileReference[]): void;
 };
 
 /**
@@ -426,23 +434,42 @@ async function accountProtected(host: XSessionHost): Promise<boolean> {
   }
 }
 
-/** Captures a draft's images for the action that will upload them once approved. */
-async function storeDraft(ctx: SessionContext, draft: XPostDraft): Promise<StoredDraft> {
-  const images = [];
-  for (const image of draft.images ?? []) {
-    images.push({
-      file: await ctx.host.captureImage(image.data),
-      mediaType: image.mediaType,
-      ...(image.altText ? { altText: image.altText } : {}),
-    });
+/**
+ * Captures the drafts' images for the action that will upload them once approved. Images that
+ * cannot all be held are refused before any is captured, and a capture that fails lets go of
+ * those before it, so the drafts are stored whole or not at all.
+ */
+async function storeDrafts(ctx: SessionContext, drafts: readonly XPostDraft[]): Promise<StoredDraft[]> {
+  const { host } = ctx;
+  const images = drafts.flatMap(draft => (draft.images ?? []).map(image => image.data));
+  if (images.length > 0) await host.ensureImageRoom(images);
+  const captured: ActionFileReference[] = [];
+  try {
+    const stored: StoredDraft[] = [];
+    for (const draft of drafts) {
+      const images = [];
+      for (const image of draft.images ?? []) {
+        const file = await host.captureImage(image.data);
+        captured.push(file);
+        images.push({
+          file,
+          mediaType: image.mediaType,
+          ...(image.altText ? { altText: image.altText } : {}),
+        });
+      }
+      stored.push({
+        text: draft.text ?? "",
+        ...(images.length ? { images } : {}),
+        ...(draft.poll ? { poll: { options: draft.poll.options, durationMinutes: draft.poll.durationMinutes } } : {}),
+        ...(draft.replySettings && draft.replySettings !== "everyone" ? { replySettings: draft.replySettings } : {}),
+        ...(draft.madeWithAi ? { madeWithAi: true } : {}),
+      });
+    }
+    return stored;
+  } catch (error) {
+    host.discardImages(captured);
+    throw error;
   }
-  return {
-    text: draft.text ?? "",
-    ...(images.length ? { images } : {}),
-    ...(draft.poll ? { poll: { options: draft.poll.options, durationMinutes: draft.poll.durationMinutes } } : {}),
-    ...(draft.replySettings && draft.replySettings !== "everyone" ? { replySettings: draft.replySettings } : {}),
-    ...(draft.madeWithAi ? { madeWithAi: true } : {}),
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -578,7 +605,7 @@ export class XPostImpl extends RpcTarget implements XPost {
     const me = await host.me();
     validateReplyParent(parent, me);
     validateDraft(draft, me, pendingTexts(host.pending()));
-    const stored = await storeDraft(this.#ctx, draft);
+    const [stored] = await storeDrafts(this.#ctx, [draft]);
     const ref = host.allocate("post");
     await host.submit(this.#ctx.queue, "reply", {
       ref,
@@ -1148,8 +1175,7 @@ export class XAccountSessionImpl extends RpcTarget implements XAccountSession {
       validateDraft(draft, me, taken);
       if (draft.text?.trim()) taken.add(duplicateKey(draft.text));
     }
-    const stored: StoredDraft[] = [];
-    for (const draft of drafts) stored.push(await storeDraft(this.#ctx, draft));
+    const stored = await storeDrafts(this.#ctx, drafts);
     const refs = stored.map(() => host.allocate("post"));
     await host.submit(this.#ctx.queue, "createPost", { refs, drafts: stored, submittedAt: Date.now() });
     return refs.map(ref => new XPostImpl(this.#ctx.dup(), ref));

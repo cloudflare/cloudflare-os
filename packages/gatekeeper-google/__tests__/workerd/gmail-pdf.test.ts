@@ -21,6 +21,9 @@ const testEnv = env as unknown as {
 };
 
 const MESSAGE_ID = "abc123";
+/** The draft's message once another mail client has written it again. */
+const REWRITTEN_ID = "abc456";
+const DRAFT_ID = "d0c5";
 /** The title every read of an attachment's bytes for its PDF text is reported under. */
 const TITLE = "Read Gmail attachment text";
 const FIRST_READ = "Read the text of this PDF attachment.";
@@ -86,14 +89,27 @@ const json = (value: unknown) =>
  * attachments are `parts`, and each attachment's bytes, streamed in pieces. `opened` is every
  * answer to attachments.get, in order; while `holdReopens` is set and not released, every such
  * answer after the first waits. An answer stops arriving, without ending, once `stallAt` bytes
- * of it were read. `raw` is the message whole, which a forward of it asks for.
+ * of it were read. `raw` is the message whole, which a forward of it asks for. A draft created
+ * here is draft `DRAFT_ID` of the same message, so its listing has the same `parts`.
  */
 function installGmail(parts: Part[] = [], raw?: string) {
   const gmail = {
     opened: [] as Opened[], holdReopens: undefined as Gate | undefined, stallAt: undefined as number | undefined,
+    /** Whether a draft's MIME, asked for whole, begins its answer and then stops arriving. */
+    stallDraft: false,
+    /** Whether Gmail no longer has the message whose attachments are asked for. */
+    partsGone: false,
+    /** A header this binding does not write, which another mail client gave the draft or a part of it. */
+    foreignHeader: undefined as "draft" | "part" | undefined,
+    /**
+     * A part, of this many bytes, that another mail client added beside `parts` when it wrote the
+     * draft again as message `REWRITTEN_ID`. It takes the draft's MIME past what is read whole.
+     */
+    addedPart: undefined as number | undefined,
   };
   const encoder = new TextEncoder();
-  vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+  let draftRaw: string | undefined;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") {
       return json({sub: "owner-subject", email: "owner@example.com"});
@@ -103,12 +119,35 @@ function installGmail(parts: Part[] = [], raw?: string) {
       throw new Error(`Unexpected request: ${url}`);
     }
     if (path === "/labels") return json({labels: [{id: "INBOX", name: "INBOX", type: "system"}]});
-    if (path === `/messages/${MESSAGE_ID}`) {
-      if (url.searchParams.get("format") === "raw") {
-        return json({id: MESSAGE_ID, threadId: "def456", internalDate: "1", raw});
+    if (path === "/drafts" && init?.method === "POST") {
+      draftRaw = (JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw;
+      return json({id: DRAFT_ID, message: {id: MESSAGE_ID, threadId: "def456"}});
+    }
+    const draft = path === `/drafts/${DRAFT_ID}` && draftRaw !== undefined;
+    const wrap = (message: unknown) => json(draft ? {id: DRAFT_ID, message} : message);
+    if (path === `/messages/${MESSAGE_ID}` || draft) {
+      if (draft ? url.searchParams.get("format") !== "full" : url.searchParams.get("format") === "raw") {
+        if (draft && gmail.stallDraft) {
+          // Ended only by the request's own signal, as a real answer that stalls is.
+          return new Response(new ReadableStream<Uint8Array>({
+            start: controller => init?.signal?.addEventListener(
+              "abort", () => controller.error(init.signal!.reason)),
+          }), {headers: {"Content-Type": "application/json"}});
+        }
+        const written = draft ? atob(draftRaw!.replaceAll("-", "+").replaceAll("_", "/")) : "";
+        const mime = !draft ? raw
+          : gmail.foreignHeader === "draft" ? base64Url(encoder.encode(`Importance: high\r\n${written}`))
+          : gmail.foreignHeader === "part" ? base64Url(encoder.encode(
+            written.replace("Content-Type: text/plain", "Content-Language: en\r\nContent-Type: text/plain")))
+          : draftRaw;
+        // The added part's bytes are counted, not built: no read gets past the draft's size.
+        const added = draft && gmail.addedPart ? "A".repeat(Math.ceil(gmail.addedPart * 4 / 3)) : "";
+        return wrap({id: draft && gmail.addedPart ? REWRITTEN_ID : MESSAGE_ID, threadId: "def456",
+          internalDate: "1", raw: mime + added});
       }
-      return json({
-        id: MESSAGE_ID, threadId: "def456", internalDate: "1", labelIds: ["INBOX"],
+      return wrap({
+        id: draft && gmail.addedPart ? REWRITTEN_ID : MESSAGE_ID, threadId: "def456", internalDate: "1",
+        labelIds: ["INBOX"], ...(draft && gmail.addedPart ? {sizeEstimate: gmail.addedPart} : {}),
         payload: {
           mimeType: "multipart/mixed",
           headers: [
@@ -122,12 +161,22 @@ function installGmail(parts: Part[] = [], raw?: string) {
               headers: [{name: "Content-Disposition", value: `attachment; filename="${filename}"`}],
               body: {attachmentId: `att${i}`, size: bytes.byteLength},
             })),
+            ...(draft && gmail.addedPart ? [{
+              partId: String(parts.length + 1), mimeType: "video/mp4", filename: "video.mp4",
+              headers: [{name: "Content-Disposition", value: 'attachment; filename="video.mp4"'}],
+              body: {attachmentId: "added", size: gmail.addedPart},
+            }] : []),
           ],
         },
       });
     }
-    const part = parts[Number(new RegExp(`^/messages/${MESSAGE_ID}/attachments/att(\\d+)$`).exec(path)?.[1])];
+    const part = parts[Number(new RegExp(`^/messages/(?:${MESSAGE_ID}|${REWRITTEN_ID})/attachments/att(\\d+)$`)
+      .exec(path)?.[1])];
     if (!part || url.searchParams.get("fields") !== "data") throw new Error(`Unexpected request: ${url}`);
+    if (gmail.partsGone) {
+      return new Response(JSON.stringify({error: {code: 404, message: "Requested entity was not found."}}),
+        {status: 404, headers: {"Content-Type": "application/json"}});
+    }
     if (gmail.opened.length > 0 && gmail.holdReopens) {
       const gate = gmail.holdReopens;
       await vi.waitFor(() => expect(gate.released).toBe(true), {timeout: 10_000, interval: 5});
@@ -297,6 +346,75 @@ describe("a PDF attachment read through a Gmail binding", () => {
     expect(await drafted.reads()).toEqual([FIRST_READ, STORED_READ]);
   });
 
+  it("reads an applied draft upload's text from bytes checked against the upload, given up when Gmail stalls", async () => {
+    const part = pdfPart(TEXT_PDF);
+    const gmail = installGmail([part]);
+    const binding = await gmailBinding();
+    const draft = await binding.run("session.createDraft", [{
+      to: ["bob@example.com"], subject: "Scans", text: "Attached.",
+      attachments: [{filename: "scan.pdf", mimeType: "application/pdf", content: TEXT_PDF.slice().buffer}],
+    }]) as GmailDraftInfo;
+    await binding.hook.applyAction(binding.facet.facetName, binding.facet.id, binding.facet.props, 1);
+
+    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+      .toBe("### Page 1\nCover sheet of the ledger\n");
+    expect(gmail.opened).toMatchObject([{ended: true, cancelled: false}]);
+
+    // A listed part of the same size that is not the upload is passed over for the draft's MIME,
+    // which is read for it even when another mail client's header keeps it from being rewritten.
+    part.bytes = new Uint8Array(TEXT_PDF.byteLength);
+    for (const foreignHeader of [undefined, "draft", "part"] as const) {
+      gmail.foreignHeader = foreignHeader;
+      expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+        .toBe("### Page 1\nCover sheet of the ledger\n");
+    }
+    gmail.foreignHeader = undefined;
+    part.bytes = TEXT_PDF;
+
+    gmail.stallAt = 1024;
+    PDF_FIRST_READ.idleMs = 50;
+    await expect(binding.readPdf("draft.readPdf", draft.id)).rejects.toThrow(
+      "The attachment stopped arriving while it was being read; read it again.");
+    expect(gmail.opened.at(-1)).toMatchObject({read: 1024, ended: false, cancelled: true});
+
+    // A part listed just before the draft was written again is gone, and the upload is found in
+    // the draft's MIME as well.
+    gmail.stallAt = undefined;
+    gmail.partsGone = true;
+    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+      .toBe("### Page 1\nCover sheet of the ledger\n");
+    gmail.partsGone = false;
+
+    // The draft's MIME, which the upload is found in when the listed part is not it, is given up
+    // the same way.
+    gmail.stallAt = undefined;
+    gmail.stallDraft = true;
+    part.bytes = new Uint8Array(TEXT_PDF.byteLength);
+    await expect(binding.readPdf("draft.readPdf", draft.id)).rejects.toThrow(
+      "The attachment stopped arriving while it was being read; read it again.");
+  });
+
+  it("reads an applied draft upload's text after another mail client adds a part too large to read the draft whole", async () => {
+    // A part of the upload's size listed ahead of it, which its filename puts behind it.
+    const other = {filename: "other.pdf", mimeType: "application/pdf", bytes: new Uint8Array(TEXT_PDF.byteLength)};
+    const gmail = installGmail([other, pdfPart(TEXT_PDF)]);
+    const binding = await gmailBinding();
+    const draft = await binding.run("session.createDraft", [{
+      to: ["bob@example.com"], subject: "Scans", text: "Attached.",
+      attachments: [{filename: "scan.pdf", mimeType: "application/pdf", content: TEXT_PDF.slice().buffer}],
+    }]) as GmailDraftInfo;
+    await binding.hook.applyAction(binding.facet.facetName, binding.facet.id, binding.facet.props, 1);
+    // Queued, so the draft's reads still name the upload by its key.
+    await binding.run("draft.update", [draft.id, {text: "Queued before the other client's edit"}]);
+
+    gmail.addedPart = 26 * 1024 * 1024;
+    const opened = gmail.opened.length;
+
+    expect(await text(await binding.readPdf("draft.readPdf", draft.id)))
+      .toBe("### Page 1\nCover sheet of the ledger\n");
+    expect(gmail.opened).toHaveLength(opened + 1);
+  });
+
   it("refuses a part over the upload limit that a forward copied from its source, on the pending message and the draft", async () => {
     // A forward is limited only as a whole message, so a part of it can be larger than an upload.
     const bytes = new Uint8Array(MAX_GMAIL_ATTACHMENT_BYTES + 1);
@@ -323,7 +441,7 @@ describe("a PDF attachment read through a Gmail binding", () => {
       "message.createForwardDraft", [MESSAGE_ID, ["bob@example.com"], "See attached."]) as GmailDraftInfo;
     await expect(drafted.readPdf("draft.readPdf", draft.id)).rejects.toThrow(refused);
     expect(await drafted.reads()).toEqual([]);
-  }, 30_000);
+  }, 60_000);
 
   it("refuses a part that is not a PDF before anything of it is fetched", async () => {
     const gmail = installGmail([

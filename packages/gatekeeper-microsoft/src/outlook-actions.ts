@@ -672,6 +672,9 @@ export const definitions = {
     reject: async (payload, host) => {
       for (const attachment of payload.message.attachments) host.releaseFile(attachment.file);
     },
+    release: (payload, host) => {
+      for (const attachment of payload.message.attachments) host.releaseFile(attachment.file);
+    },
   },
 
   updateDraft: {
@@ -728,6 +731,9 @@ export const definitions = {
       return { action: { ...payload, addedAttachmentIds: added, ...(left !== undefined ? { appliedChangeKey: left } : {}), appliedAt: Date.now() } };
     },
     reject: async (payload, host) => {
+      for (const attachment of payload.message.attachments) host.releaseFile(attachment.file);
+    },
+    release: (payload, host) => {
       for (const attachment of payload.message.attachments) host.releaseFile(attachment.file);
     },
   },
@@ -828,6 +834,9 @@ export const definitions = {
       return { action: { ...payload, sentId, appliedAt: Date.now() } };
     },
     reject: async (payload, host) => {
+      for (const attachment of payload.message.attachments) host.releaseFile(attachment.file);
+    },
+    release: (payload, host) => {
       for (const attachment of payload.message.attachments) host.releaseFile(attachment.file);
     },
   },
@@ -1064,7 +1073,7 @@ export function dependedRefs(action: OutlookAction): readonly string[] {
   return definitionOf(action).dependsOn?.(action.payload) ?? [];
 }
 
-/** The captured files an action holds, so unreferenced ones can be swept. */
+/** The captured files an action holds, which keep those files in the store. */
 export function fileHandles(action: OutlookAction): string[] {
   switch (action.kind) {
     case "createDraft":

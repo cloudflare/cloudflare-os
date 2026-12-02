@@ -62,6 +62,8 @@ export type GoogleObservabilityFields = {
   side: string;
   /** The `error_subtype` code of a refused OAuth token request, such as `invalid_rapt`. */
   providerSubtype: string;
+  /** Whether a forward's source message, fetched again, differs from the bytes the forward was built from. */
+  sourceChanged: boolean;
   userObjectId: string;
   vendorId: string;
 };

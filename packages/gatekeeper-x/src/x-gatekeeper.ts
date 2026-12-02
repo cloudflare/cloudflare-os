@@ -16,7 +16,7 @@ import type {
   GitCache,
   ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
+import { ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import { ActionJournal, type ActionSubmitter } from "@gadgets/gatekeeper-kit/actions";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import { ObservationGate, observerAccessVerifier, trackedCollectionObservers } from "@gadgets/gatekeeper-kit/observers";
@@ -107,6 +107,10 @@ export class XGatekeeperImpl extends DurableObject<Env, XGatekeeperImplProps> im
     allocationPrefix: "imageAllocations:",
     maxFileBytes: MAX_IMAGE_BYTES,
     maxTotalBytes: PENDING_MEDIA_BYTES,
+    // A post gives its images up when it is published, so a record retained for revert names none.
+    liveHandles: () => this.#journal.listUnsettled().flatMap(({ action }) => imageHandles(action)),
+    orphanGraceMs: IMAGE_GRACE_MS,
+    vendorId: VENDOR_ID,
   });
 
   // Observers (plans/x-gatekeeper.md §7): every read reports what restricts who may see it, which
@@ -189,7 +193,11 @@ export class XGatekeeperImpl extends DurableObject<Env, XGatekeeperImplProps> im
     resolve: id => this.#refs.resolve(id),
     allocate: kind => this.#refs.allocate(sequence => `~${sequence}`, { kind }),
     submit: (queue, kind, payload) => this.#submit(queue, kind, payload),
-    captureImage: bytes => this.#captureImage(bytes),
+    ensureImageRoom: images => this.#files.ensureRoomFor(images),
+    captureImage: bytes => this.#files.capture(bytes),
+    discardImages: files => {
+      for (const file of files) this.#files.delete(file);
+    },
   };
 
   async describe(): Promise<ResourceDescription> {
@@ -401,13 +409,6 @@ export class XGatekeeperImpl extends DurableObject<Env, XGatekeeperImplProps> im
   async #submit<K extends keyof XActions>(queue: ActionSubmitter, kind: K, payload: XActions[K]): Promise<number> {
     const { id } = await this.#me();
     return await this.#actions.submit(queue, kind, payload, { fence: { generation: id } });
-  }
-
-  /** Captures an image for a pending post, first sweeping images no pending post holds. */
-  async #captureImage(bytes: Uint8Array): Promise<ActionFileReference> {
-    const referenced = new Set(this.#journal.listPending().flatMap(({ action }) => imageHandles(action)));
-    this.#files.pruneUnreferenced(referenced, Date.now() - IMAGE_GRACE_MS);
-    return await this.#files.capture(bytes);
   }
 
   /**

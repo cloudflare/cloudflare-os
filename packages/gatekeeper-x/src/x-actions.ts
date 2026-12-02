@@ -214,7 +214,7 @@ export function dependedRefs(action: XAction): string[] {
   return target !== undefined && isProvisional(target) ? [target] : [];
 }
 
-/** The image handles an action holds, so orphan pruning spares them. */
+/** The image handles an action holds, which keep those images in the store. */
 export function imageHandles(action: XAction): string[] {
   const drafts = action.kind === "createPost" ? action.payload.drafts
     : action.kind === "reply" ? [action.payload.draft] : [];
@@ -731,6 +731,7 @@ export const actions = defineActions<XActionHost, XActions>({
       forgetAttempts(host, ctx.id, payload.drafts.length);
       host.releaseImages(payload.drafts);
     },
+    release: (payload, host) => host.releaseImages(payload.drafts),
   },
 
   reply: {
@@ -762,6 +763,7 @@ export const actions = defineActions<XActionHost, XActions>({
       forgetAttempts(host, ctx.id, 1);
       host.releaseImages([payload.draft]);
     },
+    release: (payload, host) => host.releaseImages([payload.draft]),
   },
 
   deletePost: {

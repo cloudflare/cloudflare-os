@@ -7,7 +7,7 @@ import type {
 import {
   base64UrlDecodedByteLength, decodeBase64UrlToBytes, enumerateGmailAttachments,
   emailRecipientToAddress, getGoogleAccountDescription, getGoogleAccountSubject, GmailApi,
-  GmailApiError,
+  GmailApiError, GmailAttachmentSnapshot,
   GmailDraftFull, GmailDraftRaw, GmailDraftRef, GmailLabelRaw, GmailMessageFull, GmailMessageInfoRaw,
   GmailMessageRaw,
   GmailMessageRef,
@@ -17,7 +17,8 @@ import {
   gmailMessageIdQueryValue, newGmailMessageId,
   gmailAttachmentInputToOutbound, normalizeGmailAttachmentInput,
   normalizeContentId, normalizeEmailRecipients, normalizeMessageIdHeader, normalizeReferencesHeader,
-  normalizeTextBody, parseGmailDraft, parseLegacyGmailDraft, parseGmailMessageMetadata, GmailThreadMetadataRaw,
+  normalizeTextBody, parseGmailDraft, parseGmailDraftAttachments, parseLegacyGmailDraft,
+  parseGmailMessageMetadata, parseMimeMessage, GmailThreadMetadataRaw,
   shouldIncludeSpamTrash, summarizeGmailThread,
 } from "./google-api";
 import type {
@@ -29,10 +30,10 @@ import type {
   GmailThreadInfo,
 } from "./types";
 import {
-  combineGmailQueries, MAX_GMAIL_VISIBLE_THREAD_MESSAGES, validateGmailAddress, validateGmailBody,
-  validateGmailBodyAlternatives, validateGmailLabelName, validateGmailQueryForGrouping,
-  validateGmailRecipientCount, validateGmailRecipientMaximum, validateGmailSubject,
-  validateOutboundFields,
+  combineGmailQueries, MAX_GMAIL_BODY_BYTES, MAX_GMAIL_VISIBLE_THREAD_MESSAGES, validateGmailAddress,
+  validateGmailBody, validateGmailBodyAlternatives, validateGmailLabelName,
+  validateGmailQueryForGrouping, validateGmailRecipientCount, validateGmailRecipientMaximum,
+  validateGmailSubject, validateOutboundFields,
 } from "./gmail-validate";
 import {
   GMAIL_MAILBOX_SCOPE, GmailCapabilityScope, GmailMessagesTarget, GmailMutationTarget,
@@ -57,6 +58,7 @@ import {
 import {
   ActionDescriptionBuilder, buildDescription, plainInline, RenderedDescription, sanitizeTitle,
 } from "@gadgets/gatekeeper-kit/action-description";
+import {ActionFileLimitError} from "@gadgets/gatekeeper-kit/action-files";
 import {formatSubresourceId, parseSubresourceId} from "@gadgets/gatekeeper-kit/subresource-ids";
 import {AccessTokenCache, AccessTokenRequest} from "./auth-retry";
 import {CursorPager} from "./cursor";
@@ -79,15 +81,23 @@ import {
   CloudIdentityApi, CloudIdentityApiError, GROUP_NAME_PREFIX, validateGroupName, type CloudIdentityGroup,
 } from "./cloud-identity-api";
 import {groupResourceUrl} from "./resources";
+import {obsContext} from "./observability";
 import TYPES_CODE from "./types.txt";
 
 type Env = Cloudflare.Env & PushHooksEnv;
+
+const logger = obsContext.createLogger({component: "gatekeeper.google.gmail", vendorId: "google"});
 
 const GMAIL_RESTRICTED_THREAD_PROVIDER_PAGE_SIZE = 500;
 const GMAIL_RESTRICTED_THREAD_RESULT_PAGE_SIZE = 20;
 const MAX_GMAIL_RESTRICTED_THREAD_MESSAGES = 1000;
 const MAX_GMAIL_RESTRICTED_THREAD_PROVIDER_PAGES = 20;
-const GMAIL_FORWARD_SNAPSHOT_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+/** Set once a binding's drafts have given up every file their records named. */
+const DRAFT_FILES_RELEASED_KEY = "gmail:draftFilesReleased";
+/** Set where only applied uploads were given up, and removed with the forwards' sources. */
+const APPLIED_UPLOADS_RELEASED_KEY = "gmail:appliedUploadsReleased";
+/** Starts the key of every attachment this binding uploaded, and of no other part. */
+const UPLOADED_ATTACHMENT_KEY_PREFIX = "upload-";
 /** Sends denied while their outcome was unknown that are remembered; the oldest go first. */
 const GMAIL_WITHDRAWN_SEND_MAX = 100;
 // Keep draft inspection aligned with the maximum inline-forward message size.
@@ -407,16 +417,43 @@ class GmailStore {
   constructor(storage: DurableObjectStorage) {
     this.#storage = storage;
     this.#kv = storage.kv;
-    this.#files = new GmailForwardSnapshotStore(storage);
-    const referencedHandles = new Set<string>();
-    for (const {action} of this.listActions()) {
-      for (const file of actionFileReferences(action)) referencedHandles.add(file.handle);
-    }
-    for (const resource of this.listDrafts()) {
-      for (const file of draftFileReferences(resource)) referencedHandles.add(file.handle);
-    }
-    this.#files.pruneUnreferenced(
-      referencedHandles, Date.now() - GMAIL_FORWARD_SNAPSHOT_ORPHAN_GRACE_MS);
+    this.#files = new GmailForwardSnapshotStore(storage, () => this.listActions().flatMap(
+      ({action}) => actionFileReferences(action).map(file => file.handle)));
+    this.#releaseDraftFiles();
+  }
+
+  /**
+   * Once per binding, frees the files that drafts recorded while a draft could hold them still
+   * name: an inline forward's source and every applied upload. The version of a draft that held
+   * one advances, so an edit prepared from the old record is retried.
+   */
+  #releaseDraftFiles(): void {
+    if (this.#kv.get<boolean>(DRAFT_FILES_RELEASED_KEY)) return;
+    this.#storage.transactionSync(() => {
+      // One pass: what pending actions still name is collected once, not looked up for every file.
+      const named = new Set(this.listActions().flatMap(({action}) =>
+        actionFileReferences(action).map(file => file.handle)));
+      for (const stored of this.listDrafts()) {
+        const {forwardSnapshot, ...resource}: GmailDraftResource & FileHoldingDraftFields = stored;
+        const files = [...(forwardSnapshot ? [forwardSnapshot] : []),
+          ...(stored.appliedAttachments ?? []).flatMap(({file}: FileHoldingDraftAttachment) =>
+            file ? [file] : [])];
+        if (files.length === 0) continue;
+        this.putDraft({
+          ...resource,
+          ...(resource.appliedAttachments ? {appliedAttachments: resource.appliedAttachments.map(
+            ({file: _, ...identity}: FileHoldingDraftAttachment) => identity)} : {}),
+          ...(forwardSnapshot && resource.status === "active"
+            ? {forwardSource: {digest: forwardSnapshot.digest, size: forwardSnapshot.size}} : {}),
+          version: resource.version + 1,
+        });
+        for (const file of files) {
+          if (!named.has(file.handle)) this.#files.delete(file);
+        }
+      }
+      this.#kv.delete(APPLIED_UPLOADS_RELEASED_KEY);
+      this.#kv.put(DRAFT_FILES_RELEASED_KEY, true);
+    });
   }
 
   #actionKey(id: number) { return `pending:action:${id}`; }
@@ -580,9 +617,7 @@ class GmailStore {
         }
         resource.status = "sent";
         resource.version++;
-        delete resource.forwardSnapshot;
-        delete resource.forwardBody;
-        delete resource.forwardHtml;
+        forgetForward(resource);
         this.putDraft(resource);
       }
       this.setDecision(actionId, "applied");
@@ -636,9 +671,7 @@ class GmailStore {
         resource.status = "deleted";
         resource.version++;
       }
-      delete resource.forwardSnapshot;
-      delete resource.forwardBody;
-      delete resource.forwardHtml;
+      forgetForward(resource);
       this.putDraft(resource);
       this.setDecision(actionId, "applied");
       this.removeAction(actionId);
@@ -690,24 +723,14 @@ class GmailStore {
   }
 
   putDraft(resource: GmailDraftResource): void {
-    const previous = this.getDraft(resource.logicalId);
     this.#kv.put(this.#draftKey(resource.logicalId), resource);
-    if (!previous) return;
-    const kept = new Set(draftFileReferences(resource).map(file => file.handle));
-    for (const file of draftFileReferences(previous)) {
-      if (!kept.has(file.handle)) this.releaseFile(file);
-    }
   }
 
   deleteDraft(id: string): void {
     const resolved = this.resolveDraftId(id);
-    const resource = this.getDraft(resolved);
     this.#kv.delete(this.#draftKey(resolved));
     for (const [key, target] of this.#kv.list<unknown>({prefix: "gmail:draftAlias:"})) {
       if (target === resolved || key === this.#draftAliasKey(id)) this.#kv.delete(key);
-    }
-    if (resource) {
-      for (const file of draftFileReferences(resource)) this.releaseFile(file);
     }
   }
 
@@ -940,26 +963,28 @@ class GmailStore {
     return this.#files.capture(bytes);
   }
 
+  /** Refuses unless the files one action is about to capture all fit beside those held. */
+  ensureRoomFor(files: readonly Uint8Array[]): Promise<void> {
+    return this.#files.ensureRoomFor(files);
+  }
+
   readFile(file: GmailForwardSnapshotReference): Promise<Uint8Array> {
     return this.#files.read(file);
   }
 
-  /** Delete a retained file unless a pending action or an active draft still references it. */
+  /** Delete a retained file unless a pending action still references it. */
   releaseFile(file: GmailForwardSnapshotReference | undefined): void {
     if (!file) return;
     if (this.listActions().some(({action}) =>
         actionFileReferences(action).some(other => other.handle === file.handle))) return;
-    if (this.listDrafts().some(resource =>
-        draftFileReferences(resource).some(other => other.handle === file.handle))) return;
     this.#files.delete(file);
   }
 
-  clearDraftForwardSnapshot(id: string): void {
+  /** Forgets that a draft is an inline forward an edit could rebuild. */
+  clearDraftForward(id: string): void {
     const resource = this.getDraft(id);
     if (!resource) return;
-    delete resource.forwardSnapshot;
-    delete resource.forwardBody;
-    delete resource.forwardHtml;
+    forgetForward(resource);
     this.putDraft(resource);
   }
 
@@ -978,7 +1003,7 @@ class GmailStore {
 
   updateDraftForwardContent(id: string, state: GmailDraftState): void {
     const resource = this.getDraft(id);
-    if (!resource?.forwardSnapshot) return;
+    if (resource?.forwardBody === undefined) return;
     resource.forwardBody = state.text;
     if (state.html === undefined) delete resource.forwardHtml;
     else resource.forwardHtml = state.html;
@@ -1070,10 +1095,15 @@ function actionFileReferences(action: StoredGmailAction): GmailForwardSnapshotRe
     attachment.file ? [attachment.file] : [])];
 }
 
-function draftFileReferences(resource: GmailDraftResource): GmailForwardSnapshotReference[] {
-  if (resource.status !== "active") return [];
-  return [...(resource.forwardSnapshot ? [resource.forwardSnapshot] : []),
-    ...(resource.appliedAttachments ?? []).flatMap(attachment => attachment.file ? [attachment.file] : [])];
+/** What a draft's record held while a draft could keep files: its forward's source and uploads. */
+type FileHoldingDraftFields = {forwardSnapshot?: GmailForwardSnapshotReference};
+type FileHoldingDraftAttachment =
+  NonNullable<GmailDraftResource["appliedAttachments"]>[number] & {file?: GmailForwardSnapshotReference};
+
+function forgetForward(resource: GmailDraftResource): void {
+  delete resource.forwardBody;
+  delete resource.forwardHtml;
+  delete resource.forwardSource;
 }
 
 function requireCurrentSourceSnapshot(
@@ -1407,16 +1437,23 @@ function validateForwardFields(
   validateOutboundFields(message, message.subject, body ?? "", options.html);
 }
 
-async function digestBytes(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return [...digest].map(value => value.toString(16).padStart(2, "0")).join("");
+function hexDigest(digest: ArrayBuffer): string {
+  return [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
 }
 
-async function parseSafeGmailDraft(message: GmailMessageRaw): Promise<GmailParsedDraft> {
+async function digestBytes(bytes: Uint8Array): Promise<string> {
+  return hexDigest(await crypto.subtle.digest("SHA-256", bytes));
+}
+
+function assertSafeDraftSize(message: GmailMessageRaw): void {
   if (base64UrlDecodedByteLength(message.raw) > MAX_GMAIL_DRAFT_MIME_BYTES) {
     throw new Error(
       `This Gmail draft exceeds the ${MAX_GMAIL_DRAFT_MIME_BYTES}-byte safe modification limit.`);
   }
+}
+
+async function parseSafeGmailDraft(message: GmailMessageRaw): Promise<GmailParsedDraft> {
+  assertSafeDraftSize(message);
   return parseGmailDraft(message);
 }
 
@@ -1483,17 +1520,29 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary).match(/.{1,76}/g)?.join("\r\n") ?? "";
 }
 
+/**
+ * Refuses the files of one action whole before any is captured, a forward's `source` among them:
+ * a refusal is then about what was held before them, not about the first of them.
+ */
+async function ensureRoomForFiles(
+    store: GmailStore, inputs: readonly GmailAttachmentInput[] = [], source?: Uint8Array): Promise<void> {
+  const files = [...(source ? [source] : []),
+    ...inputs.map(input => new Uint8Array(normalizeGmailAttachmentInput(input).content))];
+  if (files.length > 1) await store.ensureRoomFor(files);
+}
+
 /** Capture each upload's exact bytes. On failure, releases whatever this call captured. */
 async function captureUploadedAttachments(
     store: GmailStore, inputs: readonly GmailAttachmentInput[] = []):
     Promise<GmailUploadedAttachment[]> {
+  await ensureRoomForFiles(store, inputs);
   const captured: GmailUploadedAttachment[] = [];
   try {
     for (const input of inputs) {
       const {filename, mimeType, content} = normalizeGmailAttachmentInput(input);
       const file = await store.captureFile(new Uint8Array(content));
       captured.push({
-        key: `upload-${file.handle}`,
+        key: `${UPLOADED_ATTACHMENT_KEY_PREFIX}${file.handle}`,
         info: {filename, mimeType, size: file.size, disposition: "attachment", readable: true},
         contentDigest: file.digest,
         file,
@@ -1504,6 +1553,11 @@ async function captureUploadedAttachments(
     for (const attachment of captured) store.releaseFile(attachment.file);
     throw error;
   }
+}
+
+/** Whether this binding uploaded the part, whether it or Gmail now holds the bytes. */
+function isUploadedAttachment(attachment: Pick<GmailDraftAttachmentState, "key">): boolean {
+  return attachment.key.startsWith(UPLOADED_ATTACHMENT_KEY_PREFIX);
 }
 
 /** Read an uploaded file back as the input it was captured from. */
@@ -1593,7 +1647,8 @@ async function materializeDraftAttachments(
   const matches = await correlateDraftAttachments(state.attachments, provider, legacy);
   return Promise.all(state.attachments.map(async (attachment, index) => attachment.file
     ? gmailAttachmentInputToOutbound(await uploadedInput(store, attachment.info, attachment.file))
-    : matches[index]!.part));
+    // A file the agent uploaded is still one when Gmail holds it: an approval shows none of it.
+    : {...matches[index]!.part, ...(isUploadedAttachment(attachment) ? {origin: "agent" as const} : {})}));
 }
 
 /** A draft write's approved state, its inline-forward snapshot, and their output fingerprint. */
@@ -1775,13 +1830,14 @@ async function captureDraftAttachmentIdentities(
       matchesDraftAttachment(attachment, part, digests[index]));
     if (match < 0) return {key: `provider-${messageId}-${index}`};
     used.add(match);
-    const {key, contentDigest, file} = attachments[match];
-    return {key, ...(file ? {contentDigest, file} : {})};
+    const attachment = attachments[match];
+    return {key: attachment.key,
+      ...(isUploadedAttachment(attachment) ? {contentDigest: attachment.contentDigest} : {})};
   });
 }
 
 // The identity of part `index` of provider revision `messageId`. Parts of the revision this
-// gatekeeper last wrote keep the keys, and retained upload files, they were written with.
+// gatekeeper last wrote keep the keys they were written with.
 function providerAttachmentIdentity(
     resource: GmailDraftResource, messageId: string,
     index: number): NonNullable<GmailDraftResource["appliedAttachments"]>[number] {
@@ -1809,11 +1865,8 @@ async function parsedDraftToState(
           readable: size <= MAX_GMAIL_ATTACHMENT_BYTES,
         },
         contentDigest,
-        ...(applied.file && applied.contentDigest === contentDigest ? {file: applied.file} : {}),
       };
     }));
-  const inlineForward = resource.source?.kind === "forward" && resource.source.format === "inline" &&
-    resource.forwardSnapshot;
   return {
     logicalId,
     providerId: draft.id,
@@ -1826,10 +1879,8 @@ async function parsedDraftToState(
     bcc: parsed.bcc,
     ...(parsed.date !== undefined ? {date: parsed.date} : {}),
     subject: parsed.subject,
-    text: inlineForward && resource.forwardBody !== undefined ? resource.forwardBody : parsed.text,
-    ...(inlineForward && resource.forwardHtml !== undefined
-      ? {html: resource.forwardHtml}
-      : !inlineForward && parsed.html !== undefined ? {html: parsed.html} : {}),
+    text: parsed.text,
+    ...(parsed.html !== undefined ? {html: parsed.html} : {}),
     ...(parsed.messageId ? {rfcMessageId: parsed.messageId} : {}),
     ...(parsed.inReplyTo ? {inReplyTo: parsed.inReplyTo} : {}),
     ...(parsed.references ? {references: parsed.references} : {}),
@@ -1843,8 +1894,6 @@ async function parsedDraftToState(
 function parsedDraftSnapshotToState(
     logicalId: string, resource: GmailDraftResource, draft: GmailDraftFull,
     parsed: GmailParsedDraftSnapshot, fallbackFrom: string): GmailDraftState {
-  const inlineForward = resource.source?.kind === "forward" && resource.source.format === "inline" &&
-    resource.forwardSnapshot;
   return {
     logicalId,
     providerId: draft.id,
@@ -1857,18 +1906,16 @@ function parsedDraftSnapshotToState(
     bcc: parsed.bcc,
     ...(parsed.date !== undefined ? {date: parsed.date} : {}),
     subject: parsed.subject,
-    text: inlineForward && resource.forwardBody !== undefined ? resource.forwardBody : parsed.text,
-    ...(inlineForward && resource.forwardHtml !== undefined
-      ? {html: resource.forwardHtml}
-      : !inlineForward && parsed.html !== undefined ? {html: parsed.html} : {}),
+    text: parsed.text,
+    ...(parsed.html !== undefined ? {html: parsed.html} : {}),
     ...(parsed.messageId ? {rfcMessageId: parsed.messageId} : {}),
     ...(parsed.inReplyTo ? {inReplyTo: parsed.inReplyTo} : {}),
     ...(parsed.references ? {references: parsed.references} : {}),
     timestamp: Number(draft.message.internalDate) || resource.createdAt,
     ...(resource.source ? {source: resource.source} : {}),
     attachments: parsed.attachments.map((snapshot, index) => {
-      const {key, contentDigest, file} = providerAttachmentIdentity(resource, draft.message.id, index);
-      return {key, info: snapshot.info, ...(file ? {contentDigest, file} : {})};
+      const {key, contentDigest} = providerAttachmentIdentity(resource, draft.message.id, index);
+      return {key, info: snapshot.info, ...(contentDigest ? {contentDigest} : {})};
     }),
     version: resource.version,
   };
@@ -1909,16 +1956,10 @@ function draftSpec(
   };
 }
 
+// The source a pending action on this forward draft retains, which every action queued on top of
+// it rebuilds the forward from. A draft with none pending is read as Gmail holds it.
 function pendingForwardSnapshot(
     store: GmailStore, logicalId: string): GmailSourceAttachment | undefined {
-  const resource = store.getDraft(logicalId);
-  if (resource?.source?.kind === "forward" && resource.forwardSnapshot) {
-    return {
-      ...resource.forwardSnapshot,
-      messageId: resource.source.messageId,
-      description: "Inline forward source snapshot.",
-    };
-  }
   // Skipped like the overlay skips them: an action built on a rejected one never applies, and
   // its snapshot would rebuild the forward on top of a body Gmail may already have.
   const decisions = store.decisions();
@@ -2039,7 +2080,7 @@ async function draftOutputFingerprint(
  * revision instead.
  */
 async function freshDraftPrecondition(
-    ctx: GmailContext, loaded: LoadedGmailDraftBase & {resource: GmailDraftResource},
+    ctx: GmailContext, loaded: LoadedGmailDraft,
     snapshot: GmailSourceAttachment | undefined): Promise<string> {
   const fingerprint = await draftOutputFingerprint(ctx.api, ctx.store, loaded.state, snapshot);
   const provider = loaded.provider;
@@ -2314,6 +2355,8 @@ type LoadedGmailDraftBase = {
   full?: GmailDraftFull;
 };
 
+type LoadedGmailDraft = LoadedGmailDraftBase & {resource: GmailDraftResource};
+
 async function loadDraftBase(
     ctx: GmailContext, resource: GmailDraftResource, captureAttachments: boolean):
     Promise<LoadedGmailDraftBase | undefined> {
@@ -2340,7 +2383,7 @@ async function loadDraftBase(
 
 async function loadSimulatedDraft(
     ctx: GmailContext, logicalId: string,
-    captureAttachments = false): Promise<LoadedGmailDraftBase & {resource: GmailDraftResource}> {
+    captureAttachments = false): Promise<LoadedGmailDraft> {
   const canonicalId = ctx.store.resolveDraftId(logicalId);
   const resource = ctx.store.getDraft(canonicalId);
   if (!resource) throw new Error("Unknown Gmail draft capability.");
@@ -2363,7 +2406,7 @@ async function loadSimulatedDraft(
     current.status = "deleted";
     current.version++;
     ctx.store.putDraft(current);
-    ctx.store.clearDraftForwardSnapshot(canonicalId);
+    ctx.store.clearDraftForward(canonicalId);
     throw new Error("This Gmail draft has been deleted.", {cause: error});
   }
   const resolvedAfterRead = ctx.store.resolveDraftId(logicalId);
@@ -2377,8 +2420,9 @@ async function loadSimulatedDraft(
     canonicalId, loaded?.state, draftPending(ctx.store), ctx.store.decisions());
   if (!state) throw new Error("This Gmail draft is pending deletion or send.");
   // Only a pending pre-upgrade update contributes attachment digests that need re-keying. An inline
-  // forward's source parts are rebuilt from its retained snapshot instead.
-  if (loaded?.provider && !current.forwardSnapshot && hasHistoricalDraftUpdate(ctx.store, canonicalId)) {
+  // forward's source parts are rebuilt from the source its pending actions retain instead.
+  if (loaded?.provider && !pendingForwardSnapshot(ctx.store, canonicalId) &&
+      hasHistoricalDraftUpdate(ctx.store, canonicalId)) {
     state = await refreshLegacyDraftAttachments(state, loaded.provider);
   }
   return {...loaded, state, resource: current};
@@ -2437,6 +2481,118 @@ async function messageStillAvailable(ctx: GmailContext, messageId: string): Prom
 
 async function sourceStillAvailable(ctx: GmailContext, source: GmailDraftSource): Promise<boolean> {
   return messageStillAvailable(ctx, source.messageId);
+}
+
+/** Refuses a forward source too large for this binding to retain whole. */
+async function assertForwardableSize(api: GmailApi, messageId: string): Promise<void> {
+  const metadata = await api.getMessageMetadata(messageId);
+  if ((metadata.sizeEstimate ?? 0) > MAX_GMAIL_FORWARD_SOURCE_BYTES) {
+    throw new Error(
+      `Cannot forward this message: it exceeds the ${MAX_GMAIL_FORWARD_SOURCE_BYTES}-byte safe limit.`);
+  }
+}
+
+/** Why an applied inline forward cannot be rebuilt: the draft is still what Gmail holds. */
+class ForwardRebuildRefused extends Error {}
+
+/** An applied inline forward made ready to be written again, with the files captured to rebuild it. */
+type RehydratedForward = {
+  loaded: LoadedGmailDraft;
+  snapshot: GmailSourceAttachment;
+  /** What Gmail holds, as the rebuild from `snapshot` writes it. */
+  expectedBefore: string;
+  files: GmailForwardSnapshotReference[];
+};
+
+/**
+ * An applied inline forward as an edit or a send writes it. Gmail holds the draft whole and this
+ * binding holds none of it, so the source is fetched again and the uploads are read back, each
+ * captured for the action being staged, and the draft's text becomes its preface alone. The
+ * whole draft is written from these, so they are admitted only when what they rebuild is the
+ * revision Gmail holds: a source that is gone or changed, or a draft edited in Gmail, is refused
+ * with `ForwardRebuildRefused`, and the draft is then only what Gmail holds. Returns undefined
+ * for any other draft, and for a forward whose pending actions still retain its source.
+ */
+async function rehydrateForward(
+    ctx: GmailContext, loaded: LoadedGmailDraft): Promise<RehydratedForward | undefined> {
+  const {resource, provider, state} = loaded;
+  const source = resource.source;
+  if (source?.kind !== "forward" || source.format !== "inline" || !provider ||
+      resource.forwardBody === undefined || pendingForwardSnapshot(ctx.store, resource.logicalId)) {
+    return undefined;
+  }
+  const refusal = (reason: string, cause?: unknown) => new ForwardRebuildRefused(
+    `${reason} This draft's quoted message cannot be rebuilt, so the draft cannot be changed. ` +
+    "Send or delete it as it is, or forward the message again.", {cause});
+  if (!await sourceStillAvailable(ctx, source)) {
+    throw refusal("The message this draft forwards is no longer available through this binding.");
+  }
+  let raw: GmailMessageRaw;
+  try {
+    await assertForwardableSize(ctx.api, source.messageId);
+    raw = await ctx.api.getMessage(source.messageId);
+  } catch (error) {
+    if (!(error instanceof GmailApiError && error.status === 404)) throw error;
+    throw refusal("The message this draft forwards no longer exists.", error);
+  }
+  const parts = await correlateDraftAttachments(state.attachments, provider, false);
+  // Gmail gives a draft edited in it a new message, whose parts no longer carry this binding's
+  // keys. An upload is then known by the digest it was recorded with, each recorded one once.
+  const recorded = (resource.appliedAttachments ?? []).filter(applied =>
+    isUploadedAttachment(applied) && !state.attachments.some(part => part.key === applied.key));
+  const uploads = new Map<number, {key: string; bytes: Uint8Array}>();
+  for (const [index, attachment] of state.attachments.entries()) {
+    const part = parts[index]?.part;
+    const known = recorded.findIndex(applied => applied.contentDigest === attachment.contentDigest);
+    const key = isUploadedAttachment(attachment) ? attachment.key
+      : known >= 0 ? recorded.splice(known, 1)[0].key : undefined;
+    if (key === undefined || !part) continue;
+    uploads.set(index, {key,
+      bytes: Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0))});
+  }
+  const sourceBytes = decodeBase64UrlToBytes(raw.raw);
+  // Refused whole before any is captured, so a refusal is about what was held before them.
+  if (uploads.size > 0) {
+    await ctx.store.ensureRoomFor([sourceBytes, ...[...uploads.values()].map(upload => upload.bytes)]);
+  }
+  const files: GmailForwardSnapshotReference[] = [];
+  try {
+    const captured = await ctx.store.captureFile(sourceBytes);
+    files.push(captured);
+    const snapshot: GmailSourceAttachment = {
+      ...captured, messageId: source.messageId, description: "Inline forward source snapshot.",
+    };
+    const attachments: GmailDraftAttachmentState[] = [];
+    for (const [index, attachment] of state.attachments.entries()) {
+      const upload = uploads.get(index);
+      if (!upload) {
+        attachments.push(attachment);
+        continue;
+      }
+      const file = await ctx.store.captureFile(upload.bytes);
+      files.push(file);
+      attachments.push({...attachment, key: upload.key, file});
+    }
+    const {html: _, ...withoutHtml} = state;
+    const rehydrated = {...loaded, state: {
+      ...withoutHtml,
+      text: resource.forwardBody,
+      ...(resource.forwardHtml !== undefined ? {html: resource.forwardHtml} : {}),
+      attachments,
+    }};
+    const expectedBefore = await freshDraftPrecondition(ctx, rehydrated, snapshot);
+    if (expectedBefore !== await gmailDraftFingerprint(provider.parsed, provider.message.threadId)) {
+      logger.warn("an inline forward no longer rebuilds to the draft Gmail holds", {
+        event: "gmail.forward.rebuild.mismatch",
+        sourceChanged: captured.digest !== resource.forwardSource?.digest,
+      });
+      throw refusal("This draft is no longer the forward this binding wrote.");
+    }
+    return {loaded: rehydrated, snapshot, expectedBefore, files};
+  } catch (error) {
+    for (const file of files) ctx.store.releaseFile(file);
+    throw error;
+  }
 }
 
 async function restrictedThreadMessageIds(ctx: GmailContext, threadId: string): Promise<string[]> {
@@ -3509,11 +3665,7 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
   }
 
   async #forwardSource(): Promise<GmailMessageRaw> {
-    const metadata = await this.#ctx.api.getMessageMetadata(this.#messageId);
-    if ((metadata.sizeEstimate ?? 0) > MAX_GMAIL_FORWARD_SOURCE_BYTES) {
-      throw new Error(
-        `Cannot forward this message: it exceeds the ${MAX_GMAIL_FORWARD_SOURCE_BYTES}-byte safe limit.`);
-    }
+    await assertForwardableSize(this.#ctx.api, this.#messageId);
     return this.#raw();
   }
 
@@ -3639,6 +3791,7 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
     const source = await this.#forwardSource();
     const message = await this.#ctx.api.buildForwardRaw(source, to, body, options);
     validateForwardFields(message, body, options);
+    await ensureRoomForFiles(this.#ctx.store, options.attachments, decodeBase64UrlToBytes(source.raw));
     const snapshot = await captureSourceAttachment(this.#ctx.store, source, message);
     try {
       await submitSendAction(this.#ctx, {
@@ -3690,6 +3843,7 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
     const source = await this.#forwardSource();
     const message = await this.#ctx.api.buildForwardRaw(source, to, body, options);
     validateForwardFields(message, body, options);
+    await ensureRoomForFiles(this.#ctx.store, options.attachments, decodeBase64UrlToBytes(source.raw));
     const snapshot = await captureSourceAttachment(this.#ctx.store, source, message);
     return createDraftFromMessage(this.#ctx, message, {
       source: {kind: "forward", messageId: this.#messageId, format: "inline"},
@@ -3954,6 +4108,50 @@ export const PDF_FIRST_READ = {idleMs: 60_000};
 /** What `readPdf()` fails with when the attachment stopped arriving. */
 const ATTACHMENT_STALLED = "The attachment stopped arriving while it was being read; read it again.";
 
+/** A read of an attachment's bytes, given up when none arrive within {@link PDF_FIRST_READ}. */
+function readOrStall(
+    reader: ReadableStreamDefaultReader<Uint8Array>): Promise<ReadableStreamReadResult<Uint8Array>> {
+  let clock!: ReturnType<typeof setTimeout>;
+  const stalled = new Promise<never>((_, reject) => {
+    clock = setTimeout(() => reject(new Error(ATTACHMENT_STALLED)), PDF_FIRST_READ.idleMs);
+  });
+  return Promise.race([reader.read(), stalled]).finally(() => clearTimeout(clock));
+}
+
+/**
+ * What Gmail answers whole to `ask`, given up as bytes that stop arriving are when the answer has
+ * not ended within {@link PDF_FIRST_READ}: such an answer is small, or a draft of bounded size.
+ */
+async function wholeOrStall<T>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const signal = AbortSignal.timeout(PDF_FIRST_READ.idleMs);
+  try {
+    return await ask(signal);
+  } catch (error) {
+    throw signal.aborted ? new Error(ATTACHMENT_STALLED, {cause: error}) : error;
+  }
+}
+
+/**
+ * An attachment Gmail stores, whole, of the size it is listed with. It is read as it arrives, so
+ * that it is given up, with Gmail's answer let go, once its bytes stop arriving.
+ */
+async function downloadAttachment(api: GmailApi, snapshot: GmailAttachmentSnapshot): Promise<ArrayBuffer> {
+  const reader = (await api.openAttachmentContent(snapshot)).getReader();
+  const bytes = new Uint8Array(snapshot.info.size);
+  let length = 0;
+  try {
+    for (let read = await readOrStall(reader); !read.done; read = await readOrStall(reader)) {
+      // More than the listed size throws here, as the stream itself does for any other count.
+      bytes.set(read.value, length);
+      length += read.value.byteLength;
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  }
+  return bytes.buffer;
+}
+
 /**
  * The opener of an attachment whose bytes this binding stores, which `read` gives whole: a
  * pending message's part, or a draft's uploaded file, inline part or forward source. Each open
@@ -4069,15 +4267,9 @@ class GmailAttachmentStub extends ApprovalQueueRpcTarget implements GmailAttachm
     // The checks after the conversion must cover everything the text is converted from, and
     // Gmail's bytes are known to be the snapshot's only at their end, so a conversion that
     // answers before they have ended is refused.
-    const upload = pdfUpload(download, () => {
-      // Only a read that is outstanding is timed: the conversion takes the bytes at the pace of
-      // its own upload.
-      let clock!: ReturnType<typeof setTimeout>;
-      const stalled = new Promise<never>((_, reject) => {
-        clock = setTimeout(() => reject(new Error(ATTACHMENT_STALLED)), PDF_FIRST_READ.idleMs);
-      });
-      return Promise.race([download.read(), stalled]).finally(() => clearTimeout(clock));
-    });
+    // Only a read that is outstanding is timed: the conversion takes the bytes at the pace of
+    // its own upload.
+    const upload = pdfUpload(download, () => readOrStall(download));
     let converted: PdfRead | undefined;
     try {
       // A refusal to transcribe says what the attachment's content is like, so it discloses
@@ -4242,7 +4434,7 @@ async function describeDraftAction(
         digest: attachment.contentDigest,
         disposition: attachment.info.disposition,
         contentId: attachment.info.contentId,
-        origin: attachment.file ? "agent" : "provider",
+        origin: isUploadedAttachment(attachment) ? "agent" : "provider",
       });
     }
   }
@@ -4322,10 +4514,10 @@ async function createDraftFromMessage(
     const resource: GmailDraftResource = {
       logicalId, ...(source ? {source} : {}), createdAt: now, status: "active", version: 0,
       ...(source?.format === "inline" && sourceSnapshot ? {
-        forwardSnapshot: sourceSnapshot,
         forwardBody: forwardInput?.body ?? "",
         ...(forwardInput?.options.html !== undefined
           ? {forwardHtml: forwardInput.options.html} : {}),
+        forwardSource: {digest: sourceSnapshot.digest, size: sourceSnapshot.size},
       } : {}),
     };
     ctx.store.putDraft(resource);
@@ -4573,23 +4765,31 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
   }
 
   // A provider or forward-source part is bound to the draft revision it was listed from. An
-  // uploaded file stays bound to itself across edits, until it leaves the draft's local
-  // attachment list; its bytes come from this binding, so checking Gmail would add nothing.
+  // upload stays bound to its key across edits, until it leaves the draft's local attachment
+  // list. Its bytes are this binding's retained file while a pending action or an inline forward
+  // holds one, and the part of Gmail's draft with its digest once the write that carried it applied.
   #attachmentCapability(
       logicalId: string, attachment: GmailDraftAttachmentState,
       readPart: () => Promise<ArrayBuffer> = () =>
         Promise.reject(new Error("This draft attachment is no longer available.")),
       openPart?: AttachmentOpener):
       GmailDraftAttachmentStub {
-    const {file} = attachment;
-    const read = file
-      ? async () => (await this.#ctx.store.readFile(file)).buffer as ArrayBuffer
-      : readPart;
-    const open = !file && openPart ? openPart : storedAttachmentOpener(read, attachment.info.size);
-    const validate = file ? () => {
-      const current = localDraftAttachments(this.#ctx.store, logicalId)
-        ?.find(part => part.key === attachment.key);
-      if (current?.file?.handle !== file.handle) {
+    const uploaded = isUploadedAttachment(attachment);
+    const local = () => localDraftAttachments(this.#ctx.store, logicalId)
+      ?.find(part => part.key === attachment.key);
+    const upload = (timed: boolean) => async () => {
+      const file = local()?.file;
+      return file ? (await this.#ctx.store.readFile(file)).buffer as ArrayBuffer
+        : this.#appliedUpload(logicalId, attachment, timed);
+    };
+    const read = uploaded ? upload(false) : readPart;
+    // An upload is at most this binding's upload limit, so a PDF read takes it whole as well, and
+    // gives up bytes of it that stop arriving from Gmail as it gives up any other attachment's.
+    const open = uploaded
+      ? storedAttachmentOpener(upload(true), attachment.info.size)
+      : openPart ?? storedAttachmentOpener(read, attachment.info.size);
+    const validate = uploaded ? () => {
+      if (!local()) {
         throw new Error("This draft attachment capability became stale after the attachment changed.");
       }
     } : this.#versionValidator(logicalId);
@@ -4598,12 +4798,89 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       await this.#update({}, state => {
         const target = state.attachments.find(part => part.key === attachment.key);
         if (!target) throw new Error("This draft attachment is no longer available.");
-        if (state.source?.kind === "forward" && !target.file) {
+        if (state.source?.kind === "forward" && !isUploadedAttachment(target)) {
           throw new Error("A forward draft's source attachments cannot be removed.");
         }
         return state.attachments.filter(part => part.key !== attachment.key);
       });
     });
+  }
+
+  /**
+   * The parts of Gmail's listing of the draft's current revision that may be an applied upload:
+   * the one under its key first, then the others of its size, those with its filename and type
+   * ahead, and whether the revision is too large to be read whole. None is proof that it is the
+   * upload: the listing's order can differ from the MIME order that keys follow, and a write
+   * whose outcome is not yet recorded, or another mail client's, leaves the keys naming an
+   * earlier revision. A part's bytes are the upload's only once they have the upload's digest.
+   */
+  async #listedUpload(
+      logicalId: string, attachment: GmailDraftAttachmentState, signal?: AbortSignal):
+      Promise<{providerId: string; candidates: GmailAttachmentSnapshot[]; oversized: boolean}> {
+    const gone = (cause?: unknown) => new Error("This draft attachment is no longer available.", {cause});
+    const providerId = this.#ctx.store.getDraft(logicalId)?.providerId;
+    if (!providerId || !attachment.contentDigest) throw gone();
+    // The MIME tree alone: the draft's bodies, which a load of the draft fetches, are no part of this.
+    const full = await this.#ctx.api.getDraftFull(providerId, signal).catch((error: unknown) => {
+      throw error instanceof GmailApiError && error.status === 404 ? gone(error) : error;
+    });
+    const resource = this.#ctx.store.getDraft(logicalId);
+    if (resource?.status !== "active" || resource.providerId !== providerId) throw gone();
+    const rank = (part: GmailAttachmentSnapshot, index: number) =>
+      providerAttachmentIdentity(resource, full.message.id, index).key === attachment.key ? 0
+        : part.info.filename === attachment.info.filename &&
+          part.info.mimeType === attachment.info.mimeType ? 1 : 2;
+    const candidates = enumerateGmailAttachments(full.message.id, full.message.payload)
+      .map((part, index) => ({part, rank: rank(part, index)}))
+      .filter(({part}) => part.info.size === attachment.info.size)
+      .toSorted((a, b) => a.rank - b.rank).map(({part}) => part);
+    return {providerId, candidates,
+      oversized: (full.message.sizeEstimate ?? 0) > MAX_GMAIL_DRAFT_MIME_BYTES};
+  }
+
+  /**
+   * The bytes Gmail holds for an upload whose write applied, all of them checked against the
+   * upload's digest before any is given. Each listed candidate is fetched alone, in turn; only
+   * when none is the upload is it looked for, by that digest, in the draft's MIME, which is not
+   * fetched once FULL reports it too large. For a PDF read, `timed`, each of Gmail's answers is
+   * given up once it stops arriving.
+   */
+  async #appliedUpload(
+      logicalId: string, attachment: GmailDraftAttachmentState, timed = false): Promise<ArrayBuffer> {
+    const {api} = this.#ctx;
+    const answered = <T>(ask: (signal?: AbortSignal) => Promise<T>) => timed ? wholeOrStall(ask) : ask();
+    const {providerId, candidates, oversized} =
+      await answered(signal => this.#listedUpload(logicalId, attachment, signal));
+    for (const listed of candidates) {
+      // Gmail destroys a draft's message when the draft is written, so a part listed just before
+      // a write is gone: the upload is then looked for in the draft as it now is.
+      const content = await (timed ? downloadAttachment(api, listed) : api.getAttachmentContent(listed))
+        .catch((error: unknown) => {
+          if (error instanceof GmailApiError && error.status === 404) return undefined;
+          throw error;
+        });
+      if (content && await digestBytes(new Uint8Array(content)) === attachment.contentDigest) {
+        return content;
+      }
+    }
+    if (oversized) {
+      throw new Error(
+        `This Gmail draft exceeds the ${MAX_GMAIL_DRAFT_MIME_BYTES}-byte safe modification limit.`);
+    }
+    const {message} = await answered(signal => api.getDraft(providerId, signal));
+    assertSafeDraftSize(message);
+    // Parsed for its parts alone: a header another mail client added keeps the draft from being
+    // rewritten, not from being read. A part is the upload only with the upload's digest, so where
+    // the exact parse cannot take the draft's parts apart, a lenient one's parts are tried.
+    const parts = await parseGmailDraftAttachments(message).then(
+      exact => exact.map(part =>
+        Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0))),
+      async () => (await parseMimeMessage(message.raw)).attachments.map(({content}) =>
+        typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)));
+    for (const bytes of parts) {
+      if (await digestBytes(bytes) === attachment.contentDigest) return bytes.buffer as ArrayBuffer;
+    }
+    throw new Error("This draft attachment is no longer available.");
   }
 
   async addAttachment(input: GmailAttachmentInput): Promise<GmailDraftAttachment> {
@@ -4626,6 +4903,18 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       replaceAttachments?: (state: GmailDraftState) => GmailDraftAttachmentState[]): Promise<void> {
     validateDraftPatch(patch);
     const loaded = await loadSimulatedDraft(this.#ctx, this.#logicalId, true);
+    const rehydrated = await rehydrateForward(this.#ctx, loaded);
+    try {
+      await this.#stageUpdate(patch, rehydrated?.loaded ?? loaded, rehydrated, replaceAttachments);
+    } finally {
+      // The staged update names what it keeps; anything else captured for it is let go.
+      for (const file of rehydrated?.files ?? []) this.#ctx.store.releaseFile(file);
+    }
+  }
+
+  async #stageUpdate(
+      patch: GmailDraftPatch, loaded: LoadedGmailDraft, rehydrated: RehydratedForward | undefined,
+      replaceAttachments?: (state: GmailDraftState) => GmailDraftAttachmentState[]): Promise<void> {
     const {state, resource} = loaded;
     const logicalId = resource.logicalId;
     const recipientPatch = {
@@ -4647,10 +4936,12 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
         ? {rfcMessageId: newGmailMessageId()} : {}),
     };
     validateDraftState(after);
-    const sourceSnapshot = state.source?.kind === "forward" && state.source.format === "inline"
-      ? pendingForwardSnapshot(this.#ctx.store, logicalId)
-      : undefined;
-    const expectedBefore = await freshDraftPrecondition(this.#ctx, loaded, sourceSnapshot);
+    const sourceSnapshot = rehydrated?.snapshot ??
+      (state.source?.kind === "forward" && state.source.format === "inline"
+        ? pendingForwardSnapshot(this.#ctx.store, logicalId)
+        : undefined);
+    const expectedBefore = rehydrated?.expectedBefore ??
+      await freshDraftPrecondition(this.#ctx, loaded, sourceSnapshot);
     const descriptionMessage = sourceSnapshot
       ? await inlineForwardMessage(this.#ctx.api, this.#ctx.store, after, sourceSnapshot)
       : replaceAttachments ? this.#ctx.api.buildOutbound(draftSpec(after,
@@ -4724,6 +5015,33 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
 
   async send(): Promise<string> {
     const loaded = await loadSimulatedDraft(this.#ctx, this.#logicalId, true);
+    // An applied forward is sent as its source rebuilds it, which keeps the action to the preface
+    // however long the quoted message is. One its source no longer rebuilds, or that there is no
+    // room to hold the source of, is sent as Gmail holds it, body and all.
+    let refused: ForwardRebuildRefused | ActionFileLimitError | undefined;
+    const rehydrated = await rehydrateForward(this.#ctx, loaded).catch((error: unknown) => {
+      if (!(error instanceof ForwardRebuildRefused || error instanceof ActionFileLimitError)) throw error;
+      refused = error;
+      return undefined;
+    });
+    const {text, html} = loaded.state;
+    if (refused && new TextEncoder().encode(text + (html ?? "")).byteLength > MAX_GMAIL_BODY_BYTES) {
+      // Room for the source is the user's to make, and the refusal says how.
+      if (refused instanceof ActionFileLimitError) throw refused;
+      throw new Error(
+        "This forward is too long to be sent from here as Gmail holds it, and the message it " +
+        "forwards can no longer rebuild it. Send it from Gmail, or forward the message again.",
+        {cause: refused});
+    }
+    try {
+      return await this.#stageSend(rehydrated?.loaded ?? loaded, rehydrated);
+    } finally {
+      // The staged send names what it keeps; anything else captured for it is let go.
+      for (const file of rehydrated?.files ?? []) this.#ctx.store.releaseFile(file);
+    }
+  }
+
+  async #stageSend(loaded: LoadedGmailDraft, rehydrated: RehydratedForward | undefined): Promise<string> {
     const {state, resource} = loaded;
     const logicalId = resource.logicalId;
     const version = resource.version;
@@ -4736,10 +5054,12 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       throw new Error("A Gmail draft must contain a plain-text body before it can be sent.");
     }
     validateDraftState(state);
-    const sourceSnapshot = state.source?.kind === "forward" && state.source.format === "inline"
-      ? pendingForwardSnapshot(this.#ctx.store, logicalId)
-      : undefined;
-    const expectedSnapshot = await freshDraftPrecondition(this.#ctx, loaded, sourceSnapshot);
+    const sourceSnapshot = rehydrated?.snapshot ??
+      (state.source?.kind === "forward" && state.source.format === "inline"
+        ? pendingForwardSnapshot(this.#ctx.store, logicalId)
+        : undefined);
+    const expectedSnapshot = rehydrated?.expectedBefore ??
+      await freshDraftPrecondition(this.#ctx, loaded, sourceSnapshot);
     // A send action always owns a fresh identity. Imported drafts can reuse a Message-ID from an
     // already-delivered message, which would make ambiguous-send reconciliation unsafe.
     const messageId = newGmailMessageId();
@@ -5593,7 +5913,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
           resource.status = "deleted";
           resource.version++;
           store.putDraft(resource);
-          store.clearDraftForwardSnapshot(action.draftId);
+          store.clearDraftForward(action.draftId);
           store.clearApplying(actionId);
           break;
         }
@@ -5619,7 +5939,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         resource.status = "deleted";
         resource.version++;
         store.putDraft(resource);
-        store.clearDraftForwardSnapshot(action.draftId);
+        store.clearDraftForward(action.draftId);
         break;
       }
       case "draftSend": {
@@ -5693,7 +6013,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         resource.status = "sent";
         resource.version++;
         store.putDraft(resource);
-        store.clearDraftForwardSnapshot(action.draftId);
+        store.clearDraftForward(action.draftId);
         break;
       }
       case "labelCreate": {
@@ -5810,7 +6130,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         resource.version++;
         store.putDraft(resource);
         if (resource.status === "rejected" || receipt?.missing) {
-          store.clearDraftForwardSnapshot(action.draft.logicalId);
+          store.clearDraftForward(action.draft.logicalId);
         }
       }
     } else if (action.type === "draftUpdate" || action.type === "draftDelete" ||
@@ -5823,7 +6143,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
       }
       // Gmail may hold the update, so the retained forward body may no longer be the draft's;
       // reads fall back to Gmail's own.
-      if (action.type === "draftUpdate" && uncertain) store.clearDraftForwardSnapshot(action.draftId);
+      if (action.type === "draftUpdate" && uncertain) store.clearDraftForward(action.draftId);
     } else if (action.type === "labelCreate") {
       const resource = store.getLabel(action.label.logicalId);
       if (resource) {
