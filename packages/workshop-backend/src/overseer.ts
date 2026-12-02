@@ -15842,11 +15842,18 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         () => retryOnDoReset(() => this.#owner.whoami(), this.impl.logger));
   }
 
-  async discloseOwnerPrivateData(): Promise<void> {
+  async discloseOwnerPrivateData(chatIds: number[]): Promise<void> {
     if (!this.isOwner) {
       throw new Error("Only the workspace's owner can share the data that is private to them.");
     }
-    let {ownerPrivateData} = this.impl.storage;
+    let {ownerPrivateData, chatMeta} = this.impl.storage;
+    // Only a chat people have is ever marked (see ownerPrivateRefusal).
+    let shown = new Set(chatIds);
+    if ([...chatMeta.byListing.get("chats")]
+        .some(meta => meta.holdsOwnerPrivateData && !shown.has(meta.id))) {
+      throw new Error(
+          "Another chat was given your private data. Check the list of chats, then share it again.");
+    }
     if (ownerPrivateData.get() === "held") ownerPrivateData.put("disclosed");
   }
 
@@ -16191,7 +16198,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   }
   async newShareLinkKey(_linkId: string): Promise<{ key: string }> { this.#deny(); }
   async listShareLinks(): Promise<ShareLinkInfo[]> { this.#deny(); }
-  async discloseOwnerPrivateData(): Promise<void> { this.#deny(); }
+  async discloseOwnerPrivateData(_chatIds: number[]): Promise<void> { this.#deny(); }
   async updateShareLink(_linkId: string, _note?: string): Promise<void> { this.#deny(); }
   async revokeShareLink(_linkId: string, _keepUsers: string[] | "everyone")
       : Promise<AffectedCollaborator[]> {

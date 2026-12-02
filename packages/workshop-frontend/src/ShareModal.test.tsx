@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { RpcPromise, type RpcStub } from 'capnweb'
 import type {
   AiChatAuthorInfo,
+  AiChatMetadata,
   AuthenticatedApi,
   CollaboratorAccess,
   CollaboratorGrant,
@@ -2095,19 +2096,24 @@ describe('ShareModal', () => {
   // "build" member would read: the owner agrees to share it before any such grant is made.
   describe('a workspace that holds the owner’s private data', () => {
     const HELD = { ...METADATA, ownerPrivateData: 'held' } as WorkspaceMetadata
-    const chat = (id: number, title: string, holdsOwnerPrivateData?: true) =>
+    const chat = (id: number, title: string, holdsOwnerPrivateData?: true): AiChatMetadata =>
       ({ id, title, started: CREATED, lastActive: CREATED, holdsOwnerPrivateData })
     const disclosure = (rendered: HTMLElement) =>
       rendered.querySelector<HTMLElement>('[role="group"][aria-label="Share your private data"]')
     const useNotice = (rendered: HTMLElement) =>
       rendered.querySelector('[role="note"][aria-label="Private data in this workspace"]')
+    const agree = (rendered: HTMLElement) => {
+      const asked = disclosure(rendered)
+      if (!asked) throw new Error('The dialog is not asking about private data.')
+      return button(asked, 'Share it and continue')
+    }
 
     // The calls a grant makes, in the order the server saw them.
     function recordingOverseer(overrides: OverseerOverrides = {}) {
       const calls: string[] = []
       const overseer = fakeOverseer({
         listChats: async () => [chat(2, 'Trip budget', true), chat(1, 'Packing')],
-        discloseOwnerPrivateData: async () => { calls.push('disclose') },
+        discloseOwnerPrivateData: async chatIds => { calls.push(`disclose ${chatIds.join(',')}`) },
         addCollaborator: async (userId, grant) => {
           calls.push(`add ${userId}`)
           return profileFor(userId, grant, 'Ada')
@@ -2121,19 +2127,38 @@ describe('ShareModal', () => {
       return { overseer, calls }
     }
 
-    it('asks the owner before inviting, naming the chats that hold it, then shares and invites', async () => {
+    async function stage(rendered: HTMLElement, username: string) {
+      await typeDirectorySearch(rendered, username)
+      const option = rendered.querySelector<HTMLButtonElement>('[role="option"]')
+      if (!option) throw new Error('Expected a directory search result.')
+      await click(option)
+    }
+
+    it('asks the owner before inviting, naming the person and the chats that hold it, then shares those chats and invites', async () => {
       const { overseer, calls } = recordingOverseer()
       const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
       expect(disclosure(rendered)).toBeNull()
 
       await invite(rendered, 'ada')
       expect(calls).toEqual([])
+      expect(disclosure(rendered)?.textContent).toContain('Ada')
       expect(disclosure(rendered)?.textContent).toContain('Trip budget')
       expect(disclosure(rendered)?.textContent).not.toContain('Packing')
 
-      await click(button(disclosure(rendered)!, 'Share it and continue'))
-      expect(calls).toEqual(['disclose', 'add ada@example.com'])
+      await click(agree(rendered))
+      expect(calls).toEqual(['disclose 2', 'add ada@example.com'])
       expect(disclosure(rendered)).toBeNull()
+    })
+
+    it('asks about a name still in the field, and invites that person', async () => {
+      const { overseer, calls } = recordingOverseer()
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+
+      await typeDirectorySearch(rendered, 'ada')
+      await click(button(rendered, 'Invite'))
+      expect(disclosure(rendered)?.textContent).toContain('Ada')
+      await click(agree(rendered))
+      expect(calls).toEqual(['disclose 2', 'add ada@example.com'])
     })
 
     it('asks before creating a link too, and makes nothing when the owner declines', async () => {
@@ -2142,13 +2167,25 @@ describe('ShareModal', () => {
 
       await createLink(rendered)
       expect(calls).toEqual([])
+      expect(disclosure(rendered)?.textContent).toMatch(/\blink\b/)
       await click(button(disclosure(rendered)!, 'Cancel'))
       expect(disclosure(rendered)).toBeNull()
       expect(calls).toEqual([])
 
       await click(button(rendered, 'Create link'))
-      await click(button(disclosure(rendered)!, 'Share it and continue'))
-      expect(calls).toEqual(['disclose', 'link'])
+      await click(agree(rendered))
+      expect(calls).toEqual(['disclose 2', 'link'])
+    })
+
+    it('asks before turning on the owner’s own link, then shares and creates it', async () => {
+      const { overseer, calls } = recordingOverseer()
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+
+      await chooseLinkAccess(rendered, 'Can join')
+      expect(calls).toEqual([])
+      expect(disclosure(rendered)?.textContent).toMatch(/\blink\b/)
+      await click(agree(rendered))
+      expect(calls).toEqual(['disclose 2', 'link'])
     })
 
     it('asks nothing once the owner has shared it', async () => {
@@ -2160,18 +2197,132 @@ describe('ShareModal', () => {
       expect(calls).toEqual(['add ada@example.com'])
     })
 
-    it('makes no grant when the server refuses the disclosure, and says why', async () => {
+    it('lets the owner agree only once the chats are listed', async () => {
+      const listed = deferred<AiChatMetadata[]>()
+      const { overseer, calls } = recordingOverseer({ listChats: () => listed.promise })
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+
+      await invite(rendered, 'ada')
+      expect(agree(rendered).disabled).toBe(true)
+
+      await act(async () => { listed.resolve([chat(2, 'Trip budget', true)]) })
+      expect(disclosure(rendered)?.textContent).toContain('Trip budget')
+      await click(agree(rendered))
+      expect(calls).toEqual(['disclose 2', 'add ada@example.com'])
+    })
+
+    it('does not let the owner agree to chats it could not list, and lists them when asked again', async () => {
+      let attempts = 0
       const { overseer, calls } = recordingOverseer({
-        discloseOwnerPrivateData: async () => { throw new Error('Refused by the server.') },
+        listChats: async () => {
+          if (attempts++ === 0) throw new Error('The connection was lost.')
+          return [chat(2, 'Trip budget', true)]
+        },
+      })
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+
+      await invite(rendered, 'ada')
+      expect(agree(rendered).disabled).toBe(true)
+      await click(button(disclosure(rendered)!, 'Cancel'))
+      expect(calls).toEqual([])
+
+      await click(button(rendered, 'Invite'))
+      expect(disclosure(rendered)?.textContent).toContain('Trip budget')
+      expect(agree(rendered).disabled).toBe(false)
+      consoleError.mockRestore()
+    })
+
+    it('makes no grant when the server refuses the disclosure, says why, and lists the chats again', async () => {
+      // Another chat is given the data after the owner was shown the list.
+      const chats = [chat(2, 'Trip budget', true)]
+      const { overseer, calls } = recordingOverseer({
+        listChats: async () => [...chats],
+        discloseOwnerPrivateData: async chatIds => {
+          if (chats.length === 1) {
+            chats.unshift(chat(3, 'Receipts', true))
+            throw new Error('Refused by the server.')
+          }
+          calls.push(`disclose ${chatIds.join(',')}`)
+        },
       })
       const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
 
       await invite(rendered, 'ada')
-      await click(button(disclosure(rendered)!, 'Share it and continue'))
+      await click(agree(rendered))
       expect(calls).toEqual([])
-      expect(toastAdd).toHaveBeenCalledWith({ title: 'Refused by the server.', variant: 'error' })
-      // Still asking, so the owner can try again.
+      // Still asking, about the chats as they are now.
+      expect(disclosure(rendered)?.textContent).toContain('Refused by the server.')
+      expect(disclosure(rendered)?.textContent).toContain('Receipts')
+
+      await click(agree(rendered))
+      expect(calls).toEqual(['disclose 3,2', 'add ada@example.com'])
+    })
+
+    it('stops asking when a person it named is removed, and invites only who it names next', async () => {
+      const { overseer, calls } = recordingOverseer()
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+
+      await stage(rendered, 'ada')
+      await stage(rendered, 'bob')
+      await click(button(rendered, 'Invite 2 people'))
       expect(disclosure(rendered)).not.toBeNull()
+      await click(button(rendered, 'Remove bob (bob@example.com)'))
+      expect(disclosure(rendered)).toBeNull()
+
+      await pressKey(peopleInput(rendered), 'Enter')
+      expect(disclosure(rendered)?.textContent).toContain('Ada')
+      expect(disclosure(rendered)?.textContent).not.toContain('bob@example.com')
+      await click(agree(rendered))
+      expect(calls).toEqual(['disclose 2', 'add ada@example.com'])
+    })
+
+    it('makes no grant when a person it named is removed while the disclosure is sent', async () => {
+      const sent = deferred<void>()
+      const { overseer, calls } = recordingOverseer({ discloseOwnerPrivateData: () => sent.promise })
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+
+      await invite(rendered, 'ada')
+      await click(agree(rendered))
+      await click(button(rendered, 'Remove Ada (ada@example.com)'))
+      await act(async () => { sent.resolve() })
+      expect(calls).toEqual([])
+    })
+
+    it('stops asking about a link when the link is renamed or its composer is closed', async () => {
+      const { overseer, calls } = recordingOverseer()
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+      const linkName = () => {
+        const field = rendered.querySelector<HTMLInputElement>('input[aria-label="Share link name (optional)"]')
+        if (!field) throw new Error('The link composer is closed.')
+        return field
+      }
+
+      await createLink(rendered)
+      await typeInto(linkName(), 'Team link')
+      expect(disclosure(rendered)).toBeNull()
+
+      await click(button(rendered, 'Create link'))
+      expect(disclosure(rendered)).not.toBeNull()
+      await click(button(rendered, 'Cancel creating link'))
+      expect(disclosure(rendered)).toBeNull()
+      expect(calls).toEqual([])
+    })
+
+    it.each<[string, (rendered: HTMLElement) => Promise<void>]>([
+      ['an invite', rendered => invite(rendered, 'ada')],
+      ['the owner’s own link', rendered => chooseLinkAccess(rendered, 'Can join')],
+      ['a custom link', createLink],
+    ])('stops asking about %s when the dialog closes', async (_grant, ask) => {
+      const { overseer, calls } = recordingOverseer()
+      const rendered = await render(overseer, fakeAuthenticatedApi(), HELD)
+
+      await ask(rendered)
+      expect(disclosure(rendered)).not.toBeNull()
+      await setOpen(false)
+      await setOpen(true)
+      expect(disclosure(rendered)).toBeNull()
+      expect(calls).toEqual([])
     })
 
     it('shares a gadget without asking, with a notice about what a gadget can hold', async () => {

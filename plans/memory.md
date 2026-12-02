@@ -142,18 +142,24 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 ### Sharing (`sharing.ts`, `overseer.ts`, `api.ts`, `ShareModal.tsx`)
 
 - Storage: `ownerPrivateData: singleton<"held" | "disclosed" | undefined>`.
-- `held` is set by a marked chat. `Overseer.discloseOwnerPrivateData()` (owner only) moves `held`
-  to `disclosed`. A later mark moves it back to `held`; that needs an unshared workspace, so no
-  `build` collaborator exists then.
+- `held` is set by a marked chat. `Overseer.discloseOwnerPrivateData(chatIds)` (owner only)
+  moves `held` to `disclosed`. It takes the marked chats the owner was shown, and refuses if a
+  marked chat is not among them: `held` does not say which chats it covers, and a chat can be
+  marked after the owner was shown the list. A later mark moves the state back to `held`; that
+  needs an unshared workspace, so no `build` collaborator exists then.
 - `SharingManager` takes a second hook beside `ownerInvitesOnly`. `addCollaborator` and
   `createShareLink` check it right before their writes. Redeeming a link and copying one need no
   check: the state becomes `held` only while no link is live, and no link that gives `build` is
   created until the owner discloses.
 - `WorkspaceMetadata.ownerPrivateData` carries the state, from both `getMetadata` and
   `subscribeToMetadata`. `AiChatMetadata.holdsOwnerPrivateData` reaches clients as stored.
-- `ShareModal`: when the state is `held` and the grant is `build`, the dialog names the marked
-  chats, says the activity log's Memory actions are included, and asks the owner to disclose.
-  It then makes the grant. For a `use` grant it shows the notice of decision 5.
+- `ShareModal`: when the state is `held` and the grant is `build`, the dialog holds the grant
+  behind a confirmation. The confirmation names the grant (the people invited, or that it is a
+  link), lists the marked chats, and says the activity log's Memory actions are included. The
+  owner cannot agree until the chats are listed. The dialog sends the chats it listed, and then
+  makes the grant. On a refusal it lists the chats again and keeps asking. The held grant is
+  dropped when the people or the link it names change, and when the dialog closes. For a `use`
+  grant the dialog shows the notice of decision 5.
 
 ### Approval (`auto-approval.ts`, `overseer.ts`, `user.ts`, `admin-config.ts`)
 

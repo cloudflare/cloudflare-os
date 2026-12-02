@@ -121,7 +121,7 @@ it("a fact saved in one workspace loads into the owner's chat in another, and no
       .then(() => true, () => false);
   expect(await granted()).toBe(false);
   expect(await second.listCollaborators()).toEqual([]);
-  await second.discloseOwnerPrivateData();
+  await second.discloseOwnerPrivateData([recalling]);
   expect(await granted()).toBe(true);
   expect(await second.listCollaborators()).toHaveLength(1);
   expect(await second.getMetadata()).toMatchObject({ ownerPrivateData: "disclosed" });
