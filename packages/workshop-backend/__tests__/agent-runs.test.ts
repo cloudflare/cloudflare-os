@@ -89,6 +89,11 @@ describe("agent runs", () => {
     // A hook firing into a gadget wakes its code as kept, whose bindings call as the gadget.
     let fromGadget = await spawn(impl, spawnerId, { from: "gadget", gadgetId: 100 }, "Woken");
     expect(fromGadget).toMatchObject({ spawnerId, spawnedByGadgetId: 100 });
+
+    // The spawner's own session, as a connection's UI opens one, calls as a gadget and is none.
+    let fromItself = await spawn(impl, spawnerId, { from: "gadget", gadgetId: spawnerId }, "Its own");
+    expect(fromItself).toMatchObject({ spawnerId });
+    expect(fromItself).not.toHaveProperty("spawnedByGadgetId");
   }));
 
   it("are their spawner's, and each spawner is listed with every gadget bound to it",

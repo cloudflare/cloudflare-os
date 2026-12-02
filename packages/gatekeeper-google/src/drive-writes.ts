@@ -14,9 +14,8 @@ import {
 } from "@gadgets/gatekeeper-kit/actions";
 import type { Logger } from "@gadgets/observability/logger";
 import {
-  DriveApiDisabledError, DriveApiRequestError, driveWriteFailure, isInsufficientScope,
-  type DriveWriteFailure,
-  type DriveApi, type DriveScopeNode,
+  APPROVAL_READ_MAX_MS, DriveApiDisabledError, DriveApiRequestError, driveWriteFailure,
+  isInsufficientScope, type DriveWriteFailure, type DriveApi, type DriveScopeNode,
 } from "./drive-api";
 import { docsLacksScope, type GoogleDocsApi } from "./docs-api";
 import { isDirectChild, readFolderLocation } from "./drive-folder-scope";
@@ -278,30 +277,44 @@ export type DriveWriteQueue<M extends Record<string, unknown>> = {
    * which has no approval's half-made change to keep out of what it reads.
    */
   queued(): readonly JournalEntry<TaggedAction<M>>[];
+  /**
+   * The file native copy `actionId` made, once an approval has made it, read where the copy
+   * recorded it: what `pending:<n>` names from then on.
+   */
+  madeCopy(actionId: number): string | undefined;
+  /**
+   * Whether an approval has sent write `actionId`, or begun to, without settling it: its attempt
+   * marker is kept until it does, so a copy that still waits may have been made.
+   */
+  attempted(actionId: number): boolean;
 };
 
-/** The scope nodes of `fileIds`, with the name of `nameOf` among them when one is named. */
+/** How scope nodes are read: with the name of `nameOf`, and given up on when `signal` aborts. */
+type ScopeNodeReads = { nameOf?: string; signal?: AbortSignal };
+
+/** The scope nodes of `fileIds`, read as `reads` says; asked with no options when none is set. */
 function readScopeNodes(
-  host: Pick<DriveWritesHost, "api">, fileIds: readonly string[], nameOf: string | undefined,
+  host: Pick<DriveWritesHost, "api">, fileIds: readonly string[], reads: ScopeNodeReads,
 ): Promise<(DriveScopeNode | undefined)[]> {
-  return nameOf === undefined
-    ? host.api.getScopeNodes(fileIds) : host.api.getScopeNodes(fileIds, { nameOf });
+  return reads.nameOf === undefined && reads.signal === undefined
+    ? host.api.getScopeNodes(fileIds) : host.api.getScopeNodes(fileIds, reads);
 }
 
 /**
  * A folder binding's saved path as it stands now, with the nodes of `extraIds` read in the same
- * batch, and the name of `nameOf` with them. `undefined` unless the binding is a folder's, the
- * path starts at its bound root and every saved link still holds.
+ * batch, read as `options` says: with the name of `nameOf` among them, and given up on when
+ * `signal` aborts. `undefined` unless the binding is a folder's, the path starts at its bound root
+ * and every saved link still holds.
  */
 export async function provePath(
   host: Pick<DriveWritesHost, "api" | "scope">, folderIds: readonly string[] | undefined,
-  extraIds: readonly string[], nameOf?: string,
+  extraIds: readonly string[], options: ScopeNodeReads = {},
 ): Promise<{ path: DriveScopeNode[]; extras: (DriveScopeNode | undefined)[] } | undefined> {
   let scope = host.scope();
   if (scope.kind !== "folder" || !folderIds?.length || folderIds[0] !== scope.folderId) {
     return undefined;
   }
-  let nodes = await readScopeNodes(host, [...folderIds, ...extraIds], nameOf);
+  let nodes = await readScopeNodes(host, [...folderIds, ...extraIds], options);
   if (nodes.length !== folderIds.length + extraIds.length) return undefined;
   let extras = nodes.splice(folderIds.length);
   // Handed the nodes already read, the location check can only refuse.
@@ -325,13 +338,13 @@ export async function proveTarget(
     // Only a folder binding is positioned at a folder that can be its own target.
     if (payload.self) return undefined;
     if (scope.kind === "file" && payload.fileId !== scope.fileId) return undefined;
-    return (await readScopeNodes(host, [payload.fileId], nameOf))[0];
+    return (await readScopeNodes(host, [payload.fileId], { nameOf }))[0];
   }
   if (payload.self) {
     if (payload.folderIds?.at(-1) !== payload.fileId) return undefined;
-    return (await provePath(host, payload.folderIds, [], nameOf))?.path.at(-1);
+    return (await provePath(host, payload.folderIds, [], { nameOf }))?.path.at(-1);
   }
-  let proved = await provePath(host, payload.folderIds, [payload.fileId], nameOf);
+  let proved = await provePath(host, payload.folderIds, [payload.fileId], { nameOf });
   let file = proved?.extras[0];
   let parent = proved?.path.at(-1);
   return file && parent && isDirectChild(file, parent) ? file : undefined;
@@ -438,6 +451,21 @@ const RATE_LIMITED =
   "Google Drive is limiting requests from this account. Approve it again in a minute.";
 
 /**
+ * What `read` reads of Drive for an approval, given a signal that aborts after
+ * {@link APPROVAL_READ_MAX_MS}, since the approval holds the binding's decisions while it waits;
+ * once that signal has cut `read` short, what `late` makes of its error.
+ */
+export async function readForApproval<T>(
+  read: (signal: AbortSignal) => Promise<T>, late: (error: unknown) => T,
+): Promise<T> {
+  let deadline = AbortSignal.timeout(APPROVAL_READ_MAX_MS);
+  return read(deadline).catch((error: unknown) => {
+    if (deadline.aborted) return late(error);
+    throw error;
+  });
+}
+
+/**
  * Makes one approved write, looking first for what an earlier send of it may have made.
  *
  * A marker is written before the send and is never dropped here for a send that worked, that a
@@ -446,9 +474,8 @@ const RATE_LIMITED =
  * fails for good with nothing changed: at a check, by Google's refusal, or when the last send its
  * limit allows is also found to have made nothing. The marker of a send a look proves empty stays
  * until the next send's replaces it, which is what counts the sends. A write that cannot be
- * repeated loses its marker on a rate limit, on a missing scope and on a 401 (which only a Docs
- * send gives such a write), when no send of it is in doubt. A write that can be repeated keeps it
- * through all three, so that its next
+ * repeated loses its marker on a rate limit, on a missing scope and on a 401, when no send of it
+ * is in doubt. A write that can be repeated keeps it through all three, so that its next
  * approval looks first: a change such a send made all the same is then found and bound, where an
  * approval with no marker would take it for someone else's.
  * @returns What the send made, or what a look found an earlier send had made.

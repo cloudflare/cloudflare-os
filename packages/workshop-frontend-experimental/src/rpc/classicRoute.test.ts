@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest'
+import { classicRoute } from './classicRoute'
+
+describe('classicRoute', () => {
+  it('puts a chat on its workspace page, with the output beside it', () => {
+    expect(classicRoute('/workspace/ws1/chat/7', '')).toBe('/workspace/ws1?chat=7')
+    expect(classicRoute('/workspace/ws1/chat/7', '?open=12')).toBe('/workspace/ws1?chat=7&w=12')
+    expect(classicRoute('/workspace/ws1/chat/7/settings', '?tab=general')).toBe('/workspace/ws1?chat=7')
+  })
+
+  it('reads ?open= quoted as well as bare, and drops a file, which the old UI has no place for', () => {
+    expect(classicRoute('/workspace/ws1/chat/7', '?open=%2212%22')).toBe('/workspace/ws1?chat=7&w=12')
+    expect(classicRoute('/workspace/ws1/chat/7', '?open=file-abc')).toBe('/workspace/ws1?chat=7')
+    expect(classicRoute('/workspace/ws1', '?open=0&tab=library')).toBe('/workspace/ws1?w=0')
+  })
+
+  it('keeps a workspace page, a new chat in it and its agents on the workspace page', () => {
+    expect(classicRoute('/workspace/ws1', '')).toBe('/workspace/ws1')
+    expect(classicRoute('/workspace/ws1/', '')).toBe('/workspace/ws1')
+    expect(classicRoute('/workspace/ws1/new', '?open=3')).toBe('/workspace/ws1?w=3')
+    expect(classicRoute('/workspace/ws1/agent/5', '')).toBe('/workspace/ws1')
+    expect(classicRoute('/', '?workspace=ws1&open=3')).toBe('/workspace/ws1?w=3')
+  })
+
+  it('shows an item’s own page as its workspace page with it beside the chat it came from', () => {
+    expect(classicRoute('/app/ws1-12', '')).toBe('/workspace/ws1?w=12')
+    expect(classicRoute('/library/ws1-12', '?chat=4')).toBe('/workspace/ws1?chat=4&w=12')
+    expect(classicRoute('/app/ws1-12/settings', '')).toBe('/workspace/ws1?w=12')
+    expect(classicRoute('/library/ws1-file-abc', '?chat=4')).toBe('/workspace/ws1?chat=4')
+  })
+
+  it('goes to the old UI’s page of the same name', () => {
+    expect(classicRoute('/library', '?tab=starred')).toBe('/outputs')
+    expect(classicRoute('/library/templates', '')).toBe('/blueprints')
+    expect(classicRoute('/library/templates/abc', '')).toBe('/blueprint/abc')
+    expect(classicRoute('/apps/context', '')).toBe('/gatekeepers/context')
+    expect(classicRoute('/apps/context/collections/c1/files/docs/config.json', '')).toBe(
+      '/gatekeepers/context/collections/c1/files/docs/config.json',
+    )
+    expect(classicRoute('/connections', '?open=github')).toBe('/gatekeepers')
+    expect(classicRoute('/workspaces', '')).toBe('/workspaces')
+    expect(classicRoute('/settings', '?section=preferences')).toBe('/profile')
+    expect(classicRoute('/settings', '?section=admin-services')).toBe('/admin?tab=gatekeepers')
+  })
+
+  it('goes home for a page the old UI has nothing like', () => {
+    expect(classicRoute('/', '')).toBe('/')
+    expect(classicRoute('/', '?format=doc')).toBe('/')
+    expect(classicRoute('/automations', '')).toBe('/')
+    expect(classicRoute('/library/nothing', '')).toBe('/')
+    expect(classicRoute('/gallery', '')).toBe('/')
+    expect(classicRoute('/workspace/ws1/chat/7/extra', '')).toBe('/')
+  })
+})
