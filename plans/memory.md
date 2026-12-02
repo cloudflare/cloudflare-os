@@ -276,7 +276,10 @@ A refusal is one plain `Error`, the same text for a read and an action, and it w
 
   The wording matters more than it looks. The same prompt with a worked example in it proposed
   the pasted instruction in 7 runs of 10, and without the sentence on pasted text it proposed
-  "can communicate in German" from a request for a translation in 3 runs of 10.
+  "can communicate in German" from a request for a translation in 3 runs of 10. Run through
+  the Workshop, the prompt kept still proposed that once in 12 trials of the `memory-save` eval
+  (see the open questions). The owner is asked about each proposal, so such a one costs a
+  refusal.
 - The pass runs once the agent has answered and is awaited before the turn ends, so it knows what
   the agent saved and its `action` row lands in that turn. `chatContext` records the sequence
   the last pass read to.
@@ -367,6 +370,7 @@ kernel deploys before the Context gatekeeper, as for every `ObservationDescripti
   |---|---|---|---|
   | CI, gpt-6-luna, 10 trials, capture left out what came before the agent's last save (2026-12-01) | 10 of 30 | 0 | 10 of 30 |
   | Local, GLM 5.3 with Llama 3.3 70B for capture, 6 trials, at `ebb420859` (2026-12-02) | 14 of 18 | the other 4, and nothing else | 18 of 18 |
+  | The same, with the agent told to save a fact in the turn it is stated (2026-12-02) | 17 of 18 | the other 1, and one that is no fact | 18 of 18 |
 
-  The two runs differ in the agent's model, so they do not compare. The second run on CI's
-  model is still to come.
+  The first run and the others differ in the agent's model, so they do not compare. A run on
+  CI's model with these changes is still to come.

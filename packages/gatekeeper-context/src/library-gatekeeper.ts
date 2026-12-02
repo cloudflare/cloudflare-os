@@ -84,10 +84,14 @@ const REMEMBER_COMMAND: SlashCommandDescriptor = {
   resourceLabel: "Memory",
 };
 
-// AgentMemory.instructions: shown to the agent above the entries.
+// AgentMemory.instructions: shown to the agent above the entries. The second sentence is there
+// because gpt-6-luna saved a fact only when asked to keep it in mind: of three facts, each
+// stated inside a request for other work, it saved that one in 10 trials of 10 and the other two
+// in none (CI's `memory-save` eval, 2026-12-01).
 const MEMORY_INSTRUCTIONS =
   "Call remember(key, text) on this binding to save a lasting fact about the person or a " +
-  "standing preference they stated; saving under an existing key corrects that entry. Call " +
+  "standing preference they stated. Save it in the turn they state it, also when their message " +
+  "asks for something else. Saving under an existing key corrects that entry. Call " +
   "forget(keys) to remove entries that are wrong or no longer true.";
 
 // Agent-facing API returned by describeBinding(). Keep these shapes in sync with context-types.ts.
