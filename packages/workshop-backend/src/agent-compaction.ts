@@ -345,7 +345,8 @@ export function earlierMessageFiles(
     } else {
       continue;
     }
-    let text = parts.filter(part => part !== "").join("\n\n");
+    // A NUL would make the file binary, which grep skips and readFile refuses to show.
+    let text = parts.filter(part => part !== "").join("\n\n").replaceAll("\0", "\\0");
     if (text !== "") {
       files.set(`${String(message.sequence).padStart(8, "0")}-${role}.md`, `${text}\n`);
     }

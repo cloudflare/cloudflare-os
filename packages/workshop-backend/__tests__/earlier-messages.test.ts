@@ -257,7 +257,8 @@ describe("earlier message files", () => {
       {toolCallId: "b", toolName: "editFile",
        input: {workpiece: "NOTES", filename: "name.txt", textToReplace: "SECRET-OLD",
                replacement: "SECRET-NEW"}},
-      {toolCallId: "c", toolName: "executeCode", input: {code: "return 1 +\n  1;"}, output: "2"},
+      {toolCallId: "c", toolName: "executeCode", input: {code: "return 1 +\n  1;"},
+       output: "2\0two"},
       {toolCallId: "d", toolName: "grep", input: {workpiece: "NOTES", pattern: "x"},
        error: "no such file"},
     ]),
@@ -274,12 +275,13 @@ describe("earlier message files", () => {
 
   it("keeps what was said, each tool call and its stored result, and none of the code", () => {
     let text = [...earlierMessageFiles(rows, 3).values()].join("");
-    for (let kept of ["Call me Ishmael.", "Writing it down.", "name.txt", "return 1 +\n  1;", "2",
-                      "no such file"]) {
+    for (let kept of ["Call me Ishmael.", "Writing it down.", "name.txt", "return 1 +\n  1;",
+                      "2\\0two", "no such file"]) {
       expect(text).toContain(kept);
     }
+    // A NUL would make the file binary, which grep skips.
     for (let left of ["SECRET-FILE-BODY", "SECRET-OLD", "SECRET-NEW", "CHANGE-PAYLOAD",
-                      "After the boundary."]) {
+                      "After the boundary.", "\0"]) {
       expect(text).not.toContain(left);
     }
   });
