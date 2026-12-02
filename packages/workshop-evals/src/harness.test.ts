@@ -130,7 +130,7 @@ it("does not accept changes after a failed verification", async () => {
 });
 
 it("lists why the Workshop could not compact among the run's errors, each reason once", async () => {
-  const reason = "{ event: 'agent.compaction.failed', error: 'Error: no summary' }";
+  const reason = "agent.compaction.failed (HTTP 400)";
   vi.mocked(fakes.target.compactionFailures).mockReturnValueOnce([reason, reason]);
   const task: EvalTask = {
     id: "compaction-failed",

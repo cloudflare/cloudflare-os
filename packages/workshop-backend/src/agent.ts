@@ -4985,7 +4985,8 @@ async function runAgentPass(
         if (compactionTurn) throw error;
         if (attachmentsFitFrom !== undefined) throw inlineLimitsError(error);
         logger.warn("compaction failed; running the turn without it", {
-          event: "agent.compaction.failed", chatId, error,
+          event: "agent.compaction.failed", chatId,
+          statusCode: error instanceof AgentTurnError ? error.statusCode : undefined, error,
         });
       } finally {
         emitStreamEvent({type: "compacted"});

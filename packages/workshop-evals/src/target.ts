@@ -63,13 +63,18 @@ const GATEWAY_ROUTES: Readonly<Partial<Record<AiModelProvider, string>>> = {
 // messages it summarized as files.
 const COMPACTION_FAILURE_EVENTS =
     ["agent.compaction.failed", "agent.compaction.earlier.messages.failed"];
+// The two things agent.ts itself says of a compaction that got no summary. Any other error's
+// text can be a provider's response body, which a trial's uploaded result must not hold.
+const WORKSHOP_REASON =
+    /Compaction produced (?:no summary \(stop reason \w+\)|an empty summary)\./;
 
 export type LocalEvalTarget = AsyncDisposable & {
   session: WorkshopAgentSession;
   /**
-   * What the Workshop logged each time a compaction in the session's workspace failed, or could
-   * not keep the messages it summarized as files. The chat records neither, so the log alone
-   * says why.
+   * Each time the Workshop logged that a compaction in the session's workspace failed, or could
+   * not keep the messages it summarized as files: the event, with the HTTP status of a refused
+   * request or what the Workshop itself said of the failure. The chat records neither, so the
+   * log alone says why. The error's own text is left out (see WORKSHOP_REASON).
    */
   compactionFailures(): string[];
 };
@@ -313,9 +318,14 @@ export async function openLocalEvalTarget(
     session,
     // Trials of one model share a Workshop and its log. A line names its workspace and its
     // event, each in quotes, as the Workshop's logger prints them.
-    compactionFailures: () => workshop.server.getLogs().flatMap(({ message }) =>
-      message.includes(`'${session.workspaceId}'`) &&
-        COMPACTION_FAILURE_EVENTS.some(event => message.includes(`'${event}'`)) ? [message] : []),
+    compactionFailures: () => workshop.server.getLogs().flatMap(({ message }) => {
+      const event = COMPACTION_FAILURE_EVENTS.find(name => message.includes(`'${name}'`));
+      if (event === undefined || !message.includes(`'${session.workspaceId}'`)) return [];
+      const status = /\bstatusCode: (\d{3})\b/.exec(message)?.[1];
+      const reason = WORKSHOP_REASON.exec(message)?.[0];
+      return [reason !== undefined ? `${event}: ${reason}`
+        : status !== undefined ? `${event} (HTTP ${status})` : event];
+    }),
     [Symbol.asyncDispose]: () => session.close(),
   };
 }
