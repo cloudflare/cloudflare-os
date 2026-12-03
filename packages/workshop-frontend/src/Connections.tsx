@@ -54,9 +54,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const [editingBinding, setEditingBinding] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
   const [isNewConnectionModalVisible, setIsNewConnectionModalVisible] = useState(false)
-  const [deleteTarget, setDeleteTarget] = useState<{
-    name: string; resourceTitle: string; target: WorkpieceId
-  } | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{ name: string; resourceTitle: string } | null>(null)
   const [deleteHookTarget, setDeleteHookTarget] = useState<{ id: number; title: string } | null>(null)
   const [togglingHooks, setTogglingHooks] = useState<Set<number>>(new Set())
   const [annotationTarget, setAnnotationTarget] = useState<GadgetBindingInfo | null>(null)
@@ -184,9 +182,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         targetTitle: `${gadgetInfo.title} (this gadget)`,
         name: 'GADGET',
       },
-      // Never the admin connection, which an agent spawner can't be given (the Overseer refuses one).
-      ...bindings.filter((b) => b.kind !== 'admin')
-        .map((b) => ({ target: b.target, targetTitle: b.resourceTitle, name: b.name })),
+      ...bindings.map((b) => ({ target: b.target, targetTitle: b.resourceTitle, name: b.name })),
     ]
   }, [gadgetInfo, bindings])
 
@@ -223,22 +219,10 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     setEditValue('')
   }
 
-  // Keyed by the binding's target, which a draft binding has too and which a later binding of the
-  // same name cannot change.
-  const handleDeleteStart = (binding: GadgetBindingInfo) => {
-    setDeleteTarget({ name: binding.name, resourceTitle: binding.resourceTitle, target: binding.target })
-  }
-
-  // The confirmation holds only while its row, by name and connection, is still listed: a reload
-  // can replace a binding under the same name, and a draft's discard can drop it.
-  const confirming = deleteTarget &&
-    bindings.some(b => b.name === deleteTarget.name && b.target === deleteTarget.target)
-    ? deleteTarget : null
-
   const handleDeleteConfirm = async () => {
-    if (!confirming) return
+    if (!deleteTarget) return
     try {
-      await gadget.unbind(confirming.name)
+      await gadget.unbind(deleteTarget.name)
       await loadGatekeepers()
       onConnectionsChange?.()
     } catch (err) {
@@ -286,7 +270,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
             <div className="overflow-hidden rounded-xl border border-kumo-line bg-kumo-base">
               {bindings.map((gk, index) => {
                 const isEditing = editingBinding === gk.name
-                const isDeleting = confirming?.name === gk.name && confirming.target === gk.target
+                const isDeleting = deleteTarget?.name === gk.name
                 // Still provisional to the open chat (see GadgetBindingInfo.chatId). Blueprint
                 // annotations are excluded, since a blueprint only ever exports permanent edges.
                 const isPending = gk.chatId !== undefined
@@ -300,7 +284,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                       <div className="flex flex-wrap items-center gap-3">
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-danger">
-                            Delete {confirming?.resourceTitle}?
+                            Delete {gk.resourceTitle}?
                           </p>
                           <p className="truncate text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
                             The binding <span className="font-mono">{gk.name}</span> will be removed from this gadget.
@@ -392,7 +376,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                           <Tooltip content="Delete connection" asChild>
                             <WorkshopIconButton
                               danger
-                              onClick={() => handleDeleteStart(gk)}
+                              onClick={() => setDeleteTarget({ name: gk.name, resourceTitle: gk.resourceTitle })}
                               aria-label="Delete connection"
                             >
                               <Trash size={14} />

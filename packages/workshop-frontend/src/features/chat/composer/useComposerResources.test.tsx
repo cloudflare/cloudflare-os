@@ -134,16 +134,6 @@ describe("useComposerResources", () => {
     };
   };
 
-  // The attach modal's hand-off of `gatekeeper`, with what it pulled along with the creation.
-  const attach = (harness: Awaited<ReturnType<typeof renderHarness>>,
-                  gatekeeper: RpcStub<GatekeeperClient<any>>) =>
-    harness.controls.resources.attachCreated(gatekeeper, 7, {
-      description: Promise.resolve(description),
-      creationSpec: Promise.resolve({
-        type: "gatekeeper", vendorId: "vendor", typeUrlPattern: "https://example.com/*",
-      }),
-    });
-
   it("commits and disposes a resource created from the active URL", async () => {
     const gatekeeper = fakeGatekeeper();
     const harness = await renderHarness(async () => gatekeeper.stub);
@@ -335,24 +325,66 @@ describe("useComposerResources", () => {
       callback(0);
       return 1;
     });
-    const gatekeeper = createdGatekeeper();
+    let resolveId!: (value: number) => void;
+    const dispose = vi.fn<() => void>();
+    const remove = vi.fn<() => Promise<void>>(async () => {});
+    const gatekeeper = {
+      getId: () => new Promise<number>((resolve) => { resolveId = resolve; }),
+      describe: async () => description,
+      getCreationSpec: async () => ({ type: "gatekeeper" as const, vendorId: "vendor" }),
+      remove,
+      [Symbol.dispose]: dispose,
+    } as unknown as RpcStub<GatekeeperClient<any>>;
     const harness = await renderHarness(
       async () => null,
       { storageKey: "draft:user-a", logoSlot: "[icon]" },
     );
     act(() => harness.controls.resources.openAttachModal(storedDraft.text.length));
+    const creation = harness.controls.resources.attachCreated(gatekeeper);
 
     await act(async () => {
       iconState.resolve!("data:image/svg+xml,icon");
       await Promise.resolve();
     });
-    await act(async () => attach(harness, gatekeeper.stub));
+    await act(async () => {
+      resolveId(7);
+      await creation;
+    });
 
     expect(harness.controls.draft.document.text).toBe("[icon]Document notes Plan ");
     expect(harness.controls.draft.document.capsules).toHaveLength(1);
-    expect(gatekeeper.remove).not.toHaveBeenCalled();
-    expect(gatekeeper.dispose).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
     expect(harness.onConnectionCreated).toHaveBeenCalledOnce();
+    expect(harness.onError).not.toHaveBeenCalled();
+  });
+
+  it("suppresses a metadata failure after the attach modal is canceled", async () => {
+    let rejectMetadata!: (reason: Error) => void;
+    const dispose = vi.fn<() => void>();
+    const remove = vi.fn<() => Promise<void>>(async () => {});
+    const gatekeeper = {
+      getId: () => new Promise<number>((_resolve, reject) => {
+        rejectMetadata = reject;
+      }),
+      describe: async () => description,
+      getCreationSpec: async () => ({ type: "gatekeeper" as const, vendorId: "vendor" }),
+      remove,
+      [Symbol.dispose]: dispose,
+    } as unknown as RpcStub<GatekeeperClient<any>>;
+    const harness = await renderHarness(async () => null);
+    act(() => harness.controls.resources.openAttachModal(0));
+    const creation = harness.controls.resources.attachCreated(gatekeeper);
+
+    act(() => harness.controls.resources.closeAttachModal());
+    await act(async () => {
+      rejectMetadata(new Error("metadata failed"));
+      await creation;
+    });
+
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(harness.onConnectionCreated).not.toHaveBeenCalled();
     expect(harness.onError).not.toHaveBeenCalled();
   });
 
@@ -418,7 +450,7 @@ describe("useComposerResources", () => {
     expect(harness.controls.resources.activeUrl).toBeNull();
 
     const gatekeeper = createdGatekeeper();
-    await act(async () => attach(harness, gatekeeper.stub));
+    await act(async () => harness.controls.resources.attachCreated(gatekeeper.stub));
 
     expect(harness.controls.draft.document).toEqual({
       text: "See Plan ",
@@ -454,7 +486,7 @@ describe("useComposerResources", () => {
     });
 
     act(() => configure!());
-    await act(async () => attach(harness, createdGatekeeper().stub));
+    await act(async () => harness.controls.resources.attachCreated(createdGatekeeper().stub));
 
     expect(harness.controls.draft.document.text).toBe("Please see Plan today");
     expect(harness.controls.draft.document.capsules).toEqual([
@@ -473,7 +505,7 @@ describe("useComposerResources", () => {
     });
 
     act(() => configure!());
-    await act(async () => attach(harness, createdGatekeeper().stub));
+    await act(async () => harness.controls.resources.attachCreated(createdGatekeeper().stub));
 
     expect(harness.controls.draft.document.text)
       .toBe(`Compare ${other} with Plan and ${description.url}`);
@@ -507,7 +539,7 @@ describe("useComposerResources", () => {
     });
 
     const gatekeeper = createdGatekeeper();
-    await act(async () => attach(harness, gatekeeper.stub));
+    await act(async () => harness.controls.resources.attachCreated(gatekeeper.stub));
 
     expect(harness.controls.draft.document).toEqual(emptyDocument("See nothing"));
     expect(gatekeeper.remove).toHaveBeenCalledOnce();

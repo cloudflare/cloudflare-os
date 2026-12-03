@@ -77,12 +77,6 @@ async function renderConnections(
 
 const isOn = () => hookSwitch(TITLE).getAttribute('aria-checked') === 'true'
 
-// What the modal pulled along with a connection it created.
-const CREATED = {
-  description: Promise.resolve({ title: 'Docs', url: 'https://example.com/doc', snippet: '', suggestedBindingName: 'DOCS', tsType: 'Docs' }),
-  creationSpec: Promise.resolve({ type: 'gatekeeper' as const, vendorId: 'google', typeUrlPattern: 'https://example.com/*' }),
-}
-
 it("names a hook's switch after the hook, which says whether it is on", async () => {
   await renderConnections(workspace().overseer)
 
@@ -170,7 +164,7 @@ it.each([
 
   await renderConnections(overseer, { gadget: dying, chatId: 1, onConnectionsChange })
   // Resolving is what closes the modal rather than leaving it to create a second connection.
-  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9, CREATED)).resolves.toBeUndefined())
+  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9)).resolves.toBeUndefined())
 
   // A chat switch while the old session goes down must not spend the retry on it.
   await renderConnections(overseer, { gadget: dying, chatId: 2, onConnectionsChange })
@@ -194,7 +188,7 @@ it.each([
 
   await renderConnections(overseer, { gadget: failing, chatId: 1 })
   // Rejecting keeps the modal open with the error.
-  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9, CREATED)).rejects.toBe(failure))
+  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9)).rejects.toBe(failure))
 
   await renderConnections(overseer, { gadget: reconnected, chatId: 1 })
   expect(reconnected.bindWithSuggestedName).not.toHaveBeenCalled()
@@ -231,32 +225,7 @@ it('unbinds the admin connection from the gadget by name when its binding is del
   expect(removed).toEqual([])
 })
 
-it('drops the confirmation when its binding is replaced under the same name, unbinding nothing', async () => {
-  const unbind = vi.fn<(name: string) => Promise<void>>(async () => {})
-  const { overseer } = workspace()
-  const gadgetWith = (target: number, resourceTitle: string) => ({
-    getId: async () => 'triage',
-    getTitle: async () => 'Triage',
-    listBindings: async () => [{ name: 'ADMIN', target, resourceTitle, kind: 'admin' }],
-    unbind,
-  })
-  await renderConnections(overseer, { gadget: gadgetWith(3, 'Deployment admin') })
-  const click = async (button: Element | undefined) => {
-    if (!button) throw new Error('No such button')
-    await act(async () => { (button as HTMLElement).click() })
-  }
-  await click(document.querySelector('button[aria-label="Delete connection"]') ?? undefined)
-  expect(document.body.textContent).toContain('Delete Deployment admin?')
-
-  // A reload brings in another connection under the same name.
-  await renderConnections(overseer, { gadget: gadgetWith(8, 'Another admin connection') })
-  expect(document.body.textContent).not.toContain('Delete ')
-  expect([...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete'))
-      .toBeUndefined()
-  expect(unbind).not.toHaveBeenCalled()
-})
-
-it('offers an agent spawner every binding of the gadget but the admin connection', async () => {
+it('offers an agent spawner every binding of the gadget, the admin connection among them', async () => {
   const { overseer } = workspace()
   const gadget = {
     getId: async () => 'triage',
@@ -270,5 +239,5 @@ it('offers an agent spawner every binding of the gadget but the admin connection
   await renderConnections(overseer, { gadget })
 
   expect(modal.props?.spawnerEnvCandidates?.map(candidate => candidate.name))
-      .toEqual(['GADGET', 'LLM', 'DOCS'])
+      .toEqual(['GADGET', 'ADMIN', 'LLM', 'DOCS'])
 })

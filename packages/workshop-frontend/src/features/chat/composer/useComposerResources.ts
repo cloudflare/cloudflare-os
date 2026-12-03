@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { RpcStub } from "capnweb";
-import type { GatekeeperClient, WorkpieceId } from "@gadgets/workshop-shared/api";
-import type { CreatedConnection } from "../../../GatekeeperModal";
+import type { GatekeeperClient } from "@gadgets/workshop-shared/api";
 import type { ResourceDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { normalizeResourceUrl } from "../../../resourceMatching";
 import { rpcFailureDescription } from "../../../rpcErrors";
@@ -309,15 +308,17 @@ export const useComposerResources = ({
     setAttachModal(null);
   };
 
-  const attachCreated = async (gatekeeper: RpcStub<GatekeeperClient<any>>,
-                               gatekeeperId: WorkpieceId, connection: CreatedConnection) => {
+  const attachCreated = async (gatekeeper: RpcStub<GatekeeperClient<any>>) => {
     const target = attachTargetRef.current;
     let inserted = false;
     try {
-      if (!target) return;
-      const [description, creationSpec] =
-        await Promise.all([connection.description, connection.creationSpec]);
-      if (attachTargetRef.current !== target) return;
+      if (!target || attachTargetRef.current !== target) return;
+      const [gatekeeperId, description, creationSpec] = await Promise.all([
+        gatekeeper.getId(),
+        gatekeeper.describe(),
+        gatekeeper.getCreationSpec(),
+      ]);
+      if (!target || attachTargetRef.current !== target) return;
       const vendorId = creationSpec.type === "gatekeeper" ? creationSpec.vendorId : undefined;
       const capsule = { gatekeeperId, description, vendorId };
       const result = target.type === "url"

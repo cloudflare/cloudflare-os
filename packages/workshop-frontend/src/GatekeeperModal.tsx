@@ -19,11 +19,10 @@ import {
   AgentSpawnerConfig,
   AiChatAuthorInfo,
   GatekeeperClient,
-  GatekeeperCreationSpec,
   Overseer,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
-import { ResourceDescription, SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
+import { SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
 import { ResourceConfiguratorFrame } from '@gadgets/workshop-shared/gatekeeper'
 import { useAuthenticatedApi } from './AuthContext'
 import { useRefreshServerConfig, useServerConfig } from './ServerConfigContext'
@@ -48,27 +47,6 @@ import { openConnectWindow } from './connectHandoff'
 import { getStoredSelectedModel } from './modelSelection'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
 
-/**
- * What a connection the modal created is, pulled with its creation for a caller that needs it (see
- * onCreated). The modal waits for neither, so a caller that needs only the id never fails on them.
- */
-export interface CreatedConnection {
-  description: Promise<ResourceDescription>
-  creationSpec: Promise<GatekeeperCreationSpec>
-  /**
-   * The agent's request the modal was set up for when the creation started (connectionRequestId),
-   * which a creation still in flight once the modal is reopened for another must not answer.
-   */
-  requestId?: string
-}
-
-// What `read` resolves to, pulled now; a rejection is left to whoever awaits it.
-const pulled = <T,>(read: () => Promise<T>): Promise<T> => {
-  const result = read()
-  result.catch(() => {})
-  return result
-}
-
 export interface GatekeeperModalProps {
   open: boolean
   onClose: () => void
@@ -78,12 +56,11 @@ export interface GatekeeperModalProps {
    */
   getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>
   /**
-   * Called after the gatekeeper is successfully created, with its id and what it is, pulled with
-   * the creation. The caller decides what to do with the stub (e.g. assign a binding name, or
-   * insert a capsule). The modal awaits this callback and shows a loading state while it runs.
+   * Called after the gatekeeper is successfully created, with its id. The caller decides what to
+   * do with the stub (e.g. assign a binding name, or insert a capsule). The modal awaits this
+   * callback and shows a loading state while it runs.
    */
-  onCreated: (gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId,
-              created: CreatedConnection) => Promise<void>
+  onCreated: (gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId) => Promise<void>
   /**
    * Workpieces offered as env entries when creating an agent spawner (see AgentSpawnerConfig.env),
    * normally the gadget the spawner is being created for plus that gadget's own bindings. All are
@@ -115,11 +92,6 @@ export interface GatekeeperModalProps {
    * admin is offered the admin connection, which reads the Admin API as them.
    */
   ownsWorkspace?: boolean
-  /**
-   * The agent's connection request the modal was opened for. The admin connection accepts it as it
-   * is created (Overseer.newAdminGatekeeper()), and `onCreated` then has nothing to accept.
-   */
-  connectionRequestId?: string
 }
 
 type ConnectionTypeId =
@@ -283,7 +255,7 @@ function accountSupportsConnection(account: AccountOption, connection: Connectio
 export default function GatekeeperModal({
   open, onClose, getOverseer, onCreated, spawnerEnvCandidates,
   initialVendorId, initialResourceUrl, initialResourceTypeId, initialResourceUrlPattern, initialAccountId,
-  ownsWorkspace = false, connectionRequestId,
+  ownsWorkspace = false,
 }: GatekeeperModalProps) {
   const { authenticatedApi, currentUser, isCurrentUserConfirmed, isAdmin } = useAuthenticatedApi()
   const userId = isCurrentUserConfirmed ? currentUser?.id : undefined
@@ -357,22 +329,13 @@ export default function GatekeeperModal({
 
   const siteName = useSiteName()
   // Left out while the deployment has it turned off (ServerConfig.adminConnectionEnabled), which
-  // is read again as the picker opens, since an admin may have changed it since the page loaded;
-  // and when the picker sets up an agent's request for anything else, which it cannot answer.
+  // is read again as the picker opens, since an admin may have changed it since the page loaded.
   const adminConnectionEnabled = useServerConfig()?.adminConnectionEnabled !== false
-  // The request the modal is set up for now, which a creation started for another reads.
-  const connectionRequestIdRef = useRef(connectionRequestId)
-  connectionRequestIdRef.current = connectionRequestId
   const refreshServerConfig = useRefreshServerConfig()
   useEffect(() => {
     if (open) refreshServerConfig()
   }, [open, refreshServerConfig])
-  const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled &&
-    (connectionRequestId === undefined || initialVendorId === ADMIN_CONNECTION_ID)
-  // Set up for an agent's request for the admin connection while the deployment has it turned
-  // off: nothing else answers that request, so the picker offers nothing.
-  const adminRequestUnavailable = connectionRequestId !== undefined &&
-    initialVendorId === ADMIN_CONNECTION_ID && !adminConnectionEnabled
+  const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled
   const allConnections = useMemo(() => [
     ...platformConnectionTypes(siteName, offersAdmin),
     ...vendors.flatMap(connectionsForVendor),
@@ -786,28 +749,18 @@ export default function GatekeeperModal({
     }
   }
 
-  // The id, description and spec are pipelined onto the creation and pulled with it: creating a
-  // connection collaborators are verified against restarts the workspace about 100 ms after it
-  // commits whenever a "build" collaborator is live, and a separate round trip from a distant
-  // client arrives after that.
-  // `spec`, when the entry chosen already says it (a built-in), is handed on without asking.
-  const handOff = async (created: RpcPromise<GatekeeperClient<any>>, spec?: GatekeeperCreationSpec) => {
-    const id = pulled(async () => await created.getId())
-    const connection: CreatedConnection = {
-      requestId: connectionRequestId,
-      description: pulled(async () => await created.describe()),
-      creationSpec: spec ? Promise.resolve(spec)
-        : pulled(async (): Promise<GatekeeperCreationSpec> => await created.getCreationSpec()),
-    }
-    const gatekeeper = await created
+  // The id is pipelined onto the creation and pulled with it: creating a vendor connection
+  // restarts the workspace about 100 ms after it commits whenever a "build" collaborator is live,
+  // and a separate getId() round trip from a distant client arrives after that.
+  const handOff = async (created: RpcPromise<GatekeeperClient<any>>) => {
+    const [gatekeeper, id] = await Promise.all([created, created.getId()])
     try {
-      await onCreated(gatekeeper, await id, connection)
+      await onCreated(gatekeeper, id)
     } catch (err) {
       gatekeeper[Symbol.dispose]()
       throw err
     }
-    // Not once the modal was reopened for another request, whose dialog this would close.
-    if (connectionRequestIdRef.current === connection.requestId) onClose()
+    onClose()
   }
 
   const handleCreateAiModel = async () => {
@@ -858,7 +811,7 @@ export default function GatekeeperModal({
     setCreating(true)
     try {
       const overseer = await getOverseer()
-      await handOff(overseer.newAdminGatekeeper(connectionRequestId), { type: 'admin' })
+      await handOff(overseer.newAdminGatekeeper())
     } catch (err) {
       console.error('Failed to create the admin connection:', err)
       toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to add the admin connection', variant: 'error' })
@@ -966,12 +919,7 @@ export default function GatekeeperModal({
           />
         </div>
 
-        {adminRequestUnavailable ? (
-          <div className="px-5 py-8 text-center text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-            The admin connection is turned off for this deployment. A deployment admin can turn it
-            on from the Admin page&rsquo;s gatekeepers.
-          </div>
-        ) : selectedConnection ? (
+        {selectedConnection ? (
           <div ref={scrollRef} className="new-gatekeeper-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
             <div ref={scrollContentRef}>
               <button
@@ -1105,7 +1053,7 @@ export default function GatekeeperModal({
           </div>
         )}
 
-        {selectedConnection && !adminRequestUnavailable && (
+        {selectedConnection && (
           <div ref={footerRef} className="shrink-0 flex items-center justify-between gap-3 border-t border-kumo-line px-5 py-3">
             <div />
             <div className="flex shrink-0 items-center gap-2">

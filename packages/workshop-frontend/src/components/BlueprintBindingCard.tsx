@@ -13,12 +13,12 @@ export type BindingCardData = {
 }
 
 /**
- * Whether a blueprint carries a binding to this connection. The backend's export leaves out an
- * ambient capsule, which every workspace provides itself, and the admin connection, which its
- * owner adds for their own deployment, so neither has blueprint settings to edit.
+ * Whether a blueprint carries a binding to this connection. The backend's export leaves out the
+ * admin connection, which its owner adds for their own deployment, so it has no blueprint settings
+ * to edit.
  */
 export function inBlueprints(spec: GatekeeperCreationSpec): boolean {
-  return spec.type !== 'ambient' && spec.type !== 'admin'
+  return spec.type !== 'admin'
 }
 
 export function suggestValueLabel(spec: GatekeeperCreationSpec, title?: string): string {

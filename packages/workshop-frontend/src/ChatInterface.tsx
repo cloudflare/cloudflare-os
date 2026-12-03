@@ -74,7 +74,6 @@ import {
   syncSelectedModel,
 } from "./modelSelection";
 import {
-  ADMIN_CONNECTION_ID,
   Overseer,
   GatekeeperClient,
   AiChatHistoryPage,
@@ -104,7 +103,7 @@ import { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
   useSlashCommandChoice, type OverseerSource,
 } from "./components/chat/slash-command-catalog";
-import GatekeeperModal, { type CreatedConnection } from "./GatekeeperModal";
+import GatekeeperModal from "./GatekeeperModal";
 import { GatekeeperIcon } from "./components/GatekeeperIcon";
 import { formatOf, FORMAT_ICONS } from "./components/format/formats";
 import { FormatMiniature } from "./components/format/FormatVisuals";
@@ -2416,8 +2415,8 @@ interface ChatInterfaceProps {
   // True once the workspace has read restricted data (WorkspaceMetadata.containsRestrictedData).
   // Latched actions are never auto-approved, so the always-approve affordance is hidden.
   restricted?: boolean;
-  // Whether the user owns the workspace: only an owner who is a deployment admin can add the
-  // admin connection an agent asks for.
+  // Whether the user owns the workspace: only an owner who is a deployment admin is offered the
+  // admin connection.
   ownsWorkspace?: boolean;
   selectedChatId: number | null;
   // The chat whose code the host's code view shows, when that isn't the selected chat: the
@@ -2694,7 +2693,7 @@ function ChatInterface({
     setUsedFocusOffer((used) => used !== null && used > offerId ? used : offerId);
   // Persistent cache that survives reconnects
   const toasts = useKumoToastManager();
-  const { authenticatedApi, currentUser, isCurrentUserConfirmed, isAdmin } = useAuthenticatedApi();
+  const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi();
   // Whose remembered models to show: nobody's until the server has confirmed who is signed in.
   const userId = isCurrentUserConfirmed ? currentUser?.id : undefined;
   // Read through a ref so that the chat subscription is not restarted when only this changes.
@@ -4823,23 +4822,19 @@ function ChatInterface({
   // The gatekeeper is bound into no gadget; finalizing the request surfaces it to the agent as a
   // binding in the chat's env, under the name the agent chose when it made the request (the agent
   // wires it into a gadget itself if that gadget's code needs it).
-  const handleConnectionCreated = async (
-      gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId, created: CreatedConnection) => {
-    // The request the creation started for, which the picker may since have been reopened past.
-    const requestId = created.requestId;
-    if (requestId === undefined) {
+  const handleConnectionCreated = async (gk: RpcStub<GatekeeperClient<any>>) => {
+    const accept = connectionAcceptRef.current;
+    if (!accept) {
       gk[Symbol.dispose]();
       return;
     }
-    setProcessingConnections((prev) => new Set(prev).add(requestId));
+    setProcessingConnections((prev) => new Set(prev).add(accept.requestId));
     try {
-      // The admin connection accepted its request as it was created (see GatekeeperModal's
-      // connectionRequestId); any other is accepted here.
-      const kind = await created.creationSpec.then((spec) => spec.type, () => undefined);
-      if (kind !== "admin") {
-        await overseer.acceptConnectionRequest(requestId, { gatekeeperId: id });
-      }
-      if (connectionAcceptRef.current?.requestId === requestId) setConnectionAccept(null);
+      const id = await gk.getId();
+      await overseer.acceptConnectionRequest(accept.requestId, {
+        gatekeeperId: id,
+      });
+      setConnectionAccept(null);
     } catch (err) {
       console.error("Failed to finalize connection:", err);
       toasts.add({ title: "Failed to add connection", variant: "error" });
@@ -4847,7 +4842,7 @@ function ChatInterface({
       gk[Symbol.dispose]();
       setProcessingConnections((prev) => {
         const next = new Set(prev);
-        next.delete(requestId);
+        next.delete(accept.requestId);
         return next;
       });
     }
@@ -5199,9 +5194,6 @@ function ChatInterface({
     const stateLabel = isAccepted ? "Connected" : isDenied ? "Denied" : null;
     const stateLabelCls = isDenied ? "text-kumo-danger" : "text-kumo-success";
     const scope = msg.resourceTitle ?? msg.resourceUrl;
-    // The admin connection reads the Admin API as the workspace's owner, so only they can add it.
-    // Whether the deployment has it on is the picker's to say, which reads it as it opens.
-    const ownerOnly = msg.vendorId === ADMIN_CONNECTION_ID && !(ownsWorkspace && isAdmin);
 
     return (
       <div className="group/work max-w-[860px] text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle">
@@ -5233,11 +5225,6 @@ function ChatInterface({
                   {msg.reason}
                 </p>
               )}
-              {isPending && ownerOnly && (
-                <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
-                  Only the workspace&rsquo;s owner can add this, as a deployment admin.
-                </p>
-              )}
             </div>
             {isPending && (
               <div className="ml-3 flex flex-shrink-0 items-center gap-2 self-center text-[13px] leading-4">
@@ -5249,16 +5236,14 @@ function ChatInterface({
                 >
                   Deny
                 </button>
-                {!ownerOnly && (
-                  <button
-                    type="button"
-                    onClick={() => handleAcceptConnection(msg)}
-                    disabled={isProc}
-                    className="cursor-pointer rounded-md bg-kumo-brand px-3 py-1 font-medium text-white transition-[opacity,transform] duration-150 ease-out hover:opacity-90 focus-visible:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Set up
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => handleAcceptConnection(msg)}
+                  disabled={isProc}
+                  className="cursor-pointer rounded-md bg-kumo-brand px-3 py-1 font-medium text-white transition-[opacity,transform] duration-150 ease-out hover:opacity-90 focus-visible:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Set up
+                </button>
               </div>
             )}
           </div>
@@ -6972,9 +6957,7 @@ function ChatInterface({
                   {/* Remount all transient composer state when the conversation changes. */}
                   <ChatComposer
                     key={`${workspaceId}:${selectedChatId}`}
-                    // A spawned agent's chat is refused the admin connection (see the
-                    // Overseer's assertAdminConnectionAllowed()), so it is not offered there.
-                    ownsWorkspace={ownsWorkspace && currentChatMetadata?.spawnerName === undefined}
+                    ownsWorkspace={ownsWorkspace}
                     chatKey={selectedChatId}
                     createCapsuleGatekeeper={(accountId, url) =>
                       overseer.newGatekeeper(accountId, url)
@@ -7163,8 +7146,6 @@ function ChatInterface({
         initialResourceUrl={connectionAccept?.resourceUrl}
         initialResourceTypeId={connectionAccept?.resourceTypeId}
         initialResourceUrlPattern={connectionAccept?.resourceUrlPattern}
-        ownsWorkspace={ownsWorkspace}
-        connectionRequestId={connectionAccept?.requestId}
       />
       <OutOfCreditsModal
         open={usageModalOpen}

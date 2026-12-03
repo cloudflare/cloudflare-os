@@ -106,7 +106,7 @@ vi.mock('./ResourceConfiguratorHost', async () => {
   return { default: ResourceConfiguratorHost }
 })
 
-import GatekeeperModal, { type CreatedConnection } from './GatekeeperModal'
+import GatekeeperModal from './GatekeeperModal'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -512,52 +512,6 @@ describe('GatekeeperModal admin connection', () => {
       expect(offered()).toBe(shown)
     })
 
-  it('hands a creation finished after the modal moved on to the request it started for, closing nothing', async () => {
-    testState.isAdmin = true
-    testState.authenticatedApi = authenticatedApi({})
-    const gatekeeper = { [Symbol.dispose]() {} }
-    const finish = Promise.withResolvers<typeof gatekeeper>()
-    const newAdminGatekeeper = vi.fn<() => Promise<typeof gatekeeper>>(() =>
-      Object.assign(finish.promise, {
-        getId: () => finish.promise.then(() => 7),
-        describe: () => finish.promise.then(() => ({ title: 'Deployment admin', url: 'http://deployment-admin.local/' })),
-        getCreationSpec: () => finish.promise.then(() => ({ type: 'admin' })),
-      }))
-    const onCreated = vi.fn<(gk: unknown, id: number, created: CreatedConnection) => Promise<void>>(
-      () => Promise.resolve())
-    const onClose = vi.fn<() => void>()
-    container = document.createElement('div')
-    document.body.appendChild(container)
-    root = createRoot(container)
-    const modal = (requestId: string) => (
-      <GatekeeperModal open ownsWorkspace initialVendorId="deployment-admin" connectionRequestId={requestId}
-        onClose={onClose} onCreated={onCreated}
-        getOverseer={() => ({ newAdminGatekeeper }) as never} />)
-    await act(async () => root!.render(modal('1:first')))
-    const create = await vi.waitFor(() => {
-      const button = [...document.body.querySelectorAll('button')]
-        .find(candidate => candidate.textContent === 'Create connection')
-      expect(button).toBeDefined()
-      return button!
-    })
-    await act(async () => create.click())
-
-    // Reopened for another request before the first creation finishes.
-    await act(async () => root!.render(modal('1:second')))
-    await act(async () => finish.resolve(gatekeeper))
-
-    await vi.waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
-    expect(onCreated.mock.calls[0]![2].requestId).toBe('1:first')
-    expect(onClose).not.toHaveBeenCalled()
-  })
-
-  it('is not offered to set up an agent\'s request for another connection', async () => {
-    testState.isAdmin = true
-    await renderModal({ ownsWorkspace: true, connectionRequestId: '1:request', initialVendorId: 'gone' })
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Service catalog'))
-    expect(offered()).toBe(false)
-  })
-
   it('reads the deployment\'s switch again as it opens', async () => {
     testState.isAdmin = true
     testState.authenticatedApi = authenticatedApi({})
@@ -591,19 +545,12 @@ describe('GatekeeperModal admin connection', () => {
     expect(offered()).toBe(false)
   })
 
-  it('opens on the admin connection for its request and adds it through the overseer', async () => {
+  it('opens on the admin connection when asked and adds it through the overseer', async () => {
     testState.isAdmin = true
     const gatekeeper = { [Symbol.dispose]() {} }
-    const description = { title: 'Deployment admin', url: 'http://deployment-admin.local/' }
     const newAdminGatekeeper = vi.fn<() => Promise<typeof gatekeeper>>(() =>
-      Object.assign(Promise.resolve(gatekeeper), {
-        getId: () => Promise.resolve(7),
-        describe: () => Promise.resolve(description),
-        // Read nowhere: the entry chosen says what it is.
-        getCreationSpec: () => Promise.reject(new Error('interrupted by the restart')),
-      }))
-    const onCreated = vi.fn<(gk: unknown, id: number, created: unknown) => Promise<void>>(
-      () => Promise.resolve())
+      Object.assign(Promise.resolve(gatekeeper), { getId: () => Promise.resolve(7) }))
+    const onCreated = vi.fn<(gk: unknown, id: number) => Promise<void>>(() => Promise.resolve())
     await renderModal({
       ownsWorkspace: true,
       initialVendorId: 'deployment-admin',
@@ -622,11 +569,7 @@ describe('GatekeeperModal admin connection', () => {
     await act(async () => create.click())
 
     expect(newAdminGatekeeper).toHaveBeenCalledTimes(1)
-    // What it is comes with the creation, before any restart it schedules, its kind from the entry.
-    expect(onCreated).toHaveBeenCalledWith(gatekeeper, 7, expect.anything())
-    const created = onCreated.mock.calls[0]![2] as CreatedConnection
-    expect(await created.description).toEqual(description)
-    expect(await created.creationSpec).toEqual({ type: 'admin' })
+    expect(onCreated).toHaveBeenCalledWith(gatekeeper, 7)
   })
 })
 
