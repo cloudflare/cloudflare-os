@@ -15,7 +15,7 @@ const RECORDS: AdminAuditRecord[] = [
   },
   {
     kind: 'workspace', at: at(3), admin: 'grace', sessionId: 's2', via: 'cli', workspaceId: 'ws-quarterly', workspaceOwner: 'linus',
-    workspaceTitle: 'Quarterly report', method: 'describe', args: { depth: 2 }, reason: 'Their agent stopped answering', access: 'metadata',
+    workspaceTitle: 'Quarterly report', method: 'describe', args: { depth: 2 }, reason: 'Their agent stopped answering', requested: 'metadata', access: 'metadata', exposed: 'metadata',
   },
   {
     kind: 'user', at: at(5), admin: 'grace', sessionId: 's2', via: 'cli', userId: 'margaret', method: 'inspectUser', args: {},
@@ -71,6 +71,7 @@ const fakeFor = (state: State) => {
         days: 7,
         totalEvents: records.length,
         writes: 0,
+        contentReads: 0,
         byDay: ['2026-11-11', '2026-11-12', '2026-11-13', '2026-11-14', '2026-11-15', '2026-11-16', '2026-11-17'].map((day, index) => ({ day, count: state === 'empty' ? 0 : [0, 0, 0, 1, 1, 0, 3][index] })),
         topAdmins: state === 'empty' ? [] : [{ admin: 'ada', count: 3 }, { admin: 'grace', count: 2 }],
       }
