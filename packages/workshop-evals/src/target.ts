@@ -63,10 +63,11 @@ const GATEWAY_ROUTES: Readonly<Partial<Record<AiModelProvider, string>>> = {
 // messages it summarized as files.
 const COMPACTION_FAILURE_EVENTS =
     ["agent.compaction.failed", "agent.compaction.earlier.messages.failed"];
-// The two things agent.ts itself says of a compaction that got no summary. Any other error's
-// text can be a provider's response body, which a trial's uploaded result must not hold.
+// The two things agent.ts itself says of a compaction that got no summary, where the logged
+// error's text begins with one. Any other error's text can be a provider's response body, which
+// a trial's uploaded result must not hold, and such a body can quote either sentence.
 const WORKSHOP_REASON =
-    /Compaction produced (?:no summary \(stop reason \w+\)|an empty summary)\./;
+    /^Compaction produced (?:no summary \(stop reason \w+\)|an empty summary)\./;
 
 export type LocalEvalTarget = AsyncDisposable & {
   session: WorkshopAgentSession;
@@ -321,8 +322,13 @@ export async function openLocalEvalTarget(
     compactionFailures: () => workshop.server.getLogs().flatMap(({ message }) => {
       const event = COMPACTION_FAILURE_EVENTS.find(name => message.includes(`'${name}'`));
       if (event === undefined || !message.includes(`'${session.workspaceId}'`)) return [];
-      const status = /\bstatusCode: (\d{3})\b/.exec(message)?.[1];
-      const reason = WORKSHOP_REASON.exec(message)?.[0];
+      // The logger prints `statusCode` before `error`. The status is read from before the
+      // error's text and the reason from its start, so a provider's words supply neither.
+      const at = message.search(/\berror: /);
+      const [fields, error] = at < 0 ? [message, ""] : [message.slice(0, at), message.slice(at)];
+      const status = /\bstatusCode: (\d{3})\b/.exec(fields)?.[1];
+      const text = /^error: ['"`](?:\w+: )?(.*)/s.exec(error)?.[1] ?? "";
+      const reason = WORKSHOP_REASON.exec(text)?.[0];
       return [reason !== undefined ? `${event}: ${reason}`
         : status !== undefined ? `${event} (HTTP ${status})` : event];
     }),
