@@ -308,15 +308,13 @@ export async function openLocalEvalTarget(
   const session = await openAgentSession(workshop.url, options);
   return {
     session,
-    // Trials of one model share a Workshop and its log. A line names its workspace and its
-    // event, each in quotes, as the Workshop's logger prints them.
+    // Trials of one model share a Workshop and its log. Match `gadgetId` and `event` as fields
+    // before `error:` so an error quoting another trial's ID or an event name never misattributes.
     compactionFailures: () => workshop.server.getLogs().flatMap(({ message }) => {
-      const event = COMPACTION_FAILURE_EVENTS.find(name => message.includes(`'${name}'`));
-      if (event === undefined || !message.includes(`'${session.workspaceId}'`)) return [];
-      // The logger prints `statusCode` before `error`. The status is read from before the
-      // error's text and the reason from its start, so a provider's words supply neither.
       const at = message.search(/\berror: /);
       const [fields, error] = at < 0 ? [message, ""] : [message.slice(0, at), message.slice(at)];
+      const event = COMPACTION_FAILURE_EVENTS.find(name => fields.includes(`event: '${name}'`));
+      if (event === undefined || !fields.includes(`gadgetId: '${session.workspaceId}'`)) return [];
       const status = /\bstatusCode: (\d{3})\b/.exec(fields)?.[1];
       const text = /^error: ['"`](?:\w+: )?(.*)/s.exec(error)?.[1] ?? "";
       const reason = WORKSHOP_REASON.exec(text)?.[0];
