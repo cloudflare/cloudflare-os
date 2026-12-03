@@ -338,6 +338,33 @@ describe("earlier messages", () => {
     expect(toolResults(replayed).filter(({tool}) => tool === "grep" || tool === "readFile"))
         .toEqual(live);
   }));
+
+  // pi runs a tool with a coerced copy of a call's arguments, and the step is stored with those
+  // the model sent: a model that sent "4" for 4 was shown line 4, and one that sent null for a
+  // field was read as having left it out.
+  it("replays a window as the tool ran with it, whatever the model sent for its numbers",
+      () => inChat(async impl => {
+    say(impl, USER, "One.\nTwo.\nThree.\nFour.\nFive.\nSix.");
+    say(impl, AGENT, "Counted.");
+    await compact(impl, "They counted.");
+
+    say(impl, USER, "Find the second line.");
+    let [, afterGrep] = await turn(impl, calls(earlier("grep", {pattern: "Two"})), done());
+    let path = firstPath(toolResults(afterGrep)[0].text);
+    say(impl, USER, "Read that line alone, then the first two.");
+    let [, afterRead] = await turn(impl, calls(
+        earlier("readFile", {filename: path, startLine: "4", lineCount: "1"}),
+        earlier("readFile", {filename: path, startLine: null, lineCount: 2})), done());
+    let [line, start] = toolResults(afterRead).slice(-2);
+    expect(line.text).toContain("Two.");
+    expect(line.text).not.toContain("Three.");
+    expect(start).toMatchObject({isError: false});
+    expect(start.text).toContain("## 00000000 user");
+
+    say(impl, USER, "Thanks.");
+    let [replayed] = await turn(impl, done());
+    expect(toolResults(replayed).slice(-2)).toEqual([line, start]);
+  }));
 });
 
 describe("the earlier messages file", () => {
