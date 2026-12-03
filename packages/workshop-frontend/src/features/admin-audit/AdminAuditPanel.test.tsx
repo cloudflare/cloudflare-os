@@ -442,14 +442,15 @@ describe('AdminAuditPanel', () => {
         { workspace: 'ws-1', owner: 'olive', admin: 'admin', exposed: 'content' })
     })
 
-    it('keeps a workspace Kind and a workspace call’s Action when the count is chosen', async () => {
+    // listFiles is a workspace call's Action that never returns content.
+    it('keeps a workspace Kind but drops a workspace call’s Action when the count is chosen', async () => {
       const admin = fakeAdmin()
       admin.getAdminAuditStats.mockResolvedValue(testStats({ contentReads: 3 }))
-      const { onFilterChange } = await render(settingsWith(), admin, { kind: 'workspace', method: 'readFile' })
+      const { onFilterChange } = await render(settingsWith(), admin, { kind: 'workspace', method: 'listFiles' })
 
       await click(within(card('Admin actions, last 7 days'), '3 content reads: show only content reads'))
 
-      expect(onFilterChange).toHaveBeenLastCalledWith({ kind: 'workspace', method: 'readFile', exposed: 'content' })
+      expect(onFilterChange).toHaveBeenLastCalledWith({ kind: 'workspace', exposed: 'content' })
     })
 
     it('counts no content reads as none, rather than leaving the count out', async () => {

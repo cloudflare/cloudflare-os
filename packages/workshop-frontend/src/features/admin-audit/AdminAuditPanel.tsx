@@ -2,9 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Button, Loader, Select, Table, useKumoToastManager } from '@cloudflare/kumo'
 import { ArrowsClockwise } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
-import {
-  ADMIN_WORKSPACE_ACCESS_LEVELS, ADMIN_WORKSPACE_METHODS, MAX_ADMIN_AUDIT_RETENTION_DAYS,
-} from '@gadgets/workshop-shared/api'
+import { ADMIN_WORKSPACE_ACCESS_LEVELS, MAX_ADMIN_AUDIT_RETENTION_DAYS } from '@gadgets/workshop-shared/api'
 import type { AdminApi, AdminAuditStats, AdminWorkspaceAccess } from '@gadgets/workshop-shared/api'
 import { DurationSetting } from '../../components/DurationSetting'
 import { logRpcFailure, rpcFailureDescription } from '../../rpcErrors'
@@ -272,19 +270,12 @@ export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, fi
   }
 
   const filterBy = (added: AuditFilter) => onFilterChange({ ...filter, ...added })
-  // Content is exposed only by a call into a workspace: a Kind or an Action that no such call has
-  // would leave nothing listed, so it goes, as does Pending requests only, whose records expose
-  // nothing, and the other filters stay.
+  // Content is exposed only by a call into a workspace, so a Kind other than that goes, and so does
+  // the Action, as most actions, a workspace's own included, never return content, as does Pending
+  // requests only, whose records expose nothing. The other filters stay.
   const showContentReads = () => {
-    const { kind, method, ...kept } = filter
-    const methods: readonly string[] = ADMIN_WORKSPACE_METHODS
-    onFilterChange({
-      ...kept,
-      ...(kind === 'workspace' && { kind }),
-      ...(method !== undefined && methods.includes(method) && { method }),
-      pending: undefined,
-      exposed: 'content',
-    })
+    const { kind, method: _method, ...kept } = filter
+    onFilterChange({ ...kept, ...(kind === 'workspace' && { kind }), pending: undefined, exposed: 'content' })
   }
 
   return (

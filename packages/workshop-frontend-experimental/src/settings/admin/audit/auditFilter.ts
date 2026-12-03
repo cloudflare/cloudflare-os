@@ -103,17 +103,12 @@ export const withoutUnmatchedPending = (filter: AuditFilter): AuditFilter =>
     : filter
 
 /**
- * `filter` showing only content reads. Content is exposed only by a call into a workspace: a kind
- * or an action no such call has would leave nothing listed, so it goes, as does Pending requests
- * only, whose records expose nothing, and the other filters stay.
+ * `filter` showing only content reads. Content is exposed only by a call into a workspace, so a
+ * kind other than that goes, and so does the action, as most actions, a workspace's own included,
+ * never return content, as does Pending requests only, whose records expose nothing. The other
+ * filters stay.
  */
 export const withContentReads = (filter: AuditFilter): AuditFilter => {
-  const { kind, method, pending: _pending, ...kept } = filter
-  const methods: readonly string[] = ADMIN_WORKSPACE_METHODS
-  return {
-    ...kept,
-    ...(kind === 'workspace' && { kind }),
-    ...(method !== undefined && methods.includes(method) && { method }),
-    exposed: 'content',
-  }
+  const { kind, method: _method, pending: _pending, ...kept } = filter
+  return { ...kept, ...(kind === 'workspace' && { kind }), exposed: 'content' }
 }
