@@ -1,10 +1,13 @@
 import { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
+import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
+import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
 import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
+import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import {
   PreviewOAuth,
@@ -44,11 +47,13 @@ import {
   MAX_BATCH_FILES, type DrivePermissionRecord,
 } from "./drive-api";
 import {
-  DRIVE_ACTIONS, type DriveAction, type DriveActions, type DriveQueue,
+  DRIVE_ACTIONS, pendingFile, pendingFilesInto, pendingNameInto, waitingFile, type DriveAction,
+  type DriveActions, type DriveQueue,
 } from "./drive-actions";
 import {
   DriveFileEditors, editedFile, editorOfMimeType, editorOfTag, type DriveEditorName,
 } from "./drive-editors";
+import { DRIVE_PREVIEW_FILES } from "./previews/files";
 import {
   checkSuggestion, composeComment, composeReply, composeResolve, requireQuote, savedDoc,
   selectTab,
@@ -64,21 +69,34 @@ import {
   hasPendingMove, MOVE_DESTINATION_WAITING, MOVE_PENDING, MOVE_WAITING,
 } from "./drive-moves";
 import {
+  hasPendingRename, newFileName, RENAME_PENDING, RENAME_SAME_NAME, RENAME_TRASHED,
+} from "./drive-renames";
+import {
+  DRIVE_COPIES, DRIVE_EXPORT_COPIES, FILE_WAITING, importLimitRefusal, madeFiles, NAMES_NO_FILE,
+  pendingActionId, planCopy, requireCopyOptions, simulatedCopy,
+} from "./drive-copies";
+import {
+  captureUpload, DRIVE_UPLOADS, NAME_WAITING, ReadHeldUploads, replacedFile, replacedVersion,
+  requireConvertible, requireUploadOptions, UPLOAD_FILE_STORE, UPLOAD_GRACE_MS, uploadBytes,
+  uploadContentType, uploadConversion, uploadEntry, uploadFileOf, type DriveUploadAction,
+} from "./drive-uploads";
+import {
   ACCESS_WAITING_CHANGE, ACCESS_WAITING_REMOVE, CHANGE_PENDING, checkAccessName, checkShare,
   hasPendingChange, hasPendingShare, overlayPendingAccess, pendingAccess, pendingAccessRefusal,
   planShare, planUnshare, planUpdate, readPermissions, SHARE_PENDING, toAccessEntries,
 } from "./drive-sharing";
 import {
-  actorFence, driveAccessCap, isPendingId, proveTarget, readOnlyRefusal, shownFileName, writeAttempts,
-  writeRefusal, WRITE_CONNECTION_REFUSED, WRITES_GRANT_MISSING, type DriveActor,
-  type DriveWriteTargetPayload, type QueuedWrite,
+  actorFence, driveAccessCap, isPendingId, proveTarget, readForApproval, readOnlyRefusal,
+  shownFileName, writeAttempts, writeRefusal, WRITE_CONNECTION_REFUSED, WRITES_GRANT_MISSING,
+  type DriveActor, type DriveWriteTargetPayload, type QueuedWrite,
 } from "./drive-writes";
 import {
   CONVERSION_FAILED, pdfConverter, pdfUpload, releasedAtEnd, TranscriptionRefusal,
   type PdfConverter, type PdfRangeReader, type PdfRead,
 } from "./drive-pdf";
 import {
-  downloadableFile, exactRange, exportMimeType, fileReadRange, FILE_CHANGED, idleTimed,
+  downloadableFile, exactRange, exportMimeType, fileReadRange, FILE_CHANGED, fromByte, handOver,
+  idleTimed, type OpenedFileRead,
 } from "./drive-file-read";
 import { driveObserverTracker, type DriveObservation } from "./drive-observers";
 import {
@@ -88,14 +106,16 @@ import {
 } from "./file-subresources";
 import { outsideScope, readFolderRoot, type FolderLocation } from "./drive-folder-scope";
 import {
-  driveModifiedTime, DriveFolderSessionCore, DriveSessionCore, GOOGLE_DOC_MIME_TYPE,
-  GOOGLE_SHEET_MIME_TYPE, GOOGLE_SLIDES_MIME_TYPE, MOVE_INTO_ITSELF, MOVE_SINGLE_FILE,
-  PDF_MIME_TYPE, requireDriveBindingScope, type DriveBindingScope, type DriveCore,
-  type DriveFolderSessionCoreOptions, type DriveWriteTarget, type NativeRead,
-  type NativeReadOptions,
+  COPY_SINGLE_FILE, driveModifiedTime, DriveFolderSessionCore, DriveSessionCore,
+  GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE, GOOGLE_SLIDES_MIME_TYPE, MOVE_INTO_ITSELF,
+  MOVE_SINGLE_FILE, PDF_MIME_TYPE, requireDriveBindingScope, type DriveBindingScope,
+  type DriveCore, type DriveFolderSessionCoreOptions, type DriveUploadDestination,
+  type DriveWriteTarget, type NativeRead, type NativeReadOptions, type SimulatedEntry,
+  type SimulatedListing, UPLOAD_SINGLE_FILE,
 } from "./drive-session";
 import type {
-  DocSuggestion, DriveAccess, DriveComment, DriveCommentOptions, DriveCommentReply, DriveEntry,
+  DocSuggestion, DriveAccess, DriveComment, DriveCommentOptions, DriveCommentReply,
+  DriveCopyOptions, DriveEntry, DriveUploadOptions,
   DriveExport, DriveExportFormat, DriveFileBytes, DriveFileReadOptions, DriveGrantee,
   DriveListOptions, DrivePdfText, DriveScope,
   DriveSessionSearchQuery, DriveShareOptions, DriveShareRole,
@@ -261,6 +281,12 @@ const TOKEN_MINT_TIMEOUT_MS = 20 * 1000;
 const AUTH_CODE_EXCHANGE_TIMEOUT_MS = 30 * 1000;
 const TOKEN_REVOKE_TIMEOUT_MS = 10 * 1000;
 
+/**
+ * The longest an upload's Drive reads wait, all told, between keeping its bytes and queueing it:
+ * until it is queued there is no action to reject, so nothing else could free them.
+ */
+const HELD_UPLOAD_READ_MAX_MS = 30 * 1000;
+
 // How long a permanent mint failure suppresses further attempts. Long enough to absorb the burst a
 // revoke produces (every outstanding token 401s at once, so callers arrive within milliseconds),
 // short enough that the account recovers on its own once the cause is fixed — an admin lifting a
@@ -283,6 +309,14 @@ function hexEncode(bytes: Uint8Array): string {
 
 function generateNonce(): string {
   return hexEncode(crypto.getRandomValues(new Uint8Array(NONCE_BYTES)));
+}
+
+/** The random bytes of a native copy's or a converted upload's token, by which a look finds what it made. */
+const TOKEN_BYTES = 16;
+
+/** A native copy's or a converted upload's token. */
+function generateToken(): string {
+  return hexEncode(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)));
 }
 
 
@@ -2312,6 +2346,16 @@ const SEND_IN_DOUBT_OTHER_ACCOUNT =
   "Reconnect as the account that queued it and approve it again, which first checks the file. " +
   "Or check the file on Google Drive, then reject this to clear it.";
 
+/** Said of an approval Google did not tell in time which account is connected. */
+const IDENTITY_UNANSWERED =
+  "Google Drive did not say in time which account is connected, so nothing was sent this time. " +
+  "Approving it again tries once more.";
+/** The same, of a write an earlier send of which may have landed. */
+const IDENTITY_UNANSWERED_IN_DOUBT =
+  "Google Drive did not say in time which account is connected, so nothing was sent this time. " +
+  "An earlier attempt at this may already have made the change; approving it again first " +
+  "checks for it.";
+
 /**
  * Where an exact-file binding keeps which editor its file is, if any, as its describe() last read
  * it: its catalog lists only that editor's kinds, and is answered without asking Google.
@@ -2338,9 +2382,14 @@ export class GoogleDriveGatekeeperImpl
   #api = new DriveApi(opts => this.#getAccessToken(opts));
   #journal = new ActionJournal<DriveAction>(this.ctx.storage.kv, { namespace: "drive" });
   #attempts = writeAttempts(this.ctx.storage.kv);
+  #madeFiles = madeFiles(this.ctx.storage.kv);
+  /** Each upload's bytes, from when it is queued until it is decided, as an approval reads them. */
+  #uploadFiles = new ActionFileStore(this.ctx.storage, UPLOAD_FILE_STORE);
+  /** The same bytes as sessions read them and decisions delete them: kept for a read still open. */
+  #uploads = new ReadHeldUploads(this.#uploadFiles);
   /**
-   * The one token an approval of a sharing change or a move sends everything under, while that
-   * approval runs (see applyAction()). Approvals run one at a time, behind #reads.
+   * The one token an approval of a sharing change, a move, a copy or an upload sends everything
+   * under, while that approval runs (see applyAction()). Approvals run one at a time, behind #reads.
    */
   #approvalToken: string | undefined;
   /**
@@ -2356,6 +2405,9 @@ export class GoogleDriveGatekeeperImpl
     docs: new GoogleDocsApi(async opts => this.#approvalToken ?? this.#getAccessToken(opts)),
     scope: () => this.#scope, writeRefusal: () => this.#writeRefusal(),
     attempts: this.#attempts,
+    madeFiles: this.#madeFiles,
+    uploads: this.#uploadFiles,
+    queued: () => this.#journal.listPending(),
     // An edit is not tied to an account, so it is sent under the connection's own token.
     editors: {
       slides: (fileId: string) => ({ api: this.#editApis.slides, presentationId: fileId }),
@@ -2372,6 +2424,8 @@ export class GoogleDriveGatekeeperImpl
   };
   #actions = DRIVE_ACTIONS.bind(this.#journal, this.#host);
   #reads = new ReadGate();
+  /** The binding's Drive writes, queued one at a time; see {@link DriveWriteQueue.submit}. */
+  #submissions = new SerialTaskQueue();
   /** The connection's Doc store, made at the first Doc it opens, since most connections open none. */
   #docs = lazyDocStore(this.ctx.storage);
   #editors = new DriveFileEditors({
@@ -2436,10 +2490,10 @@ export class GoogleDriveGatekeeperImpl
     return boundProps(this.ctx.props, "driveFolder");
   }
 
-  /** The Google account `api`'s token is for, asked of Drive. */
-  async #identity(api: DriveApi): Promise<DriveActor> {
+  /** The Google account `api`'s token is for, asked of Drive, given up on when `signal` aborts. */
+  async #identity(api: DriveApi, signal?: AbortSignal): Promise<DriveActor> {
     try {
-      return await api.getAccountIdentity();
+      return await api.getAccountIdentity(signal);
     } catch (error) {
       // A token with no Drive scope: the account does not hold the grant, and that is what to say.
       if (isInsufficientScope(error)) throw new Error(WRITES_GRANT_MISSING, { cause: error });
@@ -2482,7 +2536,7 @@ export class GoogleDriveGatekeeperImpl
         url: GOOGLE_DRIVE_RESOURCE.urlPattern,
         title: titled("Google Drive Account"),
         snippet: write
-          ? `Read and write: ${reads}, queue edits to Google Docs, Sheets and Slides files, read and queue comments, change who files are shared with, and move files`
+          ? `Read and write: ${reads}, queue edits to Google Docs, Sheets and Slides files, read and queue comments, change who files are shared with, and move, copy and upload files`
           : `Read-only: ${reads}, and read comments`,
         suggestedBindingName: "GOOGLE_DRIVE",
         tsType: write ? "GoogleDriveSession" : "GoogleDriveReadSession",
@@ -2499,7 +2553,7 @@ export class GoogleDriveGatekeeperImpl
         url: `https://drive.google.com/drive/folders/${encodeURIComponent(scope.folderId)}`,
         title: titled(folder.name),
         snippet: write
-          ? `Read and write: ${reads}, queue edits to Google Docs, Sheets and Slides files among direct children, read and queue comments on direct children, change who they and the folder are shared with, and move them within Drive folder "${folder.name}"`
+          ? `Read and write: ${reads}, queue edits to Google Docs, Sheets and Slides files among direct children, read and queue comments on direct children, change who they and the folder are shared with, move and copy them, and upload files within Drive folder "${folder.name}"`
           : `Read-only: ${reads}, and read comments on direct children in Drive folder "${folder.name}"`,
         suggestedBindingName: "GOOGLE_DRIVE_FOLDER",
         tsType: write ? "GoogleDriveFolderSession" : "GoogleDriveFolderReadSession",
@@ -2524,8 +2578,19 @@ export class GoogleDriveGatekeeperImpl
   }
 
   /**
+   * The preview of a file an edit's `location` names: the one each kind of file has when
+   * connected on its own, all three behind one entry, since this is asked before any file is
+   * named. The entry opens the file its host sends it to, by the methods an agent opens one
+   * with, and starts the preview of its kind. A Drive connection has no preview of itself.
+   */
+  async getGadgetUi(): Promise<UiModule[]> {
+    return DRIVE_PREVIEW_FILES;
+  }
+
+  /**
    * A read-only binding submits nothing, so it lists no kind. An exact-file binding lists the
-   * kinds of its file's editor alone, once describe() has read which that is.
+   * kinds of its file's editor alone, once describe() has read which that is, and no copies or
+   * uploads, which it cannot make.
    */
   async getAutoApprovableActions(): Promise<ActionKind[]> {
     if (!this.#writes) return [];
@@ -2533,6 +2598,7 @@ export class GoogleDriveGatekeeperImpl
     if (this.#scope.kind !== "file") return kinds;
     let bound = this.ctx.storage.kv.get<DriveEditorName | null>(BOUND_FILE_EDITOR_KEY);
     return kinds.filter(({ tag }) => {
+      if ([DRIVE_COPIES.tag, DRIVE_EXPORT_COPIES.tag, DRIVE_UPLOADS.tag].includes(tag)) return false;
       let editor = editorOfTag(tag);
       return editor === undefined || editor === bound;
     });
@@ -2542,7 +2608,9 @@ export class GoogleDriveGatekeeperImpl
     let props = this.ctx.props;
     if (isSimulated(props)) return new UncreatedDriveFolderSessionImpl(props.creation.title, approvalQueue.dup());
     // Only an undecided or claimed write can be applied again, so no other marker is read again.
-    this.#attempts.sweep(new Set(this.#journal.listPending().map(({ id }) => id)));
+    let pending = this.#journal.listPending();
+    this.#attempts.sweep(new Set(pending.map(({ id }) => id)));
+    this.#pruneUploads();
     this.#editors.sweep();
     let getDriveAccessToken = (opts?: AccessTokenRequest) => this.#getAccessToken(opts);
     let convertPdf = pdfConverter(this.env);
@@ -2550,14 +2618,23 @@ export class GoogleDriveGatekeeperImpl
       access: this.#writes ? "write" : "read",
       writeRefusal: () => this.#writeRefusal(),
       actor: () => this.#actor(),
-      submit: (queue, kind, payload, fence) =>
-        this.#actions.submit(queue, kind, payload, fence ? { fence } : undefined),
+      useStoredToken: async () => {
+        await this.#getAccessToken({ reloadStored: true });
+      },
+      submit: (queue, kind, payload, fence, refuse) => this.#submissions.run(async () => {
+        let refused = refuse && await this.#reads.read(async () => refuse(this.#journal.listPending()));
+        if (refused !== undefined) throw new Error(refused);
+        return this.#actions.submit(queue, kind, payload, fence ? { fence } : undefined);
+      }),
       undecided: read => this.#reads.read(() => read(this.#journal.listUndecided())),
       // A claim an approval left behind is taken up by the next one (see #adoptOrphanedClaim()),
       // so it waits as much as an undecided write does. Reads wait behind a running approval, so
       // none sees the claim that approval holds.
       waiting: read => this.#reads.read(() => read(this.#journal.listPending())),
       queued: () => this.#journal.listPending(),
+      madeFile: id => this.#madeFiles.get(id),
+      attempted: id => this.#attempts.get(id) !== undefined,
+      uploads: this.#uploads,
     };
     return new GoogleDriveSessionImpl(
       this.#api,
@@ -2600,19 +2677,29 @@ export class GoogleDriveGatekeeperImpl
     // An edit is applied in its file's turn, which a comment's reads need not wait for.
     let edit = this.#editors.apply(actionId);
     if (edit) return edit;
+    let release = this.#uploadRelease(actionId);
     return this.#reads.resolve(async () => {
-      // A sharing change or a move was staged under the Google account that queued it. Only a
-      // record still to be applied needs the account asked: the kit answers an applied or failed
-      // one from what it stored, and that must not depend on Google answering.
+      // A sharing change, a move, a copy or an upload was staged under the Google account that
+      // queued it. Only a record still to be applied needs the account asked: the kit answers an
+      // applied or failed one from what it stored, and that must not depend on Google answering.
       let record = this.#journal.get(actionId);
       let settled = record === undefined || record.state === "failed" ||
         this.#journal.wasApplied(actionId);
       if (!record?.fence || settled) {
+        // A rename is checked and made as the account connected now, under one verified token,
+        // as a fenced write is below: a reconnect does not revoke the token this object kept of
+        // the one before it, and one meanwhile cannot split the scope proof from the change. A
+        // comment keeps the token it has: whether an earlier send of it landed is read by its
+        // author, which Drive answers relative to whoever asks.
+        if (!settled && record?.action.kind === "renameFile") {
+          await this.#pinApprovalAccount(actionId);
+        }
         this.#adoptOrphanedClaim(actionId);
         let [comment] = record ? commentEntries([{ id: actionId, ...record }]) : [];
         try {
           await this.#actions.apply(actionId);
         } finally {
+          this.#approvalToken = undefined;
           // Also for a send that failed, which may have landed: the snapshot held of a Doc
           // commented on builds no edit after it.
           if (comment) {
@@ -2628,12 +2715,8 @@ export class GoogleDriveGatekeeperImpl
       // request Google refuses is never sent again under other credentials. The read itself starts
       // from the token the account stores now and may refresh it, as a token Google stopped
       // accepting before its recorded expiry needs: the fence then checks whatever answered.
-      await this.#getAccessToken({ reloadStored: true });
       try {
-        let verified: string | undefined;
-        let actor = await this.#identity(
-          new DriveApi(async opts => (verified = await this.#getAccessToken(opts))));
-        this.#approvalToken = verified;
+        let actor = await this.#pinApprovalAccount(actionId);
         if (record.fence.generation !== actor.permissionId &&
             this.#attempts.get(actionId) !== undefined) {
           // The kit would fail it for good and say to submit again. An earlier send may have
@@ -2650,7 +2733,28 @@ export class GoogleDriveGatekeeperImpl
       } finally {
         this.#approvalToken = undefined;
       }
+    }).finally(release);
+  }
+
+  /**
+   * The Google account connected now, read from the token the account stores and refreshed if
+   * Google no longer accepts it; the token that answered is the one the rest of the approval uses.
+   * The read, the reload of the stored token it starts from included, has the approval's read
+   * deadline, as it holds the binding's decisions; past it, approval `actionId` fails having sent
+   * nothing, saying so, and that an earlier send may have landed when one of it is in doubt. The
+   * caller clears `#approvalToken` when the approval ends.
+   */
+  async #pinApprovalAccount(actionId: number): Promise<DriveActor> {
+    let verified: string | undefined;
+    // The request's first token, asked with no options, is the stored one; a retry asks its own.
+    let api = new DriveApi(async opts =>
+      (verified = await this.#getAccessToken(opts ?? { reloadStored: true })));
+    let actor = await readForApproval(signal => this.#identity(api, signal), error => {
+      throw new Error(this.#attempts.get(actionId) === undefined
+        ? IDENTITY_UNANSWERED : IDENTITY_UNANSWERED_IN_DOUBT, { cause: error });
     });
+    this.#approvalToken = verified;
+    return actor;
   }
 
   /**
@@ -2662,10 +2766,40 @@ export class GoogleDriveGatekeeperImpl
     this.#editors.tendDocCopies();
     let edit = this.#editors.reject(actionId);
     if (edit) return edit;
+    let release = this.#uploadRelease(actionId);
     return this.#reads.resolve(async () => {
       await this.#actions.reject(actionId);
       this.#attempts.delete(actionId);
-    });
+    }).finally(release);
+  }
+
+  /**
+   * What lets go of upload `actionId`'s bytes once its resolution ends: they are deleted once its
+   * record is gone or settled, and so are those over an hour old of any upload nothing can apply
+   * and no call still queues. A staged record keeps them: an approval can run before the queue
+   * answers its submission, which then completes. The bytes are found before the resolution
+   * starts, since an applied or rejected record is retired.
+   */
+  #uploadRelease(actionId: number): () => void {
+    let record = this.#journal.get(actionId);
+    let file = record && uploadFileOf(record);
+    return () => {
+      if (!file) return;
+      let state = this.#journal.get(actionId)?.state;
+      if (state === undefined || state === "failed" || state === "applied") this.#uploads.delete(file);
+      this.#pruneUploads();
+    };
+  }
+
+  /**
+   * Deletes the bytes of every upload captured over an hour ago that no unsettled record holds,
+   * nor a call still on its way into the queue or a read still open ({@link ReadHeldUploads}). A
+   * staged record or a call holds them however long ago their capture began, since its submission
+   * can still complete.
+   */
+  #pruneUploads(): void {
+    let held = new Set(this.#journal.listUnsettled().flatMap(entry => uploadFileOf(entry)?.handle ?? []));
+    this.#uploads.pruneUnreferenced(held, Date.now() - UPLOAD_GRACE_MS);
   }
 
   revertAction(_action: number): Promise<void> {
@@ -2756,6 +2890,41 @@ const EXPORT_EDITS_WAITING =
   "That file has changes waiting for approval, which an export would leave out: Google Drive " +
   "exports the file as it is on Drive. Export it once they are decided.";
 
+/** Said of a copy of a file with edits this binding queued that are still waiting. */
+const COPY_EDITS_WAITING =
+  "That file has changes waiting for approval, which a copy would leave out: Google Drive " +
+  "copies the file as it is on Drive. Copy it once they are decided.";
+
+/**
+ * `message` while an edit this binding queued to `fileId` is among `pending`. Drive exports and
+ * copies the file as Google has it, and the binding's own reads show its edits waiting as if
+ * made, so an export or a copy without them would pass for one of the file as read.
+ */
+function editsWaiting(
+  fileId: string, pending: readonly QueuedWrite[], message: string,
+): string | undefined {
+  return pending.some(({ action }) => editedFile(action)?.target.fileId === fileId)
+    ? message : undefined;
+}
+
+/** Said of a read of an exported copy that still waits, which names the export of its source. */
+function exportCopyWaiting(sourceId: string, format: DriveExportFormat): string {
+  return "That file is an exported copy still waiting for approval: Google exports the file only " +
+    "when the copy is approved. Read the export of the file as it is now with " +
+    `exportFile(${JSON.stringify(sourceId)}, ${JSON.stringify(format)}) from a session that ` +
+    "reaches that file, or wait for the copy to be approved.";
+}
+
+/** What a copy's or an upload's payload says of the folder it goes into, as its scope check found it. */
+function destinationPayload(target: DriveUploadDestination) {
+  return {
+    toFolderId: target.toFolderId,
+    ...(target.toName === undefined ? {} : { toName: shownFileName(target.toName) }),
+    ...(target.toMyDrive ? { toMyDrive: true as const } : {}),
+    ...(target.driveId ? { driveId: target.driveId } : {}),
+    ...(target.folderIds ? { folderIds: target.folderIds } : {}),
+  };
+}
 /** Said of an export Google refuses for its size. */
 const EXPORT_TOO_LARGE =
   "Google Drive exports at most 10 MB, and this file is larger in that format. Export it to a " +
@@ -2796,6 +2965,17 @@ const MOVE_NEEDS_A_FOLDER =
 const THROUGH_SHORTCUT =
   "This folder was opened through a shortcut, so its files can be read here but not changed, " +
   "commented on, shared, listed for who they are shared with, or moved.";
+
+/**
+ * How many times a listing's last page is read while files into its folder are decided, before
+ * it is answered as last read.
+ */
+const LAST_PAGE_FETCHES = 3;
+
+/** Refuses a `pending:` ID that names no copy or upload this session can see. */
+function namesNoFile(): never {
+  throw new Error(NAMES_NO_FILE);
+}
 
 /** The Drive session methods that open a native file. */
 type NativeOpener = "openGoogleDoc" | "openGoogleSheet" | "openGoogleSlides";
@@ -2880,21 +3060,52 @@ export class GoogleDriveSessionImpl extends RpcTarget
   }
 
   async list(options?: DriveListOptions): Promise<Cursor<DriveEntry>> {
-    return this.#cursor(core => core.list(options));
+    // Only a session that can write has queued copies or uploads to show. The queue is read in a
+    // read of its own, never across Drive's answer, which could keep every approval waiting.
+    let filesInto: SimulatedListing | undefined = this.#showsQueued
+      ? async (folderId, fetch, prove = async shown => shown) => {
+        // Most folders have no file waiting to go into them, and their pages read no queue.
+        if (pendingFilesInto(folderId, this.#writes.queued()).length === 0) {
+          return { page: await fetch(), shown: [] };
+        }
+        let files = () => this.#writes.waiting(async pending => pendingFilesInto(folderId, pending));
+        let ids = (entries: SimulatedEntry[]) => entries.map(({ entry }) => entry.id);
+        let before = ids(await files());
+        for (let fetched = 1; ; fetched++) {
+          let page = await fetch();
+          if (page.nextPageToken !== undefined) return { page, shown: [] };
+          let after = await files();
+          let shown = await prove(after);
+          // A file waiting before the page and after the proof of what it shows waited throughout,
+          // so neither holds it made. One decided meanwhile may or may not be on the page, or
+          // proved, so both are read again, a few times at most: files queued and decided as
+          // fast as the page is read would keep this going, and one listing may miss one of them,
+          // as one made by anyone else as it is paged may be. A file shown still waits.
+          let now = ids(await files());
+          if (fetched >= LAST_PAGE_FETCHES || [...before, ...ids(after)].every(id => now.includes(id))) {
+            return { page, shown: shown.filter(({ entry }) => now.includes(entry.id)) };
+          }
+          before = now;
+        }
+      }
+      : undefined;
+    return this.#cursor(core => core.list(options, filesInto));
   }
 
   async search(query: DriveSessionSearchQuery): Promise<Cursor<DriveEntry>> {
     return this.#cursor(core => core.search(query));
   }
 
-  getEntry(fileId: string): Promise<DriveEntry> {
-    return this.#core.getEntry(fileId);
+  async getEntry(fileId: string): Promise<DriveEntry> {
+    let shown = await this.#shown(fileId);
+    return "waiting" in shown ? shown.entry : this.#core.getEntry(shown.fileId);
   }
 
   async openFolder(folderId: string): Promise<GoogleDriveSessionImpl> {
     if (this.#scope.kind !== "folder") outsideScope();
+    let id = await this.#fileId(folderId);
     return this.#withQueue(async (queue, core) => {
-      let location = await (core as DriveFolderSessionCore).openFolder(folderId);
+      let location = await (core as DriveFolderSessionCore).openFolder(id);
       return new GoogleDriveSessionImpl(
         this.#driveApi, this.#docsApi, this.#sheetsApi, this.#slidesApi, this.#convertPdf,
         this.#scope, queue, this.#writes, this.#editors, location, this.#docCopies,
@@ -2969,11 +3180,12 @@ export class GoogleDriveSessionImpl extends RpcTarget
   }
 
   async readPdf(fileId: string): Promise<DrivePdfText> {
+    let id = await this.#fileId(fileId);
     // A text that reads the file again has those reads authorized as it is read, which may be
     // after this session is disposed, so the text holds a queue of its own until it ends. Any
     // other text needs none, and its queue is let go before it is returned.
     return this.#withQueue(async (queue, core) => {
-      let {text, hasText, transcribed, rereads} = await this.#readPdf(core, fileId);
+      let {text, hasText, transcribed, rereads} = await this.#readPdf(core, id);
       let release = () => queue[Symbol.dispose]();
       if (rereads) return {text: releasedAtEnd(text, release), hasText, transcribed};
       release();
@@ -3056,6 +3268,102 @@ export class GoogleDriveSessionImpl extends RpcTarget
   }
 
   async readFile(fileId: string, options: DriveFileReadOptions = {}): Promise<DriveFileBytes> {
+    let named = await this.#named(fileId);
+    if ("waiting" in named) {
+      let { waiting } = named;
+      let { entry, content } = waiting;
+      // An upload under its own ID reports where it is once, as its bytes are read, which refuses
+      // it as any file outside a session that cannot show it. Anything else waiting is first shown
+      // as #shown() shows it, which for a copy reports where it goes before its source is read.
+      if (content.kind === "upload" && !isPendingId(entry.id)) {
+        return this.#readWaiting(entry.id, options,
+          stillWaiting => this.#readUpload(waiting, content.file, options, stillWaiting));
+      }
+    }
+    let shown = await this.#shown(fileId, named);
+    if (!("waiting" in shown)) return handOver(await this.#openRead(shown.fileId, options));
+    let { entry, content } = shown.waiting;
+    // A file Drive gives an ID only once it is made holds nothing to read until then.
+    if (content.kind === "upload" || isPendingId(entry.id)) throw new Error(FILE_WAITING);
+    if (content.kind === "export") {
+      throw new Error(exportCopyWaiting(content.sourceId, content.format));
+    }
+    return this.#readWaiting(entry.id, options, stillWaiting =>
+      this.#openRead(content.sourceId, options, { id: entry.id, stillWaiting }));
+  }
+
+  /**
+   * Reads waiting file `fileId` with `open`, which opens what it would hold and, before it hands
+   * that over, and before it reports a read of Drive, calls the `stillWaiting` it is given, which
+   * names `fileId` again ({@link #named}) and throws once it no longer waits. An approval may have
+   * made it while `open` opened, or sent it with Drive's answer lost, and what `open` opened
+   * changed since, or a decision may have dropped the bytes an upload holds, so that its bytes, or
+   * its failure, say nothing of the file: then it is read, and reported, as Drive has it, which
+   * refuses it if it was never made. The queue is read only once Drive has answered, never across
+   * its answer, which could keep every approval waiting; and what `open` opened is handed over
+   * only after, since the check waits out any decision in progress, which its stream's idle wait
+   * must not count.
+   */
+  async #readWaiting(
+    fileId: string, options: DriveFileReadOptions,
+    open: (stillWaiting: () => Promise<void>) => Promise<OpenedFileRead>,
+  ): Promise<DriveFileBytes> {
+    let [outcome] = await Promise.allSettled([open(() => this.#stillWaiting(fileId))]);
+    if (outcome.status === "fulfilled") return handOver(outcome.value);
+    let named = await this.#named(fileId);
+    if ("waiting" in named) throw outcome.reason;
+    return handOver(await this.#openRead(named.fileId, options));
+  }
+
+  /** Throws once `fileId` no longer names a waiting write ({@link #named}). */
+  async #stillWaiting(fileId: string): Promise<void> {
+    if (!("waiting" in await this.#named(fileId))) throw new Error(FILE_CHANGED);
+  }
+
+  /**
+   * Opens a read of the bytes upload `waiting` holds, which the file it makes will hold, given up
+   * when `stillWaiting` throws.
+   */
+  async #readUpload(
+    waiting: SimulatedEntry, file: ActionFileReference, options: DriveFileReadOptions,
+    stillWaiting: () => Promise<void>,
+  ): Promise<OpenedFileRead> {
+    let range = fileReadRange(options);
+    let { entry } = waiting;
+    let { offset } = range;
+    let length = Math.max(0, Math.min(range.length, file.size - offset));
+    // Once the read's last check has passed, so that a read of an upload decided meanwhile, as a
+    // folder binding proves its path, reports nothing.
+    await this.#core.authorizeSimulated(waiting, "Read file from Google Drive",
+      `Read ${length} bytes of ${entry.id}, an upload into folder ${entry.parentId} waiting for ` +
+      `approval, from byte ${offset}.`, undefined, stillWaiting);
+    // Told only once the read is authorized, since it tells the upload's size.
+    if (offset > file.size) {
+      throw new Error(
+        `offset ${offset} is past the end of the Drive file, which is ${file.size} bytes long.`);
+    }
+    // As for a Drive file, its idle wait starts only once it is handed over, so one spent checking
+    // that the upload still waits is not counted against it.
+    let source = length === 0 ? undefined
+      : fromByte(await this.#writes.uploads.readStream(file), offset);
+    await stillWaiting().catch(async (error: unknown) => {
+      await source?.cancel().catch(() => undefined);
+      throw error;
+    });
+    return {
+      mimeType: entry.mimeType, size: file.size, modifiedTime: entry.modifiedTime, offset, length,
+      ...(source ? { source } : {}),
+    };
+  }
+
+  /**
+   * Opens a read of Drive file `fileId`, or, given `copy`, of the bytes the copy it is waiting for
+   * would hold, for {@link handOver} to hand over: reported only while `copy` still waits.
+   */
+  async #openRead(
+    fileId: string, options: DriveFileReadOptions,
+    copy?: { id: string; stillWaiting: () => Promise<void> },
+  ): Promise<OpenedFileRead> {
     let range = fileReadRange(options);
     // The stream needs no queue of its own, so this reads through the session's, as getEntry.
     let core = this.#core;
@@ -3079,6 +3387,9 @@ export class GoogleDriveSessionImpl extends RpcTarget
       unchanged: current => {
         if (current.modifiedTime !== file.modifiedTime) throw new Error(FILE_CHANGED);
       },
+      // Once the read's last check has passed, so that a download given up for the copy decided
+      // meanwhile reports nothing.
+      ...(copy ? { beforeReport: copy.stillWaiting } : {}),
     })(async () => {
       if (length === 0) return undefined;
       let answer = await this.#driveApi.downloadRange(file.id, offset, length)
@@ -3092,25 +3403,25 @@ export class GoogleDriveSessionImpl extends RpcTarget
       return opened;
     }, () => ({
       title: "Read file from Google Drive",
-      description: `Read ${length} bytes of Drive file ${file.id}, from byte ${offset}.`,
+      description: `Read ${length} bytes of Drive file ${file.id}, from byte ${offset}` +
+        (copy === undefined ? "." : `, for ${copy.id}, a copy of it waiting for approval.`),
     })).catch(async (error: unknown) => {
       // A read refused after Drive began its answer still holds the download open.
       await opened?.cancel().catch(() => undefined);
       throw error;
     });
-    // Its idle wait starts only now, so one spent on authorization is not counted against it.
-    let content = download
-      ? exactRange(download, length)
-      : new ReadableStream<Uint8Array>({ start: controller => controller.close() });
-    return {mimeType, size, modifiedTime, offset, length, content};
+    // Its idle wait starts only once it is handed over, so one spent on authorization, or on
+    // checking that a copy still waits, is not counted against it.
+    return {mimeType, size, modifiedTime, offset, length, ...(download ? {source: download} : {})};
   }
 
   async exportFile(fileId: string, format: DriveExportFormat): Promise<DriveExport> {
+    let id = await this.#fileId(fileId);
     // As readFile(): the stream needs no queue of its own.
     let core = this.#core;
-    let file = await core.openFile(fileId, "file");
+    let file = await core.openFile(id, "file");
     let {nativeMimeType, mimeType} = exportMimeType(file, format);
-    this.#refuseEditsWaiting(file.id);
+    this.#refuseEditsWaiting(file.id, EXPORT_EDITS_WAITING);
     let modifiedTime = driveModifiedTime(file);
     let opened: ReadableStream<Uint8Array> | undefined;
     // An export is the file's content, so it needs leave to download as readFile() does, and a
@@ -3123,7 +3434,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
     })(async (): Promise<{ content: ReadableStream<Uint8Array> } | { refusal: Error }> => {
       // Asked again as Drive is asked for the export: a folder binding has proved the file again
       // with Drive requests since, in which time another call may have queued an edit to it.
-      this.#refuseEditsWaiting(file.id);
+      this.#refuseEditsWaiting(file.id, EXPORT_EDITS_WAITING);
       try {
         opened = await this.#driveApi.openExport(file.id, mimeType);
       } catch (error) {
@@ -3145,23 +3456,22 @@ export class GoogleDriveSessionImpl extends RpcTarget
   }
 
   /**
-   * Refuses an export of `fileId` while edits this binding queued to it still wait. The queue is
-   * read as it stands, not after an approval that is running, which may be of any other file.
+   * Refuses an export or a copy of `fileId` with `message` while edits this binding queued to it
+   * still wait. The queue is read as it stands, not after an approval that is running, which may
+   * be of any other file.
    */
-  #refuseEditsWaiting(fileId: string): void {
-    // Drive exports the file as Google has it. A writable binding's own reads show its edits still
-    // waiting as if made, so an export without them would pass for one of the file as read. A
-    // read-only binding's show none, even of edits queued before the deployment kept Drive
-    // read-only, so its export is the file as they read it.
+  #refuseEditsWaiting(fileId: string, message: string): void {
+    // A read-only binding's reads show no queued edit, even of edits queued before the deployment
+    // kept Drive read-only, so its export or copy is the file as they read it.
     if (this.#writes.access !== "write") return;
-    if (this.#writes.queued().some(({ action }) => editedFile(action)?.target.fileId === fileId)) {
-      throw new Error(EXPORT_EDITS_WAITING);
-    }
+    let refused = editsWaiting(fileId, this.#writes.queued(), message);
+    if (refused !== undefined) throw new Error(refused);
   }
 
   async listComments(fileId: string): Promise<Cursor<DriveComment>> {
+    let named = await this.#fileId(fileId);
     return this.#withQueue(async (queue, core) => {
-      let { fileId: id } = await core.commentTarget(fileId);
+      let { fileId: id } = await core.commentTarget(named);
       await core.requireCommentable(id);
       let pager = core.commentPager(id, fetch => this.#writes.undecided(async pending => {
         let { comments, nextPageToken } = await fetch().catch((error: unknown) => {
@@ -3252,7 +3562,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
     let refused = await this.#writes.writeRefusal();
     if (refused !== undefined) throw new Error(`${LISTING_TAKES_WRITES} ${refused}`);
     let actor = await this.#writes.actor();
-    let { target } = await this.#sharing(fileId);
+    let { target } = await this.#sharing(await this.#fileId(fileId));
     let id = target.fileId;
     let entries = await this.#writes.undecided(async pending => overlayPendingAccess(
       id, toAccessEntries(await this.#permissions(target), actor.permissionId), pending));
@@ -3266,7 +3576,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
     await this.#requireWritable();
     let checked = checkShare(grantee, options);
     let actor = await this.#writes.actor();
-    let { target, base } = await this.#sharing(fileId);
+    let { target, base } = await this.#sharing(await this.#fileId(fileId));
     await this.#refuseBehindMove(target);
     let id = target.fileId;
     await this.#refuseQueued(pending =>
@@ -3311,9 +3621,10 @@ export class GoogleDriveSessionImpl extends RpcTarget
       throw new Error(refused === readOnlyRefusal({ kind: "account" })
         ? `${MOVE_NEEDS_A_FOLDER} ${refused}` : refused);
     }
-    if (folderId === fileId) throw new Error(MOVE_INTO_ITSELF);
+    let [source, destination] = [await this.#fileId(fileId), await this.#fileId(folderId)];
+    if (destination === source) throw new Error(MOVE_INTO_ITSELF);
     let actor = await this.#writes.actor();
-    let target = await this.#core.moveTarget(fileId, folderId);
+    let target = await this.#core.moveTarget(source, destination);
     await this.#refuseQueued(pending => {
       if (hasPendingMove([target.fileId], pending)) return MOVE_PENDING;
       // A folder binding proves the move again at approval along the saved path, and the
@@ -3334,6 +3645,275 @@ export class GoogleDriveSessionImpl extends RpcTarget
       ...(target.toMyDrive ? { toMyDrive: true as const } : {}),
       ...(target.folderIds ? { folderIds: target.folderIds } : {}),
     }, actorFence(actor));
+  }
+
+  async rename(fileId: string, name: string): Promise<void> {
+    await this.#requireWritable();
+    let toName = newFileName(name);
+    // A move waiting for a folder on the saved path, which says nothing of the file, is refused
+    // before the file is read and reported.
+    let path = this.#core.pathFolderIds;
+    if (path) {
+      await this.#refuseQueued(pending => hasPendingMove(path, pending) ? MOVE_WAITING : undefined);
+    }
+    // The file is read for the card as the account connected now; the rename is not fenced to it.
+    await this.#writes.useStoredToken();
+    let target = await this.#core.renameTarget(await this.#fileId(fileId));
+    if (target.trashed) throw new Error(RENAME_TRASHED);
+    if (target.name === toName) throw new Error(RENAME_SAME_NAME);
+    // A write waiting for this file was reported with it when it was queued. The path is asked
+    // again, for a move of one of its folders queued while the file was read.
+    await this.#refuseQueued(pending => {
+      if (path && hasPendingMove([...path, target.fileId], pending)) return MOVE_WAITING;
+      return hasPendingRename(target.fileId, pending) ? RENAME_PENDING : undefined;
+    });
+    await this.#writes.submit(this.#approvalQueue, "renameFile", {
+      fileId: target.fileId,
+      ...(target.folderIds ? { folderIds: target.folderIds } : {}),
+      ...(target.self ? { self: true as const } : {}),
+      ...(target.isFolder ? { isFolder: true as const } : {}),
+      fromName: target.name,
+      toName,
+    });
+  }
+
+  async copyFile(fileId: string, options: DriveCopyOptions = {}): Promise<DriveEntry> {
+    // Said before the write refusal, whose URL on a read-only file binding could not copy either.
+    if (this.#scope.kind === "file") throw new Error(COPY_SINGLE_FILE);
+    await this.#requireWritable();
+    requireCopyOptions(options);
+    let source = await this.#fileId(fileId);
+    let folderId = options.folderId === undefined ? undefined : await this.#fileId(options.folderId);
+    let actor = await this.#writes.actor();
+    let target = await this.#core.copyTarget(source, folderId);
+    this.#refuseEditsWaiting(target.fileId, COPY_EDITS_WAITING);
+    let { folderIds } = target;
+    if (folderIds) {
+      // As for a move: a folder binding proves the copy again at approval along the saved path,
+      // and the destination from there, so a move of any of them would leave it unprovable.
+      await this.#refuseQueued(pending => {
+        if (hasPendingMove([...folderIds, target.fileId], pending)) return MOVE_WAITING;
+        return hasPendingMove([target.toFolderId], pending) ? MOVE_DESTINATION_WAITING : undefined;
+      });
+    }
+    let plan = planCopy(target, options);
+    if (plan.kind === "copyNative" && plan.convertTo !== undefined) {
+      let refused = await importLimitRefusal(
+        this.#driveApi, target.size, plan.mimeType, target.fileId);
+      if (refused !== undefined) throw new Error(refused);
+    }
+    let base = {
+      fileId: target.fileId,
+      fileName: shownFileName(target.name),
+      name: plan.name,
+      mimeType: plan.mimeType,
+      ...destinationPayload(target),
+      queuedAt: new Date().toISOString(),
+    };
+    if (plan.kind === "copyFile") {
+      let payload = {
+        ...base, copyId: await this.#driveApi.generateFileId(),
+        ...(target.size === undefined ? {} : { size: target.size }),
+      };
+      let id = await this.#writes.submit(
+        this.#approvalQueue, "copyFile", payload, actorFence(actor));
+      return simulatedCopy({ id, action: { kind: "copyFile", payload } }).entry;
+    }
+    if (plan.kind === "exportCopy") {
+      let payload = { ...base, copyId: await this.#driveApi.generateFileId(), format: plan.format };
+      // Asked as the copy is queued rather than as it was planned: an edit queued meanwhile, such
+      // as while its ID was reserved, would wait ahead of it.
+      let id = await this.#writes.submit(
+        this.#approvalQueue, "exportCopy", payload, actorFence(actor),
+        pending => editsWaiting(target.fileId, pending, COPY_EDITS_WAITING));
+      return simulatedCopy({ id, action: { kind: "exportCopy", payload } }).entry;
+    }
+    let payload = {
+      ...base, token: generateToken(),
+      ...(plan.convertTo === undefined ? {} : { convertTo: plan.convertTo }),
+    };
+    // A conversion into a Google Sheet runs formulas nothing checks, so no rule applies it.
+    let kind = plan.convertTo === "spreadsheet" ? "copyNativeSheet" as const : "copyNative" as const;
+    let id = await this.#writes.submit(this.#approvalQueue, kind, payload, actorFence(actor));
+    return simulatedCopy({ id, action: { kind, payload } }).entry;
+  }
+
+  async uploadFile(
+    name: string, content: string | Uint8Array | ReadableStream<Uint8Array>,
+    options: DriveUploadOptions = {},
+  ): Promise<DriveEntry> {
+    let file: ActionFileReference | undefined;
+    try {
+      requireUploadOptions(name, options);
+      let bytes = uploadBytes(content);
+      let conversion = options.convertTo === undefined ? undefined : uploadConversion(
+        name, uploadContentType(name, content, options.mimeType), options.convertTo);
+      let fileName = conversion?.name ?? name;
+      // Said before the write refusal, whose URL on a read-only file binding could not upload either.
+      if (this.#scope.kind === "file") throw new Error(UPLOAD_SINGLE_FILE);
+      await this.#requireWritable();
+      let folderId = options.folderId === undefined ? undefined : await this.#fileId(options.folderId);
+      let actor = await this.#writes.actor();
+      let target = await this.#core.uploadTarget(folderId, fileName);
+      let { folderIds } = target;
+      let refusal = (pending: readonly QueuedWrite[]) => {
+        // As for a copy: a folder binding proves the folder again at approval along the saved path.
+        if (folderIds && hasPendingMove(folderIds, pending)) return MOVE_WAITING;
+        if (folderIds && hasPendingMove([target.toFolderId], pending)) return MOVE_DESTINATION_WAITING;
+        return pendingNameInto(target.toFolderId, fileName, pending) ? NAME_WAITING : undefined;
+      };
+      await this.#refuseQueued(refusal);
+      let replacing = replacedFile(target.named, options.overwrite, conversion?.name);
+      let replaced = replacing &&
+        replacedVersion(await this.#driveApi.getContentVersion(replacing.id));
+      let contentType = uploadContentType(name, content, options.mimeType, replacing?.mimeType);
+      file = await captureUpload(this.#writes.uploads, bytes);
+      let deadline = AbortSignal.timeout(HELD_UPLOAD_READ_MAX_MS);
+      if (conversion) {
+        requireConvertible(file);
+        let refused = await importLimitRefusal(
+          this.#driveApi, file.size, conversion.mimeType, undefined, deadline);
+        if (refused !== undefined) throw new Error(refused);
+      }
+      let base = {
+        name: fileName, contentType, file,
+        ...destinationPayload(target),
+        queuedAt: new Date().toISOString(),
+      };
+      let action: DriveUploadAction = replacing && replaced
+        ? { kind: "replaceFile", payload: { ...base, fileId: replacing.id, replaced } }
+        : options.convertTo !== undefined
+          ? {
+            // A conversion into a Google Sheet runs formulas nothing checks, so no rule applies it.
+            kind: options.convertTo === "spreadsheet" ? "uploadConvertedSheet" : "uploadConverted",
+            payload: { ...base, convertTo: options.convertTo, token: generateToken() },
+          }
+          : { kind: "uploadFile", payload: { ...base, fileId: await this.#driveApi.generateFileId(deadline) } };
+      // Asked again as it is queued: reading the bytes and reserving an ID take time, in which
+      // another call may have queued the same name.
+      let id = await this.#writes.submit(
+        this.#approvalQueue, action.kind, action.payload, actorFence(actor), refusal);
+      return uploadEntry({ id, action });
+    } catch (error) {
+      // Nothing waits, so nothing is to keep the bytes once the call lets them go; a stream not
+      // yet read is let go.
+      if (file) this.#writes.uploads.delete(file);
+      else if (content instanceof ReadableStream) void content.cancel(error).catch(() => {});
+      throw error;
+    } finally {
+      // The upload's record keeps the bytes from a sweep from here; a failed call's go with the hold.
+      if (file) this.#writes.uploads.release(file);
+    }
+  }
+
+  /**
+   * What `fileId` names among the copies and uploads this binding queued: one an approval can
+   * still make, with what it shows; the file a native copy or a converted upload made, which
+   * `pending:<n>` names from then on, marked `made` for {@link #shown} to prove; or, for any other
+   * ID, that ID. A `pending:` ID that names no copy or upload is refused, as is one of a copy or an
+   * upload that waits on a session that cannot write ({@link #showsQueued}) or that this session
+   * could not show, both at once: only one this session could show waits for an approval that is
+   * running, which might make it, so that none says by its timing that a copy or an upload waits
+   * elsewhere.
+   * A copy, an exported copy or an upload under a reserved ID that waits after a send whose answer
+   * was lost is the file Drive holds under that ID, if it holds one: what the action would make
+   * of it, the file a copy copies or an export exports as it is now, or the bytes an upload keeps,
+   * is no longer that file.
+   */
+  async #named(
+    fileId: string,
+  ): Promise<{ waiting: SimulatedEntry } | { fileId: string; made?: true }> {
+    if (isPendingId(fileId)) {
+      let actionId = pendingActionId(fileId);
+      if (actionId === undefined) namesNoFile();
+      // A file once made is known at once, with no approval that is running to wait for.
+      let made = this.#writes.madeFile(actionId);
+      if (made !== undefined) return { fileId: made, made: true };
+      // A session that cannot write shows nothing queued as if made, even what was queued before
+      // the deployment kept Drive read-only.
+      if (!this.#showsQueued) namesNoFile();
+      // Read in the same tick as the made file, which an approval records before it settles the
+      // copy or upload, so one found in neither was rejected or never queued.
+      let queued = waitingFile(actionId, this.#writes.queued());
+      if (!queued || !this.#core.shows(queued)) namesNoFile();
+      return this.#writes.waiting(async pending => {
+        let made = this.#writes.madeFile(actionId);
+        if (made !== undefined) return { fileId: made, made: true };
+        let waiting = waitingFile(actionId, pending);
+        return waiting ? { waiting } : namesNoFile();
+      });
+    }
+    // Nor does it show a waiting copy or upload under its own ID, so it reads no queue.
+    if (!this.#showsQueued) return { fileId };
+    // Most IDs are no queued copy's or upload's, and need not wait for an approval that is
+    // running, which may be of any other file. One that is waits for it, so as to show the file
+    // if it makes it.
+    if (pendingFile(fileId, this.#writes.queued()) === undefined) return { fileId };
+    let settled = await this.#writes.waiting(async pending => {
+      let waiting = pendingFile(fileId, pending);
+      return waiting && { waiting, sent: this.#writes.attempted(waiting.actionId) };
+    });
+    if (!settled) return { fileId };
+    if (!settled.sent) return { waiting: settled.waiting };
+    // Asked of Drive outside the gate, since Drive's answer could keep every approval waiting; the
+    // queue is read again once it answers, so that a copy or an upload decided meanwhile no longer
+    // waits.
+    if (await this.#core.holds(fileId)) return { fileId };
+    let waiting = await this.#writes.waiting(async pending => pendingFile(fileId, pending));
+    return waiting ? { waiting } : { fileId };
+  }
+
+  /**
+   * Whether this session shows what the binding queued as if made: only one that can write, which
+   * one the deployment keeps read-only, a read-only binding, and a folder opened through a
+   * shortcut cannot. The binding can no longer make a copy or an upload into a folder that left
+   * its tree, which a shortcut may still reach.
+   */
+  get #showsQueued(): boolean {
+    return this.#writes.access === "write" && !this.#location?.shortcuts;
+  }
+
+  /**
+   * {@link #named}, with a waiting copy's or upload's entry as this session shows it, which reports
+   * where it is before anything says it waits: on a folder binding only in the folder it goes
+   * into, and for a copy or an export only while its file is still there. One the session cannot
+   * show is refused as an ID that names nothing here is, a `pending:` ID with
+   * {@link NAMES_NO_FILE} and a reserved one as any file outside the session, so that no session
+   * learns of a copy or an upload queued outside it. That proof reads Drive while the copy or
+   * upload may be decided, so `fileId` is named again once it has passed, before the entry is
+   * reported, and again if it fails: one no longer waiting is answered as what it names now. So is
+   * the file a native copy or a converted upload made, which its sequential `pending:<n>` names
+   * only where this session reaches that file: elsewhere it names no file here, as an ID never
+   * issued does, so that no session learns of one made outside it, nor that one made in it has
+   * left. That costs a Drive read an ID never issued does not; and a file that moves between it
+   * and the call's own read is answered as outside. `named` is what {@link #named} answered for
+   * `fileId`, when the caller has it.
+   */
+  async #shown(
+    fileId: string, named?: { waiting: SimulatedEntry } | { fileId: string; made?: true },
+  ): Promise<{ waiting: SimulatedEntry; entry: DriveEntry } | { fileId: string }> {
+    named ??= await this.#named(fileId);
+    if ("waiting" in named) {
+      let { waiting } = named;
+      let refuse = isPendingId(fileId) ? namesNoFile : outsideScope;
+      let [proof] = await Promise.allSettled(
+        [this.#core.simulatedEntry(waiting, refuse, () => this.#stillWaiting(fileId))]);
+      if (proof.status === "fulfilled") return { waiting, entry: proof.value };
+      named = await this.#named(fileId);
+      if ("waiting" in named) throw proof.reason;
+    }
+    if (named.made) await this.#core.requireReach(named.fileId, namesNoFile);
+    return { fileId: named.fileId };
+  }
+
+  /**
+   * The Drive file `fileId` names, refused while it is a copy or an upload this session shows
+   * waiting.
+   */
+  async #fileId(fileId: string): Promise<string> {
+    let shown = await this.#shown(fileId);
+    if ("waiting" in shown) throw new Error(FILE_WAITING);
+    return shown.fileId;
   }
 
   /**
@@ -3456,9 +4036,10 @@ export class GoogleDriveSessionImpl extends RpcTarget
     permissions: DrivePermissionRecord[];
   }> {
     await this.#requireWritable();
-    let named = await this.#namedAccess(fileId, access, call);
+    let resolved = await this.#fileId(fileId);
+    let named = await this.#namedAccess(resolved, access, call);
     let actor = await this.#writes.actor();
-    let { target, base } = await this.#sharing(fileId);
+    let { target, base } = await this.#sharing(resolved);
     await this.#refuseBehindMove(target);
     let id = target.fileId;
     await this.#refuseQueued(pending => {
@@ -3490,7 +4071,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
     prepare: (target: DriveWriteTarget, base: CommentTargetPayload) => Promise<DriveActions[K]>,
   ): Promise<{ id: number; payload: DriveActions[K] }> {
     let core = this.#core;
-    let target = await core.commentTarget(fileId);
+    let target = await core.commentTarget(await this.#fileId(fileId));
     // Before the account is asked whether it can comment: of a folder, Drive says it can.
     if (target.isFolder) throw new Error(FOLDER_COMMENT_REFUSED);
     await core.requireCommentable(target.fileId);
@@ -3603,8 +4184,9 @@ export class GoogleDriveSessionImpl extends RpcTarget
       id: string, queue: RpcStub<ApprovalQueue>, read: NativeRead, target: DriveWriteTargetPayload,
     ) => T,
   ): Promise<T> {
+    let id = await this.#fileId(fileId);
     return this.#withQueue(async (queue, core) => {
-      let file = await core.openNative(fileId, mimeType, description);
+      let file = await core.openNative(id, mimeType, description);
       let target: DriveWriteTargetPayload = {
         fileId: file.id, fileName: shownFileName(file.name),
         ...(this.#location ? { folderIds: [...this.#location.folderIds] } : {}),
@@ -3734,6 +4316,22 @@ class UncreatedDriveFolderSessionImpl extends RpcTarget
   }
 
   async move(_fileId: string, _folderId: string): Promise<void> {
+    throw new Error(UNCREATED_FOLDER);
+  }
+
+  async rename(_fileId: string, _name: string): Promise<void> {
+    throw new Error(UNCREATED_FOLDER);
+  }
+
+  async copyFile(_fileId: string, _options?: DriveCopyOptions): Promise<DriveEntry> {
+    throw new Error(UNCREATED_FOLDER);
+  }
+
+  async uploadFile(
+    _name: string, content: string | Uint8Array | ReadableStream<Uint8Array>,
+    _options?: DriveUploadOptions,
+  ): Promise<DriveEntry> {
+    if (content instanceof ReadableStream) void content.cancel().catch(() => {});
     throw new Error(UNCREATED_FOLDER);
   }
 

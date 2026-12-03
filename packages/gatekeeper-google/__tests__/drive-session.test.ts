@@ -9,7 +9,7 @@ import {
   readFolderLocation, readFolderRoot, type FolderLocation,
 } from "../src/drive-folder-scope";
 import {
-  DriveApiRequestError, FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, type DriveCorpus,
+  DriveApiRequestError, FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, type DriveApi, type DriveCorpus,
   type DriveCommentList, type DriveCommentRecord, type DriveFile, type DriveListFilesOptions,
   type DriveScopeNode,
 } from "../src/drive-api";
@@ -49,6 +49,7 @@ function core(overrides: {
   canShare?: (id: string) => Promise<boolean>;
   listComments?: (id: string, options?: { pageToken?: string }) => Promise<DriveCommentList>;
   authorize?: (description: ObservationDescription) => Promise<void>;
+  findNamed?: DriveApi["findNamed"];
 } = {}) {
   let listFiles = vi.fn(overrides.listFiles ?? (async () => ({ files: overrides.files ?? [file()] })));
   let getFile = vi.fn(overrides.getFile ?? (async (id: string) => file({ id })));
@@ -61,7 +62,10 @@ function core(overrides: {
   let authorizations: ObservationDescription[] = [];
   let events: string[] = [];
   let session = new DriveSessionCore({
-    api: { listFiles, getFile, getScopeNodes, findShortcut, canComment, canShare, listComments },
+    api: {
+      listFiles, getFile, getScopeNodes, findShortcut, canComment, canShare, listComments,
+      findNamed: overrides.findNamed ?? (async () => []),
+    },
     scope: overrides.scope ?? { kind: "account" },
     access: overrides.access ?? "read",
     authorize: async (description: ObservationDescription) => {
@@ -83,9 +87,9 @@ const folder = (id: string, overrides: Partial<DriveFile> = {}): DriveFile =>
 const child = (id: string, parent: string, overrides: Partial<DriveFile> = {}): DriveFile =>
   file({ id, name: id, parents: [parent], trashed: false, ...overrides });
 
-/** What the connected account may do with a move's file or destination, by file ID. */
+/** What the connected account may do with a move's file or destination, or a rename's file, by ID. */
 type MoveAbilities =
-  Record<string, Pick<DriveScopeNode, "canAddChildren" | "canMoveItemWithinDrive">>;
+  Record<string, Pick<DriveScopeNode, "canAddChildren" | "canMoveItemWithinDrive" | "canRename">>;
 
 /** The account's own My Drive root: a folder with no parent, outside every shared drive. */
 const MY_ROOT = "my-root";
@@ -162,6 +166,9 @@ const SHARED_DRIVE_ROOT =
 const MY_DRIVE_ROOT_SHARING =
   "The top level of My Drive itself is neither listed nor shared here. Share a file or a folder " +
   "in it instead.";
+const SHARED_DRIVE_ROOT_RENAME =
+  "A shared drive's top level is the drive itself, which is renamed in Google Drive, not here.";
+const MY_DRIVE_ROOT_RENAME = "The top level of My Drive cannot be renamed.";
 const SINGLE_FILE =
   "A single-file Drive binding cannot move its file. Moving takes a folder binding that holds " +
   "both the folder the file is in and the folder it goes to, or an all-of-Drive binding, with " +
@@ -493,7 +500,7 @@ describe("Drive native sessions", () => {
     expect(events).toEqual(["authorize"]);
     expect(authorizations).toEqual([{
       title: "Check Google Drive file access",
-      description: "Check whether the connected account can access Drive file file-1.",
+      description: "Check whether the connected account can access a Drive file.",
       subresources: [],
     }]);
   });
@@ -675,12 +682,15 @@ describe("positioned Drive folder session", () => {
         listComments?: (id: string, options?: { pageToken?: string }) => Promise<DriveCommentList>;
         access?: DriveBindingAccess;
         abilities?: MoveAbilities;
+        /** Runs before each batched scope read is answered, given the IDs it asks for. */
+        beforeScopeRead?: (ids: readonly string[], provider: ReturnType<typeof tree>) => void;
         /** Runs after each batched scope read is answered, with how many were answered so far. */
         afterScopeRead?: (reads: number, provider: ReturnType<typeof tree>) => void;
         /** Told of each refused file, as `DriveFolderSessionCoreOptions.refused` is. */
         refused?: (
           fileId: string, file: DriveScopeNode | undefined, path: readonly DriveScopeNode[],
         ) => Promise<void>;
+        findNamed?: DriveApi["findNamed"];
       } = {},
   ) {
     const provider = tree(nodes, overrides.abilities);
@@ -696,6 +706,7 @@ describe("positioned Drive folder session", () => {
         findShortcut,
         getScopeNodes: async ids => {
           scopeBatches.push([...ids]);
+          overrides.beforeScopeRead?.(ids, provider);
           const answered = await provider.getScopeNodes(ids);
           overrides.afterScopeRead?.(scopeBatches.length, provider);
           return answered;
@@ -714,6 +725,7 @@ describe("positioned Drive folder session", () => {
         canComment: overrides.canComment ?? (async () => true),
         canShare: overrides.canShare ?? (async () => true),
         listComments: overrides.listComments ?? (async () => ({ comments: [] })),
+        findNamed: overrides.findNamed ?? (async () => []),
       },
       location,
       access: overrides.access ?? "read",
@@ -929,6 +941,7 @@ describe("positioned Drive folder session", () => {
         canComment: async () => true,
         canShare: async () => true,
         listComments: async () => ({ comments: [] }),
+        findNamed: async () => [],
       },
       location: { folderIds: ["R"] },
       access: "read",
@@ -1326,6 +1339,71 @@ describe("positioned Drive folder session", () => {
       [["Open Google Drive sharing", ["drive/folder/drive-1", "drive/file/drive-1"]]]);
   });
 
+  // A rename changes no access, so its target is what a sharing change's is: the positioned folder
+  // or a live direct child, reported as reading it is.
+  it("takes the positioned folder as a rename target, and a direct child, and nothing else", async () => {
+    const inner = folder("B", { parents: ["A"] });
+    const below = positioned(
+      [root, nested, nestedDoc, inner, child("D2", "B")], { folderIds: ["R", "A"] }, undefined,
+      { abilities: { A: { canRename: true }, D1: { canRename: true } } });
+
+    await expect(below.session.renameTarget("A")).resolves.toEqual({
+      fileId: "A", name: "A", mimeType: FOLDER_MIME_TYPE, isFolder: true, folderIds: ["R", "A"],
+      self: true,
+    });
+    await expect(below.session.renameTarget("D1")).resolves.toEqual(
+      { fileId: "D1", name: "D1", mimeType: docMime, isFolder: false, folderIds: ["R", "A"] });
+    expect(below.authorizations).toEqual([
+      {
+        title: "Rename a Google Drive file",
+        description: "Check current metadata for Drive file A to work with its name.",
+        subresources: ["drive/folder/A", "drive/file/A"],
+      },
+      {
+        title: "Rename a Google Drive file",
+        description: "Check current metadata for Drive file D1 to work with its name.",
+        subresources: ["drive/folder/A", "drive/file/D1"],
+      },
+    ]);
+
+    // A nested file and an ancestor are outside what the session reaches.
+    await expect(below.session.renameTarget("D2")).rejects.toThrow(/outside this Drive binding/);
+    await expect(below.session.renameTarget("R")).rejects.toThrow(/outside this Drive binding/);
+    expect(below.authorizations).toHaveLength(2);
+
+    // A shared drive's top level is renamed as a drive, which Drive does through another call.
+    const shared = positioned([folder("drive-1", { driveId: "drive-1" })], { folderIds: ["drive-1"] });
+    await expect(shared.session.renameTarget("drive-1"))
+      .rejects.toThrow(new Error(SHARED_DRIVE_ROOT_RENAME));
+    expect(reports(shared.authorizations)).toEqual(
+      [["Rename a Google Drive file", ["drive/folder/drive-1", "drive/file/drive-1"]]]);
+
+    // Drive refuses to rename My Drive's top level, which no other account can see.
+    const mine = positioned([folder(MY_ROOT)], { folderIds: [MY_ROOT] });
+    await expect(mine.session.renameTarget(MY_ROOT))
+      .rejects.toThrow(new Error(MY_DRIVE_ROOT_RENAME));
+    expect(reports(mine.authorizations)).toEqual([["Rename a Google Drive file", []]]);
+  });
+
+  // What the account may do is its own answer, so the target is not reported before it: only
+  // the folder the refusal shows it to be in.
+  it("refuses a child the account cannot rename, reporting only the folder", async () => {
+    const { session, authorizations } = positioned(
+      [root, directDoc, child("D3", "R")], undefined, undefined,
+      { abilities: { D0: { canRename: false }, D3: { canRename: true } } });
+
+    await expect(session.renameTarget("D0"))
+      .rejects.toThrow(new Error("The connected account cannot rename Drive file D0."));
+    expect(authorizations).toEqual([{
+      title: "Check Google Drive file access",
+      description: "Check whether the connected account can rename Drive file D0.",
+      subresources: ["drive/folder/R"],
+    }]);
+    await expect(session.renameTarget("D3")).resolves.toMatchObject({ fileId: "D3" });
+    expect(reports(authorizations.slice(1)))
+      .toEqual([["Rename a Google Drive file", ["drive/folder/R", "drive/file/D3"]]]);
+  });
+
   // A folder binding can be connected to the top level of My Drive by that folder's own ID. No
   // other account can see that folder, so a requirement on it would be one nobody passes.
   it("refuses the positioned folder of a binding connected to the account's own My Drive root", async () => {
@@ -1444,13 +1522,14 @@ describe("positioned Drive folder session", () => {
       )).rejects.toThrow(/outside this Drive binding/);
     });
 
-    it("leaves comment, sharing and move targets to direct children", async () => {
+    it("leaves comment, sharing, move and rename targets to direct children", async () => {
       const { session } = positioned(
         [root, nested, foreignDoc, toDoc], undefined, undefined, { access: "write" });
 
       await expect(session.commentTarget("X")).rejects.toThrow(/outside this Drive binding/);
       await expect(session.sharingTarget("X")).rejects.toThrow(/outside this Drive binding/);
       await expect(session.moveTarget("X", "A")).rejects.toThrow(/outside this Drive binding/);
+      await expect(session.renameTarget("X")).rejects.toThrow(/outside this Drive binding/);
     });
   });
 
@@ -1844,6 +1923,96 @@ describe("positioned Drive folder session", () => {
       });
     });
   });
+
+  describe("uploads", () => {
+    const UPLOAD_CHECK = "Check Google Drive upload";
+    const UPLOAD_DESTINATION =
+      "That is not a folder this binding can upload into: the destination is the positioned " +
+      "folder, a direct child folder of it, or getScope().parentFolderId. A folder further away " +
+      "inside the connected folder is reached from a session opened at it or next to it; one " +
+      "outside it takes a binding to a folder that holds it, or to all of Drive.";
+
+    // A folder binding connected to the top level of My Drive opens its first child folders from
+    // it. Its contents are searched for the name, which a listing of it reports.
+    it("reports the account's own My Drive root, searched for the name, as a folder", async () => {
+      const top = folder("A1", { parents: [MY_ROOT] });
+      const named = child("N1", MY_ROOT);
+      const findNamed = vi.fn<DriveApi["findNamed"]>(async () => [named]);
+      const { session, authorizations } = positioned(
+        [folder(MY_ROOT), top, named], { folderIds: [MY_ROOT, "A1"] }, undefined,
+        { abilities: { [MY_ROOT]: accepting }, findNamed });
+
+      await expect(session.uploadTarget(MY_ROOT, "N1")).resolves
+        .toMatchObject({ toFolderId: MY_ROOT, toMyDrive: true });
+      expect(findNamed).toHaveBeenCalledWith(MY_ROOT, "N1", { kind: "user" });
+      expect(reports(authorizations)).toEqual(
+        [[UPLOAD_CHECK, ["drive/folder/A1", "drive/folder/my-root", "drive/file/N1"]]]);
+    });
+
+    it("searches a child folder in its shared drive, and proves it a child again after", async () => {
+      const sharedRoot = folder("R", { parents: ["drive-1"], driveId: "drive-1" });
+      const inner = folder("A", { parents: ["R"], driveId: "drive-1" });
+      const found = child("N1", "A", { driveId: "drive-1" });
+      const findNamed = vi.fn<DriveApi["findNamed"]>(async () => [found]);
+      const kept = positioned([sharedRoot, inner], { folderIds: ["R"] }, undefined,
+        { abilities: { A: accepting }, findNamed });
+
+      await expect(kept.session.uploadTarget("A", "N1")).resolves.toMatchObject({ toFolderId: "A" });
+      expect(findNamed).toHaveBeenCalledWith("A", "N1", { kind: "drive", driveId: "drive-1" });
+
+      // The folder is moved out of the connected one while its contents are searched.
+      let moveOut = () => {};
+      const moved = positioned([sharedRoot, inner], { folderIds: ["R"] }, undefined, {
+        abilities: { A: accepting },
+        findNamed: async () => {
+          moveOut();
+          return [found];
+        },
+      });
+      moveOut = () => { moved.provider.byId.set("A", { ...inner, parents: ["elsewhere"] }); };
+      await expect(moved.session.uploadTarget("A", "N1")).rejects.toThrow(new Error(UPLOAD_DESTINATION));
+      expect(moved.authorizations).toEqual([]);
+    });
+
+    // A file found by the search and moved out of the folder before it is reported is no longer
+    // named there: neither reported nor offered as the file to replace.
+    it("names only the files found that are still direct children once the folder is proved", async () => {
+      const top = folder("A");
+      const stays = child("N1", "A");
+      const leaves = child("N2", "A");
+      let moveOut = () => {};
+      const { session, provider, authorizations } = positioned([top, stays, leaves], { folderIds: ["A"] },
+        undefined, {
+          abilities: { A: accepting },
+          findNamed: async () => {
+            moveOut();
+            return [stays, leaves];
+          },
+        });
+      moveOut = () => { provider.byId.set("N2", { ...leaves, parents: ["elsewhere"] }); };
+
+      await expect(session.uploadTarget(undefined, "N")).resolves.toMatchObject({ named: [stays] });
+      expect(reports(authorizations)).toEqual([[UPLOAD_CHECK, ["drive/folder/A", "drive/file/N1"]]]);
+    });
+
+    // The files found are proved with the folder, so a move of the folder out of the connected
+    // one cannot fall between the two proofs.
+    it("refuses a child folder moved out of the connected one as the files found in it are proved", async () => {
+      const top = folder("R");
+      const inner = folder("A", { parents: ["R"] });
+      const found = child("N1", "A");
+      const { session, authorizations } = positioned([top, inner, found], { folderIds: ["R"] }, undefined, {
+        abilities: { A: accepting },
+        findNamed: async () => [found],
+        beforeScopeRead: (ids, provider) => {
+          if (ids.includes("N1")) provider.byId.set("A", { ...inner, parents: ["elsewhere"] });
+        },
+      });
+
+      await expect(session.uploadTarget("A", "N1")).rejects.toThrow(new Error(UPLOAD_DESTINATION));
+      expect(authorizations).toEqual([]);
+    });
+  });
 });
 
 describe("Drive comment listing", () => {
@@ -1900,7 +2069,7 @@ describe("Drive comment listing", () => {
     expect(listComments).not.toHaveBeenCalled();
     expect(authorizations).toEqual([{
       title: "Check Google Drive file access",
-      description: "Check whether the connected account can access Drive file file-1.",
+      description: "Check whether the connected account can access a Drive file.",
       subresources: [],
     }]);
   });
@@ -2278,6 +2447,65 @@ describe("Drive sharing targets", () => {
   });
 });
 
+describe("Drive rename targets", () => {
+  const myRoot = folder(MY_ROOT, { name: "My Drive" });
+  const renamable = async (ids: readonly string[]) => ids.map(id => ({ id, canRename: true }));
+
+  it.each([
+    ["an account", { kind: "account" } as const],
+    ["an exact-file", { kind: "file", fileId: "file-1" } as const],
+  ])("reports the file before a rename on %s binding", async (_name, scope) => {
+    let { session, authorizations } = core({ scope, getScopeNodes: renamable });
+
+    await expect(session.renameTarget("file-1")).resolves.toEqual({
+      fileId: "file-1", name: "Quarterly plan", mimeType: "application/pdf", isFolder: false,
+    });
+    expect(authorizations).toEqual([{
+      title: "Rename a Google Drive file",
+      description: "Check current metadata for Drive file file-1 to work with its name.",
+      subresources: ["drive/file/file-1"],
+    }]);
+  });
+
+  // An account binding reaches a file in the trash by its ID; Google renames it all the same, so
+  // the session is told, to refuse it.
+  it("says that a rename target is in the trash", async () => {
+    let { session } = core(
+      { getFile: async id => file({ id, trashed: true }), getScopeNodes: renamable });
+    await expect(session.renameTarget("file-1")).resolves.toMatchObject({ trashed: true });
+  });
+
+  it("refuses a shared drive's top level and the account's own My Drive root", async () => {
+    let shared = core({ getFile: async id => folder(id, { driveId: id }) });
+    await expect(shared.session.renameTarget("drive-1"))
+      .rejects.toThrow(new Error(SHARED_DRIVE_ROOT_RENAME));
+    expect(reports(shared.authorizations)).toEqual(
+      [["Rename a Google Drive file", ["drive/file/drive-1"]]]);
+
+    let mine = core({ getFile: tree([myRoot]).getFile });
+    await expect(mine.session.renameTarget(MY_ROOT))
+      .rejects.toThrow(new Error(MY_DRIVE_ROOT_RENAME));
+    expect(reports(mine.authorizations)).toEqual([["Rename a Google Drive file", []]]);
+  });
+
+  it("refuses another file of an exact-file binding without calling Google", async () => {
+    let { session, getFile, authorizations } = core({ scope: { kind: "file", fileId: "file-1" } });
+
+    await expect(session.renameTarget("file-2")).rejects.toThrow(/outside this Drive binding/);
+    expect(getFile).not.toHaveBeenCalled();
+    expect(authorizations).toEqual([]);
+  });
+
+  it("refuses a file the account cannot rename, or that Drive no longer shows, reporting nothing", async () => {
+    for (let nodes of [[{ id: "file-1", canRename: false }], [{ id: "file-1" }], [undefined]]) {
+      let { session, authorizations } = core({ getScopeNodes: async () => nodes });
+      await expect(session.renameTarget("file-1"))
+        .rejects.toThrow(new Error("The connected account cannot rename Drive file file-1."));
+      expect(reports(authorizations)).toEqual([["Check Google Drive file access", []]]);
+    }
+  });
+});
+
 describe("Drive move targets", () => {
   const myRoot = folder(MY_ROOT, { name: "My Drive" });
   const from = folder("S", { parents: [MY_ROOT] });
@@ -2460,7 +2688,7 @@ describe("Drive move targets", () => {
       new Error("The requested Drive file is unavailable to the connected account."));
     expect(authorizations).toEqual([{
       title: "Check Google Drive file access",
-      description: "Check whether the connected account can access Drive file gone.",
+      description: "Check whether the connected account can access a Drive file.",
       subresources: [],
     }]);
   });
@@ -2518,5 +2746,59 @@ describe("Drive move targets", () => {
 
     await expect(session.moveTarget("F", "T")).rejects.toBe(failure);
     expect(authorizations).toEqual([]);
+  });
+});
+
+describe("Drive upload targets", () => {
+  const UPLOAD_CHECK = "Check Google Drive upload";
+  const myRoot = folder(MY_ROOT, { name: "My Drive" });
+  const shared = folder("S", { parents: ["drive-1"], driveId: "drive-1" });
+
+  /** An account core over `myRoot` and `shared`, whose search for a name finds `N1` in the folder. */
+  function uploading() {
+    let provider = tree([myRoot, shared], { [MY_ROOT]: accepting, S: accepting });
+    let findNamed = vi.fn<DriveApi["findNamed"]>(async folderId => [child("N1", folderId)]);
+    return {
+      findNamed,
+      ...core({ getFile: provider.getFile, getScopeNodes: provider.getScopeNodes, findNamed }),
+    };
+  }
+
+  // No other account can see the top level of My Drive, yet a search of its contents tells what is
+  // there, as a listing of it does, which reports it as a folder.
+  it("reports the account's own My Drive root, searched for the name, as a folder", async () => {
+    let { session, findNamed, authorizations } = uploading();
+
+    await expect(session.uploadTarget("root", "N1")).resolves
+      .toMatchObject({ toFolderId: MY_ROOT, toMyDrive: true });
+    expect(findNamed).toHaveBeenCalledWith(MY_ROOT, "N1", { kind: "user" });
+    expect(reports(authorizations)).toEqual(
+      [[UPLOAD_CHECK, ["drive/folder/my-root", "drive/file/N1"]]]);
+  });
+
+  it("searches a folder in a shared drive in that drive", async () => {
+    let { session, findNamed, authorizations } = uploading();
+
+    await expect(session.uploadTarget("S", "N1")).resolves.toMatchObject({ toFolderId: "S" });
+    expect(findNamed).toHaveBeenCalledWith("S", "N1", { kind: "drive", driveId: "drive-1" });
+    expect(reports(authorizations)).toEqual(
+      [[UPLOAD_CHECK, ["drive/file/S", "drive/folder/S", "drive/file/N1"]]]);
+  });
+
+  // Nothing is searched in a destination refused as no folder, or as one in the trash: only its
+  // metadata tells that, so it is reported as a file, never as a folder whose contents were read.
+  it.each([
+    ["a Doc", child("D", "S", { mimeType: docMime }), "The destination is not a folder."],
+    ["a folder in the trash", folder("TT", { parents: ["S"], driveId: "drive-1", trashed: true }),
+      "That folder is in the trash, so nothing can be uploaded into it."],
+  ])("reports a destination that is %s as a file", async (_what, destination, message) => {
+    let provider = tree([myRoot, shared, destination], { S: accepting });
+    let findNamed = vi.fn<DriveApi["findNamed"]>(async () => []);
+    let { session, authorizations } =
+      core({ getFile: provider.getFile, getScopeNodes: provider.getScopeNodes, findNamed });
+
+    await expect(session.uploadTarget(destination.id, "N1")).rejects.toThrow(new Error(message));
+    expect(reports(authorizations)).toEqual([[UPLOAD_CHECK, [`drive/file/${destination.id}`]]]);
+    expect(findNamed).not.toHaveBeenCalled();
   });
 });

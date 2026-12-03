@@ -329,7 +329,7 @@ describe("gadget snapshots", () => {
     let takenAt = await snapshot.getRefreshedAt();
     let view = { gadgetId: GADGET_ID, mode: "view" } as const;
     let viewLink = await owner.createShareLink(view);
-    let useLink = await owner.createShareLink({ gadgetId: GADGET_ID });
+    let useLink = await owner.createShareLink({ gadgetId: GADGET_ID }, undefined, { default: true });
 
     allowSnapshotSharing(impl, false);
     let refused = "Sharing gadget snapshots is disabled on this deployment by an administrator.";
@@ -349,6 +349,7 @@ describe("gadget snapshots", () => {
     await expect(owner.createShareLink(view)).rejects.toThrow(refused);
     await expect(owner.newShareLinkKey(viewLink.linkId)).rejects.toThrow(refused);
     await expect(owner.removeCollaborator(VIEWER, [], GADGET_ID, true)).rejects.toThrow(refused);
+    await expect(owner.changeDefaultShareLink(useLink.linkId, view, [])).rejects.toThrow(refused);
     expect(impl.storage.collaborators.get(VIEWER)).toEqual(grants);
     expect(Array.from(impl.storage.shareKeys.list())).toEqual(keys);
     await owner.newShareLinkKey(useLink.linkId);

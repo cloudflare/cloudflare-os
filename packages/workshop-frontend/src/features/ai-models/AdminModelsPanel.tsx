@@ -153,18 +153,21 @@ export const AdminModelsPanel = ({ admin, gatewayModels, onChanged }: {
   // without giving it back. So the control that had focus when the write began gets it again once
   // the controls are enabled, unless focus has gone elsewhere since. A control that left the
   // document in the meantime takes no focus. A move to either end of a list leaves the button that
-  // made it disabled, so focus goes to the row's other move button instead.
+  // made it disabled, so focus goes to the row's other move button instead. A Kumo Select enables
+  // its trigger in a render of its own that follows this effect, so focus waits for that render: a
+  // browser doesn't focus a disabled button.
   const focusBeforeWrite = useRef<HTMLElement | null>(null)
   useEffect(() => {
     if (busy) return
-    if (document.activeElement === document.body) {
-      const control = focusBeforeWrite.current
+    const control = focusBeforeWrite.current
+    focusBeforeWrite.current = null
+    queueMicrotask(() => {
+      if (document.activeElement !== document.body) return
       const moves = control instanceof HTMLButtonElement && control.disabled
         ? control.closest(MOVE_BUTTONS_SELECTOR) : null
       const target = moves ? moves.querySelector<HTMLButtonElement>('button:not(:disabled)') : control
       target?.focus()
-    }
-    focusBeforeWrite.current = null
+    })
   }, [busy])
 
   if (!gatewayModels) {

@@ -686,7 +686,10 @@ on resolution normally, but only when `journal.retire(id)` removes an expired re
 `pruneUnreferenced(referenced, createdBefore)`
 before a new capture, passing every handle your pending **and retained** records name, plus a cutoff
 old enough to spare a capture whose submission is still in flight; a streamed capture's allocation
-is dated when it began, so the cutoff must also spare one still being streamed. An orphan outlives a
+is dated when it began, so the cutoff must also spare one still being streamed. A gatekeeper that
+instead holds its own captures from the sweep until their records are stored takes a streamed
+capture's hold in `captureStream(content, { onStored })`, called as its manifest is stored: by the
+time the capture resolves, a sweep already queued may have run. An orphan outlives a
 rejected action, a terminal failure, and a capture whose `submit` never landed; without a sweep they
 accumulate until the cap refuses every new file-backed action.
 

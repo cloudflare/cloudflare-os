@@ -31,7 +31,7 @@
 import { AiChatAuthorInfo, CollaboratorInfo, PermissionEdge, CollaboratorRole, CollaboratorAccess,
     CollaboratorGrant, AffectedCollaborator, WorkpieceId, createOpenWorkspaceError,
     OPEN_WORKSPACE_ERROR_CODES } from "@gadgets/workshop-shared/api";
-import { Collection, NonUniqueIndex } from "@gadgets/typed-storage";
+import { Collection, NonUniqueIndex, TypedStorage } from "@gadgets/typed-storage";
 import type { CollaboratorRecord, ShareKeyRecord, ShareLinkRecord }
     from "./storage-schema/overseer-storage";
 
@@ -120,6 +120,12 @@ function grantKey(record: GrantFields): string {
   return `${record.mode ?? "use"}:${record.gadgetIds?.join(",") ?? record.gadgetId}`;
 }
 
+// Identifies what an edge or link grants access to: the workspace, or its gadget or gadgets,
+// whether it grants their use or only a view.
+function grantTarget(record: GrantFields): string {
+  return grantKey({...record, mode: undefined});
+}
+
 // Fixed 256-bit key used to domain-separate share key hashes from other hashes in the system.
 // Not secret -- it only provides personalization.
 const SHARE_KEY_HMAC_KEY = new Uint8Array([
@@ -144,7 +150,7 @@ async function hashShareKey(rawKey: string): Promise<string> {
  * The slice of Overseer storage this module operates on. Satisfied by the real OverseerStorage
  * and easily constructed over a Map-backed mock DurableObjectStorage in tests.
  */
-export interface SharingStorage {
+export interface SharingStorage extends TypedStorage {
   collaborators: Collection<CollaboratorRecord>;
   shareKeys: Collection<ShareKeyRecord> & {
     /** A link's copies, keyed by the link they alias. */
@@ -544,6 +550,10 @@ export class SharingManager {
     let existing = opts.default
         ? this.#findDefaultLink(opts.caller.profileId, fields) : undefined;
     if (existing) {
+      if (grantKey(existing) !== grantKey(fields)) {
+        throw new Error(
+            "You already have a default link to this with different access. Change that link instead.");
+      }
       this.storage.shareKeys.put({ id: hash, alias: existing.id });
       return { key, linkId: existing.id };
     }
@@ -560,16 +570,67 @@ export class SharingManager {
     return { key, linkId: hash };
   }
 
-  // `creator`'s live default link for the grant `fields` records, if they have one.
-  #findDefaultLink(creator: string, fields: GrantFields): ShareLinkRecord | undefined {
+  // `creator`'s live default link to what `fields` grants access to, other than link `exceptId`:
+  // the one giving what `fields` does, if a pair from before each creator had one per target
+  // holds it, else whichever there is.
+  #findDefaultLink(creator: string, fields: GrantFields, exceptId?: string)
+      : ShareLinkRecord | undefined {
+    let target = grantTarget(fields);
     let grant = grantKey(fields);
+    let found: ShareLinkRecord | undefined;
     for (let link of this.#listLinks()) {
-      if (link.default && !link.revoked && link.createdBy === creator &&
-          grantKey(link) === grant) {
-        return link;
+      if (link.default && !link.revoked && link.createdBy === creator && link.id !== exceptId &&
+          grantTarget(link) === target) {
+        if (grantKey(link) === grant) return link;
+        found ??= link;
       }
     }
-    return undefined;
+    return found;
+  }
+
+  /**
+   * Replaces `caller`'s default link `linkId` with a default link to the same target giving
+   * `grant`, revoking the old one as revokeShareLink() does (`keepUsers` included). Both happen in
+   * one transaction, so the caller never holds two defaults, or none.
+   */
+  async changeDefaultShareLink(opts: {
+    caller: SharingCaller;
+    linkId: string;
+    grant: CollaboratorGrant;
+    keepUsers: string[];
+  }): Promise<{ key: string; linkId: string; affected: AffectedCollaborator[] }> {
+    let fields = this.#grantFields(opts.grant);
+    this.#requireCanShare(opts.caller);
+
+    let { key, hash } = await this.#mintKey();
+    this.#requireShareLinksAllowed();
+
+    let old = this.#requireLink(opts.linkId);
+    this.#requireLinkManager(opts.caller, old, "change");
+    // The new link is the caller's, so only the caller's own default can make way for it.
+    if (!old.default || old.revoked || old.createdBy !== opts.caller.profileId ||
+        grantTarget(old) !== grantTarget(fields)) {
+      throw new Error("Only your own default link to this can be changed.");
+    }
+
+    // A second default, left from before each creator had one per target, takes the new key as
+    // createShareLink() would give it, so the change leaves the caller one default.
+    let other = this.#findDefaultLink(opts.caller.profileId, fields, old.id);
+    if (other && grantKey(other) !== grantKey(fields)) {
+      throw new Error("You have another default link to this. Revoke it first.");
+    }
+
+    return this.storage.transaction(() => {
+      this.storage.shareKeys.put(other ? { id: hash, alias: other.id } : {
+        id: hash,
+        created: new Date(),
+        createdBy: opts.caller.profileId,
+        ...fields,
+        default: true,
+      });
+      let affected = this.#revokeLink(opts.caller, old, opts.keepUsers);
+      return { key, linkId: other?.id ?? hash, affected };
+    });
   }
 
   /**
@@ -652,14 +713,21 @@ export class SharingManager {
    * since no edge ever names an alias. Users who relied solely on it become unreachable and
    * are denied at open() time.
    *
-   * `keepUsers` is optional re-root sugar, identical to removeCollaborator. Returns the
-   * collaborators whose access actually narrowed, excluding kept users.
+   * `keepUsers` is optional re-root sugar, identical to removeCollaborator; `"everyone"` keeps
+   * every collaborator whose access narrows, as of this synchronous step, so no one who joined
+   * since the caller last looked is missed. Returns the collaborators whose access actually
+   * narrowed, excluding kept users.
    */
-  revokeShareLink(
-      caller: SharingCaller, linkId: string, keepUsers: string[]): AffectedCollaborator[] {
+  revokeShareLink(caller: SharingCaller, linkId: string, keepUsers: string[] | "everyone")
+      : AffectedCollaborator[] {
     let link = this.#requireLink(linkId);
     this.#requireLinkManager(caller, link, "revoke");
+    return this.#revokeLink(caller, link, keepUsers);
+  }
 
+  // The body of revokeShareLink(), once `caller` is known to manage `link`.
+  #revokeLink(caller: SharingCaller, link: ShareLinkRecord, keepUsers: string[] | "everyone")
+      : AffectedCollaborator[] {
     let baseline = this.computeEffectiveAccess();
 
     link.revoked = true;
@@ -668,7 +736,8 @@ export class SharingManager {
     // Revoking makes the copies useless, and nothing references them, so delete them.
     this.storage.shareKeys.byAlias.delete(link.id);
 
-    this.#reRootKeptUsers(caller, baseline, new Set(keepUsers));
+    this.#reRootKeptUsers(caller, baseline,
+        new Set(keepUsers === "everyone" ? baseline.keys() : keepUsers));
 
     return this.#computeAffected(baseline, this.computeEffectiveAccess());
   }

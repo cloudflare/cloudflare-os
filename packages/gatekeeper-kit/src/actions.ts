@@ -2,6 +2,9 @@
 
 import { createLogger } from "@gadgets/observability/logger";
 import type { RpcStub } from "cloudflare:workers";
+import {
+  MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, type GadgetFocus,
+} from "@gadgets/workshop-shared/gadget-ui";
 import type {
   ActionDescription,
   ActionKind,
@@ -127,7 +130,7 @@ export const APPLY_OUTCOME_UNKNOWN_MESSAGE = "This action was interrupted after 
 
 type KitOwnedField = "awaitDecision" | "autoApprovable" | "actionKind";
 type ProviderOwnedField =
-  | "title" | "description" | "fields" | "descriptionIsComplete" | "pushedCommits"
+  | "title" | "description" | "fields" | "location" | "descriptionIsComplete" | "pushedCommits"
   | "implementsRevert";
 type Unclassified = Exclude<keyof ActionDescription, KitOwnedField | ProviderOwnedField>;
 
@@ -139,6 +142,18 @@ type Unclassified = Exclude<keyof ActionDescription, KitOwnedField | ProviderOwn
 export type ActionPresentation = [Unclassified] extends [never]
   ? Pick<ActionDescription, ProviderOwnedField>
   : { CLASSIFY_NEW_ActionDescription_FIELD: Unclassified };
+
+/**
+ * `location` as a host takes one. It says where a change shows and no more, so it is fitted, not
+ * refused: its label is cut to the longest a focus holds, at no half of a character, and there is
+ * none where the anchor is empty, is longer than a focus holds, or has a space, which ends an
+ * item's anchor in a focus reported within the item.
+ */
+function fitLocation({ anchor, label }: GadgetFocus): Pick<ActionDescription, "location"> {
+  if (!anchor || anchor.length > MAX_FOCUS_ANCHOR_LENGTH || anchor.includes(" ")) return {};
+  label = label.slice(0, MAX_FOCUS_LABEL_LENGTH).replace(/[\ud800-\udbff]$/, "");
+  return { location: { anchor, label } };
+}
 
 /**
  * Durable action ID and apply-time context available to handlers. The ID is stable across retries
@@ -183,7 +198,8 @@ export type ActionDefinition<Payload, Host> = {
    */
   claimBeforeApply?: boolean;
   /**
-   * Builds approver-facing text.
+   * Builds approver-facing text. A `location` it returns is fitted to a focus: its label is cut
+   * to the longest one holds, and it is left out where its anchor is too long or has a space.
    * @param payload Stored action payload.
    * @param host Bound provider host.
    * @returns The action presentation.
@@ -748,7 +764,8 @@ export function defineActions<Host, M extends Record<string, unknown>>(
           // Cloned for the same reason as the payload: staging serializes behind the journal's
           // lane, and `describe` may still own what it returned.
           const {
-            title, description, fields, descriptionIsComplete, pushedCommits, implementsRevert,
+            title, description, fields, location, descriptionIsComplete, pushedCommits,
+            implementsRevert,
           } = structuredClone(await definition.describe(payload, host));
           const action = { kind, payload } as TaggedAction<M>;
           return stage(journal, queue, action, {
@@ -761,6 +778,7 @@ export function defineActions<Host, M extends Record<string, unknown>>(
             // completeness puts no key on the wire at all. A push is never complete, whatever the
             // hook claims: the approver sees commit ids, not the bytes they carry.
             ...(fields?.length ? { fields } : {}),
+            ...(location ? fitLocation(location) : {}),
             ...(pushedCommits ? { pushedCommits } : {}),
             ...(descriptionIsComplete === true && !pushedCommits?.length
               ? { descriptionIsComplete: true }
