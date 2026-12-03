@@ -398,7 +398,7 @@ test("search ranks commands by the task's words, as whole command lines, best fi
   assert.equal(searchCommands(table, "file into a notebook")[0].command, "cf-os api open-notebook <id> file <note> <destination>");
   // Creation verbs are one word, "add" finding new-gatekeeper, but the verb a task names comes first.
   assert.equal(searchCommands(realTable, "create a blueprint")[0].command, "cf-os api open-workspace <id> get-gadget <id> create-blueprint");
-  assert.ok(searchCommands(realTable, "add a gatekeeper connection to a resource")
+  assert.ok(searchCommands(realTable, "add a gatekeeper connection to a workspace")
     .some((match) => match.command === "cf-os api open-workspace <id> new-gatekeeper <accountId> <resourceUrl>"));
   // A capability's CamelCase name is words: "client" meets GadgetClient's commands.
   assert.ok(searchCommands(realTable, "gadget client title").some((match) => match.command.endsWith(" get-gadget <id> get-title")));
