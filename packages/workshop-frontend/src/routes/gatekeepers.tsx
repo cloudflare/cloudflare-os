@@ -492,6 +492,7 @@ function ConnectorsPage() {
   const connectCancellation = useRef<AbortController | null>(null)
   const [canCancelReconnect, setCanCancelReconnect] = useState(false)
   const reconnectCancellation = useRef<AbortController | null>(null)
+  const authFlowSeq = useRef(0)
   const accountCardRefs = useRef(new Map<number, HTMLDivElement>())
   const [disconnecting, setDisconnecting] = useState(false)
 
@@ -639,13 +640,14 @@ function ConnectorsPage() {
 
   const handleEnsureResources = async (resourceTypeIds: string[]) => {
     if (!modalTarget || modalTarget.kind !== 'manage') return
+    const seq = ++authFlowSeq.current
     setEnsuringResourceTypeIds((prev) => [...new Set([...prev, ...resourceTypeIds])])
     try {
       const flow = await authenticatedApi.ensureAccountResources(
         modalTarget.accountId,
         resourceTypeIds,
       )
-      if (flow) await openConnectWindow(flow, authenticatedApi)
+      if (flow && authFlowSeq.current === seq) await openConnectWindow(flow, authenticatedApi)
       // After ticket redemption the new grant arrives via subscribeConnectedAccounts(),
       // and the toggle reflects it once `grantedResourceUrlPatterns` updates.
     } catch (err) {
@@ -679,6 +681,7 @@ function ConnectorsPage() {
   }
 
   const handleReconnect = async (accountId: number) => {
+    ++authFlowSeq.current
     reconnectCancellation.current?.abort()
     const cancellation = new AbortController()
     reconnectCancellation.current = cancellation

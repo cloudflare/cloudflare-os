@@ -127,6 +127,11 @@ const ManageConnectionDialogContent = ({ name, logoUrl, color, tagline, descript
 
       <footer className="flex flex-col gap-3 p-6">
         {problem && <Banner title={problem} />}
+        {!expired && onReconnect && adding.length === 0 && (
+          <p className="text-xs text-kumo-subtle">
+            Reconnect replaces this account’s credentials while keeping existing bindings; sign in with the same account and permissions to keep them working.{onConnectAnother ? ' Use Add account for a different identity.' : ''}
+          </p>
+        )}
         {/* Where there is no room for its three buttons, Disconnect goes on a line of its own, above the two that end the dialog. A button that says the service's name is cut short instead, as the name may be longer than any line. */}
         <div className={cn('flex items-center gap-2', adding.length === 0 && 'flex-wrap')}>
           {adding.length > 0 ? (

@@ -379,7 +379,7 @@ export default function ConnectConnectorModal({
           )}
         </div>
 
-        <div className="shrink-0 flex items-center justify-between gap-3 border-t border-kumo-line bg-kumo-base px-5 py-3">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-kumo-line bg-kumo-base px-5 py-3">
           {isManage && confirmingDisconnect ? (
             <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-default">
               Disconnect {vendorDescription.displayName}? Gadgets using this will lose access.
@@ -404,7 +404,7 @@ export default function ConnectConnectorModal({
           ) : (
             <span aria-hidden />
           )}
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {isManage ? (
               <>
                 {confirmingDisconnect ? (
