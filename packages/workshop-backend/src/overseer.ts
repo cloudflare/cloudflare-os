@@ -1023,9 +1023,6 @@ type ChatStateReaders = {
   sharing: SharingManager, throughActionId: number, gatekeepers(): GatekeeperRecord[] | undefined,
 };
 
-// Who initiated an agent turn: its user object and author, as ActiveAgentRecord holds them.
-type TurnInitiator = {initiatorUserId: string, initiator: AiChatAuthorInfo, callbackInitiated?: boolean};
-
 class OverseerImpl implements AgentHooks {
   public storage: OverseerStorage;
   readonly logger: ReturnType<typeof createWorkshopLogger>;
@@ -6746,13 +6743,11 @@ class OverseerImpl implements AgentHooks {
   // GadgetClientImpl). `actorUserId` is who the returned client acts for, for analytics only.
   // `bindings` are an agent spawner's (see GatekeeperRecord.bindings). `createdBy` is the person
   // creating the connection, recorded on it (GatekeeperRecord.createdBy); an ambient capsule has
-  // none. `published` runs as the record is published, before any restart it triggers, so what it
-  // writes lands with it; if it throws, the connection is removed again.
+  // none.
   async addGatekeeper(
       cls: GatekeeperClass, creationSpec: GatekeeperCreationSpec, actorUserId: string,
       joinAs?: SessionHolder, bindings?: Record<string, BindingRecord>,
-      createdBy?: AiChatAuthorInfo,
-      published?: (id: number) => void): Promise<GatekeeperClient<any>> {
+      createdBy?: AiChatAuthorInfo): Promise<GatekeeperClient<any>> {
     let id = this.allocateWorkpieceId();
     let gatekeeperRecord: GatekeeperRecord = {
       id,
@@ -6797,19 +6792,13 @@ class OverseerImpl implements AgentHooks {
     // published above (it must be durable before the reset) but the severed sessions stay live for
     // the reset's response-delivery delay, and nothing else stops them reaching the new id in that
     // window. Publish, restart-check, and mark share one synchronous block, so no request can
-    // interleave between the record appearing and the block taking effect. `published` runs once
-    // the id is marked, so it sees the block, and before the restart is scheduled, so what it
-    // writes precedes the restart's flush.
-    let restart = observerVerifierSource(gatekeeperRecord) !== undefined &&
-        this.#hasCollaboratorSession("build");
-    if (restart) this.#gatekeepersPendingRestart.add(id);
-    try {
-      published?.(id);
-    } catch (error) {
-      this.removeGatekeeper(id);
-      throw error;
+    // interleave between the record appearing and the block taking effect.
+    if (observerVerifierSource(gatekeeperRecord)) {
+      if (this.#restartIfSessionsAffected(
+          "Gadget restarted because a new connection was added.", "build")) {
+        this.#gatekeepersPendingRestart.add(id);
+      }
     }
-    if (restart) this.scheduleAccessRestart("Gadget restarted because a new connection was added.");
 
     return new GatekeeperClientImpl<any>(
         this, id, await this.getGatekeeperFacet(id), actorUserId, joinAs);
@@ -8725,57 +8714,7 @@ class OverseerImpl implements AgentHooks {
   // commit chokepoint means everything downstream of the chat log (binding-name stamping, env
   // build, describeBinding) can trust persisted capsule targets, though targets may of course be
   // deleted later.
-  // Refuses the admin connection to a chat that could not hold it. Not to a spawned agent's chat
-  // (AiChatMetadata.spawnerName): its calls back into a gadget reach collaborators verified only
-  // against what the spawner binds (#gadgetReach), not against what the chat was given. Nor to a
-  // turn whose initiator could not resume holding it: one who is neither the owner nor a deployment
-  // admin is refused admission wherever it reaches (AdminGatekeeper.addObserver()).
-  // `turn` is the turn that will hold it, when that is a new one: a message's sender's.
-  assertAdminConnectionAllowed(chatId: number, gatekeeperId: WorkpieceId, turn?: TurnInitiator): void {
-    if (this.storage.gatekeepers.get(gatekeeperId)?.creationSpec?.type !== "admin") return;
-    let refusal = this.adminConnectionRefusal(chatId, turn);
-    if (refusal) throw new Error(refusal);
-  }
-
-  // Why chat `chatId` may not hold the admin connection (see assertAdminConnectionAllowed()), or
-  // undefined when it may: judged by `turn`, else the chat's recorded turn.
-  adminConnectionRefusal(chatId: number, turn?: TurnInitiator): string | undefined {
-    if (this.storage.chatMeta.get(chatId)?.spawnerName !== undefined) {
-      return "A spawned agent's chat can't be given the admin connection.";
-    }
-    turn ??= this.storage.activeAgents.get(chatId);
-    if (!turn) return undefined;
-    // It could not resume with the connection either (see #refusesSelfCalls()).
-    if (turn.callbackInitiated) {
-      return "This turn was started by a call through the chat's `self`, so it can't be given " +
-          "the admin connection.";
-    }
-    if (this.#mayRunWithAdminConnection(turn.initiatorUserId, turn.initiator)) return undefined;
-    return "This turn was started by someone who is not a deployment admin, so it can't be " +
-        "given the admin connection.";
-  }
-
-  // Whether chat `chatId` takes no call through its `self`: while the workspace holds the admin
-  // connection, in any chat but a spawned agent's, which never holds it (see
-  // assertAdminConnectionAllowed()). A gadget can keep a chat's `self` and be used by someone who
-  // could not hold the connection, and nothing tells who made a call through it, so such a call
-  // neither runs a turn nor reaches the chat's history, which a later turn holding the connection
-  // would replay.
-  #refusesSelfCalls(chatId: number): boolean {
-    return this.storage.chatMeta.get(chatId)?.spawnerName === undefined &&
-        [...this.storage.gatekeepers.list()].some(gk => gk.creationSpec?.type === "admin");
-  }
-
-  // Whether a turn initiated by `initiator` (user object `initiatorUserId`) may hold the admin
-  // connection: the owner's, or a deployment admin's, directly or through a gadget's work on their
-  // behalf (a "gadget" author's id is that user's, see gadgetAuthorFor()).
-  #mayRunWithAdminConnection(initiatorUserId: string, initiator: AiChatAuthorInfo): boolean {
-    return initiatorUserId === this.ownerId ||
-        (initiator.type !== "agent" && isDeploymentAdmin(this.env, initiator.id));
-  }
-
-  #validateCapsules(chatId: number, capsules: CapsuleSpecifier[] | undefined,
-                    turn: TurnInitiator | undefined): void {
+  #validateCapsules(chatId: number, capsules: CapsuleSpecifier[] | undefined): void {
     for (let capsule of capsules ?? []) {
       let gadget = this.storage.gadgets.get(capsule.gatekeeperId);
       if (gadget) {
@@ -8791,8 +8730,6 @@ class OverseerImpl implements AgentHooks {
       } else if (!this.storage.gatekeepers.get(capsule.gatekeeperId)) {
         throw new Error(`Chat message references workpiece ${capsule.gatekeeperId}, which does ` +
             `not exist.`);
-      } else {
-        this.assertAdminConnectionAllowed(chatId, capsule.gatekeeperId, turn);
       }
     }
   }
@@ -8829,9 +8766,8 @@ class OverseerImpl implements AgentHooks {
       formats: MessageFormatRef[] | undefined,
       focus: MessageFocus | undefined,
       scratchWorktree?: PreparedScratchWorktree,
-      attachmentSourceCommit?: string, turn?: TurnInitiator): void {
-    // The turn the message starts, if any, is the one its capsules are judged by.
-    this.#validateCapsules(chatId, capsules, turn);
+      attachmentSourceCommit?: string): void {
+    this.#validateCapsules(chatId, capsules);
     let stampedFocus = this.#stampFocus(chatId, focus);
     // Format references describe the text the user wrote, which for a slash command is its
     // arguments, what the transcript shows, not the message the provider expanded them into.
@@ -8928,10 +8864,7 @@ class OverseerImpl implements AgentHooks {
 
       this.#commitPreparedChatMessage(
           chatId, timestamp, userMeta.profile, prepared, capsules, canonicalAttachments, formats,
-          focus, scratchWorktree, scratchWorktree?.commitId,
-          prepared.message !== undefined && userMeta.aiModel
-              ? {initiatorUserId: clientUser.id.toString(), initiator: userMeta.profile}
-              : undefined);
+          focus, scratchWorktree, scratchWorktree?.commitId);
     });
 
     if (prepared.message !== undefined && userMeta.aiModel) {
@@ -9037,10 +8970,7 @@ class OverseerImpl implements AgentHooks {
         this.storage.chatMeta.put(meta);
         this.#commitPreparedChatMessage(
             chatId, meta.lastActive, userMeta.profile, prepared, capsules, canonicalAttachments,
-            formats, focus, preparedScratchWorktree, attachmentSourceCommit,
-            runsAgentTurn && userMeta.aiModel
-                ? {initiatorUserId: clientUser.id.toString(), initiator: userMeta.profile}
-                : undefined);
+            formats, focus, preparedScratchWorktree, attachmentSourceCommit);
         if (scratchWorktree && attachmentFiles.size) {
           this.#appendWorkspaceAttachments(chatId, scratchWorktree, attachmentChanges, userMeta.profile);
         }
@@ -9266,14 +9196,8 @@ class OverseerImpl implements AgentHooks {
       throw new Error(`Binding "${name}" references gadget ${target}, which is still pending ` +
           `in a chat.`);
     }
-    let connection = gadget ? undefined : this.storage.gatekeepers.get(target);
-    if (!gadget && !connection) {
+    if (!gadget && !this.storage.gatekeepers.get(target)) {
       throw new Error(`Binding "${name}" references workpiece ${target}, which does not exist.`);
-    }
-    // A spawned agent's chat never holds it (see assertAdminConnectionAllowed()).
-    if (connection?.creationSpec?.type === "admin") {
-      throw new Error(`Binding "${name}" references the admin connection, which an agent ` +
-          `spawner's agents can't be given.`);
     }
   }
 
@@ -9466,21 +9390,6 @@ class OverseerImpl implements AgentHooks {
           return;
         }
 
-        // While the workspace holds the admin connection, no turn runs, new or resumed, for an
-        // initiator who could not hold it (see adminConnectionRefusal()): the turn would replay
-        // the chat's history, the connection's reads included, on their model, and could drive a
-        // gadget bound to it. Nor does one a call through the chat's `self` started, resumed after
-        // the connection was added (see #refusesSelfCalls()).
-        if (this.#refusesSelfCalls(chatId) &&
-            (callbackInitiated || !this.#mayRunWithAdminConnection(initiatorUserId, initiator))) {
-          failure = {message: callbackInitiated
-              ? "The agent did not run: while the workspace holds the admin connection, a call " +
-                "through `self` starts no turn in its chats."
-              : "The agent did not run: while the workspace holds the admin connection, only its " +
-                "owner's and deployment admins' turns run."};
-          return;
-        }
-
         // Enforce the optional free-tier usage limit before starting the turn, and resolve whether
         // it bills the owner's own gateway.
         // When the Cloudflare limits flow is disabled, checkUsageAndBalance() always allows.
@@ -9645,11 +9554,6 @@ class OverseerImpl implements AgentHooks {
 
     let meta = this.storage.chatMeta.get(chatId);
     if (!meta) throw new Error("No such chatId: " + chatId);
-    // Refused before anything is recorded (see #refusesSelfCalls()).
-    if (this.#refusesSelfCalls(chatId)) {
-      throw new Error("This chat takes no call through `self` while the workspace holds the " +
-          "admin connection.");
-    }
 
     let callId = this.storage.nextAgentCallId.get();
     try {
@@ -9730,35 +9634,12 @@ class OverseerImpl implements AgentHooks {
     return drain;
   }
 
-  // Drops chat `chatId`'s queued calls when it takes none through its `self` (see
-  // #refusesSelfCalls()), arguments and all, from local state alone, and runs the resume check
-  // the drain stood in for (see #finishAgentTurn()), which a decision made meanwhile is owed and
-  // which defers itself if a restart is pending. Whether it dropped them; false, leaving them for
-  // a later drain, while a turn runs or a message is being prepared. The drop is told under
-  // `author`, else under the agent whose turn waits on a decision, as a turn's errors are.
-  #dropRefusedSelfCalls(chatId: number, author?: AiChatAuthorInfo): boolean {
-    if (!this.#refusesSelfCalls(chatId)) return false;
-    let meta = this.storage.chatMeta.get(chatId);
-    if (!meta || meta.activeAgent || this.isPreparingChatMessage(chatId)) return false;
-    let dropped = Array.from(this.storage.pendingAgentCalls.list({prefix: chatKeyPrefix(chatId)}));
-    for (let call of dropped) this.storage.pendingAgentCalls.deleteRecord(call);
-    let teller = author ?? this.#decisionWait(chatId)?.agent;
-    if (dropped.length > 0 && teller) {
-      this.postAgentErrorMessage(chatId, teller, `${dropped.length} call(s) through \`self\` ` +
-          "were dropped: the workspace now holds the admin connection, and its chats take none.");
-    }
-    this.resumeAgentAfterDecision(chatId);
-    return true;
-  }
-
   async #drainPendingAgentCalls(chatId: number): Promise<void> {
     let author: AiChatAuthorInfo | undefined;
     try {
       let [first] = Array.from(this.storage.pendingAgentCalls.list(
           {prefix: chatKeyPrefix(chatId), limit: 1}));
       if (!first) return;
-      // Before the calls' user is asked for anything, which may be unavailable.
-      if (this.#dropRefusedSelfCalls(chatId)) return;
 
       // Resolve the model and profile from the initiator of the first call, so if several calls
       // are delivered in one turn it is charged to that one. A model that can't be resolved
@@ -9789,9 +9670,6 @@ class OverseerImpl implements AgentHooks {
       let meta = this.storage.chatMeta.get(chatId);
       if (!meta) return;  // deleted meanwhile; deleteChat removed the calls too
       if (meta.activeAgent) return;
-
-      // Again, for a connection added while the user was asked.
-      if (this.#dropRefusedSelfCalls(chatId, author)) return;
 
       // Move every recorded call into the chat log. No awaits from here to the turn start, so a
       // crash cannot leave a call half-delivered, and a call recorded after this point waits for
@@ -9833,6 +9711,7 @@ class OverseerImpl implements AgentHooks {
         // The spawner has no model: the calls sit in the chat for a human to pick up.
         return;
       }
+
       meta.activeAgent = userMeta.aiModel.profile;
       meta.lastActive = this.getChatTimestamp();
       this.storage.chatMeta.put(meta);
@@ -10176,13 +10055,6 @@ class OverseerImpl implements AgentHooks {
                 this.storage.gatekeepers.get(target)) {
               seed[name] = target;
             }
-          }
-        }
-        // Never the admin connection, which a legacy config's default list can name (see
-        // assertAdminConnectionAllowed()).
-        for (let [name, target] of Object.entries(seed)) {
-          if (this.storage.gatekeepers.get(target)?.creationSpec?.type === "admin") {
-            delete seed[name];
           }
         }
       } else {
@@ -11537,7 +11409,6 @@ class OverseerImpl implements AgentHooks {
     let titles: string[] = [];
     let pending = false;
     let denied = false;
-    let blocked = false;
     let steered = false;
     let agent: AiChatAuthorInfo | undefined;
     let request: Extract<StoredChatMessage, {type: "connectionRequest" | "webFetchRequest"}> | undefined;
@@ -11557,8 +11428,6 @@ class OverseerImpl implements AgentHooks {
         pending ||= msg.state === "pending";
         if (msg.state === "pending") request ??= msg;
         denied ||= msg.state === "denied";
-        blocked ||= msg.type === "connectionRequest" && msg.gatekeeperId !== undefined &&
-            !this.gatekeeperUsable(msg.gatekeeperId);
       }
       if (msg.type === "action") {
         let record = this.storage.actions.get(msg.actionId);
@@ -11572,8 +11441,7 @@ class OverseerImpl implements AgentHooks {
       }
     }
     return agent && (actionIds.length || requestIds.length)
-        ? {agent, actionIds, requestIds, connections, titles: titles.toReversed(), pending, denied,
-           blocked, request}
+        ? {agent, actionIds, requestIds, connections, titles: titles.toReversed(), pending, denied, request}
         : undefined;
   }
 
@@ -11616,10 +11484,6 @@ class OverseerImpl implements AgentHooks {
       return;
     }
     if (wait.pending) return; // Still waiting, as the metadata already says.
-    // A connection it accepted is blocked until a scheduled restart (see
-    // #gatekeepersPendingRestart), so the turn's reads would be refused here: the restarted instance
-    // resumes it as it starts.
-    if (wait.blocked) return;
     if (this.isPreparingChatMessage(chatId)) {
       staysStopped();
       return;
@@ -11690,42 +11554,10 @@ class OverseerImpl implements AgentHooks {
     return salt;
   }
 
-  // Whether the agent is offered the admin connection: while the workspace's owner is a deployment
-  // admin and the deployment has it on. Advisory only, so a failure to tell offers nothing:
-  // newAdminGatekeeper() decides who may add it.
-  async #adminConnectionOffered(): Promise<boolean> {
-    try {
-      return isDeploymentAdmin(this.env, await this.getOwnerProfileId()) &&
-          adminConnectionEnabled(await readAdminConfig(this.env));
-    } catch (err) {
-      this.logger.warn("failed to tell whether the owner is a deployment admin", {
-        event: "connectable.admin.check.failed", error: err,
-      });
-      return false;
-    }
-  }
-
-  // Whether chat `chatId`'s turn is offered the admin connection: it is offered, and the turn may
-  // hold it.
-  async #adminConnectionRequestable(chatId: number): Promise<boolean> {
-    return await this.#adminConnectionOffered() && !this.adminConnectionRefusal(chatId);
-  }
-
-  // The vendor ids chat `chatId`'s agent may request, the platform's own connections among them.
-  async #requestableIds(vendors: {id: string}[], chatId: number): Promise<string> {
-    let ids = [...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID];
-    if (await this.#adminConnectionRequestable(chatId)) ids.push(ADMIN_CONNECTION_ID);
-    return ids.join(", ");
-  }
-
-  async listConnectableVendors(chatId: number): Promise<{id: string, displayName: string}[]> {
+  async listConnectableVendors(): Promise<{id: string, displayName: string}[]> {
     try {
       let vendors = await this.#listGatekeeperVendorsCached();
-      let listed = vendors.map(v => ({id: v.id, displayName: v.description.displayName}));
-      if (await this.#adminConnectionRequestable(chatId)) {
-        listed.push({id: ADMIN_CONNECTION_ID, displayName: "Deployment admin (read-only Admin API)"});
-      }
-      return listed;
+      return vendors.map(v => ({id: v.id, displayName: v.description.displayName}));
     } catch (err) {
       this.logger.warn("failed to list connectable vendors", {
         event: "connectable.vendors.list.failed", error: err,
@@ -11734,23 +11566,16 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  async listConnectableResources(chatId: number, vendorId: string): Promise<string> {
+  async listConnectableResources(vendorId: string): Promise<string> {
     if (vendorId === AGENT_SPAWNER_CONNECTION_ID) {
       return `"${vendorId}" is an agent spawner, which offers no resources: request one with ` +
           `requestConnection, passing vendorId="${vendorId}" and no resourceUrl.`;
-    }
-    if (vendorId === ADMIN_CONNECTION_ID && await this.#adminConnectionOffered()) {
-      let refusal = this.adminConnectionRefusal(chatId);
-      if (refusal) return `"${vendorId}" can't be requested in this chat: ${refusal}`;
-      return `"${vendorId}" is this deployment's Admin API, read-only, as the workspace's owner. ` +
-          `It offers no resources: request it with requestConnection, passing ` +
-          `vendorId="${vendorId}" and no resourceUrl.`;
     }
     let vendors = await this.#listGatekeeperVendorsCached();
     let vendor = vendors.find(v => v.id === vendorId);
     if (!vendor) {
       return `Unknown vendor "${vendorId}". Available vendors: ` +
-          `${await this.#requestableIds(vendors, chatId)}.`;
+          `${[...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID].join(", ")}.`;
     }
     let lines = [`Resource types offered by "${vendorId}" (${vendor.description.displayName}):`];
     let existing = vendor.supportedResources.filter(resource => resource.connectable !== false);
@@ -11789,43 +11614,31 @@ class OverseerImpl implements AgentHooks {
     // its shape here defensively (this is the boundary that persists it).
     validateBindingName(input.bindingName);
 
-    // A connection the platform provides: no vendor, and no resource to choose.
-    let platform = input.vendorId === AGENT_SPAWNER_CONNECTION_ID
-        ? {name: "Agent spawner", one: "an agent spawner", held: "the spawner"}
-        : input.vendorId === ADMIN_CONNECTION_ID && await this.#adminConnectionOffered()
-        ? {name: "Deployment admin", one: "the admin connection", held: "the Admin API"}
-        : undefined;
-    let refusal = platform && input.vendorId === ADMIN_CONNECTION_ID
-        ? this.adminConnectionRefusal(chatId) : undefined;
-    if (refusal) {
-      return { requested: false, message: `Cannot request the admin connection: ${refusal} ` +
-          `Do not request it again in this turn.` };
-    }
-    if (platform) {
+    if (input.vendorId === AGENT_SPAWNER_CONNECTION_ID) {
       if (input.resourceUrl !== undefined || input.resourceTypeId !== undefined) {
         return { requested: false, message:
-            `Cannot request ${platform.one} with a resourceUrl; omit it.` };
+            `Cannot request an agent spawner with a resourceUrl; omit it.` };
       }
       this.#captureDecisionRequest(chatId, {
         type: "connectionRequest",
         requestId: `${chatId}:${crypto.randomUUID()}`,
         vendorId: input.vendorId,
-        vendorName: platform.name,
+        vendorName: "Agent spawner",
         reason: input.reason,
         state: "pending",
         bindingName: input.bindingName,
       });
       return { requested: true, message:
-          `${platform.name} request sent to the user. Awaiting their decision; your turn will ` +
-          `end now. If they accept, you'll be resumed with ${platform.held} in your env; if they ` +
-          `deny, your turn stays ended until the user messages you.` };
+          `Agent spawner request sent to the user. Awaiting their decision; your turn will end ` +
+          `now. If they accept, you'll be resumed with the spawner in your env; if they deny, ` +
+          `your turn stays ended until the user messages you.` };
     }
 
     // Resolve the vendor's display name (and validate it exists).
     let vendors = await this.#listGatekeeperVendorsCached();
     let vendor = vendors.find(v => v.id === input.vendorId);
     if (!vendor) {
-      let available = await this.#requestableIds(vendors, chatId);
+      let available = [...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID].join(", ");
       return { requested: false, message:
           `Cannot request a connection: unknown vendor "${input.vendorId}". ` +
           `Available vendors: ${available}.` };
@@ -14559,7 +14372,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // The one place the admin connection is added. Its reads are made as the owner, so only an
   // owner who is a deployment admin may add it; the facet checks again at every read. None is
   // added while the deployment has it turned off (see adminConnectionEnabled()).
-  async newAdminGatekeeper(acceptRequestId?: string): Promise<GatekeeperClient<any>> {
+  async newAdminGatekeeper(): Promise<GatekeeperClient<any>> {
     if (!this.isOwner || !isDeploymentAdmin(this.impl.env, this.clientProfileId)) {
       throw new Error("Only a workspace owner who is a deployment admin can add the admin " +
           "connection.");
@@ -14567,22 +14380,13 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (!adminConnectionEnabled(await readAdminConfig(this.impl.env))) {
       throw new Error(ADMIN_CONNECTION_OFF);
     }
-    // The rest of the request is checked as it is accepted.
-    if (acceptRequestId !== undefined &&
-        this.#findConnectionRequest(acceptRequestId).vendorId !== ADMIN_CONNECTION_ID) {
-      throw new Error("This connection request is not for the admin connection.");
-    }
     let props: AdminGatekeeperProps = {
       userId: this.clientProfileId, workspaceId: this.impl.ctx.id.toString(),
     };
-    let profile = await this.#getClientProfile();
-    // The request is accepted as the connection is published, before the restart that publishing
-    // it can schedule ends this session. A request settled meanwhile removes the connection again.
     let result = await this.impl.addGatekeeper(
         this.impl.ctx.exports.AdminGatekeeper({props}), {type: "admin"},
-        this.clientUserId, this.#mintedCapabilityHolder(), undefined, profile,
-        acceptRequestId === undefined ? undefined
-            : id => this.#acceptConnectionRequest(acceptRequestId, id, profile));
+        this.clientUserId, this.#mintedCapabilityHolder(), undefined,
+        await this.#getClientProfile());
     await this.recordConnectionCreated(result, "admin");
     return result;
   }
@@ -14900,38 +14704,21 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (msg.state !== "pending") {
       throw new Error(`Connection request is not pending: ${requestId}`);
     }
-    this.impl.assertAdminConnectionAllowed(msg.chatId, result.gatekeeperId);
-    let approver = this.impl.storage.activeAgents.get(msg.chatId)
-        ? undefined : await this.#getClientProfile();
-    this.#acceptConnectionRequest(requestId, result.gatekeeperId, approver);
-  }
-
-  // Accepts connection request `requestId` with connection `gatekeeperId`, synchronously.
-  // `approver` is the caller's profile, adopted as the turn's initiator when the request's turn has
-  // no execution row.
-  #acceptConnectionRequest(requestId: string, gatekeeperId: number,
-                           approver: AiChatAuthorInfo | undefined): void {
-    let msg = this.#findConnectionRequest(requestId);
-    if (msg.state !== "pending") {
-      throw new Error(`Connection request is not pending: ${requestId}`);
-    }
-    // A request for the admin connection is answered by nothing else, which would mark it
-    // Connected without the binding the agent asked for.
-    if (msg.vendorId === ADMIN_CONNECTION_ID &&
-        this.impl.storage.gatekeepers.get(gatekeeperId)?.creationSpec?.type !== "admin") {
-      throw new Error("A request for the admin connection can only be accepted with it.");
-    }
-    this.impl.assertAdminConnectionAllowed(msg.chatId, gatekeeperId);
-    if (approver && !this.impl.storage.activeAgents.get(msg.chatId)) {
+    if (!this.impl.storage.activeAgents.get(msg.chatId)) {
       // Main discarded the original authority of paused turns. Adopt the explicit approver,
       // matching its old behavior; new pauses already retain their original execution row.
-      this.impl.rememberDecisionInitiator(msg.chatId, this.#clientUser.id.toString(), approver);
+      let profile = await this.#getClientProfile();
+      msg = this.#findConnectionRequest(requestId);
+      if (msg.state !== "pending") {
+        throw new Error(`Connection request is not pending: ${requestId}`);
+      }
+      this.impl.rememberDecisionInitiator(msg.chatId, this.#clientUser.id.toString(), profile);
     }
 
     msg.state = "accepted";
     // The gatekeeper is surfaced to the agent as a named binding in the chat's env, under the
     // name recorded on the request (see the connectionRequest history case in agent.ts).
-    msg.gatekeeperId = gatekeeperId;
+    msg.gatekeeperId = result.gatekeeperId;
     // Bump the timestamp so clients that were offline during the decision still receive the
     // mutated card on reconnect (the catch-up scan is ordered by timestamp).
     msg.timestamp = this.impl.getChatTimestamp();
@@ -15938,7 +15725,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async newAgentSpawnerGatekeeper(_config: AgentSpawnerConfig): Promise<GatekeeperClient<any>> {
     this.#deny();
   }
-  async newAdminGatekeeper(_acceptRequestId?: string): Promise<GatekeeperClient<any>> {
+  async newAdminGatekeeper(): Promise<GatekeeperClient<any>> {
     this.#deny();
   }
   async listAgentSpawners(_chatId?: number): Promise<AgentSpawnerInfo[]> { this.#deny(); }
@@ -17442,10 +17229,8 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
     // exist are dropped.
     let bindings: Record<string, WorkpieceId> = Object.create(null);
     for (let [name, {target}] of this.impl.visibleBindings({bindings: edges})) {
-      let connection = this.impl.storage.gatekeepers.get(target);
-      // Never the admin connection (see OverseerImpl.assertAdminConnectionAllowed()).
       if (this.impl.storage.gadgets.get(target)?.type === "gadget" ||
-          (connection && connection.creationSpec?.type !== "admin")) {
+          this.impl.storage.gatekeepers.get(target)) {
         bindings[name] = target;
       }
     }

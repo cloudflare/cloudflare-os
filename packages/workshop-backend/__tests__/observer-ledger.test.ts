@@ -2064,6 +2064,30 @@ describe("a connection verified with the Workshop's own verifier", () => {
     expect(impl.storage.observers.get("carol").accountChoices).toEqual({});
   }));
 
+  it("admits to a gadget whose agent spawner binds it only a deployment admin", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedKernelConnection(impl);
+    impl.storage.gatekeepers.put({
+      id: 7, resourceTitle: "Spawner", class: fakeGatekeeperClass,
+      creationSpec: { type: "agentSpawner", config: { displayName: "S", modelId: null } },
+      bindings: { ADMIN: { target: CONN } },
+    });
+    seedGadget(impl, GADGET, { SPAWN: 7 });
+    addRows(impl, gadget(GADGET), CONN, ["global"]);
+    let told: string[] = [];
+    fakeFacets(impl, { verify: verifyByUserId(new Set(["carol"]), told) });
+    world.roles.set("carol", "use");
+    world.roles.set("dave", "use");
+
+    // An agent spawned through the gadget holds the connection, so opening the gadget is verified
+    // against it.
+    await impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET }, configureAll);
+    await expect(impl.ensureObserver("dave", world.clientUser("dave"), { gadgetId: GADGET },
+        configureAll)).rejects.toThrow("could not confirm that you are permitted");
+    expect(told).toEqual(["carol", "dave"]);
+  }));
+
   it("checks each read against an admitted collaborator as themselves", () =>
       withWorld(async world => {
     let { impl } = world;

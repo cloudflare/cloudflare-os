@@ -3,20 +3,20 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, createAdminAccessError, type AdminApi,
 } from "@gadgets/workshop-shared/api";
-import { loadAllChatHistory } from "../src/agent-session.js";
 import type { Harness } from "../src/harness.js";
+import { SCRIPTED_MODEL_ID } from "../src/mock-model.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
-import { connect, waitFor, waitForIdleChat } from "../src/rpc-client.js";
+import { connect, type RpcTarget, waitFor, waitForIdleChat } from "../src/rpc-client.js";
 import {
   addAdminConnection, adminApiOf, agentTurn, auditRecords, codeResults, codeStep,
   collaboratorIds, connectionKinds, GRACE, HEIDI, isRestricted, newMember, newUser, newWorkspace,
-  observationTitles, observerStep, openAs, opening, OWNER, reconnect, scriptedTurn, signedInAgain,
-  startAdminHarness, turnModels, withAdmins, type Suite, type SuiteUser,
+  observationTitles, observerStep, openAs, opening, OWNER, signedInAgain, startAdminHarness,
+  turnModels, withAdmins, type Suite, type SuiteUser,
 } from "./admin-gatekeeper-harness.js";
 
 // The built-in admin connection: who may add it, what an agent reads through it and how each read
-// is recorded, who may open a workspace that has read through it, how an agent asks for it, and
-// what a demotion ends.
+// is recorded, who may open a workspace that has read through it, how a spawner's agents hold it,
+// and what a demotion ends.
 //
 // The deployment's admins and its audit log are deployment-wide, so this file owns its harness
 // and its cases run in order.
@@ -52,6 +52,11 @@ const NOT_ADMIN = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin).mess
 const ONLY_ADMIN_OWNER =
     "Only a workspace owner who is a deployment admin can add the admin connection.";
 const NOT_PERMITTED = "could not confirm that you are permitted to observe all of the data";
+
+/** An agent spawner's session, as a gadget bound to it holds it. */
+interface Spawner extends RpcTarget {
+  spawn(title: string, prompt: string): Promise<void>;
+}
 
 /** A turn's code that lists one user through the connection. */
 const READ = `await attempt("users", () => env.ADMIN.listUsers({ limit: 1 }));`;
@@ -211,40 +216,23 @@ it("lets only deployment admins open a workspace that holds it, each as themselv
   expect(observers.find(observer => observer.profile.id === GRACE)?.accountChoices).toEqual([]);
 });
 
-it("is added when an agent asks for it and the owner sets it up, in one call that outlasts the " +
-    "restart it schedules", async () => {
-  const triage = await newWorkspace(suite, owner, "Triage, requested");
-  const { chatId, script } = await scriptedTurn(owner, triage.ws, [
-    { toolCall: { id: "request", name: "requestConnection", arguments: {
-      vendorId: ADMIN_CONNECTION_ID, reason: "To list the deployment's users.",
-      bindingName: "ADMIN",
-    } } },
-    codeStep(READ),
-    { text: "Done." },
-  ]);
-  const history = () => loadAllChatHistory(before => triage.ws.getChatHistory(chatId, before));
-  const card = (await history()).find(message => message.type === "connectionRequest");
-  if (card?.type !== "connectionRequest") throw new Error("The agent did not request the connection");
-  expect(card).toMatchObject(
-      { vendorId: ADMIN_CONNECTION_ID, vendorName: "Deployment admin", state: "pending" });
+it("is held by the agents of a spawner bound to it, each read made as the owner", async () => {
+  const triage = await newWorkspace(suite, owner, "Triage, spawned");
+  const connection = await addAdminConnection(triage.ws);
+  using spawner = await triage.ws.newAgentSpawnerGatekeeper(
+      { displayName: "Findings", modelId: SCRIPTED_MODEL_ID, env: { ADMIN: connection.id } });
+  const script = models.turn([codeStep(READ), { text: "Done." }]);
+  // newAgentSpawnerGatekeeper types its session as `any`, as connectToGadget does a gadget's.
+  using binding = await spawner.openSession() as RpcStub<Spawner>;
+  await binding.spawn("Findings run", `${script.marker} List one user.`);
+  await waitFor("the spawned agent's turn", async () => script.done() || null);
+  const chat = (await triage.ws.listChats()).find(entry => entry.title === "Findings run");
+  if (!chat) throw new Error("No spawned chat titled Findings run");
+  await waitForIdleChat(triage.ws, chat.id);
 
-  // A "build" collaborator is connected, so publishing the connection restarts the workspace and
-  // ends both sessions; the request is accepted in the same call, before the restart.
-  expect(await triage.ws.addCollaborator(GRACE, "workspace")).not.toBeNull();
-  using graceWs = await openAs(suite, grace, triage.id);
-  const created = triage.ws.newAdminGatekeeper(card.requestId);
-  const [, id] = await Promise.all([created, created.getId()]);
-  await waitFor("the collaborator's session to end", async () =>
-      await graceWs.getMetadata().then(() => null, () => true));
-
-  // The restarted workspace resumes the turn as it wakes, which the owner's reconnect does.
-  const ws = suite.scope.use(await (await reconnect(suite, owner)).openWorkspace(triage.id));
-  await waitFor("the resumed turn to end", async () => script.done() || null);
-  await waitForIdleChat(ws, chatId);
-  expect((await loadAllChatHistory(before => ws.getChatHistory(chatId, before)))
-      .find(message => message.type === "connectionRequest"))
-      .toMatchObject({ state: "accepted", gatekeeperId: id });
-  expect((await codeResults(ws, chatId)).at(-1)).toEqual(ANSWERED);
+  expect((await codeResults(triage.ws, chat.id)).at(-1)).toEqual(ANSWERED);
+  expect(await observationTitles(triage.ws)).toEqual(["List users"]);
+  expect(await isRestricted(triage.ws)).toBe(true);
 });
 
 it("reads nothing and is added nowhere while a deployment admin has it turned off", async () => {

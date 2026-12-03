@@ -473,14 +473,10 @@ workspace about 100 ms after it answers, and an operation can throw partway.
 
 A workspace owner who is a deployment admin can give its agents and gadgets this API's reads,
 through the admin connection, a gatekeeper built into the Workshop (`admin-gatekeeper.ts`,
-connection "Deployment admin"). They add it from the connection picker, or set it up when an agent
-asks for it (`requestConnection` with `vendorId: "deployment-admin"`, `ADMIN_CONNECTION_ID`, which
-is offered while the owner is a deployment admin). `Overseer.newAdminGatekeeper()` is the one
-place it is added, and refuses anyone but such an owner: a collaborator cannot add it, an admin or
-not, since it reads as the owner. Set up for an agent's request, it accepts the request in the same
-call (`acceptRequestId`), as the connection is published and before the restart of "build"
-collaborators' sessions that publishing it schedules; when that restart is pending, the restarted
-workspace resumes the agent's turn as it wakes.
+connection "Deployment admin"). They add it from the connection picker or the composer, and an
+agent spawner may bind it, so the agents it spawns hold it as any other connection in their env.
+`Overseer.newAdminGatekeeper()` is the one place it is added, and refuses anyone but such an owner:
+a collaborator cannot add it, an admin or not, since it reads as the owner.
 
 **What it serves.** A session is an `AdminBinding` (in `api.ts`, a `Pick` of `AdminApi`): the
 seven reads `getSettings()`, `listUsers()`, `listWorkspaces()`, `inspectWorkspace()`,
@@ -499,28 +495,17 @@ deployment admin (see [observers](observers.md)). Its `addObserver()` refuses an
 admission, before the connection has read anything too, so no one else is admitted to what reaches
 it, and nothing that relies on that admission (unread previews, a spawned agent's call back into a
 gadget) reaches them. They choose no account for it, a refusal is final, and the Share dialog does
-not list it among what a recipient must pass. A blueprint leaves it out, a spawner's reference to
-it included. A spawned agent's chat is never given it (`assertAdminConnectionAllowed()` refuses a
-capsule, a request and its acceptance there, and no spawner may bind it): its calls back into a
-gadget reach collaborators verified only against what the spawner binds. Nor is a turn whose
-initiator is neither the owner nor a deployment admin, which could not resume holding it; a new
-message's capsule is judged by the turn it starts, its sender's. While the workspace holds the
-connection, no turn runs for such an initiator, new or resumed after a restart: it would replay the
-chat's history, the connection's reads included, on that initiator's model, and could drive a
-gadget bound to it. Nor does a call through a chat's `self`, whoever's turn kept it: a gadget can
-keep one and be used by someone who could not hold the connection, and nothing tells who made the
-call. Such a call is refused before it is recorded, and calls queued before the workspace gained the
-connection are dropped, arguments and all, so none reaches the history a later turn would replay;
-a turn a call started is not given the connection either. A spawned agent's calls still run, since
-its chat never holds the connection.
+not list it among what a recipient must pass. A gadget bound to a spawner that binds it reaches it
+through the spawner's env (`#gadgetReach`), so only deployment admins are admitted to that gadget
+too. A blueprint leaves it out, a spawner's reference to it included: an installed workspace has
+no such connection until its owner adds one.
 
 **Turning it off.** A deployment admin turns the connection off for the whole deployment from the
 admin Gatekeepers panel, which lists it last: `setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled")`
 puts its id in `AdminConfig.disabledGatekeepers`, as for a vendor, and the change is recorded in
 the audit log like any setting. While it is off (`adminConnectionEnabled()`), `newAdminGatekeeper()`
 adds none, the connections workspaces hold open no session and answer no read, an open
-session's or view's included, agents are not offered it, and the
-picker leaves it out (`ServerConfig.adminConnectionEnabled`, which the picker reads again as it
+session's or view's included, and the picker leaves it out (`ServerConfig.adminConnectionEnabled`, which the picker reads again as it
 opens and the Admin page after the switch is saved). The workspaces that hold one stay
 open to deployment admins only until it is removed.
 

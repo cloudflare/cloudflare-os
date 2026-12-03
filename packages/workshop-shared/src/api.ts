@@ -4939,12 +4939,9 @@ export type AgentSpawnerInfo = {
 };
 
 /**
- * The `vendorId` with which the agent's requestConnection asks the user to add the admin
- * connection (see Overseer.newAdminGatekeeper()), offered while the workspace's owner is a
- * deployment admin. Like AGENT_SPAWNER_CONNECTION_ID, no vendor can have it. Also the id under
- * which a deployment turns the connection off, as it disables a vendor:
- * AdminApi.setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled") (see
- * ServerConfig.adminConnectionEnabled).
+ * The id under which a deployment turns the admin connection (see Overseer.newAdminGatekeeper())
+ * off, as it disables a vendor: AdminApi.setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled") (see
+ * ServerConfig.adminConnectionEnabled). Like AGENT_SPAWNER_CONNECTION_ID, no vendor can have it.
  */
 export const ADMIN_CONNECTION_ID = "deployment-admin";
 
@@ -5218,14 +5215,8 @@ export interface Overseer extends RpcTarget {
    * made through the admin connection. A collaborator is verified as themselves, with no account
    * to choose: while the workspace holds it, only deployment admins can open the workspace.
    * Refused unless the caller is the workspace's owner and a deployment admin now.
-   *
-   * With `acceptRequestId`, also accepts that pending request of an agent for the admin connection
-   * (see acceptConnectionRequest()), in the same call: adding the connection restarts the sessions
-   * of "build" collaborators, which a separate accept could arrive after. When the request is not
-   * pending, is for another connection or comes from a chat that can't hold it, the call is
-   * refused and the workspace keeps no connection.
    */
-  newAdminGatekeeper(acceptRequestId?: string): Promise<GatekeeperClient<any>>;
+  newAdminGatekeeper(): Promise<GatekeeperClient<any>>;
 
   /**
    * List the workspace's agent spawners, each with what it is (its name and model) and every

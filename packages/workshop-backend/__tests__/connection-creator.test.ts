@@ -96,9 +96,7 @@ async function withImpl(
 // a "build" collaborator. The open-time work that is not about the session itself (ambient
 // capsules, the deployment directory, the outputs index, observer verification) is stubbed.
 async function withClient(
-    userId: string,
-    fn: (impl: any, client: Overseer, instance: OverseerDurableObject) => Promise<void>,
-): Promise<void> {
+    userId: string, fn: (impl: any, client: Overseer) => Promise<void>): Promise<void> {
   await withImpl(async (impl, instance) => {
     impl.ensureAmbientCapsules = async () => {};
     impl.syncDirectory = () => {};
@@ -111,7 +109,7 @@ async function withClient(
     }) });
     let client = await instance.open(
         userId, PROFILES[userId].id, new NativeRpcStub<() => void>(() => {}));
-    await fn(impl, client, instance);
+    await fn(impl, client);
   });
 }
 
@@ -208,104 +206,6 @@ describe("the admin connection", () => {
       withClient(COLLABORATOR_USER_ID, async (impl, client) => {
     admins(impl, COLLABORATOR.id, OWNER.id);
     await expect(client.newAdminGatekeeper()).rejects.toThrow(ONLY_ADMIN_OWNER);
-
-    expect([...impl.storage.gatekeepers.list()]).toEqual([]);
-  }));
-
-  // An agent's pending request for it in chat CHAT_ID, its turn initiated by `initiator`.
-  function requestIt(impl: any, initiatorUserId = OWNER_USER_ID,
-                     overrides: Record<string, unknown> = {}): string {
-    let requestId = `${CHAT_ID}:admin`;
-    impl.storage.chatMeta.put({ id: CHAT_ID, title: "Audit", started: new Date(1),
-      lastActive: new Date(1) });
-    impl.storage.activeAgents.put({ chatId: CHAT_ID, initiatorUserId, modelId: "some-model",
-      initiator: PROFILES[initiatorUserId], callbackInitiated: false });
-    impl.storage.chats.put({ chatId: CHAT_ID, sequence: 0, timestamp: new Date(1),
-      author: { type: "agent", id: "some-model", name: "Model" }, type: "connectionRequest",
-      requestId, vendorId: "deployment-admin", vendorName: "Deployment admin",
-      reason: "To read the audit log", state: "pending", bindingName: "ADMIN", ...overrides });
-    // The resumed turn is another suite's; the resumptions are recorded.
-    impl.resumed = [];
-    impl.resumeAgentAfterDecision = (chatId: number, decisionId: string) => {
-      impl.resumed.push([chatId, decisionId]);
-    };
-    return requestId;
-  }
-  const requestOf = (impl: any, requestId: string) => [...impl.storage.chats.list()]
-      .find(message => message.requestId === requestId);
-
-  it("accepts the request it is made for before the restart that adding it schedules", () =>
-      withClient(OWNER_USER_ID, async (impl, client, instance) => {
-    admins(impl, OWNER.id);
-    let requestId = requestIt(impl);
-    // A live "build" collaborator's session, which adding the connection severs.
-    using _collaborator = await instance.open(COLLABORATOR_USER_ID, COLLABORATOR.id,
-        new NativeRpcStub<() => void>(() => {}));
-    let atRestart: unknown[] = [];
-    impl.scheduleAccessRestart = async () => {
-      atRestart.push(structuredClone(requestOf(impl, requestId)));
-    };
-    // The real resume, which the accept calls.
-    delete impl.resumeAgentAfterDecision;
-
-    await client.newAdminGatekeeper(requestId);
-
-    let { id } = onlyRecord(impl);
-    expect(atRestart).toMatchObject([{ state: "accepted", gatekeeperId: id }]);
-    expect(requestOf(impl, requestId)).toMatchObject({ state: "accepted", gatekeeperId: id });
-    // Not resumed in this instance, which refuses the connection until the restart, by the accept
-    // or any later call: the restarted workspace resumes it.
-    impl.resumeAgentAfterDecision(CHAT_ID, requestId);
-    expect([...impl.storage.chats.list()].filter(message => message.type === "agentNudge"))
-        .toEqual([]);
-    expect(impl.storage.chatMeta.get(CHAT_ID).activeAgent).toBeUndefined();
-  }));
-
-  it("resumes the request's turn at once when adding it restarts nothing", () =>
-      withClient(OWNER_USER_ID, async (impl, client) => {
-    admins(impl, OWNER.id);
-    let requestId = requestIt(impl);
-    await client.newAdminGatekeeper(requestId);
-
-    expect(requestOf(impl, requestId)).toMatchObject({ state: "accepted" });
-    expect(impl.resumed).toEqual([[CHAT_ID, requestId]]);
-  }));
-
-  it.each([
-    ["is no longer pending", OWNER_USER_ID, { state: "denied" }, "is not pending"],
-    ["is for another connection", OWNER_USER_ID, { vendorId: VENDOR_ID },
-      "not for the admin connection"],
-    ["was made by a turn no deployment admin started", COLLABORATOR_USER_ID, {},
-      "started by someone who is not a deployment admin"],
-  ])("is refused, and nothing made, for a request that %s",
-      (_case, initiator, overrides, refusal) => withClient(OWNER_USER_ID, async (impl, client) => {
-    admins(impl, OWNER.id);
-    let requestId = requestIt(impl, initiator, overrides);
-    await expect(client.newAdminGatekeeper(requestId)).rejects.toThrow(refusal);
-
-    expect([...impl.storage.gatekeepers.list()]).toEqual([]);
-  }));
-
-  it("answers its own request only: another connection cannot accept it", () =>
-      withClient(OWNER_USER_ID, async (impl, client) => {
-    admins(impl, OWNER.id);
-    let requestId = requestIt(impl);
-    let other = await impl.addGatekeeper({} as any, CONNECTION_SPEC, OWNER_USER_ID);
-    await expect(client.acceptConnectionRequest(requestId, { gatekeeperId: await other.getId() }))
-        .rejects.toThrow("A request for the admin connection can only be accepted with it.");
-
-    expect(requestOf(impl, requestId)).toMatchObject({ state: "pending" });
-  }));
-
-  it("is removed again when its request is settled while it is made", () =>
-      withClient(OWNER_USER_ID, async (impl, client) => {
-    admins(impl, OWNER.id);
-    let requestId = requestIt(impl);
-    impl.getGatekeeperFacet = () => ({ describe: async () => {
-      impl.storage.chats.put({ ...requestOf(impl, requestId), state: "denied" });
-      return { title: "Deployment admin", url: "http://deployment-admin.local/" };
-    } });
-    await expect(client.newAdminGatekeeper(requestId)).rejects.toThrow("is not pending");
 
     expect([...impl.storage.gatekeepers.list()]).toEqual([]);
   }));

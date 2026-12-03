@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   getResourceTypeId, type Gatekeeper, type SupportedResource, type VendorDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -9,7 +9,6 @@ import { UserDurableObject } from "../src/user";
 import { AdminSettings } from "../src/admin-settings";
 import type { AdminSettingActor } from "../src/admin-access";
 import type { AdminConfig } from "../src/storage-schema/admin-settings-storage";
-import { ADMIN_CONFIG_KEY } from "../src/storage-schema/blueprints-kv";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -181,10 +180,6 @@ describe("the admin connection's switch", () => {
 });
 
 describe("agent resource discovery", () => {
-  // The admin config the deployment holds, which a test changes.
-  let adminConfig: object = {};
-  afterEach(() => { adminConfig = {}; });
-
   async function withDiscovery(resources: SupportedResource[], run: (impl: any) => Promise<void>) {
     const stub = env.TEST_OVERSEER.getByName(`resource-discovery-${++counter}`);
     await runInDurableObject(stub, async instance => {
@@ -194,17 +189,13 @@ describe("agent resource discovery", () => {
         listGatekeeperVendors: async () => [{ id: "example", supportedResources: resources,
           description: { displayName: "Example" } }],
       }) };
-      // The pool binds no BLUEPRINTS namespace: `adminConfig` is the admin config it would hold.
-      impl.env = { ...impl.env, BLUEPRINTS: {
-        get: async (key: string) => key === ADMIN_CONFIG_KEY ? JSON.stringify(adminConfig) : null,
-      } };
       await run(impl);
     });
   }
 
   it("offers creation without telling the agent to request an unusable existing connection", async () => {
     await withDiscovery([CREATION], async impl => {
-      const text = await impl.listConnectableResources(1, "example");
+      const text = await impl.listConnectableResources("example");
       expect(text).toContain("New resources (createExternalResource)");
       expect(text).toContain(CREATION.urlPattern);
       expect(text).not.toContain("call requestConnection");
@@ -217,7 +208,7 @@ describe("agent resource discovery", () => {
 
   it("lists connection and creation independently when a vendor supports both", async () => {
     await withDiscovery([EXISTING, CREATION], async impl => {
-      const text = await impl.listConnectableResources(1, "example");
+      const text = await impl.listConnectableResources("example");
       expect(text).toContain("Existing resources (requestConnection)");
       expect(text).toContain(EXISTING.urlPattern);
       expect(text).toContain("New resources (createExternalResource)");
@@ -228,7 +219,7 @@ describe("agent resource discovery", () => {
 
   it("offers both flows for a type marked connectable and creatable", async () => {
     await withDiscovery([{ ...EXISTING, connectable: true, creatable: true }], async impl => {
-      const text = await impl.listConnectableResources(1, "example");
+      const text = await impl.listConnectableResources("example");
       const [existing, creation] = text.split("New resources (createExternalResource):");
       expect(existing).toContain(EXISTING.urlPattern);
       expect(creation).toContain(EXISTING.urlPattern);
@@ -238,7 +229,7 @@ describe("agent resource discovery", () => {
   // The listing tells the agent which types take a suggested configuration, and what it is.
   it("lists a creatable type with its configuration's description", async () => {
     await withDiscovery([CREATION, { ...EXISTING, creatable: true }], async impl => {
-      const creation = (await impl.listConnectableResources(1, "example")).split("New resources")[1];
+      const creation = (await impl.listConnectableResources("example")).split("New resources")[1];
       expect(creation).toContain(
         `${CREATION.urlPattern} (configuration: ${CREATION.creationConfigurationDescription})`);
       expect(creation).not.toContain(`${EXISTING.urlPattern} (configuration:`);
@@ -301,76 +292,6 @@ describe("agent resource discovery", () => {
       expect(impl.consumeCapturedDecisionRequests(1)).toMatchObject([{
         type: "connectionRequest", resourceTypeId: "instance", resourceUrl: "http://homeassistant.local:8123",
       }]);
-    });
-  });
-
-  // The pool's ADMINS names deployment-admin@example.test.
-  it("offers the admin connection while the owner is a deployment admin", async () => {
-    await withDiscovery([EXISTING], async impl => {
-      impl.ownerProfileId = "deployment-admin@example.test";
-      expect(await impl.listConnectableVendors(1)).toEqual([
-        { id: "example", displayName: "Example" },
-        { id: "deployment-admin", displayName: "Deployment admin (read-only Admin API)" },
-      ]);
-      expect(await impl.listConnectableResources(1, "deployment-admin"))
-        .toContain("this deployment's Admin API, read-only");
-      expect(await impl.listConnectableResources(1, "other"))
-        .toContain("Available vendors: example, agent-spawner, deployment-admin.");
-
-      expect(await impl.requestConnection(1, { vendorId: "deployment-admin", bindingName: "ADMIN",
-        reason: "Audit", resourceUrl: "https://example.com" })).toMatchObject({
-        requested: false, message: "Cannot request the admin connection with a resourceUrl; omit it.",
-      });
-      expect(await impl.requestConnection(1, { vendorId: "deployment-admin", bindingName: "ADMIN",
-        reason: "Audit" })).toMatchObject({ requested: true });
-      expect(impl.consumeCapturedDecisionRequests(1)).toMatchObject([{
-        type: "connectionRequest", vendorId: "deployment-admin", vendorName: "Deployment admin",
-        bindingName: "ADMIN", state: "pending",
-      }]);
-    });
-  });
-
-  it("offers no admin connection while the deployment has it turned off", async () => {
-    await withDiscovery([EXISTING], async impl => {
-      impl.ownerProfileId = "deployment-admin@example.test";
-      expect(await impl.listConnectableVendors(1)).toHaveLength(2);
-
-      adminConfig = { disabledGatekeepers: ["deployment-admin"] };
-      expect(await impl.listConnectableVendors(1)).toEqual([{ id: "example", displayName: "Example" }]);
-      expect(await impl.listConnectableResources(1, "deployment-admin"))
-        .toBe('Unknown vendor "deployment-admin". Available vendors: example, agent-spawner.');
-      expect(await impl.requestConnection(1, { vendorId: "deployment-admin", bindingName: "ADMIN",
-        reason: "Audit" })).toMatchObject({
-        requested: false, message: expect.stringContaining('unknown vendor "deployment-admin"'),
-      });
-    });
-  });
-
-  it("offers no admin connection to a turn that could not hold it", async () => {
-    await withDiscovery([EXISTING], async impl => {
-      impl.ownerProfileId = "deployment-admin@example.test";
-      // A spawned agent's chat.
-      impl.storage.chatMeta.put({ id: 2, title: "Run", started: new Date(2), lastActive: new Date(2),
-        spawnerName: "Helpers" });
-      expect(await impl.listConnectableVendors(2)).toEqual([{ id: "example", displayName: "Example" }]);
-      expect(await impl.listConnectableResources(2, "deployment-admin")).toBe('"deployment-admin" ' +
-          "can't be requested in this chat: A spawned agent's chat can't be given the admin connection.");
-      expect(await impl.listConnectableResources(2, "other"))
-        .toContain("Available vendors: example, agent-spawner.");
-    });
-  });
-
-  it("offers no admin connection while the owner is no deployment admin", async () => {
-    await withDiscovery([EXISTING], async impl => {
-      impl.ownerProfileId = "owner@example.test";
-      expect(await impl.listConnectableVendors(1)).toEqual([{ id: "example", displayName: "Example" }]);
-      expect(await impl.listConnectableResources(1, "deployment-admin"))
-        .toBe('Unknown vendor "deployment-admin". Available vendors: example, agent-spawner.');
-      expect(await impl.requestConnection(1, { vendorId: "deployment-admin", bindingName: "ADMIN",
-        reason: "Audit" })).toMatchObject({
-        requested: false, message: expect.stringContaining('unknown vendor "deployment-admin"'),
-      });
-      expect(impl.consumeCapturedDecisionRequests(1)).toEqual([]);
     });
   });
 

@@ -503,58 +503,6 @@ describe("decision handoff using the existing execution row", () => {
     expect(requests()).toBe(0);
   });
 
-  it("recovers no turn whose initiator could not hold the admin connection the workspace holds", async () => {
-    // A collaborator with a model of their own, who is no deployment admin.
-    const collaborator = env.TEST_USER.getByName(crypto.randomUUID());
-    await runInDurableObject(collaborator, instance => {
-      instance["storage"].profile.put({...USER, id: "collaborator@example.test"});
-      instance["storage"].aiModels.put(MODEL);
-    });
-    for (const [initiatorUserId, refused] of
-        [[collaborator.id.toString(), true], [undefined, false]] as const) {
-      const requests = inference(), s = await scenario("connection", true);
-      await s.visit(impl => {
-        decide(impl, "connection");
-        impl.storage.gatekeepers.put({id: 40, class: {} as any, creationSpec: {type: "admin"}});
-        // A turn a gadget started for someone who is neither the owner nor a deployment admin.
-        if (initiatorUserId) {
-          impl.storage.activeAgents.put({...impl.storage.activeAgents.get(CHAT)!, initiatorUserId,
-            initiator: {type: "gadget", id: "collaborator@example.test", name: "Resume"},
-            callbackInitiated: true});
-        }
-      });
-      await reset(s.stub);
-      await s.visit(async impl => {
-        await impl.waitForAllAgentsToComplete();
-        const errors = [...impl.storage.chats.list()].filter(m => m.type === "error");
-        expect(errors.some(m => m.type === "error" && m.message.includes(
-            "The agent did not run: while the workspace holds the admin connection"))).toBe(refused);
-        expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
-      });
-      expect(requests()).toBe(refused ? 0 : 1);
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("resumes an accepted decision after dropping the self calls queued meanwhile, asking their user nothing", async () => {
-    const requests = inference(), s = await scenario("connection");
-    await s.visit(async impl => {
-      decide(impl, "connection");
-      impl.storage.gatekeepers.put({id: 40, class: {} as any, creationSpec: {type: "admin"}});
-      // A call recorded while the turn was finishing, which its teardown drains first.
-      // Its user cannot even be named, so nothing that asks them can run.
-      impl.storage.pendingAgentCalls.put({chatId: CHAT, callId: 1, methodName: "ping", args: ["x"],
-        argsSummary: "x", initiatorUserId: "unavailable-user", initiatorModelId: MODEL.profile.id});
-      impl.drainPendingAgentCalls(CHAT);
-      await vi.waitFor(() => expect([...impl.storage.pendingAgentCalls.list()]).toEqual([]));
-      await impl.waitForAllAgentsToComplete();
-      const log = [...impl.storage.chats.list()];
-      expect(log.filter(m => m.type === "agentCallback")).toEqual([]);
-      expect(log.filter(m => m.type === "agentNudge")).toHaveLength(1);
-    });
-    expect(requests()).toBe(1);
-  });
-
   it("recovers a final response with steers it never read by answering them", async () => {
     const requests = inference(), s = await scenario("connection", true);
     await s.visit(impl => {

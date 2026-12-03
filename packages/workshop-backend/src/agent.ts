@@ -668,18 +668,17 @@ export interface AgentHooks {
   /**
    * Connection-request hooks for the agent.
    *
-   * List the gatekeeper vendors the user could connect for the given chat's agent (id + display
-   * name). Used to populate the system prompt so the agent knows what it can request; resource
-   * patterns are fetched on demand via listConnectableResources().
+   * List the gatekeeper vendors the user could connect (id + display name). Used to populate the
+   * system prompt so the agent knows what it can request; resource patterns are fetched on demand
+   * via listConnectableResources().
    */
-  listConnectableVendors(chatId: number): Promise<{id: string, displayName: string}[]>;
+  listConnectableVendors(): Promise<{id: string, displayName: string}[]>;
 
   /**
-   * Describe the resource types a given vendor offers the given chat's agent (urlPattern + title +
-   * description), so the agent can construct a resourceUrl for requestConnection. Returns
-   * formatted text.
+   * Describe the resource types a given vendor offers (urlPattern + title + description), so the
+   * agent can construct a resourceUrl for requestConnection. Returns formatted text.
    */
-  listConnectableResources(chatId: number, vendorId: string): Promise<string>;
+  listConnectableResources(vendorId: string): Promise<string>;
 
   /**
    * Record a pending connection request for the given chat. `message` is the tool output text; when
@@ -3622,7 +3621,7 @@ async function runAgentPass(
 
     // Build connectable-vendors section. We only list vendor names here; the agent fetches a
     // vendor's resource types on demand via listConnectableResources.
-    let connectableVendors = await hooks.listConnectableVendors(chatId);
+    let connectableVendors = await hooks.listConnectableVendors();
     let systemPromptConnections: string;
     if (connectableVendors.length == 0) {
       systemPromptConnections = "";
@@ -4358,7 +4357,7 @@ async function runAgentPass(
       }),
       execute: async (toolCallId, {vendorId}) => {
         try {
-          let output = await hooks.listConnectableResources(chatId, vendorId);
+          let output = await hooks.listConnectableResources(vendorId);
           return toolResult(output, { output });
         } catch (error) {
           toolCallNotes.set(toolCallId, { error: toolErrorText(error) });

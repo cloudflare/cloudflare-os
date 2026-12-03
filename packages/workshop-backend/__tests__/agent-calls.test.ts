@@ -271,43 +271,6 @@ describe("durable agent calls", () => {
     expect(impl.storage.chatMeta.get(CHAT_ID).activeAgent).toBeUndefined();
   }));
 
-  it("while the workspace holds the admin connection, records no call through a chat's self",
-      () => freshImpl(async impl => {
-    seedChat(impl);
-    fakeUsers(impl);
-    impl.storage.gatekeepers.put({ id: 40, resourceTitle: "Deployment admin", class: {} as never,
-      creationSpec: { type: "admin" } });
-
-    // Whoever's turn kept it, the owner's included: a gadget can keep a `self` and be used by
-    // someone who could not hold the connection.
-    for (let initiatorUserId of ["carol-user-do", OWNER_USER_ID]) {
-      await expect(impl.deliverAgentCallback(CHAT_ID, "fromAGadget", ["secret"], initiatorUserId, "m"))
-          .rejects.toThrow("takes no call through `self` while the workspace holds the admin connection");
-    }
-    expect(pendingCalls(impl)).toEqual([]);
-    expect(messages(impl)).toEqual([]);
-    expect([...impl.storage.agentCallbackArgs.list()]).toEqual([]);
-  }));
-
-  it("drops the calls queued before the workspace gained the admin connection, arguments and all",
-      () => freshImpl(async impl => {
-    seedChat(impl);
-    let release = gatedFakeUsers(impl);
-    impl.startAgent = () => { throw new Error("must not start"); };
-
-    await deliver(impl, "queued", ["secret"]);
-    expect(pendingCalls(impl)).toHaveLength(1);
-    impl.storage.gatekeepers.put({ id: 40, resourceTitle: "Deployment admin", class: {} as never,
-      creationSpec: { type: "admin" } });
-    release();
-    await waitFor(() => pendingCalls(impl).length === 0);
-
-    expect(messages(impl).filter(msg => msg.type === "agentCallback")).toEqual([]);
-    expect([...impl.storage.agentCallbackArgs.list()]).toEqual([]);
-    expect(messages(impl).at(-1)).toMatchObject({ type: "error",
-      message: expect.stringContaining("were dropped: the workspace now holds the admin connection") });
-  }));
-
   it("a model that no longer resolves is final: the calls are appended with an error, no agent",
       () => freshImpl(async impl => {
     seedChat(impl);

@@ -513,78 +513,31 @@ describe("a blueprint of a gadget that reaches the admin connection", () => {
   }));
 });
 
-describe("a spawned agent's chat", () => {
-  it("is never given the admin connection, by a capsule, a request or its acceptance", () =>
+describe("an agent spawner bound to the admin connection", () => {
+  it("may bind it, and seeds it into the env of each agent it spawns", () =>
       withFacet(async (_facet, impl) => {
     let [connection] = [...impl.storage.gatekeepers.list()];
-    impl.storage.chatMeta.put({id: 7, title: "Spawned", started: new Date(1),
-      lastActive: new Date(1), spawnerName: "Helpers"});
-    impl.storage.chatMeta.put({id: 8, title: "Owner's", started: new Date(2),
-      lastActive: new Date(2)});
-
-    expect(() => impl.assertAdminConnectionAllowed(7, connection.id))
-        .toThrow("A spawned agent's chat can't be given the admin connection.");
-    expect(() => impl.assertAdminConnectionAllowed(8, connection.id)).not.toThrow();
-
-    impl.ownerId = "owner";
-    impl.ownerProfileId = ADMIN;
+    expect(() => impl.validateSpawnerBinding("ADMIN", connection.id)).not.toThrow();
+    impl.ownerId = "owner-user";
+    let profile = {type: "user", id: ADMIN, name: "Admin"};
     impl.users = {idFromString: (id: string) => id, get: () => ({
-      listGatekeeperVendors: async () => [],
+      messageArrived: async () => {}, whoami: async () => profile,
+      syncWorkspaceListing: async () => {}, getChatContext: async () => ({profile}),
     })};
-    let ask = (chatId: number) => impl.requestConnection(chatId,
-        {vendorId: "deployment-admin", reason: "Audit", bindingName: "ADMIN"});
-    expect(await ask(7)).toMatchObject({requested: false});
-    expect(await ask(8)).toMatchObject({requested: true});
+    let config = {displayName: "Findings", modelId: null};
+    let spawner = await impl.addGatekeeper(
+        impl.ctx.exports.AgentSpawnerGatekeeper({props: {config, creatorUserId: "owner-user"}}),
+        {type: "agentSpawner", config}, "owner-user", undefined, {ADMIN: {target: connection.id}});
+    let binding = await spawner.openSession();
 
-    // Nor an agent spawner's agents, whose chats freeze what the spawner binds.
-    expect(() => impl.validateSpawnerBinding("ADMIN", connection.id))
-        .toThrow("references the admin connection, which an agent spawner's agents can't be given");
-  }));
+    await binding.spawnCallable("Triage", {
+      types: "/** Triages. */\ninterface Triager { triage(): void; }", mainType: "Triager",
+    });
 
-  it("is given to no turn whose initiator is neither the owner nor a deployment admin", () =>
-      withFacet(async (_facet, impl) => {
-    let [connection] = [...impl.storage.gatekeepers.list()];
-    impl.ownerId = "owner";
-    impl.ownerProfileId = ADMIN;
-    impl.users = {idFromString: (id: string) => id, get: () => ({
-      listGatekeeperVendors: async () => [],
-    })};
-    let turn = (chatId: number, initiatorUserId: string, id: string) => {
-      impl.storage.chatMeta.put({id: chatId, title: "Chat", started: new Date(chatId),
-        lastActive: new Date(chatId)});
-      impl.storage.activeAgents.put({chatId, initiatorUserId, modelId: "m",
-        initiator: {type: "user", id, name: id}, callbackInitiated: false});
-    };
-    turn(1, "owner", ADMIN);
-    turn(2, "carol-user", "carol@example.test");
-    turn(3, "admin-user", ADMIN);
-
-    expect(() => impl.assertAdminConnectionAllowed(2, connection.id))
-        .toThrow("started by someone who is not a deployment admin");
-    for (let chatId of [1, 3]) {
-      expect(() => impl.assertAdminConnectionAllowed(chatId, connection.id)).not.toThrow();
-    }
-    // Nor a turn a call through the chat's `self` started, which could not resume with it.
-    impl.storage.activeAgents.put({chatId: 4, initiatorUserId: "owner", modelId: "m",
-      initiator: {type: "gadget", id: ADMIN, name: "Triage"}, callbackInitiated: true});
-    impl.storage.chatMeta.put({id: 4, title: "Chat", started: new Date(4), lastActive: new Date(4)});
-    expect(() => impl.assertAdminConnectionAllowed(4, connection.id))
-        .toThrow("started by a call through the chat's `self`");
-    // A new message's capsule is judged by the turn it starts, its sender's, not the one paused.
-    expect(() => impl.assertAdminConnectionAllowed(2, connection.id,
-        {initiatorUserId: "owner", initiator: {type: "user", id: ADMIN, name: "Owner"}})).not.toThrow();
-    expect(() => impl.assertAdminConnectionAllowed(3, connection.id, {initiatorUserId: "carol-user",
-      initiator: {type: "user", id: "carol@example.test", name: "Carol"}}))
-        .toThrow("started by someone who is not a deployment admin");
-    let ask = (chatId: number, vendorId = "deployment-admin") => impl.requestConnection(chatId,
-        {vendorId, reason: "Audit", bindingName: "ADMIN"});
-    expect(await ask(2)).toEqual({requested: false, message: "Cannot request the admin " +
-        "connection: This turn was started by someone who is not a deployment admin, so it can't " +
-        "be given the admin connection. Do not request it again in this turn."});
-    expect(await ask(3)).toMatchObject({requested: true});
-    // Nor is it listed among the connections the refused turn may request.
-    expect((await ask(2, "nope")).message).not.toContain("deployment-admin");
-    expect((await ask(3, "nope")).message).toContain("agent-spawner, deployment-admin");
+    let [meta] = [...impl.storage.chatMeta.list()];
+    expect(impl.storage.chatContext.get(meta.id)).toMatchObject({
+      spawnerConfig: {env: {ADMIN: connection.id}}, bindings: {ADMIN: connection.id},
+    });
   }));
 });
 
@@ -643,24 +596,5 @@ describe("background reads of a workspace holding the admin connection", () => {
 
     impl.env = {...impl.env, ADMINS: []};
     expect(await mayRead()).toBe(false);
-  }));
-});
-
-describe("a legacy spawned chat", () => {
-  it("seeds no admin connection from the workspace's default bindings", () =>
-      withFacet(async (_facet, impl) => {
-    let [connection] = [...impl.storage.gatekeepers.list()];
-    impl.storage.gadgets.put({
-      type: "gadget", id: 60, title: "Triage", created: new Date(0), bindingName: "TRIAGE",
-      bindings: {ADMIN: {target: connection.id}},
-    });
-    impl.storage.chatMeta.put({id: 9, title: "Old run", started: new Date(9),
-      lastActive: new Date(9), spawnerName: "Helpers"});
-    // A config frozen before spawners had an env of their own: the defaults, unrestricted.
-    impl.storage.chatContext.put({chatId: 9, spawnerConfig: {displayName: "Helpers", modelId: null}});
-
-    await impl.prepareChatBindings(9, []);
-
-    expect(impl.storage.chatContext.get(9).bindings).toEqual({TRIAGE: 60});
   }));
 });
