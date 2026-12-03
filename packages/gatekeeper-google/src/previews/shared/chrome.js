@@ -227,14 +227,77 @@ export const dataUrl = async (content, type) => {
   return url;
 };
 
+/**
+ * Families Google Fonts does not serve, which every browser has or has a match for. It does serve
+ * the others an editor offers that are not its own, Cambria and Times New Roman among them, in
+ * the files the editor draws with.
+ */
+export const SYSTEM_FONT = /^(arial|sans)$/i;
+
 const SERIF = /times|georgia|garamond|merriweather|playfair|lora|cambria|baskerville|slab|serif(?! ?pro)/i;
 const MONO = /mono|courier|consolas|source code|menlo/i;
-/** The fonts to draw `family` in: itself, then a system font of its kind. */
-export const fontStack = family => {
+/** The fonts to draw `family` in: itself, then a system font of its kind, `sans` where it is neither a serif nor a monospace. */
+export const fontStack = (family, sans = 'Arial, sans-serif') => {
   // Without what would end the string it is quoted in: the rule that names it would set nothing.
   const name = family.replace(/["\\\n\r\f]/g, '');
-  return `"${name}", ${MONO.test(name) ? 'monospace' : SERIF.test(name) ? 'serif' : 'Arial, sans-serif'}`;
+  return `"${name}", ${MONO.test(name) ? 'monospace' : SERIF.test(name) ? 'serif' : sans}`;
 };
+
+// The most fonts read for one file.
+const MAX_FONTS = 24;
+// How long a font that could not be read is left alone: the failure may be a busy server's. And
+// how long a read may take, past which it has failed: one that never settles would keep its place.
+const FONT_RETRY_MS = 60_000;
+const FONT_READ_MS = 30_000;
+
+/**
+ * Brings fonts into this frame through `read(family, weight, italic)`, a session's readFont(),
+ * which streams each: at most MAX_FONTS of them, each asked for once. One that could not be read,
+ * or took too long, counts for nothing, and is asked for again by the first `read()` to name
+ * it after a while.
+ * `measures(bytes, family)` gives what a face sets over its file's own measures. `asked(...font)`
+ * says whether a font was asked for, and `read(fonts)` reads those of `[family, weight, italic]`
+ * that were not, and says whether any arrived.
+ */
+export function fontReader(read, measures = () => ({})) {
+  // Each font asked for: whether it arrived. Only one that does, or may yet, counts against the limit.
+  const faces = new Map();
+  let held = 0;
+  const key = font => font.join('\u0000');
+  const face = (family, weight, italic) => {
+    const font = key([family, weight, italic]);
+    if (faces.has(font)) return faces.get(font);
+    if (held >= MAX_FONTS) return Promise.resolve(false);
+    held++;
+    // A read that takes too long is given up: its stream is cancelled, so no more of it arrives.
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(), FONT_READ_MS);
+    const lapsed = new Promise((_resolve, reject) => late.signal.addEventListener('abort', reject));
+    const sent = Promise.resolve().then(() => read(family, weight, italic))
+      .then(content => new Response(content.pipeThrough(new TransformStream(), { signal: late.signal })).arrayBuffer());
+    const arrived = Promise.race([sent, lapsed]).finally(() => clearTimeout(timer)).then(async content => {
+      const bytes = new Uint8Array(content);
+      const loaded = new FontFace(family, bytes, { weight: String(weight), style: italic ? 'italic' : 'normal', ...measures(bytes, family) });
+      await loaded.load();
+      document.fonts.add(loaded);
+      return true;
+    }).catch(() => {
+      held--;
+      setTimeout(() => faces.delete(font), FONT_RETRY_MS);
+      // Without the weight the browser makes one from the family's regular, when that is there.
+      return (weight !== 400 || italic) && face(family, 400, false);
+    });
+    faces.set(font, arrived);
+    return arrived;
+  };
+  return {
+    asked: (...font) => faces.has(key(font)),
+    read: async fonts => {
+      const fresh = new Map(fonts.filter(font => font[0] && !SYSTEM_FONT.test(font[0]) && !faces.has(key(font))).map(font => [key(font), font]));
+      return (await Promise.all([...fresh.values()].map(font => face(...font)))).some(Boolean);
+    },
+  };
+}
 
 export const motion = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
 
@@ -421,7 +484,7 @@ export const linkOut = (link, href) => Object.assign(link, { href, target: '_bla
 const original = bar.appendChild(Object.assign(make('a'), { id: 'original', hidden: true }));
 original.append(lineIcon('M12 4h4v4M16 4l-7 7M9 5H5.5A1.5 1.5 0 004 6.5v8A1.5 1.5 0 005.5 16h8a1.5 1.5 0 001.5-1.5V11', 16));
 // What Google calls the editor of each kind of file, by the kind as its address has it.
-const EDITORS = { document: 'Google Docs' };
+const EDITORS = { document: 'Google Docs', spreadsheets: 'Google Sheets', presentation: 'Google Slides' };
 
 /**
  * Offers the file itself in Google's editor of its `kind`, by the `id` its session gives it. One
@@ -515,10 +578,19 @@ export function showStale(count, resource) {
 /** What the status says is going on, or nothing. */
 export const status = text => { statusLine.textContent = text; };
 
-/** Gives the navigator the places to step through: for each, the elements drawn there. */
-export function setStops(places) {
+/**
+ * Gives the navigator the places to step through: for each, the elements drawn there. With
+ * `keep`, the place last stepped to stays the one steps go on from, marked in what now stands for
+ * it, or the first of the places it now holds.
+ */
+export function setStops(places, keep = false) {
+  // Without `keep` the place stepped to is marked no longer: what stood for it may still be drawn.
+  const held = stops[stop] ?? [];
+  const was = keep ? held[0] : undefined;
   stops = places;
-  stop = -1;
+  stop = was?.isConnected ? places.findIndex(([first]) => was.contains(first)) : -1;
+  for (const element of held) element.classList.remove('here');
+  for (const element of stops[stop] ?? []) element.classList.add('here');
   nav.hidden = stops.length === 0;
   // Places, not requests: changes side by side are one place, and the Workshop counts the requests.
   nav.setAttribute('aria-label', stops.length === 1 ? '1 changed place' : `${stops.length} changed places`);
