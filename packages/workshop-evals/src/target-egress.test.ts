@@ -226,6 +226,12 @@ it("lists a trial's own compaction failures by event, status and the Workshop's 
         "Error: upstream said statusCode: 500"),
     logged("workspace-a", "agent.compaction.started", undefined, ""),
     logged("workspace-a", "agent.run.finished", undefined, ""),
+    // Another workspace's failure whose error mentions workspace-a, and an unrelated event whose
+    // error quotes a compaction failure event name, must not be attributed to workspace-a.
+    logged("workspace-b", "agent.compaction.failed", 500,
+        "Error: upstream error mentioning 'workspace-a'"),
+    logged("workspace-a", "agent.run.failed", 500,
+        "Error: saw 'agent.compaction.failed' in upstream message"),
   ]);
 
   expect(first.compactionFailures()).toEqual([
@@ -236,6 +242,7 @@ it("lists a trial's own compaction failures by event, status and the Workshop's 
     "agent.compaction.earlier.messages.failed",
     "agent.compaction.failed (HTTP 400)",
     "agent.compaction.failed",
+    "agent.compaction.failed (HTTP 500)",
   ]);
 });
 
