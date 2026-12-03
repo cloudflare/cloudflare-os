@@ -3192,7 +3192,9 @@ export type AdminObserver = {
    * admission verified it. Empty means nothing is verified yet: no admission of theirs has
    * passed. An entry is what an admission verified then, and every open checks it again. An
    * `accountId` names a connected account in their own user account, so the workspace knows its
-   * id and nothing else of it. */
+   * id and nothing else of it. The admin connection is never listed: it has no provider account,
+   * and admits whoever is a deployment admin. So where it is the only connection, empty does not
+   * tell an admitted admin from a refused collaborator. */
   accountChoices: AdminObserverAccountChoice[];
 };
 
