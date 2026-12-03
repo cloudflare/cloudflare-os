@@ -15,7 +15,7 @@ const PLAIN = 8
 
 // The vendor names its types of resource; a connection says which of them it is.
 const listVendors = async () => [{
-  id: 'google',
+  id: 'example',
   supportedResources: [
     { id: 'sheet', icon: { url: 'data:,sheet' } },
     { id: 'doc', icon: { url: 'data:,doc' } },
@@ -23,7 +23,7 @@ const listVendors = async () => [{
 }] as unknown as GatekeeperVendorInfo[]
 
 // A connection to a document that exists names it: one yet to be created names none.
-const SPEC = { type: 'gatekeeper', vendorId: 'google', resourceTypeId: 'doc', resourceUrl: 'https://docs.google.com/document/d/1/edit' }
+const SPEC = { type: 'gatekeeper', vendorId: 'example', resourceTypeId: 'doc', resourceUrl: 'https://example.com/documents/1' }
 
 const view = makeTestRoot()
 afterEach(() => view.cleanup())
@@ -74,7 +74,7 @@ it('lists a file a change names at once, while its folder is still being asked',
   await view.render(<Probe />)
   await server.resolveSubscription()
 
-  const folder = { gatekeeperId: DOC, resourceTitle: 'Folder', resourceUrl: 'https://drive.google.com/drive/folders/1' }
+  const folder = { gatekeeperId: DOC, resourceTitle: 'Folder', resourceUrl: 'https://example.com/folders/1' }
   await server.resolvePendingQuery({
     entries: [
       entry(1, { ...folder, description: { title: 'Edit', description: '', location: { anchor: 'file', label: 'Notes' } } }),
@@ -90,7 +90,7 @@ it('asks a connection again after a lookup that failed, and no more once it has 
   const overseer = {
     getGatekeeperById: () => ({
       describe: async () => {
-        if (++asked === 1) throw new Error('Google is busy')
+        if (++asked === 1) throw new Error('The service is busy')
         return { hasGadgetUi: true }
       },
       // A connection whose type cannot be told is drawn without an icon.
@@ -100,7 +100,7 @@ it('asks a connection again after a lookup that failed, and no more once it has 
   } as unknown as RpcStub<Overseer>
   const offersPreview = previewOffers(listVendors)
 
-  await expect(offersPreview(overseer, { gatekeeperId: DOC })).rejects.toThrow('Google is busy')
+  await expect(offersPreview(overseer, { gatekeeperId: DOC })).rejects.toThrow('The service is busy')
   expect(await offersPreview(overseer, { gatekeeperId: DOC })).toEqual({ iconUrl: undefined })
   await offersPreview(overseer, { gatekeeperId: DOC })
   expect(asked).toBe(2)
@@ -113,7 +113,7 @@ it('lists a connection that could not be asked once it can be, and nothing anoth
   const overseer = Object.assign(server.overseer, {
     getGatekeeperById: () => ({
       describe: async () => {
-        if (++asked === 1) throw new Error('Google is busy')
+        if (++asked === 1) throw new Error('The service is busy')
         return { hasGadgetUi: true }
       },
       getCreationSpec: async () => SPEC,
@@ -149,7 +149,7 @@ it('asks again as soon as at first once every connection has answered', async ()
     getGatekeeperById: () => ({
       // Each connection fails the first time it is asked.
       describe: async () => {
-        if (++asked % 2) throw new Error('Google is busy')
+        if (++asked % 2) throw new Error('The service is busy')
         return { hasGadgetUi: true }
       },
       getCreationSpec: async () => SPEC,

@@ -1,5 +1,5 @@
 // The Google Slides preview client, run in a same-origin frame with a scripted session so its
-// drawing can be read. slidesPreviewFonts.browser.test.tsx holds the real sandbox to taking the
+// drawing can be read. sandboxDocument.browser.test.tsx holds the real sandbox to taking the
 // fonts the client hands it.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'

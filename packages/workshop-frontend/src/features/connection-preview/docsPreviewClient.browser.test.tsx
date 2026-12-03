@@ -1,5 +1,5 @@
 // The Google Doc preview client, run in a same-origin frame with a scripted session so its drawing
-// can be read. ConnectionPreviewPane's test runs it in the real sandbox, where it cannot.
+// can be read. ConnectionPreviewPane's test runs a preview in the real sandbox, where it cannot.
 
 import { afterEach, expect, it } from 'vitest'
 import FONT_URL from 'pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf?url'

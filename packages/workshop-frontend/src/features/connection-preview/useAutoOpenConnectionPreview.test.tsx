@@ -30,12 +30,12 @@ const mount = async () => {
     getGatekeeperById: (id: WorkpieceId) => ({
       describe: async () => {
         described.push(id)
-        if (id === BUSY && described.length === 1) throw new Error('Google is busy')
+        if (id === BUSY && described.length === 1) throw new Error('The service is busy')
         if (id === SLOW) await slow
         return { hasGadgetUi: [DOC, BUSY, SLOW].includes(id) ? true : undefined }
       },
       getCreationSpec: async () => (
-        { type: 'gatekeeper', vendorId: 'google', resourceUrl: 'https://docs.google.com/document/d/1/edit' }),
+        { type: 'gatekeeper', vendorId: 'example', resourceUrl: 'https://example.com/documents/1' }),
       [Symbol.dispose]: () => {},
     }),
   }) as RpcStub<Overseer>
