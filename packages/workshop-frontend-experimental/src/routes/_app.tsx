@@ -55,7 +55,9 @@ import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { chatTitle } from '@/workspaces/chatList'
 import { chatsPaused, joinedWorkspaces, workspaceTitle } from '@/workspaces/workspaceList'
 import { ObserverAccessProvider, usePageAccessQuestion } from '@/connections/ObserverAccessProvider'
+import { openConnectWindow } from '@/connections/connectHandoff'
 import { sidebarConnections } from '@/connections/sidebarConnections'
+import { formatExpiredAccountNames, useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
@@ -120,7 +122,7 @@ const absolute = (href: string) => new URL(href, window.location.origin).href
  * beneath the page, and what is beside a chat comes over it.
  */
 const AppFrame = () => {
-  const { user } = useApi()
+  const { api, user } = useApi()
   const avatarUrl = useOwnAvatar()
   const config = useServerConfig()
   const connection = useConnectionNotice()!
@@ -143,6 +145,7 @@ const AppFrame = () => {
   // The logos on the sidebar's connect button, once the services are read.
   const { state: connectionsState } = useConnections()
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
+  const { expired: expiredAccounts, liveExpired, dismissLiveExpired } = useExpiredAccounts()
   const gatekeeperApps = useGatekeeperApps()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
@@ -552,6 +555,10 @@ const AppFrame = () => {
       }))}
       connectionsPage={{
         current: connectionsPage !== undefined,
+        expired: expiredAccounts.length,
+        expiredTitle: expiredAccounts.length > 0
+          ? `${expiredAccounts.length === 1 ? '1 connection needs' : `${expiredAccounts.length} connections need`} reconnection: ${formatExpiredAccountNames(expiredAccounts)}`
+          : undefined,
         onOpen: () => {
           leaveSidebar()
           void navigate({ to: '/connections' })
@@ -575,20 +582,38 @@ const AppFrame = () => {
     chatPage?.params.workspaceId === inWorkspace && chatPage.params.chatId === inChat)
   const island: ConnectionIslandState | undefined = connectionState.status !== 'hidden'
     ? connectionState
-    : taskNotice && {
-        status: 'notified',
-        kind: taskNotice.kind === 'taskCompleted' ? 'finished' : 'approval',
-        title: taskNotice.chatTitle,
-        onOpen: () => {
-          dismissNotice(taskNotice.id)
-          leaveSidebar()
-          void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: taskNotice.workspaceId, chatId: taskNotice.chatId }, state: { chatTitle: taskNotice.chatTitle } })
-        },
-      }
+    : taskNotice
+      ? {
+          status: 'notified',
+          kind: taskNotice.kind === 'taskCompleted' ? 'finished' : 'approval',
+          title: taskNotice.chatTitle,
+          onOpen: () => {
+            dismissNotice(taskNotice.id)
+            leaveSidebar()
+            void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: taskNotice.workspaceId, chatId: taskNotice.chatId }, state: { chatTitle: taskNotice.chatTitle } })
+          },
+        }
+      : liveExpired && {
+          status: 'expired',
+          name: liveExpired.vendorName,
+          onReconnect: () => {
+            const id = liveExpired.id
+            dismissLiveExpired(id)
+            void api.reconnectAccount(id).then((flow) => openConnectWindow(flow)).catch(() => {})
+          },
+        }
   const status = (
     <ConnectionIsland
       state={island}
-      onDismiss={connectionState.status !== 'hidden' || !taskNotice ? connection.dismiss : () => dismissNotice(taskNotice.id)}
+      onDismiss={
+        connectionState.status !== 'hidden'
+          ? connection.dismiss
+          : taskNotice
+            ? () => dismissNotice(taskNotice.id)
+            : liveExpired
+              ? () => dismissLiveExpired(liveExpired.id)
+              : connection.dismiss
+      }
     />
   )
   // A browser notification clicked opens its chat in the tab last used.
