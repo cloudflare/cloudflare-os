@@ -1,10 +1,11 @@
-// The Google Slides preview draws a deck in its own fonts, which its session hands it as bytes: the
-// gadget UI frame has no network. This holds the frame to taking them: under the frame's own
-// content policy, which names no font source, in its own sandbox.
+// A gadget UI frame has no network, so a UI that draws in its own fonts is handed them as bytes,
+// as a connection preview's session hands a preview the fonts of what it draws. This holds the
+// frame to taking them: under the frame's own content policy, which names no font source, in its
+// own sandbox.
 
 import { afterEach, expect, it } from 'vitest'
 import FONT_URL from 'pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf?url'
-import { SANDBOX_HEAD } from '../../sandboxDocument'
+import { SANDBOX_HEAD } from './sandboxDocument'
 
 let frame: HTMLIFrameElement | undefined
 

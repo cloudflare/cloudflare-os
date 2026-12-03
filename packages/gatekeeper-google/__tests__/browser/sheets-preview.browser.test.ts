@@ -1,13 +1,13 @@
 // The Google Sheets preview client, run in a same-origin frame with a scripted session so its
-// drawing can be read. ConnectionPreviewPane's test runs a preview in the real sandbox, where it
-// cannot.
+// drawing can be read. The Workshop's ConnectionPreviewPane test runs a preview in the real
+// sandbox, where it cannot.
 
 import { afterEach, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import FONT_URL from 'pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf?url'
 import { prepareUiPage } from '@gadgets/workshop-shared/ui-page'
-import { previewHost } from './previewBundle'
-import { SHEETS_PREVIEW_BUNDLE } from './sheetsPreviewBundle'
+import { previewHost } from './preview-bundle'
+import { SHEETS_PREVIEW_BUNDLE } from './sheets-preview-bundle'
 
 type Cell = Record<string, unknown>
 type Line = { size?: number, hidden?: true, inserted?: true }
