@@ -80,9 +80,9 @@ export type VendorDescription = {
   autoProvisionsAccount?: boolean;
 
   /**
-   * Whether an existing account can be re-authorized via `GatekeeperUser.reconnect()`. Defaults
-   * to `!autoProvisionsAccount`; set to `false` for user-connected gatekeepers whose accounts do
-   * not use re-authenticable credentials (such as Email).
+   * Whether an existing account can be re-authorized via `GatekeeperUser.reconnect()`. Clients
+   * should fall back to `!autoProvisionsAccount` when unset; set to `false` for user-connected
+   * gatekeepers whose accounts do not use re-authenticable credentials (such as Email).
    */
   supportsReconnect?: boolean;
 }
