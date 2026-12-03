@@ -316,28 +316,73 @@ export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
 // (see runAgentPass): a near miss reads as the real one.
 const RECORD_LIKE_LINE = /^(?=[^\S\n\r\u2028\u2029]*#+\s*\d)/gm;
 
+// pi appends `Received arguments:\n<json>` to schema-validation and JSON-parse failures, which
+// for writeFile and editFile echoes the entire file payload into `call.error`.
+const RECEIVED_ARGUMENTS = /(?:^|\r?\n+)Received arguments:[\s\S]*$/;
+
+// Physical line cap for earlier-messages files. Well below MAX_TOOL_RESULT_CHARS (32 KiB) so
+// grep never drops a matching line for exceeding the result budget and readFile never cuts a
+// line to its prefix.
+const EARLIER_MESSAGE_MAX_LINE_CHARS = 4_000;
+
+// Wraps lines longer than `maxChars` so the tail of a pasted single-line message stays reachable
+// by grep and readFile. Prefers a nearby space so ordinary prose does not split mid-word, and
+// never splits a UTF-16 surrogate pair.
+function wrapLongLines(text: string, maxChars: number): string {
+  let out: string[] = [];
+  for (let line of text.split("\n")) {
+    if (line.length <= maxChars) {
+      out.push(line);
+      continue;
+    }
+    let pos = 0;
+    while (pos < line.length) {
+      if (line.length - pos <= maxChars) {
+        out.push(line.slice(pos));
+        break;
+      }
+      let end = pos + maxChars;
+      let space = line.lastIndexOf(" ", end - 1);
+      if (space > pos + maxChars - 200) {
+        end = space + 1;
+      } else {
+        let code = line.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) --end;
+      }
+      out.push(line.slice(pos, end));
+      pos = end;
+    }
+  }
+  return out.join("\n");
+}
+
 // One tool call of an earlier message: its name, each input and the stored result, a multi-line
 // value on lines of its own so that grep reports one line of it and readFile can window it. The
-// text writeFile or editFile put in a file is left out: the file is in the workspace, and a copy
-// here would still describe it after a revert. A search of these files is written as its name
-// and workpiece alone: the next search for the same words would find its query and its result
-// beside the messages that hold them.
+// text writeFile or editFile put in a file is left out (including from validation errors): the
+// file is in the workspace, and a copy here would still describe it after a revert. A search of
+// these files is written as its name and workpiece alone: the next search for the same words
+// would find its query and its result beside the messages that hold them.
 function formatEarlierToolCall(call: AiToolCall): string {
   // A call its tool's schema refused is stored with the arguments the model sent, so `input` can
   // be any JSON value, and a field of it of any type. Rendering must not throw on one: that
   // would cost the whole span its files.
   let input = typeof call.input === "object" && call.input !== null ? call.input : {};
   let workpiece = "workpiece" in input ? input.workpiece : undefined;
+  let isFileWrite = call.toolName === "writeFile" || call.toolName === "editFile";
   let searchedThese = call.toolName === "grep" && typeof workpiece === "string" &&
       workpiece.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME;
-  let shown = call.toolName === "writeFile" || call.toolName === "editFile"
-      ? ["workpiece", "filename"] : searchedThese ? ["workpiece"] : undefined;
+  let shown = isFileWrite ? ["workpiece", "filename"]
+      : searchedThese ? ["workpiece"] : undefined;
   // (A call recorded before tools took a workpiece has none to show.)
   let fields = Object.entries(input).filter(([name, value]) =>
       value !== undefined && (shown === undefined || shown.includes(name)));
   if (!searchedThese) {
-    if (call.error !== undefined) fields.push(["error", call.error]);
-    else if ("output" in call && call.output !== undefined) fields.push(["result", call.output]);
+    if (call.error !== undefined) {
+      let error = isFileWrite ? call.error.replace(RECEIVED_ARGUMENTS, "") : call.error;
+      fields.push(["error", error]);
+    } else if ("output" in call && call.output !== undefined) {
+      fields.push(["result", call.output]);
+    }
   }
   return [`[${call.toolName}]`, ...fields.map(([name, value]) =>
       typeof value !== "string" ? `${name}: ${JSON.stringify(value)}`
@@ -375,11 +420,13 @@ export function earlierMessagesFile(
     } else {
       continue;
     }
-    // A NUL would make the file binary, which grep skips and readFile refuses to show. A line
-    // that could be taken for a record's first line is escaped: a tool result or a pasted page
-    // must not be able to pass for something the person said.
-    let text = parts.filter(part => part !== "").join("\n\n")
-        .replaceAll("\0", "\\0").replace(RECORD_LIKE_LINE, "\\");
+    // A NUL would make the file binary, which grep skips and readFile refuses to show. Long lines
+    // are wrapped before escaping record-like headers so a continuation cannot forge a speaker
+    // line and grep/readFile can reach the end of a pasted single-line message.
+    let text = wrapLongLines(
+        parts.filter(part => part !== "").join("\n\n").replaceAll("\0", "\\0"),
+        EARLIER_MESSAGE_MAX_LINE_CHARS,
+    ).replace(RECORD_LIKE_LINE, "\\");
     if (text === "") continue;
     let sequence = String(message.sequence).padStart(8, "0");
     first ??= sequence;
