@@ -119,7 +119,7 @@ export const AuditRecordRow = ({ record, onFilterBy }: AuditRecordRowProps) => {
             <Detail term="Admin">
               <NarrowTo label={`Show only ${record.admin}’s activity`} onSelect={() => onFilterBy({ admin: record.admin })}>{record.admin}</NarrowTo>
             </Detail>
-            {(record.kind === 'workspace' || record.kind === 'write') && (
+            {(record.kind === 'workspace' || record.kind === 'write' || record.kind === 'grant') && (
               <Detail term="Workspace">
                 <NarrowTo label={`Show only calls into ${record.workspaceTitle || record.workspaceId}`} onSelect={() => onFilterBy({ workspace: record.workspaceId })}>
                   {record.workspaceTitle || 'Untitled'}
@@ -134,7 +134,7 @@ export const AuditRecordRow = ({ record, onFilterBy }: AuditRecordRowProps) => {
                   : 'Unknown'}
               </Detail>
             )}
-            {record.kind !== 'setting' && <CallDetails record={record} />}
+            {record.kind !== 'setting' && record.kind !== 'grant' && <CallDetails record={record} />}
             <Detail term="Via">{VIA_NAMES[record.via]}</Detail>
           </dl>
           {record.kind === 'setting' && <SettingChanges changes={record.changes} />}

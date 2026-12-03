@@ -15,11 +15,15 @@ import type { AuditSettings } from './auditSettings'
 export const ACCESS_LEVEL_NAMES: Record<AdminWorkspaceAccess, string> = {
   off: 'Off',
   metadata: 'Metadata',
+  content: 'Content',
 }
 
 /** Each reason an admin's call into a workspace or a user's account was refused. */
 export const REFUSAL_NAMES: Record<NonNullable<AdminAccessRecord['refused']>, string> = {
   [ADMIN_ACCESS_ERROR_CODES.accessOff]: 'Access off',
+  [ADMIN_ACCESS_ERROR_CODES.contentOff]: 'Content off',
+  [ADMIN_ACCESS_ERROR_CODES.contentNotRequested]: 'Content not requested',
+  [ADMIN_ACCESS_ERROR_CODES.grantRequired]: 'No grant',
 }
 
 /** Each kind of record. */
@@ -28,6 +32,7 @@ export const KIND_NAMES: Record<AdminAuditKind, string> = {
   user: 'User access',
   write: 'Workspace write',
   setting: 'Setting change',
+  grant: 'Content grant',
 }
 
 /** How an admin's calls reached the deployment. */
