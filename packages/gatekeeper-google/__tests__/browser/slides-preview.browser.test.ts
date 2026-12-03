@@ -1,13 +1,13 @@
 // The Google Slides preview client, run in a same-origin frame with a scripted session so its
-// drawing can be read. sandboxDocument.browser.test.tsx holds the real sandbox to taking the
-// fonts the client hands it.
+// drawing can be read. The Workshop's sandboxDocument.browser.test.tsx holds the real sandbox to
+// taking the fonts the client hands it.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cdp } from 'vitest/browser'
 import FONT_URL from 'pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf?url'
 import { prepareUiPage } from '@gadgets/workshop-shared/ui-page'
-import { previewHost } from './previewBundle'
-import { SLIDES_PREVIEW_BUNDLE } from './slidesPreviewBundle'
+import { previewHost } from './preview-bundle'
+import { SLIDES_PREVIEW_BUNDLE } from './slides-preview-bundle'
 
 type Run = { fontFamily: string, fontSize: number, fontWeight: number, color: string, text: string, link?: string, italic?: true }
 type Piece = Record<string, unknown> & { id: string, changes?: { id: number, op: string }[] }

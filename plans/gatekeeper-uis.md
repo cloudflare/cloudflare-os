@@ -384,8 +384,8 @@ same `host`, so it does the same, and the pane keeps what it says:
   (`observer-tracking.test.ts`).
 - Frontend: the pane in real Chromium against a fake session (the frame is opaque-origin, so the
   test asserts the session's call log), and unit tests for the auto-open and pending-preview
-  rules. The pane's test runs the Google Docs preview's own files in the real frame against a
-  fake session; no test runs the pane against a real gatekeeper.
+  rules. The pane's test runs a small preview of its own in the real frame against a fake
+  session; no test runs the pane against a real gatekeeper.
 
 ## Known edge cases / watch-fors
 
@@ -772,8 +772,9 @@ a document's colors are chosen against its paper.
   their place. The request (`native-api.test.ts`): the drawn tab's parts asked for whole
   however deep the tab is nested, and the read made again without a mask Google refuses.
 - The client in a same-origin frame in real Chromium, where its drawing can be read, against a
-  scripted session (`docsPreviewClient.browser.test.tsx`): the three views, sheets with their
-  headers, footers and page numbers, saved and pending page breaks, images kept through an
+  scripted session (`gatekeeper-google/__tests__/browser/docs-preview.browser.test.ts`): the
+  three views, sheets with their headers, footers and page numbers, saved and pending page
+  breaks, images kept through an
   edit, the looks pending words and paragraphs take, changed tables in each view and merged
   cells, the text a split brings out from under a merged cell, marks on what is no text and
   on breaks, links held, seams, an edit with too many blocks to compare, lists and footnotes
@@ -809,11 +810,10 @@ a document's colors are chosen against its paper.
   several tabs, a pending tab add, the outline, heading links, replacements, appends and a
   stale change; refresh on queue and discard; auto-open, dismissal and reopen. That run was
   not made again.
-- Not verified: the client against a real session. The pane's test runs it in the real frame
-  against a scripted session, which shows only the order of its reads, and its own tests run
-  it in a same-origin frame against a scripted session, so nothing has yet run the session's
-  two drawings and the client together. Nor a web link opened from the real frame, a Doc that
-  has not been created yet, and an agent queuing edits from a chat. The client's cap on
+- Not verified: the client against a real session. Its own tests run it in a same-origin frame
+  against a scripted session, and nothing runs it in the real frame, so nothing has yet run the
+  session's two drawings and the client together. Nor a web link opened from the real frame, a
+  Doc that has not been created yet, and an agent queuing edits from a chat. The client's cap on
   comparisons (`MOST_COMPARISONS`) has a test for an edit's blocks and none for a paragraph's
   words, and the session's has none; nor has the cut of an image
   past 10 MB whose size Google does not state. Not compared against Google Docs:

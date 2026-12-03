@@ -1,12 +1,13 @@
 // The Google Doc preview client, run in a same-origin frame with a scripted session so its drawing
-// can be read. ConnectionPreviewPane's test runs a preview in the real sandbox, where it cannot.
+// can be read. The Workshop's ConnectionPreviewPane test runs a preview in the real sandbox, where
+// it cannot.
 
 import { afterEach, expect, it } from 'vitest'
 import FONT_URL from 'pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf?url'
 import { prepareUiPage } from '@gadgets/workshop-shared/ui-page'
-import { DOCS_PREVIEW_BUNDLE } from './docsPreviewBundle'
-import { DRIVE_PREVIEW_BUNDLE } from './drivePreviewBundle'
-import { previewHost } from './previewBundle'
+import { DOCS_PREVIEW_BUNDLE } from './docs-preview-bundle'
+import { DRIVE_PREVIEW_BUNDLE } from './drive-preview-bundle'
+import { previewHost } from './preview-bundle'
 
 type Edit = { start: number, end: number, blocks: object[] }
 type Doc = {
@@ -48,7 +49,7 @@ async function draw(
   const edits = (tabId: string) => !doc.tabs ? doc.edits ?? []
     : unmade(tabId) ? [{ start: 0, end: 0, blocks: [written(tabId)] }] : waiting(tabId) ? [edit(1, 1, [written('Edited')])] : []
   const fonts: [string, number, boolean][] = []
-  const { host, said, held, go } = previewHost(at)
+  const { host, said, held, found, go } = previewHost(at)
   const gadget = {
     // No font is served here: each is asked for, and the text is drawn without.
     readFont: async (...font: [string, number, boolean]) => {
@@ -88,6 +89,7 @@ async function draw(
     /** Each focus the host was told, and what sends the preview to a spot as its host does. */
     said,
     held,
+    found,
     go,
     blocks,
     sheets: () => [...page()!.querySelectorAll<HTMLElement>('.sheet')],
@@ -668,16 +670,26 @@ it('keeps what it says of a refresh that failed when a font arrives and the tab 
 
 it('keeps a tab\'s drawing until its edits are of the document saved anew', async () => {
   const set = (fontSize: number) => drawing([paragraph('Words')], { textLooks: [{ ...ARIAL, fontSize }] })
-  const { blocks, look, refresh } = await draw({ drawing: set(11) })
+  const doc: Doc = { drawing: set(11) }
+  let reads = 0
+  const { blocks, look, refresh } = await draw(doc, {
+    readDrawing: async () => {
+      reads++
+      return { ...doc.drawing, version: doc.version ?? 'v1' }
+    },
+  })
   const size = () => parseFloat(look(run(blocks()[0], 'Words')).fontSize)
+  expect(reads).toBe(1)
 
   // Google Docs is asked for the whole document for a drawing, so it is asked once for each saving.
   await refresh({ drawing: set(20), edits: [edit(1, 1, [written('More')])] })
   await expect.poll(() => blocks().length).toBe(2)
   expect(size()).toBeCloseTo(11 * POINT, 1)
+  expect(reads).toBe(1)
 
   await refresh({ version: 'v2' })
   await expect.poll(size).toBeCloseTo(20 * POINT, 1)
+  expect(reads).toBe(2)
 })
 
 it('asks for the edits again when they are of another saving than the drawing', async () => {
@@ -2224,6 +2236,38 @@ it('offers to try again, at the spot it was sent to, when the preview of a file 
   await expect.poll(() => said.at(-1)).toEqual({ anchor: `docs:file ${MIDDLE.anchor}`, label: `Document › ${MIDDLE.label}` })
   expect(disposed).toEqual([1, 0])
   expect(frame!.contentDocument!.querySelector('[data-heading="h.middle"]')!.getBoundingClientRect().top).toBeLessThan(100)
+})
+
+it('opens a file of Google Drive through its folders, and keeps the spot in it when the file could not be opened this time', async () => {
+  const calls: string[] = []
+  let opens = 0
+  const { said, found } = await draw({ drawing: sectioned() }, {}, `docs:nested/file ${MIDDLE.anchor}`, file => {
+    const folder = (name: string): object => ({
+      openFolder: (id: string) => {
+        calls.push(`openFolder ${id} in ${name}`)
+        return folder(id)
+      },
+      openGoogleDoc: async (id: string) => {
+        calls.push(`openGoogleDoc ${id} in ${name}`)
+        return opens++ ? file : Promise.reject(new Error('Google is away'))
+      },
+      [Symbol.dispose]: () => {},
+    })
+    return folder('root')
+  })
+  // Each folder of the item's name is walked to reach it, and the file is opened in the last.
+  expect(calls).toEqual(['openFolder nested in root', 'openGoogleDoc file in nested'])
+  // The frame says the file could not be loaded, and not that the spot is gone, which its host
+  // would then forget.
+  await expect.poll(found).toBe(true)
+  const error = frame!.contentDocument!.getElementById('error')!
+  expect(error.querySelector('strong')!.textContent).toBe('This file could not be loaded')
+  expect(said).toEqual([])
+
+  // Tried again, the file opens at that spot.
+  error.querySelector('button')!.click()
+  await expect.poll(() => said.at(-1)).toEqual({ anchor: `docs:nested/file ${MIDDLE.anchor}`, label: `Document › ${MIDDLE.label}` })
+  expect(calls.slice(2)).toEqual(['openFolder nested in root', 'openGoogleDoc file in nested'])
 })
 
 it('lets go of what its host answers each time it says where the reader is', async () => {

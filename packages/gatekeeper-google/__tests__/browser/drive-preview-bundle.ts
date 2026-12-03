@@ -3,11 +3,11 @@
 // each client under its kind's name.
 
 import type { UiBundle } from '@gadgets/workshop-shared/api'
-import ENTRY from '../../../../gatekeeper-google/src/previews/drive/client.txt?raw'
-import { DOCS_PREVIEW_BUNDLE } from './docsPreviewBundle'
-import { keyed } from './previewBundle'
-import { SHEETS_PREVIEW_BUNDLE } from './sheetsPreviewBundle'
-import { SLIDES_PREVIEW_BUNDLE } from './slidesPreviewBundle'
+import ENTRY from '../../src/previews/drive/client.js?raw'
+import { DOCS_PREVIEW_BUNDLE } from './docs-preview-bundle'
+import { keyed } from './preview-bundle'
+import { SHEETS_PREVIEW_BUNDLE } from './sheets-preview-bundle'
+import { SLIDES_PREVIEW_BUNDLE } from './slides-preview-bundle'
 
 const KINDS = { docs: DOCS_PREVIEW_BUNDLE, sheets: SHEETS_PREVIEW_BUNDLE, slides: SLIDES_PREVIEW_BUNDLE }
 // By path, as the three share ui/chrome.js.

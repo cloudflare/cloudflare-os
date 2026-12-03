@@ -36,7 +36,10 @@ Workshop's browser tests need Chromium installed once with
 `pnpm --filter @gadgets/workshop-frontend test:run:browser`. The `workshop-evals` unit tests run
 views in that Chromium too, through Playwright, so they need the same install. So does `gatekeeper-kit`'s
 connect-form test (`connect-form-browser.test.ts`), which submits the pasted-key form from a real
-page, because what a browser sends as `Origin` depends on the page's `Referrer-Policy`.
+page, because what a browser sends as `Origin` depends on the page's `Referrer-Policy`. The Google
+gatekeeper's preview suites (`packages/gatekeeper-google/__tests__/browser/`) need the same install
+too; they are part of its `test` task, and run alone with
+`node scripts/vp/run.ts --filter=@gadgets/google-gatekeeper test:browser`.
 
 ## Watchdog policy
 

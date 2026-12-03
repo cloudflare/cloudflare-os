@@ -2,12 +2,12 @@
 // that run it: each relative import rewritten to the key the page's import map resolves.
 
 import type { UiBundle } from '@gadgets/workshop-shared/api'
-import CLIENT from '../../../../gatekeeper-google/src/previews/docs/client.txt?raw'
-import DRAW from '../../../../gatekeeper-google/src/previews/docs/draw.txt?raw'
-import MERGE from '../../../../gatekeeper-google/src/previews/docs/merge.txt?raw'
-import PAGES from '../../../../gatekeeper-google/src/previews/docs/pages.txt?raw'
-import CHROME from '../../../../gatekeeper-google/src/previews/shared/chrome.txt?raw'
-import { keyed as keyedFor } from './previewBundle'
+import CLIENT from '../../src/previews/docs/client.js?raw'
+import DRAW from '../../src/previews/docs/draw.js?raw'
+import MERGE from '../../src/previews/docs/merge.js?raw'
+import PAGES from '../../src/previews/docs/pages.js?raw'
+import CHROME from '../../src/previews/shared/chrome.js?raw'
+import { keyed as keyedFor } from './preview-bundle'
 
 const keyed = (code: string, imports: string[]) => keyedFor('Google Doc', code, imports)
 

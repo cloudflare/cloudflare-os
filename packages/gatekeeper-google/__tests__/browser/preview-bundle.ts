@@ -17,9 +17,15 @@ export function previewHost(at?: string) {
   const said: (GadgetFocus | null)[] = []
   let held = 0
   let registered: Navigate | undefined
+  let found: boolean | undefined
   return {
     said,
     held: () => held,
+    /**
+     * Whether the preview found `at`, once it has answered. The Workshop's host forgets a spot
+     * the preview says is not there.
+     */
+    found: () => found,
     /** Sends the running preview to `anchor`, and resolves to whether it found the spot. */
     go: async (anchor: string) => registered!(anchor),
     host: {
@@ -30,7 +36,7 @@ export function previewHost(at?: string) {
       },
       onNavigate: async (navigate: Navigate) => {
         registered = navigate
-        if (at !== undefined) await navigate(at)
+        if (at !== undefined) found = await navigate(at)
       },
     },
   }
