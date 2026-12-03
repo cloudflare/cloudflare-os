@@ -2,11 +2,15 @@ import { useNavigate } from '@tanstack/react-router'
 import { DropdownMenu } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from '../AuthContext'
 import { useAvatar } from '../useAvatar'
+import { useUiFeatureFlag } from '../FeatureFlagsContext'
+import { switchToNextUi } from '../features/ui-variant/switchToNextUi'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from './menuStyles'
 
 export default function UserMenu() {
   const { authenticatedApi, logout, currentUser, isAdmin } = useAuthenticatedApi()
   const navigate = useNavigate()
+  // Users the `workshop-frontend-experimental` flag is on for stay in this UI until they choose the new one here.
+  const nextUi = useUiFeatureFlag('workshop-frontend-experimental')
 
   const avatarUrl = useAvatar(authenticatedApi, currentUser?.id)
 
@@ -50,6 +54,11 @@ export default function UserMenu() {
             className={MENU_ITEM}
           >
             Admin
+          </DropdownMenu.Item>
+        )}
+        {nextUi.enabled && (
+          <DropdownMenu.Item onClick={() => switchToNextUi()} className={MENU_ITEM}>
+            Try the new design
           </DropdownMenu.Item>
         )}
         <DropdownMenu.Separator />

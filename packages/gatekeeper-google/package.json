@@ -7,7 +7,7 @@
     "dev": "echo \"run 'pnpm dev-server' in the root directory instead\" >&2 && exit 1",
     "deploy": "vp run --no-cache build:configurator && wrangler deploy",
     "clean": "rm -rf dist src/generated",
-    "test:run": "vp run -F @gadgets/google-gatekeeper build:configurator && vitest run && vitest run -c vitest.worker.config.ts && vitest run -c vitest.docs-worker.config.ts",
+    "test:run": "vp run -F @gadgets/google-gatekeeper build:configurator && vitest run && vitest run -c vitest.worker.config.ts && vitest run -c vitest.docs-worker.config.ts && vitest run -c vitest.browser.config.ts",
     "record:blank-presentation": "node scripts/record-blank-presentation.ts",
     "record:docs-fixtures": "node scripts/record-docs-fixtures.ts",
     "check:docs-fields-mask": "node scripts/check-docs-fields-mask.ts"
@@ -16,6 +16,7 @@
     "@gadgets/configurator-ui": "workspace:*",
     "@gadgets/gatekeeper-kit": "workspace:*",
     "@gadgets/observability": "workspace:*",
+    "@gadgets/office-content": "workspace:*",
     "@gadgets/pdf-renderer": "workspace:*",
     "@gadgets/workshop-shared": "workspace:*",
     "capnweb": "catalog:",
@@ -27,9 +28,13 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@gadgets/scripts": "workspace:*",
+    "@vitest/browser-playwright": "catalog:",
     "miniflare": "catalog:",
+    "pdfjs-dist": "^6.5.438",
+    "playwright": "catalog:",
     "typescript": "catalog:",
     "typescript6": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"
   }

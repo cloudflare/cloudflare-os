@@ -283,6 +283,57 @@ Keep in mind that the agent calling the API (or the agent writing a gadget to ca
 
 For concrete examples, see the Google gatekeeper's Google Docs simulation/cache handling and BigQuery dry-run scope enforcement.
 
+#### Previewing one item of a resource
+
+A gatekeeper whose resource holds several things it can draw one at a time (files in a folder)
+names the one an action changes, and its preview is of that (reference: the Google Drive
+gatekeeper):
+
+- Set `location: { anchor, label }` on the action's description. `label` is the item's name,
+  and `anchor` is the gatekeeper's own name for the item, enough to find it again and with no
+  space in it; parse it strictly. `gatekeeper-kit` fits it to a focus: it cuts a long label, and
+  leaves out a location whose anchor is too long or holds a space, which then opens nothing.
+- It holds no address. The code offers the way out to the item at its provider itself, as a
+  link built from what its session reads (`linkOriginal()` in the Google previews' `chrome.js`).
+- `getGadgetUi()` returns the code that draws whichever item it is sent to, and asks the
+  provider nothing: it is asked before any item is named. Do not report `hasGadgetUi` unless that
+  code draws the resource as a whole too.
+- That code is started as `main(session, host)` with the connection's session, and is told the
+  item as a gadget's UI is told where its user was: it registers `host.onNavigate()`, and the
+  anchor it is called with is the item's `anchor`, or begins with it. Every spot it reports
+  (`host.reportFocus()`) begins with it too, so that a frame started again is sent to the same
+  item. Keep it well under the 256 characters an anchor may have.
+- The anchor may come from any client, so it only chooses what to draw: resolve it through the
+  session, which checks access as any open does. Open the item by the methods a gadget bound to
+  the connection would use (the Drive preview walks `openFolder()` to `openGoogleDoc()`), not by
+  one added for the preview: the session then has nothing an agent's types leave out, and the
+  preview's code is what a gadget could run.
+
+#### Revealing pending changes
+
+A session may let its caller see what is still pending, for a preview that draws what is about to
+change. Every session that does uses one shape (reference: `GoogleDocSession.getPendingChanges()`):
+
+- Name the read `getPendingChanges(scope)`, taking the scope the session's content read takes (a
+  tab, a sheet) but always naming it, and return `{ changes, ... }`.
+- Each change is `{ id, stale?, type, ...args }`, oldest first, the order they apply in. `type` is
+  the session method that made it and `args` are that method's arguments, without the scope, where
+  the gatekeeper keeps the call's. `id` is the action's number. `stale: true` marks a change that
+  can no longer be applied; simulated content leaves it out.
+- Leave out changes outside the scope and any whose write has already reached the provider.
+- It is a read: authorize one observation, reporting every real resource its answer's data came
+  from, what the saved copy holds and a pending change removes included.
+- In `types.d.ts`, call a change "pending" until the provider has saved it. The rule against
+  mentioning approvals still holds.
+
+Cancelling a change and subscribing to changes are not part of this shape yet; do not add either to
+one gatekeeper alone.
+
+A read that serves only to render the resource (a drawing, a font) is declared in its own `.d.ts`
+and left out of `types.d.ts`, which every agent given the binding is sent. Declare
+`getRenderingTypes(): Promise<string>` in `types.d.ts` instead, returning that file's text with its
+imports stripped and reporting no read (reference: `GooglePresentationSession`).
+
 ### Observer verification
 
 This is responsibility 7. The gatekeeper reports what each disclosure depends on; the Workshop tracks those dependencies and asks, through `verifyObserverAccess()`, which observers can access them. Which collaborators it asks about, and when, is the Workshop's policy (`docs/observers.md` §10), not part of the gatekeeper's contract: answer correctly for whichever observers a call names.

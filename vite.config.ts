@@ -1,6 +1,20 @@
 import { defineConfig } from 'vite-plus'
 
 /**
+ * workshop-frontend-experimental: imports of these folders of `src/`, whether by the `@/` alias or by a relative
+ * path from as deep as the app's folders go, which the alias alone would let through.
+ */
+const appFolders = (...folders: string[]) =>
+  folders.flatMap((folder) => [`@/${folder}/*`, `../${folder}/*`, `../../${folder}/*`, `../../../${folder}/*`])
+
+// workshop-frontend-experimental: the folders that talk to the backend. UI layers must not import them.
+const DATA_LAYERS = appFolders('rpc', 'chat', 'workspaces', 'aside', 'library', 'gadgets', 'connections', 'gatekeeperApps', 'settings', 'automations', 'notifications')
+const DATA_LAYERS_MESSAGE =
+  'UI layers take plain props and callbacks. Data and RPC code lives in rpc/, chat/, workspaces/, aside/, library/, gadgets/, connections/, gatekeeperApps/, settings/, automations/ and notifications/, and routes connect it.'
+// workshop-frontend-experimental: the development-only gallery, which nothing that ships may import.
+const GALLERY = { group: appFolders('gallery'), message: 'The gallery is for development only.' }
+
+/**
  * Repo-wide toolchain config. Today this is the lint ruleset, moved here from `.oxlintrc.json` so
  * there is one place to look: `vp lint` reads it, and `vp check` runs lint without the format step
  * because the tree is not oxfmt-clean.
@@ -93,6 +107,8 @@ export default defineConfig({
       // Bundled blueprint files are user-authored gadget source extracted verbatim for review. They
       // do not follow the host repository's lint rules and must round-trip without code changes.
       '**/bundled-blueprints/blueprints/*/files/**',
+      // The draft editor is kept as it was written, which was not to these rules.
+      'packages/workshop-frontend-experimental/src/billow/**',
       '**/*.gen.ts',
       '**/node_modules/**',
       '**/.wrangler/**',
@@ -105,6 +121,105 @@ export default defineConfig({
         env: {
           browser: true,
           es2024: true,
+        },
+      },
+      {
+        files: ['packages/workshop-frontend-experimental/**/*.{ts,tsx}'],
+        plugins: ['typescript', 'unicorn', 'oxc', 'import', 'react', 'jsx-a11y'],
+        env: {
+          browser: true,
+          es2024: true,
+        },
+      },
+      {
+        // workshop-frontend-experimental layering: components <- blocks <- layouts <- routes. Imports point down
+        // only. An override replaces the base `no-restricted-imports` entry, so the `typescript`
+        // restriction is repeated.
+        // `hooks/` holds feature-independent hooks, at the level of components.
+        files: ['packages/workshop-frontend-experimental/src/{components,hooks}/**/*.{ts,tsx}'],
+        rules: {
+          'no-restricted-imports': [
+            'error',
+            {
+              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              patterns: [
+                {
+                  group: appFolders('blocks', 'layouts', 'routes'),
+                  message: 'Components are the lowest layer; they cannot import blocks, layouts or routes.',
+                },
+                { group: DATA_LAYERS, message: DATA_LAYERS_MESSAGE },
+                GALLERY,
+              ],
+            },
+          ],
+        },
+      },
+      {
+        files: ['packages/workshop-frontend-experimental/src/blocks/**/*.{ts,tsx}'],
+        rules: {
+          'no-restricted-imports': [
+            'error',
+            {
+              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              patterns: [
+                {
+                  group: appFolders('layouts', 'routes'),
+                  message: 'Blocks compose components; they cannot import layouts or routes.',
+                },
+                { group: DATA_LAYERS, message: DATA_LAYERS_MESSAGE },
+                GALLERY,
+              ],
+            },
+          ],
+        },
+      },
+      {
+        files: ['packages/workshop-frontend-experimental/src/layouts/**/*.{ts,tsx}'],
+        rules: {
+          'no-restricted-imports': [
+            'error',
+            {
+              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              patterns: [
+                { group: appFolders('routes'), message: 'Layouts are composed by routes, not the reverse.' },
+                { group: DATA_LAYERS, message: DATA_LAYERS_MESSAGE },
+                GALLERY,
+              ],
+            },
+          ],
+        },
+      },
+      {
+        // The data folders feed the UI through routes; they never import routes themselves.
+        files: ['packages/workshop-frontend-experimental/src/{rpc,chat,workspaces,aside,library,gadgets,connections,gatekeeperApps,settings,automations,notifications}/**/*.{ts,tsx}'],
+        rules: {
+          'no-restricted-imports': [
+            'error',
+            {
+              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              patterns: [{ group: appFolders('routes'), message: 'Data code cannot import routes.' }, GALLERY],
+            },
+          ],
+        },
+      },
+      {
+        // Plain modules any layer may use: what a file is (`files/`) and what is kept on this
+        // device (`prefs/`). They know no UI and no backend.
+        files: ['packages/workshop-frontend-experimental/src/{files,prefs}/**/*.{ts,tsx}'],
+        rules: {
+          'no-restricted-imports': [
+            'error',
+            {
+              paths: [{ name: 'typescript', allowTypeImports: true, message: 'Import `typescript6` instead.' }],
+              patterns: [
+                {
+                  group: appFolders('components', 'hooks', 'blocks', 'layouts', 'routes', 'gallery'),
+                  message: 'files/ and prefs/ are plain modules beneath every layer; they cannot import UI.',
+                },
+                { group: DATA_LAYERS, message: 'files/ and prefs/ are plain modules beneath every layer; they cannot import data code.' },
+              ],
+            },
+          ],
         },
       },
       {
@@ -149,8 +264,12 @@ export default defineConfig({
       },
       {
         // `type-bundle.ts` strips exactly these imports before concatenating the imported
-        // declarations into the same agent bundle, so they do resolve for the agent.
-        files: ['packages/gatekeeper-google/src/{docs,drive,drive-read,sheets,slides}-types.d.ts'],
+        // declarations into the same agent bundle, so they do resolve for the agent. The
+        // rendering declarations are sent to an agent that already holds that bundle.
+        files: [
+          'packages/gatekeeper-google/src/{docs,drive,drive-read,sheets,slides}-types.d.ts',
+          'packages/gatekeeper-google/src/{sheets,slides}-rendering-types.d.ts',
+        ],
         rules: {
           'gadgets/self-contained-agent-types': [
             'error',

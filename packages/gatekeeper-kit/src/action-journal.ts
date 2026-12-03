@@ -89,6 +89,8 @@ const PROJECTED: readonly JournalState[] = ["pending", "claimed"];
 
 const UNDECIDED: readonly JournalState[] = ["pending"];
 
+const UNSETTLED: readonly JournalState[] = ["staged", "pending", "claimed"];
+
 // The version distinguishes kit records from legacy rows that may have the same shape, so it skips
 // 1: a port whose own pre-kit rows carry `v: 1` would have them read as kit records, bypassing
 // `upgradeRecord`. Unmarked rows must go through it.
@@ -410,6 +412,16 @@ export class ActionJournal<A> {
   /** @returns Actions still eligible for a decision, ordered by ID. */
   listUndecided(): JournalEntry<A>[] {
     return this.#scan(UNDECIDED);
+  }
+
+  /**
+   * Lists the actions not yet settled, for keeping what they reference. Never project them: a
+   * staged action is not yet proven submitted (simulation reads {@link listPending}), though the
+   * overseer can resolve it before its submission returns, so storage it names must outlive that.
+   * @returns Staged, pending and claimed actions, ordered by ID.
+   */
+  listUnsettled(): JournalEntry<A>[] {
+    return this.#scan(UNSETTLED);
   }
 
   /**

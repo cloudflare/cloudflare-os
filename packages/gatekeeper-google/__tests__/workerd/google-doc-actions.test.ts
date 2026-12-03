@@ -10,10 +10,15 @@ import {
 import { officeFileError } from "../../src/office-conversion";
 import { DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE } from "../../src/resources";
 import {
-  blankDocsTab, type DocsRange, type GoogleDocsAddTabRequest, type GoogleDocsBatchRequest,
-  type GoogleDocsRequest, type GoogleDocsTab, type NestingLevel, type Paragraph,
+  blankDocsTab, type DocsRange, type DrawnDocumentTab, type GoogleDocsAddTabRequest,
+  type GoogleDocsBatchRequest, type GoogleDocsRequest, type GoogleDocsTab, type NestingLevel,
+  type Paragraph,
 } from "../../src/docs-api";
-import type { GoogleDocSession } from "../../src/docs-types";
+import type {
+  GoogleDocDrawing, GoogleDocParagraph, GoogleDocPendingDrawing, GoogleDocRenderingReads,
+  GoogleDocTable,
+} from "../../src/docs-rendering-types";
+import type { GoogleDocPendingChanges, GoogleDocSession } from "../../src/docs-types";
 import { applyDocsRequests, replayCost, unindexedTabRefusal } from "../../src/docs-model";
 import {
   DOC_COPY_EXPIRY_PASS_KEY, DRIVE_DOC_COPY_EXPIRY_MS, MAX_DRIVE_DOC_COPIES, MAX_DRIVE_DOC_COPY_BYTES,
@@ -36,6 +41,9 @@ import { serveFakes, type ProviderFake } from "../slides-provider";
 import { DOC_REVISION_PIN_MS, DOC_SNAPSHOT_TTL_MS } from "../../src/doc-actions";
 import { WIDER } from "../wider-run";
 import { GoogleDocEditSessionImpl } from "../../src/docs";
+
+/** The files of the Doc preview, by the paths its modules import one another by. */
+const PREVIEW_PATHS = ["client.js", "draw.js", "merge.js", "pages.js", "ui/chrome.js"];
 
 /** A request in a batch: a content change, a tab's add, or a write marker's create or delete. */
 type BatchRequest =
@@ -116,6 +124,8 @@ type ModelTab = {
   /** The list definitions the body's paragraphs reference. */
   lists: GoogleDocsTab["lists"];
   namedStyles?: GoogleDocsTab["namedStyles"];
+  /** What a drawing reads of the tab beside these, which the copy's fields leave out. */
+  drawn?: DrawnDocumentTab;
 };
 
 /** A body of one paragraph per line of `text`. */
@@ -187,6 +197,20 @@ class DocsModel {
    * take, with a 400. Each counts in `documentFetches`, as the request it is.
    */
   refusedMasks = 0;
+  /** Requests for an image's bytes. */
+  imageFetches = 0;
+  /** Answers to those let go before they were read to their end. */
+  imageCancels = 0;
+  /** Google fails to serve any image. */
+  imageOutage = false;
+  /** The length Google states for an image, when not its real one. */
+  imageLength?: number;
+  /** Where Google sends whoever asks for an image, when not to the image. */
+  imageRedirect?: string;
+  /** The image addresses Google refuses, as it does once one lapses. */
+  readonly #lapsed = new Set<string>();
+  /** Runs as each request for an image arrives, before it is answered. */
+  onImage?: () => void;
   /** The bearer token of each Docs request, which names the account it was made as. */
   readonly authorizations: string[] = [];
   driveFetches = 0;
@@ -306,6 +330,47 @@ class DocsModel {
     namedStyles?: GoogleDocsTab["namedStyles"],
   ): void {
     Object.assign(this.#tab(tabId), { body, lists, namedStyles });
+    this.#revision++;
+  }
+
+  /**
+   * One paragraph per image, each an inline object Google serves at docs.google.com/<id>, and
+   * one `suggested` inserted by a suggestion not yet accepted.
+   */
+  setImages(tabId: string, images: { id: string; drawing?: true; suggested?: true }[]): void {
+    let { body } = buildTab(images.map(() => ({ runs: [{ date: "image" }, "\n"] })));
+    let inlineObjects: NonNullable<DrawnDocumentTab["inlineObjects"]> = {};
+    for (let [index, { id, drawing, suggested }] of images.entries()) {
+      let element = body.content[index + 1].paragraph!.elements[0];
+      delete element.dateElement;
+      element.inlineObjectElement = { inlineObjectId: id };
+      inlineObjects[id] = {
+        inlineObjectProperties: { embeddedObject: {
+          size: { width: { magnitude: 120 }, height: { magnitude: 80 } },
+          ...drawing ? {} : { imageProperties: { contentUri: `https://docs.google.com/${id}` } },
+        } },
+        ...suggested ? { suggestedInsertionId: `suggest.${id}` } : {},
+      };
+    }
+    Object.assign(this.#tab(tabId), { body, drawn: { inlineObjects } });
+    this.#revision++;
+  }
+
+  /** Lapses every image address given out so far: the next read of the document has new ones. */
+  lapseImages(): void {
+    for (let { drawn } of this.tabs) {
+      for (let { inlineObjectProperties } of Object.values(drawn?.inlineObjects ?? {})) {
+        let image = inlineObjectProperties?.embeddedObject?.imageProperties;
+        if (!image?.contentUri) continue;
+        this.#lapsed.add(image.contentUri);
+        image.contentUri += "?again";
+      }
+    }
+  }
+
+  /** A change to how a tab is drawn that the copy keeps nothing of: the revision moves. */
+  setDrawn(tabId: string, drawn: DrawnDocumentTab): void {
+    this.#tab(tabId).drawn = drawn;
     this.#revision++;
   }
 
@@ -434,8 +499,11 @@ class DocsModel {
     this.requestBytes += typeof body === "string" ? new TextEncoder().encode(body).byteLength
       : body instanceof Uint8Array ? body.byteLength : 0;
     let response = await this.#answer(input, init);
-    // Counted from a copy, beside the caller's read: the response is not held for the count.
-    void response.clone().arrayBuffer().then(sent => { this.responseBytes += sent.byteLength; });
+    // Counted from a copy, beside the caller's read: the response is not held for the count. An
+    // image is not counted: a copy would read it to its end, whether or not its caller let it go.
+    if (!response.headers.get("content-type")?.startsWith("image/")) {
+      void response.clone().arrayBuffer().then(sent => { this.responseBytes += sent.byteLength; });
+    }
     return response;
   }
 
@@ -464,6 +532,30 @@ class DocsModel {
         ...url.searchParams.get("fields")?.includes("canComment")
           ? { capabilities: { canComment: this.canComment } } : {},
       });
+    }
+    if (url.hostname === "docs.google.com") {
+      this.imageFetches++;
+      this.onImage?.();
+      if (this.#lapsed.has(url.href)) return new Response("gone", { status: 403 });
+      if (this.imageOutage) return new Response("busy", { status: 503 });
+      let bytes = new TextEncoder().encode(`bytes of ${url.pathname.slice(1)}`);
+      if (this.imageRedirect && !url.searchParams.has("moved")) {
+        return new Response(null, { status: 302, headers: { location: this.imageRedirect } });
+      }
+      // Served as Google serves an image, a piece at a time: it ends only once it is read.
+      let pieces = [bytes];
+      let body = new ReadableStream<Uint8Array>({
+        pull: controller => {
+          let piece = pieces.pop();
+          if (piece) controller.enqueue(piece);
+          else controller.close();
+        },
+        cancel: () => { this.imageCancels++; },
+      });
+      return new Response(body, { headers: {
+        "content-type": "image/png",
+        "content-length": String(this.imageLength ?? bytes.length),
+      } });
     }
     if (url.hostname !== "docs.googleapis.com") {
       throw new Error(`Unexpected provider request: ${url}`);
@@ -842,7 +934,7 @@ class DocsModel {
     let { body, lists, namedStyles } = tab;
     return {
       tabProperties: { tabId: tab.id, title: tab.title },
-      documentTab: { body, lists, namedRanges, ...namedStyles ? { namedStyles } : {} },
+      documentTab: { body, lists, namedRanges, ...namedStyles ? { namedStyles } : {}, ...tab.drawn },
       childTabs: this.tabs.filter(child => child.parentId === tab.id)
         .map(child => this.#documentTab(child)),
     };
@@ -951,7 +1043,7 @@ const driveFacets = new Set<string>();
 const FACET_HOOKS = new Set([
   "submitAppend", "submitReplace", "submitEdit", "callsDuringTableRead", "readMetadata",
   "readContent", "listTabs", "applyAction", "rejectAction", "callDoc", "describe",
-  "docAutoApprovable",
+  "docAutoApprovable", "readImages", "previewUi",
 ]);
 
 /** `fields` without the two a Drive binding's card names the file by, which it checks. */
@@ -3773,6 +3865,25 @@ describe.each(RUNS)("Google Doc write receipts, $name", r => {
     expect(await hooks().lastActionDescription).toBe("");
   });
 
+  // The document numbers a list itself, so its Markdown writes every item `1.`: that is no change to what was asked.
+  it("shows a list an append numbers from one as it was asked for, and one numbered otherwise as it will read", async () => {
+    let docs = new DocsModel();
+    docs.install();
+    await hooks().submitAppend("numbered-append", "1. one\n2. two");
+    expect(await hooks().lastActionFields).toEqual([markdownField("Content", "1. one\n2. two")]);
+
+    await hooks().submitAppend("numbered-append", "3. three\n4. four");
+    expect(await hooks().lastActionFields).toEqual([
+      markdownField("Requested", "3. three\n4. four"), markdownField("Resulting", "1. three\n1. four"),
+    ]);
+
+    // A bulleted list between two numbered items ends the first one's list, so the second starts another.
+    await hooks().submitAppend("numbered-append", "1. one\n\n- apart\n\n2. two");
+    expect(await hooks().lastActionFields).toEqual([
+      markdownField("Requested", "1. one\n\n- apart\n\n2. two"), markdownField("Resulting", "1. one\n\n- apart\n\n1. two"),
+    ]);
+  });
+
   it("shows literal Markdown escapes in the append approval", async () => {
     let docs = new DocsModel();
     docs.install();
@@ -4505,6 +4616,23 @@ describe("Google Doc with no revision ID", () => {
     expect(docs.documentFetches).toBe(2);
     // Nothing to compare, so the probe is not worth a request.
     expect(docs.revisionProbes).toBe(0);
+  });
+});
+
+describe("Google Doc preview", () => {
+  // What the code does is checked where it runs: the Workshop's ConnectionPreviewPane browser test.
+  it("offers a preview", async () => {
+    new DocsModel().install();
+
+    expect(await hooks().describe("preview")).toMatchObject({ hasGadgetUi: true });
+    let files = await hooks().previewUi("preview");
+    expect(files.map(({ path }) => path)).toEqual(PREVIEW_PATHS);
+    expect(files[0].code).toContain("gadget.readDrawing(");
+    expect(files[0].code).toContain("gadget.readPendingDrawing(");
+    // Each module it imports is one of the files beside it.
+    for (let [, path] of files.map(({ code }) => code).join("\n").matchAll(/ from '\.\/([^']+)'/g)) {
+      expect(PREVIEW_PATHS).toContain(path);
+    }
   });
 });
 
@@ -5290,6 +5418,467 @@ describe("adding a Google Doc tab", () => {
   });
 });
 
+/**
+ * One read of a fresh bound Doc session: what it answered or threw, and what it observed, past
+ * the opening of the Doc that a Drive binding observes first.
+ */
+async function reading<T>(
+  facet: string, method: keyof GoogleDocSession | keyof GoogleDocRenderingReads, ...args: unknown[]
+) {
+  let { value, error, observations } =
+    await hooks().callDoc(facet, method as keyof GoogleDocSession, args);
+  return {
+    value: value as unknown as T, error,
+    observations: observations.filter(observed => !run.drive || observed !== DRIVE_OPEN),
+  };
+}
+
+/** The field mask of each full read of the document the installed model was sent, in order. */
+const readMasks = () => vi.mocked(fetch).mock.calls.flatMap(([input, init]) =>
+  docsRequestKind(input, init) === "read" ? [new Headers(init?.headers).get("X-Goog-FieldMask") ?? ""] : []);
+
+describe.each(RUNS)("Google Doc pending changes, $name", r => {
+  inRun(r);
+
+  const pending = (facet: string, tabId: string) =>
+    reading<GoogleDocPendingChanges>(facet, "getPendingChanges", tabId);
+
+  it("lists a tab's pending changes oldest first, each as the call that made it", async () => {
+    let docs = new DocsModel();
+    docs.setTable(MAIN_TAB, "Before", TABLE_ROWS, "After");
+    docs.install();
+    let facet = "pending-list";
+    let replaceId = await hooks().submitReplace(facet, "Before", "Start");
+    let appendId = await hooks().submitAppend(facet, "added");
+    let { actionId: rowsId } = await edit(facet, "insertTableRows", { table: 0, cells: [["c", "d"]] });
+    let cellId = await hooks().submitReplace(facet, "Fix login", "Fix logout");
+
+    let { value, observations } = await pending(facet, MAIN_TAB);
+
+    expect(value).toEqual({
+      tabId: MAIN_TAB,
+      changes: [
+        { id: replaceId, type: "replaceText", oldMarkdown: "Before", newMarkdown: "Start" },
+        { id: appendId, type: "appendText", markdown: "added" },
+        // A table change is listed by the method that made it alone.
+        { id: rowsId, type: "insertTableRows" },
+        { id: cellId, type: "replaceText", oldMarkdown: "Fix login", newMarkdown: "Fix logout", inTable: true },
+      ],
+    });
+    expect(observations).toEqual([`Read the pending changes of tab "Main" (${MAIN_TAB}).`]);
+    expect(docs.contentBatches).toBe(0);
+  });
+
+  it("marks an edit the document no longer fits as stale", async () => {
+    let docs = new DocsModel();
+    docs.setText(MAIN_TAB, "target");
+    docs.install();
+    let actionId = await hooks().submitReplace("pending-stale", "target", "changed");
+
+    docs.externalEdit(MAIN_TAB, "rewritten");
+    passSnapshotTtl();
+
+    expect((await pending("pending-stale", MAIN_TAB)).value.changes).toEqual([{
+      id: actionId, stale: true, type: "replaceText", oldMarkdown: "target", newMarkdown: "changed",
+    }]);
+
+    await hooks().rejectAction("pending-stale", actionId);
+    expect((await pending("pending-stale", MAIN_TAB)).value.changes).toEqual([]);
+  });
+
+  it("marks an edit stale that its approval found the document no longer fits", async () => {
+    let docs = new DocsModel();
+    docs.setText(MAIN_TAB, "target");
+    docs.install();
+    let actionId = await hooks().submitReplace("pending-unapplied", "target", "changed");
+
+    docs.externalEdit(MAIN_TAB, "rewritten");
+    expect(await hooks().applyAction("pending-unapplied", actionId)).toMatch(/oldMarkdown was not found/);
+
+    expect((await pending("pending-unapplied", MAIN_TAB)).value.changes).toEqual([{
+      id: actionId, stale: true, type: "replaceText", oldMarkdown: "target", newMarkdown: "changed",
+    }]);
+  });
+
+  it("lists only the edits of the tab it names, and the tab list marks that tab", async () => {
+    nestedDocs();
+    let facet = "pending-tabs";
+    let actionId = await hooks().submitAppend(facet, "added", "details");
+    let marked = async () => (await hooks().listTabs(facet)).filter(tab => tab.pending).map(tab => tab.id);
+
+    expect((await pending(facet, MAIN_TAB)).value.changes).toEqual([]);
+    expect((await pending(facet, "details")).value.changes)
+      .toEqual([{ id: actionId, type: "appendText", markdown: "added" }]);
+    expect(await marked()).toEqual(["details"]);
+
+    expect(await hooks().applyAction(facet, actionId)).toBeNull();
+    expect(await marked()).toEqual([]);
+  });
+
+  // A Drive binding adds no tabs.
+  it.skipIf(r.drive)("lists the edits of a tab still to be added, before and after it is added", async () => {
+    let docs = new DocsModel();
+    docs.setText(MAIN_TAB, "Intro");
+    docs.install();
+    let facet = "pending-added-tab";
+    let added = await addTab(facet, "Notes");
+    let actionId = await hooks().submitAppend(facet, "Hello", added.tabId);
+    let changes = [{ id: actionId, type: "appendText", markdown: "Hello" }];
+
+    expect((await pending(facet, added.tabId)).value).toEqual({ tabId: added.tabId, changes });
+    expect((await pending(facet, MAIN_TAB)).value.changes).toEqual([]);
+
+    expect(await hooks().applyAction(facet, added.actionId)).toBeNull();
+    // The ID the agent was given still names the tab, and the edit queued under it, and the read
+    // says which ID the tab is listed under now.
+    expect((await pending(facet, added.tabId)).value).toEqual({ tabId: docs.tabs[1].id, changes });
+  });
+
+  it("refuses a tab the document does not have", async () => {
+    nestedDocs();
+
+    let { error, observations } = await pending("pending-no-tab", "nope");
+
+    expect(error).toContain('getPendingChanges: no tab with ID "nope"');
+    expect(observations).toEqual(["Read the pending changes of one tab of the document."]);
+  });
+
+  it("stops listing an edit once it is applied or rejected", async () => {
+    let docs = new DocsModel();
+    docs.setText(MAIN_TAB, "Before");
+    docs.install();
+    let facet = "pending-resolved";
+    let appliedId = await hooks().submitAppend(facet, "kept");
+    let rejectedId = await hooks().submitAppend(facet, "dropped");
+
+    expect(await hooks().applyAction(facet, appliedId)).toBeNull();
+    await hooks().rejectAction(facet, rejectedId);
+
+    expect((await pending(facet, MAIN_TAB)).value).toEqual({ tabId: MAIN_TAB, changes: [] });
+  });
+
+  // The action is still pending for the overseer, but Google already holds its write, so the
+  // saved tab shows it and nothing is left for it to change.
+  it("does not list an edit whose write landed though its response was lost", async () => {
+    let docs = new DocsModel();
+    docs.ambiguousContentResponses = 1;
+    docs.install();
+    let facet = "pending-lost-response";
+    let actionId = await hooks().submitAppend(facet, "first");
+    expect(await hooks().applyAction(facet, actionId)).toMatch(/content response lost/);
+    passSnapshotTtl();
+
+    expect((await pending(facet, MAIN_TAB)).value.changes).toEqual([]);
+    expect((await hooks().readContent(facet)).match(/first/g)).toHaveLength(1);
+  });
+});
+
+describe("Google Doc drawing", () => {
+  const drawing = (facet: string, tabId: string) => reading<GoogleDocDrawing>(facet, "readDrawing", tabId);
+  const pendingDrawing = (facet: string, tabId: string) =>
+    reading<GoogleDocPendingDrawing>(facet, "readPendingDrawing", tabId);
+  const NO_EDITS = { edits: [], lists: {}, paragraphLooks: [], textLooks: [] };
+
+  it("reads a tab as Google Docs draws it, from a read of its own, under one observation", async () => {
+    let docs = new DocsModel();
+    docs.setText(MAIN_TAB, "Draft");
+    docs.setDrawn(MAIN_TAB, { documentStyle: { pageSize: { width: { magnitude: 500, unit: "PT" } } } });
+    docs.install();
+
+    let { value, observations } = await drawing("drawing-read", MAIN_TAB);
+
+    expect(value).toMatchObject({
+      version: "revision-3",
+      page: { width: 500, height: 792 },
+      sections: [{ margins: { top: 72, left: 72 } }],
+      blocks: [{ type: "paragraph", range: { start: 1, end: 7 }, style: "NORMAL_TEXT", runs: [{ text: "Draft" }] }],
+      headers: {}, footers: {},
+    });
+    expect(observations).toEqual([`Read tab "Main" (${MAIN_TAB}) as Google Docs draws it.`]);
+    // The copy's read, then the drawing's, which asks for the parts of a tab whole by name.
+    let [copy, drawn] = readMasks();
+    expect(copy).not.toContain("documentStyle");
+    expect(drawn).toContain("documentTab(body,documentStyle,");
+    expect(drawn.length).toBeLessThan(600);
+    expect(readMasks()).toHaveLength(2);
+  });
+
+  it("refuses a tab the document does not have", async () => {
+    nestedDocs();
+
+    let { error, observations } = await drawing("drawing-no-tab", "nope");
+
+    expect(error).toContain('readDrawing: no tab with ID "nope"');
+    expect(observations).toEqual(["Read one tab of the document as Google Docs draws it."]);
+  });
+
+  it("declares its reads apart from the document's other types, and reports no read of them", async () => {
+    new DocsModel().install();
+
+    let { value, observations } = await reading<string>("drawing-types", "getRenderingTypes");
+
+    expect(value).toContain("readDrawing(tabId: string): Promise<GoogleDocDrawing>;");
+    expect(value).toContain("readPendingDrawing(tabId: string): Promise<GoogleDocPendingDrawing>;");
+    expect(value).toContain("readImage(imageId: string, tabId: string): Promise<GoogleDocImageBytes>;");
+    expect(observations).toEqual([]);
+  });
+
+  // Only a family the drawing names is fetched, so a session cannot be made to ask Google Fonts for another.
+  it("reads no font of a family the tab's drawing does not name", async () => {
+    let docs = new DocsModel();
+    docs.setText(MAIN_TAB, "Draft");
+    docs.install();
+
+    expect(await hooks().readFont("drawing-font", MAIN_TAB, "Open Sans"))
+      .toContain('no drawing read names a font "Open Sans"');
+  });
+
+  it("names another version for a change the copy does not keep, and has the copy asked after", async () => {
+    let docs = new DocsModel();
+    docs.setText(MAIN_TAB, "Draft");
+    docs.install();
+    let facet = "drawing-version";
+    let { version } = (await drawing(facet, MAIN_TAB)).value;
+    expect((await pendingDrawing(facet, MAIN_TAB)).value).toEqual({ tabId: MAIN_TAB, version, ...NO_EDITS });
+
+    docs.setDrawn(MAIN_TAB, { documentStyle: { marginTop: { magnitude: 10, unit: "PT" } } });
+    // Inside the copy's TTL the pending drawing still names the document the copy was read from.
+    expect((await pendingDrawing(facet, MAIN_TAB)).value.version).toBe(version);
+
+    let again = (await drawing(facet, MAIN_TAB)).value;
+    expect(again.version).not.toBe(version);
+    expect(again.sections[0].margins.top).toBe(10);
+    // The drawing was read from another revision than the copy's, so the next read of the copy
+    // asks Google after it, inside its TTL, and the two name one document again.
+    let probes = docs.revisionProbes;
+    expect((await pendingDrawing(facet, MAIN_TAB)).value.version).toBe(again.version);
+    expect(docs.revisionProbes).toBe(probes + 1);
+  });
+
+  // Google gives no revision to an account that cannot edit: nothing then says the drawing and
+  // the copy differ, so neither names a version and the copy is not asked after.
+  it("names no version where Google gives no revision, and takes none for a mismatch", async () => {
+    let docs = new DocsModel();
+    docs.editable = false;
+    docs.setText(MAIN_TAB, "Draft");
+    docs.install();
+    let facet = "drawing-no-revision";
+
+    expect((await drawing(facet, MAIN_TAB)).value).not.toHaveProperty("version");
+    let from = requestsMade();
+    expect((await pendingDrawing(facet, MAIN_TAB)).value).toEqual({ tabId: MAIN_TAB, ...NO_EDITS });
+    expect(docsRequestsSince(from)).toEqual([]);
+  });
+
+  it("draws what a tab's pending changes put in place of blocks of its saved body", async () => {
+    let docs = new DocsModel();
+    docs.setTable(MAIN_TAB, "Before", TABLE_ROWS, "After");
+    docs.install();
+    let facet = "drawing-pending";
+    await hooks().submitReplace(facet, "Before", "**Start**");
+    await hooks().submitAppend(facet, "added");
+    let saved = (await drawing(facet, MAIN_TAB)).value;
+    let from = requestsMade();
+
+    let { value, observations } = await pendingDrawing(facet, MAIN_TAB);
+
+    // Two edits far apart are two changes, each a range of the saved drawing's blocks.
+    let [before, , after] = saved.blocks;
+    expect(value).toMatchObject({
+      tabId: MAIN_TAB,
+      version: saved.version,
+      edits: [
+        { ...before.range, blocks: [{ type: "paragraph", runs: [{ text: "Start" }] }] },
+        { start: after.range!.end, end: after.range!.end, blocks: [{ type: "paragraph", runs: [{ text: "added" }] }] },
+      ],
+    });
+    let [start] = value.edits[0].blocks as GoogleDocParagraph[];
+    expect(value.textLooks[start.runs[0].look]).toEqual({ bold: true });
+    expect(observations).toEqual([`Read what the pending changes of tab "Main" (${MAIN_TAB}) draw in it.`]);
+    // Read from the copy: Google is asked nothing.
+    expect(docsRequestsSince(from)).toEqual([]);
+  });
+
+  it("draws a table a pending change touches whole", async () => {
+    let docs = new DocsModel();
+    docs.setTable(MAIN_TAB, "Before", TABLE_ROWS, "After");
+    docs.install();
+    let facet = "drawing-pending-table";
+    await edit(facet, "insertTableRows", { table: 0, cells: [["c", "d"]] });
+    let saved = (await drawing(facet, MAIN_TAB)).value;
+
+    let { edits } = (await pendingDrawing(facet, MAIN_TAB)).value;
+
+    expect(edits).toMatchObject([{ ...saved.blocks[1].range, blocks: [{ type: "table" }] }]);
+    let [table] = edits[0].blocks as GoogleDocTable[];
+    expect(table.rows.map(row => row.cells.map(cell => (cell.blocks[0] as GoogleDocParagraph).runs)))
+      .toMatchObject([...TABLE_ROWS, ["c", "d"]].map(row => row.map(text => [{ text }])));
+  });
+
+  // An edit to one cell draws the table whole, with the cells beside it as the copy keeps them.
+  it("names no choice of a dropdown a suggestion inserts beside a cell a pending change edits", async () => {
+    let tab = buildTab([
+      para("Before"), { table: [["Task\n", { paragraphs: [{ runs: [{ dropdown: "Secret pick" }, "\n"] }] }]] }, para("After"),
+    ]);
+    tab.body.content[2].table!.tableRows![0].tableCells![1].content![0].paragraph!.elements[0].dropdown!
+      .suggestedInsertionIds = ["suggest.1"];
+    docsWithBody(tab.body);
+    let facet = "drawing-pending-dropdown";
+    await hooks().submitReplace(facet, "Task", "Chore");
+    let saved = (await drawing(facet, MAIN_TAB)).value;
+
+    let { edits } = (await pendingDrawing(facet, MAIN_TAB)).value;
+
+    expect(edits).toMatchObject([{ ...saved.blocks[1].range, blocks: [{ type: "table" }] }]);
+    let [table] = edits[0].blocks as GoogleDocTable[];
+    expect(table.rows[0].cells.map(cell => (cell.blocks[0] as GoogleDocParagraph).runs))
+      .toMatchObject([[{ text: "Chore" }], [{ chip: "Dropdown" }]]);
+    expect(JSON.stringify([saved, edits])).not.toContain("Secret pick");
+  });
+
+  it("defines the lists pending changes make, and not a list they only add an item to", async () => {
+    let lists = { "list-1": { listProperties: { nestingLevels: presetLevels() } } };
+    docsWithBody(buildTab([
+      para("Start"), { runs: ["a\n"], bullet: { listId: "list-1", nestingLevel: 0 } }, para("End"),
+    ], lists).body, lists);
+    let facet = "drawing-pending-lists";
+    await hooks().submitReplace(facet, "- a", "- a\n- b");
+
+    expect((await pendingDrawing(facet, MAIN_TAB)).value)
+      .toMatchObject({ edits: [{ blocks: [{ list: { id: "list-1" } }] }], lists: {} });
+
+    await hooks().submitReplace(facet, "Start", "Start\n\n1. One");
+    await hooks().submitAppend(facet, "- Dot");
+    let { edits, lists: made } = (await pendingDrawing(facet, MAIN_TAB)).value;
+
+    // A numbered list after "Start", the item added to the saved list, and a bulleted list at the end.
+    let [numbered, , bulleted] = edits.map(({ blocks }) => (blocks.at(-1) as GoogleDocParagraph).list!.id);
+    expect(Object.keys(made).toSorted()).toEqual([numbered, bulleted].toSorted());
+    expect([made[numbered][0], made[bulleted][0]])
+      .toEqual([{ numbering: "decimal", start: 1 }, { symbol: "●", start: 1 }]);
+  });
+
+  it("draws a tab still to be added blank, with all it will hold as one edit, and asks Google nothing", async () => {
+    let docs = new DocsModel();
+    docs.setText(MAIN_TAB, "Intro");
+    docs.install();
+    let facet = "drawing-added-tab";
+    let added = await addTab(facet, "Notes");
+    await hooks().submitAppend(facet, "Hello", added.tabId);
+    let from = requestsMade();
+
+    let saved = (await drawing(facet, added.tabId)).value;
+    let { value } = await pendingDrawing(facet, added.tabId);
+
+    // It names no styles, which Google gives a new tab and the copy does not hold.
+    expect(saved).toMatchObject({ blocks: [{ type: "paragraph", range: { start: 1, end: 2 }, runs: [] }] });
+    expect(saved.named).toEqual({});
+    expect(value).toMatchObject({ tabId: added.tabId, edits: [{ start: 0, end: 0 }] });
+    // Google Docs has no revision of a tab it has not got.
+    expect([saved, value].map(drawn => "version" in drawn)).toEqual([false, false]);
+    expect(value.edits[0].blocks.at(-1)).toMatchObject({ type: "paragraph", runs: [{ text: "Hello" }] });
+    expect(docsRequestsSince(from)).toEqual([]);
+  });
+});
+
+describe("Google Doc images", () => {
+  const DRAWN = `Read tab "Main" (${MAIN_TAB}) as Google Docs draws it.`;
+  const IMAGE_READ = `Read an image in tab "Main" (${MAIN_TAB}).`;
+  const PHOTO = { mimeType: "image/png", text: "bytes of photo" };
+
+  function images(): DocsModel {
+    let docs = new DocsModel();
+    docs.setImages(MAIN_TAB, [{ id: "photo" }, { id: "sketch", drawing: true }]);
+    docs.install();
+    return docs;
+  }
+
+  it("reads an image the drawing names as a read of its own, at the address the drawing's read gave", async () => {
+    let docs = images();
+
+    let read = await hooks().readImages("images-drawn", MAIN_TAB, ["photo"], () => {});
+
+    expect(read).toEqual([PHOTO]);
+    expect(await hooks().lastObservations).toEqual([DRAWN, IMAGE_READ]);
+    expect(readMasks()).toHaveLength(2);
+    expect(docs.imageFetches).toBe(1);
+  });
+
+  it("reads the tab's objects alone for an image whose address the session does not hold", async () => {
+    images();
+
+    let read = await hooks().readImages("images-unknown", MAIN_TAB, ["photo", "photo"]);
+
+    expect(read).toEqual([PHOTO, PHOTO]);
+    expect(await hooks().lastObservations).toEqual([IMAGE_READ, IMAGE_READ]);
+    // The copy's read, and one of the objects that serves both images.
+    expect(readMasks()).toHaveLength(2);
+    expect(readMasks()[1]).toContain("documentTab(inlineObjects,positionedObjects)");
+  });
+
+  it("refuses a drawing, an unknown image and one over the size limit", async () => {
+    let docs = images();
+    docs.imageLength = 10 * 1024 * 1024 + 1;
+
+    let read = await hooks().readImages("images-refused", MAIN_TAB, ["sketch", "nope", "constructor", "photo"], () => {});
+
+    expect(read).toEqual([
+      { error: `readImage: tab "${MAIN_TAB}" has no readable image with ID "sketch".` },
+      { error: `readImage: tab "${MAIN_TAB}" has no readable image with ID "nope".` },
+      { error: `readImage: tab "${MAIN_TAB}" has no readable image with ID "constructor".` },
+      { error: "readImage: this image is larger than 10 MB." },
+    ]);
+  });
+
+  it("reads no image an unaccepted suggestion inserts, whether its drawing was read first or not", async () => {
+    let docs = new DocsModel();
+    docs.setImages(MAIN_TAB, [{ id: "photo" }, { id: "pasted", suggested: true }]);
+    docs.install();
+
+    let drawn = await hooks().readImages("images-suggested-drawn", MAIN_TAB, ["pasted", "photo"], () => {});
+    let direct = await hooks().readImages("images-suggested-direct", MAIN_TAB, ["pasted", "photo"]);
+
+    let refused = { error: `readImage: tab "${MAIN_TAB}" has no readable image with ID "pasted".` };
+    expect([drawn, direct]).toEqual([[refused, PHOTO], [refused, PHOTO]]);
+    // Only the image that exists is asked of Google.
+    expect(docs.imageFetches).toBe(2);
+  });
+
+  it("reads the tab's objects again when an image's address has lapsed", async () => {
+    let docs = images();
+
+    let read = await hooks().readImages("images-lapsed", MAIN_TAB, ["photo"], () => docs.lapseImages());
+
+    expect(read).toEqual([PHOTO]);
+    expect(readMasks()).toHaveLength(3);
+    expect(readMasks()[2]).toContain("documentTab(inlineObjects,positionedObjects)");
+    expect(docs.imageFetches).toBe(2);
+  });
+
+  it("follows an image's address where Google sends it on, and asks nothing outside Google", async () => {
+    let docs = images();
+    docs.imageRedirect = "/photo?moved";
+    expect(await hooks().readImages("images-moved", MAIN_TAB, ["photo"], () => {})).toEqual([PHOTO]);
+
+    // The model throws at a request to any other host, so the refusal comes before one is made.
+    docs.imageRedirect = "https://images.example/photo";
+    let read = await hooks().readImages("images-redirected", MAIN_TAB, ["photo"], () => {});
+
+    expect(read).toEqual([{ error: "readImage: Google gave this image an address outside Google." }]);
+  });
+
+  it("leaves the document alone when Google fails to serve an image whose address stands", async () => {
+    let docs = images();
+    docs.imageOutage = true;
+
+    let read = await hooks().readImages("images-outage", MAIN_TAB, ["photo"], () => {});
+
+    expect(read).toEqual([{ error: "readImage: Google did not return this image [http=503]." }]);
+    expect(readMasks()).toHaveLength(2);
+    expect(docs.imageFetches).toBe(1);
+  });
+});
+
 const DOC_PATTERN = "https://docs.google.com/document/d/:docId/*";
 const CREATED_DOC_URL = "https://docs.google.com/document/d/doc-1/edit";
 
@@ -5366,7 +5955,7 @@ describe("creating a Google Doc", () => {
     // Nested under "t.0", the tab replays only if its parent was moved onto the created tab.
     expect(await hooks().listTabs("create-doc-tab")).toEqual([
       { id: MAIN_TAB, title: "Main", index: 0, nestingLevel: 0 },
-      { id: added.tabId, title: "Notes", parentTabId: MAIN_TAB, index: 0, nestingLevel: 1 },
+      { id: added.tabId, title: "Notes", parentTabId: MAIN_TAB, index: 0, nestingLevel: 1, pending: true },
     ]);
     expect(await hooks().applyAction("create-doc-tab", added.actionId)).toBeNull();
     expect(await hooks().applyAction("create-doc-tab", appendId)).toBeNull();
@@ -6232,6 +6821,8 @@ function docsProvider(...models: DocsModel[]): ProviderFake {
   return {
     async handle(request) {
       let url = new URL(request.url);
+      // An image's address names no document.
+      if (url.hostname === "docs.google.com") return models[0].fetch(request.url);
       if (url.hostname !== "docs.googleapis.com") return undefined;
       let id = /^\/v1\/documents\/([^/:]+)/.exec(url.pathname)?.[1];
       let model = models.find(candidate => candidate.documentId === id) ?? models[0];
@@ -6579,24 +7170,24 @@ describe("Google Doc replay cost", () => {
     },
     "paragraphs, opened from a read and write Drive binding": {
       "cold read": [0, 0, 0, 0, 1, 0, 0, 1, 0, 2, 0, 4278370, 1668, 252, 252, 0, 0, 0, 0],
-      "queue": [0, 0, 5, 17, 10, 10, 252, 5, 0, 20, 2310, 21393915, 541, 1265, 10, 0, 5, 17, 5],
+      "queue": [0, 0, 5, 17, 10, 10, 252, 5, 0, 20, 2475, 21393915, 541, 1265, 10, 0, 5, 17, 5],
       "reads": [0, 0, 0, 12, 3, 0, 0, 0, 0, 3, 0, 375, 0, 0, 0, 0, 0, 12, 5],
       "dropped edit": [0, 0, 3, 4, 1, 0, 164, 1, 1, 3, 0, 4278397, 1813, 255, 8, 2, 4, 0, 4],
       "rejection": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3],
       "read after rejection": [0, 0, 2, 2, 1, 0, 100, 0, 0, 1, 0, 125, 264, 2, 4, 0, 2, 0, 3],
-      "approval (other tab)": [0, 1, 2, 2, 1, 0, 28, 1, 0, 5, 1523, 4279160, 10, 0, 1, 0, 0, 3, 2],
-      "approval": [0, 1, 3, 1, 1, 0, 128, 2, 0, 6, 1534, 8557708, 533, 1, 4, 1, 1, 1, 1],
+      "approval (other tab)": [0, 1, 2, 2, 1, 0, 28, 1, 0, 5, 1589, 4279160, 10, 0, 1, 0, 0, 3, 2],
+      "approval": [0, 1, 3, 1, 1, 0, 128, 2, 0, 6, 1600, 8557708, 533, 1, 4, 1, 1, 1, 1],
       "read after approval": [0, 0, 1, 1, 1, 0, 44, 1, 0, 2, 0, 4278673, 798, 253, 6, 2, 1, 0, 1],
     },
     "cells, opened from a read and write Drive binding": {
       "cold read": [0, 0, 0, 0, 1, 0, 0, 1, 0, 2, 0, 1273305, 303, 42, 42, 0, 0, 0, 0],
-      "queue": [0, 0, 4, 17, 10, 10, 109, 5, 0, 20, 2310, 6368590, 121, 247, 42, 0, 5, 17, 5],
+      "queue": [0, 0, 4, 17, 10, 10, 109, 5, 0, 20, 2475, 6368590, 121, 247, 42, 0, 5, 17, 5],
       "reads": [0, 0, 0, 12, 3, 0, 0, 0, 0, 3, 0, 375, 0, 0, 0, 0, 0, 12, 5],
       "dropped edit": [0, 0, 2, 4, 1, 0, 73, 1, 1, 3, 0, 1273332, 331, 67, 30, 2, 4, 0, 4],
       "rejection": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
       "read after rejection": [0, 0, 1, 1, 1, 0, 36, 1, 0, 2, 0, 1273305, 28, 47, 6, 0, 1, 0, 2],
-      "approval (other tab)": [0, 1, 2, 1, 1, 0, 28, 1, 0, 5, 1523, 1274095, 10, 0, 1, 0, 0, 2, 1],
-      "approval": [0, 1, 2, 0, 0, 0, 46, 1, 0, 5, 1439, 1274092, 34, 0, 1, 0, 0, 1, 0],
+      "approval (other tab)": [0, 1, 2, 1, 1, 0, 28, 1, 0, 5, 1589, 1274095, 10, 0, 1, 0, 0, 2, 1],
+      "approval": [0, 1, 2, 0, 0, 0, 46, 1, 0, 5, 1505, 1274092, 34, 0, 1, 0, 0, 1, 0],
       "read after approval": [0, 0, 0, 0, 1, 0, 0, 1, 0, 2, 0, 1273604, 117, 42, 4, 2, 0, 0, 0],
     },
   };
@@ -7562,6 +8153,61 @@ describe("Google Doc edits through a read and write Drive binding", () => {
     expect(docs.contentBatches).toBe(1);
   });
 
+  const pending = async (facet: string) =>
+    (await reading<GoogleDocPendingChanges>(facet, "getPendingChanges", MAIN_TAB)).value;
+  const drawing = async (facet: string) =>
+    (await reading<GoogleDocDrawing>(facet, "readDrawing", MAIN_TAB)).value;
+  const pendingDrawing = async (facet: string) =>
+    (await reading<GoogleDocPendingDrawing>(facet, "readPendingDrawing", MAIN_TAB)).value;
+
+  it("names the Doc an edit changes, serves the preview that draws it, and the reads it draws from", async () => {
+    let docs = draft();
+    docs.setImages(MAIN_TAB, [{ id: "photo" }]);
+    let facet = "drive-preview";
+
+    let id = await hooks().submitAppend(facet, "added");
+    expect(await hooks().lastActionLocation).toEqual({ anchor: "docs:doc-1", label: "Test document" });
+    // No preview of the connection, which reaches many files: one of whichever file it is sent
+    // to, the three kinds' previews behind an entry that opens the file and starts its kind's.
+    expect(await hooks().describe(facet)).not.toHaveProperty("hasGadgetUi");
+    let files = await hooks().previewUi(facet);
+    expect(files.map(({ path }) => path)).toEqual([
+      "client.js", "docs.js", ...PREVIEW_PATHS.slice(1, -1), "sheets.js", "window.js", "slides.js", "slide.js", "shapes.js",
+      "ui/chrome.js",
+    ]);
+    expect(files[0].code).toContain("openGoogleDoc");
+
+    expect(await pending(facet)).toEqual({ tabId: MAIN_TAB, changes: [{ id, type: "appendText", markdown: "added" }] });
+    let { version, objects } = await drawing(facet);
+    expect(objects).toMatchObject({ photo: { readable: true } });
+    expect(await pendingDrawing(facet)).toMatchObject({
+      tabId: MAIN_TAB, version, edits: [{ blocks: [{ runs: [{ text: "added" }] }] }],
+    });
+    expect(await hooks().readImages(facet, MAIN_TAB, ["photo"], () => {}))
+      .toEqual([{ mimeType: "image/png", text: "bytes of photo" }]);
+  });
+
+  // A Drive source keeps no copy to ask after: it lets go of the one its reads share.
+  it("reads a Doc again for its pending drawing once its drawing was read from a newer revision", async () => {
+    let docs = draft();
+    let facet = "drive-drawing-version";
+    let { version } = await drawing(facet);
+    expect((await pendingDrawing(facet)).version).toBe(version);
+
+    docs.setDrawn(MAIN_TAB, { documentStyle: { marginTop: { magnitude: 10, unit: "PT" } } });
+    // Inside the TTL the pending drawing still names the document the binding's reads share.
+    let from = requestsMade();
+    expect((await pendingDrawing(facet)).version).toBe(version);
+    expect(docsRequestsSince(from)).toEqual([]);
+
+    let again = await drawing(facet);
+    expect(again.version).not.toBe(version);
+    expect(again.sections[0].margins.top).toBe(10);
+    from = requestsMade();
+    expect((await pendingDrawing(facet)).version).toBe(again.version);
+    expect(docsRequestsSince(from)).toEqual(["read"]);
+  });
+
   // The write has landed and the action set has retired the record, so nothing replays the
   // append; its marker is still in the document. Reads are made from inside the marker's deletion
   // and inside the read of the new revision that follows it, as an overlapping read would land.
@@ -7671,6 +8317,63 @@ describe("Google Doc edits through a read and write Drive binding", () => {
     let id = await hooks().submitAppend(facet, "next");
     expect(await hooks().applyAction(facet, id)).toBeNull();
     expect(await rawHooks().driveStored(`drive:${facet}`, DRIVE_DOC, RECEIPT)).toBeNull();
+  });
+
+  it("notes a stale edit of a Doc only while it waits to be rejected", async () => {
+    let docs = draft("target");
+    let facet = "drive-stale-note";
+    let notes = () => rawHooks().driveStoredKeys(`drive:${facet}`, DRIVE_DOC, "driveDocs:stale:");
+    let id = await hooks().submitReplace(facet, "target", "changed");
+    docs.externalEdit(MAIN_TAB, "rewritten");
+    passSnapshotTtl();
+
+    await hooks().readContent(facet);
+    expect(await notes()).toEqual(["driveDocs:stale:doc-1"]);
+    await hooks().rejectAction(facet, id);
+    // The next session sweeps it.
+    await hooks().readContent(facet);
+    expect(await notes()).toEqual([]);
+  });
+
+  it("lists as stale an edit of a Doc that its approval refuses for good", async () => {
+    let docs = draft("target");
+    let facet = "drive-stale-refused";
+    let id = await hooks().submitReplace(facet, "target", "changed");
+    docs.canEdit = false;
+
+    expect(await hooks().applyAction(facet, id)).toMatch(/cannot edit that file/);
+    expect((await pending(facet)).changes).toEqual([{
+      id, stale: true, type: "replaceText", oldMarkdown: "target", newMarkdown: "changed",
+    }]);
+  });
+
+  // Listed by either note of it: the one written with the refusal is for an activation lost
+  // before the other, which nothing here can stage.
+  it("lists as stale an edit of a Doc that its approval finds the document no longer fits", async () => {
+    let docs = draft("target");
+    let facet = "drive-stale-unapplied";
+    let id = await hooks().submitReplace(facet, "target", "changed");
+    docs.externalEdit(MAIN_TAB, "rewritten");
+
+    expect(await hooks().applyAction(facet, id)).toMatch(/oldMarkdown was not found/);
+    expect((await pending(facet)).changes).toEqual([{
+      id, stale: true, type: "replaceText", oldMarkdown: "target", newMarkdown: "changed",
+    }]);
+  });
+
+  it("lists as stale an edit of a Doc that the proof repeated in its turn refuses for good", async () => {
+    let docs = draft("target");
+    let facet = "drive-stale-refused-in-turn";
+    let id = await hooks().submitReplace(facet, "target", "changed");
+    // The account can edit the file when the approval first asks, and no longer when it asks again.
+    let asked = 0;
+    Object.defineProperty(docs, "canEdit", { get: () => ++asked < 2 });
+
+    expect(await hooks().applyAction(facet, id)).toMatch(/cannot edit that file/);
+    expect(asked).toBe(2);
+    expect((await pending(facet)).changes).toEqual([{
+      id, stale: true, type: "replaceText", oldMarkdown: "target", newMarkdown: "changed",
+    }]);
   });
 
   // The engine's run holds the write with a promise the test releases, which hangs a Drive binding's
@@ -7819,7 +8522,10 @@ describe("Google Doc edits through a read and write Drive binding", () => {
       mergeTableCells: [{ table: 0, row: 0, column: 0, rows: 1, columns: 2 }],
       unmergeTableCells: [{ table: 0, row: 0, column: 0 }],
     };
-    let reads = new Set(["constructor", "getMetadata", "listTabs", "getContent"]);
+    let reads = new Set([
+      "constructor", "getMetadata", "listTabs", "getContent", "getPendingChanges", "readDrawing",
+      "readPendingDrawing", "readImage", "readFont", "getRenderingTypes",
+    ]);
     let writes = Object.getOwnPropertyNames(GoogleDocEditSessionImpl.prototype)
       .filter(name => !reads.has(name));
     expect(writes.toSorted()).toEqual(Object.keys(args).toSorted());
@@ -7844,6 +8550,25 @@ describe("Google Doc edits through a read and write Drive binding", () => {
     expect(await rawHooks().applyDrive(facet, FOLDER, queued.actionId!)).toBe(OUT_OF_SCOPE);
     expect(docs.fetches).toBe(fetched);
     expect(docs.contentBatches).toBe(0);
+  });
+
+  it("refuses an image of a Doc that left the folder while the image was asked for", async () => {
+    let docs = new DocsModel();
+    docs.setImages(MAIN_TAB, [{ id: "photo" }]);
+    let drive = new DriveFiles({
+      [ROOT]: { name: "Reports", mimeType: FOLDER_MIME, parents: ["my-root"] },
+      "doc-1": { name: "Test document", mimeType: DRIVE_DOC_MIME, parents: [ROOT] },
+    });
+    serveFakes([drive, docsProvider(docs)]);
+    docs.onImage = () => { drive.files.get("doc-1")!.parents = ["elsewhere"]; };
+
+    let read = await rawHooks().callDriveNative(
+      "drive:drive-doc-image-left-folder", FOLDER, "openGoogleDoc", "doc-1", "readImage", ["photo", MAIN_TAB]);
+
+    expect(read.error).toBe("The requested file is outside this Drive binding.");
+    expect(docs.imageFetches).toBe(1);
+    // What Google had begun to answer is let go, not left open.
+    expect(docs.imageCancels).toBe(1);
   });
 
   it("opens a Doc with no comment method: the binding's own comment writes reach it", async () => {

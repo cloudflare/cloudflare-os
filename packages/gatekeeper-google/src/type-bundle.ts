@@ -16,7 +16,7 @@ export const DRIVE_READ_TYPES_MODULE_PREFIX =
 export const DRIVE_TYPES_MODULE_PREFIX =
   'import type { DocSuggestion, DriveComment, DriveCommentReply } from "./comment-types";\n' +
   "import type {\n" +
-  "  DriveEntry, GoogleDriveFolderReadSession, GoogleDriveReadSession,\n" +
+  "  DriveEntry, DriveExportFormat, GoogleDriveFolderReadSession, GoogleDriveReadSession,\n" +
   '} from "./drive-read-types";\n' +
   'import type { GoogleDocEditSession } from "./docs-types";\n' +
   'import type { GoogleSpreadsheetSession } from "./sheets-types";\n' +
@@ -29,16 +29,28 @@ export const GMAIL_TYPES_MODULE_PREFIX = 'import type { RpcStub } from "cloudfla
 /** Module-only prefix of the Google Slides declaration. */
 export const SLIDES_TYPES_MODULE_PREFIX =
   "import type {\n" +
-  "  GooglePresentationReadSession, ParagraphFormat, SlideBounds, SlideColor, ThemeColorName,\n" +
+  "  GooglePresentationReadSession, ParagraphFormat, PresentationInfo, SlideBounds, SlideColor,\n" +
+  "  ThemeColorName,\n" +
   '} from "./slides-read-types";\n' +
   'export type * from "./slides-read-types";\n\n';
+
+/** Module-only prefix of the declaration of what renders a Google Slides presentation. */
+export const SLIDES_RENDERING_TYPES_MODULE_PREFIX =
+  "import type {\n" +
+  "  DashStyle, ParagraphFormat, SlideBounds, SlidePoint, TextLink,\n" +
+  '} from "./slides-read-types";\n\n';
 
 /** Module-only prefix of the Google Sheets declaration. */
 export const SHEETS_TYPES_MODULE_PREFIX =
   "import type {\n" +
-  "  GoogleSpreadsheetReadSession, SheetBorder, SheetColor, SheetNumberFormat,\n" +
+  "  GoogleSpreadsheetReadSession, SheetBorder, SheetColor, SheetNumberFormat, SpreadsheetSheetInfo,\n" +
   '} from "./sheets-read-types";\n' +
   'export type * from "./sheets-read-types";\n\n';
+
+/** Module-only prefix of the declaration of what renders a Google Sheets spreadsheet. */
+export const SHEETS_RENDERING_TYPES_MODULE_PREFIX =
+  'import type { SheetCellFormat, SpreadsheetSheetInfo } from "./sheets-read-types";\n' +
+  'import type { SheetCellInput } from "./sheets-types";\n\n';
 
 /** Remove a declaration's expected module prefix before adding it to the flat agent type bundle. */
 export function stripTypeModulePrefix(source: string, prefix: string): string {

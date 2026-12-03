@@ -3,6 +3,7 @@ import type {
   ActionDescription, ActionField, ActionKind, ApprovalQueue, Gatekeeper, GitCache, HookController,
   HookDescription, ObservationDescription, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
+import type { GadgetFocus, UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { tableCounts } from "./doc-store-scenarios";
 import { TestGitCache } from "./test-git-cache";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
@@ -12,13 +13,16 @@ import type {
   Cursor, DocSuggestion, DriveAccess, DriveComment, DriveCommentReply, DriveEntry,
   DriveFileBytes, DriveScope, GoogleDriveFolderSession, GoogleDriveSession,
 } from "../src/drive-types";
+import type { DriveFileReadOptions } from "../src/drive-read-types";
 import { WRITE_ATTEMPT_PREFIX, type WriteAttempt } from "../src/drive-writes";
 import type { DriveAccessLevel } from "../src/resources";
 import { DocStore, runId, type DocCopyHead } from "../src/docs-store";
+import type { GoogleDocRenderingReads } from "../src/docs-rendering-types";
 import type { DocMetadata, GoogleDocSession, GoogleDocTab, NewDocTable } from "../src/docs-types";
 import type { MarkerEntry } from "../src/sheets-actions";
 import type { SpreadsheetInfo, SpreadsheetRange } from "../src/sheets-read-types";
-import type { GoogleSpreadsheetSession } from "../src/sheets-types";
+import type { GoogleSpreadsheetRenderingReads, SpreadsheetDrawing } from "../src/sheets-rendering-types";
+import type { GoogleSpreadsheetSession, SpreadsheetPendingChanges } from "../src/sheets-types";
 import type { PresentationInfo, Slide } from "../src/slides-read-types";
 import type { GooglePresentationSession } from "../src/slides-types";
 import GoogleWorker, {
@@ -255,8 +259,8 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
   readonly reports: { title: string; subresources?: string[] }[] = [];
   /** Every action submitted, in the order the calls arrived. */
   readonly submitted: SubmittedAction[] = [];
-  /** Holds the next submission open until `released`, calling `reach` once it has arrived. */
-  holdSubmission?: { reach(): void; released: Promise<void> };
+  /** Holds the next submission open until `released`, calling `reach` with its ID once it has arrived. */
+  holdSubmission?: { reach(actionId: number): void; released: Promise<void> };
   /** Whether every observation is refused, as for a document its observers cannot read. */
   refuseObservations = false;
   /** Holds the next observation open until `released`, calling `reach` once it has arrived. */
@@ -286,7 +290,7 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
     let held = this.holdSubmission;
     if (held) {
       this.holdSubmission = undefined;
-      held.reach();
+      held.reach(actionId);
       await held.released;
     }
     this.submitted.push({ actionId, title: description.title });
@@ -324,6 +328,7 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
 export class TestHooks extends DurableObject<Env> {
   #lastActionTitle = "";
   #lastActionDescription = "";
+  #lastActionLocation: GadgetFocus | undefined;
   #lastActionFields: ActionField[] = [];
   #lastActionVerdict: { actionKind?: ActionKind; autoApprovable?: boolean } = {};
   #lastObservations: string[] = [];
@@ -345,6 +350,11 @@ export class TestHooks extends DurableObject<Env> {
   /** The structured fields of that approval description. */
   get lastActionFields(): ActionField[] {
     return this.#lastActionFields;
+  }
+
+  /** The item that edit's card names for a preview. */
+  get lastActionLocation(): GadgetFocus | undefined {
+    return this.#lastActionLocation;
   }
 
   /** That edit's action kind and auto-approval verdict. */
@@ -448,6 +458,12 @@ export class TestHooks extends DurableObject<Env> {
       : this.#gatekeeper(facetName).describe();
   }
 
+  previewUi(facetName: string): Promise<UiModule[]> {
+    return throughDrive(facetName)
+      ? this.#drive(facetName, DRIVE_DOC).getGadgetUi()
+      : this.#gatekeeper(facetName).getGadgetUi();
+  }
+
   async #withReadSession<Session, T>(
     facetName: string, body: (session: Session) => Promise<T>,
   ): Promise<T | { error: string }> {
@@ -498,6 +514,7 @@ export class TestHooks extends DurableObject<Env> {
     } finally {
       this.#lastActionTitle = queue.action?.title ?? "";
       this.#lastActionDescription = queue.actionDescription ?? "";
+      this.#lastActionLocation = queue.action?.location;
       this.#lastActionFields = queue.actionFields;
       this.#lastActionVerdict = {
         actionKind: queue.action?.actionKind, autoApprovable: queue.action?.autoApprovable,
@@ -651,6 +668,41 @@ export class TestHooks extends DurableObject<Env> {
     return this.#withSession(facetName, session => session.listTabs());
   }
 
+  /** In one session: read the tab's drawing, then a font of `family`. Returns why it was refused. */
+  async readFont(facetName: string, tabId: string, family: string): Promise<string | undefined> {
+    return this.#withSession(facetName, async opened => {
+      let session = opened as GoogleDocSession & GoogleDocRenderingReads;
+      await session.readDrawing(tabId);
+      return session.readFont(family, 400, false).then(() => undefined, (error: Error) => error.message);
+    });
+  }
+
+  /**
+   * In one session: reads the tab's drawing and calls `drawn`, where one is given, then reads
+   * each of `imageIds`.
+   */
+  async readImages(
+    facetName: string, tabId: string, imageIds: string[], drawn?: () => void,
+  ): Promise<({ mimeType: string; text: string } | { error: string })[]> {
+    return this.#withSession(facetName, async session => {
+      let reads = session as unknown as GoogleDocRenderingReads;
+      if (drawn) {
+        await reads.readDrawing(tabId);
+        await drawn();
+      }
+      let read = [];
+      for (let id of imageIds) {
+        try {
+          let { mimeType, content } = await reads.readImage(id, tabId);
+          read.push({ mimeType, text: await new Response(content).text() });
+        } catch (error) {
+          read.push({ error: (error as Error).message });
+        }
+      }
+      return read;
+    });
+  }
+
   async applyStorage(facetName: string, operations: StorageOperation[]): Promise<void> {
     await (this.#gatekeeper(facetName) as unknown as TestGoogleDocGatekeeper)
       .applyTestStorage(operations);
@@ -751,6 +803,12 @@ export class TestHooks extends DurableObject<Env> {
         props: { userObjectId, presentationId: "deck-1" },
       }),
     }));
+  }
+
+  /** The Slides gatekeeper's description of its resource, and the preview it offers of it. */
+  async slidesPreview(facetName: string): Promise<{ description: ResourceDescription; files: UiModule[] }> {
+    let gatekeeper = this.#slides(facetName);
+    return { description: await gatekeeper.describe(), files: await gatekeeper.getGadgetUi() };
   }
 
   /**
@@ -885,6 +943,61 @@ export class TestHooks extends DurableObject<Env> {
   }
 
   /**
+   * Reads file `fileId` whole through a fresh Drive session, running `between` once its first
+   * chunk has arrived, and reports how many bytes had arrived then and the text read, or the error
+   * the read ended with.
+   */
+  async readDriveAcross(
+    facetName: string, binding: DriveBinding, fileId: string, between: () => Promise<void>,
+  ): Promise<{ before: number; text?: string; error?: string }> {
+    using approvalQueue = new RpcStub<ApprovalQueue>(new TestApprovalQueue());
+    using session = await this.#drive(facetName, binding).startSession(
+      approvalQueue as unknown as ApprovalQueue,
+    ) as GoogleDriveSession & Disposable;
+    let reader = (await session.readFile(fileId)).content.getReader();
+    let chunks: Uint8Array[] = [];
+    let first = await reader.read();
+    if (!first.done) chunks.push(first.value);
+    let before = chunks[0]?.byteLength ?? 0;
+    await between();
+    try {
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) chunks.push(chunk.value);
+    } catch (error) {
+      return { before, ...failure(error) };
+    }
+    return { before, text: await new Blob(chunks).text() };
+  }
+
+  /**
+   * Reads file `fileId` through a fresh Drive session, with `options`, holding the read where it
+   * first authorizes what it reads to run `between`, and reports the text read or the error the
+   * read ended with.
+   */
+  async readDriveHeld(
+    facetName: string, binding: DriveBinding, fileId: string, between: () => Promise<void>,
+    options: DriveFileReadOptions,
+  ): Promise<{ text?: string; error?: string }> {
+    let queue = new TestApprovalQueue();
+    let { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+    let { promise: released, resolve: release } = Promise.withResolvers<void>();
+    queue.holdObservation = { reach, released };
+    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
+    using session = await this.#drive(facetName, binding).startSession(
+      approvalQueue as unknown as ApprovalQueue,
+    ) as GoogleDriveSession & Disposable;
+    let reading = Promise.resolve(session.readFile(fileId, options))
+      .then(async ({ content }) => ({ text: await new Response(content).text() }), failure);
+    let held = await Promise.race([reached.then(() => true), reading.then(() => false)]);
+    if (!held) throw new Error("readFile authorized no read before settling");
+    try {
+      await between();
+    } finally {
+      release();
+    }
+    return reading;
+  }
+
+  /**
    * Installs other credentials on the test user's Google account, as a reconnect does: the account
    * answers `token` once it has answered `after` more calls with what it answers now, and
    * `undefined` restores its default at once. A gatekeeper already holding a token keeps it.
@@ -1001,40 +1114,42 @@ export class TestHooks extends DurableObject<Env> {
   #heldSubmission?: () => Promise<{ error?: string }>;
 
   /**
-   * Calls `method` of a native session opened as {@link callDriveNative} opens one, and returns
-   * once the call has reached its submission, which stays unanswered, and what the call allocated
-   * staged, until {@link releaseDriveSubmission}.
+   * Calls `method` of a fresh Drive session, or of a native session opened on it with `native`'s
+   * opener and file, and returns the ID the call allocated once it has reached its submission,
+   * which stays unanswered, and what the call allocated staged, until {@link releaseDriveSubmission}.
    */
   async holdDriveSubmission(
-    facetName: string, binding: DriveBinding, opener: NativeOpener, fileId: string,
-    method: string, args: unknown[],
-  ): Promise<void> {
+    facetName: string, binding: DriveBinding, method: string, args: unknown[],
+    native?: [NativeOpener, string],
+  ): Promise<number> {
     let queue = new TestApprovalQueue();
-    let reached = Promise.withResolvers<void>();
+    let reached = Promise.withResolvers<number>();
     let released = Promise.withResolvers<void>();
     queue.holdSubmission = { reach: reached.resolve, released: released.promise };
     let approvalQueue = new RpcStub<ApprovalQueue>(queue);
     let session = await this.#drive(facetName, binding).startSession(
       approvalQueue as unknown as ApprovalQueue,
     ) as unknown as GoogleDriveFolderSession & Disposable;
-    let native = await callOn(session, opener, [fileId]) as Disposable;
-    let calling = settle(callOn(native, method, args));
+    let opened = native && await callOn(session, native[0], [native[1]]) as Disposable;
+    let calling = settle(callOn(opened ?? session, method, args));
+    let close = () => {
+      opened?.[Symbol.dispose]();
+      session[Symbol.dispose]();
+      approvalQueue[Symbol.dispose]();
+    };
     // A call refused before it submits never reaches the hold: it fails with its own error.
     let early = await Promise.race([reached.promise.then(() => undefined), calling]);
     if (early !== undefined) {
-      native[Symbol.dispose]();
-      session[Symbol.dispose]();
-      approvalQueue[Symbol.dispose]();
+      close();
       throw new Error(`The call ended before it submitted: ${early.error ?? "no error"}`);
     }
     this.#heldSubmission = async () => {
       released.resolve();
       let outcome = await calling;
-      native[Symbol.dispose]();
-      session[Symbol.dispose]();
-      approvalQueue[Symbol.dispose]();
+      close();
       return outcome;
     };
+    return reached.promise;
   }
 
   /** Answers the submission {@link holdDriveSubmission} holds, reporting how its call ended. */
@@ -1260,6 +1375,30 @@ export class TestHooks extends DurableObject<Env> {
       outcome = { error: error instanceof Error ? error.message : String(error) };
     }
     return { ...outcome, actionId: queue.actionId, action: queue.action, observations: queue.observations };
+  }
+
+  /**
+   * What a Sheets preview reads, through one fresh session as it reads it: a sheet's pending
+   * changes, then drawings of `ranges`. Reports the titles of what the session observed.
+   */
+  async previewSheets(facetName: string, sheet: string, ranges: string[]): Promise<{
+    changes: SpreadsheetPendingChanges; drawings: SpreadsheetDrawing[]; observed: string[];
+  }> {
+    let queue = new TestApprovalQueue();
+    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
+    using session = await this.#sheets(facetName).startSession(
+      approvalQueue as unknown as ApprovalQueue,
+    ) as unknown as GoogleSpreadsheetSession & GoogleSpreadsheetRenderingReads & Disposable;
+    let changes = await session.getPendingChanges(sheet);
+    let drawings: SpreadsheetDrawing[] = [];
+    for (let range of ranges) drawings.push(await session.readDrawing(range));
+    return { changes, drawings, observed: queue.reports.map(({ title }) => title) };
+  }
+
+  /** The Sheets gatekeeper's description of its resource, and the preview it offers of it. */
+  async sheetsPreview(facetName: string): Promise<{ description: ResourceDescription; files: UiModule[] }> {
+    let gatekeeper = this.#sheets(facetName);
+    return { description: await gatekeeper.describe(), files: await gatekeeper.getGadgetUi() };
   }
 
   /** Applies a Sheets change. `entered` is called once the apply has run up to its first wait. */
