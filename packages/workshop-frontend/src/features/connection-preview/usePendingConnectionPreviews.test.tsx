@@ -59,6 +59,32 @@ it('lists each connection with changes waiting that offers a preview, once', asy
   expect(previews).toEqual([{ gatekeeperId: DOC, title: 'Notes', iconUrl: 'data:,doc' }])
 })
 
+it('lists a file a change names at once, while its folder is still being asked', async () => {
+  const server = makeOverseer()
+  const overseer = Object.assign(server.overseer, {
+    // The folder's own answer never comes.
+    getGatekeeperById: () => ({ describe: () => new Promise(() => {}), [Symbol.dispose]: () => {} }),
+  }) as RpcStub<Overseer>
+  const offersPreview = previewOffers(listVendors)
+  let previews: ConnectionPreview[] = []
+  const Probe = () => {
+    previews = usePendingConnectionPreviews(overseer, offersPreview)
+    return null
+  }
+  await view.render(<Probe />)
+  await server.resolveSubscription()
+
+  const folder = { gatekeeperId: DOC, resourceTitle: 'Folder', resourceUrl: 'https://drive.google.com/drive/folders/1' }
+  await server.resolvePendingQuery({
+    entries: [
+      entry(1, { ...folder, description: { title: 'Edit', description: '', location: { anchor: 'file', label: 'Notes' } } }),
+      entry(2, folder),
+    ],
+  })
+
+  expect(previews).toEqual([{ gatekeeperId: DOC, item: 'file', title: 'Notes', iconUrl: undefined }])
+})
+
 it('asks a connection again after a lookup that failed, and no more once it has answered', async () => {
   let asked = 0
   const overseer = {
@@ -74,9 +100,9 @@ it('asks a connection again after a lookup that failed, and no more once it has 
   } as unknown as RpcStub<Overseer>
   const offersPreview = previewOffers(listVendors)
 
-  await expect(offersPreview(overseer, DOC)).rejects.toThrow('Google is busy')
-  expect(await offersPreview(overseer, DOC)).toEqual({ iconUrl: undefined })
-  await offersPreview(overseer, DOC)
+  await expect(offersPreview(overseer, { gatekeeperId: DOC })).rejects.toThrow('Google is busy')
+  expect(await offersPreview(overseer, { gatekeeperId: DOC })).toEqual({ iconUrl: undefined })
+  await offersPreview(overseer, { gatekeeperId: DOC })
   expect(asked).toBe(2)
 })
 

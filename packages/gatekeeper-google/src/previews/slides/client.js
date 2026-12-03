@@ -1,6 +1,6 @@
 // The Google Slides preview (GooglePresentationGatekeeperImpl.getGadgetUi()): gadget-format client
-// code that runs in the gadget UI frame, whose page starts it with main(gadget), at the end of this
-// file. There `gadget` is a GooglePresentationSession rather than a gadget server.
+// code that runs in the gadget UI frame, whose page starts it with main(gadget, host), at the end of
+// this file. There `gadget` is a GooglePresentationSession rather than a gadget server.
 // The gatekeeper imports it as text through client.txt, a symlink to this file, and returns it
 // with slide.js and shapes.js, which draw one slide, and ui/chrome.js, which the previews of this
 // gatekeeper share.
@@ -11,13 +11,15 @@
 
 import {
   dataUrl, flash, fontReader, leaveOutline, lift, lineIcon, linkOriginal, loadOnRefresh, make, miss, motion, outline,
-  outlineList, page, partNavigator, press, segmented, setOutline, setStops, showError, showLoading, showPage, showStale,
-  status, SYSTEM_FONT,
+  outlineList, page, partNavigator, press, reportSpot, segmented, setOutline, setStops, showError, showLoading, showPage,
+  showStale, status, SYSTEM_FONT,
 } from './ui/chrome.js';
 import { boxOf, drawSlide, slideStyles, LINE_HEIGHT } from './slide.js';
 
 // The session main() is handed, which every read below goes through.
 let gadget;
+// Tells the host where the reader is, once main() has one to tell.
+let saySpot = () => {};
 
 // How many slides are read with the deck, the rest as they come near the view; how many are drawn
 // at most, those far from the view making room for those near it; and how many are read at once.
@@ -44,8 +46,10 @@ styleSheet.textContent = `
   #page > .ghost { max-width: 100%; }
   .empty { margin: 96px 0; text-align: center; font-size: 13px; color: var(--dim); }
   .card { margin: 0 0 30px; scroll-margin-top: ${HEAD}px; }
-  /* Room under the last slide, so that it too scrolls up to where a slide is the one being read. */
+  /* Room under the last slide, so that it too scrolls up to where a slide is the one being read:
+     under the sheet of one named by its title alone, which stays as tall as its title. */
   .card:not(.listed):last-child { min-height: 67vh; }
+  #page:has(> .card.listed:last-child) { padding-bottom: 67vh; }
   .card > header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 28px;
     margin-bottom: 8px; font-size: 12px; color: var(--dim); }
   .no { display: grid; flex: none; place-items: center; box-sizing: border-box; min-width: 22px;
@@ -732,6 +736,8 @@ function fill(card, slide) {
 
 let films = [];
 let current;
+// The slide the view is on, by its place among the rows.
+let viewed = 0;
 
 function renderFilmstrip() {
   let number = 0;
@@ -787,6 +793,8 @@ function markSlide() {
   const before = rows.slice(0, on).filter(row => row.slide).length;
   if (rows[on]?.slide) pager.show(nodes, on, before + 1, total);
   else pager.show(nodes, on, '–', total, `Deleted slide, ${before ? `after slide ${before}` : 'before slide 1'} of ${total}`);
+  viewed = on;
+  saySpot();
   // Closed, it is brought to the slide the view is on when it opens again.
   if (outline.hidden) {
     current = undefined;
@@ -1040,7 +1048,9 @@ function showStops(quiet = false) {
   });
   shown = marked;
   setStops(stops, quiet);
-  (firstFresh ?? (loaded ? undefined : stops[0]?.[0]))?.scrollIntoView({ block: 'center', behavior: motion() });
+  // On opening, the first change is what to look at, unless the reader is sent to a slide that is there.
+  const opening = !loaded && !rows.some(row => row.id === owed?.split('#')[0]);
+  (firstFresh ?? (opening ? stops[0]?.[0] : undefined))?.scrollIntoView({ block: 'center', behavior: motion() });
 }
 
 async function load() {
@@ -1101,6 +1111,9 @@ async function load() {
     showStops();
     status('');
     loaded = true;
+    if (owed !== undefined) showSpot(owed);
+    owed = undefined;
+    saySpot();
     void awaitOutlines(now, waiting);
     ready = now;
     void drawNear();
@@ -1117,10 +1130,48 @@ async function load() {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Where the reader is
+
+// The slide the view is on, in a deck of several, by its ID: its number moves with the deck. A
+// slide only a change adds is no spot yet: a host is told of none that Google does not have.
+function here() {
+  const row = loaded && rows.length > 1 ? rows[viewed] : undefined;
+  if (!row?.was) return undefined;
+  const number = rows.slice(0, viewed + 1).filter(kept => kept.slide).length;
+  return { anchor: row.id, label: row.slide ? `Slide ${number}` : `Deleted slide: ${row.title}` };
+}
+
+// The spot the host sent this to, until the deck is read.
+let owed;
+
+// Shows the slide `anchor` names. False for a slide no longer there.
+function showSpot(anchor) {
+  const card = rows.some(row => row.id === anchor) && cards.get(anchor);
+  if (!card) return false;
+  card.node.scrollIntoView({ block: 'start' });
+  markSlide();
+  return true;
+}
+
+// Sends the reader to the spot `anchor` names (GadgetHost.onNavigate()). It is one here() gave,
+// but may come from anywhere, so it only chooses what to show.
+async function goTo(anchor) {
+  if (loaded) return showSpot(anchor);
+  // Kept for the read that reaches the deck: a refresh may start one that overtakes this, and
+  // one that fails may be tried again.
+  owed = anchor;
+  await load();
+  // Not read, as when Google could not be reached: the slide may well still be there. The read
+  // that reaches the deck has gone there itself, and the reader may have moved on since.
+  return !loaded || rows.some(row => row.id === anchor.split('#')[0]);
+}
+
 export default {
-  main(session) {
+  async main(session, host) {
     gadget = session;
-    // Set up here, not on import: this module's own scope builds nothing. ui/chrome.js builds the
+    // Set up here, not on import: this module's own scope builds nothing, and a Drive connection's
+    // frame holds the previews of all three kinds of file and starts one. ui/chrome.js builds the
     // chrome the previews share when it is imported.
     document.head.append(slideStyles, styleSheet);
     pager = partNavigator('slide');
@@ -1132,6 +1183,7 @@ export default {
       height = innerHeight;
       watchNear();
     });
+    saySpot = reportSpot(host, here);
     addEventListener('scroll', () => requestAnimationFrame(markSlide), { passive: true });
     // The filmstrip opened or closed brings its thumbnails near the view or takes them from it.
     outline.addEventListener('outlinechange', () => {
@@ -1147,5 +1199,8 @@ export default {
     // The slides are drawn after they are laid out, which moves those under them.
     new ResizeObserver(() => markSlide()).observe(page);
     loadOnRefresh(load);
+    // The host sends this to the slide the reader left, if there is one, once the deck is read.
+    await host.onNavigate(goTo);
+    if (!generation) void load();
   },
 };

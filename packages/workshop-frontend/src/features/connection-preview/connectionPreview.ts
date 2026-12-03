@@ -4,9 +4,14 @@ import type {
 } from '@gadgets/workshop-shared/api'
 import { findResourceType } from '@gadgets/workshop-shared/gatekeeper'
 
-/** A connection whose content can be drawn beside the chat. */
+/** A connection's content, or one item of it, that can be drawn beside the chat. */
 export type ConnectionPreview = {
   gatekeeperId: WorkpieceId
+  /**
+   * The one item drawn, by its gatekeeper's name for it: a file of a folder connection. It is the
+   * anchor the connection's code is sent to, which draws that item.
+   */
+  item?: string
   title: string
   /** The icon of the connection's type of resource, when its vendor gives one. */
   iconUrl?: string
@@ -18,14 +23,26 @@ export type ListVendors = () => PromiseLike<GatekeeperVendorInfo[]>
 /** What a connection that offers a preview says of it. */
 export type PreviewOffer = Pick<ConnectionPreview, 'iconUrl'>
 
-/** The preview `offer`ed by the connection `entry` was logged on. */
+/** The item `entry` says it changes, which its connection's code draws by itself. */
+export const itemOf = (entry: ActionLogEntry) =>
+  entry.type === 'action' ? entry.description.location : undefined
+
+/** The preview `offer`ed for `entry`: of the item it changes, or else of the connection it was logged on. */
 export const previewOf = (
   gatekeeperId: WorkpieceId, entry: ActionLogEntry, offer?: PreviewOffer,
-): ConnectionPreview => ({
-  gatekeeperId,
-  title: entry.resourceTitle,
-  iconUrl: offer?.iconUrl,
-})
+): ConnectionPreview => {
+  const item = itemOf(entry)
+  return {
+    gatekeeperId,
+    item: item?.anchor,
+    title: item?.label ?? entry.resourceTitle,
+    iconUrl: offer?.iconUrl,
+  }
+}
+
+/** What tells one preview from another: its connection and, of a connection with several, its item. */
+export const previewKey = ({ gatekeeperId, item = '' }: Pick<ConnectionPreview, 'gatekeeperId' | 'item'>) =>
+  `${gatekeeperId} ${item}`
 
 /** The icon the vendor gives the connection's type of resource. */
 const typeIcon = (spec: GatekeeperCreationSpec, vendors: GatekeeperVendorInfo[]) => {
@@ -34,9 +51,9 @@ const typeIcon = (spec: GatekeeperCreationSpec, vendors: GatekeeperVendorInfo[])
   return findResourceType(types, spec.resourceTypeId, spec.typeUrlPattern)?.icon?.url
 }
 
-/** What a connection offers of a preview, if it offers one. Rejects when it could not be asked. */
+/** What is offered of a preview, if one is. Rejects when its connection could not be asked. */
 export type OffersPreview = (
-  overseer: RpcStub<Overseer>, gatekeeperId: WorkpieceId,
+  overseer: RpcStub<Overseer>, preview: Pick<ConnectionPreview, 'gatekeeperId' | 'item'>,
 ) => Promise<PreviewOffer | undefined>
 
 /**
@@ -65,7 +82,9 @@ export const previewOffers = (listVendors: ListVendors): OffersPreview => {
     }
   }
 
-  return (overseer, gatekeeperId) => {
+  return (overseer, { gatekeeperId, item }) => {
+    // An action that names an item is itself the offer of that item's preview.
+    if (item !== undefined) return Promise.resolve({})
     let offer = known.get(gatekeeperId)
     if (!offer) {
       known.set(gatekeeperId, offer = describes(overseer, gatekeeperId))
