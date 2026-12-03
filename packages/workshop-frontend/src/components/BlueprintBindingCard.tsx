@@ -12,19 +12,17 @@ export type BindingCardData = {
   annotation: BlueprintBindingAnnotation
 }
 
-export function suggestValueLabel(spec: GatekeeperCreationSpec, title?: string): string {
-  const displayTitle = title?.trim()
-  switch (spec.type) {
-    case 'gatekeeper':
-      return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this resource by default'
-    case 'aiModel':
-      return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this model by default'
-    case 'agentSpawner':
-      return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this agent setup by default'
-    case 'ambient':
-      // Ambient resources are auto-provided and excluded from blueprints, so this never renders.
-      return 'Suggest this by default'
-  }
+const suggestResourceLabel = (title: string): string => {
+  const displayTitle = title.trim()
+  return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this resource by default'
+}
+
+// The model a blueprint suggests for a model or agent spawner binding, which it always does, or
+// null when there is none to name (a spawner from before its model's name was recorded).
+const suggestedModel = (spec: GatekeeperCreationSpec): string | null => {
+  if (spec.type === 'aiModel') return spec.modelName
+  if (spec.type !== 'agentSpawner') return null
+  return spec.config.modelId === null ? 'No agent' : spec.modelName ?? null
 }
 
 export function BlueprintBindingCard({
@@ -50,7 +48,11 @@ export function BlueprintBindingCard({
   const headerClass = flat
     ? 'flex items-start gap-3'
     : 'flex items-start gap-3 px-3 pt-3'
-  const descriptionWrapperClass = flat ? '' : 'px-3 pt-2'
+  // Only a resource is the publisher's to withhold: a blueprint always suggests its models, so
+  // the card says which model rather than offering a choice.
+  const model = suggestedModel(creationSpec)
+  const hasFooter = creationSpec.type === 'gatekeeper' || model !== null
+  const descriptionWrapperClass = flat ? '' : hasFooter ? 'px-3 pt-2' : 'px-3 pt-2 pb-3'
   const footerClass = flat
     ? 'flex items-center [&_label]:!text-[12px] [&_label]:!leading-4 [&_label]:!tracking-[-0.2px] [&_label]:!font-normal [&_label]:!text-kumo-subtle'
     : 'mt-2 flex items-center border-t border-kumo-line/70 px-3 py-2 [&_label]:!text-[12px] [&_label]:!leading-4 [&_label]:!tracking-[-0.2px] [&_label]:!font-normal [&_label]:!text-kumo-subtle'
@@ -88,15 +90,23 @@ export function BlueprintBindingCard({
         />
       </div>
 
-      <div className={footerClass}>
-        <Checkbox
-          label={suggestValueLabel(creationSpec, resourceTitle)}
-          checked={annotation.suggestValue ?? false}
-          onCheckedChange={(checked) =>
-            onChange({ ...annotation, suggestValue: checked === true })
-          }
-        />
-      </div>
+      {hasFooter && (
+        <div className={footerClass}>
+          {creationSpec.type === 'gatekeeper' ? (
+            <Checkbox
+              label={suggestResourceLabel(resourceTitle)}
+              checked={annotation.suggestValue ?? false}
+              onCheckedChange={(checked) =>
+                onChange({ ...annotation, suggestValue: checked === true })
+              }
+            />
+          ) : (
+            <p className="m-0 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
+              Suggested to people using this blueprint: {model}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   )
 }

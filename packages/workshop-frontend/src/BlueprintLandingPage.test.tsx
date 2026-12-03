@@ -269,6 +269,34 @@ describe('BlueprintLandingPage model configuration', () => {
     expect(Array.from(document.body.querySelectorAll('[role="option"]'), option => option.textContent))
       .toEqual(options)
   })
+
+  it('starts an agent spawner on the model its source spawner ran', async () => {
+    testState.authenticatedApi = authenticatedApi()
+    rootContainer = document.createElement('div')
+    document.body.appendChild(rootContainer)
+    root = createRoot(rootContainer)
+    const blueprint: BlueprintPublicInfo = {
+      ...BLUEPRINT,
+      metadata: {
+        ...BLUEPRINT.metadata,
+        bindings: {
+          AGENTS: {
+            type: 'agentSpawner', title: 'Responder', description: '', env: {},
+            suggestedModel: { provider: 'anthropic', modelName: MODEL.id },
+          },
+        },
+      },
+    }
+
+    await act(async () => root!.render(<BlueprintLandingPage rpcStub={publicApi(blueprint)} />))
+    await act(async () => { await Promise.resolve() })
+    expect(document.body.querySelector('main')!.textContent).toContain('Using: Model one')
+
+    await act(async () => findButton('Change')!.click())
+    const trigger = document.body.querySelector('[aria-label="Choose a model for the agent spawner"]')!
+    expect(trigger.textContent).toContain('Model one')
+    expect(findButton('Save connection')!.disabled).toBe(false)
+  })
 })
 
 type GatekeeperApiHarness = ReturnType<typeof gatekeeperApi>
