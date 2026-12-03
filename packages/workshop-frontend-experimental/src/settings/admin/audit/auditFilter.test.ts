@@ -120,12 +120,13 @@ describe('withoutUnmatchedPending', () => {
 })
 
 describe('withContentReads', () => {
-  it('drops a kind, an action and Pending requests only that no content read has', () => {
+  it('drops a kind no content read has, the action and Pending requests only', () => {
     expect(withContentReads({ owner: 'grace', kind: 'grant', method: 'requestContentAccess', pending: true }))
       .toEqual({ owner: 'grace', exposed: 'content' })
   })
 
-  it('keeps a workspace call’s kind and method', () => {
-    expect(withContentReads({ kind: 'workspace', method: 'getChat' })).toEqual({ kind: 'workspace', method: 'getChat', exposed: 'content' })
+  // listFiles is a workspace's own method, and never returns content.
+  it('keeps a workspace call’s kind, but not a workspace method', () => {
+    expect(withContentReads({ kind: 'workspace', method: 'listFiles' })).toEqual({ kind: 'workspace', exposed: 'content' })
   })
 })

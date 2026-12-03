@@ -237,6 +237,23 @@ export const AuditLog = ({ admin, userId, contentLevel, onDecided, filter, onFil
     decided.current = false
     if (document.activeElement === document.body) filterMenu.current?.querySelector<HTMLElement>('button')?.focus()
   }, [busy, listing, failed])
+
+  // Try again stays focusable while it retries, and is gone once a retry answers: focus it held
+  // goes to the log's first row, or else the filter menu, rather than drop to the page.
+  const log = useRef<HTMLDivElement>(null)
+  const retried = useRef(false)
+  const retryListing = () => {
+    if (listing) return
+    retried.current = true
+    setRetries((count) => count + 1)
+  }
+  useEffect(() => {
+    if (!retried.current || listing) return
+    retried.current = false
+    if (listingFailed || document.activeElement !== document.body) return
+    const target = log.current?.querySelector<HTMLElement>('li > button[aria-expanded]') ?? filterMenu.current?.querySelector<HTMLElement>('button')
+    target?.focus()
+  }, [listing, listingFailed])
   const pageNumber = cursors.length + 1
   const targets = [...new Set(page?.records.flatMap((record) => targetUserOf(record) ?? []))]
   // A call into a workspace, a write to one and a grant step on one name the workspace and its title.
@@ -292,10 +309,10 @@ export const AuditLog = ({ admin, userId, contentLevel, onDecided, filter, onFil
           {listingFailed && (
             <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-subtle">
               Couldn’t load which requests are pending, so none can be approved or denied here.
-              <Button variant="ghost" disabled={listing} onClick={() => setRetries((count) => count + 1)}>Try again</Button>
+              <Button variant="ghost" onClick={retryListing}>Try again</Button>
             </p>
           )}
-          <div aria-busy={busy || undefined} className={cn('transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
+          <div ref={log} aria-busy={busy || undefined} className={cn('transition-opacity motion-reduce:transition-none', busy && 'opacity-60')}>
             <SettingsCard>
               {page.records.length === 0
                 ? (
