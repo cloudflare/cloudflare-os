@@ -121,6 +121,11 @@ const CREDENTIAL_SHAPES = [
   /\bAIza[0-9A-Za-z_-]{35}\b/,
 ];
 
+/** Whether `text` matches a known credential shape (private key or prefixed access token). */
+export function looksLikeCredential(text: string): boolean {
+  return CREDENTIAL_SHAPES.some(shape => shape.test(text));
+}
+
 /** Why `text` cannot be an entry's text, if it cannot. The message never repeats the text. */
 export function memoryTextProblem(text: string): string | undefined {
   if (text.trim() === "") return "A Memory entry needs some text.";
@@ -128,7 +133,7 @@ export function memoryTextProblem(text: string): string | undefined {
     return `A Memory entry is at most ${AGENT_MEMORY_MAX_ENTRY_LENGTH} characters; this one has ` +
       `${text.length}.`;
   }
-  if (CREDENTIAL_SHAPES.some(shape => shape.test(text))) {
+  if (looksLikeCredential(text)) {
     return "This looks like a credential (a private key or an access token). Memory is loaded " +
       "into chats, so it does not keep secrets.";
   }

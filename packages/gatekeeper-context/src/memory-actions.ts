@@ -19,9 +19,9 @@ import {
 } from "@gadgets/workshop-shared/gatekeeper";
 import { VENDOR_ID } from "./context-types.js";
 import {
-  assertMemoryKey, assertMemoryText, MEMORY_FULL, MEMORY_OFF, memoryFits, memoryKeyProblem,
-  memoryTextProblem, randomMemoryKeyFor, type AccountMemory, type MemoryChange, type MemoryEntry,
-  type MemoryExpectation, type MemorySnapshot,
+  assertMemoryKey, assertMemoryText, looksLikeCredential, MEMORY_FULL, MEMORY_OFF, memoryFits,
+  memoryKeyProblem, memoryTextProblem, randomMemoryKeyFor, type AccountMemory, type MemoryChange,
+  type MemoryEntry, type MemoryExpectation, type MemorySnapshot,
 } from "./memory.js";
 
 // One entry of a queued save. What the approval card shows of Memory is kept here, so the card
@@ -331,8 +331,10 @@ export class MemorySession implements Disposable {
    * off, or if the rest do not fit.
    */
   async propose(proposals: AgentMemoryProposal[]): Promise<void> {
-    let requests = proposals.filter(({ key, text }) =>
-      memoryKeyProblem(key) === undefined && memoryTextProblem(text) === undefined);
+    let requests = proposals.filter(({ key, text, quote }) =>
+      memoryKeyProblem(key) === undefined &&
+      memoryTextProblem(text) === undefined &&
+      (quote === undefined || !looksLikeCredential(quote)));
     if (requests.length === 0) return;
     let { snapshot, plan } = await this.#plan(requests, true);
     if (plan.failure === "off") throw new Error(MEMORY_OFF);

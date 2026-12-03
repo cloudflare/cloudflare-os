@@ -582,6 +582,7 @@ describe("remember and forget", () => {
       // Dropped from a proposal by itself; the rest is still proposed.
       await gatekeeper.proposeAgentMemory(queue.stub, [
         { key: "secret", text: credentials[0]!, quote: "q" },
+        { key: "leaked-quote", text: "Lives in Lisbon", quote: `I live in Lisbon, token ${credentials[0]!}` },
         { key: "city", text: "Lives in Lisbon", quote: "I live in Lisbon" },
       ]);
       expect(fieldValues(queue.actions.splice(0)[0]!.description, "Key")).toEqual(["city"]);
