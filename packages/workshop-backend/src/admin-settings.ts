@@ -1910,7 +1910,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     let { kind, admin, method, workspace, owner, exposed, pending, since, cursor } = options;
     let requestIds: string[] | undefined;
     if (pending) {
-      requestIds = (await this.admin.listContentAccessRequests({ pending: true }))
+      // Through the method an admin lists them with, which refuses a caller no longer an admin.
+      requestIds = (await this.listContentAccessRequests({ pending: true }))
           .map(request => request.id);
       if (requestIds.length === 0) return { records: [] };
     }
