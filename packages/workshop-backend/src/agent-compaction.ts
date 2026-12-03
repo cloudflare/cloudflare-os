@@ -305,11 +305,16 @@ export function buildSummaryPrompt(
 
 /**
  * The name readFile and grep take in place of a workpiece's to read the messages a chat's
- * compactions summarized, one file per message (see CompactionCheckpoint.earlierMessagesCommit).
- * No other tool accepts it, so the files cannot be written. It is reserved as GIT_BINDING_NAME
- * is (see RESERVED_BINDING_NAMES).
+ * compactions summarized, one file per compaction (see
+ * CompactionCheckpoint.earlierMessagesCommit). No other tool accepts it, so the files cannot be
+ * written. It is reserved as GIT_BINDING_NAME is (see RESERVED_BINDING_NAMES).
  */
 export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
+
+// A line that could be taken for a record's first line in an earlier-messages file: "#"s and
+// then a digit, whatever blanks are around them. Matched loosely, as the summary's delimiter is
+// (see runAgentPass): a near miss reads as the real one.
+const RECORD_LIKE_LINE = /^(?=[^\S\n\r\u2028\u2029]*#+\s*\d)/gm;
 
 // One tool call of an earlier message: its name, each input and the stored result, a multi-line
 // value on lines of its own so that grep reports one line of it and readFile can window it. The
@@ -340,18 +345,19 @@ function formatEarlierToolCall(call: AiToolCall): string {
 }
 
 /**
- * The files a compaction keeps of the messages it summarizes: one for each record below
- * `compactedTo` that holds what someone said, named by its sequence and its speaker. Those are a
- * person's or a gadget's message, an agent step with its tool calls and the results the log
- * stores, and a call delivered to the agent. Every other record is left out: code changes, and
- * reverts, merges and a person's own edits, so the files do not say which steps still stand.
- * They hold no text that writeFile or editFile wrote. The code executeCode ran is kept, as is
- * each stored result, and either can hold a file's text. A file is rendered from its record
- * alone, so the same record always gives the same bytes.
+ * The file a compaction keeps of the messages it summarizes, or undefined if they hold nothing
+ * that was said. It holds each record below `compactedTo` that does, in order, under a line that
+ * gives the record's sequence and its speaker: a person's or a gadget's message, an agent step
+ * with its tool calls and the results the log stores, and a call delivered to the agent. Every
+ * other record is left out: code changes, and reverts, merges and a person's own edits, so the
+ * file does not say which steps still stand. It holds no text that writeFile or editFile wrote.
+ * The code executeCode ran is kept, as is each stored result, and either can hold a file's text.
+ * The file is named by the first and the last sequence it holds, and is rendered from its
+ * records alone, so the same records always give the same bytes.
  */
-export function earlierMessageFiles(
-    messages: AiChatMessage[], compactedTo: number): Map<string, string> {
-  let files = new Map<string, string>();
+export function earlierMessagesFile(
+    messages: AiChatMessage[], compactedTo: number): {path: string, text: string} | undefined {
+  let first: string | undefined, last = "", blocks: string[] = [];
   for (let message of messages) {
     if (message.sequence >= compactedTo) continue;
     let role: string, parts: string[];
@@ -369,13 +375,19 @@ export function earlierMessageFiles(
     } else {
       continue;
     }
-    // A NUL would make the file binary, which grep skips and readFile refuses to show.
-    let text = parts.filter(part => part !== "").join("\n\n").replaceAll("\0", "\\0");
-    if (text !== "") {
-      files.set(`${String(message.sequence).padStart(8, "0")}-${role}.md`, `${text}\n`);
-    }
+    // A NUL would make the file binary, which grep skips and readFile refuses to show. A line
+    // that could be taken for a record's first line is escaped: a tool result or a pasted page
+    // must not be able to pass for something the person said.
+    let text = parts.filter(part => part !== "").join("\n\n")
+        .replaceAll("\0", "\\0").replace(RECORD_LIKE_LINE, "\\");
+    if (text === "") continue;
+    let sequence = String(message.sequence).padStart(8, "0");
+    first ??= sequence;
+    last = sequence;
+    blocks.push(`## ${sequence} ${role}\n\n${text}\n`);
   }
-  return files;
+  return first === undefined ? undefined
+      : {path: `${first}-${last}.md`, text: blocks.join("\n")};
 }
 
 /**
