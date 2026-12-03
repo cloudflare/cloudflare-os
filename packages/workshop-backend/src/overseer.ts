@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, isCatalogModel, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH,
   SNAPSHOT_SHARING_ERROR_CODES,
@@ -10376,7 +10376,17 @@ class OverseerImpl implements AgentHooks {
       spec: GatekeeperCreationSpec & {type: "agentSpawner"},
       spawnerBindings: [string, BindingRecord][],
       base: {title: string, description: string},
+      suggestValue: boolean,
     }> = [];
+
+    // The model a binding suggests, if any. A model isCatalogModel() accepts is a provider's
+    // public one, suggested without asking so that installers start on the one the gadget ran.
+    // Any other ID may be private (a fine-tune's, a private deployment's), so, like a resource
+    // URL, it is suggested only if the publisher asked: never for a binding synthesized below,
+    // which has no annotation to ask with. (A blueprint published while every model suggestion
+    // was opt-in is flagged as unpublished once after this change.)
+    let suggestModel = (provider: string, modelName: string, asked: boolean) =>
+        asked || isCatalogModel(provider, modelName) ? {provider, modelName} : undefined;
 
     for (let [bindingName, edge] of edges) {
       let gk = this.storage.gatekeepers.get(edge.target);
@@ -10388,12 +10398,9 @@ class OverseerImpl implements AgentHooks {
       if (gk.creationSpec?.type === "ambient") continue;
 
       // Annotation is optional. When absent, the binding is included with an empty
-      // description and no resource suggestion. A model is suggested either way, so installers
-      // start on the one the gadget ran: it is a model name, usually a provider's public one,
-      // where a resource URL points at the publisher's own data. (A blueprint published while a
-      // model's suggestion was opt-in is flagged as unpublished once after this change.) Legacy
-      // records may carry an `included: false` flag; honor it for backwards compatibility, but
-      // the current UI no longer surfaces an exclusion control.
+      // description, no resource suggestion and no model suggestion but a public one (see
+      // suggestModel above). Legacy records may carry an `included: false` flag; honor it for
+      // backwards compatibility, but the current UI no longer surfaces an exclusion control.
       let annotation = edge.blueprintAnnotation;
       if (annotation?.included === false) continue;
 
@@ -10420,6 +10427,7 @@ class OverseerImpl implements AgentHooks {
         title: annotation?.title || defaultBlueprintBindingTitle(gk, bindingName),
         description: annotation?.description ?? "",
       };
+      let suggestValue = annotation?.suggestValue ?? false;
 
       if (spec.type === "gatekeeper") {
         bindings[bindingName] = {
@@ -10430,20 +10438,21 @@ class OverseerImpl implements AgentHooks {
           // Fall back to resourceUrl for gatekeepers created before typeUrlPattern was stored.
           typeUrlPattern: spec.typeUrlPattern || spec.resourceUrl!,
           resourceTypeId: spec.resourceTypeId,
-          ...(annotation?.suggestValue ? {resourceUrl: spec.resourceUrl} : {}),
+          ...(suggestValue ? {resourceUrl: spec.resourceUrl} : {}),
         };
       } else if (spec.type === "aiModel") {
+        let suggestedModel = suggestModel(spec.provider, spec.modelName, suggestValue);
         bindings[bindingName] = {
           ...base,
           type: "aiModel",
-          suggestedModel: {provider: spec.provider, modelName: spec.modelName},
+          ...(suggestedModel ? {suggestedModel} : {}),
           ...(modelKind(spec.provider, spec.modelName) === "decision"
               ? {modelKind: "decision"} : {}),
         };
       } else if (spec.type === "agentSpawner") {
         // Only the spawner's permanent bindings, like the gadget's own edges above.
         let spawnerBindings = this.visibleBindings({bindings: gk.bindings ?? {}});
-        spawnerEdges.push({bindingName, spec, spawnerBindings, base});
+        spawnerEdges.push({bindingName, spec, spawnerBindings, base, suggestValue});
       }
     }
 
@@ -10452,7 +10461,7 @@ class OverseerImpl implements AgentHooks {
     // itself, one of the gadget's own bindings by name, or -- for a target bound by no edge --
     // an additional top-level binding synthesized just to feed the spawner (marked
     // `spawnerOnly`), which the user fills at instantiation time like any other binding.
-    for (let {bindingName, spec, spawnerBindings, base} of spawnerEdges) {
+    for (let {bindingName, spec, spawnerBindings, base, suggestValue} of spawnerEdges) {
       let env: Record<string, SpawnerEnvTarget> = {};
       for (let [envName, {target}] of spawnerBindings) {
         if (target === gadgetId) {
@@ -10487,6 +10496,8 @@ class OverseerImpl implements AgentHooks {
             description: "",
             spawnerOnly: true as const,
           };
+          let suggestedModel = targetSpec.type === "aiModel"
+              ? suggestModel(targetSpec.provider, targetSpec.modelName, false) : undefined;
           bindings[synthName] = targetSpec.type === "gatekeeper"
               ? {
                   ...synthBase,
@@ -10498,7 +10509,7 @@ class OverseerImpl implements AgentHooks {
               : {
                   ...synthBase,
                   type: "aiModel",
-                  suggestedModel: {provider: targetSpec.provider, modelName: targetSpec.modelName},
+                  ...(suggestedModel ? {suggestedModel} : {}),
                   ...(modelKind(targetSpec.provider, targetSpec.modelName) === "decision"
                       ? {modelKind: "decision"} : {}),
                 };
@@ -10521,7 +10532,8 @@ class OverseerImpl implements AgentHooks {
       if (spec.config.modelId === null) {
         binding.suggestedModel = null;
       } else if (spec.modelProvider && spec.modelName) {
-        binding.suggestedModel = {provider: spec.modelProvider, modelName: spec.modelName};
+        let suggestedModel = suggestModel(spec.modelProvider, spec.modelName, suggestValue);
+        if (suggestedModel) binding.suggestedModel = suggestedModel;
       }
       bindings[bindingName] = binding;
     }
