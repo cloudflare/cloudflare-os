@@ -33,6 +33,11 @@ export type ConnectedAccountRecord = {
    * UserDurableObject.setAccountAutoApproval()).
    */
   autoApprovedActionKinds?: ActionKind[];
+  /**
+   * Owned workspaces whose always-available connection saw a pending action of a tag while the
+   * rule was off or suspended, keyed by tag. Drained when the owner enables that rule.
+   */
+  pendingAutoApprovalWorkspaces?: Record<string, string[]>;
 };
 
 /**

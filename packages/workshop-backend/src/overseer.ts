@@ -2618,7 +2618,7 @@ class OverseerImpl implements AgentHooks {
             this.applyPendingAction(record, resolvedBy, autoApproved),
         id => this.#deciding.has(id),
         (accountId, tag) => retryOnDoReset(
-            () => this.ownerUserDo().accountAutoApproval(accountId, tag), this.logger));
+            () => this.ownerUserDo().accountAutoApproval(accountId, tag, this.ctx.id.toString()), this.logger));
     this.cacheWarmer = new ChatCacheWarmer(ctx.id.toString(), (chatId, resent) =>
         this.#addRequestCost(
             chatId, resent.usage, resent.aiGatewayLogId, resent.aiGatewayLogRoute, false));
@@ -13319,6 +13319,36 @@ type OverseerRestoreParams = {
   type: "spawnedAgent";
 } & SpawnedAgentRef);
 
+// A drain can decide an agent turn's last awaited action, which must resume that turn just as a
+// manual approval does.
+async function drainAutoApprovalsAndResume(
+    impl: OverseerImpl, gatekeeperId: WorkpieceId,
+    getInitiator: () => Promise<{userId: string, profile: AiChatAuthorInfo}>): Promise<void> {
+  // Snapshot every awaited action, even auto-eligible ones that didn't suspend their turn: a turn
+  // suspended on a manual action can also be waiting on them. Accepted cost: one applied here
+  // (e.g. a retried auto-apply failure) can resume a turn that never suspended.
+  let awaited = new Map<number, number>();  // action id -> chat id
+  let initiator: {userId: string, profile: AiChatAuthorInfo} | undefined;
+  // Legacy adoption scans chat history, so close the single KV cursor before adopting or awaiting.
+  let pending = [...impl.storage.actions.pendingByGatekeeper.get(gatekeeperId)];
+  for (let record of pending) {
+    if (record.type === "action" && record.caller.from === "agent" &&
+        record.description.awaitDecision) {
+      awaited.set(record.id, record.caller.chatId);
+      if (!impl.storage.activeAgents.get(record.caller.chatId)) {
+        initiator ??= await getInitiator();
+        impl.rememberDecisionInitiator(record.caller.chatId, initiator.userId, initiator.profile);
+      }
+    }
+  }
+  await impl.drainAutoApprovals(gatekeeperId);
+  // The shared apply path claims new turns; this also covers legacy rows adopted above.
+  for (let [id, chatId] of awaited) {
+    if (impl.storage.actions.get(id)?.state !== "approved") continue;
+    impl.resumeAgentAfterDecision(chatId, id);
+  }
+}
+
 export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   private impl: OverseerImpl;
 
@@ -13371,6 +13401,22 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   async getOutputsForOwnerBackfill(ownerId: string): Promise<WorkspaceOutputEntry[] | null> {
     if (this.impl.ownerId !== ownerId) return null;
     return this.impl.outputsSnapshot();
+  }
+
+  /**
+   * Drain pending auto-approvable actions on every always-available connection backed by the
+   * owner's `accountId`, called by `UserDurableObject.setAccountAutoApproval()` when the owner
+   * enables an account-wide auto-approval rule from another workspace.
+   */
+  async drainAccountAutoApprovals(ownerId: string, accountId: number): Promise<void> {
+    if (this.impl.ownerId !== ownerId || this.impl.storage.deleting.get()) return;
+    let connections = [...this.impl.storage.gatekeepers.list()].filter(({creationSpec}) =>
+        creationSpec?.type === "ambient" && creationSpec.accountId === accountId);
+    for (let {id} of connections) {
+      if ([...this.impl.storage.actions.pendingByGatekeeper.get(id)].length === 0) continue;
+      await drainAutoApprovalsAndResume(
+          this.impl, id, async () => ({userId: ownerId, profile: await this.impl.ownerUserDo().whoami()}));
+    }
   }
 
   /**
@@ -14783,32 +14829,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.ctx.waitUntil(this.#drainAutoApprovalsAndResume(action.gatekeeperId));
   }
 
-  // A drain can decide an agent turn's last awaited action, which must resume that turn just as a
-  // manual approval does.
-  async #drainAutoApprovalsAndResume(gatekeeperId: WorkpieceId): Promise<void> {
-    // Snapshot every awaited action, even auto-eligible ones that didn't suspend their turn: a turn
-    // suspended on a manual action can also be waiting on them. Accepted cost: one applied here
-    // (e.g. a retried auto-apply failure) can resume a turn that never suspended.
-    let awaited = new Map<number, number>();  // action id -> chat id
-    let profile: AiChatAuthorInfo | undefined;
-    // Legacy adoption scans chat history, so close the single KV cursor before adopting or awaiting.
-    let pending = [...this.impl.storage.actions.pendingByGatekeeper.get(gatekeeperId)];
-    for (let record of pending) {
-      if (record.type === "action" && record.caller.from === "agent" &&
-          record.description.awaitDecision) {
-        awaited.set(record.id, record.caller.chatId);
-        if (!this.impl.storage.activeAgents.get(record.caller.chatId)) {
-          profile ??= await this.#getClientProfile();
-          this.impl.rememberDecisionInitiator(record.caller.chatId, this.#clientUser.id.toString(), profile);
-        }
-      }
-    }
-    await this.impl.drainAutoApprovals(gatekeeperId);
-    // The shared apply path claims new turns; this also covers legacy rows adopted above.
-    for (let [id, chatId] of awaited) {
-      if (this.impl.storage.actions.get(id)?.state !== "approved") continue;
-      this.impl.resumeAgentAfterDecision(chatId, id);
-    }
+  #drainAutoApprovalsAndResume(gatekeeperId: WorkpieceId): Promise<void> {
+    return drainAutoApprovalsAndResume(
+        this.impl, gatekeeperId,
+        async () => ({userId: this.#clientUser.id.toString(), profile: await this.#getClientProfile()}));
   }
 
   async listHooks(): Promise<BoundHookInfo[]> {
@@ -14962,7 +14986,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let accountId = autoApprovalAccountId(this.impl.storage, gatekeeperId);
     if (accountId !== undefined) {
       this.#requireAccountRuleOwner();
-      await this.impl.ownerUserDo().setAccountAutoApproval(accountId, actionKind);
+      await this.impl.ownerUserDo().setAccountAutoApproval(
+          accountId, actionKind, this.impl.ctx.id.toString());
     } else {
       let profile = await this.#getClientProfile();
       this.impl.storage.autoApproveTags.put({

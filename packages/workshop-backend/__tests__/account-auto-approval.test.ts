@@ -153,7 +153,9 @@ describe("a rule for an always-available connection", () => {
     let padded = { ...SAVE_KIND, more: "not part of a kind" };
     await first.visit((_, client) => client.setAutoApprovedActionKind(CONNECTION, padded));
 
-    // Submitting is what applies them: nothing else here asks for a drain.
+    // Enabling the owner's rule drains the pending save in the other workspace right away,
+    // without needing a second submit there.
+    await vi.waitFor(async () => expect(await second.states()).toEqual(["approved"]));
     await second.submit(SAVE);
     await vi.waitFor(async () => expect(await second.states()).toEqual(["approved", "approved"]));
     await second.visit(async (impl, client) => {

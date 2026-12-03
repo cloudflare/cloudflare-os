@@ -2728,11 +2728,46 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * workspace the user owns (see ConnectedAccountRecord.autoApprovedActionKinds). The Overseer
    * calls this for its owner only, for an always-available connection.
    */
-  async setAccountAutoApproval(accountId: number, actionKind: ActionKind): Promise<void> {
+  async setAccountAutoApproval(
+      accountId: number, actionKind: ActionKind, excludeWorkspaceId?: string): Promise<void> {
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
     let others = (record.autoApprovedActionKinds ?? []).filter(kind => kind.tag !== actionKind.tag);
-    this.storage.connectedAccounts.put({...record, autoApprovedActionKinds: [...others, actionKind]});
+    let pending = record.pendingAutoApprovalWorkspaces?.[actionKind.tag] ?? [];
+    let restPending: Record<string, string[]> | undefined;
+    if (record.pendingAutoApprovalWorkspaces) {
+      let {[actionKind.tag]: _, ...remaining} = record.pendingAutoApprovalWorkspaces;
+      if (Object.keys(remaining).length > 0) restPending = remaining;
+    }
+    let {pendingAutoApprovalWorkspaces: _old, ...base} = record;
+    this.storage.connectedAccounts.put({
+      ...base,
+      autoApprovedActionKinds: [...others, actionKind],
+      ...(restPending ? {pendingAutoApprovalWorkspaces: restPending} : {}),
+    });
+    let targets = pending.filter(id => {
+      if (id === excludeWorkspaceId) return false;
+      let workspace = this.storage.gadgets.get(id);
+      return workspace !== undefined && !workspace.owner;
+    });
+    if (targets.length > 0) {
+      this.ctx.waitUntil(this.#drainWorkspaceAccountAutoApprovals(targets, accountId));
+    }
+  }
+
+  async #drainWorkspaceAccountAutoApprovals(workspaceIds: string[], accountId: number): Promise<void> {
+    let ownerId = this.ctx.id.toString();
+    let overseers = this.ctx.exports.OverseerDurableObject;
+    await Promise.allSettled(workspaceIds.map(async workspaceId => {
+      try {
+        await overseers.get(overseers.idFromString(workspaceId))
+            .drainAccountAutoApprovals(ownerId, accountId);
+      } catch (error) {
+        logger.warn("failed to drain account auto-approvals in workspace", {
+          event: "account.auto_approval.drain.failed", gadgetId: workspaceId, error,
+        });
+      }
+    }));
   }
 
   /** Undo setAccountAutoApproval() for the kind `tag` names. */
@@ -2751,20 +2786,43 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         (record.autoApprovedActionKinds ?? []).map(actionKind => ({accountId: record.id, actionKind})));
   }
 
+  // Record an owned workspace waiting on an unenabled rule so setAccountAutoApproval() drains it.
+  #rememberPendingAutoApprovalWorkspace(accountId: number, tag: string, workspaceId: string): void {
+    let workspace = this.storage.gadgets.get(workspaceId);
+    if (!workspace || workspace.owner) return;
+    let record = this.storage.connectedAccounts.get(accountId);
+    if (!record) return;
+    let existing = record.pendingAutoApprovalWorkspaces?.[tag] ?? [];
+    if (existing.includes(workspaceId)) return;
+    this.storage.connectedAccounts.put({
+      ...record,
+      pendingAutoApprovalWorkspaces: {
+        ...record.pendingAutoApprovalWorkspaces,
+        [tag]: [...existing, workspaceId],
+      },
+    });
+  }
+
   /**
    * This user's profile if their rule applies an action of kind `tag` on their connected account
    * with no person right now, else null: they enabled the rule, and the deployment admin has not
    * suspended such rules (`AdminConfig.accountAutoApproval`). The applied action is attributed to
    * the profile returned.
    */
-  async accountAutoApproval(accountId: number, tag: string): Promise<AiChatAuthorInfo | null> {
+  async accountAutoApproval(
+      accountId: number, tag: string, workspaceId?: string): Promise<AiChatAuthorInfo | null> {
     let enabled = () => this.storage.connectedAccounts.get(accountId)?.autoApprovedActionKinds
         ?.some(kind => kind.tag === tag) === true;
-    if (!enabled()) return null;
+    if (!enabled()) {
+      if (workspaceId !== undefined) this.#rememberPendingAutoApprovalWorkspace(accountId, tag, workspaceId);
+      return null;
+    }
     // Read from the AdminSettings object and not its KV mirror, which lags: a suspension must
     // stop an action that was queued before it. Only a user who has a rule asks.
     let config = await this.adminSettings.getByName("").committedAdminConfig();
-    return config.accountAutoApproval && enabled() ? this.storage.profile.get() : null;
+    if (config.accountAutoApproval && enabled()) return this.storage.profile.get();
+    if (workspaceId !== undefined) this.#rememberPendingAutoApprovalWorkspace(accountId, tag, workspaceId);
+    return null;
   }
 
   /**
