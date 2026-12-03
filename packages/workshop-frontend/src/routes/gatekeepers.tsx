@@ -90,6 +90,7 @@ interface ConnectorCardProps {
   onReconnect?: () => void
   reconnectBusy?: boolean
   view?: 'grid' | 'list'
+  cardRef?: (node: HTMLDivElement | null) => void
 }
 
 function ConnectorCard({
@@ -105,6 +106,7 @@ function ConnectorCard({
   onReconnect,
   reconnectBusy = false,
   view = 'grid',
+  cardRef,
 }: ConnectorCardProps) {
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.currentTarget !== event.target) return
@@ -166,6 +168,7 @@ function ConnectorCard({
   if (view === 'list') {
     return (
       <div
+        ref={cardRef}
         role="button"
         tabIndex={0}
         onClick={onClick}
@@ -202,6 +205,7 @@ function ConnectorCard({
 
   return (
     <div
+      ref={cardRef}
       role="button"
       tabIndex={0}
       onClick={onClick}
@@ -488,6 +492,7 @@ function ConnectorsPage() {
   const connectCancellation = useRef<AbortController | null>(null)
   const [canCancelReconnect, setCanCancelReconnect] = useState(false)
   const reconnectCancellation = useRef<AbortController | null>(null)
+  const accountCardRefs = useRef(new Map<number, HTMLDivElement>())
   const [disconnecting, setDisconnecting] = useState(false)
 
   const [reconnectingAccountId, setReconnectingAccountId] = useState<number | null>(null)
@@ -587,8 +592,18 @@ function ConnectorsPage() {
   }
 
   const handleCloseModal = () => {
+    const closingAccountId = modalTarget?.kind === 'manage' ? modalTarget.accountId : null
     setModalTarget(null)
     setEnsuringResourceTypeIds([])
+    if (closingAccountId !== null) {
+      // If the account moved between "Needs reconnection" and "Connected" while Manage was open,
+      // the card that opened the dialog unmounted; restore focus to its current node.
+      requestAnimationFrame(() => {
+        if (!document.activeElement || document.activeElement === document.body) {
+          accountCardRefs.current.get(closingAccountId)?.focus()
+        }
+      })
+    }
   }
 
   const handleConfirmConnect = async (resourceTypeIds?: string[]) => {
@@ -664,11 +679,14 @@ function ConnectorsPage() {
   }
 
   const handleReconnect = async (accountId: number) => {
+    reconnectCancellation.current?.abort()
     const cancellation = new AbortController()
     reconnectCancellation.current = cancellation
+    setCanCancelReconnect(false)
     setReconnectingAccountId(accountId)
     try {
       const flow = await authenticatedApi.reconnectAccount(accountId)
+      if (reconnectCancellation.current !== cancellation) return
       setCanCancelReconnect(!!nativeApp()?.authentication)
       await openConnectWindow(flow, authenticatedApi, cancellation.signal)
     } catch (err) {
@@ -676,9 +694,11 @@ function ConnectorsPage() {
       console.error('Failed to reconnect account:', err)
       toasts.add({ title: err instanceof Error ? err.message : 'Failed to reconnect account', variant: 'error' })
     } finally {
-      reconnectCancellation.current = null
-      setCanCancelReconnect(false)
-      setReconnectingAccountId(null)
+      if (reconnectCancellation.current === cancellation) {
+        reconnectCancellation.current = null
+        setCanCancelReconnect(false)
+        setReconnectingAccountId(null)
+      }
     }
   }
 
@@ -781,6 +801,10 @@ function ConnectorsPage() {
         onReconnect={() => handleReconnect(account.id)}
         reconnectBusy={reconnectingAccountId === account.id}
         view={view}
+        cardRef={(node) => {
+          if (node) accountCardRefs.current.set(account.id, node)
+          else accountCardRefs.current.delete(account.id)
+        }}
       />
     )
   }

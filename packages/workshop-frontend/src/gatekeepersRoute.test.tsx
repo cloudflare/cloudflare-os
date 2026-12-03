@@ -383,4 +383,57 @@ describe('reconnecting and expanding existing connections', () => {
     expect(reconnectBtn).toBeUndefined()
     expect(dialog.textContent).not.toContain('re-authorize')
   })
+
+  it('keeps a newer native reconnect busy and cancellable when it supersedes an earlier reconnect', async () => {
+    await renderWithAccounts()
+    // Start reconnect #1 from the expired Google card without completing it.
+    const cardReconnectBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')!
+    await act(async () => cardReconnectBtn.click())
+
+    // Open Notion's Manage dialog and start reconnect #2, which aborts #1.
+    const healthyCard = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('Notion HQ'))!
+    await act(async () => healthyCard.click())
+
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const modalReconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')!
+    await act(async () => modalReconnectBtn.click())
+
+    // Reconnect #1's finally must NOT clear #2's busy/cancel state.
+    const cancelBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Cancel reconnect')
+    expect(cancelBtn).toBeDefined()
+    const disconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Disconnect')!
+    expect(disconnectBtn.disabled).toBe(true)
+  })
+
+  it('restores keyboard focus to the account card when closing Manage after it moves to Connected', async () => {
+    const { liveSubscriber } = await renderWithAccounts()
+    const expiredCard = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('alice@work.com'))!
+    await act(async () => {
+      expiredCard.focus()
+      expiredCard.click()
+    })
+
+    // Deliver the healthy update while Manage is open, moving the card out of Needs reconnection.
+    await act(async () => {
+      liveSubscriber.add(1, { displayName: 'alice@work.com', avatar: { url: '' } }, google.description, [], true, google.id)
+    })
+
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const closeBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Close')!
+    await act(async () => {
+      closeBtn.click()
+      await new Promise((r) => requestAnimationFrame(r))
+    })
+
+    const movedCard = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('alice@work.com'))!
+    expect(document.activeElement).toBe(movedCard)
+  })
 })

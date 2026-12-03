@@ -371,8 +371,8 @@ export default function ConnectConnectorModal({
                 <>
                   {' '}
                   {granular
-                    ? <>To add permissions, enable resources above. Use <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize this connection in place without breaking existing Gadgets.</>
-                    : <>Use <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize this connection in place without breaking existing Gadgets.</>}
+                    ? <>To add permissions, enable resources above. Use <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize while keeping existing Gadget bindings; authorize with the same account and permissions to keep them working.</>
+                    : <>Use <span className="font-medium text-kumo-default">Reconnect</span> to re-authorize while keeping existing Gadget bindings; authorize with the same account and permissions to keep them working.</>}
                 </>
               )}
             </div>
