@@ -807,8 +807,9 @@ const LEAVE_YOURSELF_OUT = "Leave yourself out: you are in every conversation yo
 // even where the Workshop's stored description still lists the resource as granted.
 const GRANT_TO_START = "Ask the user to grant the Google Chat Account access again: an agent can request it " +
   `with requestConnection, vendorId "google" and resourceUrl "${GOOGLE_CHAT_RESOURCE.urlPattern}", whose ` +
-  "dialog asks the user to allow access. Once they do, this connection can start conversations too. " +
-  "Messages in conversations that already exist still send.";
+  "dialog asks the user to allow access. The dialog picks the first matching Google account, so a user " +
+  "with more than one must choose the account this connection uses there. Once they allow it, this " +
+  "connection can start conversations too. Messages in conversations that already exist still send.";
 
 const peopleNames = (people: ChatNewConversation["members"]) =>
   participantNames(people.map(person => person.name ?? person.email ?? person.id));
@@ -921,7 +922,7 @@ async function queueDirectMessage(
  */
 async function openConversation(
   api: ChatApi, store: ChatStore, actionId: number, people: string, { members, requestId }: ChatNewConversation,
-  forgetStartScopes: (refusedToken: string) => Promise<void>,
+  forgetStartScopes: (refusedToken: string) => Promise<boolean>,
 ): Promise<string> {
   const ids = members.map(member => member.id);
   const known = store.conversationWith(people);
@@ -946,9 +947,14 @@ async function openConversation(
       const scope = error.reasons.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT");
       // requestConnection's dialog offers access only to an account whose recorded grant lacks it,
       // which it may not yet, as when the user revoked the scope at Google.
-      if (scope && token !== undefined) await forgetStartScopes(token);
+      // A reconnect since installed a new grant, perhaps the very consent this would ask for.
+      const reconnected = scope && token !== undefined && !await forgetStartScopes(token);
       // The send stays pending, and a retry sets up the same conversation.
-      throw new Error(scope
+      throw new Error(reconnected
+        ? `Google Chat refused to create this conversation (${error.message}), but this account's access ` +
+          "has changed since, perhaps because the user allowed access again. Approve this message again; " +
+          "if Google still refuses it, that attempt says what to do."
+        : scope
         ? `Google Chat refused to create this conversation because this connection isn't allowed to start ` +
           `conversations (${error.message}). ${GRANT_TO_START} Then approve this message again; deny it ` +
           "only to drop it."

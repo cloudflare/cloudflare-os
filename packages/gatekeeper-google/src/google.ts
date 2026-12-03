@@ -679,15 +679,19 @@ export class UserAccount extends DurableObject<Env> {
    *
    * Only while `refusedToken` is still the account's token: a reconnect since installed a new grant,
    * perhaps the very consent this asks for. A refresh since keeps the old grant, whose next refusal
-   * corrects the record instead.
+   * corrects the record instead. Returns false when a new token had replaced `refusedToken`, so
+   * the send it refused may now go through as it is.
    */
-  async forgetChatStartScopes(refusedToken: string): Promise<void> {
+  async forgetChatStartScopes(refusedToken: string): Promise<boolean> {
     // In the credentials' lock, which every install of new ones takes.
-    await this.#credentials.run(async () => {
+    return await this.#credentials.run(async () => {
       let kv = this.ctx.storage.kv;
+      if (kv.get<GoogleAccessToken>("accessToken")?.token !== refusedToken) return false;
       let scopes = kv.get<string[]>("grantedScopes");
-      if (scopes === undefined || kv.get<GoogleAccessToken>("accessToken")?.token !== refusedToken) return;
-      kv.put<string[]>("grantedScopes", scopes.filter(scope => !CHAT_SPACE_CREATING_SCOPES.includes(scope)));
+      if (scopes !== undefined) {
+        kv.put<string[]>("grantedScopes", scopes.filter(scope => !CHAT_SPACE_CREATING_SCOPES.includes(scope)));
+      }
+      return true;
     });
   }
 

@@ -140,6 +140,11 @@ function chatBackend() {
     setupFailure: 0,
     /** Refuse setups with a 403 giving this `ErrorInfo.reason`, if any, creating nothing. */
     setupRefusal: undefined as {reason?: string} | undefined,
+    /**
+     * Hold a refused setup's body until `released`, as a slow response would: the refused token
+     * is checked against the account's before the body is read, and the scopes are forgotten after.
+     */
+    refusalBody: undefined as {reached: boolean; released: boolean} | undefined,
   };
   const storedText = (formattedText: string) => ({formattedText, text: state.renderText(formattedText)});
   /** A page of `items` no longer than asked for, nor than `state.pageSize`, as Google may return. */
@@ -198,7 +203,17 @@ function chatBackend() {
       };
       if (state.setupRefusal) {
         const {reason} = state.setupRefusal;
-        return json({error: {code: 403, status: "PERMISSION_DENIED", details: reason ? [{reason}] : []}}, 403);
+        const refusal = {error: {code: 403, status: "PERMISSION_DENIED", details: reason ? [{reason}] : []}};
+        const held = state.refusalBody;
+        if (!held) return json(refusal, 403);
+        return new Response(new ReadableStream({
+          async pull(controller) {
+            held.reached = true;
+            while (!held.released) await new Promise(resolve => setTimeout(resolve, 5));
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(refusal)));
+            controller.close();
+          },
+        }), {status: 403, headers: {"Content-Type": "application/json"}});
       }
       // A replayed request returns the conversation the first one created.
       if (!state.setups.some(setup => setup.requestId === body.requestId)) {
@@ -1980,10 +1995,38 @@ describe("Starting Google Chat conversations", () => {
     const {chat} = accountChat();
     using _account = await chat.account();
     await chat.setToken("reconnected-token");
-    await chat.forgetChatStartScopes("access-token");
+    expect(await chat.forgetChatStartScopes("access-token")).toBe(false);
     expect(await chat.grantedScopes()).toEqual(chatScopesWithout());
-    await chat.forgetChatStartScopes("reconnected-token");
+    expect(await chat.forgetChatStartScopes("reconnected-token")).toBe(true);
     expect(await chat.grantedScopes()).not.toContainEqual(expect.stringMatching(/\/chat\.spaces(\.create)?$/));
+  });
+
+  // The new grant may be the consent the refusal would ask for, which the dialog then wouldn't offer.
+  it("says to approve again, not to allow access, when the account reconnected while Google refused setup", async () => {
+    const {backend, chat} = accountChat();
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
+    backend.state.setupRefusal = {reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"};
+    const held = {reached: false, released: false};
+    backend.state.refusalBody = held;
+    const refused = chat.applyAction(1);
+    refused.catch(() => {});
+    while (!held.reached) await new Promise(resolve => setTimeout(resolve, 5));
+    await chat.setToken("reconnected-token");
+    held.released = true;
+    await expect(refused).rejects.toThrow(/access has changed since.*Approve this message again/);
+    await expect(refused).rejects.not.toThrow(/requestConnection/);
+    expect(await chat.grantedScopes()).toEqual(chatScopesWithout());
+    backend.state.setupRefusal = undefined;
+    await chat.applyAction(1);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi all"]);
+  });
+
+  it("tells a user with more than one Google account to choose this connection's when allowing access", async () => {
+    const {chat} = accountChat({grantedScopes: SCOPES_BEFORE_STARTS});
+    using account = await chat.account();
+    await expect(Promise.resolve(account.sendDirectMessage([BOB.email], "hi")))
+      .rejects.toThrow(/requestConnection.*more than one must choose the account this connection uses/);
   });
 
   it("explains a new conversation a Workspace policy stops Google creating", async () => {
