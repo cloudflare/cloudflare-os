@@ -9230,15 +9230,13 @@ class OverseerImpl implements AgentHooks {
   }
 
   // AgentHooks implementation: the commit a checkpoint keeps its summarized messages in (see
-  // CompactionCheckpoint.earlierMessagesCommit). The tree is `parent`'s with `files` added, so
-  // a compaction writes only the files of the messages it summarizes. Only the checkpoint names
-  // the commit. It is no worktree's head, so nothing writes to it. The tree is flat, so each
-  // commit's root tree names every file so far, in about 25 stored bytes a file, and is one row:
-  // 2 MB at 80,000 files. Deliberately flat: every search result repeats its file's path, and
-  // the tools take paths from the tree, so a later commit can add directories with no migration.
-  async commitEarlierMessages(files: ReadonlyMap<string, string>, parent: string | undefined,
-                              author: AiChatAuthorInfo): Promise<string | undefined> {
-    if (files.size === 0) return parent;
+  // CompactionCheckpoint.earlierMessagesCommit). The tree is `parent`'s with `file` added, so a
+  // compaction writes one file and the tree has one entry for each compaction so far. Only the
+  // checkpoint names the commit. It is no worktree's head, so nothing writes to it.
+  async commitEarlierMessages({path, text}: {path: string, text: string},
+                              parent: string | undefined, author: AiChatAuthorInfo)
+      : Promise<string> {
+    let files = new Map([[path, text]]);
     let options = {
       author: commitIdentityForAuthor(author),
       message: "Store earlier chat messages",

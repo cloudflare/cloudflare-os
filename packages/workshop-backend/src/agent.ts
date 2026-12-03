@@ -41,7 +41,7 @@ import type {
 } from "./storage-schema/overseer-storage";
 import {
   buildCompactionState, buildSummaryPrompt, chatChangeStatuses, COMPACTION_SYSTEM_PROMPT,
-  EARLIER_MESSAGES_BINDING_NAME, earlierMessageFiles, estimateProjectionTokens,
+  EARLIER_MESSAGES_BINDING_NAME, earlierMessagesFile, estimateProjectionTokens,
   findCompactionBoundary, findProtectedFromSequence, foldProposedChanges, getModelTokenLimits,
   isCompactionTurn, shouldCompactChat, type CompactionProjectionMessage,
 } from "./agent-compaction";
@@ -465,12 +465,11 @@ export interface AgentHooks {
   commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint): void;
 
   /**
-   * Writes `files` as a git commit by `author` whose parent is `parent`, keeping the files
-   * `parent` holds, and returns it. With no files, returns `parent`. See
-   * CompactionCheckpoint.earlierMessagesCommit.
+   * Writes `file` in a git commit by `author` whose parent is `parent`, keeping the files
+   * `parent` holds, and returns the commit. See CompactionCheckpoint.earlierMessagesCommit.
    */
-  commitEarlierMessages(files: ReadonlyMap<string, string>, parent: string | undefined,
-                        author: AiChatAuthorInfo): Promise<string | undefined>;
+  commitEarlierMessages(file: {path: string, text: string}, parent: string | undefined,
+                        author: AiChatAuthorInfo): Promise<string>;
 
   /**
    * The gadget's current head commit (WorkpieceSummary.commitId), or undefined if it has none:
@@ -1487,7 +1486,7 @@ Search before reading when you don't know where something lives, especially in a
 // compaction request Anthropic answers without a summary costs the chat its compaction, so every
 // request to such a model stays the one sent before the files existed, until a run against
 // Anthropic shows that a changed one still compacts.
-const EARLIER_MESSAGES_NOTE = `The summarized messages are files, one per message, which grep ` +
+const EARLIER_MESSAGES_NOTE = `The summarized messages are kept in files, in order, which grep ` +
     `and readFile read with ${EARLIER_MESSAGES_BINDING_NAME} as the workpiece.`;
 
 let LIST_BLUEPRINTS_TOOL_DESCRIPTION = `
@@ -4902,8 +4901,10 @@ async function runAgentPass(
         if (!chatBindings.has(EARLIER_MESSAGES_BINDING_NAME) &&
             !claimedNames.has(EARLIER_MESSAGES_BINDING_NAME)) {
           try {
-            earlierMessages = await hooks.commitEarlierMessages(
-                earlierMessageFiles(chatMessages, compactedTo), earlierMessages, author);
+            let file = earlierMessagesFile(chatMessages, compactedTo);
+            if (file !== undefined) {
+              earlierMessages = await hooks.commitEarlierMessages(file, earlierMessages, author);
+            }
           } catch (error) {
             logger.warn("earlier messages not kept; compacting without them", {
               event: "agent.compaction.earlier.messages.failed", chatId, error,

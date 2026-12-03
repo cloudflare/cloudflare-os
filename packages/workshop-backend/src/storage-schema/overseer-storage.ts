@@ -806,8 +806,8 @@ export type CompactionCheckpoint = {
   anthropicCompactionBlock?: string;
 
   /**
-   * A git commit whose files are the messages before the boundary, one per message (see
-   * earlierMessageFiles in agent-compaction.ts). Its parent is the commit of the checkpoint
+   * A git commit whose files are the messages before the boundary, one file for each compaction
+   * (see earlierMessagesFile in agent-compaction.ts). Its parent is the commit of the checkpoint
    * before this one, whose files it keeps, so the newest checkpoint's commit holds them all. The
    * agent's readFile and grep read it under EARLIER_MESSAGES_BINDING_NAME. The files record what
    * was said and returned at the time, so a revert's refold leaves the commit as it is, results
@@ -818,8 +818,8 @@ export type CompactionCheckpoint = {
    * files outlive the checkpoint and the chat (see deleteChat), and so do those of a compaction
    * that wrote them as its chat was deleted. After a deletion no record names the commit, so the
    * files cannot be listed or searched. A build client that kept the blob id of a file the
-   * agent read (the `observedOid` of that readFile call) can still fetch that one file with
-   * readBlob().
+   * agent read (the `observedOid` of that readFile call) can still fetch that file, one
+   * compaction's messages, with readBlob().
    */
   earlierMessagesCommit?: string;
 
