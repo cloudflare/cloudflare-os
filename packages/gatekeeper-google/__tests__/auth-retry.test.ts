@@ -102,12 +102,16 @@ describe("fetchWithAuthRetry", () => {
     let minted = 0;
     await expect(fetchWithAuthRetry("https://chat.googleapis.com/v1/spaces/AAAA/messages",
       { method: "POST", body: "{}" }, async () => { events.push("token"); return `token-${++minted}`; },
-      { idempotent: true, beforeSend: async resending => {
-        events.push(`check ${resending ? "resend" : "first"}`);
+      { idempotent: true, beforeSend: async afterUncertainAttempt => {
+        events.push(`check ${afterUncertainAttempt ? "after unknown outcome" : "nothing landed"}`);
         if (events.filter(event => event.startsWith("check")).length === 3) throw new Error("Someone joined.");
       } })).rejects.toThrow("Someone joined.");
     // The 401 replay was checked with its fresh token and sent; the retry after the 429 was refused.
-    expect(events).toEqual(["token", "check first", "send", "token", "check resend", "send", "check resend"]);
+    // Only the 429 left an outcome unknown: a refused token shows nothing landed.
+    expect(events).toEqual([
+      "token", "check nothing landed", "send", "token", "check nothing landed", "send",
+      "check after unknown outcome",
+    ]);
   });
 
   // A refusal after a retried 5xx doesn't show that nothing was written; one after a 401 replay does.

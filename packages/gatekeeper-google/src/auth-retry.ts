@@ -66,10 +66,11 @@ export type FetchWithAuthRetryOptions = {
   operation?: string;
   /**
    * Runs before each attempt is sent, once its token is in hand, to check what the request depends
-   * on; `resending` is false for the first attempt. It throwing ends the request with its error,
-   * sending nothing more.
+   * on. `afterUncertainAttempt` says whether an earlier attempt had an unknown outcome (see
+   * `onUncertainRetry`): false for the first attempt, and for a replay after a refused token. It
+   * throwing ends the request with its error, sending nothing more.
    */
-  beforeSend?: (resending: boolean) => Promise<void>;
+  beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
   /**
    * Least wait before retrying a 429 that names no `Retry-After`, for a service whose quotas reset
    * on a known interval. Omitted means the usual backoff alone.
@@ -191,11 +192,14 @@ export async function fetchWithAuthRetry(
   let reloaded = false;
   let token = await untilAborted(getAccessToken(), init.signal);
   let attempt = 0;
-  let sent = false;
+  let uncertain = false;
+  const uncertainRetry = () => {
+    uncertain = true;
+    opts.onUncertainRetry?.();
+  };
 
   while (true) {
-    await opts.beforeSend?.(sent);
-    sent = true;
+    await opts.beforeSend?.(uncertain);
     // A fresh timeout signal per attempt so a retry gets the full budget, combined with any
     // caller-supplied signal.
     let signals: AbortSignal[] = [];
@@ -230,7 +234,7 @@ export async function fetchWithAuthRetry(
       // Network error or timeout: ambiguous, so retry only when the request is safe to replay,
       // and never once the caller's own signal has aborted it.
       if (replayable && idempotent && attempt < retries - 1 && !init.signal?.aborted) {
-        opts.onUncertainRetry?.();
+        uncertainRetry();
         await pause(backoffDelayMs(attempt, null), init.signal);
         attempt++;
         continue;
@@ -276,7 +280,7 @@ export async function fetchWithAuthRetry(
         delay = Math.max(delay, opts.rateLimitDelayMs);
       }
       discard(response);
-      opts.onUncertainRetry?.();
+      uncertainRetry();
       await pause(delay, init.signal);
       attempt++;
       continue;

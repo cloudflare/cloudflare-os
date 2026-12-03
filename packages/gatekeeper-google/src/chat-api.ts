@@ -728,7 +728,7 @@ export class ChatApi {
     operation: string,
     path: string,
     init?: RequestInit & {
-      idempotent?: boolean; base?: string; beforeSend?: (resending: boolean) => Promise<void>;
+      idempotent?: boolean; base?: string; beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
     },
   ): Promise<T> {
     const headers = new Headers(init?.headers);
@@ -1024,7 +1024,9 @@ export class ChatApi {
   async createMessage(
     spaceName: string,
     message: { text: string; threadName?: string; attachments?: readonly ChatAttachmentDataRef[] },
-    options: { requestId?: string; messageId?: string; beforeSend?: (resending: boolean) => Promise<void> } = {},
+    options: {
+      requestId?: string; messageId?: string; beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
+    } = {},
   ): Promise<ChatMessageInfo> {
     const spaceId = chatSpaceId(spaceName);
     const params = new URLSearchParams();
@@ -1220,7 +1222,7 @@ export class ChatApi {
   async uploadAttachment(
     spaceName: string,
     file: { filename: string; mimeType: string; content: Uint8Array },
-    options: { beforeSend?: (resending: boolean) => Promise<void> } = {},
+    options: { beforeSend?: (afterUncertainAttempt: boolean) => Promise<void> } = {},
   ): Promise<ChatAttachmentDataRef> {
     const spaceId = chatSpaceId(spaceName);
     if (!MEDIA_TYPE_RE.test(file.mimeType)) throw new Error("Invalid attachment media type.");

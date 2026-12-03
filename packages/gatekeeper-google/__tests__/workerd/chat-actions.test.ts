@@ -79,6 +79,10 @@ function chatBackend() {
     membersFailureAfterCreate: 0,
     /** Refuse a create that repeats a posted request with this status until cleared. */
     replayRefusal: 0,
+    /** Refuse the next message create's token with a 401, posting nothing. */
+    unauthorizeNextCreate: false,
+    /** Access tokens Google's token endpoint has handed out. */
+    refreshes: 0,
     /** Whose token Chat refuses the member list to, as a space restricted to managers would. */
     membersRejectedToken: undefined as string | undefined,
     /** How Chat stores submitted markup as `formattedText`, such as naming a mentioned email by user id. */
@@ -194,6 +198,9 @@ function chatBackend() {
           : {requestedResourceName, httpStatusCode: 404};
       })});
     }
+    if (url.hostname === "oauth2.googleapis.com" && url.pathname === "/token") {
+      return json({access_token: `refreshed-token-${++state.refreshes}`, expires_in: 3600, token_type: "Bearer"});
+    }
     if (state.rejectedToken && url.hostname === "chat.googleapis.com" &&
         new Headers(init.headers).get("Authorization") === `Bearer ${state.rejectedToken}`) return json({}, 403);
     const uploadTo = /^\/upload\/v1\/(spaces\/[^/]+)\/attachments:upload$/.exec(url.pathname)?.[1];
@@ -295,6 +302,10 @@ function chatBackend() {
       if (state.throttleNextCreate) {
         state.throttleNextCreate = false;
         return json({error: {status: "RESOURCE_EXHAUSTED"}}, 429);
+      }
+      if (state.unauthorizeNextCreate) {
+        state.unauthorizeNextCreate = false;
+        return json({error: {status: "UNAUTHENTICATED"}}, 401);
       }
       const body = JSON.parse(init.body as string) as typeof state.creates[number]["body"];
       const requestId = url.searchParams.get("requestId")!;
@@ -2020,6 +2031,19 @@ describe("Starting Google Chat conversations", () => {
     await chat.applyAction(1);
     expect(backend.state.uploads).toHaveLength(1);
     expect(backend.state.creates).toHaveLength(1);
+  });
+
+  it("doesn't mark a post as possibly landed when only a refused token preceded the check", async () => {
+    const {backend, chat} = accountChat({groupChat: true});
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "Release 42")).message;
+    // Google refuses the first post's token, and someone joins before it is sent again.
+    backend.state.unauthorizeNextCreate = true;
+    backend.state.joinAfterWrite = {member: joined("400"), ms: 0};
+    await expect(chat.applyAction(1)).rejects.toThrow(/no longer holds exactly the people this message is for, so this attempt posted nothing\. Deny/);
+    expect(backend.state.refreshes).toBe(1);
+    expect(backend.state.creates).toEqual([]);
+    expect(await chat.storageKeys("chat:attempted:")).toEqual([]);
   });
 
   it("doesn't resend a throttled post to a group chat someone joined meanwhile", async () => {

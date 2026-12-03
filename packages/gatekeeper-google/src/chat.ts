@@ -1974,15 +1974,15 @@ export class GoogleChatGatekeeperImpl
           // the post checks who is in the conversation once its token is in hand, just before it
           // goes out. Google has no create that holds only while the members are unchanged, so
           // someone added between the check and the request still receives it.
-          const exactAudience = recipients && (async (resending: boolean) => {
+          const exactAudience = recipients && (async (mayHavePosted: boolean) => {
             let exact: boolean;
             try {
               exact = await hasExactly(api, spaceName, recipients);
             } catch (error) {
-              // A first attempt whose check failed was never sent. A resend follows an attempt that
-              // may have posted, so its failed check must not read as Google refusing the post,
-              // which would clear the attempt mark.
-              if (!resending) {
+              // An attempt whose check failed was never sent, and unless one before it had an
+              // unknown outcome, nothing was posted. After one that did, a failed check must not
+              // read as Google refusing the post, which would clear the attempt mark.
+              if (!mayHavePosted) {
                 throw new UnsentWriteError("Couldn't check who is in this Google Chat conversation, so " +
                   `this attempt posted nothing.${retried ? " An earlier attempt may already have posted it." : ""}`,
                   { cause: error });
@@ -1992,8 +1992,8 @@ export class GoogleChatGatekeeperImpl
                 "the post again. An earlier attempt may already have posted it.", { cause: error });
             }
             if (exact) return;
-            // A first attempt it refuses was never sent.
-            if (!resending) throw new UnsentWriteError(audienceChanged(retried));
+            // An attempt it refuses was never sent.
+            if (!mayHavePosted) throw new UnsentWriteError(audienceChanged(retried));
             throw new Error(audienceChanged(true));
           });
           // Uploads go to the conversation the message is posted to. Google is expected not to show
