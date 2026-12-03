@@ -1,0 +1,93 @@
+import { useState } from 'react'
+import { ADMIN_GRANT_LIFETIME_SECONDS, type AdminContentRequest } from '@gadgets/workshop-shared/api'
+import { Button } from '@gadgets/ui'
+import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { messageOf } from '../../useAttempt'
+import type { AdminCapability } from '../AdminContext'
+
+const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+// Names that differ only by the case of ASCII letters are one admin, as the deployment's list of
+// admins matches them. The server decides: this only spares a requester an approval it refuses.
+const asciiLowerCase = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+
+type Decision = 'approve' | 'deny'
+
+/** What came of a decision, as the log says it once the decision has settled. */
+export type DecisionOutcome = { text: string; failed: boolean }
+
+export type RequestDecisionProps = {
+  admin: AdminCapability
+  request: AdminContentRequest
+  /** The signed-in admin, by canonical user id. */
+  userId: string
+  /** Whether the level in force is Content, below which an approval is refused. */
+  approvable: boolean
+  /** Called once a decision settles, whatever came of it, so that the log loads again. */
+  onDecided: (outcome: DecisionOutcome) => void
+}
+
+/**
+ * Approve and Deny for a pending request to read a workspace's content without its owner, in its
+ * audit record's details. An admin other than the requester approves, so the signed-in admin's own
+ * request offers only Withdraw, which denies it. Below Content (`approvable` false), where the
+ * server refuses an approval, only Deny is offered, so a request left from before the level was
+ * lowered can still be cleared. Ported from main's Audit tab, which said each outcome in a toast:
+ * here it goes to `onDecided`, as the row may be gone once the log loads again.
+ */
+export const RequestDecision = ({ admin, request, userId, approvable, onDecided }: RequestDecisionProps) => {
+  const notice = useConnectionNotice()
+  const [deciding, setDeciding] = useState<Decision>()
+  // Set once a decision went through: its buttons stay disabled until the reload takes them away.
+  const [decided, setDecided] = useState(false)
+  const own = asciiLowerCase(request.requestedBy) === asciiLowerCase(userId)
+  const title = request.workspaceTitle || 'Untitled'
+  const denial = own ? 'Withdraw' : 'Deny'
+
+  const decide = async (decision: Decision) => {
+    if (notice?.blocked()) return
+    setDeciding(decision)
+    let outcome: DecisionOutcome
+    try {
+      if (decision === 'approve') {
+        const approved = await admin.approveContentAccess(request.id)
+        // "failed" also covers a reply lost after the workspace may have given the grant, so this
+        // rules nothing out, and the server's error says which it was.
+        outcome = approved.state === 'failed'
+          ? { text: `Approval of ${title} not confirmed: ${approved.error ?? 'the workspace gave no grant.'}`, failed: true }
+          : { text: `Approved ${title}: admins can read its content for ${ADMIN_GRANT_LIFETIME_SECONDS / 3600} hours.`, failed: false }
+      } else {
+        await admin.denyContentAccess(request.id)
+        outcome = { text: `${own ? 'Withdrew' : 'Denied'} the request for ${title}.`, failed: false }
+      }
+      setDecided(true)
+    } catch (error) {
+      outcome = { text: `Couldn’t ${decision === 'approve' ? 'approve' : denial.toLowerCase()} the request for ${title}: ${messageOf(error)}`, failed: true }
+    } finally {
+      setDeciding(undefined)
+    }
+    onDecided(outcome)
+  }
+
+  const busy = deciding !== undefined || decided
+  return (
+    <div className="flex flex-col gap-2 border-t border-kumo-line pt-3">
+      <p className="text-sm text-kumo-subtle">
+        {approvable
+          ? own ? 'Your request is waiting for another admin to approve it' : 'Waiting for an admin to approve it'
+          : 'Inspection access is below Content, so it can’t be approved. It can be denied'}
+        , until <time dateTime={request.expiresAt.toISOString()}>{TIME.format(request.expiresAt)}</time>.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        {approvable && !own && (
+          <Button variant="primary" disabled={busy} onClick={() => void decide('approve')}>
+            {deciding === 'approve' ? 'Approving…' : 'Approve'}
+          </Button>
+        )}
+        <Button disabled={busy} onClick={() => void decide('deny')}>
+          {deciding === 'deny' ? `${denial === 'Deny' ? 'Denying' : 'Withdrawing'}…` : denial}
+        </Button>
+      </div>
+    </div>
+  )
+}

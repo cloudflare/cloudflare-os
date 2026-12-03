@@ -1,9 +1,11 @@
 import {
   ADMIN_ACCESS_ERROR_CODES,
+  type AdminAccessExposure,
   type AdminAccessRecord,
   type AdminAuditKind,
   type AdminSettingChange,
   type AdminVia,
+  type AdminViewAccess,
   type AdminWorkspaceAccess,
 } from '@gadgets/workshop-shared/api'
 import type { AuditSettings } from './auditSettings'
@@ -34,6 +36,25 @@ export const KIND_NAMES: Record<AdminAuditKind, string> = {
   setting: 'Setting change',
   grant: 'Content grant',
 }
+
+/** What an admin's call can have exposed, as the filter and a record's tag say it. */
+export const EXPOSURE_NAMES: Record<AdminAccessExposure, string> = {
+  content: 'Content',
+  metadata: 'Metadata',
+}
+
+/** What the log is narrowed to by what calls exposed, as the filter and its chip say it. */
+export const EXPOSURE_FILTER_NAMES: Record<AdminAccessExposure, string> = {
+  content: 'Content reads',
+  metadata: 'Metadata only',
+}
+
+/**
+ * What a record's view was opened for, as its details say it: nothing for metadata, which a view
+ * is opened for unless content is asked for, and nothing for a record stored without the field.
+ */
+export const openedForName = (requested: AdminViewAccess | undefined) =>
+  !requested || requested === 'metadata' ? undefined : ACCESS_LEVEL_NAMES[requested]
 
 /** How an admin's calls reached the deployment. */
 export const VIA_NAMES: Record<AdminVia, string> = { api: 'API', cli: 'CLI' }
@@ -108,9 +129,14 @@ export const accessHelp = ({ chosen, effective, max }: AuditSettings['adminWorks
       'user’s account, Metadata withholds what each connected account’s gatekeeper says of it ' +
       '(its names, avatar and what it grants) and the ids of the user’s blueprints. Off refuses ' +
       'inspection, and reaches views already open within about a minute.',
+    'Content lets an admin also read what Metadata withholds of a workspace, but only under a live ' +
+      'grant: one the workspace’s owner gave, or one a second admin approved. Never without one. ' +
+      'Each such read is recorded here with the grant it ran under.',
   ]
   if (max === 'off') {
     help.push('This deployment’s ADMIN_WORKSPACE_ACCESS_MAX allows no inspection (a value that is not a level counts as off).')
+  } else if (max !== 'content') {
+    help.push('Content cannot be chosen here: only this deployment’s ADMIN_WORKSPACE_ACCESS_MAX can allow it.')
   }
   if (chosen !== effective) {
     help.push(
