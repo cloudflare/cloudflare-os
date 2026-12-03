@@ -839,6 +839,8 @@ describe("AdminApiImpl content access requests", () => {
     for (let call of [
       () => api.requestContentAccess(workspaceId(), REASON),
       () => api.listContentAccessRequests(),
+      // The live queue, which Pending requests only reads.
+      () => api.listAdminAudit({ pending: true }),
       () => api.getContentAccessRequest(REQUEST_ID),
       () => api.approveContentAccess(REQUEST_ID),
       () => api.denyContentAccess(REQUEST_ID),
