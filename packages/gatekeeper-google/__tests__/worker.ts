@@ -9,9 +9,10 @@ import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import type { GoogleAccessToken } from "../src/google-api";
 import type { DriveBindingScope } from "../src/drive-session";
 import type {
-  Cursor, DocSuggestion, DriveAccess, DriveComment, DriveCommentReply, DriveEntry, DriveScope,
-  GoogleDriveFolderSession, GoogleDriveSession,
+  Cursor, DocSuggestion, DriveAccess, DriveComment, DriveCommentReply, DriveEntry,
+  DriveFileBytes, DriveScope, GoogleDriveFolderSession, GoogleDriveSession,
 } from "../src/drive-types";
+import type { DriveFileReadOptions } from "../src/drive-read-types";
 import { WRITE_ATTEMPT_PREFIX, type WriteAttempt } from "../src/drive-writes";
 import type { DriveAccessLevel } from "../src/resources";
 import { DocStore, runId, type DocCopyHead } from "../src/docs-store";
@@ -205,11 +206,12 @@ function callOn(target: object, method: string, args: unknown[]): unknown {
 /** What one Drive session call returned or threw, and what it queued and observed. */
 type DriveCall = {
   /**
-   * A write's pending item, every page a comment listing yielded, a file's access or one way of
-   * it, an entry, or the binding's scope. A write that returns nothing leaves it `undefined`.
+   * A write's pending item, every page a comment listing or a file listing yielded, a file's
+   * access or one way of it, an entry, a file read with its bytes as text, or the binding's scope.
+   * A write that returns nothing leaves it `undefined`.
    */
-  value?: DriveComment | DriveCommentReply | DriveComment[][] | DriveScope | DriveAccess |
-    DriveAccess[] | DriveEntry;
+  value?: DriveComment | DriveCommentReply | DriveComment[][] | DriveEntry[][] | DriveScope |
+    DriveAccess | DriveAccess[] | DriveEntry | DriveFileRead;
   error?: string;
   actionId?: number;
   action?: ActionDescription;
@@ -218,12 +220,26 @@ type DriveCall = {
   reports: { title: string; subresources?: string[] }[];
 };
 
-/** Every page a comment cursor yields, until it is exhausted. */
-async function drainComments(cursor: Cursor<DriveComment> & Disposable): Promise<DriveComment[][]> {
+/** A file read, with its bytes read out as text. */
+type DriveFileRead = Omit<DriveFileBytes, "content"> & { text: string };
+
+/** Every page a cursor yields, until it is exhausted. */
+async function drain<T>(cursor: Cursor<T> & Disposable): Promise<T[][]> {
   using owned = cursor;
-  let pages: DriveComment[][] = [];
+  let pages: T[][] = [];
   for (let page = await owned.next(); page !== null; page = await owned.next()) pages.push(page);
   return pages;
+}
+
+/** What a Drive call answered, with any cursor drained and any file read whole. */
+async function settled(method: keyof GoogleDriveFolderSession, value: unknown): Promise<DriveCall["value"]> {
+  if (method === "listComments") return drain(value as Cursor<DriveComment> & Disposable);
+  if (method === "list" || method === "search") return drain(value as Cursor<DriveEntry> & Disposable);
+  if (method === "readFile") {
+    let { content, ...read } = value as DriveFileBytes;
+    return { ...read, text: await new Response(content).text() };
+  }
+  return value as DriveCall["value"];
 }
 
 /** An error's message, so a test can assert on a failure that crossed the RPC boundary. */
@@ -240,8 +256,8 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
   readonly reports: { title: string; subresources?: string[] }[] = [];
   /** Every action submitted, in the order the calls arrived. */
   readonly submitted: SubmittedAction[] = [];
-  /** Holds the next submission open until `released`, calling `reach` once it has arrived. */
-  holdSubmission?: { reach(): void; released: Promise<void> };
+  /** Holds the next submission open until `released`, calling `reach` with its ID once it has arrived. */
+  holdSubmission?: { reach(actionId: number): void; released: Promise<void> };
   /** Whether every observation is refused, as for a document its observers cannot read. */
   refuseObservations = false;
   /** Holds the next observation open until `released`, calling `reach` once it has arrived. */
@@ -271,7 +287,7 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
     let held = this.holdSubmission;
     if (held) {
       this.holdSubmission = undefined;
-      held.reach();
+      held.reach(actionId);
       await held.released;
     }
     this.submitted.push({ actionId, title: description.title });
@@ -857,11 +873,7 @@ export class TestHooks extends DurableObject<Env> {
       }
       let call = target[method] as (...args: unknown[]) => Promise<unknown>;
       let value = await call(...args);
-      outcome = {
-        value: method === "listComments"
-          ? await drainComments(value as Parameters<typeof drainComments>[0])
-          : value as DriveCall["value"],
-      };
+      outcome = { value: await settled(method, value) };
     } catch (error) {
       outcome = failure(error);
     } finally {
@@ -871,6 +883,61 @@ export class TestHooks extends DurableObject<Env> {
       ...outcome, actionId: queue.actionId, action: queue.action, observations: queue.observations,
       reports: queue.reports,
     };
+  }
+
+  /**
+   * Reads file `fileId` whole through a fresh Drive session, running `between` once its first
+   * chunk has arrived, and reports how many bytes had arrived then and the text read, or the error
+   * the read ended with.
+   */
+  async readDriveAcross(
+    facetName: string, binding: DriveBinding, fileId: string, between: () => Promise<void>,
+  ): Promise<{ before: number; text?: string; error?: string }> {
+    using approvalQueue = new RpcStub<ApprovalQueue>(new TestApprovalQueue());
+    using session = await this.#drive(facetName, binding).startSession(
+      approvalQueue as unknown as ApprovalQueue,
+    ) as GoogleDriveSession & Disposable;
+    let reader = (await session.readFile(fileId)).content.getReader();
+    let chunks: Uint8Array[] = [];
+    let first = await reader.read();
+    if (!first.done) chunks.push(first.value);
+    let before = chunks[0]?.byteLength ?? 0;
+    await between();
+    try {
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) chunks.push(chunk.value);
+    } catch (error) {
+      return { before, ...failure(error) };
+    }
+    return { before, text: await new Blob(chunks).text() };
+  }
+
+  /**
+   * Reads file `fileId` through a fresh Drive session, with `options`, holding the read where it
+   * first authorizes what it reads to run `between`, and reports the text read or the error the
+   * read ended with.
+   */
+  async readDriveHeld(
+    facetName: string, binding: DriveBinding, fileId: string, between: () => Promise<void>,
+    options: DriveFileReadOptions,
+  ): Promise<{ text?: string; error?: string }> {
+    let queue = new TestApprovalQueue();
+    let { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+    let { promise: released, resolve: release } = Promise.withResolvers<void>();
+    queue.holdObservation = { reach, released };
+    using approvalQueue = new RpcStub<ApprovalQueue>(queue);
+    using session = await this.#drive(facetName, binding).startSession(
+      approvalQueue as unknown as ApprovalQueue,
+    ) as GoogleDriveSession & Disposable;
+    let reading = Promise.resolve(session.readFile(fileId, options))
+      .then(async ({ content }) => ({ text: await new Response(content).text() }), failure);
+    let held = await Promise.race([reached.then(() => true), reading.then(() => false)]);
+    if (!held) throw new Error("readFile authorized no read before settling");
+    try {
+      await between();
+    } finally {
+      release();
+    }
+    return reading;
   }
 
   /**
@@ -990,40 +1057,42 @@ export class TestHooks extends DurableObject<Env> {
   #heldSubmission?: () => Promise<{ error?: string }>;
 
   /**
-   * Calls `method` of a native session opened as {@link callDriveNative} opens one, and returns
-   * once the call has reached its submission, which stays unanswered, and what the call allocated
-   * staged, until {@link releaseDriveSubmission}.
+   * Calls `method` of a fresh Drive session, or of a native session opened on it with `native`'s
+   * opener and file, and returns the ID the call allocated once it has reached its submission,
+   * which stays unanswered, and what the call allocated staged, until {@link releaseDriveSubmission}.
    */
   async holdDriveSubmission(
-    facetName: string, binding: DriveBinding, opener: NativeOpener, fileId: string,
-    method: string, args: unknown[],
-  ): Promise<void> {
+    facetName: string, binding: DriveBinding, method: string, args: unknown[],
+    native?: [NativeOpener, string],
+  ): Promise<number> {
     let queue = new TestApprovalQueue();
-    let reached = Promise.withResolvers<void>();
+    let reached = Promise.withResolvers<number>();
     let released = Promise.withResolvers<void>();
     queue.holdSubmission = { reach: reached.resolve, released: released.promise };
     let approvalQueue = new RpcStub<ApprovalQueue>(queue);
     let session = await this.#drive(facetName, binding).startSession(
       approvalQueue as unknown as ApprovalQueue,
     ) as unknown as GoogleDriveFolderSession & Disposable;
-    let native = await callOn(session, opener, [fileId]) as Disposable;
-    let calling = settle(callOn(native, method, args));
+    let opened = native && await callOn(session, native[0], [native[1]]) as Disposable;
+    let calling = settle(callOn(opened ?? session, method, args));
+    let close = () => {
+      opened?.[Symbol.dispose]();
+      session[Symbol.dispose]();
+      approvalQueue[Symbol.dispose]();
+    };
     // A call refused before it submits never reaches the hold: it fails with its own error.
     let early = await Promise.race([reached.promise.then(() => undefined), calling]);
     if (early !== undefined) {
-      native[Symbol.dispose]();
-      session[Symbol.dispose]();
-      approvalQueue[Symbol.dispose]();
+      close();
       throw new Error(`The call ended before it submitted: ${early.error ?? "no error"}`);
     }
     this.#heldSubmission = async () => {
       released.resolve();
       let outcome = await calling;
-      native[Symbol.dispose]();
-      session[Symbol.dispose]();
-      approvalQueue[Symbol.dispose]();
+      close();
       return outcome;
     };
+    return reached.promise;
   }
 
   /** Answers the submission {@link holdDriveSubmission} holds, reporting how its call ended. */

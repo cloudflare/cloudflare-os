@@ -25,6 +25,7 @@ import {
 import type { AdminConfig } from "./storage-schema/admin-settings-storage.js";
 import { isDeploymentAdmin } from "./auth/config.js";
 import { createWorkshopLogger } from "./observability";
+import { canonicalJson } from "./canonical-json.js";
 
 const logger = createWorkshopLogger("workshop.admin.access");
 
@@ -277,24 +278,6 @@ export function redactAdminAuditArgs(args: Record<string, string | number | unde
   return kept;
 }
 
-// Canonical JSON: object keys sorted at every level, written out as text. Building a sorted copy
-// by assignment instead would turn a "__proto__" key into a prototype change and drop it.
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(item => item === undefined ? "null" : canonicalJson(item)).join(",")}]`;
-  }
-  if (value !== null && typeof value === "object") {
-    let entries: string[] = [];
-    for (let key of Object.keys(value).toSorted()) {
-      let item = (value as Record<string, unknown>)[key];
-      if (item === undefined) continue;
-      entries.push(`${JSON.stringify(key)}:${canonicalJson(item)}`);
-    }
-    return `{${entries.join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
 /** A value as an AdminSettingChange records it: a string as itself, anything else as JSON with
  * object keys sorted at every level; undefined for undefined. Reads own properties only and writes
  * the JSON text directly, so a "__proto__" or "constructor" key stays an ordinary entry. Never
@@ -381,11 +364,12 @@ export function withholdCommitContent(commit: CommitInfo): CommitInfo {
 }
 
 /** A copy of `entry` as an AdminWorkspaceView lists it: `description.description` emptied for an
- * action, observation or hook entry, and `description.fields` dropped; never mutates `entry`. */
+ * action, observation or hook entry, and `description.fields` dropped, with an action's
+ * `location`, which names the item those fields change; never mutates `entry`. */
 export function withholdActionContent(entry: ActionLogEntry): ActionLogEntry {
   switch (entry.type) {
     case "action": {
-      let { fields: _fields, ...description } = entry.description;
+      let { fields: _fields, location: _location, ...description } = entry.description;
       return { ...entry, description: { ...description, description: "" } };
     }
     case "observation": {

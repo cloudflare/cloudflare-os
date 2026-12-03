@@ -111,6 +111,9 @@ export type EmailContent = {
 /**
  * A regular file attachment to upload. Inline parts and Content-IDs are not supported.
  * Each file may contain at most 10 MiB (10,485,760 bytes).
+ *
+ * This connection holds at most 256 MiB of uploaded files and forwarded messages at a time, and
+ * refuses an upload past that.
  */
 export type GmailAttachmentInput = {
   /**

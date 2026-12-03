@@ -188,14 +188,18 @@ export const AdminAuditPanel = ({ admin, settings, onSettingsChanged, filter, on
   // change settles, unless focus has gone elsewhere since. The trigger, not the control focused
   // when the change began: a choice by keyboard is made from an option of the popup, which is gone
   // by then. Kumo's Select hands out no ref to its trigger, so it is found through this wrapper.
+  // The Select enables its trigger in a render of its own that follows this effect, so focus waits
+  // for that render: a browser doesn't focus a disabled button.
   const accessField = useRef<HTMLDivElement>(null)
   const refocusAccess = useRef(false)
   useEffect(() => {
     if (savingAccess || !refocusAccess.current) return
     refocusAccess.current = false
-    if (document.activeElement === document.body) {
-      accessField.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus()
-    }
+    queueMicrotask(() => {
+      if (document.activeElement === document.body) {
+        accessField.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus()
+      }
+    })
   }, [savingAccess])
 
   const reportFailure = (title: string, err: unknown) => {

@@ -132,28 +132,32 @@ describe('SandboxedResourceConfigurator sizing', () => {
     await vi.waitFor(() => expect(container!.firstElementChild).toHaveProperty('style.height', '1500px'))
     expect(iframeStyle().height).toBe('1500px')
     // Clipped to the scroll area, so the rest of the form doesn't draw over the modal's footer.
-    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px 0px 800px 0px)'))
+    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px 0px 800px)'))
   })
 
   it("lets a popup past the form's end overlap the footer only while that end is in view", async () => {
     const remote = await connectHost(undefined, { scroller: scrollArea() })
-    remote.resize(900, 600)
-    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px 0px 0px 0px)'))
+    // Without a popup, a frame past the 700px scroll area is clipped to it.
+    remote.resize(750, 750)
+    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px 0px 50px)'))
+    // The same frame with a popup past its layout, still inside the 768px window, is left whole.
+    remote.resize(750, 600)
+    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px)'))
     remote.resize(1600, 1300)
-    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px 0px 900px 0px)'))
+    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe('inset(0px 0px 900px)'))
   })
 
   it("lets a popup overlap the footer by no more than a popup's height", async () => {
     const remote = await connectHost(undefined, { scroller: scrollArea() })
     // A frame claiming far more than a popup past its layout is clipped a popup's worth past it.
     remote.resize(4000, 100)
-    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe(`inset(0px 0px ${4000 - 100 - 320}px 0px)`))
+    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe(`inset(0px 0px ${4000 - 100 - 320}px)`))
   })
 
   it('clips to the window when nothing scrolls the frame', async () => {
     const remote = await connectHost()
     remote.resize(1500, 1500)
     await vi.waitFor(() => expect(iframeStyle().height).toBe('1500px'))
-    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe(`inset(0px 0px ${1500 - window.innerHeight}px 0px)`))
+    await vi.waitFor(() => expect(iframeStyle().clipPath).toBe(`inset(0px 0px ${1500 - window.innerHeight}px)`))
   })
 })

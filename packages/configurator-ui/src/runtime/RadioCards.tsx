@@ -3,19 +3,24 @@ import { Field } from "@cloudflare/kumo/primitives/field";
 import { Radio as RadioPrimitive } from "@cloudflare/kumo/primitives/radio";
 import { RadioGroup } from "@cloudflare/kumo/primitives/radio-group";
 import type { RadioCardsProps } from "../index.ts";
+import { useFieldLabel } from "./Field.tsx";
 import { radioMark } from "./radioMark.ts";
 
 /**
- * Named by the enclosing `Field`, whose label Base UI attaches to the radio group. Base UI would
- * also give every radio that label; each `Field.Item` keeps an option named by its own text.
+ * Named after the enclosing `Field`. Base UI attaches the field's label to the compact radio group,
+ * but Kumo's `Radio.Group` renders its group as a fieldset named only by its own legend, so the
+ * cards carry the label again as a visually hidden legend. Base UI would also give every radio
+ * that label; each `Field.Item` keeps an option named by its own text.
  */
 export const RadioCards = ({ value, options, onChange, compact }: RadioCardsProps) => {
+  const fieldLabel = useFieldLabel();
   const onValueChange = (next: unknown) => {
     if (typeof next === "string") onChange(next);
   };
   if (!compact) {
     return (
       <Radio.Group appearance="card" value={value ?? null} onValueChange={onValueChange}>
+        {fieldLabel && <Radio.Legend className="sr-only">{fieldLabel}</Radio.Legend>}
         {options.map(option => (
           <Field.Item key={option.value}>
             <Radio.Item value={option.value} label={option.title} description={option.description} />

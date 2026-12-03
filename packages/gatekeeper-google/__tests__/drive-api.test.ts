@@ -4,7 +4,7 @@ import {
   DriveApiRequestError, FOLDER_MIME_TYPE, MAX_COMMENT_BYTES, SHORTCUT_MIME_TYPE, MAX_QUERY_PARENTS, MY_DRIVE_ROOT,
   buildDriveQuery, conversionError, driveWriteFailure, escapeDriveQueryLiteral, isDriveCommentId,
   isDriveFileId, isDrivePermissionId, isFileInvisible, isInsufficientScope, lacksFileContentAccess,
-  type DriveConversionSource, type DriveGivableRole,
+  type DriveConversionSource, type DriveGivableRole, COPY_TOKEN_PROPERTY,
 } from "../src/drive-api";
 
 /** Google's real error envelope for an API that is not enabled on the project. */
@@ -688,8 +688,8 @@ describe("bulk access verification", () => {
 
 /** The one mask a scope proof and an observer check read a file through. */
 const SCOPE_MASK = "id,mimeType,parents,driveId,trashed,shortcutDetails(targetId)," +
-  "capabilities(canListChildren,canComment,canShare,canAddChildren,canMoveItemWithinDrive," +
-  "canEdit)";
+  "capabilities(canListChildren,canDownload,canComment,canShare,canAddChildren," +
+  "canMoveItemWithinDrive,canRename,canCopy,canEdit,canModifyContent)";
 
 describe("folder scope nodes", () => {
   const node = (id: string, extra: Record<string, unknown> = {}) =>
@@ -698,16 +698,18 @@ describe("folder scope nodes", () => {
   it("parses ancestry facts and asks only for the fields a proof decides from", async () => {
     let calls = stubFetch([batchResponse([
       { status: 200, body: node("one", {
-        driveId: "drive-1", capabilities: { canListChildren: true },
+        name: "Plans", driveId: "drive-1",
+        capabilities: { canListChildren: true, canModifyContent: false },
       }) },
     ])]);
 
     await expect(api().getScopeNodes(["one"])).resolves.toEqual([{
-      id: "one", mimeType: FOLDER_MIME_TYPE, parents: ["p"], trashed: false,
-      driveId: "drive-1", canListChildren: true,
+      id: "one", name: "Plans", mimeType: FOLDER_MIME_TYPE, parents: ["p"], trashed: false,
+      driveId: "drive-1", canListChildren: true, canModifyContent: false,
     }]);
     expect(calls[0].body).toContain(`fields=${encodeURIComponent(SCOPE_MASK)}`);
-    expect(calls[0].body).not.toContain("name");
+    // An ancestry walk reads folders the caller never asked about, so it asks for no name.
+    expect(decodeURIComponent(calls[0].body ?? "")).not.toMatch(/[=,(]name\b/);
   });
 
   it("places nodes by Content-ID rather than positional order", async () => {
@@ -2086,10 +2088,6 @@ describe("driveWriteFailure, for a write that cannot be repeated", () => {
       new DOMException("The operation timed out.", "TimeoutError"), { repeatable: false }))
       .toBe("unknown");
   });
-
-  it("reads a 401 that survived the token refresh as posting nothing", () => {
-    expect(driveWriteFailure(new DriveApiRequestError(401), { repeatable: false })).toBe("absent");
-  });
 });
 
 describe("the comment capability on a scope node", () => {
@@ -2103,20 +2101,23 @@ describe("the comment capability on a scope node", () => {
   });
 });
 
-describe("the capabilities a scope node carries for sharing and moves", () => {
-  it("reads the capabilities a sharing or move proof decides from", async () => {
+describe("the capabilities a scope node carries for sharing, moves, renames and copies", () => {
+  it("reads the capabilities a sharing, move, rename or copy proof decides from", async () => {
     let calls = stubFetch([batchResponse([
       { status: 200, body: JSON.stringify({
         id: "folder-1", mimeType: FOLDER_MIME_TYPE, parents: ["p"], driveId: "drive-1",
         trashed: false,
         capabilities: {
           canListChildren: true, canComment: true, canShare: true, canAddChildren: true,
-          canMoveItemWithinDrive: true,
+          canMoveItemWithinDrive: true, canRename: true,
         },
       }) },
       { status: 200, body: JSON.stringify({
         id: "doc-1", parents: ["folder-1"], trashed: false,
-        capabilities: { canShare: false, canAddChildren: false, canMoveItemWithinDrive: false },
+        capabilities: {
+          canShare: false, canAddChildren: false, canMoveItemWithinDrive: false, canRename: false,
+          canCopy: true,
+        },
       }) },
       { status: 200, body: JSON.stringify({ id: "doc-2", capabilities: {} }) },
     ])]);
@@ -2125,11 +2126,11 @@ describe("the capabilities a scope node carries for sharing and moves", () => {
       {
         id: "folder-1", mimeType: FOLDER_MIME_TYPE, driveId: "drive-1", parents: ["p"],
         trashed: false, canListChildren: true, canComment: true, canShare: true,
-        canAddChildren: true, canMoveItemWithinDrive: true,
+        canAddChildren: true, canMoveItemWithinDrive: true, canRename: true,
       },
       {
         id: "doc-1", parents: ["folder-1"], trashed: false, canShare: false,
-        canAddChildren: false, canMoveItemWithinDrive: false,
+        canAddChildren: false, canMoveItemWithinDrive: false, canRename: false, canCopy: true,
       },
       // A part that carries no capability has none, which every caller reads as "cannot".
       { id: "doc-2" },
@@ -2140,7 +2141,26 @@ describe("the capabilities a scope node carries for sharing and moves", () => {
     }
   });
 
-  it.each(["canShare", "canAddChildren", "canMoveItemWithinDrive"])(
+  // A rename's target is read for its name in the batch that proves its scope; nothing else in
+  // the batch, the folders of a path among them, is.
+  it("reads the name of the one file it is asked to name, and of no other", async () => {
+    let calls = stubFetch([batchResponse([
+      { status: 200, body: JSON.stringify({ id: "folder-1", mimeType: FOLDER_MIME_TYPE, capabilities: {} }) },
+      { status: 200, body: JSON.stringify({ id: "doc-1", name: "Budget", capabilities: { canRename: true } }) },
+    ])]);
+
+    await expect(api().getScopeNodes(["folder-1", "doc-1"], { nameOf: "doc-1" })).resolves
+      .toStrictEqual([
+        { id: "folder-1", mimeType: FOLDER_MIME_TYPE },
+        { id: "doc-1", name: "Budget", canRename: true },
+      ]);
+    expect(calls[0].body).toContain(
+      `GET /drive/v3/files/folder-1?fields=${encodeURIComponent(SCOPE_MASK)}&supportsAllDrives=true`);
+    expect(calls[0].body).toContain(
+      `GET /drive/v3/files/doc-1?fields=${encodeURIComponent(`${SCOPE_MASK},name`)}&supportsAllDrives=true`);
+  });
+
+  it.each(["canShare", "canAddChildren", "canMoveItemWithinDrive", "canRename", "canCopy"])(
     "rejects a %s that is not a boolean instead of guessing", async capability => {
       stubFetch([batchResponse([
         { status: 200, body: JSON.stringify({ id: "doc-1", capabilities: { [capability]: "yes" } }) },
@@ -2809,16 +2829,376 @@ describe("swapParent", () => {
   });
 });
 
-/** Each sharing change and the move, as one call on `drive`. */
+describe("renameFile", () => {
+  it("renames a file by patching its name alone", async () => {
+    let calls = stubFetch([jsonResponse({ id: "F", name: "Budget 2027" })]);
+
+    await expect(api().renameFile("F", "Budget 2027"))
+      .resolves.toStrictEqual({ id: "F", name: "Budget 2027" });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe("PATCH");
+    expect(calls[0].url.href).toBe("https://www.googleapis.com/drive/v3/files/F" +
+      "?fields=id%2Cname&supportsAllDrives=true");
+    expect(calls[0].body).toBe(JSON.stringify({ name: "Budget 2027" }));
+    expect(calls[0].headers.get("Content-Type")).toBe("application/json");
+    expectNoAuthority(calls[0]);
+  });
+
+  it("hands back whatever name Drive holds afterwards, for the caller to judge", async () => {
+    stubFetch([jsonResponse({ id: "F", name: "Budget" })]);
+    await expect(api().renameFile("F", "Budget 2027"))
+      .resolves.toStrictEqual({ id: "F", name: "Budget" });
+  });
+
+  it.each([
+    ["for another file", { id: "G", name: "Budget 2027" }],
+    ["without the file's name", { id: "F" }],
+    ["with a name that is not a string", { id: "F", name: 7 }],
+    ["that is not an object", "F"],
+  ])("refuses an answer %s", async (_case, answer) => {
+    stubFetch([jsonResponse(answer)]);
+    let error: unknown = await api().renameFile("F", "Budget 2027")
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    // The rename was made all the same, so nothing about it reads as refused.
+    expect(driveWriteFailure(error, { repeatable: true })).toBe("unknown");
+  });
+
+  it("never sends an ID that is not a file's", async () => {
+    let calls = stubFetch([]);
+    await expect(api().renameFile("x/y", "Budget")).rejects.toThrow("Not a Google Drive file ID.");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("leaves open a rename refused for its answer's mask, which Drive makes first", async () => {
+    stubFetch([jsonResponse(
+      { error: { code: 400, errors: [{ reason: "invalidParameter" }] } }, 400)]);
+    let error: unknown = await api().renameFile("F", "Budget 2027")
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ status: 400, reason: "invalidParameter" });
+    expect(driveWriteFailure(error, { repeatable: true })).toBe("unknown");
+  });
+});
+
+describe("copyFile and findByToken", () => {
+  const COPY_URL = "https://www.googleapis.com/drive/v3/files/F/copy" +
+    "?supportsAllDrives=true&ignoreDefaultVisibility=true&fields=id%2CmimeType";
+
+  it("copies a file under the ID reserved for it, and reads a 409 as an earlier send's copy", async () => {
+    let calls = stubFetch([
+      jsonResponse({ id: "C", mimeType: "application/pdf" }),
+      new Response("{}", { status: 409 }),
+    ]);
+    let copy = { id: "C", name: "Copy of F", parents: ["T"] as [string] };
+
+    await expect(api().copyFile("F", copy)).resolves.toStrictEqual({ id: "C", mimeType: "application/pdf" });
+    await expect(api().copyFile("F", copy)).resolves.toBeUndefined();
+
+    expect(calls.map(({ method, url }) => [method, url.href])).toEqual([
+      ["POST", COPY_URL], ["POST", COPY_URL],
+    ]);
+    expect(JSON.parse(calls[0].body ?? "")).toEqual({ id: "C", name: "Copy of F", parents: ["T"] });
+  });
+
+  it("refuses an answer that names another file than the one reserved", async () => {
+    stubFetch([jsonResponse({ id: "D" })]);
+    await expect(api().copyFile("F", { id: "C", name: "x", parents: ["T"] }))
+      .rejects.toThrow("Google Drive answered a copy with another file than the one asked for");
+  });
+
+  it("sends a copy without a reserved ID once, with its type and app properties", async () => {
+    let calls = stubFetch(() => new Response("{}", { status: 503 }));
+    let copy = {
+      name: "Plan", parents: ["T"] as [string], mimeType: "application/vnd.google-apps.document",
+      // Null clears a property the copy would keep from its file.
+      appProperties: { gadgetsCopyToken: "t0k3n", gadgetsConvertedFrom: null },
+    };
+    await expect(api().copyFile("F", copy)).rejects.toMatchObject({ status: 503 });
+    expect(calls.map(({ method, url }) => [method, url.href])).toEqual([["POST", COPY_URL]]);
+    expect(JSON.parse(calls[0].body ?? "")).toEqual(copy);
+
+    // A 409 without a reserved ID is Drive's refusal like any other.
+    stubFetch([new Response("{}", { status: 409 })]);
+    await expect(api().copyFile("F", copy)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("finds a copy by its token in the folder's corpus past an empty page, in the trash too, and only the copy that carries it", async () => {
+    let calls = stubFetch([
+      jsonResponse({ files: [], nextPageToken: "p2" }),
+      jsonResponse({ files: [
+        { id: "X", appProperties: { gadgetsCopyToken: "other" } },
+        { id: "N", mimeType: "application/vnd.google-apps.document",
+          appProperties: { gadgetsCopyToken: "t0k3n" } },
+      ] }),
+      jsonResponse({ files: [] }),
+    ]);
+
+    await expect(api().findByToken(COPY_TOKEN_PROPERTY, "t0k3n", { kind: "drive", driveId: "D1" }))
+      .resolves.toStrictEqual({ id: "N", mimeType: "application/vnd.google-apps.document" });
+    await expect(api().findByToken(COPY_TOKEN_PROPERTY, "t0k3n", { kind: "user" }))
+      .resolves.toBeUndefined();
+
+    expect(calls.map(({ url }) => url.searchParams.get("pageToken"))).toEqual([null, "p2", null]);
+    let params = calls[0].url.searchParams;
+    // A copy that was made is found though it was put in the trash since.
+    expect(params.get("q")).toBe("appProperties has { key='gadgetsCopyToken' and value='t0k3n' }");
+    expect([params.get("corpora"), params.get("driveId")]).toEqual(["drive", "D1"]);
+    expect(params.get("includeItemsFromAllDrives")).toBe("true");
+    let mine = calls[2].url.searchParams;
+    expect([mine.get("corpora"), mine.get("driveId")]).toEqual(["user", null]);
+  });
+
+  /** Each search's corpus, shared drive and whether it spans every drive the account reaches. */
+  const corpora = (calls: { url: URL }[]) => calls.map(({ url }) => [
+    url.searchParams.get("corpora"), url.searchParams.get("driveId"),
+    url.searchParams.get("includeItemsFromAllDrives"),
+  ]);
+  const MADE = { id: "N", appProperties: { gadgetsCopyToken: "t0k3n" } };
+
+  // A folder can move to another shared drive, and a shared drive's folder can be shared with an
+  // account that is not the drive's member, which Drive refuses the drive's corpus.
+  it("searches every file the account has reached for a copy its folder's shared drive does not show", async () => {
+    let calls = stubFetch([jsonResponse({ files: [] }), jsonResponse({ files: [MADE] })]);
+    await expect(api().findByToken(COPY_TOKEN_PROPERTY, "t0k3n", { kind: "drive", driveId: "D1" }))
+      .resolves.toStrictEqual({ id: "N" });
+    expect(corpora(calls)).toEqual([["drive", "D1", "true"], ["user", null, "true"]]);
+
+    calls = stubFetch([
+      new Response(JSON.stringify({ error: { errors: [{ reason: "teamDriveMembershipRequired" }] } }),
+        { status: 403 }),
+      jsonResponse({ files: [MADE] }),
+    ]);
+    await expect(api().findByToken(COPY_TOKEN_PROPERTY, "t0k3n", { kind: "drive", driveId: "D1" }))
+      .resolves.toStrictEqual({ id: "N" });
+    expect(corpora(calls)).toEqual([["drive", "D1", "true"], ["user", null, "true"]]);
+
+    calls = stubFetch([jsonResponse({ files: [] }), jsonResponse({ files: [] })]);
+    await expect(api().findByToken(COPY_TOKEN_PROPERTY, "t0k3n", { kind: "drive", driveId: "D1" }))
+      .resolves.toBeUndefined();
+    expect(corpora(calls)).toEqual([["drive", "D1", "true"], ["user", null, "true"]]);
+  });
+});
+
+describe("upload", () => {
+  const SESSION = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=S";
+  const opened = () => new Response(null, { status: 200, headers: { Location: SESSION } });
+  const stream = (text: string) => new Response(text).body!;
+
+  it("makes a file under the ID reserved for it, through an upload session", async () => {
+    let calls = stubFetch([opened(), jsonResponse({ id: "U", mimeType: "text/plain" })]);
+    let create = { id: "U", name: "notes.txt", parents: ["B"] as [string], mimeType: "text/plain" };
+    await expect(api().upload(stream("hi"), "text/plain", { create }))
+      .resolves.toStrictEqual({ id: "U", mimeType: "text/plain" });
+
+    let [open, put] = calls;
+    expect(open.method).toBe("POST");
+    expect(open.url.origin + open.url.pathname).toBe("https://www.googleapis.com/upload/drive/v3/files");
+    // A domain's default visibility for uploads would share the file beyond its folder.
+    expect(Object.fromEntries(open.url.searchParams)).toMatchObject(
+      { uploadType: "resumable", supportsAllDrives: "true", ignoreDefaultVisibility: "true" });
+    expect(open.headers.get("X-Upload-Content-Type")).toBe("text/plain");
+    expect(JSON.parse(open.body ?? "")).toEqual(create);
+    expect([put.method, put.url.href, put.headers.get("Content-Range")])
+      .toEqual(["PUT", SESSION, "bytes 0-1/2"]);
+  });
+
+  it("replaces a file's content in place, sending no metadata", async () => {
+    let calls = stubFetch([opened(), jsonResponse({ id: "F" })]);
+    await expect(api().upload(stream("new"), "text/plain", { replace: "F" }))
+      .resolves.toStrictEqual({ id: "F" });
+    expect(calls[0].method).toBe("PATCH");
+    expect(calls[0].url.pathname).toBe("/upload/drive/v3/files/F");
+    expect(JSON.parse(calls[0].body ?? "")).toEqual({});
+    // The file keeps its own sharing, which no default visibility touches.
+    expect(calls[0].url.searchParams.has("ignoreDefaultVisibility")).toBe(false);
+  });
+
+  it("reads a 409 for a reserved ID as an earlier upload's file, at the open or the last chunk", async () => {
+    let create = { id: "U", name: "notes.txt", parents: ["B"] as [string] };
+    stubFetch([new Response("{}", { status: 409 })]);
+    await expect(api().upload(stream("hi"), "text/plain", { create })).resolves.toBeUndefined();
+
+    let calls = stubFetch([opened(), new Response("{}", { status: 409 }), new Response(null)]);
+    await expect(api().upload(stream("hi"), "text/plain", { create })).resolves.toBeUndefined();
+    // The session it opened is abandoned.
+    expect(calls[2]).toMatchObject({ method: "DELETE" });
+    expect(calls[2].url.href).toBe(SESSION);
+
+    // Without a reserved ID, a 409 is Drive's refusal like any other.
+    stubFetch([new Response("{}", { status: 409 })]);
+    await expect(api().upload(stream("hi"), "text/plain", { create: { name: "x", parents: ["B"] } }))
+      .rejects.toMatchObject({ status: 409 });
+  });
+
+  it("reads a 409 from the check before the last chunk as that check's refusal, not an earlier upload", async () => {
+    let create = { id: "U", name: "notes.txt", parents: ["B"] as [string] };
+    let calls = stubFetch([opened(), new Response(null)]);
+    let refused = new DriveApiRequestError(409, "conflict");
+    await expect(api().upload(stream("hi"), "text/plain", { create }, async () => { throw refused; }))
+      .rejects.toBe(refused);
+    // No byte was sent, and the session is abandoned.
+    expect(calls.map(call => call.method)).toEqual(["POST", "DELETE"]);
+  });
+
+  it("refuses an answer that names another file than the one asked for", async () => {
+    stubFetch([opened(), jsonResponse({ id: "D" }), new Response(null)]);
+    await expect(api().upload(stream("hi"), "text/plain", { replace: "F" }))
+      .rejects.toThrow("Google Drive answered an upload with another file than the one asked for");
+  });
+
+  it("runs the check before each request that can complete the file, and before no other", async () => {
+    vi.useFakeTimers();
+    const CHUNK = 8 * 1024 * 1024;
+    let steps: string[] = [];
+    let held = (bytes: number) => new Response(null, { status: 308, headers: { Range: `bytes=0-${bytes - 1}` } });
+    let answers: (() => Response)[] = [
+      opened, () => held(CHUNK),
+      // The last chunk's answer is lost, and the session says it holds only the first.
+      () => { throw new TypeError("network connection lost"); }, () => held(CHUNK),
+      () => jsonResponse({ id: "U" }),
+    ];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      steps.push(`${init.method} ${new Headers(init.headers).get("Content-Range") ?? ""}`.trim());
+      return answers.shift()!();
+    });
+    let uploaded = api().upload(new Response(new Uint8Array(CHUNK + 2)).body!, "text/plain",
+      { create: { id: "U", name: "notes.txt", parents: ["B"] } }, async () => { steps.push("checked"); });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await expect(uploaded).resolves.toStrictEqual({ id: "U" });
+    expect(steps).toEqual([
+      "POST", `PUT bytes 0-${CHUNK - 1}/*`,
+      "checked", `PUT bytes ${CHUNK}-${CHUNK + 1}/${CHUNK + 2}`,
+      `PUT bytes */${CHUNK + 2}`,
+      "checked", `PUT bytes ${CHUNK}-${CHUNK + 1}/${CHUNK + 2}`,
+    ]);
+  });
+
+  it("sends nothing more once the check refuses, abandoning the session", async () => {
+    let calls = stubFetch([opened(), new Response(null)]);
+    let refusal = new Error("no longer in scope");
+    await expect(api().upload(stream("hi"), "text/plain", { replace: "F" }, async () => { throw refusal; }))
+      .rejects.toBe(refusal);
+    expect(calls.map(({ method }) => method)).toEqual(["PATCH", "DELETE"]);
+  });
+
+  it("sends an empty file's content with no Content-Range, which would ask what the session holds", async () => {
+    let sent: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      let range = new Headers(init.headers).get("Content-Range");
+      sent.push(`${init.method}${range === null ? "" : ` ${range}`}`);
+      if (init.method === "POST") return opened();
+      // `bytes */0` asks what the session holds, which is nothing yet.
+      if (range !== null) return new Response(null, { status: 308 });
+      return jsonResponse({ id: "U", mimeType: "text/plain" });
+    });
+    await expect(api().upload(stream(""), "text/plain", { create: { id: "U", name: "empty.txt", parents: ["B"] } }))
+      .resolves.toStrictEqual({ id: "U", mimeType: "text/plain" });
+    expect(sent).toEqual(["POST", "PUT"]);
+  });
+});
+
+describe("findNamed, getContentVersion and keepRevision", () => {
+  it("finds the live files named exactly so in a folder, in its corpus, whatever Drive's search matched", async () => {
+    let calls = stubFetch([jsonResponse({ files: [
+      { id: "A", name: "notes.txt", mimeType: "text/plain" },
+      { id: "B", name: "Notes.txt", mimeType: "text/plain" },
+    ] })]);
+    expect((await api().findNamed("P", "notes.txt", { kind: "drive", driveId: "D" })).map(file => file.id))
+      .toEqual(["A"]);
+    let params = calls[0].url.searchParams;
+    expect(params.get("q")).toContain("'P' in parents");
+    expect(params.get("q")).toContain("name = 'notes.txt'");
+    // Not every drive: Drive may leave a search of all of them incomplete, which is refused.
+    expect([params.get("corpora"), params.get("driveId")]).toEqual(["drive", "D"]);
+  });
+
+  // Drive may answer a short or an empty page before a listing ends.
+  it("reads every page of the search, short and empty ones too", async () => {
+    let calls = stubFetch([
+      jsonResponse({ files: [], nextPageToken: "p2" }),
+      jsonResponse({ files: [{ id: "A", name: "notes.txt" }], nextPageToken: "p3" }),
+      jsonResponse({ files: [{ id: "B", name: "notes.txt" }] }),
+    ]);
+    expect((await api().findNamed("P", "notes.txt", { kind: "user" })).map(file => file.id)).toEqual(["A", "B"]);
+    expect(calls.map(({ url }) => url.searchParams.get("pageToken"))).toEqual([null, "p2", "p3"]);
+  });
+
+  // A shared drive's folder can be shared with an account that is not the drive's member, which
+  // Drive refuses the drive's corpus.
+  it("searches the account's own files for a folder in a shared drive it is not a member of", async () => {
+    let calls = stubFetch([
+      new Response(JSON.stringify({ error: { errors: [{ reason: "teamDriveMembershipRequired" }] } }),
+        { status: 403 }),
+      jsonResponse({ files: [{ id: "A", name: "notes.txt" }] }),
+    ]);
+    expect((await api().findNamed("P", "notes.txt", { kind: "drive", driveId: "D" })).map(file => file.id))
+      .toEqual(["A"]);
+    expect(calls.map(({ url }) => [url.searchParams.get("corpora"), url.searchParams.get("driveId")]))
+      .toEqual([["drive", "D"], ["user", null]]);
+    expect(calls[1].url.searchParams.get("q")).toContain("'P' in parents");
+  });
+
+  it("reads which version of its content a file holds, and whether the account may change it", async () => {
+    let calls = stubFetch([jsonResponse({
+      id: "F", headRevisionId: "r2", sha256Checksum: "ab", size: "3",
+      capabilities: { canEdit: true, canModifyContent: false },
+    })]);
+    await expect(api().getContentVersion("F")).resolves.toStrictEqual(
+      { id: "F", headRevisionId: "r2", sha256Checksum: "ab", size: "3", canModifyContent: false });
+    expect(calls[0].url.searchParams.get("fields")).toContain("sha256Checksum");
+  });
+
+  it("keeps a revision for good", async () => {
+    let calls = stubFetch([jsonResponse({ id: "r2" })]);
+    await api().keepRevision("F", "r2");
+    expect(calls[0].method).toBe("PATCH");
+    expect(calls[0].url.pathname).toBe("/drive/v3/files/F/revisions/r2");
+    expect(JSON.parse(calls[0].body ?? "")).toEqual({ keepForever: true });
+  });
+
+  it("sends a pin only once, leaving a failure Drive could retry to the approval that sent it", async () => {
+    let calls = stubFetch([
+      new Response(JSON.stringify({ error: { code: 503, errors: [{ reason: "backendError" }] } }),
+        { status: 503 }),
+      jsonResponse({ id: "r2" }),
+    ]);
+    await expect(api().keepRevision("F", "r2")).rejects.toMatchObject({ status: 503 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("gives up on a pin Drive does not answer, at the write deadline", async () => {
+    vi.useFakeTimers();
+    // Timed on the faked clock, as Workers' own timeout is on its real one.
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      let timer = new AbortController();
+      setTimeout(() => timer.abort(new DOMException("The operation timed out.", "TimeoutError")), ms);
+      return timer.signal;
+    });
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      let { promise, reject } = Promise.withResolvers<Response>();
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      return promise;
+    });
+    let pinned = api().keepRevision("F", "r2").catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(await Promise.race([pinned, "still waiting"])).toMatchObject({ name: "TimeoutError" });
+    expect(AbortSignal.timeout).toHaveBeenCalledWith(COMMENT_WRITE_MAX_MS / 3);
+  });
+});
+
+/** Each sharing change, the move and the rename, as one call on `drive`. */
 const REPEATABLE_WRITES = [
   ["a share", (drive: DriveApi) => drive.createPermission(
     "doc-1", { type: "anyone", role: "reader" }, { notify: false })],
   ["a role change", (drive: DriveApi) => drive.updatePermission("doc-1", "anyone", "reader")],
   ["a removal", (drive: DriveApi) => drive.deletePermission("doc-1", "anyone")],
   ["a move", (drive: DriveApi) => drive.swapParent("F", { addParent: "T", removeParent: "S" })],
+  ["a rename", (drive: DriveApi) => drive.renameFile("F", "Budget 2027")],
 ] as const;
 
-describe("how a sharing change or a move is sent", () => {
+describe("how a sharing change, a move or a rename is sent", () => {
   it.each(REPEATABLE_WRITES)(
     "sends %s once, with a timeout, whatever a 5xx or the network says", async (_what, write) => {
       let timeout = vi.spyOn(AbortSignal, "timeout");
@@ -2913,11 +3293,12 @@ describe("driveWriteFailure", () => {
     // The one 400 Google answers for a write it has made: a response mask it does not accept.
     expect(driveWriteFailure(failed(400, "invalidParameter"), { repeatable: true })).toBe("unknown");
 
-    // A repeatable write goes out under one token nothing refreshes, so its 401 says only that
-    // the token lapsed; any other write's has been tried under a refreshed token by then.
-    expect(driveWriteFailure(failed(401), { repeatable: true })).toBe("unauthorized");
-    expect(driveWriteFailure(failed(401, "authError"), { repeatable: true })).toBe("unauthorized");
-    expect(driveWriteFailure(failed(401), { repeatable: false })).toBe("absent");
+    // A write goes out under one token, and its 401 says only that the token lapsed, whether or
+    // not the write can be repeated: Google refuses the token before it acts.
+    for (let repeatable of [true, false]) {
+      expect(driveWriteFailure(failed(401), { repeatable })).toBe("unauthorized");
+      expect(driveWriteFailure(failed(401, "authError"), { repeatable })).toBe("unauthorized");
+    }
   });
 
   it.each([true, false])("answers alike whether or not the write can be repeated (%s)", repeatable => {
