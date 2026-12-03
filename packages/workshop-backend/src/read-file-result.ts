@@ -16,6 +16,13 @@ import { readFileWindow, type LineSource, type ReadFileWindow } from "./line-win
  */
 export const MAX_READ_FILE_IMAGE_EDGE = 8000;
 
+// One field of a readFile call's window, as the tool ran with it. The log keeps a call's
+// arguments as the model sent them, and pi ran the tool with a coerced copy: it drops a null,
+// which a model sends for a field it means to omit, and reads a number sent as text.
+function ranWith(sent: number | string | null | undefined): number | undefined {
+  return sent === undefined || sent === null ? undefined : Math.trunc(Number(sent));
+}
+
 /**
  * Renders a readFile result as the exact content the model sees. A stored file that begins with a
  * PNG, JPEG or WebP signature is an image: it is shown as itself (preceded by a line giving its
@@ -27,6 +34,7 @@ export const MAX_READ_FILE_IMAGE_EDGE = 8000;
 export function readFileResult(source: LineSource, window: ReadFileWindow, path: string,
                                maxChars: number, showImages = true)
     : { content: (TextContent | ImageContent)[], imageBytes?: number } {
+  window = { startLine: ranWith(window.startLine), lineCount: ranWith(window.lineCount) };
   let reader = source.kind === "blob" ? source.reader : undefined;
   let mimeType = reader &&
       imageMimeTypeOf(reader.read(0, Math.min(reader.size, CHAT_ATTACHMENT_SIGNATURE_BYTES)));
