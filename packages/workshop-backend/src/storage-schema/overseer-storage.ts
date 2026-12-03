@@ -1230,8 +1230,9 @@ export type ObserverRecord = {
 /** One gatekeeper's entry in ObserverRecord.accountChoices. */
 export type ObserverAccountChoice = {
   /**
-   * A ConnectedAccountRecord in THIS user's own User DO, or null for a connection whose verifier
-   * the Workshop mints (observerVerifierSource() is "kernel"), which has no account to choose.
+   * A ConnectedAccountRecord in THIS user's own User DO: their provider account, which the
+   * provider checks them with. Null for the admin connection, which has no provider and so no
+   * account: the Workshop checks the user itself (observerVerifierSource() is "kernel").
    */
   accountId: number | null;
   /**

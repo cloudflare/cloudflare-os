@@ -79,7 +79,7 @@ type VerifyingGatekeeper =
 
 /** The observer identity and selected account reached by one observation. */
 type ObservationRecipient = Pick<ObserverRecord, "profileId" | "observerId"> & {
-  /** Null for a connection whose verifier the Workshop mints (see ObserverLedger.verifierFor). */
+  /** Null for the admin connection, which has no provider account (see ObserverAccountChoice). */
   accountId: number | null;
 
   /** Identifies this recipient's check: a changed account choice must be checked again. */
