@@ -293,6 +293,34 @@ it("names an agent spawner's binding by its target's lowest exported alias, what
   expect(spawnerEnv).toEqual({DOCS: {type: "binding", name: "ALPHA"}});
 }));
 
+it("suggests the model of every model and agent spawner binding, unannotated, but no resource",
+    () => withPublisher(async ({inWorkspace}) => {
+  const sonnet = {provider: "anthropic", modelName: "claude-sonnet-5"};
+  const haiku = {provider: "anthropic", modelName: "claude-haiku-5"};
+  const bindings = await inWorkspace(impl => {
+    bind(impl, {DOCS: {target: 100}});
+    impl.storage.gatekeepers.put({id: 5, resourceTitle: "Sonnet", class: {} as never,
+      creationSpec: {type: "aiModel", modelId: "sonnet", ...sonnet}});
+    // A model only the spawner's agents get, which the blueprint declares spawner-only.
+    impl.storage.gatekeepers.put({id: 8, resourceTitle: "Haiku", class: {} as never,
+      creationSpec: {type: "aiModel", modelId: "haiku", ...haiku}});
+    impl.storage.gatekeepers.put({id: 6, resourceTitle: "Helper", class: {} as never,
+      creationSpec: {type: "agentSpawner", config: {displayName: "Helper", modelId: "sonnet"},
+        modelProvider: sonnet.provider, modelName: sonnet.modelName},
+      bindings: {SUMMARIZER: {target: 8}}});
+    impl.storage.gatekeepers.put({id: 7, resourceTitle: "Inbox", class: {} as never,
+      creationSpec: {type: "agentSpawner", config: {displayName: "Inbox", modelId: null}}});
+    setBindings(impl, {...(impl.storage.gadgets.get(1) as GadgetRecord).bindings,
+      LLM: {target: 5}, HELPER: {target: 6}, INBOX: {target: 7}});
+    return impl.collectBindingMetadata(1);
+  });
+  expect(bindings.DOCS).not.toHaveProperty("resourceUrl");
+  expect(bindings.LLM).toMatchObject({type: "aiModel", suggestedModel: sonnet});
+  expect(bindings.HELPER).toMatchObject({type: "agentSpawner", suggestedModel: sonnet});
+  expect(bindings.SUMMARIZER).toMatchObject({type: "aiModel", spawnerOnly: true, suggestedModel: haiku});
+  expect(bindings.INBOX).toMatchObject({type: "agentSpawner", suggestedModel: null});
+}));
+
 it("counts bindings that cannot be collected as no binding changes, and still flags the code",
     () => withPublisher(async ({user, client, inWorkspace}) => {
   const {id} = await (await client.getGadget(1)).createBlueprint("Starter", "A starter");

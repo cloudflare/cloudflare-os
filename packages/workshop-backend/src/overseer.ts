@@ -10376,7 +10376,6 @@ class OverseerImpl implements AgentHooks {
       spec: GatekeeperCreationSpec & {type: "agentSpawner"},
       spawnerBindings: [string, BindingRecord][],
       base: {title: string, description: string},
-      suggestValue: boolean,
     }> = [];
 
     for (let [bindingName, edge] of edges) {
@@ -10389,9 +10388,12 @@ class OverseerImpl implements AgentHooks {
       if (gk.creationSpec?.type === "ambient") continue;
 
       // Annotation is optional. When absent, the binding is included with an empty
-      // description and no resource suggestion. Legacy records may carry an `included:
-      // false` flag; honor it for backwards compatibility, but the current UI no longer
-      // surfaces an exclusion control.
+      // description and no resource suggestion. A model is suggested either way, so installers
+      // start on the one the gadget ran: it is a model name, usually a provider's public one,
+      // where a resource URL points at the publisher's own data. (A blueprint published while a
+      // model's suggestion was opt-in is flagged as unpublished once after this change.) Legacy
+      // records may carry an `included: false` flag; honor it for backwards compatibility, but
+      // the current UI no longer surfaces an exclusion control.
       let annotation = edge.blueprintAnnotation;
       if (annotation?.included === false) continue;
 
@@ -10418,7 +10420,6 @@ class OverseerImpl implements AgentHooks {
         title: annotation?.title || defaultBlueprintBindingTitle(gk, bindingName),
         description: annotation?.description ?? "",
       };
-      let suggestValue = annotation?.suggestValue ?? false;
 
       if (spec.type === "gatekeeper") {
         bindings[bindingName] = {
@@ -10429,22 +10430,20 @@ class OverseerImpl implements AgentHooks {
           // Fall back to resourceUrl for gatekeepers created before typeUrlPattern was stored.
           typeUrlPattern: spec.typeUrlPattern || spec.resourceUrl!,
           resourceTypeId: spec.resourceTypeId,
-          ...(suggestValue ? {resourceUrl: spec.resourceUrl} : {}),
+          ...(annotation?.suggestValue ? {resourceUrl: spec.resourceUrl} : {}),
         };
       } else if (spec.type === "aiModel") {
         bindings[bindingName] = {
           ...base,
           type: "aiModel",
-          ...(suggestValue
-            ? {suggestedModel: {provider: spec.provider, modelName: spec.modelName}}
-            : {}),
+          suggestedModel: {provider: spec.provider, modelName: spec.modelName},
           ...(modelKind(spec.provider, spec.modelName) === "decision"
               ? {modelKind: "decision"} : {}),
         };
       } else if (spec.type === "agentSpawner") {
         // Only the spawner's permanent bindings, like the gadget's own edges above.
         let spawnerBindings = this.visibleBindings({bindings: gk.bindings ?? {}});
-        spawnerEdges.push({bindingName, spec, spawnerBindings, base, suggestValue});
+        spawnerEdges.push({bindingName, spec, spawnerBindings, base});
       }
     }
 
@@ -10453,7 +10452,7 @@ class OverseerImpl implements AgentHooks {
     // itself, one of the gadget's own bindings by name, or -- for a target bound by no edge --
     // an additional top-level binding synthesized just to feed the spawner (marked
     // `spawnerOnly`), which the user fills at instantiation time like any other binding.
-    for (let {bindingName, spec, spawnerBindings, base, suggestValue} of spawnerEdges) {
+    for (let {bindingName, spec, spawnerBindings, base} of spawnerEdges) {
       let env: Record<string, SpawnerEnvTarget> = {};
       for (let [envName, {target}] of spawnerBindings) {
         if (target === gadgetId) {
@@ -10499,6 +10498,7 @@ class OverseerImpl implements AgentHooks {
               : {
                   ...synthBase,
                   type: "aiModel",
+                  suggestedModel: {provider: targetSpec.provider, modelName: targetSpec.modelName},
                   ...(modelKind(targetSpec.provider, targetSpec.modelName) === "decision"
                       ? {modelKind: "decision"} : {}),
                 };
@@ -10518,12 +10518,10 @@ class OverseerImpl implements AgentHooks {
         type: "agentSpawner",
         env,
       };
-      if (suggestValue) {
-        if (spec.config.modelId === null) {
-          binding.suggestedModel = null;
-        } else if (spec.modelProvider && spec.modelName) {
-          binding.suggestedModel = {provider: spec.modelProvider, modelName: spec.modelName};
-        }
+      if (spec.config.modelId === null) {
+        binding.suggestedModel = null;
+      } else if (spec.modelProvider && spec.modelName) {
+        binding.suggestedModel = {provider: spec.modelProvider, modelName: spec.modelName};
       }
       bindings[bindingName] = binding;
     }

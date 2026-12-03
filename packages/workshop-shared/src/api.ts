@@ -7968,7 +7968,7 @@ export type GatekeeperCreationSpec = {
 export type BlueprintBindingAnnotation = {
   title: string;           // friendly name shown to people using the blueprint
   description: string;     // explains what resource to connect (may be empty)
-  suggestValue?: boolean;  // include the specific URL/model as a suggestion
+  suggestValue?: boolean;  // include the specific resource URL as a suggestion
 };
 
 /**
@@ -8037,8 +8037,8 @@ export type BlueprintBinding = {
   type: "aiModel";
 
   /**
-   * The blueprint creator may suggest a particular model to use, or omit this to leave
-   * it up to the recipient.
+   * The model the source binding ran, which installers start on when they have it. Absent in
+   * blueprints published before every model binding carried one.
    */
   suggestedModel?: {provider: string, modelName: string};
 
@@ -8049,9 +8049,9 @@ export type BlueprintBinding = {
   type: "agentSpawner";
 
   /**
-   * The blueprint creator may suggest a particular model to use, or omit this. (The
-   * value is `null` if the suggestion is that AgentSpawnerConfig.modelId should be
-   * configured as `null`. This is different from `undefined`, which means no suggestion.)
+   * The model the source spawner ran, which installers start on when they have it: `null` if
+   * it ran none (AgentSpawnerConfig.modelId was `null`). Absent when that model is unknown,
+   * as for a blueprint published before every spawner binding carried one.
    */
   suggestedModel?: {provider: string, modelName: string} | null;
 

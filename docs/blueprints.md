@@ -37,7 +37,7 @@ Before creating a blueprint, the author can optionally add **blueprint annotatio
 
 - **Name** -- a friendly connection name shown to blueprint consumers. It defaults to the current resource title, while the binding name remains the stable key used by code.
 - **Description** -- optional helper text that tells the blueprint consumer what kind of resource to connect.
-- **Suggest value** -- optionally includes the specific resource URL or model name as a suggestion. This is useful when the blueprint author intends all instances to use the same resource, but it remains a suggestion rather than a requirement.
+- **Suggest value** -- optionally includes the specific resource URL of a gatekeeper binding as a suggestion. This is useful when the blueprint author intends all instances to use the same resource, but it remains a suggestion rather than a requirement. A model is always suggested (see below), so model and agent spawner bindings have no such option.
 
 All named bindings are included in the blueprint. Annotations are configured in the **Blueprint** modal, opened with **Publish as blueprint…** in the gadget editor header's Blueprints menu. The annotation is stored on the `GatekeeperRecord` as the `blueprintAnnotation` field.
 
@@ -47,9 +47,9 @@ Blueprints support three types of bindings, matching the three types of gatekeep
 
 1. **Gatekeeper** (`type: "gatekeeper"`) -- an external resource connection (e.g. Google Drive, a REST API). The blueprint records the gatekeeper adapter name and a `resourceTypeId` identifying the expected resource type within that vendor. An explicit ID is authoritative; a legacy record without one resolves only through an exact current URL pattern. When instantiating, the user picks a connected account and configures a matching resource. See [resource type identity](gatekeeper-resource-types.md).
 
-2. **AI Model** (`type: "aiModel"`) -- a language model binding, or a decision model binding when `modelKind: "decision"` (see `ModelKind`). The blueprint may suggest a specific provider/model. When instantiating, the user picks from their own configured models of the same kind.
+2. **AI Model** (`type: "aiModel"`) -- a language model binding, or a decision model binding when `modelKind: "decision"` (see `ModelKind`). The blueprint suggests the provider/model the source binding ran. When instantiating, the user picks from their own configured models of the same kind, starting on the suggested one when they have it.
 
-3. **Agent Spawner** (`type: "agentSpawner"`) -- an agent spawner binding. The blueprint carries over the spawner configuration (prompt types, env restrictions) from the source gadget. The user only needs to choose which model the spawner should use (or no model).
+3. **Agent Spawner** (`type: "agentSpawner"`) -- an agent spawner binding. The blueprint carries over the spawner configuration (prompt types, env restrictions) from the source gadget. It suggests the model the source spawner ran (or no model), which the user starts on when they have it and may change.
 
 ## Releases
 
