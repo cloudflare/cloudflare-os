@@ -10,7 +10,7 @@ import {
   useKumoToastManager,
 } from "@cloudflare/kumo";
 import { Brain, CaretLeft, PlusIcon, Warning } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ContextMemory } from "../../src/context-types";
 import { useContextApi } from "../bridge";
 import { MemoryEntryForm } from "./MemoryEntryForm";
@@ -34,6 +34,9 @@ export const MemoryPage = ({ onBack }: MemoryPageProps) => {
   const [adding, setAdding] = useState<{ key: string; text: string } | null>(null);
   // The key of an entry that was removed elsewhere while it was being edited here.
   const [removedElsewhere, setRemovedElsewhere] = useState<string | null>(null);
+  // Latest unsaved edit text for each row currently open for editing, so a list refresh from
+  // another row's save or removal does not silently discard an edit whose row vanished elsewhere.
+  const openEditsRef = useRef(new Map<string, string>());
   const [confirmingOff, setConfirmingOff] = useState(false);
   const [turningOn, setTurningOn] = useState(false);
 
@@ -48,11 +51,26 @@ export const MemoryPage = ({ onBack }: MemoryPageProps) => {
 
   const setMemory = (memory: ContextMemory) => setLoaded({ memory });
 
+  const applyMemory = (next: ContextMemory) => {
+    const present = new Set(next.entries.map((entry) => entry.key));
+    let vanished: { key: string; text: string } | null = null;
+    for (const [key, text] of openEditsRef.current) {
+      if (!present.has(key)) {
+        openEditsRef.current.delete(key);
+        vanished ??= { key, text };
+      }
+    }
+    setMemory(next);
+    if (vanished !== null) {
+      setRemovedElsewhere(vanished.key);
+      setAdding(vanished);
+    }
+  };
+
   const closeAdding = () => {
     setAdding(null);
     setRemovedElsewhere(null);
   };
-
   const turnOn = async () => {
     if (turningOn) return;
     setTurningOn(true);
@@ -208,8 +226,9 @@ export const MemoryPage = ({ onBack }: MemoryPageProps) => {
                     initialText={adding.text}
                     submitLabel="Add entry"
                     onSubmit={async (text, key) => {
-                      setMemory(await context.addMemoryEntry(text, key));
+                      const next = await context.addMemoryEntry(text, key);
                       closeAdding();
+                      applyMemory(next);
                     }}
                     onCancel={closeAdding}
                   />
@@ -224,7 +243,11 @@ export const MemoryPage = ({ onBack }: MemoryPageProps) => {
                         key={entry.key}
                         entry={entry}
                         limits={memory.limits}
-                        onChanged={setMemory}
+                        onChanged={applyMemory}
+                        onEditDraft={(text) => {
+                          if (text === null) openEditsRef.current.delete(entry.key);
+                          else openEditsRef.current.set(entry.key, text);
+                        }}
                         onRemovedElsewhere={(text) => {
                           setRemovedElsewhere(entry.key);
                           setAdding({ key: entry.key, text });
@@ -249,6 +272,7 @@ export const MemoryPage = ({ onBack }: MemoryPageProps) => {
       {confirmingOff && (
         <TurnOffMemoryDialog
           onTurnedOff={(next) => {
+            openEditsRef.current.clear();
             closeAdding();
             setMemory(next);
           }}

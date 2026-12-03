@@ -184,6 +184,13 @@ describe("MemoryPage", () => {
     await type("Text", "Lives in Lisbon");
     await type("Key", "city");
     // Enter in the one-line field saves, as it does in the app's other dialogs.
+    // IME composition Enter in the Key field must not submit prematurely.
+    await act(async () => field("Key").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true })));
+    const ime229 = new KeyboardEvent("keydown", { key: "Enter", bubbles: true });
+    Object.defineProperty(ime229, "keyCode", { value: 229 });
+    await act(async () => field("Key").dispatchEvent(ime229));
+    expect(api.addMemoryEntry).toHaveBeenCalledTimes(2);
     await act(async () => field("Key").dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(api.addMemoryEntry).toHaveBeenLastCalledWith("Lives in Lisbon", "city");
@@ -272,6 +279,23 @@ describe("MemoryPage", () => {
     await click("Save");
     expect(api.texts).toEqual({ units: "Prefers SI units" });
     expect(draft()).toBeUndefined();
+  });
+
+  it("preserves an unsaved edit when removing another entry refreshes a row deleted elsewhere", async () => {
+    const api = new FakeMemoryApi({ units: "Prefers metric units", city: "Lives in Lisbon" });
+    await render(api);
+
+    await click("Edit units");
+    await type("Text", "Prefers SI units");
+    api.changeElsewhere("units", null);
+    await click("Remove city");
+    await click("Remove");
+
+    expect(text()).toContain("removed somewhere else");
+    expect(draft()).toBe("Prefers SI units");
+    await click("Add entry");
+    expect(api.addMemoryEntry).toHaveBeenLastCalledWith("Prefers SI units", "units");
+    expect(text()).toContain("Prefers SI units");
   });
 
   it("does not remove an entry that changed while the owner was asked to confirm", async () => {

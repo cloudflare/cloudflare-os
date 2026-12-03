@@ -15,6 +15,8 @@ type MemoryEntryFormProps = {
    */
   onSubmit: (text: string, key: string | undefined) => Promise<void>;
   onCancel: () => void;
+  /** Called whenever the draft text changes so the parent can preserve it if the row unmounts. */
+  onTextChange?: (text: string) => void;
 };
 
 /**
@@ -30,6 +32,7 @@ export const MemoryEntryForm = ({
   submitLabel,
   onSubmit,
   onCancel,
+  onTextChange,
 }: MemoryEntryFormProps) => {
   const [key, setKey] = useState(initialKey);
   const [text, setText] = useState(initialText);
@@ -60,7 +63,11 @@ export const MemoryEntryForm = ({
           value={key}
           maxLength={limits.keyLength}
           onChange={(event) => setKey(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Enter") void submit(); }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+              void submit();
+            }
+          }}
           placeholder="units"
           description="A short name for the entry: lower-case letters, digits and hyphens. Leave it blank to name the entry from its text."
           className="w-full font-mono"
@@ -72,6 +79,7 @@ export const MemoryEntryForm = ({
         onValueChange={(value) => {
           setText(value);
           setError(null);
+          onTextChange?.(value);
         }}
         autoResize
         minRows={2}

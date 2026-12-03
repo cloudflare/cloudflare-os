@@ -14,6 +14,8 @@ type MemoryEntryRowProps = {
   onChanged: (memory: ContextMemory) => void;
   /** The entry was removed elsewhere while its text was being changed; `text` is the unsaved edit. */
   onRemovedElsewhere: (text: string) => void;
+  /** Reports the latest unsaved edit text while editing, or null once editing closes. */
+  onEditDraft?: (text: string | null) => void;
 };
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -24,6 +26,7 @@ export const MemoryEntryRow = ({
   limits,
   onChanged,
   onRemovedElsewhere,
+  onEditDraft,
 }: MemoryEntryRowProps) => {
   const context = useContextApi();
   const toasts = useKumoToastManager();
@@ -42,6 +45,7 @@ export const MemoryEntryRow = ({
     if (applied) {
       setConflict(null);
       setChange(null);
+      onEditDraft?.(null);
       onChanged(memory);
     } else if (current) {
       // The form stays open over the entry as it is now, which the next save replaces.
@@ -49,6 +53,7 @@ export const MemoryEntryRow = ({
       setChange({ kind: "edit", revision: current.revision });
       onChanged(memory);
     } else {
+      onEditDraft?.(null);
       onChanged(memory);
       onRemovedElsewhere(text);
     }
@@ -109,7 +114,10 @@ export const MemoryEntryRow = ({
               shape="square"
               aria-label={`Edit ${entry.key}`}
               icon={<PencilSimple size={16} />}
-              onClick={() => setChange({ kind: "edit", revision: entry.revision })}
+              onClick={() => {
+                setChange({ kind: "edit", revision: entry.revision });
+                onEditDraft?.(entry.text);
+              }}
             />
             <Button
               variant="ghost"
@@ -147,9 +155,11 @@ export const MemoryEntryRow = ({
           initialText={entry.text}
           submitLabel="Save"
           onSubmit={(text) => save(text, change.revision)}
+          onTextChange={(text) => onEditDraft?.(text)}
           onCancel={() => {
             setConflict(null);
             setChange(null);
+            onEditDraft?.(null);
           }}
         />
       )}
