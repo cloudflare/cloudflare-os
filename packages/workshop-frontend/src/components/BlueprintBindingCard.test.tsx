@@ -27,7 +27,7 @@ it('offers to suggest the publisher\'s resource', async () => {
   expect(suggestion()?.closest('label')?.textContent).toBe('Suggest "Source" by default')
 })
 
-// A blueprint suggests every model binding's model, so the publisher is told which, not asked.
+// A blueprint suggests a public model unasked, so the publisher is told which, not asked.
 it.each<[string, GatekeeperCreationSpec, string]>([
   ['a model binding',
     { type: 'aiModel', modelId: 'sonnet', provider: 'anthropic', modelName: 'claude-sonnet-5' },
@@ -39,8 +39,22 @@ it.each<[string, GatekeeperCreationSpec, string]>([
   ['an agent spawner that runs no agent',
     { type: 'agentSpawner', config: { displayName: 'Inbox', modelId: null } },
     'No agent'],
-])('names the model it suggests for %s, with nothing to opt out of', async (_, creationSpec, model) => {
+])('names the public model it suggests for %s, with nothing to opt out of', async (_, creationSpec, model) => {
   await renderCard(creationSpec)
   expect(suggestion()).toBeNull()
   expect(document.body.textContent).toContain(`Suggested to people using this blueprint: ${model}`)
+})
+
+// Any other model ID may be private, so the publisher opts in, shown the very ID it would publish.
+it.each<[string, GatekeeperCreationSpec]>([
+  ['a model binding',
+    { type: 'aiModel', modelId: 'tuned', provider: 'openai', modelName: 'ft:gpt-6-luna:acme::abc123' }],
+  ['an agent spawner',
+    { type: 'agentSpawner', config: { displayName: 'Responder', modelId: 'tuned' },
+      modelProvider: 'openai', modelName: 'ft:gpt-6-luna:acme::abc123' }],
+])('offers to suggest the custom model of %s', async (_, creationSpec) => {
+  await renderCard(creationSpec)
+  expect(suggestion()?.closest('label')?.textContent)
+    .toBe('Suggest "ft:gpt-6-luna:acme::abc123" by default')
+  expect(document.body.textContent).not.toContain('Suggested to people using this blueprint')
 })
