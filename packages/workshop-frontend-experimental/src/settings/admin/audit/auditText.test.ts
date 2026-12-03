@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accessHelp, changeName, excerptLabel, layOut, mayOverflow } from './auditText'
+import { accessHelp, changeName, excerptLabel, layOut, mayOverflow, openedForName } from './auditText'
 
 describe('changeName', () => {
   it('is the setting, with the entry changed where it has one', () => {
@@ -45,14 +45,30 @@ describe('mayOverflow', () => {
 })
 
 describe('accessHelp', () => {
-  it('says only what access is while nothing limits it', () => {
-    expect(accessHelp({ chosen: 'metadata', effective: 'metadata', max: 'metadata' })).toHaveLength(1)
+  it('says only what the levels are while nothing limits them', () => {
+    const help = accessHelp({ chosen: 'content', effective: 'content', max: 'content' })
+    expect(help).toHaveLength(2)
+    expect(help[1]).toContain('only under a live grant')
+  })
+
+  it('says Content cannot be chosen while the maximum is below it', () => {
+    const help = accessHelp({ chosen: 'metadata', effective: 'metadata', max: 'metadata' })
+    expect(help).toHaveLength(3)
+    expect(help[2]).toBe('Content cannot be chosen here: only this deployment’s ADMIN_WORKSPACE_ACCESS_MAX can allow it.')
   })
 
   it('says the maximum allows none, and how to make the level it holds down the admins’ own', () => {
     const help = accessHelp({ chosen: 'metadata', effective: 'off', max: 'off' })
-    expect(help).toHaveLength(3)
-    expect(help[1]).toContain('ADMIN_WORKSPACE_ACCESS_MAX')
-    expect(help[2]).toBe('The level set here is Metadata, which that maximum limits to Off. Set Off here, so that a higher maximum does not raise it.')
+    expect(help).toHaveLength(4)
+    expect(help[2]).toContain('allows no inspection')
+    expect(help[3]).toBe('The level set here is Metadata, which that maximum limits to Off. Set Off here, so that a higher maximum does not raise it.')
+  })
+})
+
+describe('openedForName', () => {
+  it('names only a view opened for more than metadata', () => {
+    expect(openedForName('content')).toBe('Content')
+    expect(openedForName('metadata')).toBeUndefined()
+    expect(openedForName(undefined)).toBeUndefined()
   })
 })
