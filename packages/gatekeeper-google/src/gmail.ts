@@ -1365,17 +1365,18 @@ function sourceSender(
     source.payload?.headers, source.labelIds?.includes("SENT") === true));
 }
 
-// A draft's new From and Reply-To. The Reply-To is replaced only when it is empty or is one a Send
-// mail as address's settings gave, so one written in Gmail's editor stays.
+// A draft's new From and Reply-To. The Reply-To is replaced only when it is empty or is the one the
+// current sender's settings give, so one written in Gmail's editor stays.
 function draftSenderPatch(
     state: GmailDraftState, sendAs: readonly GmailSendAs[],
     requested: string): {from: string; replyTo: string[]} {
   const sender = chooseSender(sendAs, {requested});
-  const settingsReplyTo = new Set(sendAs.flatMap(entry =>
-    entry.replyToAddress ? [entry.replyToAddress.toLowerCase()] : []));
-  const keepsReplyTo = state.replyTo.some(value =>
-    !settingsReplyTo.has((senderAddress(value) ?? value).toLowerCase()));
-  return {from: sender.from, replyTo: keepsReplyTo ? state.replyTo : sender.replyTo};
+  const current = senderAddress(state.from)?.toLowerCase();
+  const inherited = sendAs.find(entry => entry.address.toLowerCase() === current)?.replyToAddress;
+  const inheritsReplyTo = state.replyTo.length === 0 || (inherited !== undefined &&
+    state.replyTo.length === 1 &&
+    (senderAddress(state.replyTo[0]) ?? state.replyTo[0]).toLowerCase() === inherited.toLowerCase());
+  return {from: sender.from, replyTo: inheritsReplyTo ? sender.replyTo : state.replyTo};
 }
 
 // Gmail sends mail whose From it no longer offers from the primary address instead, quietly. That

@@ -969,7 +969,8 @@ function replaceMailboxHeader(raw: string, name: string, values: string[]): stri
   const header = `${name}: ${encodeMailboxHeader(values)}`;
   const pattern = new RegExp(`^${name}:[^\\r\\n]*(?:\\r\\n[ \\t][^\\r\\n]*)*`, "mi");
   if (!pattern.test(raw)) throw new Error(`Unable to encode the ${name} address header safely.`);
-  return raw.replace(pattern, header);
+  // A callback, so an address holding `$&` or `$$` is written as it is, not as a pattern.
+  return raw.replace(pattern, () => header);
 }
 
 function validateAttachmentHeaderValue(value: string, label: string): string {

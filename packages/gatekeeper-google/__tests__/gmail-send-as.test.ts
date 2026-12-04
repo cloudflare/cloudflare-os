@@ -135,6 +135,12 @@ describe("outbound builders", () => {
     }
   });
 
+  it("write an address holding replacement patterns as it is", async () => {
+    const message = api().buildSendRaw(
+      {from: "cash$&$$@example.com", replyTo: []}, ["to@example.com"], "Subject", "Body");
+    expect((await parseMimeMessage(message.raw)).from?.address).toBe("cash$&$$@example.com");
+  });
+
   it("leave every Send mail as address out of a calculated reply-all", async () => {
     const reply = await api().buildReplyRaw(sender, sourceMessage, "Reply", true);
     expect({to: reply.to, cc: reply.cc}).toEqual({to: ["customer@example.com"], cc: ["other@example.com"]});

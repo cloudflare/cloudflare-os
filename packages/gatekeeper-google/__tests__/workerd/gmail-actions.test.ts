@@ -8332,27 +8332,37 @@ describe("Gmail Send mail as addresses", () => {
   };
   const PENDING = {sendAsEmail: "pending@example.com", verificationStatus: "pending", isPrimary: false, isDefault: false};
 
-  // A mailbox with the given Send mail as list, a source message `abc123` addressed as `sourceTo`,
-  // and Gmail's send, draft and label routes, recording what each write carries.
+  // A mailbox with the given Send mail as list, a source message `abc123` from a customer
+  // addressed as `sourceTo` (or carrying `sourceHeaders`), and Gmail's send, draft and label
+  // routes, recording what each write carries.
   function sendAsHarness(options: {
     sendAs: () => unknown[];
     sourceTo?: string;
+    sourceHeaders?: Array<{name: string; value: string}>;
+    sourceLabels?: string[];
     labelName?: string;
   }) {
     const sent: string[] = [];
     let draftRaw: string | undefined;
     let draftMessageId = "provider-message";
+    const headers = [
+      ...(options.sourceHeaders ?? [
+        {name: "From", value: "customer@example.com"},
+        {name: "To", value: options.sourceTo ?? "me@example.com"},
+      ]),
+      {name: "Subject", value: "Question"},
+      {name: "Message-ID", value: "<question@example.com>"},
+    ];
     const harness = actionHarness(async (url, init) => {
       if (url.pathname === "/gmail/v1/users/me/messages/abc123" && !init.method) {
-        return json({
-          id: "abc123", threadId: "def456", internalDate: "1", sizeEstimate: 100, labelIds: ["INBOX"],
-          payload: {headers: [
-            {name: "From", value: "customer@example.com"},
-            {name: "To", value: options.sourceTo ?? "me@example.com"},
-            {name: "Subject", value: "Question"},
-            {name: "Message-ID", value: "<question@example.com>"},
-          ]},
-        });
+        const message = {
+          id: "abc123", threadId: "def456", internalDate: "1", sizeEstimate: 100,
+          labelIds: options.sourceLabels ?? ["INBOX"],
+        };
+        return json(url.searchParams.get("format") === "raw"
+          ? {...message, raw: base64Url(
+            `${headers.map(({name, value}) => `${name}: ${value}`).join("\r\n")}\r\n\r\nQuestion body`)}
+          : {...message, payload: {headers}});
       }
       if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) {
         return json({messages: [{id: "abc123", threadId: "def456"}]});
@@ -8390,7 +8400,14 @@ describe("Gmail Send mail as addresses", () => {
       sendAs: options.sendAs,
       ...(options.labelName !== undefined ? {labelName: options.labelName} : {}),
     });
-    return {...harness, sent, draftRaw: () => draftRaw};
+    return {
+      ...harness, sent, draftRaw: () => draftRaw,
+      // An edit made to the draft in Gmail's own editor.
+      editDraft(raw: string) {
+        draftRaw = raw;
+        draftMessageId = "provider-message-edited";
+      },
+    };
   }
 
   it("sends from a requested alias with its display name and Reply-To, and says so to the approver", async () => {
@@ -8498,6 +8515,91 @@ describe("Gmail Send mail as addresses", () => {
     await draft.send();
     await gatekeeper.applyAction(3);
     expect((await parseMimeMessage(sent[0])).from).toEqual({address: "default@example.com", name: ""});
+  });
+
+  it.each([
+    ["an alias found only in Cc", [
+      {name: "From", value: "customer@example.com"}, {name: "To", value: "list@example.com"},
+      {name: "Cc", value: "other@example.com, Team <team@example.com>"},
+    ], ["INBOX"], "team@example.com"],
+    ["an alias found only in Delivered-To", [
+      {name: "Delivered-To", value: "team@example.com"},
+      {name: "From", value: "customer@example.com"}, {name: "To", value: "list@example.com"},
+    ], ["INBOX"], "team@example.com"],
+    ["To ahead of Cc", [
+      {name: "From", value: "customer@example.com"}, {name: "To", value: "me@example.com"},
+      {name: "Cc", value: "team@example.com"},
+    ], ["INBOX"], "me@example.com"],
+    ["the alias mail this mailbox sent went out from", [
+      {name: "From", value: "team@example.com"}, {name: "To", value: "me@example.com"},
+    ], ["SENT"], "team@example.com"],
+  ] as const)("forwards and drafts a forward from %s", async (_case, sourceHeaders, sourceLabels, address) => {
+    const {gatekeeper, sent, draftRaw} = sendAsHarness({
+      sendAs: () => [PRIMARY, TEAM, DEFAULT], sourceHeaders: [...sourceHeaders], sourceLabels: [...sourceLabels],
+    });
+    const session = await gatekeeper.startSession(approvalQueue());
+    const message = await session.getMessage("abc123");
+    await message.forward(["to@example.com"], "FYI");
+    await message.createForwardDraft(["to@example.com"], "FYI");
+    await gatekeeper.applyAction(1);
+    await gatekeeper.applyAction(2);
+    expect((await parseMimeMessage(sent[0])).from?.address).toBe(address);
+    expect((await parseMimeMessage(draftRaw()!)).from?.address).toBe(address);
+  });
+
+  it("leaves every Send mail as address out of a reply-all, from the alias the mail was sent to", async () => {
+    const {gatekeeper, sent} = sendAsHarness({
+      sendAs: () => [PRIMARY, TEAM, DEFAULT],
+      sourceHeaders: [
+        {name: "From", value: "customer@example.com"},
+        {name: "To", value: "team@example.com"},
+        {name: "Cc", value: "me@example.com, DEFAULT@example.com, external@example.com"},
+      ],
+    });
+    const session = await gatekeeper.startSession(approvalQueue());
+    await (await session.getMessage("abc123")).replyAll("Answer");
+    await gatekeeper.applyAction(1);
+    const parsed = await parseMimeMessage(sent[0]);
+    expect(parsed.from).toEqual({address: "team@example.com", name: "Team"});
+    expect(parsed.to).toEqual([{address: "customer@example.com", name: ""}]);
+    expect(parsed.cc).toEqual([{address: "external@example.com", name: ""}]);
+  });
+
+  it("applies a send and a draft send from the primary without reading Gmail's settings again", async () => {
+    const {calls, gatekeeper, sent} = sendAsHarness({sendAs: () => [PRIMARY, TEAM]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    await session.send(["to@example.com"], "Subject", "Body");
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body"});
+    await draft.send();
+    const settingsReads = () =>
+      calls.filter(call => call.url.pathname === "/gmail/v1/users/me/settings/sendAs").length;
+    const beforeApply = settingsReads();
+    for (const id of [1, 2, 3]) await gatekeeper.applyAction(id);
+    expect(sent).toHaveLength(2);
+    expect(settingsReads()).toBe(beforeApply);
+  });
+
+  it("tells the approver of each draft action from an alias, and keeps a Reply-To set in Gmail", async () => {
+    const {gatekeeper, draftRaw, editDraft} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT]});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body"});
+    await gatekeeper.applyAction(1);
+    // The user sets their own Reply-To in Gmail's editor.
+    const edited = new TextDecoder().decode(decodeBase64UrlToBytes(draftRaw()!))
+      .replace(/^From: [^\r\n]*/m, value => `${value}\r\nReply-To: mine@example.com`);
+    editDraft(base64Url(edited));
+
+    await draft.update({from: "team@example.com"});
+    await draft.send();
+    const {submissions} = await queue.read!();
+    for (const {description} of submissions.slice(1)) {
+      expect(fieldOf(description, "From")).toMatchObject({value: "\"Team\" <team@example.com>"});
+      expect(JSON.stringify(description))
+        .toContain("Sent as team@example.com, a Send mail as address of me@example.com.");
+    }
+    await gatekeeper.applyAction(2);
+    expect((await parseMimeMessage(draftRaw()!)).replyTo).toEqual([{address: "mine@example.com", name: ""}]);
   });
 
   it("lists the usable addresses on a label-scoped binding, as an observation", async () => {
