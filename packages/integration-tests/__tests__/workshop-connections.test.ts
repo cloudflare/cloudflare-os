@@ -14,7 +14,7 @@ import {
 import { NetworkInterceptor } from "../src/network-interceptor.js";
 import {
   accountLabel, connect, listConnectedAccounts, logIn, nextUsernames, restartWorkspace, RpcTarget,
-  signUp, streamGeneration, stubFor, waitFor, waitForIdleChat, withOwnerWorkspace,
+  signUp, streamGeneration, stubFor, waitFor, waitForIdleChat, withOwnerWorkspace, WorkpieceRecorder,
   type ConnectedAccount,
 } from "../src/rpc-client.js";
 
@@ -293,7 +293,7 @@ it.concurrent("removing a connection cuts off its pending action, its bindings a
   expect(model.remainingSteps()).toBe(0);
 });
 
-it.concurrent("connection removal deletes only the confirmed chats with indexed reads", async () => {
+it.concurrent("connection removal rolls back only the confirmed chats with indexed reads", async () => {
   const model = models.script([["doc-1", "doc-2"], [], ["later"], ["stale"], ["kept"]]
       .flatMap((ids, i): ChatCompletionStep[] => [
         { toolCall: { id: `read-${i}`, name: "executeCode", arguments: {
@@ -333,34 +333,163 @@ it.concurrent("connection removal deletes only the confirmed chats with indexed 
 
     const first = await readInChat("First protected read");
     const empty = await readInChat("Empty subresources");
-    expect(await connection.listChatsUsing()).toEqual([{ id: first, title: "First protected read" }]);
+    expect(await connection.listChatsUsing()).toMatchObject([
+      { id: first, title: "First protected read", cutoff: { sequence: expect.any(Number) } },
+    ]);
 
     const later = await readInChat("Later protected read");
     const stale = await readInChat("Deleted before confirmation");
     await ws.deleteChat(stale);
     const kept = await readInChat("Read on the connection-only removal", ordinary);
 
-    await expect(connection.remove([first])).rejects.toThrow("The chats using this connection changed");
-    expect(await connection.listChatsUsing()).toEqual([
-      { id: first, title: "First protected read" }, { id: later, title: "Later protected read" },
-    ]);
-    await connection.remove([first, later]);
-    expect(await ordinary.listChatsUsing()).toEqual([{ id: kept, title: "Read on the connection-only removal" }]);
+    const rollBack = async (gatekeeper: typeof connection) =>
+      (await gatekeeper.listChatsUsing()).map(({ id, cutoff }) => {
+        if (!cutoff) throw new Error(`Chat ${id} has no cutoff`);
+        return { chatId: id, sequence: cutoff.sequence };
+      });
+    const plan = await rollBack(connection);
+    expect(plan.map(chat => chat.chatId)).toEqual([first, later]);
+    await expect(connection.remove(plan.slice(0, 1))).rejects.toThrow("The chats using this connection changed");
+    await expect(connection.remove([plan[0]!, { ...plan[1]!, sequence: plan[1]!.sequence + 1 }]))
+        .rejects.toThrow("The chats using this connection changed");
+    await connection.remove(plan);
     // Removal without its chats is refused, so the chat that read keeps it protected.
     await expect(ordinary.remove([])).rejects.toThrow("The chats using this connection changed");
-    expect(await ordinary.listChatsUsing()).toEqual([{ id: kept, title: "Read on the connection-only removal" }]);
+    await ordinary.remove(await rollBack(ordinary));
 
-    expect((await ws.listChats()).map(chat => chat.id).toSorted()).toEqual([empty, kept].toSorted());
-    expect((await ws.getChatHistory(first)).messages).toEqual([]);
+    // Rolled back, not deleted: each keeps only the user's message from before its read.
+    const byId = (a: number, b: number) => a - b;
+    expect((await ws.listChats()).map(chat => chat.id).toSorted(byId))
+        .toEqual([first, empty, later, kept].toSorted(byId));
+    for (const id of [first, later, kept]) {
+      const history = await loadAllChatHistory(before => ws.getChatHistory(id, before));
+      expect(history.map(message => message.type)).toEqual(["message"]);
+      expect(history[0]).toMatchObject({ author: { type: "user" } });
+    }
+    expect((await loadAllChatHistory(before => ws.getChatHistory(empty, before))).length).toBeGreaterThan(1);
     expect((await ws.listActions({ filter: "observation" })).entries)
         .toContainEqual(expect.objectContaining({ type: "observation", chatId: first }));
   }
 });
 
-it.concurrent("keeps a connection when chat cleanup fails or another chat reads during cleanup", async () => {
-  const key = "connection-cascade-hook";
+it.concurrent("rollback restores worktrees at the cut and keeps accepted gadget changes", async () => {
   const readCode = 'console.log(await env.TEST_THING.readValue(false, false, undefined, ["protected"]));';
   const model = models.script([
+    { toolCalls: [
+      { id: "create-app", name: "createGadget", arguments: { title: "App", bindingName: "APP" } },
+      { id: "write-app", name: "writeFile", arguments: {
+        workpiece: "APP", filename: "server.js", content: "export default {};\n",
+      } },
+      { id: "create-worktree", name: "createWorktree", arguments: { title: "Notes", bindingName: "NOTES" } },
+    ] },
+    { toolCall: { id: "pending", name: "executeCode", arguments: {
+      code: 'export default async function(self, env) { await env.NOTES.writeFile("note.txt", "pre\\n"); }',
+    } } },
+    { toolCall: { id: "read", name: "executeCode", arguments: {
+      code: `export default async function(self, env) { ${readCode} }`,
+    } } },
+    { toolCall: { id: "post", name: "executeCode", arguments: {
+      code: `export default async function(self, env) {
+        await env.NOTES.writeFile("note.txt", "post\\n");
+        await env.NOTES.commit("after the read");
+      }`,
+    } } },
+    { text: "Done." },
+  ]);
+  await using session = await openSession(model, "connectionrollback");
+  using publicApi = connect(harness.url);
+  using api = await logIn(publicApi, session.username);
+  using ws = await api.newWorkspace();
+  const workpieces = new WorkpieceRecorder();
+  using workpiecesStub = stubFor(workpieces);
+  using _workpieces = await ws.subscribeToWorkpieces(workpiecesStub);
+  await workpieces.loaded;
+  const resourceUrl = "https://gadgets-test.example/things/connection-rollback";
+  await testControl(harness, "report-subresources", { resourceUrl });
+  using connection = await ws.newGatekeeper(session.connectedAccount(TEST_VENDOR_ID).id, resourceUrl);
+  if (!connection) throw new Error("Failed to create the test connection");
+  const chatId = await ws.newChat("[0] Work, then read the value.", SCRIPTED_MODEL_ID, {capsules: [{
+    position: 0, length: 3, vendorId: TEST_VENDOR_ID,
+    gatekeeperId: await connection.getId(), description: await connection.describe(),
+  }]});
+  await waitFor("the whole turn", async () => model.remainingSteps() === 0 || null);
+  await waitForIdleChat(ws, chatId);
+
+  const history = await loadAllChatHistory(before => ws.getChatHistory(chatId, before));
+  const created = history.flatMap(message => message.type === "changes" ? message.createdWorktrees ?? [] : []);
+  const worktreeId = created[0]?.worktreeId;
+  if (worktreeId === undefined) throw new Error("The agent did not create a worktree");
+  const postRead = history.flatMap(message => message.type === "changes" ? message.worktreeCommits ?? [] : []);
+  const atCut = workpieces.summaries.get(worktreeId);
+  if (atCut?.type !== "worktree" || postRead.length !== 1) throw new Error("Unexpected worktree state");
+  expect(atCut.headCommit).toBe(postRead[0]!.commit);
+  // Committing moves the head, not the accepted commit.
+  const before = { headCommit: postRead[0]!.previousHead, pinBase: atCut.pinBase };
+
+  // Accept everything, the pre-read pending edit and the committed post-read write included.
+  expect(await ws.mergeChanges(chatId)).toEqual({ outcome: "merged" });
+  const merged = await waitFor("the accepted worktree", async () => {
+    const summary = workpieces.summaries.get(worktreeId);
+    return summary?.type === "worktree" && summary.pinBase !== before.pinBase ? summary : null;
+  });
+  expect(merged.headCommit).not.toBe(before.headCommit);
+  const appId = [...workpieces.summaries.values()].find(summary =>
+    summary.type === "gadget" && summary.title === "App")?.id;
+  if (appId === undefined) throw new Error("The agent did not create the gadget");
+  const appCommit = await waitFor("the accepted gadget", async () => {
+    const summary = workpieces.summaries.get(appId);
+    return summary?.type === "gadget" && summary.commitId !== undefined ? summary.commitId : null;
+  });
+
+  const [chat] = await connection.listChatsUsing();
+  const readStep = history.find(message => message.type === "message" &&
+    message.toolCalls?.some(call => call.toolCallId === "read"));
+  expect(chat).toMatchObject({ id: chatId, cutoff: { sequence: readStep?.sequence } });
+  await connection.remove([{ chatId, sequence: chat!.cutoff!.sequence }]);
+
+  await waitFor("the rewound worktree", async () => {
+    const summary = workpieces.summaries.get(worktreeId);
+    return summary?.type === "worktree" && summary.pinBase === before.pinBase &&
+      summary.headCommit === before.headCommit || null;
+  });
+  const app = workpieces.summaries.get(appId);
+  expect(app?.type === "gadget" ? app.commitId : undefined).toBe(appCommit);
+  const rolledBack = await loadAllChatHistory(before => ws.getChatHistory(chatId, before));
+  expect(rolledBack.every(message => message.sequence < readStep!.sequence ||
+    message.type === "merge" || message.type === "changes")).toBe(true);
+  // The accept stays on record, with the commit it made.
+  expect(rolledBack.find(message => message.type === "merge"))
+      .toMatchObject({ commits: [{ gadgetId: appId, commitId: appCommit }] });
+  // The pending edit was accepted after the read. It is proposed again, from Git, against the
+  // restored accepted commit.
+  const repin = rolledBack.findLast(message => message.type === "changes");
+  const pin = repin?.type === "changes" ? repin.pins?.find(pin => pin.gadgetId === worktreeId) : undefined;
+  if (!pin) throw new Error("The rollback did not pin the worktree again");
+  expect(pin.mergedCommit).toBe(before.pinBase);
+  expect(await ws.readFilesAtCommit(pin.baseCommit, ["note.txt"]))
+      .toEqual([["note.txt", { kind: "text", text: "pre\n" }]]);
+  const chatAfter = (await ws.listChats()).find(c => c.id === chatId);
+  expect(chatAfter).toMatchObject({ historyRevision: 1 });
+  expect(chatAfter?.proposedChangeWorkpieces).toContain(worktreeId);
+  await expect(connection.listChatsUsing()).rejects.toThrow("No such gatekeeper");
+
+  // And it accepts as it would have at the cut.
+  expect(await ws.mergeChanges(chatId)).toEqual({ outcome: "merged" });
+  const again = await waitFor("the worktree accepted again", async () => {
+    const summary = workpieces.summaries.get(worktreeId);
+    return summary?.type === "worktree" && summary.pinBase !== before.pinBase ? summary : null;
+  });
+  expect(await ws.readFilesAtCommit(again.pinBase, ["note.txt"]))
+      .toEqual([["note.txt", { kind: "text", text: "pre\n" }]]);
+});
+
+it.concurrent("keeps a connection when a rollback fails or another chat reads during one", async () => {
+  const key = "connection-rollback-hook";
+  const readCode = 'console.log(await env.TEST_THING.readValue(false, false, undefined, ["protected"]));';
+  const model = models.script([
+    { toolCall: { id: "read-first", name: "executeCode", arguments: {
+      code: `export default async function(self, env) { ${readCode} }`,
+    } } },
     { toolCalls: [
       { id: "create", name: "createGadget", arguments: { title: "Draft", bindingName: "DRAFT" } },
       { id: "write", name: "writeFile", arguments: {
@@ -370,7 +499,6 @@ it.concurrent("keeps a connection when chat cleanup fails or another chat reads 
     { toolCall: { id: "watch", name: "executeCode", arguments: {
       code: `import { restore } from "cloudflare:workers";
       export default async function(self, env) {
-        ${readCode}
         await env.TEST_THING.watch(${JSON.stringify(key)}, await env.DRAFT.rpc[restore]({type: "value-hook"}));
       }`,
     } } },
@@ -380,7 +508,7 @@ it.concurrent("keeps a connection when chat cleanup fails or another chat reads 
     } } },
     { text: "Done." },
   ]);
-  await using session = await openSession(model, "connectioncleanuprace");
+  await using session = await openSession(model, "connectionrollbackrace");
   using publicApi = connect(harness.url);
   using api = await logIn(publicApi, session.username);
   using ws = await api.newWorkspace();
@@ -392,23 +520,32 @@ it.concurrent("keeps a connection when chat cleanup fails or another chat reads 
     position: 0, length: 3, vendorId: TEST_VENDOR_ID,
     gatekeeperId: await connection.getId(), description: await connection.describe(),
   };
-  const first = await ws.newChat("[0] Read the value and watch for updates.", SCRIPTED_MODEL_ID, {capsules: [capsule]});
+  const first = await ws.newChat("[0] Read the value and watch for updates.", SCRIPTED_MODEL_ID,
+      {capsules: [capsule]});
   const hook = await waitFor("the draft gadget's hook", async () =>
     (await ws.listHooks()).find(hook => hook.description.title === `Test hook ${key}`) ?? null);
   await waitForIdleChat(ws, first);
   await ws.enableHook(hook.id);
 
+  const cut = (chats: { id: number; cutoff?: { sequence: number } }[]) =>
+    chats.map(({ id, cutoff }) => ({ chatId: id, sequence: cutoff!.sequence }));
+  // Rolling back discards the provisional gadget the removed steps created, and removing that
+  // disables its hook. Until it is gone, the connection stays.
   await testControl(harness, "hook-disable-result", { key, result: "fail" });
-  await expect(connection.remove([first])).rejects.toThrow("Connection kept because one chat could not be deleted.");
-  expect(await connection.listChatsUsing()).toMatchObject([{ id: first }]);
+  await expect(connection.remove(cut(await connection.listChatsUsing())))
+      .rejects.toThrow("Connection kept because one chat could not be fully rolled back.");
+  // The rollback itself is whole: the chat is back before its read, with nothing left to cut.
+  const firstHistory = await loadAllChatHistory(before => ws.getChatHistory(first, before));
+  expect(firstHistory.map(message => message.type)).toEqual(["message"]);
+  expect(await connection.listChatsUsing()).toEqual([]);
 
   await testControl(harness, "hook-disable-result", { key, result: "hold" });
-  const removal = connection.remove([first]).then(() => null, error => error);
+  const removal = connection.remove([]).then(() => null, error => error);
   let later: number;
   try {
-    await waitFor("chat cleanup to reach the hook", async () =>
+    await waitFor("the removal to reach the discarded gadget's hook", async () =>
       (await testControl<{ disableCount: number }>(harness, "hook-state", { key })).disableCount === 2 || null);
-    await expect(connection.remove([first])).rejects.toThrow("already being deleted");
+    await expect(connection.remove([])).rejects.toThrow("already being deleted");
     later = await ws.newChat("[0] Read the value in a new chat.", SCRIPTED_MODEL_ID, {capsules: [capsule]});
     await waitFor("the chat to record its requirement", async () =>
       (await connection.listChatsUsing()).some(chat => chat.id === later) || null);
@@ -417,10 +554,50 @@ it.concurrent("keeps a connection when chat cleanup fails or another chat reads 
     await testControl(harness, "hook-disable-result", { key, result: "ok" });
   }
   expect(await removal).toMatchObject({ message: expect.stringContaining("The chats using this connection changed") });
-  expect((await ws.getChatHistory(first)).messages).toEqual([]);
   expect(await connection.listChatsUsing()).toMatchObject([{ id: later }]);
-  await connection.remove([later]);
+  await connection.remove(cut(await connection.listChatsUsing()));
   await expect(connection.listChatsUsing()).rejects.toThrow("No such gatekeeper");
+});
+
+it.concurrent("rolling a chat back for one connection clears the reads it removed through another", async () => {
+  const read = (id: string, binding: string): ChatCompletionStep => ({
+    toolCall: { id, name: "executeCode", arguments: {
+      code: `export default async function(self, env) {
+        console.log(await env.${binding}.readValue(false, false, undefined, ["protected"]));
+      }`,
+    } },
+  });
+  const model = models.script([read("read-a", "TEST_THING"), read("read-b", "TEST_THING_2"), { text: "Done." }]);
+  await using session = await openSession(model, "connectionrollbackpair");
+  const { id: accountId } = session.connectedAccount(TEST_VENDOR_ID);
+  using publicApi = connect(harness.url);
+  using api = await logIn(publicApi, session.username);
+  using ws = await api.newWorkspace();
+  const urls = ["a", "b"].map(name => `https://gadgets-test.example/things/connection-rollback-pair-${name}`);
+  for (const resourceUrl of urls) await testControl(harness, "report-subresources", { resourceUrl });
+  using a = await ws.newGatekeeper(accountId, urls[0]!);
+  using b = await ws.newGatekeeper(accountId, urls[1]!);
+  if (!a || !b) throw new Error("Failed to create the test connections");
+  const chatId = await ws.newChat("[0] [1] Read both values.", SCRIPTED_MODEL_ID, {capsules: [
+    { position: 0, length: 3, vendorId: TEST_VENDOR_ID, gatekeeperId: await a.getId(), description: await a.describe() },
+    { position: 4, length: 3, vendorId: TEST_VENDOR_ID, gatekeeperId: await b.getId(), description: await b.describe() },
+  ]});
+  await waitFor("the whole turn", async () => model.remainingSteps() === 0 || null);
+  await waitForIdleChat(ws, chatId);
+
+  const [throughA] = await a.listChatsUsing();
+  const [throughB] = await b.listChatsUsing();
+  if (!throughA?.cutoff || !throughB?.cutoff) throw new Error("A read has no cutoff");
+  expect(throughA.cutoff.sequence).toBeLessThan(throughB.cutoff.sequence);
+  await a.remove([{ chatId, sequence: throughA.cutoff.sequence }]);
+
+  // The read through the second connection went with the steps the rollback removed, so the
+  // chat no longer holds it and nothing blocks that connection's removal.
+  expect(await b.listChatsUsing()).toEqual([]);
+  await b.remove([]);
+  // Both reads stay in the audit log.
+  expect((await ws.listActions({ filter: "observation" })).entries
+      .filter(entry => entry.type === "observation" && entry.chatId === chatId)).toHaveLength(2);
 });
 
 it.concurrent("a connection's stubs to itself outlive its session and a restart, not its removal",

@@ -17,13 +17,13 @@
 //   never replace it: an observation omitting `subresources` is checked by nothing here, and
 //   admission runs every connection's addObserver() as well as the checks here.
 
-import type { AiChatMetadata, WorkpieceId } from "@gadgets/workshop-shared/api";
+import type { WorkpieceId } from "@gadgets/workshop-shared/api";
 import type {
   Gatekeeper, GatekeeperUserVerifier, ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   connectionVendorId, observerContextOf, observerRequirementKey, observerRequirementPrefix,
-  observerRequirementSubresource, type GatekeeperCaller, type GatekeeperRecord,
+  observerRequirementSubresource, type ActionRecord, type GatekeeperCaller, type GatekeeperRecord,
   type ObserverContext, type ObserverRecord, type OverseerStorage,
 } from "./storage-schema/overseer-storage";
 import { accessIncludesLiveGadget, type SharingManager } from "./sharing";
@@ -366,18 +366,37 @@ export class ObserverLedger {
     return {gatekeepers, requirements};
   }
 
-  /** The existing chats that recorded requirements through `gatekeeperId`. */
-  chatsUsing(gatekeeperId: WorkpieceId): Pick<AiChatMetadata, "id" | "title">[] {
-    let index = this.#storage.actions.byObserverRequirement;
-    let recorded = (chatId: number) => {
-      let prefix = observerRequirementPrefix(gatekeeperId, {type: "chat", chatId});
-      for (let _ of index.listKeys({prefix, limit: 1})) return true;
-      return false;
-    };
-    // Listed up front: each probe lists the index, which would end this listing.
-    return Array.from(this.#storage.chatMeta.list())
-        .filter(({id}) => recorded(id))
-        .map(({id, title}) => ({id, title}));
+  /**
+   * Each existing chat's first observation that recorded observer requirements through
+   * `gatekeeperId` and that no rollback removed (see AiChatAgentContext.rolledBackReads), by chat
+   * ID in ascending order. Given `chatId`, that chat's alone.
+   */
+  firstChatReads(gatekeeperId: WorkpieceId, chatId?: number): Map<number, ActionRecord> {
+    let first = new Map<number, ActionRecord>();
+    // Each chat's removed reads, or null for a deleted chat, read once however many it recorded.
+    let removed = new Map<number, {from: number, through: number}[] | null>();
+    // Buffered: the lookups below would end the index listing.
+    let records = Array.from(this.#storage.actions.byObserverRequirement.list({
+      prefix: observerRequirementPrefix(
+          gatekeeperId, chatId === undefined ? "chat" : {type: "chat", chatId}),
+      dedupe: true,
+    }));
+    for (let record of records) {
+      let context = observerContextOf(record.caller);
+      if (context?.type !== "chat") continue;
+      let earlier = first.get(context.chatId);
+      if (earlier && earlier.id < record.id) continue;
+      let ranges = removed.get(context.chatId);
+      if (ranges === undefined) {
+        ranges = this.#storage.chatMeta.get(context.chatId)
+            ? this.#storage.chatContext.get(context.chatId)?.rolledBackReads ?? [] : null;
+        removed.set(context.chatId, ranges);
+      }
+      if (ranges && !ranges.some(({from, through}) => record.id >= from && record.id <= through)) {
+        first.set(context.chatId, record);
+      }
+    }
+    return new Map([...first].toSorted(([a], [b]) => a - b));
   }
 
   /**

@@ -842,8 +842,7 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    workspace share dialog offers it to whoever may invite, which is every `build` member unless
    `ownerInvitesOnly` is set and then only the owner, on its Protected resources page for each
    non-ambient connection listed there, behind a confirmation that says recipients will no longer
-   be verified against it, that data left in the workspace becomes visible to everyone in it, and
-   which chats that read through it (`GatekeeperClient.listChatsUsing()`) are deleted with it.
+   be verified against it and that its retained data becomes visible to everyone in the workspace.
    The page lists what `listObserverRequirements()` returns, which is connections to a vendor:
    never an AI-model connection or an agent spawner, and nothing at all while a legacy connection
    makes that call fail.
@@ -1200,13 +1199,39 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   subresources.
 - **Removal.** A disconnected connection's audit records stay, but admission ignores them: its
   checks go with it, even when data it read survives (edge case 8).
-  `GatekeeperClient.remove(deleteChats)` first deletes the chats that recorded requirements
-  through the connection, while admission still checks the connection; the list is required, so
-  no removal leaves such a chat behind. If it doesn't match `listChatsUsing()`, a deletion fails,
-  or another chat records a requirement meanwhile, the connection stays and `remove()` throws;
-  chats already deleted stay deleted. Reads that reported no subresources, gadget-attributed
-  reads, copies in gadgets, gadget storage, committed code and the action audit log are not
-  deleted.
+  `GatekeeperClient.remove(rollBack)` first rolls back each chat that recorded requirements
+  through the connection, while admission still checks the connection, to just before the
+  agent step holding its first such read (`listChatsUsing()` lists each chat's cutoff). The list
+  is required, so no removal leaves such a chat behind. A chat whose cut or prior state can't be
+  recovered has no cutoff and keeps the connection until the chat is deleted.
+
+  One rollback is one synchronous step, so a chat is never left half rolled back: it either
+  changes nothing and reports the chat as failed, or all of this lands together. The step and
+  everything after it leave the chat, including unrelated later work, and the chat's
+  `historyRevision` goes up, which is how clients, reconnecting ones included, know to drop their
+  cached history, and how each user's unread count and inbox preview follow (see
+  [unread state](user-unread-state.md)). The chat's live or resumable turn is discarded: its steps
+  and compactions no longer persist, the code it is still executing can no longer observe, submit
+  actions, bind hooks or call the agent back, and calls to the agent not yet delivered go. The
+  tail's attachments and later compaction summaries go, and kept summaries are folded again
+  without the tail's reverts. Its pending edits and binding edges go, its pending actions are
+  rejected, and the worktrees and provisional gadgets it created are marked discarded. The reads
+  the tail recorded stop counting for every connection, not only the one being removed: their
+  audit records stay and admission still checks them while their connection exists.
+  Surviving worktrees return to their accepted commit and head at the cut, recovered from the full
+  history. Edits they had pending then that a later accept took are proposed again from a commit
+  holding the worktree's files at the cut, and that accept stays on record with its author and
+  commits. Workspace gadget mainline is untouched, so accepted gadget changes stay.
+
+  What a gatekeeper has to hear of comes after and is retried: removing the discarded workpieces,
+  whose hooks are disabled first, and telling the gatekeepers of the rejected actions. The
+  connection stays, and `remove()` throws, while a rollback failed, while any chat still
+  holds a discarded workpiece, or if any chat, a rolled-back one included, recorded a requirement
+  meanwhile; nothing else can remove it during the rollbacks either. Chats already rolled back
+  stay rolled back, and their later reads are listed again. Retained Git objects, pushes, reads
+  that reported no subresources, gadget-attributed reads, copies in workspace gadgets, a `self`
+  callback stored elsewhere, chats the removed steps spawned and the action audit log are not
+  erased.
 - **Direct contexts only.** A chat binding read records requirements only on that chat, checked
   against "build" collaborators; a gadget binding read only on that gadget, checked against
   "build" collaborators and those holding a gadget that reaches it. Gadget session access, root

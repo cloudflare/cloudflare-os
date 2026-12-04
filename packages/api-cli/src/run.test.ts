@@ -537,9 +537,9 @@ test("search finds the commands for gadget-worded tasks, by what the API says of
     ["import gadget data", / connect-to-gadget$/, 2],
     ["export gadget data", / get-gadget <id> export <id>$/, 5],
     // A gadget and a gatekeeper share set-title and one doc, where each sits tells them apart; each has its own remove.
-    ["remove a gatekeeper from the workspace", /^cf-os api open-workspace <id> get-gatekeeper-by-id <id> remove <deleteChats>$/, 1],
-    ["delete a gatekeeper", /^cf-os api open-workspace <id> get-gatekeeper-by-id <id> remove <deleteChats>$/, 1],
-    ["remove gatekeeper", /^cf-os api open-workspace <id> get-gatekeeper-by-id <id> remove <deleteChats>$/, 1],
+    ["remove a gatekeeper from the workspace", /^cf-os api open-workspace <id> get-gatekeeper-by-id <id> remove <rollBack>$/, 1],
+    ["delete a gatekeeper", /^cf-os api open-workspace <id> get-gatekeeper-by-id <id> remove <rollBack>$/, 1],
+    ["remove gatekeeper", /^cf-os api open-workspace <id> get-gatekeeper-by-id <id> remove <rollBack>$/, 1],
     ["rename a gatekeeper", /^cf-os api open-workspace <id> get-gatekeeper-by-id <id> set-title <title>$/, 1],
     ["gatekeeper title", / get-gatekeeper-by-id <id> [gs]et-title/, 1],
     // Round 3's workspace-worded tasks still find theirs.

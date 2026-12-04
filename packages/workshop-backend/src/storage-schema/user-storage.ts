@@ -170,7 +170,8 @@ export type ChatReadCursor = {
   readThroughVisibleSequence?: number;
   /**
    * Visible sequence of the latest message received from the workspace. It never goes down, so a
-   * repeated or out-of-date update from the workspace can't inflate the count.
+   * repeated or out-of-date update from the workspace can't inflate the count, except when the
+   * workspace removes messages (see `historyRevision`).
    */
   latestVisibleSequence?: number;
   /** Number of unread messages: `latestVisibleSequence - readThroughVisibleSequence`. */
@@ -200,6 +201,13 @@ export type ChatReadCursor = {
    * message (e.g. from before and after a rename) is newer.
    */
   headUpdatedAt?: Date;
+  /**
+   * How many times the workspace had removed messages from the chat (AiChatMetadata.historyRevision)
+   * as of the latest update applied to this row; absent for none. An update from before a removal
+   * this row has taken is ignored, and the first one from after a removal it hasn't taken lowers
+   * `head`, `latestVisibleSequence` and the visible read position to what remains.
+   */
+  historyRevision?: number;
   /**
    * Set when the chat has been deleted. The row is kept so a delayed update from before the
    * deletion can't bring the chat back. Chat IDs are never reused.

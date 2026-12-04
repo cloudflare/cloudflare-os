@@ -66,8 +66,8 @@ commits.
   Any `build` member may delete a connection without owner approval. The workspace share dialog
   offers it to whoever may invite (every `build` member, or only the owner once
   `ownerInvitesOnly` is set), behind a confirmation warning that recipients will no longer be
-  verified against the connection, that data left in the workspace becomes visible to everyone in
-  it, and which chats that read through the connection are deleted with it.
+  verified against the connection and that its retained data becomes visible to everyone in the
+  workspace.
 - **Fail closed everywhere.** An operational failure — provider outage, expired
   credential — is treated exactly like a refusal.
 

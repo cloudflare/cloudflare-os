@@ -5959,6 +5959,14 @@ export type AiChatMetadata = {
   compactedTo?: number;
 
   /**
+   * How many times messages have been removed from the chat's history: a rollback takes an agent
+   * step and everything after it (see GatekeeperClient.remove()). Absent until the first. A
+   * client holding history from under another value discards it and loads it again, along with
+   * what it built from it.
+   */
+  historyRevision?: number;
+
+  /**
    * The chat's code-branch state for its *current epoch*: which gadgets are pinned (and where),
    * plus the stream position and generation that submitCodeChange() validates against. Delivered
    * via AiChatSubscriber.metadata(), and re-delivered when its shape changes -- a pin
@@ -8531,24 +8539,41 @@ export interface GatekeeperClient<Session extends RpcCompatible<Session>> extend
   getCreationSpec(): Promise<GatekeeperCreationSpec>;
 
   /**
-   * The existing chats that recorded requirements by reading through this connection (see
-   * `remove(deleteChats)`).
+   * The chats that recorded requirements by reading through this connection since any rollback
+   * (see `remove(rollBack)`), each with where its rollback would cut it.
    */
-  listChatsUsing(): Promise<Pick<AiChatMetadata, "id" | "title">[]>;
+  listChatsUsing(): Promise<ConnectionChatRollback[]>;
 
   /**
    * Delete this gatekeeper, destroying the connection and permanently removing it from the
    * workspace -- distinct from merely unbinding it from one gadget (GadgetClient.unbind()). First
-   * deletes `deleteChats`, which must match `listChatsUsing()` (pass `[]` for none). Throws,
-   * keeping the connection, if they don't (so the caller can review the updated list), if a
-   * deletion fails, if another chat records a requirement meanwhile, or if a decision on one of
-   * the connection's queued actions is in flight; chats already deleted stay deleted. Data
-   * copied elsewhere and reads that reported no subresources are not found.
+   * rolls back each chat in `rollBack` to its cutoff, which must match `listChatsUsing()` (pass
+   * `[]` for none): the chat loses that agent step and everything after it, and its worktrees
+   * return to their state at the cutoff, while accepted gadget changes stay. Throws, keeping the
+   * connection, if the list doesn't match (so the caller can review the updated list), if a
+   * rollback fails or what one discarded can't yet be removed, if a chat records a new
+   * requirement meanwhile, or if a decision on one of the connection's queued actions is in
+   * flight. A rollback that fails changes nothing; chats already rolled back stay rolled back.
+   * Retained Git objects, pushes, data copied into gadgets and reads that reported no
+   * subresources are not found.
    */
-  remove(deleteChats: number[]): Promise<void>;
+  remove(rollBack: {chatId: number, sequence: number}[]): Promise<void>;
 
   // TODO: Get/set permissions.
 }
+
+/**
+ * A chat that read through a connection, and where rolling it back before that read would cut
+ * it (see GatekeeperClient.listChatsUsing()).
+ */
+export type ConnectionChatRollback = Pick<AiChatMetadata, "id" | "title"> & {
+  /**
+   * The first message the rollback removes -- the agent step holding the chat's first read --
+   * and when it was written. Absent when that step or the chat's state before it can't be
+   * recovered, which keeps the connection from being removed.
+   */
+  cutoff?: {sequence: number, timestamp: Date};
+};
 
 /**
  * The level of access a collaborator holds or a permission edge or share link confers.

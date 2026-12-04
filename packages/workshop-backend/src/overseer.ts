@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES, type ConnectionChatRollback } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH,
   SNAPSHOT_SHARING_ERROR_CODES,
@@ -203,6 +203,10 @@ async function boundedUserUpdate<T>(request: Promise<T>,
 const MAX_BACKGROUND_CHECK_PAGES = 20;
 
 export const AGENT_RUNNING_ERROR_MESSAGE = "Agent is running, wait for it to finish.";
+
+// Refuses what a turn still attempts after a rollback discarded it (see
+// OverseerImpl.discardChatTurn).
+const CHAT_ROLLED_BACK = "This chat was rolled back while this turn ran, which ended the turn.";
 
 let CODE_MODE_HARNESS =
 `import { WorkerEntrypoint, restore } from "cloudflare:workers";
@@ -447,6 +451,9 @@ class RestoreForgerImpl extends NativeRpcTarget {
 type LiveChatContext = {
   // Abort controller for the running agent.
   cancelController: AbortController;
+
+  // The agent turn running in this context, once one has started.
+  turn?: Promise<void>;
 };
 
 type PreparedChatMessage = {
@@ -1027,6 +1034,87 @@ type ChatStateReaders = {
   sharing: SharingManager, throughActionId: number, gatekeepers(): GatekeeperRecord[] | undefined,
 };
 
+// Each gadget's last pin declaration on a surviving (non-reverted) "changes" message in the
+// current epoch of the chat log `messages` (see OverseerImpl.declaredPins).
+function declaredPinsOf(messages: AiChatMessage[]): Map<WorkpieceId, ChatGadgetPinRecord> {
+  let statuses = chatChangeStatuses(messages);
+  let declared = new Map<WorkpieceId, ChatGadgetPinRecord>();
+  for (let msg of messages) {
+    if (msg.type === "merge" && msg.epochBoundary) {
+      declared.clear();
+      // An older merge's worktree re-pins (see AiChatMessageBody.worktreePins) are
+      // declarations in the new epoch: nothing may re-declare them (a duplicate declaration
+      // would reset the worktree's content mid-fold), and a revert must not drop them (they
+      // root content that survived the accept; merges themselves are never reverted) -- the
+      // next accept's epoch reset is what retires such a pin.
+      for (let pin of msg.worktreePins ?? []) {
+        declared.set(pin.worktreeId, {gadgetId: pin.worktreeId, baseCommit: pin.baseCommit});
+      }
+    } else if (msg.type === "changes" && statuses.get(msg.sequence) !== "reverted") {
+      if (msg.conversionBoundary) declared.clear();
+      for (let pin of msg.pins ?? []) declared.set(pin.gadgetId, pin);
+    }
+  }
+  return declared;
+}
+
+// What rolling a chat back before one of its agent steps takes (see
+// OverseerImpl.#planChatRollback).
+type ChatRollbackPlan = {
+  /** The sequence of the step's message, the first one the rollback removes, and its time. */
+  cut: number;
+  cutAt: Date;
+  /** The chat's messages before the cut, and from it on. */
+  prefix: StoredChatMessage[];
+  tail: StoredChatMessage[];
+  /** The tail's first accept, which took what the chat proposed at the cut, if it holds one. */
+  accept?: Extract<StoredChatMessage, {type: "merge"}>;
+  /** The pins the chat has after the rollback (see OverseerImpl.rollBackChat). */
+  pins: ChatGadgetPinRecord[];
+  /** The chat's worktrees from before the cut, each with its head and accepted commit then. */
+  worktrees: Map<WorkpieceId, {headCommit: string, pinBase: string}>;
+  /** The chat's worktrees from the tail. */
+  removedWorktrees: WorkpieceId[];
+};
+
+// A chat worktree's head and accepted commit as they stood between the chat log's `prefix` and
+// `tail`, or undefined when the tail holds an accept that didn't record them. The head replays
+// the prefix's commits and reverts from the worktree's creation, as revertChanges rolls heads
+// back; the accepted commit is what the tail's first accept of the worktree moved it from.
+// `pinnedAtCut` says whether the prefix's last epoch pinned the worktree.
+function worktreeStateBefore(record: WorktreeRecord, prefix: StoredChatMessage[],
+                             tail: StoredChatMessage[], pinnedAtCut: boolean)
+    : {headCommit: string, pinBase: string} | undefined {
+  let headCommit = record.baseCommit;
+  let proposed: StoredChatMessage[] = [];
+  let commitsOf = (messages: StoredChatMessage[]) => messages.flatMap(msg =>
+      msg.type === "changes" ? msg.worktreeCommits ?? [] : [])
+      .filter(entry => entry.worktreeId === record.id);
+  for (let msg of prefix) {
+    if (msg.type === "changes") {
+      proposed.push(msg);
+      headCommit = commitsOf([msg]).at(-1)?.commit ?? headCommit;
+    } else if (msg.type === "merge") {
+      proposed = proposed.filter(batch => batch.sequence > msg.mergeThrough);
+    } else if (msg.type === "revert") {
+      headCommit = commitsOf(proposed.filter(batch => batch.sequence >= msg.revertFrom))[0]
+          ?.previousHead ?? headCommit;
+      proposed = proposed.filter(batch => batch.sequence < msg.revertFrom);
+    }
+  }
+
+  let pinned = pinnedAtCut;
+  for (let msg of tail) {
+    if (msg.type === "changes" && msg.pins?.some(pin => pin.gadgetId === record.id)) pinned = true;
+    if (msg.type !== "merge" || !msg.epochBoundary) continue;
+    let accept = msg.worktreeAccepts?.find(entry => entry.worktreeId === record.id);
+    if (accept) return {headCommit, pinBase: accept.previousPinBase};
+    if (pinned && msg.worktreeAccepts === undefined) return undefined;
+    pinned = msg.worktreePins?.some(pin => pin.worktreeId === record.id) ?? false;
+  }
+  return {headCommit, pinBase: record.pinBase};
+}
+
 class OverseerImpl implements AgentHooks {
   public storage: OverseerStorage;
   readonly logger: ReturnType<typeof createWorkshopLogger>;
@@ -1074,6 +1162,13 @@ class OverseerImpl implements AgentHooks {
 
   // Per-chat in-memory state for running agents.
   #liveChats = new Map<number, LiveChatContext>();
+  // What a rollback discarded while it ran (see discardChatTurn): the turns, by their
+  // cancellation signal, whose steps no longer persist; the executeCode invocations, by ID, whose
+  // code may run on but no longer reaches the chat (until this instance restarts); and per chat,
+  // the turns still unwinding, which the chat's next turn waits for.
+  #discardedTurns = new WeakSet<AbortSignal>();
+  #discardedExecutions = new Set<string>();
+  #unwindingTurns = new Map<number, Promise<unknown>>();
   #chatSubscribers: Set<RpcStub<AiChatSubscriber>> = new Set();
   readonly cacheWarmer: ChatCacheWarmer;
 
@@ -1986,6 +2081,7 @@ class OverseerImpl implements AgentHooks {
               } : {firstMessageSequence: undefined, firstVisibleSequence: undefined, latestVisibleSequence: 0,
                 statusOnly: true as const} : {}),
               head: head!, headUpdatedAt: this.chatHeadUpdatedAt(meta, counter),
+              historyRevision: meta.historyRevision,
               hasParticipated: participants === undefined ? undefined : participatingUsers?.includes(userId) ?? false,
               fanoutEnrolled: participants?.has(userId),
               notifications: notifications.filter(event => event.userId === userId &&
@@ -2186,6 +2282,7 @@ class OverseerImpl implements AgentHooks {
         readThroughSequence: through, readThroughVisibleSequence: message?.visibleThroughSequence ?? 0,
         latestVisibleSequence: counter?.visibleThroughSequence ?? 0,
         head: this.chatHead(chatId)!, headUpdatedAt: this.chatHeadUpdatedAt(meta, counter),
+        historyRevision: meta.historyRevision,
         hasParticipated: this.chatParticipationDefault(chatId),
         notificationBaseline: counter?.trackingStartSequence === undefined ? tail : counter.trackingStartSequence - 1,
       }, rewind);
@@ -2945,7 +3042,8 @@ class OverseerImpl implements AgentHooks {
   //   - An *unstamped* record/edge is a mid-step crash orphan: its step's message is by
   //     construction lost, so nothing in the log backs it. Reap it; the resumed turn simply
   //     re-creates it if the model still wants it (for a gadget, wasting only an ID, which is
-  //     fine -- workpiece IDs are never reused anyway).
+  //     fine -- workpiece IDs are never reused anyway). A rollback leaves what the steps it
+  //     removed created in this state, for the same reason (see rollBackChat).
   //   - A *stamped* record is reaped when the log marks its creation reverted: reverts record
   //     their message before the awaited record deletions (see #revertChanges), so this is both
   //     the tail of every revert and the recovery from one that crashed partway.
@@ -3007,6 +3105,30 @@ class OverseerImpl implements AgentHooks {
     if (reaped) {
       let meta = this.storage.chatMeta.get(chatId);
       if (meta) this.storage.chatMeta.put(meta);
+    }
+
+    // Likewise the tail of a rollback: the gatekeepers of the actions it rejected are told here
+    // (see rollBackChat). One that can't be told stays owed to the next reconciliation.
+    for (let id of this.storage.chatContext.get(chatId)?.rollbackRejections ?? []) {
+      let action = this.storage.actions.get(id);
+      try {
+        if (action?.type === "action" && action.action !== "create" &&
+            this.storage.gatekeepers.get(action.gatekeeperId)) {
+          let gatekeeper = await this.getGatekeeperFacet(action.gatekeeperId);
+          await gatekeeper.rejectAction(action.action);
+        }
+      } catch (err) {
+        this.logger.warn("failed to tell a gatekeeper of an action a rollback rejected", {
+          event: "chat.rollback.rejection.failed", chatId, gatekeeperId: action?.gatekeeperId,
+          error: err,
+        });
+        continue;
+      }
+      let context = this.storage.chatContext.get(chatId);
+      if (!context) return;  // the chat was deleted meanwhile
+      context.rollbackRejections = context.rollbackRejections?.filter(owed => owed !== id);
+      if (!context.rollbackRejections?.length) delete context.rollbackRejections;
+      this.storage.chatContext.put(context);
     }
   }
 
@@ -3279,79 +3401,402 @@ class OverseerImpl implements AgentHooks {
     this.#deleteBindingEdges(edge => edge.pending?.chatId === chatId);
   }
 
-  async deleteChat(chatId: number): Promise<void> {
-    let startedAt = Date.now();
-    // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
-    // and provisional binding edges.
-    await this.removeChatWorkpieces(chatId);
-    this.storage.chatMeta.delete(chatId);
-    this.storage.chatContext.delete(chatId);
-    for (let event of Array.from(this.storage.chatNotifications.list({prefix: chatKeyPrefix(chatId)}))) {
-      this.storage.chatNotifications.deleteRecord(event);
+  // Stop the chat's turn, running or resumable, for good: nothing it does from now on lands in
+  // the chat. Its steps and compactions no longer persist (see commitAgentStep), the code it is
+  // executing loses its bindings and its `self` (see isDiscardedExecution), and whatever a tool
+  // still in flight captures goes to the turn's own last step, which the chat's next turn waits
+  // for (see #runAgentTurn).
+  discardChatTurn(chatId: number): void {
+    let live = this.#liveChats.get(chatId);
+    if (live) {
+      this.#discardedTurns.add(live.cancelController.signal);
+      if (live.turn) {
+        let unwinding: Promise<unknown> =
+            Promise.allSettled([this.#unwindingTurns.get(chatId), live.turn]).finally(() => {
+              if (this.#unwindingTurns.get(chatId) === unwinding) {
+                this.#unwindingTurns.delete(chatId);
+              }
+            });
+        this.#unwindingTurns.set(chatId, unwinding);
+      }
     }
-    // Buffer the checkpoints first: deleting invalidates the list cursor.
-    for (let checkpoint of Array.from(
-        this.storage.chatCompactions.list({prefix: chatKeyPrefix(chatId)}))) {
-      this.storage.chatCompactions.deleteRecord(checkpoint);
+    let execution = this.#activeExecutions.get(chatId);
+    if (execution) this.#discardedExecutions.add(execution.executionId);
+    this.storage.activeAgents.delete(chatId);
+    // Aborts the turn, which ends the sessions of the code it is executing (see executeCodeMode).
+    this.destroyLiveChat(chatId);
+    this.#activeExecutions.delete(chatId);
+    this.#capturedActions.delete(chatId);
+    this.#capturedDecisionRequests.delete(chatId);
+  }
+
+  // Whether `executionId` ran for a turn that a rollback discarded (see discardChatTurn).
+  isDiscardedExecution(executionId: string): boolean {
+    return this.#discardedExecutions.has(executionId);
+  }
+
+  // The chats that read through a connection since any rollback, each with where its rollback
+  // would cut it (see GatekeeperClient.listChatsUsing()).
+  connectionChatRollbacks(gatekeeperId: WorkpieceId): ConnectionChatRollback[] {
+    let reads = this.observerLedger.firstChatReads(gatekeeperId);
+    if (reads.size === 0) return [];
+    // One registry scan, however many chats there are.
+    let worktrees = Map.groupBy(
+        [...this.storage.gadgets.list()].filter(record => record.type === "worktree"),
+        record => record.chatId);
+    return Array.from(reads, ([chatId, read]) => {
+      let plan = this.#planChatRollback(chatId, read, worktrees.get(chatId) ?? []);
+      return {
+        id: chatId,
+        title: this.getChatMetaOrThrow(chatId).title,
+        ...(plan ? {cutoff: {sequence: plan.cut, timestamp: plan.cutAt}} : {}),
+      };
+    });
+  }
+
+  // What rolling `chatId` back before its first read `read` through a connection takes, from
+  // the chat's full history and its worktrees' records, or undefined when that can't be
+  // recovered reliably. The cut falls before the agent step whose action cards record the read:
+  // the step's message, which holds the tool results, precedes them.
+  #planChatRollback(chatId: number, read: ActionRecord, chatWorktrees: WorktreeRecord[])
+      : ChatRollbackPlan | undefined {
+    // A user's read in a chat (a slash command's) has no step to cut at.
+    if (read.caller.from !== "agent") return;
+    let messages = [...this.storage.chats.list({prefix: chatKeyPrefix(chatId)})];
+    let index = messages.findIndex(msg => msg.type === "action" && msg.actionId === read.id);
+    while (index > 0 && messages[index].type === "action") index--;
+    let step = messages[index];
+    if (step?.type !== "message" || step.author.type !== "agent" || !step.toolCalls?.length) return;
+    let cut = step.sequence;
+    let prefix = messages.slice(0, index);
+    let tail = messages.slice(index);
+    // History from before the git-storage conversion can't be reconstructed.
+    if (tail.some(msg => msg.type === "changes" && msg.conversionBoundary)) return;
+
+    // What the chat proposed at the cut, and the accept that took it, if the tail holds one.
+    let prefixStatuses = chatChangeStatuses(prefix);
+    let proposed = prefix.filter(msg => msg.type === "changes" && !prefixStatuses.has(msg.sequence));
+    let accept = tail.find(
+        (msg): msg is Extract<StoredChatMessage, {type: "merge"}> => msg.type === "merge");
+    // Dropping a tail revert of those proposals restores them, except for the gadgets and binding
+    // edges it deleted, and except once an accept follows, which would claim to have taken them.
+    for (let msg of accept ? tail.slice(0, tail.indexOf(accept)) : tail) {
+      if (msg.type !== "revert") continue;
+      let covered = proposed.filter(batch => batch.sequence >= msg.revertFrom);
+      if (covered.length > 0 && accept) return;
+      if (covered.some(batch => batch.type === "changes" &&
+                       (batch.createdGadgets?.length || batch.addedBindings?.length))) {
+        return;
+      }
+    }
+    // Pins an update from mainline advanced without declaring them can't be restored.
+    if (!accept && proposed.some(batch => batch.type === "changes" &&
+                                 batch.mainlineMerge && !batch.mainlineMerge.gadgets)) {
+      return;
     }
 
-    // The chat's change stream: rows (retired included), the straggler-bridge boundary, and the
-    // per-client dedupe records (which live exactly as long as the chat -- see submitCodeChange).
-    this.deleteAllChatChanges(chatId);
-    for (let record of Array.from(this.storage.chatChangeClients.list(
-        {prefix: chatKeyPrefix(chatId)}))) {
-      this.storage.chatChangeClients.deleteRecord(record);
+    let declared = declaredPinsOf(prefix);
+    let scratch = this.storage.chatContext.get(chatId)?.scratch?.worktreeId;
+    let createdIn = (log: StoredChatMessage[], id: WorkpieceId) => log.some(msg =>
+        msg.type === "changes" && msg.createdWorktrees?.some(w => w.worktreeId === id));
+    let worktrees = new Map<WorkpieceId, {headCommit: string, pinBase: string}>();
+    let removedWorktrees: WorkpieceId[] = [];
+    for (let record of chatWorktrees) {
+      let inPrefix = createdIn(prefix, record.id);
+      let inTail = record.pending !== undefined || createdIn(tail, record.id);
+      if (record.id === scratch) {
+        // The scratch worktree arrives with the chat's first attachments.
+        let attached = prefix.filter(msg => msg.type === "message" && msg.attachments?.length);
+        inPrefix = attached.some(msg => msg.type === "message" &&
+                                 msg.attachments!.some(file => file.workspacePath !== undefined));
+        inTail = attached.length === 0;
+      }
+      if (inPrefix === inTail) return;
+      if (inTail) {
+        removedWorktrees.push(record.id);
+        continue;
+      }
+      let state = worktreeStateBefore(record, prefix, tail, declared.has(record.id));
+      if (!state) return;
+      worktrees.set(record.id, state);
     }
 
-    // Any pre-conversion legacy drafts (see ChatDraftUpdateRecord).
-    for (let draft of Array.from(this.storage.chatDraftUpdates.list(
-        {prefix: chatKeyPrefix(chatId)}))) {
-      this.storage.chatDraftUpdates.deleteRecord(draft);
-    }
+    // The pins in effect at the cut: all of them, or, once the tail accepted the gadgets' changes,
+    // the surviving worktrees' alone, which the rollback pins again.
+    let pins = [...declared.values()].filter(pin => !accept || worktrees.has(pin.gadgetId));
+    return {cut, cutAt: step.timestamp, prefix, tail, accept, pins, worktrees, removedWorktrees};
+  }
 
-    // Delete the chat's messages and the attachment content referenced by them. Attachment metadata
-    // is canonical in each message's ChatAttachmentRef, so no separate attachment index is needed.
-    this.ctx.storage.transactionSync(() => {
-      for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
-        if (msg.type === "message") {
-          for (let attachment of msg.attachments ?? []) {
-            let content = this.storage.chatAttachmentContent.get(attachment.id);
-            if (content?.state.type === "committed" && content.state.chatId === chatId) {
-              this.storage.chatAttachmentContent.delete(attachment.id);
+  // Roll `chatId` back to just before the agent step at `sequence`, which must still be where
+  // its first read through `gatekeeperId` puts the cut (see #planChatRollback). In one
+  // synchronous step, the step's message and everything after it leave the chat, and with them
+  // its turn, running or resumable; the worktrees, provisional gadgets and binding edges created
+  // since; the actions still pending from then, rejected as `author`; and every read recorded
+  // since, through any connection. The chat's surviving worktrees return to their heads and
+  // accepted commits at the cut. Accepted gadget changes stay: once the tail accepted what the
+  // chat proposed at the cut, that accept stays on record and only the worktrees' part is
+  // proposed again, as it stood. Throws, having changed nothing, when the chat can't be rolled
+  // back now.
+  //
+  // What needs a gatekeeper to hear of it is left to reconcilePendingGadgets, which retries:
+  // the discarded workpieces go there, as a crashed step's do, and the rejections are told there.
+  // finishChatRollbacks runs it for the caller.
+  async rollBackChat(chatId: number, gatekeeperId: WorkpieceId, sequence: number,
+                     author: AiChatAuthorInfo): Promise<void> {
+    await this.withChatLock(chatId, async () => {
+      let planNow = () => {
+        let read = this.observerLedger.firstChatReads(gatekeeperId, chatId).get(chatId);
+        let plan = read && this.#planChatRollback(chatId, read,
+            [...this.storage.gadgets.list()].filter((record): record is WorktreeRecord =>
+                record.type === "worktree" && record.chatId === chatId));
+        if (plan?.cut !== sequence) {
+          throw new Error("Where this chat first read the connection changed.");
+        }
+        return plan;
+      };
+      let streamPosition = () => {
+        let {generation, revision} = this.chatCodeBase(this.getChatMetaOrThrow(chatId));
+        return [this.nextChatSequencePeek(chatId), generation, revision].join();
+      };
+      let plan = planNow();
+      let positionToken = streamPosition();
+
+      // Once the tail accepted the chat's proposals, the edits its surviving worktrees had
+      // pending at the cut are proposed again from Git: each one's files then, as a commit to
+      // root its pin at, the way an agent step re-roots one (see commitAgentStep). The cut fixes
+      // those files, whatever the chat does during the awaits.
+      let reRoots = new Map<WorkpieceId, string>();
+      if (plan.accept && plan.pins.length > 0) {
+        let content = await this.buildChatContent(chatId, plan.cut - 1);
+        let touched = this.worktreeTouchedPaths(plan.prefix, chatChangeStatuses(plan.prefix));
+        for (let pin of plan.pins) {
+          let files = content.get(pin.gadgetId);
+          let changes = new Map<string, FileContent | null>();
+          for (let path of touched.get(pin.gadgetId) ?? []) {
+            changes.set(path, files?.get(path) ?? null);
+          }
+          let tree = await this.gitCache.writeChangedTree(pin.baseCommit, changes);
+          reRoots.set(pin.gadgetId, tree === this.gitCache.commitTree(pin.baseCommit)
+              ? pin.baseCommit
+              : this.gitCache.writeCommitForTree(tree, {
+                  parents: [pin.baseCommit], author: commitIdentityForAuthor(author),
+                  message: "Worktree files as of a chat rollback", timestamp: new Date(),
+                }));
+        }
+
+        // Like an accept, give up rather than drop what was acknowledged during the awaits: a
+        // message, or an edit, which appends none (see mergeChanges).
+        if (streamPosition() !== positionToken) {
+          throw new Error("The chat changed during its rollback.");
+        }
+        // The log is as it was, but the registry may not be: a turn starting reaps and promotes.
+        plan = planNow();
+        if (plan.pins.some(pin => !reRoots.has(pin.gadgetId))) {
+          throw new Error("The chat changed during its rollback.");
+        }
+      }
+
+      // Everything from here on is synchronous, and refuses before it changes anything.
+      if (this.isPreparingChatMessage(chatId)) throw new Error(AGENT_RUNNING_ERROR_MESSAGE);
+      // The actions the tail queued: those whose cards it holds, or that never got one.
+      let carded = new Set(plan.prefix.flatMap(msg => msg.type === "action" ? [msg.actionId] : []));
+      let queued = Array.from(this.storage.actions.byHistoryFilter.get("pending")).filter(
+          (action): action is ActionRecord & {type: "action"} => action.type === "action" &&
+              action.caller.from !== "hook" && action.caller.chatId === chatId &&
+              !carded.has(action.id));
+      // A decision in flight would record its own outcome after this one (see claimDecision); a
+      // creation is rejected by removing its connection, with its whole queue.
+      if (queued.some(action => action.action !== "create" ? this.#deciding.has(action.id)
+          : this.#removingGatekeepers.has(action.gatekeeperId) ||
+            [...this.storage.actions.pendingByGatekeeper.get(action.gatekeeperId)]
+                .some(other => this.#deciding.has(other.id)))) {
+        throw new Error("A decision on one of this chat's requests is still in progress. " +
+            "Try again once it finishes.");
+      }
+
+      this.discardChatTurn(chatId);
+      // Unread tracking counts the visible messages that remain (see docs/user-unread-state.md).
+      let visible = plan.prefix.at(-1)?.visibleThroughSequence;
+      this.ctx.storage.transactionSync(() => {
+        for (let msg of plan.tail) {
+          if (msg.type === "message") {
+            for (let attachment of msg.attachments ?? []) {
+              let content = this.storage.chatAttachmentContent.get(attachment.id);
+              if (content?.state.type === "committed" && content.state.chatId === chatId) {
+                this.storage.chatAttachmentContent.delete(attachment.id);
+              }
             }
           }
+          this.storage.chats.deleteRecord(msg);
         }
-        this.storage.chats.deleteRecord(msg);
+        let after = {prefix: chatKeyPrefix(chatId), start: chatKey(chatId, plan.cut)};
+        for (let entry of Array.from(this.storage.chatModelData.list(after))) {
+          this.storage.chatModelData.deleteRecord(entry);
+        }
+        for (let entry of Array.from(this.storage.agentCallbackArgs.list(after))) {
+          this.storage.agentCallbackArgs.deleteRecord(entry);
+        }
+        for (let event of Array.from(this.storage.chatNotifications.list(after))) {
+          this.storage.chatNotifications.deleteRecord(event);
+        }
+        // Calls to the agent not yet delivered were made during the turn just discarded, by its
+        // steps or to them. A call doesn't record which, so all of them go.
+        for (let call of Array.from(this.storage.pendingAgentCalls.list(
+            {prefix: chatKeyPrefix(chatId)}))) {
+          this.storage.pendingAgentCalls.deleteRecord(call);
+        }
+        // A checkpoint past the cut summarizes removed messages. The ones kept were folded
+        // under the tail's reverts, which are gone, so they fold again from what remains.
+        for (let checkpoint of Array.from(this.storage.chatCompactions.list(
+            {prefix: chatKeyPrefix(chatId), start: chatKey(chatId, plan.cut + 1)}))) {
+          this.storage.chatCompactions.deleteRecord(checkpoint);
+        }
+        let revertedFrom = Math.min(
+            ...plan.tail.flatMap(msg => msg.type === "revert" ? [msg.revertFrom] : []));
+        if (revertedFrom < plan.cut) {
+          this.refoldChatCompactions(chatId, revertedFrom, plan.prefix);
+        }
+
+        // What the removed steps created, and the discarded turn's last one had yet to record,
+        // has nothing in the log behind it now, exactly like a crashed step's creations. It is
+        // left unstamped the same way for the same reaping, and marked as this one's.
+        this.#deleteBindingEdges(edge => edge.pending?.chatId === chatId &&
+            (edge.pending.sequence === undefined || edge.pending.sequence >= plan.cut));
+        let discarded = this.listPendingGadgets(chatId).filter(record =>
+            record.type === "gadget" && (record.pending!.sequence ?? Infinity) >= plan.cut);
+        for (let id of plan.removedWorktrees) {
+          let record = this.storage.gadgets.get(id);
+          if (record) discarded.push(record);
+        }
+        for (let record of discarded) {
+          this.storage.gadgets.put({...record, pending: {chatId, discarded: true}});
+        }
+        for (let [id, {headCommit, pinBase}] of plan.worktrees) {
+          let record = this.storage.gadgets.get(id);
+          if (record?.type === "worktree" &&
+              (record.headCommit !== headCommit || record.pinBase !== pinBase)) {
+            this.storage.gadgets.put({...record, headCommit, pinBase});
+          }
+        }
+
+        // The pins in effect at the cut, the worktrees' re-rooted once an accept took the rest.
+        let pins = plan.pins.map((pin): ChatGadgetPinState => {
+          let accepted = plan.accept && plan.worktrees.get(pin.gadgetId)!.pinBase;
+          return accepted !== undefined
+              ? {gadgetId: pin.gadgetId, baseCommit: reRoots.get(pin.gadgetId)!,
+                 mergedCommit: accepted}
+              : {gadgetId: pin.gadgetId, baseCommit: pin.baseCommit,
+                 mergedCommit: pin.mergedCommit ?? pin.baseCommit};
+        });
+
+        // The observations that left with the tail, through whichever connection: everything
+        // from the cut step's first card on. Earlier ranges inside this one are subsumed.
+        let context = this.getChatAgentContext(chatId);
+        if (context.scratch && plan.removedWorktrees.includes(context.scratch.worktreeId)) {
+          if (context.bindings) delete context.bindings[context.scratch.bindingName];
+          delete context.scratch;
+        }
+        let from = Math.min(
+            ...plan.tail.flatMap(msg => msg.type === "action" ? [msg.actionId] : []));
+        context.rolledBackReads = [
+          ...(context.rolledBackReads ?? []).filter(range => range.from < from),
+          {from, through: this.storage.nextActionId.get() - 1},
+        ];
+        let rejected = queued.flatMap(action => action.action === "create" ? [] : [action.id]);
+        if (rejected.length > 0) {
+          context.rollbackRejections = [...context.rollbackRejections ?? [], ...rejected];
+        }
+        this.storage.chatContext.put(context);
+
+        // The visible count returns to the last surviving record's, before any record below is
+        // stamped with it; each user's read state follows through the fanout.
+        let counter = this.storage.nextChatSequences.get(chatId);
+        if (counter?.trackingStartSequence !== undefined) {
+          this.storage.nextChatSequences.put({
+            ...counter,
+            visibleThroughSequence: visible,
+            latestVisibleMessageSequence: plan.prefix.findLast(msg =>
+                isCountableChatMessage(msg) && msg.visibleThroughSequence !== undefined)?.sequence,
+            // With no tracked record left, tracking starts over at the next one.
+            trackingStartSequence: visible === undefined ? undefined : counter.trackingStartSequence,
+          });
+        }
+
+        // The chat's code base as at the cut. The accept the tail held closed the epoch then, so
+        // a record of it stays, now covering the messages that remain, and the worktrees are
+        // pinned again after it, each at its files from the cut.
+        let meta = this.getChatMetaOrThrow(chatId);
+        let codeBase = this.chatCodeBase(meta);
+        if (plan.accept) {
+          codeBase.epoch = this.nextChatSequence(chatId);
+          this.storage.chats.put({
+            chatId, sequence: codeBase.epoch, timestamp: plan.accept.timestamp,
+            author: plan.accept.author,
+            type: "merge", mergeThrough: plan.cut - 1, commits: plan.accept.commits,
+            epochBoundary: true,
+            // No worktree's accepted commit moved, which is what a later rollback needs to know.
+            ...(pins.length > 0 ? {worktreeAccepts: pins.map(pin => ({
+              worktreeId: pin.gadgetId, previousPinBase: pin.mergedCommit,
+              pinBase: pin.mergedCommit,
+            }))} : {}),
+          });
+          if (pins.length > 0) {
+            this.addChatMessages(chatId, author, [{
+              type: "changes",
+              pins: pins.map(({gadgetId, baseCommit, mergedCommit}) => ({
+                gadgetId, baseCommit, ...(mergedCommit !== baseCommit ? {mergedCommit} : {}),
+              })),
+            }]);
+          }
+        }
+        this.deleteAllChatChanges(chatId);
+        codeBase.pins = pins;
+        codeBase.generation += 1;
+        codeBase.revision = 0;
+        delete codeBase.prior;
+        meta = this.getChatMetaOrThrow(chatId);
+        meta.codeBase = codeBase;
+        meta.historyRevision = (meta.historyRevision ?? 0) + 1;
+        delete meta.queuedSteers;
+        delete meta.totalTokens;
+        let checkpoint = this.getChatCompactionBelow(chatId, plan.cut + 1);
+        if (checkpoint) meta.compactedTo = checkpoint.compactedTo;
+        else delete meta.compactedTo;
+        meta.lastActive = this.getChatTimestamp();
+        this.storage.chatMeta.put(meta);
+
+        // Last, since neither a connection's removal nor a rejection's resume can be undone.
+        for (let action of queued) {
+          if (this.storage.actions.get(action.id)?.state !== "pending") continue;
+          if (action.action === "create") this.removeGatekeeper(action.gatekeeperId, author);
+          else this.recordActionRejection(action, author);
+        }
+      });
+
+      this.invalidateChatContent(chatId);
+      this.proposedChangesChanged(chatId);
+      this.markChatDirty(chatId, plan.cut, (visible ?? 0) + 1);
+      this.logger.info("rolled back chat", {
+        event: "chat.rollback.completed", chatId, gatekeeperId,
+        size: plan.tail.length,
+      });
+    });
+  }
+
+  // Do what rollbacks leave for after (see rollBackChat) in the chats `chatIds`, just rolled
+  // back, and in any other chat still holding workpieces that an earlier one discarded. Returns
+  // the chats that hold some even so: whatever a discarded gadget kept of a connection's data
+  // must not outlive the connection's checks.
+  async finishChatRollbacks(chatIds: number[]): Promise<number[]> {
+    let holding = () => new Set([...this.storage.gadgets.list()].flatMap(record =>
+        record.pending?.discarded ? [record.pending.chatId] : []));
+    for (let chatId of new Set([...chatIds, ...holding()])) {
+      // A turn started since reconciles the chat itself, and what it has yet to record is its own.
+      if (!this.storage.chatMeta.get(chatId)?.activeAgent) {
+        await this.reconcilePendingGadgets(chatId);
       }
-    });
-
-    // Clean up agentCallbackArgs for this chat, and any calls to its agent not yet delivered.
-    for (let entry of this.storage.agentCallbackArgs.list(
-        {prefix: chatKeyPrefix(chatId)})) {
-      this.storage.agentCallbackArgs.deleteRecord(entry);
     }
-    for (let entry of Array.from(this.storage.pendingAgentCalls.list(
-        {prefix: chatKeyPrefix(chatId)}))) {
-      this.storage.pendingAgentCalls.deleteRecord(entry);
-    }
-
-    // Clean up the chat's model-facing snapshots.
-    for (let entry of this.storage.chatModelData.list(
-        {prefix: chatKeyPrefix(chatId)})) {
-      this.storage.chatModelData.deleteRecord(entry);
-    }
-
-    // Defensively drop any resume record so a deleted chat is never resumed. (Aborting the agent
-    // below also clears this via the tracked promise's finally, but the chat may have no live
-    // agent in memory, e.g. after a restart before resumption ran.)
-    this.storage.activeAgents.delete(chatId);
-
-    // Clean up all in-memory live state for this chat.
-    this.destroyLiveChat(chatId);
-
-    this.logger.info("deleted chat", {
-      event: "chat.delete.completed", chatId, durationMs: Date.now() - startedAt,
-    });
+    return [...holding()];
   }
 
   // Disable (if needed) and delete a bound hook, updating its action-log record to match.
@@ -4119,27 +4564,8 @@ class OverseerImpl implements AgentHooks {
   // materializeChatChanges), and what pin rollback removes when the rows that established them
   // are discarded; a revert also takes each surviving pin's base from here.
   declaredPins(chatId: number): Map<WorkpieceId, ChatGadgetPinRecord> {
-    let messages = [...this.storage.chats.list(
-        {prefix: chatKeyPrefix(chatId), start: this.#epochStart(chatId)})];
-    let statuses = chatChangeStatuses(messages);
-    let declared = new Map<WorkpieceId, ChatGadgetPinRecord>();
-    for (let msg of messages) {
-      if (msg.type === "merge" && msg.epochBoundary) {
-        declared.clear();
-        // An older merge's worktree re-pins (see AiChatMessageBody.worktreePins) are
-        // declarations in the new epoch: nothing may re-declare them (a duplicate declaration
-        // would reset the worktree's content mid-fold), and a revert must not drop them (they
-        // root content that survived the accept; merges themselves are never reverted) -- the
-        // next accept's epoch reset is what retires such a pin.
-        for (let pin of msg.worktreePins ?? []) {
-          declared.set(pin.worktreeId, {gadgetId: pin.worktreeId, baseCommit: pin.baseCommit});
-        }
-      } else if (msg.type === "changes" && statuses.get(msg.sequence) !== "reverted") {
-        if (msg.conversionBoundary) declared.clear();
-        for (let pin of msg.pins ?? []) declared.set(pin.gadgetId, pin);
-      }
-    }
-    return declared;
+    return declaredPinsOf([...this.storage.chats.list(
+        {prefix: chatKeyPrefix(chatId), start: this.#epochStart(chatId)})]);
   }
 
   // Pins in the chat's live state (see ChatGadgetPinState) whose establishment no surviving
@@ -4459,6 +4885,7 @@ class OverseerImpl implements AgentHooks {
         worktreeCommits: {worktreeId: WorkpieceId, commit: string, previousHead: string}[],
         blueprintMerges: BlueprintMerge[],
         reRoots?: {worktreeId: WorkpieceId, baseCommit: string}[],
+        turn?: AbortSignal,
       },
       usage?: StepUsage, aiGatewayLogId?: string,
       aiGatewayLogRoute?: AiGatewayLogRoute): Promise<boolean> {
@@ -4553,6 +4980,8 @@ class OverseerImpl implements AgentHooks {
       return this.storage.transaction(() => {
         let fresh = this.storage.chatMeta.get(chatId);
         if (!fresh) return false;  // chat deleted during the prefetches
+        // A rollback discarded the turn: its steps describe history the chat no longer has.
+        if (step.turn && this.#discardedTurns.has(step.turn)) return false;
 
         // Establish the step's worktree pins before the rows and the message: the pin is what
         // buildChatContent roots the worktree's changes at, and materializeChatChanges'
@@ -5806,6 +6235,11 @@ class OverseerImpl implements AgentHooks {
     }));
     let timestamp = this.getChatTimestamp();
 
+    let recordedAccepts = [...worktreeAccepts].flatMap(([worktreeId, pinBase]) => {
+      let record = this.storage.gadgets.get(worktreeId);
+      return record?.type === "worktree"
+          ? [{worktreeId, previousPinBase: record.pinBase, pinBase}] : [];
+    });
     let mergeSequence = this.nextChatSequence(chatId);
     this.storage.chats.put({
       chatId,
@@ -5821,6 +6255,8 @@ class OverseerImpl implements AgentHooks {
       // apart. (Merges from before worktrees pinned on modification also carry `worktreePins`,
       // which readers still honor; nothing writes it anymore.)
       epochBoundary: true,
+      // What a rollback past this merge restores each worktree's accepted commit to.
+      ...(recordedAccepts.length > 0 ? {worktreeAccepts: recordedAccepts} : {}),
     });
 
     // The boundary map for the straggler bridge: per gadget, the commit whose tree equals the
@@ -6900,12 +7336,15 @@ class OverseerImpl implements AgentHooks {
         this, id, await this.getGatekeeperFacet(id), actorUserId, joinAs);
   }
 
+  // The connections whose removal is rolling chats back first (see GatekeeperClient.remove()).
+  // Admission must keep checking one until every rollback has landed, so until its claim is
+  // released nothing removes it, whichever way a removal comes (see removeGatekeeper).
   #removingGatekeepers = new Set<WorkpieceId>();
 
-  // Claims the removal of gatekeeper `id` while it deletes chats first (see
-  // GatekeeperClient.remove()): a second removal must not drop the connection's admission checks
-  // while the first still awaits, and no decision on an action queued against it may start
-  // (see claimDecision). Refused, before anything changes, while a decision is already in flight.
+  // Claims the removal of gatekeeper `id` while it rolls chats back first (see
+  // GatekeeperClient.remove()): no other removal may drop the connection's admission checks
+  // meanwhile, and no decision on an action queued against it may start (see claimDecision).
+  // Refused, before anything changes, while a decision is already in flight.
   claimGatekeeperRemoval(id: WorkpieceId): Disposable {
     if (this.#removingGatekeepers.has(id)) {
       throw new Error("This connection is already being deleted.");
@@ -6934,7 +7373,12 @@ class OverseerImpl implements AgentHooks {
   // is refused before anything changes while a decision on one of them is in flight, which would
   // otherwise record its own outcome after this one (see claimDecision). Without `resolvedBy`
   // (nobody chose the removal, as for ambient reconciliation), the actions are left pending.
+  // Refused, too, while a removal that rolls chats back holds the connection (see
+  // claimGatekeeperRemoval).
   removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo) {
+    if (this.#removingGatekeepers.has(id)) {
+      throw new Error("This connection is already being deleted.");
+    }
     if (resolvedBy) this.#assertNoDecisionInFlight(id);
     let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(id));
 
@@ -7265,11 +7709,12 @@ class OverseerImpl implements AgentHooks {
       {type: "blob", referencedBy: entry.referencedBy})).payload;
   }
 
-  // Prepare a stored chat message for delivery to a client: strip private unread positions,
-  // inline the bytes of images up to MAX_CLIENT_INLINE_IMAGE_BYTES, while `inlineBytes` (a
-  // budget shared across a history page, and spent here) lasts (other attachments, and images
-  // once it is spent, are fetched on demand, by readBlob() or getChatAttachmentContent()), strip
-  // the retired Yjs payload from pre-conversion "changes" messages -- it is kept on disk as
+  // Prepare a stored chat message for delivery to a client: strip private unread positions and
+  // a merge's record of the worktree commits it accepted (see StoredChatMessage), inline the
+  // bytes of images up to MAX_CLIENT_INLINE_IMAGE_BYTES, while `inlineBytes` (a budget shared
+  // across a history page, and spent here) lasts (other attachments, and images once it is
+  // spent, are fetched on demand, by readBlob() or getChatAttachmentContent()), strip the
+  // retired Yjs payload from pre-conversion "changes" messages -- it is kept on disk as
   // rollback insurance (see overseer-git-migration.ts) but nothing can apply it, so it must not
   // ship as dead weight on the wire (it is not part of the message's API type).
   hydrateChatMessageForClient(msg: StoredChatMessage, inlineBytes?: {left: number}): AiChatMessage {
@@ -7277,6 +7722,10 @@ class OverseerImpl implements AgentHooks {
     msg = publicMessage;
     if (msg.type === "changes" && "update" in msg) {
       let {update: _, ...rest} = msg;
+      msg = rest;
+    }
+    if (msg.type === "merge" && "worktreeAccepts" in msg) {
+      let {worktreeAccepts: _, ...rest} = msg;
       msg = rest;
     }
     if (msg.type !== "message" || !msg.attachments?.length || inlineBytes?.left === 0) return msg;
@@ -9406,11 +9855,14 @@ class OverseerImpl implements AgentHooks {
   // Safe to call after the summary's model I/O even though that releases the input gate: the turn
   // that produced this checkpoint is still the chat's active agent, and every operation that could
   // invalidate it -- merge and revert -- refuses while a turn is active. So the checkpoint cannot
-  // be stale by the time it lands.
-  commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint): void {
+  // be stale by the time it lands. A rollback discards the turn instead (see discardChatTurn),
+  // and `turn`, the turn's abort signal, then drops its checkpoint here.
+  commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint,
+                       turn?: AbortSignal): void {
     this.ctx.storage.transactionSync(() => {
       let meta = this.storage.chatMeta.get(chatId);
       if (!meta) return;  // Chat deleted while the summary was being written.
+      if (turn && this.#discardedTurns.has(turn)) return;
       this.storage.chatCompactions.put(checkpoint);
       meta.compactedTo = checkpoint.compactedTo;
       // The prompt is about to shrink, so the recorded total no longer describes it. Without this
@@ -9477,13 +9929,18 @@ class OverseerImpl implements AgentHooks {
                 initiatorUserId: string,
                 callbackInitiated: boolean,
                 liveChat: LiveChatContext): Promise<void> {
-    return obsContext.with({
+    let run = () => this.#runAgentTurnWithContext(
+        chatId, aiModel, initiator, initiatorUserId, callbackInitiated, liveChat);
+    // A turn that a rollback discarded may still be unwinding (see discardChatTurn). It goes
+    // first: what its tools capture belongs in its own last step, which persists nothing, not in
+    // a step of this turn.
+    let discarded = this.#unwindingTurns.get(chatId);
+    return liveChat.turn = obsContext.with({
       operation: "agent.run",
       gadgetId: this.ctx.id.toString(),
       chatId,
       modelId: aiModel.profile.id,
-    }, () => this.#runAgentTurnWithContext(
-        chatId, aiModel, initiator, initiatorUserId, callbackInitiated, liveChat));
+    }, discarded ? () => discarded.then(run) : run);
   }
 
   async #runAgentTurnWithContext(chatId: number, aiModel: UserAiModelRecord,
@@ -9700,14 +10157,20 @@ class OverseerImpl implements AgentHooks {
 
   // Called by AgentSelfLoopback when any method is called on the `self` object or on a
   // spawnCallable() stub. Resolves once the call is durably recorded; the agent handles it
-  // asynchronously and nothing is returned to the caller.
+  // asynchronously and nothing is returned to the caller. `executionId` is the executeCode
+  // invocation a `self` was made for, refused once a rollback has discarded that invocation's
+  // turn: its code may still be running, and holds what the chat no longer does.
   async deliverAgentCallback(
       chatId: number, methodName: string, args: unknown[],
-      initiatorUserId: string, initiatorModelId: string | null): Promise<void> {
+      initiatorUserId: string, initiatorModelId: string | null,
+      executionId?: string): Promise<void> {
     if (!this.ownerId) throw new Error("Workspace has been deleted.");
 
     let meta = this.storage.chatMeta.get(chatId);
     if (!meta) throw new Error("No such chatId: " + chatId);
+    if (executionId !== undefined && this.#discardedExecutions.has(executionId)) {
+      throw new Error(CHAT_ROLLED_BACK);
+    }
 
     let callId = this.storage.nextAgentCallId.get();
     try {
@@ -9824,6 +10287,8 @@ class OverseerImpl implements AgentHooks {
       let meta = this.storage.chatMeta.get(chatId);
       if (!meta) return;  // deleted meanwhile; deleteChat removed the calls too
       if (meta.activeAgent) return;
+      // A rollback of the chat meanwhile removed the calls too (see rollBackChat).
+      if (!this.hasPendingAgentCalls(chatId)) return;
 
       // Move every recorded call into the chat log. No awaits from here to the turn start, so a
       // crash cannot leave a call half-delivered, and a call recorded after this point waits for
@@ -9960,7 +10425,10 @@ class OverseerImpl implements AgentHooks {
     let existingGatekeepers = Array.from(this.storage.gatekeepers.list());
     for (let gk of existingGatekeepers) {
       if (gk.creationSpec?.type !== "ambient") continue;
-      if (currentAccountId.get(gk.creationSpec.vendorId) === gk.creationSpec.accountId) {
+      if (currentAccountId.get(gk.creationSpec.vendorId) === gk.creationSpec.accountId ||
+          // One being removed along with chat rollbacks is left to that removal: provisioning
+          // another beside it now would leave two.
+          this.#removingGatekeepers.has(gk.id)) {
         bound.add(gk.creationSpec.vendorId);
       } else {
         this.removeGatekeeper(gk.id);
@@ -11454,6 +11922,7 @@ class OverseerImpl implements AgentHooks {
         chatId,
         initiatorUserId: this.users.idFromName(initiator.id).toString(),
         initiatorModelId,
+        executionId,
       }});
 
       let error: string | undefined;
@@ -11869,8 +12338,11 @@ class OverseerImpl implements AgentHooks {
     // The resource is created by whoever started the turn this tool call belongs to. Read before
     // the first await: cancelling the turn deletes its record.
     let createdBy = this.storage.activeAgents.get(chatId)?.initiator;
+    let turn = this.#liveChats.get(chatId)?.cancelController.signal;
     let minted = await this.#ownerUserStub().createResourceGatekeeper(
         input.vendorId, input.resourceTypeId, input.title, input.resourceUrlPattern, input.configuration);
+    // A rollback that discarded the turn meanwhile would never see this creation to reject it.
+    if (turn && this.#discardedTurns.has(turn)) throw new Error(CHAT_ROLLED_BACK);
     let id = this.allocateWorkpieceId();
     this.storage.gatekeepers.put({
       id,
@@ -13635,9 +14107,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   /** Called by AgentSelfLoopback when any method is called on the `self` object. */
   deliverAgentCallback(
       chatId: number, methodName: string, args: unknown[],
-      initiatorUserId: string, initiatorModelId: string | null): Promise<void> {
+      initiatorUserId: string, initiatorModelId: string | null,
+      executionId?: string): Promise<void> {
     return this.impl.deliverAgentCallback(
-        chatId, methodName, args, initiatorUserId, initiatorModelId);
+        chatId, methodName, args, initiatorUserId, initiatorModelId, executionId);
   }
 
   /** Called by FetchLoopback for each request it is asked to send. */
@@ -13759,6 +14232,10 @@ type AgentSelfLoopbackProps = {
   chatId: number;
   initiatorUserId: string;
   initiatorModelId: string | null;  // null for a callable agent whose spawner has no model
+
+  // The executeCode invocation whose `self` this is (see OverseerImpl.deliverAgentCallback);
+  // absent on a spawnCallable() stub, and on a `self` stored before invocations were named.
+  executionId?: string;
 };
 
 /**
@@ -13781,14 +14258,14 @@ export class AgentSelfLoopback
     let ns = ctx.exports.OverseerDurableObject;
     let stub: DurableObjectStub<OverseerDurableObject> =
         ns.get(ns.idFromString(ctx.props.overseerId));
-    let { chatId, initiatorUserId, initiatorModelId } = ctx.props;
+    let { chatId, initiatorUserId, initiatorModelId, executionId } = ctx.props;
 
     return new Proxy<AgentSelfLoopback>(<any>this, {
       get(target, prop, receiver) {
         if (typeof prop === 'symbol') return Reflect.get(target, prop, target);
         return (...args: unknown[]) => {
           return stub.deliverAgentCallback(
-              chatId, String(prop), args, initiatorUserId, initiatorModelId);
+              chatId, String(prop), args, initiatorUserId, initiatorModelId, executionId);
         };
       },
       getPrototypeOf(target) {
@@ -15098,7 +15575,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         deliverMessage(newRecord);
       },
       remove(record: AiChatMessage): void {
-        // Never happens.
+        // Deleting a chat or rolling it back removes messages. Each tells the subscriber through
+        // the chat's metadata (see deleted() and AiChatMetadata.historyRevision), not per message.
       }
     }
 
@@ -15223,7 +15701,78 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async deleteChat(chatId: number): Promise<void> {
-    await this.impl.deleteChat(chatId);
+    let startedAt = Date.now();
+    // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
+    // and provisional binding edges.
+    await this.impl.removeChatWorkpieces(chatId);
+    this.impl.storage.chatMeta.delete(chatId);
+    this.impl.storage.chatContext.delete(chatId);
+    for (let event of Array.from(this.impl.storage.chatNotifications.list({prefix: chatKeyPrefix(chatId)}))) {
+      this.impl.storage.chatNotifications.deleteRecord(event);
+    }
+    // Buffer the checkpoints first: deleting invalidates the list cursor.
+    for (let checkpoint of Array.from(
+        this.impl.storage.chatCompactions.list({prefix: chatKeyPrefix(chatId)}))) {
+      this.impl.storage.chatCompactions.deleteRecord(checkpoint);
+    }
+
+    // The chat's change stream: rows (retired included), the straggler-bridge boundary, and the
+    // per-client dedupe records (which live exactly as long as the chat -- see submitCodeChange).
+    this.impl.deleteAllChatChanges(chatId);
+    for (let record of Array.from(this.impl.storage.chatChangeClients.list(
+        {prefix: chatKeyPrefix(chatId)}))) {
+      this.impl.storage.chatChangeClients.deleteRecord(record);
+    }
+
+    // Any pre-conversion legacy drafts (see ChatDraftUpdateRecord).
+    for (let draft of Array.from(this.impl.storage.chatDraftUpdates.list(
+        {prefix: chatKeyPrefix(chatId)}))) {
+      this.impl.storage.chatDraftUpdates.deleteRecord(draft);
+    }
+
+    // Delete the chat's messages and the attachment content referenced by them. Attachment metadata
+    // is canonical in each message's ChatAttachmentRef, so no separate attachment index is needed.
+    this.impl.ctx.storage.transactionSync(() => {
+      for (let msg of this.impl.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
+        if (msg.type === "message") {
+          for (let attachment of msg.attachments ?? []) {
+            let content = this.impl.storage.chatAttachmentContent.get(attachment.id);
+            if (content?.state.type === "committed" && content.state.chatId === chatId) {
+              this.impl.storage.chatAttachmentContent.delete(attachment.id);
+            }
+          }
+        }
+        this.impl.storage.chats.deleteRecord(msg);
+      }
+    });
+
+    // Clean up agentCallbackArgs for this chat, and any calls to its agent not yet delivered.
+    for (let entry of this.impl.storage.agentCallbackArgs.list(
+        {prefix: chatKeyPrefix(chatId)})) {
+      this.impl.storage.agentCallbackArgs.deleteRecord(entry);
+    }
+    for (let entry of Array.from(this.impl.storage.pendingAgentCalls.list(
+        {prefix: chatKeyPrefix(chatId)}))) {
+      this.impl.storage.pendingAgentCalls.deleteRecord(entry);
+    }
+
+    // Clean up the chat's model-facing snapshots.
+    for (let entry of this.impl.storage.chatModelData.list(
+        {prefix: chatKeyPrefix(chatId)})) {
+      this.impl.storage.chatModelData.deleteRecord(entry);
+    }
+
+    // Defensively drop any resume record so a deleted chat is never resumed. (Aborting the agent
+    // below also clears this via the tracked promise's finally, but the chat may have no live
+    // agent in memory, e.g. after a restart before resumption ran.)
+    this.impl.storage.activeAgents.delete(chatId);
+
+    // Clean up all in-memory live state for this chat.
+    this.impl.destroyLiveChat(chatId);
+
+    this.impl.logger.info("deleted chat", {
+      event: "chat.delete.completed", chatId, durationMs: Date.now() - startedAt,
+    });
   }
 
   async stopAgent(chatId: number): Promise<void> {
@@ -16784,46 +17333,50 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
     this.#leaveSession?.();
   }
 
-  async remove(deleteChats: number[]): Promise<void> {
+  async remove(rollBack: {chatId: number, sequence: number}[]): Promise<void> {
     let resolvedBy = await retryOnDoReset(() => this.impl.wrapUserDo(
         this.impl.users.get(this.impl.users.idFromString(this.actorUserId))).whoami(),
         this.impl.logger);
     let record = this.impl.storage.gatekeepers.get(this.id);
     // Already removed, as by an earlier call: nothing is left to do or record.
     if (!record) return;
-    using _removal = this.impl.claimGatekeeperRemoval(this.id);
-    let chatIds = new Set(deleteChats);
-    let chatsChanged = "The chats using this connection changed. Review the updated list and try again.";
-    let current = this.impl.observerLedger.chatsUsing(this.id);
-    if (current.length !== chatIds.size || current.some(({id}) => !chatIds.has(id))) {
-      throw new Error(chatsChanged);
-    }
-
-    // Stop every confirmed chat's turn now, not as the loop below reaches its chat.
-    for (let chatId of chatIds) {
-      this.impl.storage.activeAgents.delete(chatId);
-      this.impl.destroyLiveChat(chatId);
-    }
-    let failed = 0;
-    for (let chatId of chatIds) {
-      try {
-        await this.impl.deleteChat(chatId);
-      } catch (error) {
-        failed++;
-        this.impl.logger.warn("failed to delete chat before removing connection", {
-          event: "connection.chat.delete.failed", gatekeeperId: this.id, chatId, error,
-        });
+    {
+      // Released just before the removal itself, which follows with no await between.
+      using _removal = this.impl.claimGatekeeperRemoval(this.id);
+      let cutoffs = new Map(rollBack.map(({chatId, sequence}) => [chatId, sequence]));
+      let chatsChanged = "The chats using this connection changed. Review the updated list and try again.";
+      let current = this.impl.connectionChatRollbacks(this.id);
+      if (current.length !== cutoffs.size || current.some(chat =>
+          chat.cutoff === undefined || cutoffs.get(chat.id) !== chat.cutoff.sequence)) {
+        throw new Error(chatsChanged);
       }
-    }
-    if (failed > 0) {
-      throw new Error(failed === 1
-          ? "Connection kept because one chat could not be deleted."
-          : `Connection kept because ${failed} chats could not be deleted.`);
-    }
 
-    // Admission still checks the connection while the deletions await. If another chat read
-    // through it meanwhile, ask for fresh confirmation. Nothing may yield from here to removal.
-    if (this.impl.observerLedger.chatsUsing(this.id).length > 0) throw new Error(chatsChanged);
+      let failed = new Set<number>();
+      for (let [chatId, sequence] of cutoffs) {
+        try {
+          await this.impl.rollBackChat(chatId, this.id, sequence, resolvedBy);
+        } catch (error) {
+          failed.add(chatId);
+          this.impl.logger.warn("failed to roll back chat before removing connection", {
+            event: "connection.chat.rollback.failed", gatekeeperId: this.id, chatId, error,
+          });
+        }
+      }
+      for (let chatId of await this.impl.finishChatRollbacks(
+          [...cutoffs.keys()].filter(chatId => !failed.has(chatId)))) {
+        failed.add(chatId);
+      }
+      if (failed.size > 0) {
+        throw new Error(failed.size === 1
+            ? "Connection kept because one chat could not be fully rolled back."
+            : `Connection kept because ${failed.size} chats could not be fully rolled back.`);
+      }
+
+      // Admission still checks the connection while rollbacks await. If any chat, a rolled-back
+      // one included, has read through it meanwhile, require fresh confirmation. Do not yield
+      // between this and removal.
+      if (this.impl.connectionChatRollbacks(this.id).length > 0) throw new Error(chatsChanged);
+    }
     this.impl.removeGatekeeper(this.id, resolvedBy);
     this.impl.recordGadgetAnalytics({
       event_name: "connection_removed",
@@ -16834,9 +17387,9 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
     });
   }
 
-  async listChatsUsing(): Promise<Pick<AiChatMetadata, "id" | "title">[]> {
+  async listChatsUsing(): Promise<ConnectionChatRollback[]> {
     this.#getRecord();
-    return this.impl.observerLedger.chatsUsing(this.id);
+    return this.impl.connectionChatRollbacks(this.id);
   }
 
   async getId(): Promise<number> {
@@ -17026,7 +17579,16 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
     this.#end = impl.sessionWatchers.newQueue();
   }
 
+  // Refuses a session of a turn that a rollback discarded (see OverseerImpl.discardChatTurn),
+  // whose code may still be running: nothing it does may reach the chat anymore.
+  #requireKept(): void {
+    if (this.executionId !== undefined && this.impl.isDiscardedExecution(this.executionId)) {
+      throw new Error(CHAT_ROLLED_BACK);
+    }
+  }
+
   authorizeObservation(description: ObservationDescription): Promise<void> {
+    this.#requireKept();
     if (this.hookId !== undefined) requireLiveHook(this.impl, this.hookId);
     return this.impl.authorizeObservation(
         this.gatekeeperId, description, this.caller, this.executionId, this.hookId);
@@ -17037,6 +17599,7 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
   }
 
   submitAction(action: number, description: ActionDescription): Promise<void> {
+    this.#requireKept();
     if (this.hookId !== undefined) requireLiveHook(this.impl, this.hookId);
     return this.impl.submitAction(this.gatekeeperId, action, description, this.caller);
   }
@@ -17044,6 +17607,7 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
   bindHook<Hook extends RpcTarget>(
         controller: Fetcher<HookController<Hook>>, callback: NativeRpcStub<Hook>,
         description: HookDescription): Promise<void> {
+    this.#requireKept();
     if (this.hookId !== undefined) requireLiveHook(this.impl, this.hookId);
     return this.impl.bindHook(this.gatekeeperId, controller, callback, description, this.caller);
   }
