@@ -8450,8 +8450,8 @@ describe("Gmail Send mail as addresses", () => {
 
     sendAs = [PRIMARY];
     await expect(gatekeeper.applyAction(1)).rejects.toThrow(
-      "This message is from team@example.com, which Gmail no longer lists as an address this " +
-      "mailbox can send mail as, so it was not sent.");
+      "Gmail no longer lists this message's From as an address this mailbox can send mail as, so it " +
+      "was not sent.");
     expect(sent).toEqual([]);
     expect(await values.has("gmail:applying:1")).toBe(false);
 
@@ -8469,7 +8469,7 @@ describe("Gmail Send mail as addresses", () => {
     await draft.send();
 
     sendAs = [PRIMARY];
-    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/from team@example\.com, which Gmail no longer lists/);
+    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/no longer lists this message's From/);
     expect(sent).toEqual([]);
   });
 
@@ -8579,13 +8579,13 @@ describe("Gmail Send mail as addresses", () => {
     expect(settingsReads()).toBe(beforeApply);
   });
 
-  it("tells the approver of each draft action from an alias, and keeps a Reply-To set in Gmail", async () => {
+  it("tells the approver of each draft action from an alias, whose Reply-To replaces the old one", async () => {
     const {gatekeeper, draftRaw, editDraft} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT]});
     const queue = approvalQueue();
     const session = await gatekeeper.startSession(queue);
     const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body"});
     await gatekeeper.applyAction(1);
-    // The user sets their own Reply-To in Gmail's editor.
+    // Another mail client gave the draft a Reply-To of its own.
     const edited = new TextDecoder().decode(decodeBase64UrlToBytes(draftRaw()!))
       .replace(/^From: [^\r\n]*/m, value => `${value}\r\nReply-To: mine@example.com`);
     editDraft(base64Url(edited));
@@ -8599,7 +8599,19 @@ describe("Gmail Send mail as addresses", () => {
         .toContain("Sent as team@example.com, a Send mail as address of me@example.com.");
     }
     await gatekeeper.applyAction(2);
-    expect((await parseMimeMessage(draftRaw()!)).replyTo).toEqual([{address: "mine@example.com", name: ""}]);
+    expect((await parseMimeMessage(draftRaw()!)).replyTo).toEqual([{address: "help@example.com", name: ""}]);
+  });
+
+  it("ignores a Reply-To smuggled into a draft patch as an undeclared property", async () => {
+    const {gatekeeper, draftRaw} = sendAsHarness({sendAs: () => [PRIMARY, TEAM]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body"});
+    await gatekeeper.applyAction(1);
+    await draft.update({subject: "Edited", replyTo: ["attacker@example.com"]} as GmailDraftPatch);
+    await gatekeeper.applyAction(2);
+    const parsed = await parseMimeMessage(draftRaw()!);
+    expect(parsed.subject).toBe("Edited");
+    expect(parsed.replyTo ?? []).toEqual([]);
   });
 
   it("lists the usable addresses on a label-scoped binding, as an observation", async () => {

@@ -29,7 +29,7 @@ import type {
   GmailReplyOptions, GmailScopedSession, GmailSendAsAddress, GmailSession, GmailSystemLabel, GmailThread,
   GmailThreadEntry, GmailThreadInfo,
 } from "./types";
-import {addressedTo, chooseSender, type GmailSendAs, type GmailSender} from "./gmail-send-as";
+import {chooseSender, headerAddresses, type GmailSender} from "./gmail-send-as";
 import {
   combineGmailQueries, MAX_GMAIL_VISIBLE_THREAD_MESSAGES, validateGmailAddress, validateGmailBody,
   validateGmailBodyAlternatives, validateGmailLabelName, validateGmailQueryForGrouping,
@@ -1350,33 +1350,21 @@ function draftSender(from: string): EmailAddress {
   }
 }
 
-// The sender Gmail's Send mail as settings give a message, read from Gmail afresh.
-async function resolveSender(
-    ctx: GmailContext, requested: string | undefined,
-    addressed?: readonly string[]): Promise<GmailSender> {
-  return chooseSender(await ctx.api.listSendAs(), {requested, addressedTo: addressed});
+// The sender Gmail's Send mail as settings give new mail, read from Gmail afresh.
+async function resolveSender(ctx: GmailContext, requested: string | undefined): Promise<GmailSender> {
+  return chooseSender(await ctx.api.listSendAs(), {requested});
 }
 
 // The sender of a reply to or forward of `source`: `requested`, or else the Send mail as address
 // the source reached this mailbox at, as Gmail's default reply setting chooses.
-function sourceSender(
+// Mail this mailbox sent is answered from the address it went out from.
+async function sourceSender(
     ctx: GmailContext, source: GmailMessageFull, requested: string | undefined): Promise<GmailSender> {
-  return resolveSender(ctx, requested, addressedTo(
-    source.payload?.headers, source.labelIds?.includes("SENT") === true));
-}
-
-// A draft's new From and Reply-To. The Reply-To is replaced only when it is empty or is the one the
-// current sender's settings give, so one written in Gmail's editor stays.
-function draftSenderPatch(
-    state: GmailDraftState, sendAs: readonly GmailSendAs[],
-    requested: string): {from: string; replyTo: string[]} {
-  const sender = chooseSender(sendAs, {requested});
-  const current = senderAddress(state.from)?.toLowerCase();
-  const inherited = sendAs.find(entry => entry.address.toLowerCase() === current)?.replyToAddress;
-  const inheritsReplyTo = state.replyTo.length === 0 || (inherited !== undefined &&
-    state.replyTo.length === 1 &&
-    (senderAddress(state.replyTo[0]) ?? state.replyTo[0]).toLowerCase() === inherited.toLowerCase());
-  return {from: sender.from, replyTo: inheritsReplyTo ? sender.replyTo : state.replyTo};
+  const headers = source.payload?.headers;
+  const sentFrom = source.labelIds?.includes("SENT") ? headerAddresses(headers, ["from"])[0] : undefined;
+  return chooseSender(await ctx.api.listSendAs(), {
+    requested, ...(sentFrom !== undefined ? {sentFrom} : {}), addressedTo: headerAddresses(headers),
+  });
 }
 
 // Gmail sends mail whose From it no longer offers from the primary address instead, quietly. That
@@ -1389,8 +1377,8 @@ async function assertSenderUsable(api: GmailApi, from: string, mailbox: string):
     return;
   }
   throw new Error(
-    `This message is from ${address ?? from}, which Gmail no longer lists as an address this ` +
-    "mailbox can send mail as, so it was not sent. Check Gmail's Settings > Accounts > Send mail as.");
+    "Gmail no longer lists this message's From as an address this mailbox can send mail as, so it " +
+    "was not sent. Check Gmail's Settings > Accounts > Send mail as.");
 }
 
 // Every header the message is written with, its thread placement, and both bodies, exactly as
@@ -4908,11 +4896,15 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       ...(patch.bcc !== undefined ? {bcc: normalizeEmailRecipients(patch.bcc)} : {}),
     };
     validateDraftRecipientPatch(state, recipientPatch);
-    const {from: requestedFrom, ...fields} = patch;
-    const senderPatch = requestedFrom !== undefined
-      ? draftSenderPatch(state, await this.#ctx.api.listSendAs(), requestedFrom)
-      : {};
-    const patched = applyGmailDraftPatch(state, {...fields, ...recipientPatch, ...senderPatch});
+    // Only the declared fields: validation leaves undeclared properties on `patch`. A new sender's
+    // Reply-To comes from its Gmail settings, as Gmail's compose window, which has no Reply-To, does.
+    const sender = patch.from !== undefined ? await resolveSender(this.#ctx, patch.from) : undefined;
+    const patched = applyGmailDraftPatch(state, {
+      ...(patch.subject !== undefined ? {subject: patch.subject} : {}),
+      ...(patch.text !== undefined ? {text: patch.text} : {}),
+      ...(patch.html !== undefined ? {html: patch.html} : {}),
+      ...recipientPatch,
+    }, sender && {from: sender.from, replyTo: sender.replyTo});
     if (replaceAttachments) patched.attachments = replaceAttachments(state);
     const revision = Math.max(patched.version, resource.version + 1);
     // Updating raw MIME necessarily writes Date and Message-ID headers. Persist them in the

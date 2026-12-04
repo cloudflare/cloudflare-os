@@ -638,11 +638,12 @@ export interface GmailMessage {
    * the complete recipient set calculated from the source message. For received mail,
    * reply uses Reply-To when present and otherwise From. For mail sent by the
    * connected mailbox, it uses the first original To recipient. Calculated
-   * lists remove the connected mailbox and its "Send mail as" addresses, omit original
-   * BCC recipients, and remove duplicates.
-   * It is sent from `options.from`, or else from the first "Send mail as" address this
-   * message was sent to (To, then Cc, then Delivered-To; for mail this mailbox sent, its
-   * From comes first), or else from Gmail's default address. This follows Gmail's default
+   * lists remove the connected mailbox and its own "Send mail as" addresses, omit original
+   * BCC recipients, and remove duplicates. An address with Gmail's "Treat as an alias"
+   * unchecked belongs to someone else, such as a manager whose mail is delegated, and stays.
+   * It is sent from `options.from`; else, for mail this mailbox sent, from the address it
+   * went out from; else from the first of the mailbox's own addresses this message was sent
+   * to (To, then Cc, then Delivered-To); else from Gmail's default address. This follows Gmail's default
    * "Reply from the same address the message was sent to"; a mailbox set to "Always reply
    * from default address" should pass `from`.
    * Returns an identifier that can be passed to {@link GmailScopedSession.getMessage}.
@@ -652,8 +653,8 @@ export interface GmailMessage {
   /**
    * Reply to the sender plus the original To and CC recipients. Supplying any
    * recipient option replaces that complete calculated set. The connected
-   * mailbox, its "Send mail as" addresses and duplicates are removed from calculated
-   * recipients. The sender is chosen as for {@link reply}. Returns an
+   * mailbox, its own "Send mail as" addresses (not one with "Treat as an alias" unchecked)
+   * and duplicates are removed from calculated recipients. The sender is chosen as for {@link reply}. Returns an
    * identifier that can be passed to {@link GmailScopedSession.getMessage}.
    */
   replyAll(body: string, options?: GmailReplyOptions): Promise<GmailMessageId>;

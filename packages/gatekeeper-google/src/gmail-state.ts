@@ -141,18 +141,17 @@ export function gmailDependencyError(
   return undefined;
 }
 
+/** `patch` applied to `draft`; `sender` is a From and Reply-To already resolved against Gmail's settings. */
 export function applyGmailDraftPatch(
-    draft: GmailDraftState,
-    patch: Omit<GmailDraftPatch, "from"> & Partial<GmailNormalizedRecipients> &
-      {from?: string; replyTo?: string[]}): GmailDraftState {
+    draft: GmailDraftState, patch: Omit<GmailDraftPatch, "from"> & Partial<GmailNormalizedRecipients>,
+    sender?: {from: string; replyTo: string[]}): GmailDraftState {
   if (draft.source?.kind === "reply" && patch.subject !== undefined && patch.subject !== draft.subject) {
     throw new Error("A reply draft's subject is immutable.");
   }
   const html = patch.html === null ? undefined : patch.html ?? draft.html;
   return {
     ...draft,
-    ...(patch.from !== undefined ? {from: patch.from} : {}),
-    ...(patch.replyTo !== undefined ? {replyTo: patch.replyTo} : {}),
+    ...(sender ? {from: sender.from, replyTo: sender.replyTo} : {}),
     ...(patch.to !== undefined ? {to: patch.to} : {}),
     ...(patch.cc !== undefined ? {cc: patch.cc} : {}),
     ...(patch.bcc !== undefined ? {bcc: patch.bcc} : {}),

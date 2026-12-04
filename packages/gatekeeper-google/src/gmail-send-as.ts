@@ -36,13 +36,14 @@ function senderFor(entry: GmailSendAs, sendAs: readonly GmailSendAs[]): GmailSen
 
 /**
  * The sender of an outbound message. `requested` is the address the caller asked for, which must be
- * one of `sendAs`. Without one, the first of `addressedTo` that is a Send mail as address answers
- * (Gmail's "Reply from the same address the message was sent to"), then Gmail's default address,
- * then the primary.
+ * one of `sendAs`. Without one, `sentFrom` (the From of mail this mailbox sent) answers when it is a
+ * Send mail as address, then the first of `addressedTo` that is one of the mailbox's own addresses
+ * (Gmail's "Reply from the same address the message was sent to"; a delegated identity is never
+ * inferred from where mail went), then Gmail's default address, then the primary.
  */
 export function chooseSender(
     sendAs: readonly GmailSendAs[],
-    options: {requested?: string; addressedTo?: readonly string[]} = {}): GmailSender {
+    options: {requested?: string; sentFrom?: string; addressedTo?: readonly string[]} = {}): GmailSender {
   const byAddress = new Map(sendAs.map(entry => [entry.address.toLowerCase(), entry]));
   if (options.requested !== undefined) {
     let address: string | undefined;
@@ -66,9 +67,11 @@ export function chooseSender(
     }
     return senderFor(entry, sendAs);
   }
+  const sent = options.sentFrom !== undefined ? byAddress.get(options.sentFrom.toLowerCase()) : undefined;
+  if (sent) return senderFor(sent, sendAs);
   for (const address of options.addressedTo ?? []) {
     const entry = byAddress.get(address.toLowerCase());
-    if (entry) return senderFor(entry, sendAs);
+    if (entry?.treatAsAlias) return senderFor(entry, sendAs);
   }
   const entry = sendAs.find(candidate => candidate.isDefault) ??
     sendAs.find(candidate => candidate.isPrimary);
@@ -82,13 +85,12 @@ function usableAddresses(sendAs: readonly GmailSendAs[]): string {
 }
 
 /**
- * The addresses a message reached this mailbox at, in the order Gmail picks a reply's sender by:
- * To, then Cc, then each Delivered-To. For mail this mailbox sent, its From comes first, since
- * Gmail answers that from the address it went out from. A header that does not parse is skipped.
+ * The addresses in a message's `names` headers, in that order, every instance of each. A header that
+ * does not parse is skipped. To, Cc, Delivered-To is the order Gmail picks a reply's sender by.
  */
-export function addressedTo(
-    headers: readonly {name: string; value: string}[] | undefined, sentBySelf = false): string[] {
-  const names = [...(sentBySelf ? ["from"] : []), "to", "cc", "delivered-to"];
+export function headerAddresses(
+    headers: readonly {name: string; value: string}[] | undefined,
+    names: readonly string[] = ["to", "cc", "delivered-to"]): string[] {
   return names.flatMap(name => (headers ?? [])
     .filter(header => header.name.toLowerCase() === name)
     .flatMap(header => {

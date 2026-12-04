@@ -1,6 +1,6 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {buildEncodedEmail, GmailApi, GmailApiError, parseMimeMessage, usableGmailSendAs} from "../src/google-api";
-import {addressedTo, chooseSender, type GmailSendAs} from "../src/gmail-send-as";
+import {chooseSender, headerAddresses, type GmailSendAs} from "../src/gmail-send-as";
 
 const api = () => new GmailApi("me@example.com", async () => "token");
 
@@ -101,9 +101,19 @@ describe("chooseSender", () => {
     expect(chooseSender(SEND_AS.slice(0, 2)).from).toBe("me@example.com");
     expect(chooseSender(SEND_AS.slice(0, 2)).replyTo).toEqual([]);
   });
+
+  it("infers a delegated identity only from mail this mailbox sent from it", () => {
+    expect(chooseSender(SEND_AS, {addressedTo: ["boss@example.com", "me@example.com"]}).from)
+      .toBe("me@example.com");
+    expect(chooseSender(SEND_AS, {addressedTo: ["boss@example.com"]}).from).toBe("default@example.com");
+    expect(chooseSender(SEND_AS, {sentFrom: "Boss@example.com", addressedTo: ["team@example.com"]}).from)
+      .toBe("boss@example.com");
+    expect(chooseSender(SEND_AS, {sentFrom: "stranger@example.com", addressedTo: ["team@example.com"]}).from)
+      .toBe("\"Team \\\"Ops\\\"\" <team@example.com>");
+  });
 });
 
-describe("addressedTo", () => {
+describe("headerAddresses", () => {
   const headers = [
     {name: "From", value: "me@example.com"},
     {name: "Delivered-To", value: "delivered@example.com"},
@@ -112,12 +122,12 @@ describe("addressedTo", () => {
     {name: "Delivered-To", value: "second@example.com"},
   ];
 
-  it("lists To, then Cc, then each Delivered-To, and the From first for mail this mailbox sent", () => {
-    expect(addressedTo(headers)).toEqual([
+  it("lists To, then Cc, then each Delivered-To, or the headers named", () => {
+    expect(headerAddresses(headers)).toEqual([
       "a@example.com", "b@example.com", "cc@example.com", "delivered@example.com", "second@example.com",
     ]);
-    expect(addressedTo(headers, true)[0]).toBe("me@example.com");
-    expect(addressedTo(undefined)).toEqual([]);
+    expect(headerAddresses(headers, ["from"])).toEqual(["me@example.com"]);
+    expect(headerAddresses(undefined)).toEqual([]);
   });
 });
 
