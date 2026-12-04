@@ -421,6 +421,9 @@ export interface AgentHooks {
    * its changes in the message alone, with no rows, and bumps the chat's generation
    * destructively, so clients rebuild from the log.
    *
+   * `turn` is the turn's abort signal. A rollback of the chat discards the turn, after which its
+   * steps persist nothing and this returns false.
+   *
    * Rows and messages broadcast from inside the transaction, as every append always has: the
    * transaction protects server-side storage, not what subscribers saw before a rollback (a
    * mid-barrier exception is itself a bug; see the design note on materializeChatChanges'
@@ -443,6 +446,7 @@ export interface AgentHooks {
         worktreeCommits: {worktreeId: WorkpieceId, commit: string, previousHead: string}[],
         blueprintMerges: BlueprintMerge[],
         reRoots?: {worktreeId: WorkpieceId, baseCommit: string}[],
+        turn?: AbortSignal,
       },
       usage?: StepUsage, aiGatewayLogId?: string,
       aiGatewayLogRoute?: AiGatewayLogRoute): Promise<boolean>;
@@ -453,8 +457,11 @@ export interface AgentHooks {
    */
   loadChatHistory(chatId: number): ChatHistory;
 
-  /** Publish a compaction checkpoint: later history loads start from it. */
-  commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint): void;
+  /**
+   * Publish a compaction checkpoint: later history loads start from it. `turn` is the turn's
+   * abort signal, as for commitAgentStep: once a rollback discards the turn, nothing is published.
+   */
+  commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint, turn?: AbortSignal): void;
 
   /**
    * The gadget's current head commit (WorkpieceSummary.commitId), or undefined if it has none:
@@ -1759,7 +1766,9 @@ export async function runAgent(
       hooks.emitChatStreamEvent(chatId, {type: "streamReset"});
       await scheduler.wait(1000 * retries);
     }
-    if (outcome.type === "compacted") hooks.commitChatCompaction(chatId, outcome.checkpoint);
+    if (outcome.type === "compacted") {
+      hooks.commitChatCompaction(chatId, outcome.checkpoint, abortSignal);
+    }
     if (outcome.type === "finished") return outcome.lastRequest;
     if (isCompactionTurn(history.chatMessages.toReversed())) return undefined;
     abortSignal.throwIfAborted();
@@ -4721,7 +4730,7 @@ async function runAgentPass(
           pendingBlueprintMerges = [];
           if (await hooks.commitAgentStep(chatId, author, msgs,
               {changes: stepChanges, createdGadgets, createdWorktrees, addedBindings,
-               worktreeCommits, blueprintMerges, reRoots},
+               worktreeCommits, blueprintMerges, reRoots, turn: abortSignal},
               {reported: message.usage, inputBudget},
               handle.lastResponse?.aiGatewayLogId, handle.aiGatewayLogRoute)) {
             ++nextChangeId;

@@ -480,6 +480,43 @@ describe("persisted visible positions", () => {
     await fixture.user.messageArrived(fixture.workspaceId, 1, progress(2, 4));
     expect(await cursor(fixture)).toMatchObject({readThroughVisibleSequence: 3, latestVisibleSequence: 6, unreadCount: 3});
   });
+
+  it("follows a rollback that removes messages: the head and count drop once, and later messages count again", async () => {
+    const fixture = await setup();
+    const agent: AiChatAuthorInfo = {type: "agent", id: "test", name: "Test"};
+    await withImpl(fixture.workspace, async impl => {
+      write(impl, 0, "Kept");
+      // An agent step that read through connection 7, as its barrier records it, and its reply.
+      impl.storage.chats.put({chatId: 1, sequence: 1, timestamp: new Date(1_001), author: agent, type: "message",
+        message: "", toolCalls: [{toolCallId: "read", toolName: "executeCode", input: {code: ""}, output: "42"}]});
+      impl.storage.actions.put({id: 0, gatekeeperId: 7, caller: {from: "agent", chatId: 1}, createdAt: new Date(0),
+        state: "approved", type: "observation", description: {title: "Read", description: "Read.", subresources: ["doc"]}});
+      impl.storage.nextActionId.put(1);
+      impl.storage.chats.put({chatId: 1, sequence: 2, timestamp: new Date(1_002), author: agent, type: "action", actionId: 0});
+      write(impl, 3, "Removed");
+      await impl.deliverDirtyChats();
+    });
+    expect(await cursor(fixture)).toMatchObject({latestVisibleSequence: 2, unreadCount: 2,
+      head: {latestSequence: 3, latestMessagePreview: "Removed"}});
+
+    await withImpl(fixture.workspace, async impl => {
+      await impl.rollBackChat(1, 7, 1, {type: "user", id: "remover", name: "Remover"});
+      expect(impl.storage.nextChatSequences.get(1)).toMatchObject({visibleThroughSequence: 1, latestVisibleMessageSequence: 0});
+      await impl.deliverDirtyChats();
+    });
+    const rolledBack = {latestVisibleSequence: 1, unreadCount: 1, historyRevision: 1,
+      head: {latestSequence: 0, latestMessagePreview: "Kept"}};
+    expect(await cursor(fixture)).toMatchObject(rolledBack);
+    // An update from before the rollback, delivered late, describes messages that are gone.
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(3, 2));
+    expect(await cursor(fixture)).toMatchObject(rolledBack);
+
+    await setRead(fixture, undefined);
+    expect(await cursor(fixture)).toMatchObject({unreadCount: 0});
+    await append(fixture, 4, "After");
+    expect(await cursor(fixture)).toMatchObject({latestVisibleSequence: 2, unreadCount: 1,
+      head: {latestSequence: 4, latestMessagePreview: "After"}});
+  });
 });
 
 describe("chat notification preferences", () => {

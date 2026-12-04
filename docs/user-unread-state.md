@@ -58,7 +58,15 @@ written record also stores `visibleThroughSequence`: the number of visible messa
 record. Only nonempty text or attachments count; generated slash-command expansions do not.
 Non-visible records carry the current prefix without incrementing it. Existing record updates
 preserve their prefix. Visible messages are append-only; deletion removes the whole thread and
-its counts rather than renumbering history.
+its counts rather than renumbering history. The one exception is a rollback of the chat (see
+"Removal" in [observers](observers.md)), which removes an agent step and everything after it:
+the workspace sets the visible counter and the latest-visible pointer back to the last record
+that remains, so later messages number on from there, and raises the chat's `historyRevision`.
+Every fanout packet and read command carries that revision. A User DO ignores a packet from an
+earlier revision than its cursor holds, and on the first one from a later revision it takes
+the packet's head and visible total in place of its own, lowers the visible read position to
+that total, and drops queued alerts for the removed messages. Without the revision, the lowered
+total would lose to the monotonic one and later messages would count as already read.
 
 The workspace extends its existing `nextChatSequences` row with the visible counter, first
 tracked raw position and latest visible message's raw position. That last pointer lets fanout read
@@ -96,6 +104,7 @@ Each `chatReadCursors` row contains:
   `headStateAt` (stamped on its sequence counter, always past `lastActive`, whenever its working
   or waiting state changes), ordering heads at the same message position. What the chat waits on
   is recorded on that counter when its state changes, so sending a head reads no history
+- `historyRevision`: the workspace's count of rollbacks of the chat as of the latest update applied; absent for none
 - `deleted`, only on a deleted thread's tombstone
 
 `notificationOutbox` contains the accepted alerts themselves: stable UUID, kind, bounded chat

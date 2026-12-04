@@ -87,6 +87,13 @@ export type ChatMessageProgress = {
    */
   headUpdatedAt: Date;
   /**
+   * How many times messages have been removed from the chat (AiChatMetadata.historyRevision), if
+   * any. The first update with a higher count than the user's read state has seen (see
+   * ChatReadCursor.historyRevision) lowers it to the history that remains; an update with a lower
+   * one is ignored.
+   */
+  historyRevision?: number;
+  /**
    * Visible sequence of the chat's latest message: the total that unread counts are computed from.
    * An update older than one already received never lowers it.
    */
@@ -148,6 +155,8 @@ export type ChatReadPosition = {
   head: ChatTimelineHead;
   /** Workspace metadata time used to order otherwise identical heads. */
   headUpdatedAt: Date;
+  /** As ChatMessageProgress.historyRevision. */
+  historyRevision?: number;
   /** Visible sequence of the chat's latest message. */
   latestVisibleSequence: number;
   /** Sequence of the last record to count as read, inclusive. */
@@ -828,6 +837,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         old.head?.chatTitle === cursor.head?.chatTitle && old.head?.latestSequence === cursor.head?.latestSequence &&
         old.head?.latestMessagePreview === cursor.head?.latestMessagePreview &&
         old.headUpdatedAt?.getTime() === cursor.headUpdatedAt?.getTime() &&
+        old.historyRevision === cursor.historyRevision &&
         old.head?.latestActivityAt?.getTime() === cursor.head?.latestActivityAt?.getTime() &&
         old.head?.working === cursor.head?.working &&
         JSON.stringify(old.head?.waiting) === JSON.stringify(cursor.head?.waiting)) return false;
@@ -843,6 +853,23 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return {...(newer ? {head: incoming.head, headUpdatedAt: incoming.headUpdatedAt} :
       {head: current.head, headUpdatedAt: current.headUpdatedAt}),
       hasParticipated: current.hasParticipated === true ? true : incoming.hasParticipated ?? current.hasParticipated};
+  }
+
+  // `cursor` as an update made under the workspace's `historyRevision` finds it (see
+  // ChatReadCursor.historyRevision), or undefined for an update from before a removal of messages
+  // that the row has already taken: it describes history that is gone. After a removal the row
+  // hasn't taken, the update's head and total replace the row's, lower though they may be, and
+  // the user has read no more than that total, `latestVisibleSequence`. (An update that also
+  // carries messages newer than the removal thus counts them read for a user who had read the
+  // removed ones; the workspace sends a removal's update at once, so that is rare.)
+  #atHistoryRevision(cursor: ChatReadCursor, historyRevision: number | undefined,
+      latestVisibleSequence: number): ChatReadCursor | undefined {
+    let known = cursor.historyRevision ?? 0, revision = historyRevision ?? 0;
+    if (revision <= known) return revision < known ? undefined : cursor;
+    return {...cursor, historyRevision: revision, head: undefined, headUpdatedAt: undefined,
+      latestVisibleSequence: undefined,
+      ...(cursor.readThroughVisibleSequence === undefined ? {} : {readThroughVisibleSequence:
+        Math.min(cursor.readThroughVisibleSequence, latestVisibleSequence)})};
   }
 
   #hasWorkspace(workspaceId: string): boolean {
@@ -962,8 +989,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       rewind: boolean): Promise<boolean> {
     if (!this.#hasWorkspace(workspaceId)) return false;
     let key = `${workspaceId}:${chatId}`;
-    let current = this.#cursor(workspaceId, chatId);
-    if (current.deleted) return false;
+    let current = this.#atHistoryRevision(this.#cursor(workspaceId, chatId),
+        position.historyRevision, position.latestVisibleSequence);
+    if (!current || current.deleted) return false;
     let through = position.readThroughSequence;
     let visible = position.readThroughVisibleSequence;
     // An own-message arrival may already have advanced beyond this source-authorized boundary.
@@ -1176,8 +1204,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       if (hadNotifications) await this.#armExpirySweep();
       return;
     }
-    let cursor = this.#cursor(workspaceId, chatId);
-    if (cursor.deleted) return;
+    let stored = this.#cursor(workspaceId, chatId);
+    if (stored.deleted) return;
+    let current = this.#atHistoryRevision(
+        stored, progress.historyRevision, progress.latestVisibleSequence);
+    if (!current) return;
+    let cursor = current, rewound = current !== stored;
     // Preference-only rows aren't enrolled either. Wait for a new message or a read command.
     if (progress.firstMessageSequence === undefined && cursor.readThroughVisibleSequence === undefined) return;
     let readThroughVisibleSequence = cursor.readThroughVisibleSequence;
@@ -1209,6 +1241,18 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       unreadCount: latest - readThroughVisibleSequence};
     let hadNotifications = this.#notificationChats.has(key);
     let changed = this.ctx.storage.transactionSync(() => {
+      // Alerts still queued for removed messages go with them. The workspace resends, in this
+      // update, each one from its start on that it still has.
+      if (rewound && progress.firstMessageSequence !== undefined) {
+        for (let event of Array.from(this.storage.notificationOutbox.list({
+          prefix: `${workspaceId}:${chatKeyPrefix(chatId)}`,
+          start: `${workspaceId}:${chatKey(chatId, progress.firstMessageSequence)}`,
+        }))) {
+          if (!progress.notifications.some(sent => sent.id === event.id)) {
+            this.storage.notificationOutbox.deleteRecord(event);
+          }
+        }
+      }
       if (cursor.notificationsEnabled === false) {
         return this.#storeCursor(this.#skipChatNotifications(cursor,
           Math.max(progress.head.latestSequence, ...progress.notifications.map(event => event.sequence))));

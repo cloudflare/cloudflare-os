@@ -1,9 +1,9 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { Tooltip, useKumoToastManager } from '@cloudflare/kumo'
+import { Button, Tooltip, useKumoToastManager } from '@cloudflare/kumo'
 import { Info, Trash } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
 import type {
-  AiChatMetadata, ObserverBindingNeed, ObserverBindingPathStep, Overseer, WorkpieceId,
+  ConnectionChatRollback, ObserverBindingNeed, ObserverBindingPathStep, Overseer, WorkpieceId,
 } from '@gadgets/workshop-shared/api'
 import DeleteConfirmationDialog from './components/DeleteConfirmationDialog'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
@@ -61,7 +61,7 @@ const describeStep = (step: ObserverBindingPathStep, owner: string) => {
 
 type ConnectionDeleteConfirmation = {
   requirement: ObserverBindingNeed
-  chats: Pick<AiChatMetadata, 'id' | 'title'>[] | 'loading' | 'failed'
+  chats: ConnectionChatRollback[] | 'loading' | 'failed'
   // False while the dialog closes, which keeps showing what it said.
   open: boolean
   // Set once the connection is gone: its row stays until the dialog has closed, so focus
@@ -99,17 +99,21 @@ export const ProtectedResourceList = ({
   const toasts = useKumoToastManager()
   const [confirmation, setConfirmation] = useState<ConnectionDeleteConfirmation | null>(null)
   const [deleting, setDeleting] = useState(false)
+  // The chat the confirmation is asked to delete, armed by a first click (see handleDeleteChat).
+  const [chatDeletion, setChatDeletion] = useState<{ chatId: number; busy: boolean } | null>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const rowTextId = useId()
   // The ambient row whose "Always included" status is shown, pinned when tapped open.
   const [statusTooltip, setStatusTooltip] = useState<{ gatekeeperId: WorkpieceId; pinned: boolean } | null>(null)
 
-  // Reads which chats the deletion takes with it. A refused or failed deletion reads them again:
+  // Reads which chats the deletion rolls back. A refused or failed deletion reads them again:
   // they are what changed, or what is left.
   const loadChats = async (requirement: ObserverBindingNeed) => {
     if (!deletion) return
     const pending: ConnectionDeleteConfirmation = { requirement, chats: 'loading', open: true }
+    // A confirmation read afresh forgets which chat an earlier one had armed for deletion.
     setConfirmation(pending)
+    setChatDeletion(null)
     using gatekeeper = deletion.overseer.getGatekeeperById(requirement.gatekeeperId)
     let chats: ConnectionDeleteConfirmation['chats']
     try {
@@ -121,15 +125,35 @@ export const ProtectedResourceList = ({
     setConfirmation(current => current === pending ? { ...pending, chats } : current)
   }
 
+  // A chat that can't be rolled back keeps its connection from being deleted, so the confirmation
+  // offers to delete the chat instead. The first click arms the button; the second deletes.
+  const handleDeleteChat = async (requirement: ObserverBindingNeed, chatId: number) => {
+    if (!deletion || chatDeletion?.busy) return
+    if (chatDeletion?.chatId !== chatId) {
+      setChatDeletion({ chatId, busy: false })
+      return
+    }
+    setChatDeletion({ chatId, busy: true })
+    try {
+      await deletion.overseer.deleteChat(chatId)
+    } catch (err) {
+      console.error('Failed to delete chat:', err)
+      toasts.add({ title: (err instanceof Error && err.message) || 'Failed to delete chat.', variant: 'error' })
+    }
+    // Read again either way: the chat is gone from the list, or its state may have moved.
+    void loadChats(requirement)
+  }
+
   const handleDelete = async () => {
     if (!deletion || !confirmation || !Array.isArray(confirmation.chats) || deleting) return
     const { requirement, chats } = confirmation
     setDeleting(true)
     using gatekeeper = deletion.overseer.getGatekeeperById(requirement.gatekeeperId)
     try {
-      await gatekeeper.remove(chats.map(({ id }) => id))
+      await gatekeeper.remove(chats.flatMap(({ id, cutoff }) =>
+        cutoff ? [{ chatId: id, sequence: cutoff.sequence }] : []))
       setConfirmation({ ...confirmation, open: false, deleted: true })
-      toasts.add({ title: chats.length ? 'Connection and listed chats deleted.' : 'Connection deleted.', variant: 'success' })
+      toasts.add({ title: chats.length ? 'Connection deleted and listed chats rolled back.' : 'Connection deleted.', variant: 'success' })
     } catch (err) {
       console.error('Failed to delete connection:', err)
       toasts.add({ title: (err instanceof Error && err.message) || 'Failed to delete connection.', variant: 'error' })
@@ -250,7 +274,7 @@ export const ProtectedResourceList = ({
       title={`Delete ${requirement.resourceTitle}?`}
       description="People you add will no longer need to verify access to this resource. Data left in the workspace will become visible to everyone."
       isDeleting={deleting}
-      confirmDisabled={!Array.isArray(chats)}
+      confirmDisabled={!Array.isArray(chats) || chats.some(chat => !chat.cutoff) || !!chatDeletion?.busy}
       onOpenChange={nextOpen => {
         if (!nextOpen) setConfirmation(current => current && { ...current, open: false })
       }}
@@ -264,13 +288,37 @@ export const ProtectedResourceList = ({
           <p role="status">Couldn’t check which chats read from this connection. Cancel and try again.</p>
         ) : chats.length > 0 ? (
           <>
-            <p id={`${rowTextId}-chats`}>Deleting it will also delete these chats, which read data from it:</p>
+            <p id={`${rowTextId}-chats`}>
+              These chats read data from it and will be rolled back to before their first read.
+              Everything after that point is lost, including unrelated later work; accepted gadget
+              changes stay.
+            </p>
             <ul
               tabIndex={0}
               aria-labelledby={`${rowTextId}-chats`}
               className="max-h-40 list-disc space-y-0.5 overflow-y-auto overscroll-contain pl-4"
             >
-              {chats.map(chat => <li key={chat.id}>{chat.title || 'Untitled chat'}</li>)}
+              {chats.map(chat => (
+                <li key={chat.id}>
+                  <span className="text-kumo-default">{chat.title || 'Untitled chat'}</span>
+                  {' — '}
+                  {chat.cutoff
+                    ? `from ${chat.cutoff.timestamp.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
+                    : 'can’t be rolled back. Delete it to delete this connection.'}
+                  {!chat.cutoff && (
+                    <Button
+                      size="xs"
+                      variant="secondary-destructive"
+                      className="ml-1.5"
+                      disabled={deleting || chatDeletion?.busy}
+                      onClick={() => { void handleDeleteChat(requirement, chat.id) }}
+                    >
+                      {chatDeletion?.chatId !== chat.id ? 'Delete chat'
+                        : chatDeletion.busy ? 'Deleting…' : 'Confirm delete'}
+                    </Button>
+                  )}
+                </li>
+              ))}
             </ul>
           </>
         ) : (

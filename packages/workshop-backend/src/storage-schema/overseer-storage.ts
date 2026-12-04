@@ -255,9 +255,11 @@ export type GadgetRecord = {
    * is still running, but after a mid-step crash the record may linger -- backed by nothing,
    * since the step's message is by construction lost -- and is reaped (see
    * reconcilePendingGadgets()). The chat log is the source of truth; this record materializes
-   * it so the gadget is fully functional (bindings, facet, env) before acceptance.
+   * it so the gadget is fully functional (bindings, facet, env) before acceptance. A rollback of
+   * the chat that removes the creating message leaves the record unstamped the same way, and
+   * `discarded` (see OverseerImpl.rollBackChat): reaped like a crash orphan, turn running or not.
    */
-  pending?: {chatId: number, sequence?: number};
+  pending?: {chatId: number, sequence?: number, discarded?: true};
 };
 
 /**
@@ -331,9 +333,10 @@ export type WorktreeRecord = {
    * decide on, because creating a worktree proposes nothing (see proposedChangeWorkpieceIds):
    * once recorded, the worktree lives as long as its chat, and a revert covering the creation
    * rolls back its content and head but never deletes it. `sequence` appears only on records
-   * written before this was so; reconcilePendingGadgets promotes those.
+   * written before this was so; reconcilePendingGadgets promotes those. `discarded` is as for a
+   * gadget, and here also marks worktrees whose creation had been recorded.
    */
-  pending?: {chatId: number, sequence?: number};
+  pending?: {chatId: number, sequence?: number, discarded?: true};
 };
 
 /**
@@ -655,12 +658,23 @@ export function chatListingSpawnerKey(spawnerId: WorkpieceId): string {
 type StoredChangesMessage = Extract<AiChatMessage, {type: "changes"}> & {update?: Uint8Array};
 
 /**
+ * A stored "merge" message. `worktreeAccepts` is the accepted commit (WorktreeRecord.pinBase) of
+ * each worktree the chat had pinned, before and after the merge, which is what lets the chat be
+ * rolled back past it (see OverseerImpl.rollBackChat). Absent on merges written before it was
+ * recorded, and when no worktree was pinned.
+ */
+type StoredMergeMessage = Extract<AiChatMessage, {type: "merge"}> & {
+  worktreeAccepts?: {worktreeId: WorkpieceId, previousPinBase: string, pinBase: string}[];
+};
+
+/**
  * A stored chat message: the wire type plus server-only fields, which are removed before the
  * message is sent to clients. "changes" messages may also be legacy ones (see
  * StoredChangesMessage).
  */
 export type StoredChatMessage =
-    (Exclude<AiChatMessage, {type: "changes"}> | StoredChangesMessage) & {
+    (Exclude<AiChatMessage, {type: "changes" | "merge"}> | StoredChangesMessage |
+     StoredMergeMessage) & {
       /**
        * For unread counts: how many visible messages (text or attachments; see
        * `isCountableChatMessage()` in overseer.ts) the chat has up to and including this record,
@@ -740,6 +754,21 @@ export type AiChatAgentContext = {
    * names by workspace path instead of sending inline again.
    */
   refusedInlineAttachments?: string[];
+
+  /**
+   * The observations attributed to this chat that rollbacks removed from it (see
+   * GatekeeperClient.remove()), as ranges of action IDs, inclusive: each rollback's runs from the
+   * first action of the agent step it cut at to the last one recorded by then, through any
+   * connection. Their requirements stay in the action log, which is append-only, and admission
+   * still checks them, but they no longer count as the chat having read through a connection.
+   */
+  rolledBackReads?: {from: number, through: number}[];
+
+  /**
+   * The actions a rollback of this chat rejected whose gatekeepers have yet to be told, by action
+   * record ID: reconcilePendingGadgets() retries each until its gatekeeper has heard or is gone.
+   */
+  rollbackRejections?: number[];
 
   /**
    * The part of the agent's system prompt that lists the workspace's gadgets, each with its files
