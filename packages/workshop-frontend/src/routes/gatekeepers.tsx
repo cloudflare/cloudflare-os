@@ -497,7 +497,6 @@ function ConnectorsPage() {
 
   const [reconnectingAccountId, setReconnectingAccountId] = useState<number | null>(null)
   const [ensuring, setEnsuring] = useState<{ accountId: number; resourceTypeIds: string[] } | null>(null)
-  const ensuringAccountRef = useRef<number | null>(null)
 
   useEffect(() => () => {
     connectCancellation.current?.abort()
@@ -640,8 +639,6 @@ function ConnectorsPage() {
   const handleEnsureResources = async (resourceTypeIds: string[]) => {
     if (!modalTarget || modalTarget.kind !== 'manage') return
     const accountId = modalTarget.accountId
-    if (reconnectingAccountId === accountId || ensuringAccountRef.current === accountId) return
-    ensuringAccountRef.current = accountId
     setEnsuring((prev) => ({
       accountId,
       resourceTypeIds: prev?.accountId === accountId
@@ -661,7 +658,6 @@ function ConnectorsPage() {
       console.error('Failed to expand account access:', err)
       toasts.add({ title: err instanceof Error ? err.message : 'Failed to request additional access', variant: 'error' })
     } finally {
-      if (ensuringAccountRef.current === accountId) ensuringAccountRef.current = null
       setEnsuring((prev) => {
         if (!prev || prev.accountId !== accountId) return prev
         const remaining = prev.resourceTypeIds.filter((p) => !resourceTypeIds.includes(p))
@@ -690,7 +686,7 @@ function ConnectorsPage() {
   }
 
   const handleReconnect = async (accountId: number) => {
-    if (ensuringAccountRef.current === accountId) return
+    if (ensuring?.accountId === accountId) return
     reconnectCancellation.current?.abort()
     const cancellation = new AbortController()
     reconnectCancellation.current = cancellation
