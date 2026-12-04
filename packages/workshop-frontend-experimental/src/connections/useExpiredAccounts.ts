@@ -37,6 +37,7 @@ export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
   }, [snapshot])
 
   const [liveExpired, setLiveExpired] = useState<ExpiredAccount | undefined>()
+  const [reconnected, setReconnected] = useState<ExpiredAccount | undefined>()
   const prevRef = useRef<{ generation: number; expiredIds: Set<number> } | undefined>(undefined)
 
   useEffect(() => {
@@ -49,22 +50,44 @@ export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
       // Fresh subscription baseline: stay quiet for already-expired accounts, and clear any
       // notice whose account is no longer expired in the replacement snapshot.
       setLiveExpired((cur) => (cur && nextIds.has(cur.id) ? cur : undefined))
+      setReconnected(undefined)
       return
     }
 
     const newlyExpired = expired.find((a) => !prev.expiredIds.has(a.id))
     if (newlyExpired) {
       setLiveExpired(newlyExpired)
+      setReconnected((cur) => (cur?.id === newlyExpired.id ? undefined : cur))
       return
+    }
+
+    const newlyRecovered = snapshot.accounts.find((a) => a.credentialsValid && prev.expiredIds.has(a.id))
+    if (newlyRecovered) {
+      setReconnected({
+        id: newlyRecovered.id,
+        vendorId: newlyRecovered.vendorId,
+        vendorName: newlyRecovered.vendor.displayName || newlyRecovered.vendorId,
+        accountName: newlyRecovered.description.displayName ?? newlyRecovered.description.uniqueName,
+      })
     }
     setLiveExpired((cur) => (cur && nextIds.has(cur.id) ? cur : undefined))
   }, [snapshot, expired])
+
+  useEffect(() => {
+    if (!reconnected) return
+    const timer = setTimeout(() => setReconnected(undefined), 2500)
+    return () => clearTimeout(timer)
+  }, [reconnected])
 
   const dismissLiveExpired = (id: number) => {
     setLiveExpired((cur) => (cur?.id === id ? undefined : cur))
   }
 
-  return { expired, liveExpired, dismissLiveExpired }
+  const dismissReconnected = () => {
+    setReconnected(undefined)
+  }
+
+  return { expired, liveExpired, dismissLiveExpired, reconnected, dismissReconnected }
 }
 
 /**

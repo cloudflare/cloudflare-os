@@ -93,6 +93,11 @@ describe('useExpiredAccounts', () => {
       ],
     })
     expect(latest.expired.map((a) => a.id)).toEqual([1])
+    expect(latest.reconnected?.id).toBe(2)
+    await act(async () => {
+      latest.dismissReconnected()
+    })
+    expect(latest.reconnected).toBeUndefined()
     await renderSnapshot({
       generation: 1,
       accounts: [
@@ -102,13 +107,14 @@ describe('useExpiredAccounts', () => {
     })
     expect(latest.liveExpired?.id).toBe(2)
 
-    // 6. Disconnection (account removed) clears both expired list and live notice.
+    // 6. Disconnection (account removed) clears both expired list and live notice (without showing reconnected).
     await renderSnapshot({
       generation: 1,
       accounts: [makeAccount(1, 'slack', 'Slack', false)],
     })
     expect(latest.expired.map((a) => a.id)).toEqual([1])
     expect(latest.liveExpired).toBeUndefined()
+    expect(latest.reconnected).toBeUndefined()
 
     // 7. API replacement (generation 2) with empty initial snapshot clears stale expired state.
     await renderSnapshot({

@@ -145,7 +145,7 @@ const AppFrame = () => {
   // The logos on the sidebar's connect button, once the services are read.
   const { state: connectionsState, accountsSnapshot } = useConnections()
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
-  const { expired: expiredAccounts, liveExpired, dismissLiveExpired } = useExpiredAccounts(accountsSnapshot)
+  const { expired: expiredAccounts, liveExpired, dismissLiveExpired, reconnected: reconnectedAccount, dismissReconnected } = useExpiredAccounts(accountsSnapshot)
   const [reconnectProblem, setReconnectProblem] = useState<{ id: number; message: string }>()
   const reconnectingIdsRef = useRef(new Set<number>())
   const gatekeeperApps = useGatekeeperApps()
@@ -595,8 +595,9 @@ const AppFrame = () => {
             void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: taskNotice.workspaceId, chatId: taskNotice.chatId }, state: { chatTitle: taskNotice.chatTitle } })
           },
         }
-      : liveExpired && {
-          status: 'expired',
+      : liveExpired
+        ? {
+            status: 'expired',
           name: liveExpired.accountName ? `${liveExpired.vendorName} (${liveExpired.accountName})` : liveExpired.vendorName,
           problem: reconnectProblem?.id === liveExpired.id ? reconnectProblem.message : undefined,
           onReconnect: () => {
@@ -618,6 +619,10 @@ const AppFrame = () => {
             })
           },
         }
+        : reconnectedAccount && {
+            status: 'reconnected',
+            name: reconnectedAccount.vendorName,
+          }
   const status = (
     <ConnectionIsland
       state={island}
@@ -631,7 +636,9 @@ const AppFrame = () => {
                   setReconnectProblem(undefined)
                   dismissLiveExpired(liveExpired.id)
                 }
-              : connection.dismiss
+              : reconnectedAccount
+                ? dismissReconnected
+                : connection.dismiss
       }
     />
   )

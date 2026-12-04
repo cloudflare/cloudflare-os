@@ -16,7 +16,7 @@ export type ConnectionIslandState =
       /** The device has no network. */
       offline: boolean
     }
-  | { status: 'reconnected' }
+  | { status: 'reconnected'; name?: string }
   /**
    * One of the viewer's tasks finished, or waits for their approval, in the chat of this title,
    * which `onOpen` goes to. Only while the connection has nothing to say.
@@ -143,7 +143,7 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
 
   const label = state.status === 'notified' ? `${state.title}\n${state.kind}`
     : state.status === 'expired' ? `${state.name}\n${state.problem ?? 'expired'}`
-      : state.status === 'reconnected' ? 'Reconnected'
+      : state.status === 'reconnected' ? (state.name ? `${state.name} reconnected` : 'Reconnected')
         : state.offline ? 'You’re offline'
           : state.long ? 'Can’t reach the server'
             : 'Reconnecting…'
