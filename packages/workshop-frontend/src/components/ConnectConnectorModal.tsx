@@ -176,16 +176,11 @@ export default function ConnectConnectorModal({
         }`}
         aria-hidden
       />
-      <span className="truncate">
+      <span className="min-w-0 break-words">
         {accountDescription?.uniqueName
           ? `${accountDisplayName} / ${accountDescription.uniqueName}`
           : accountDisplayName}
       </span>
-      {!credentialsValid && (
-        <span className="shrink-0 font-medium text-kumo-danger">
-          · Credentials expired
-        </span>
-      )}
     </div>
   ) : (
     vendorDescription.tagline && (
@@ -392,7 +387,7 @@ export default function ConnectConnectorModal({
             <WorkshopButton
               tone="danger"
               onClick={handleDisconnect}
-              disabled={busy}
+              disabled={busy || ensuringBusy}
               className="!h-9"
             >
               Disconnect
@@ -460,7 +455,7 @@ export default function ConnectConnectorModal({
                       <WorkshopButton
                         tone={credentialsValid ? 'secondary' : 'primary'}
                         onClick={onReconnect}
-                        disabled={busy}
+                        disabled={busy || ensuringBusy}
                         className="!h-9"
                       >
                         <ArrowsClockwise size={14} weight="bold" />

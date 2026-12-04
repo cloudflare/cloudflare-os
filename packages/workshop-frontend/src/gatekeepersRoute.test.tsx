@@ -337,11 +337,153 @@ describe('reconnecting and expanding existing connections', () => {
     expect(cancelBtn).toBeDefined()
     await act(async () => cancelBtn.click())
 
-    // After cancelling, Close is re-enabled and the grant switch can be toggled again.
+    // After cancelling, Close is re-enabled and retrying Reconnect works (old popup was closed).
     const closeBtn = Array.from(dialog.querySelectorAll('button'))
       .find(b => b.textContent?.trim() === 'Close')!
     expect(closeBtn.disabled).toBe(false)
     expect(ensureAccountResources).not.toHaveBeenCalled()
+    expect(authentication.close).toHaveBeenCalledTimes(1)
+
+    const retryReconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')!
+    await act(async () => retryReconnectBtn.click())
+    expect(reconnectAccount).toHaveBeenCalledTimes(2)
+    const secondCancelBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Cancel reconnect')
+    expect(secondCancelBtn).toBeDefined()
+  })
+
+  it('blocks Reconnect while a resource grant is in flight across close/reopen and disables Continue while reconnecting', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.stubGlobal('location', { origin: 'https://workshop.example' })
+    vi.stubGlobal('cloudflareOSNative', {
+      version: 1, isAvailable: () => true, loginReady() {}, returnToInstalls() {}, authentication,
+    })
+    const cloudflare = {
+      id: 'cloudflare',
+      description: { displayName: 'Cloudflare', url: 'https://cloudflare.com' },
+      supportedResources: [
+        { id: 'billing', urlPattern: 'https://dash.cloudflare.com/billing/*', title: 'Billing', description: 'Read billing', grantable: true },
+        { id: 'obs', urlPattern: 'https://dash.cloudflare.com/obs/*', title: 'Workers Observability', description: 'Read logs', grantable: true },
+      ],
+    }
+    let resolveGrant!: (flow: ConnectFlowStart | null) => void
+    const ensureAccountResources = vi.fn<(accountId: number, ids: string[]) => Promise<ConnectFlowStart | null>>(
+      () => new Promise((r) => { resolveGrant = r }),
+    )
+    const reconnectAccount = vi.fn<(accountId: number) => Promise<ConnectFlowStart>>(async (accountId) => ({
+      url: `https://workshop.example/gatekeeper/reconnect/${accountId}`,
+      nonce: 'a'.repeat(64),
+    }))
+    const api = {
+      listAddableGatekeepers: async () => [],
+      listGatekeeperVendors: async () => [cloudflare],
+      subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+        subscriber.add(
+          3,
+          { displayName: 'cf@work.com', avatar: { url: '' }, grantedResourceTypeIds: ['billing'] },
+          cloudflare.description,
+          cloudflare.supportedResources,
+          true,
+          cloudflare.id,
+        )
+        subscriber.ready()
+        return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
+      },
+      reconnectAccount,
+      ensureAccountResources,
+      completeConnectHandoff: vi.fn<(ticket: string, nonce: string) => Promise<void>>(async () => {}),
+    } as unknown as RpcStub<AuthenticatedApi>
+    state.api = api
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+    await act(async () => root!.render(<GatekeepersPage />))
+
+    const openCard = () => Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('cf@work.com'))!
+    await act(async () => openCard().click())
+
+    // Toggle Workers Observability and start the grant RPC (held open).
+    let dialog = document.body.querySelector('[role="dialog"]')!
+    const obsSwitch = dialog.querySelector<HTMLElement>('[aria-label="Grant Workers Observability"]')!
+    await act(async () => obsSwitch.click())
+    const continueBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Continue to Cloudflare'))!
+    await act(async () => continueBtn.click())
+    expect(ensureAccountResources).toHaveBeenCalledExactlyOnceWith(3, ['obs'])
+
+    // Close and reopen Manage while the grant RPC is still pending: Reconnect stays disabled.
+    const closeIcon = dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!
+    await act(async () => closeIcon.click())
+    await act(async () => openCard().click())
+    dialog = document.body.querySelector('[role="dialog"]')!
+    const reconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')!
+    expect(reconnectBtn.disabled).toBe(true)
+    await act(async () => reconnectBtn.click())
+    expect(reconnectAccount).not.toHaveBeenCalled()
+
+    // Finish the grant RPC so Reconnect becomes enabled again.
+    await act(async () => resolveGrant(null))
+    expect(reconnectBtn.disabled).toBe(false)
+  })
+
+  it('keeps the second reconnect busy and cancellable when a slow first reconnectAccount() resolves later', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.stubGlobal('location', { origin: 'https://workshop.example' })
+    vi.stubGlobal('cloudflareOSNative', {
+      version: 1, isAvailable: () => true, loginReady() {}, returnToInstalls() {}, authentication,
+    })
+    let resolveFirst!: (flow: ConnectFlowStart) => void
+    const reconnectAccount = vi.fn<(accountId: number) => Promise<ConnectFlowStart>>()
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r }))
+      .mockImplementationOnce(async (accountId) => ({
+        url: `https://workshop.example/gatekeeper/reconnect/${accountId}`,
+        nonce: 'b'.repeat(64),
+      }))
+    const api = {
+      listAddableGatekeepers: async () => [],
+      listGatekeeperVendors: async () => [google, notion],
+      subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+        subscriber.add(1, { displayName: 'alice@work.com', avatar: { url: '' } }, google.description, [], false, google.id)
+        subscriber.add(2, { displayName: 'Notion HQ', avatar: { url: '' } }, notion.description, [], true, notion.id)
+        subscriber.ready()
+        return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
+      },
+      reconnectAccount,
+      completeConnectHandoff: vi.fn<(ticket: string, nonce: string) => Promise<void>>(async () => {}),
+    } as unknown as RpcStub<AuthenticatedApi>
+    state.api = api
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+    await act(async () => root!.render(<GatekeepersPage />))
+
+    // Start slow reconnect #1 from Google's expired card.
+    const cardReconnectBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')!
+    await act(async () => cardReconnectBtn.click())
+
+    // Open Notion's Manage dialog and start reconnect #2.
+    const healthyCard = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('Notion HQ'))!
+    await act(async () => healthyCard.click())
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const modalReconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Reconnect')!
+    await act(async () => modalReconnectBtn.click())
+
+    // Now let slow reconnect #1's RPC resolve late: it must NOT open a popup or clear #2's state.
+    await act(async () => resolveFirst({
+      url: 'https://workshop.example/gatekeeper/reconnect/1',
+      nonce: 'a'.repeat(64),
+    }))
+    expect(authentication.open).toHaveBeenCalledTimes(1)
+    const cancelBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Cancel reconnect')
+    expect(cancelBtn).toBeDefined()
+    const disconnectBtn = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent?.trim() === 'Disconnect')!
+    expect(disconnectBtn.disabled).toBe(true)
   })
 
   it('hides Reconnect for user-connected gatekeepers with supportsReconnect: false (e.g. Email)', async () => {
@@ -412,6 +554,19 @@ describe('reconnecting and expanding existing connections', () => {
 
   it('restores keyboard focus to the account card when closing Manage after it moves to Connected', async () => {
     const { liveSubscriber } = await renderWithAccounts()
+    // Open and close Notion first (reproduces Kumo handing focus back to an older trigger).
+    const notionCard = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
+      .find(el => el.textContent?.includes('Notion HQ'))!
+    await act(async () => {
+      notionCard.focus()
+      notionCard.click()
+    })
+    let dialog = document.body.querySelector('[role="dialog"]')!
+    await act(async () => {
+      Array.from(dialog.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Close')!.click()
+    })
+
+    // Now open Google's expired card, deliver a healthy update (moving it to Connected), and close.
     const expiredCard = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
       .find(el => el.textContent?.includes('alice@work.com'))!
     await act(async () => {
@@ -419,15 +574,15 @@ describe('reconnecting and expanding existing connections', () => {
       expiredCard.click()
     })
 
-    // Deliver the healthy update while Manage is open, moving the card out of Needs reconnection.
     await act(async () => {
       liveSubscriber.add(1, { displayName: 'alice@work.com', avatar: { url: '' } }, google.description, [], true, google.id)
     })
 
-    const dialog = document.body.querySelector('[role="dialog"]')!
+    dialog = document.body.querySelector('[role="dialog"]')!
     const closeBtn = Array.from(dialog.querySelectorAll('button'))
       .find(b => b.textContent?.trim() === 'Close')!
     await act(async () => {
+      closeBtn.focus()
       closeBtn.click()
       await new Promise((r) => requestAnimationFrame(r))
     })

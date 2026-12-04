@@ -492,12 +492,12 @@ function ConnectorsPage() {
   const connectCancellation = useRef<AbortController | null>(null)
   const [canCancelReconnect, setCanCancelReconnect] = useState(false)
   const reconnectCancellation = useRef<AbortController | null>(null)
-  const authFlowSeq = useRef(0)
   const accountCardRefs = useRef(new Map<number, HTMLDivElement>())
   const [disconnecting, setDisconnecting] = useState(false)
 
   const [reconnectingAccountId, setReconnectingAccountId] = useState<number | null>(null)
-  const [ensuringResourceTypeIds, setEnsuringResourceTypeIds] = useState<string[]>([])
+  const [ensuring, setEnsuring] = useState<{ accountId: number; resourceTypeIds: string[] } | null>(null)
+  const ensuringAccountRef = useRef<number | null>(null)
 
   useEffect(() => () => {
     connectCancellation.current?.abort()
@@ -594,15 +594,14 @@ function ConnectorsPage() {
 
   const handleCloseModal = () => {
     const closingAccountId = modalTarget?.kind === 'manage' ? modalTarget.accountId : null
+    const focusWasInDialog = Boolean(document.activeElement?.closest('[role="dialog"]'))
     setModalTarget(null)
-    setEnsuringResourceTypeIds([])
-    if (closingAccountId !== null) {
+    if (closingAccountId !== null && focusWasInDialog) {
       // If the account moved between "Needs reconnection" and "Connected" while Manage was open,
-      // the card that opened the dialog unmounted; restore focus to its current node.
+      // the card that opened the dialog unmounted (and Kumo may hand focus to an older trigger);
+      // restore focus directly to the closing account's current card node.
       requestAnimationFrame(() => {
-        if (!document.activeElement || document.activeElement === document.body) {
-          accountCardRefs.current.get(closingAccountId)?.focus()
-        }
+        accountCardRefs.current.get(closingAccountId)?.focus()
       })
     }
   }
@@ -640,14 +639,21 @@ function ConnectorsPage() {
 
   const handleEnsureResources = async (resourceTypeIds: string[]) => {
     if (!modalTarget || modalTarget.kind !== 'manage') return
-    const seq = ++authFlowSeq.current
-    setEnsuringResourceTypeIds((prev) => [...new Set([...prev, ...resourceTypeIds])])
+    const accountId = modalTarget.accountId
+    if (reconnectingAccountId === accountId || ensuringAccountRef.current === accountId) return
+    ensuringAccountRef.current = accountId
+    setEnsuring((prev) => ({
+      accountId,
+      resourceTypeIds: prev?.accountId === accountId
+        ? [...new Set([...prev.resourceTypeIds, ...resourceTypeIds])]
+        : [...resourceTypeIds],
+    }))
     try {
       const flow = await authenticatedApi.ensureAccountResources(
-        modalTarget.accountId,
+        accountId,
         resourceTypeIds,
       )
-      if (flow && authFlowSeq.current === seq) await openConnectWindow(flow, authenticatedApi)
+      if (flow) await openConnectWindow(flow, authenticatedApi)
       // After ticket redemption the new grant arrives via subscribeConnectedAccounts(),
       // and the toggle reflects it once `grantedResourceUrlPatterns` updates.
     } catch (err) {
@@ -655,9 +661,12 @@ function ConnectorsPage() {
       console.error('Failed to expand account access:', err)
       toasts.add({ title: err instanceof Error ? err.message : 'Failed to request additional access', variant: 'error' })
     } finally {
-      setEnsuringResourceTypeIds((prev) =>
-        prev.filter((p) => !resourceTypeIds.includes(p)),
-      )
+      if (ensuringAccountRef.current === accountId) ensuringAccountRef.current = null
+      setEnsuring((prev) => {
+        if (!prev || prev.accountId !== accountId) return prev
+        const remaining = prev.resourceTypeIds.filter((p) => !resourceTypeIds.includes(p))
+        return remaining.length > 0 ? { accountId, resourceTypeIds: remaining } : null
+      })
     }
   }
 
@@ -681,7 +690,7 @@ function ConnectorsPage() {
   }
 
   const handleReconnect = async (accountId: number) => {
-    ++authFlowSeq.current
+    if (ensuringAccountRef.current === accountId) return
     reconnectCancellation.current?.abort()
     const cancellation = new AbortController()
     reconnectCancellation.current = cancellation
@@ -959,7 +968,11 @@ function ConnectorsPage() {
           grantedResourceTypeIds={activeAccount?.accountDescription.grantedResourceTypeIds}
           grantedResourceUrlPatterns={activeAccount?.accountDescription.grantedResourceUrlPatterns}
           onEnsureResources={handleEnsureResources}
-          ensuringResourceTypeIds={ensuringResourceTypeIds}
+          ensuringResourceTypeIds={
+            ensuring && activeAccount && ensuring.accountId === activeAccount.id
+              ? ensuring.resourceTypeIds
+              : []
+          }
           disconnecting={disconnecting}
           onDisconnect={handleDisconnect}
           onOpenChange={(open) => {
