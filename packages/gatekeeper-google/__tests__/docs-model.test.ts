@@ -2514,29 +2514,33 @@ function lookupBatches(tab: GoogleDocsTab): [string, GoogleDocsRequest[]][] {
 }
 
 describe("lookups by index", () => {
-  it("finds every index where a linear scan of the result finds it, on generated tabs, below " +
+  // Give each deterministic batch its own timeout instead of charging the complete
+  // generated corpus to one test's 15-second budget on shared CI runners.
+  describe("finds every index where a linear scan of the result finds it, on generated tabs, below " +
     "and past the watermark", () => {
     for (let seed of [20261114, 7, 4096]) {
       let tab = lookupTab(diceOf(seed));
       for (let [name, requests] of lookupBatches(tab)) {
-        let result = applyDocsRequests(tab, requests);
-        // The batch's re-indexes but the closing one: all a lookup below the watermark spends.
-        let unasked = costOf(tab, requests) - (requests.length > 0 ? 1 : 0);
-        let below = 0;
-        let past = 0;
-        let end = present(result.body.content.at(-1)).endIndex;
-        for (let index = 0; index <= end + 1; index++) {
-          let before = replayCost.fullReindexes;
-          let place = modelPlaceAfter(tab, requests, index);
-          if (replayCost.fullReindexes - before === unasked) below++;
-          else past++;
-          expect(place, `seed ${seed}, ${name}, index ${index}`)
-            .toEqual(scannedPlace(result, index));
-        }
-        expect(below, `seed ${seed}, ${name}, below the watermark`).toBeGreaterThan(0);
-        if (requests.length > 0) {
-          expect(past, `seed ${seed}, ${name}, past the watermark`).toBeGreaterThan(0);
-        }
+        it(`seed ${seed}: ${name}`, () => {
+          let result = applyDocsRequests(tab, requests);
+          // The batch's re-indexes but the closing one: all a lookup below the watermark spends.
+          let unasked = costOf(tab, requests) - (requests.length > 0 ? 1 : 0);
+          let below = 0;
+          let past = 0;
+          let end = present(result.body.content.at(-1)).endIndex;
+          for (let index = 0; index <= end + 1; index++) {
+            let before = replayCost.fullReindexes;
+            let place = modelPlaceAfter(tab, requests, index);
+            if (replayCost.fullReindexes - before === unasked) below++;
+            else past++;
+            expect(place, `seed ${seed}, ${name}, index ${index}`)
+              .toEqual(scannedPlace(result, index));
+          }
+          expect(below, `seed ${seed}, ${name}, below the watermark`).toBeGreaterThan(0);
+          if (requests.length > 0) {
+            expect(past, `seed ${seed}, ${name}, past the watermark`).toBeGreaterThan(0);
+          }
+        });
       }
     }
   });
