@@ -14,7 +14,9 @@ import * as fc from "fast-check";
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { PROPERTY_RUN_OPTIONS } from "@gadgets/scripts/property-runs";
-import type { AiChatAuthorInfo, Overseer, WorkpieceId } from "@gadgets/workshop-shared/api";
+import type {
+  AiChatAuthorInfo, Overseer, WorkpieceId, WorkpieceSummary,
+} from "@gadgets/workshop-shared/api";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import type { SeedBindingInfo } from "../src/agent.js";
 import { openFakeOverseer } from "./fixtures.js";
@@ -1289,6 +1291,76 @@ describe("revocation restart ordering", () => {
   });
 });
 
+// A restart ends every handle into the running gadget, its UI frame's included, and the summary
+// is how a client showing that frame learns of one it didn't cause.
+describe("restart versions", () => {
+  it("count each gadget's own restarts, and only those", () => withImpl(async impl => {
+    seedGatekeeper(impl, 1);
+    seedGatekeeper(impl, 2);
+    seedVendorlessGatekeeper(impl, 3);
+    seedGadget(impl, 100);
+    seedGadget(impl, 101);
+    impl.storage.chatMeta.put(
+        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+    let versions = new Map<WorkpieceId, number | undefined>();
+    let shown = () => JSON.stringify([...versions].toSorted(([a], [b]) => a - b));
+    let awaited: { versions: string; reached: () => void } | undefined;
+    using subscriber = new NativeRpcStub({
+      entry: async (summary: WorkpieceSummary) => {
+        versions.set(summary.id, summary.type === "gadget" ? summary.restartVersion : undefined);
+        if (shown() === awaited?.versions) awaited.reached();
+      },
+      removed: async () => {},
+      ready: async () => {},
+      onRpcBroken: () => {},
+    });
+    // Resolves once the subscriber has been delivered exactly these versions.
+    let delivered = (expected: [WorkpieceId, number | undefined][]) => new Promise<void>(reached => {
+      awaited = { versions: JSON.stringify(expected), reached };
+      if (shown() === awaited.versions) reached();
+    });
+    using _subscription = impl.subscribeToWorkpieces(subscriber, false);
+    // A snapshot viewer of 101 can't run it, so it hears nothing of its restarts.
+    let viewed: WorkpieceSummary[] = [];
+    using viewer = new NativeRpcStub({
+      entry: async (summary: WorkpieceSummary) => { if (summary.id === 101) viewed.push(summary); },
+      removed: async () => {},
+      ready: async () => {},
+      onRpcBroken: () => {},
+    });
+    using _viewing = impl.subscribeToWorkpieces(
+        viewer, false, { role: "use", gadgetIds: [101], viewOnly: [101] });
+    await delivered([[100, undefined], [101, undefined]]);
+
+    impl.bindWorkpiece(100, "DB", 1);
+    impl.bindWorkpiece(101, "DB", 2);
+    impl.renameBinding(101, "DB", "STORE");
+    await delivered([[100, 1], [101, 2]]);
+
+    // Deleting a connection restarts the gadgets binding it, and no other.
+    impl.removeGatekeeper(1);
+    await delivered([[100, 2], [101, 2]]);
+    impl.unbindWorkpiece(101, "STORE");
+    await delivered([[100, 2], [101, 3]]);
+
+    // Proposing a binding restarts only the gadget it is proposed in, and so does accepting it:
+    // an accept restarts the gadgets it changes.
+    impl.bindWorkpiece(100, "MODEL", 3, 1);
+    await delivered([[100, 3], [101, 3]]);
+    await impl.commitAgentStep(1, AGENT, [{ type: "message", message: "bound a model" }], {
+      changes: [],
+      createdGadgets: [],
+      addedBindings: [{ gadgetId: 100, name: "MODEL", target: 3 }],
+      createdWorktrees: [],
+      worktreeCommits: [],
+    });
+    await impl.mergeChanges(1, USER_META, "owner-user-do");
+    await delivered([[100, 4], [101, 3]]);
+    expect(viewed).toHaveLength(1);
+    expect(viewed[0]).not.toHaveProperty("restartVersion");
+  }));
+});
+
 // Every client-reachable route to a connection blocked pending a scope-widening restart is gated:
 // the direct routes throw (getGatekeeperById/openSession, covered above; the slash-command invoke
 // here), and the enumerating routes silently omit it until the reset lands.
@@ -1601,7 +1673,7 @@ async function replayOwnerSteps(steps: Step[], from = 0): Promise<void> {
     let gadgets = new Map<WorkpieceId, Awaited<ReturnType<typeof owner.getGadget>>>();
     for (let id of GADGETS) gadgets.set(id, await owner.getGadget(id));
     // Each connection's capability, as its creation returned it.
-    let created = new Map<WorkpieceId, { remove(): PromiseLike<void> }>();
+    let created = new Map<WorkpieceId, { remove(deleteChats: number[]): PromiseLike<void> }>();
 
     let model = new ScopeModel();
     let usable = (id: WorkpieceId): boolean => impl.gatekeeperUsable(id);
@@ -1634,7 +1706,7 @@ async function replayOwnerSteps(steps: Step[], from = 0): Promise<void> {
         case "remove": {
           let id = pick([...model.connections.keys()], step.connection);
           if (id === undefined) break;
-          await created.get(id)!.remove();
+          await created.get(id)!.remove([]);
           model.connections.delete(id);
           model.edges.delete(id);
           for (let [holder, edges] of model.edges) {

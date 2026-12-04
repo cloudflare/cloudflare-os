@@ -313,7 +313,7 @@ it.concurrent("disconnect drops reported permission checks but keeps the observa
 
   {
     using gatekeeper = await ws.overseer.getGatekeeperById(connectionId);
-    await gatekeeper.remove();
+    await gatekeeper.remove([]);
   }
   expect(await ws.overseer.listActions({ filter: "observation" })).toEqual(audit);
   const afterDisconnect = await collaboratorOpens(bob, ws.gadgetId);

@@ -128,7 +128,7 @@ it("runs a hook from enabling, through a delivery and its approved write, to its
   // Enabled again, then removed with the connection: its webhook goes again.
   await ws.enableHook(hook!.id);
   const [again] = ownWebhooks();
-  await connection.remove();
+  await connection.remove([]);
   expect(await ws.listHooks()).toEqual([]);
   await waitFor("the removed connection's webhook to be deleted", async () =>
     github.deletedWebhooks.includes(again!.id) || null);

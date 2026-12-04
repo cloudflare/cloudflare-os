@@ -660,6 +660,12 @@ export type ObserverBindingNeed = {
   /** Stable vendor-scoped type ID from the binding; authoritative over URL-based scope selection. */
   resourceTypeId?: string;
   /**
+   * How the connection was created (its GatekeeperCreationSpec's `type`). An "ambient" one is
+   * provisioned again from the owner's account on the workspace's next open, so removing it
+   * doesn't take it out of scope.
+   */
+  creationType: GatekeeperCreationSpec["type"];
+  /**
    * Set only when this binding was already configured but its chosen account failed verification on
    * this attempt (expired credentials, a revoked grant, an upstream outage, or a genuine denial).
    * Absent for a binding that has simply never been configured. Deliberately carries no
@@ -7639,6 +7645,15 @@ export type GadgetSummary = {
   upstream?: GadgetUpstream;
 
   /**
+   * Counts this gadget's restarts to reload its code or bindings -- whoever made the change,
+   * including accepting a chat's changes to it or deleting a connection the gadget bound. A
+   * restart ends every RPC handle into the running gadget, its UI frame's included, so a client
+   * showing that UI reloads it when this changes. Absent until the first such restart, and for
+   * a reader who may not run the gadget (a snapshot viewer, or the admin view).
+   */
+  restartVersion?: number;
+
+  /**
    * If present, this workpiece exists only in the context of the given chat. The UI should display
    * it only while the given chat is open.
    *
@@ -8276,16 +8291,6 @@ export interface WorkpieceClient extends RpcTarget {
   setTitle(title: string): Promise<void>;
 
   /**
-   * Delete this workpiece (a gadget or a gatekeeper), permanently removing it from the workspace.
-   *
-   * For a gadget, this deletes its registry entry (including its binding map) and hooks and
-   * clears its files; gatekeepers it bound survive, possibly no longer bound by any gadget. For
-   * a gatekeeper, this destroys the connection itself -- distinct from merely unbinding it from
-   * one gadget (GadgetClient.unbind()).
-   */
-  remove(): Promise<void>;
-
-  /**
    * Get the gadget's deployed UI code, or the code that draws a connection, to be run inside an
    * iframe sandbox.
    *
@@ -8354,6 +8359,13 @@ export type GadgetExportFormat = {
  * sharing, actions, blueprint listing) stay on Overseer; this covers the per-gadget surface.
  */
 export interface GadgetClient extends WorkpieceClient {
+  /**
+   * Delete the gadget, permanently removing it from the workspace: its registry entry (including
+   * its binding map) and hooks, and its files. Gatekeepers it bound survive, possibly no longer
+   * bound by any gadget.
+   */
+  remove(): Promise<void>;
+
   /**
    * Lists the Gadget's supported file export formats. If `chatId` is specified,
    * the formats are read from the code currently proposed in that chat.
@@ -8517,6 +8529,23 @@ export interface GatekeeperClient<Session extends RpcCompatible<Session>> extend
 
   /** Get the creation spec describing how this gatekeeper was originally created. */
   getCreationSpec(): Promise<GatekeeperCreationSpec>;
+
+  /**
+   * The existing chats that recorded requirements by reading through this connection (see
+   * `remove(deleteChats)`).
+   */
+  listChatsUsing(): Promise<Pick<AiChatMetadata, "id" | "title">[]>;
+
+  /**
+   * Delete this gatekeeper, destroying the connection and permanently removing it from the
+   * workspace -- distinct from merely unbinding it from one gadget (GadgetClient.unbind()). First
+   * deletes `deleteChats`, which must match `listChatsUsing()` (pass `[]` for none). Throws,
+   * keeping the connection, if they don't (so the caller can review the updated list), if a
+   * deletion fails, if another chat records a requirement meanwhile, or if a decision on one of
+   * the connection's queued actions is in flight; chats already deleted stay deleted. Data
+   * copied elsewhere and reads that reported no subresources are not found.
+   */
+  remove(deleteChats: number[]): Promise<void>;
 
   // TODO: Get/set permissions.
 }

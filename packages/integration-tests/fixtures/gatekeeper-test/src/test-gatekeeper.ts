@@ -321,6 +321,14 @@ export class TestControl extends DurableObject<Cloudflare.Env> {
     this.ctx.storage.kv.put(`hook:${key}`, { ...hook, disableCount: hook.disableCount + 1 });
   }
 
+  setHookDisableResult(key: string, result: "hold" | "fail" | "ok"): void {
+    this.ctx.storage.kv.put(`hook-disable-result:${key}`, result);
+  }
+
+  getHookDisableResult(key: string): "hold" | "fail" | "ok" {
+    return this.ctx.storage.kv.get(`hook-disable-result:${key}`) ?? "ok";
+  }
+
   getHookState(key: string) {
     const { initiator, target, disableCount } = this.#hook(key);
     return { enabled: initiator !== undefined, target, disableCount };
@@ -1083,7 +1091,16 @@ export class TestHookController
   }
 
   async disable(): Promise<void> {
-    await control(this.ctx.exports).recordHookDisable(this.ctx.props.key);
+    const state = control(this.ctx.exports);
+    const { key } = this.ctx.props;
+    await state.recordHookDisable(key);
+    for (const deadline = Date.now() + 30_000;;) {
+      const result = await state.getHookDisableResult(key);
+      if (result === "ok") return;
+      if (result === "fail") throw new Error("The test hook could not be disabled.");
+      if (Date.now() > deadline) throw new Error("The held test hook disable was never released.");
+      await scheduler.wait(25);
+    }
   }
 }
 
@@ -1354,6 +1371,16 @@ export default {
       const { key } = body as Record<string, unknown>;
       if (!isNonEmptyString(key)) return badRequest("`key` must be a non-empty string");
       return Response.json(await control(ctx.exports).getHookState(key));
+    }
+
+    if (url.pathname === "/control/hook-disable-result" && req.method === "POST") {
+      const { key, result } = body as Record<string, unknown>;
+      if (!isNonEmptyString(key)) return badRequest("`key` must be a non-empty string");
+      if (result !== "hold" && result !== "fail" && result !== "ok") {
+        return badRequest("`result` must be hold, fail or ok");
+      }
+      await control(ctx.exports).setHookDisableResult(key, result);
+      return new Response(null, { status: 204 });
     }
 
     // Make this Worker issue a subrequest, so a test can prove that Worker-originated fetches really
