@@ -553,6 +553,20 @@ describe("remember and forget", () => {
       await gatekeeper.rejectAction(rejected);
       await gatekeeper.applyAction(kept, NO_CACHE);
       expect(await entries("alice")).toEqual({ diet: "Is vegan", city: "Lives in Porto" });
+
+      // Forgetting a key that only exists in a pending save queues a removal against that save.
+      await session.remember("pets", "Has two cats");
+      let pendingSave = queue.takeAction();
+      await session.forget(["pets"]);
+      let [pendingForget] = queue.actions.splice(0);
+      expect(fieldValues(pendingForget!.description, "Key")).toEqual(["pets"]);
+      expect(fieldValues(pendingForget!.description, "Removes, if saved first")).toEqual(["Has two cats"]);
+      // Asking to forget the same pending save again does not duplicate the card.
+      await session.forget(["pets"]);
+      expect(queue.actions).toEqual([]);
+      await gatekeeper.applyAction(pendingSave, NO_CACHE);
+      await gatekeeper.applyAction(pendingForget!.id, NO_CACHE);
+      expect((await entries("alice")).pets).toBeUndefined();
     });
   });
 

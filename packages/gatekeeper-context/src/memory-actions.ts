@@ -40,8 +40,8 @@ type SaveEntry = {
 
 type RemovalEntry = {
   key: string;
-  /** The stored text this removes. */
-  text: string;
+  /** The stored text this removes (absent when removing only a save waiting for approval). */
+  text?: string;
   expected: MemoryExpectation;
   /** As `SaveEntry.replacesQueued`. */
   removesQueued?: string[];
@@ -128,7 +128,8 @@ export const MEMORY_ACTIONS = defineActions<AccountMemory, MemoryActions>({
         " from the workspace owner's Memory. Chats that already loaded it keep what they loaded.");
       entries.forEach((entry, index) => {
         let label = (name: string) => several ? `${index + 1}. ${name}` : name;
-        description.inline(label("Key"), entry.key).verbatim(label("Text"), entry.text);
+        description.inline(label("Key"), entry.key);
+        if (entry.text !== undefined) description.verbatim(label("Text"), entry.text);
         for (let text of entry.removesQueued ?? []) {
           description.verbatim(label("Removes, if saved first"), text);
         }
@@ -242,10 +243,12 @@ export class MemorySession implements Disposable {
   // This workspace's saves and removals still waiting for a decision under `generation`, oldest
   // first. One queued before Memory was last turned off can no longer be applied, so it counts
   // for nothing.
-  #queued({ generation }: MemorySnapshot):
-      { saves: QueuedSave[]; removals: { key: string; revision: string | null }[] } {
+  #queued({ generation }: MemorySnapshot): {
+    saves: QueuedSave[];
+    removals: { key: string; revision: string | null; orWrittenBy: string[] }[];
+  } {
     let saves: QueuedSave[] = [];
-    let removals: { key: string; revision: string | null }[] = [];
+    let removals: { key: string; revision: string | null; orWrittenBy: string[] }[] = [];
     for (let { action } of this.journal.listPending()) {
       if (action.payload.generation !== generation) continue;
       if (action.kind === "save") {
@@ -253,7 +256,9 @@ export class MemorySession implements Disposable {
         for (let { key, text } of entries) saves.push({ operationId, key, text });
       } else {
         for (let { key, expected } of action.payload.entries) {
-          removals.push({ key, revision: expected.revision });
+          removals.push({
+            key, revision: expected.revision, orWrittenBy: expected.orWrittenBy ?? [],
+          });
         }
       }
     }
@@ -298,20 +303,23 @@ export class MemorySession implements Disposable {
     let entries: RemovalEntry[] = [];
     for (let key of new Set(keys)) {
       let current = snapshot.entries.find(entry => entry.key === key);
-      // Nothing to remove, or this workspace already has that removal waiting.
-      if (!current || queued.removals.some(removal =>
-          removal.key === key && removal.revision === current.revision)) {
+      let earlier = queued.saves.filter(save => save.key === key);
+      let revision = current?.revision ?? null;
+      let orWrittenBy = earlier.map(save => save.operationId);
+      // Nothing stored or queued to remove, or this workspace already has a removal covering it.
+      if ((!current && earlier.length === 0) || queued.removals.some(removal =>
+          removal.key === key && removal.revision === revision &&
+          orWrittenBy.every(id => removal.orWrittenBy.includes(id)))) {
         continue;
       }
-      let earlier = queued.saves.filter(save => save.key === key);
       let removesQueued = [...new Set(earlier.map(save => save.text))]
-          .filter(text => text !== current.text);
+          .filter(text => text !== current?.text);
       entries.push({
         key,
-        text: current.text,
+        ...(current ? { text: current.text } : {}),
         expected: {
-          revision: current.revision,
-          ...(earlier.length > 0 ? { orWrittenBy: earlier.map(save => save.operationId) } : {}),
+          revision,
+          ...(orWrittenBy.length > 0 ? { orWrittenBy } : {}),
         },
         ...(removesQueued.length > 0 ? { removesQueued } : {}),
       });

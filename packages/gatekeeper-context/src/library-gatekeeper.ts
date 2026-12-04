@@ -28,12 +28,16 @@ import {
   buildAgentSkillCommands, buildAgentSkillMessage, buildContextCatalog, parseSkillManifest,
   type CollectionSkills,
 } from "./agent-skill.js";
-import type { ContextLibrary, EnabledCollectionInfo } from "./context-types.js";
+import { VENDOR_ID, type ContextLibrary, type EnabledCollectionInfo } from "./context-types.js";
 import { AccountMemory } from "./memory.js";
 import { MEMORY_ACTIONS, MemorySession, type MemoryActions } from "./memory-actions.js";
 import { domainName, DEFAULT_SHARING_DOMAIN } from "./domain.js";
+import { obsContext } from "./observability.js";
 import APP_HTML from "./generated/app.txt";
 
+const logger = obsContext.createLogger({
+  component: "gatekeeper.context", vendorId: VENDOR_ID,
+});
 // The Context Library icon: the Phosphor "BookOpen" glyph as a self-contained SVG data URI (no
 // external/branded asset), matching AvatarImage's { url } shape.
 const LIBRARY_ICON = {
@@ -112,7 +116,8 @@ interface ContextLibrary {
   /**
    * Save one entry to the person's Memory: a short list of facts about them that is given to you
    * in their chats. Use it for a lasting fact about the person or a standing preference they
-   * stated ("prefers metric units", "leads the billing team"). Do not use it for details of the
+   * stated ("prefers metric units", "leads the billing team", "solutions engineer covering EMEA"),
+   * including when stated as context for another request. Do not use it for details of the
    * task at hand, and never for secrets such as passwords, keys or tokens.
    *
    * key names the entry: lower-case letters, digits and hyphens, starting with a letter or a
@@ -121,8 +126,8 @@ interface ContextLibrary {
    * ${AGENT_MEMORY_MAX_ENTRIES} entries and ${AGENT_MEMORY_MAX_LENGTH} characters of text in total.
    *
    * Throws if key or text is malformed or too long, if text looks like a credential, if Memory
-   * is turned off, or if Memory is full. The error for a full Memory lists its entries: merge
-   * some into one, or forget() those that no longer hold, then save again.
+   * is turned off, or if Memory is full. The error for a full Memory reports counts only; use the
+   * Memory entries loaded in the chat to pick keys to merge or forget(), then save again.
    */
   remember(key: string, text: string): Promise<void>;
   /**
@@ -439,7 +444,9 @@ export class ContextGatekeeper
     let [collections, memory] = await Promise.all([
       userLibrary.listLibrary(domain, this.ctx.props.accountId),
       this.#memory.read().catch((error: unknown) => {
-        console.error("Failed to read Memory for the agent catalog:", { error });
+        logger.warn("failed to read Memory for agent catalog", {
+          event: "memory.catalog.read.failed", error,
+        });
         return null;
       }),
     ]);

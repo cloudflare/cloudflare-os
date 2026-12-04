@@ -128,10 +128,25 @@ export class UserLibraryDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async finishDisconnect(): Promise<void> {
     let deletions = [...this.storage.memoryDeletions.list()];
-    await this.ctx.storage.deleteAll();
-    this.storage.disconnected.put(true);
-    for (let deletion of deletions) this.storage.memoryDeletions.put(deletion);
-    if (deletions.length > 0) {
+    if (deletions.length === 0) {
+      await this.ctx.storage.deleteAll();
+      this.storage.disconnected.put(true);
+      return;
+    }
+    // Clear indexes in place instead of deleteAll(), which would drop memoryDeletions and its alarm.
+    this.storage.transaction(() => {
+      for (let record of this.storage.ownedCollections.list()) {
+        this.storage.ownedCollections.delete(record.id);
+      }
+      for (let record of this.storage.sharedCollections.list()) {
+        this.storage.sharedCollections.delete(record.id);
+      }
+      this.storage.memoryCollection.put(null);
+      this.storage.memoryOn.put(false);
+      this.storage.memoryGeneration.put("");
+      this.storage.disconnected.put(true);
+    });
+    if (await this.ctx.storage.getAlarm() === null) {
       await this.ctx.storage.setAlarm(Date.now() + MEMORY_DELETE_RETRY_MS);
     }
   }
