@@ -8419,8 +8419,9 @@ describe("Gmail Send mail as addresses", () => {
 
     const {submissions} = await queue.read!();
     expect(fieldOf(submissions[0].description, "From")).toMatchObject({value: "\"Team\" <team@example.com>"});
+    expect(fieldOf(submissions[0].description, "Connected mailbox")).toMatchObject({value: "me@example.com"});
     expect(JSON.stringify(submissions[0].description))
-      .toContain("Sent as team@example.com, a Send mail as address of me@example.com.");
+      .toContain("Sent from one of the connected mailbox's Send mail as addresses.");
     await gatekeeper.applyAction(1);
     const parsed = await parseMimeMessage(sent[0]);
     expect(parsed.from).toEqual({address: "team@example.com", name: "Team"});
@@ -8471,6 +8472,22 @@ describe("Gmail Send mail as addresses", () => {
     sendAs = [PRIMARY];
     await expect(gatekeeper.applyAction(2)).rejects.toThrow(/no longer lists this message's From/);
     expect(sent).toEqual([]);
+  });
+
+  it("refuses at submit to send a draft whose alias Gmail already stopped offering", async () => {
+    let sendAs = [PRIMARY, TEAM];
+    const {gatekeeper} = sendAsHarness({sendAs: () => sendAs});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body", from: "team@example.com"});
+    await gatekeeper.applyAction(1);
+
+    sendAs = [PRIMARY];
+    await expect(draft.send()).rejects.toThrow(/To send the draft from another address, update its from first/);
+    expect((await queue.read!()).submissions).toHaveLength(1);
+    await draft.update({from: "me@example.com"});
+    await draft.send();
+    expect((await queue.read!()).submissions).toHaveLength(3);
   });
 
   it("sends new mail with no from from Gmail's default address", async () => {
@@ -8533,6 +8550,9 @@ describe("Gmail Send mail as addresses", () => {
     ["the alias mail this mailbox sent went out from", [
       {name: "From", value: "team@example.com"}, {name: "To", value: "me@example.com"},
     ], ["SENT"], "team@example.com"],
+    ["the address a teammate sharing an alias sent to (SENT and INBOX)", [
+      {name: "From", value: "team@example.com"}, {name: "To", value: "me@example.com"},
+    ], ["SENT", "INBOX"], "me@example.com"],
   ] as const)("forwards and drafts a forward from %s", async (_case, sourceHeaders, sourceLabels, address) => {
     const {gatekeeper, sent, draftRaw} = sendAsHarness({
       sendAs: () => [PRIMARY, TEAM, DEFAULT], sourceHeaders: [...sourceHeaders], sourceLabels: [...sourceLabels],
@@ -8595,8 +8615,7 @@ describe("Gmail Send mail as addresses", () => {
     const {submissions} = await queue.read!();
     for (const {description} of submissions.slice(1)) {
       expect(fieldOf(description, "From")).toMatchObject({value: "\"Team\" <team@example.com>"});
-      expect(JSON.stringify(description))
-        .toContain("Sent as team@example.com, a Send mail as address of me@example.com.");
+      expect(fieldOf(description, "Connected mailbox")).toMatchObject({value: "me@example.com"});
     }
     await gatekeeper.applyAction(2);
     expect((await parseMimeMessage(draftRaw()!)).replyTo).toEqual([{address: "help@example.com", name: ""}]);

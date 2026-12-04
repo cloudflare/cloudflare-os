@@ -1357,11 +1357,15 @@ async function resolveSender(ctx: GmailContext, requested: string | undefined): 
 
 // The sender of a reply to or forward of `source`: `requested`, or else the Send mail as address
 // the source reached this mailbox at, as Gmail's default reply setting chooses.
-// Mail this mailbox sent is answered from the address it went out from.
+// Mail this mailbox sent is answered from the address it went out from. A copy that is also in the
+// inbox may have been delivered here, as when a teammate who shares an alias sends to this mailbox,
+// so it is answered as incoming mail.
 async function sourceSender(
     ctx: GmailContext, source: GmailMessageFull, requested: string | undefined): Promise<GmailSender> {
   const headers = source.payload?.headers;
-  const sentFrom = source.labelIds?.includes("SENT") ? headerAddresses(headers, ["from"])[0] : undefined;
+  const labels = source.labelIds ?? [];
+  const sentFrom = labels.includes("SENT") && !labels.includes("INBOX")
+    ? headerAddresses(headers, ["from"])[0] : undefined;
   return chooseSender(await ctx.api.listSendAs(), {
     requested, ...(sentFrom !== undefined ? {sentFrom} : {}), addressedTo: headerAddresses(headers),
   });
@@ -1369,7 +1373,8 @@ async function sourceSender(
 
 // Gmail sends mail whose From it no longer offers from the primary address instead, quietly. That
 // is not what was approved, so a send refuses it first.
-async function assertSenderUsable(api: GmailApi, from: string, mailbox: string): Promise<void> {
+async function assertSenderUsable(
+    api: GmailApi, from: string, mailbox: string, remedy = ""): Promise<void> {
   const address = senderAddress(from);
   if (address?.toLowerCase() === mailbox.toLowerCase()) return;
   if (address !== undefined &&
@@ -1378,19 +1383,21 @@ async function assertSenderUsable(api: GmailApi, from: string, mailbox: string):
   }
   throw new Error(
     "Gmail no longer lists this message's From as an address this mailbox can send mail as, so it " +
-    "was not sent. Check Gmail's Settings > Accounts > Send mail as.");
+    `was not sent. Check Gmail's Settings > Accounts > Send mail as.${remedy}`);
 }
 
 // Every header the message is written with, its thread placement, and both bodies, exactly as
 // they will be sent. The identifiers are shown too: a reply's In-Reply-To and References name the
 // message it answers, and every recipient receives them.
-// `mailbox` is the connected primary address; mail from any other address says it is an alias.
+// `mailbox` is the connected primary address; mail from any other address says it is an alias,
+// naming the mailbox as a field, since prose is the gatekeeper's own words.
 function describeMessage(
     mailbox: string, intro: string, message: DescribedMessage): ActionDescriptionBuilder {
   const builder = buildDescription(intro).inline("From", message.from);
   const sender = senderAddress(message.from);
   if (sender !== undefined && sender.toLowerCase() !== mailbox.toLowerCase()) {
-    builder.prose(`Sent as ${sender}, a Send mail as address of ${mailbox}.`);
+    builder.prose("Sent from one of the connected mailbox's Send mail as addresses.")
+      .inline("Connected mailbox", mailbox);
   }
   if (message.replyTo.length) builder.list("Reply-To", message.replyTo);
   if (message.to.length) builder.list("To", message.to);
@@ -5012,6 +5019,9 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     const expectedSnapshot = await freshDraftPrecondition(this.#ctx, loaded, sourceSnapshot);
     // A send action always owns a fresh identity. Imported drafts can reuse a Message-ID from an
     // already-delivered message, which would make ambiguous-send reconciliation unsafe.
+    // A draft's From may name an alias Gmail has stopped offering since it was saved.
+    await assertSenderUsable(this.#ctx.api, state.from, this.#ctx.selfEmail,
+      " To send the draft from another address, update its from first.");
     const messageId = newGmailMessageId();
     const approved = {...state, rfcMessageId: messageId};
     const approvedMessage = sourceSnapshot
