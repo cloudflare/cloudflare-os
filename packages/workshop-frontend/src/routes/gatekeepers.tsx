@@ -496,7 +496,7 @@ function ConnectorsPage() {
   const [disconnecting, setDisconnecting] = useState(false)
 
   const [reconnectingAccountId, setReconnectingAccountId] = useState<number | null>(null)
-  const [ensuring, setEnsuring] = useState<{ accountId: number; resourceTypeIds: string[] } | null>(null)
+  const [ensuringResourceTypeIds, setEnsuringResourceTypeIds] = useState<string[]>([])
 
   useEffect(() => () => {
     connectCancellation.current?.abort()
@@ -595,6 +595,7 @@ function ConnectorsPage() {
     const closingAccountId = modalTarget?.kind === 'manage' ? modalTarget.accountId : null
     const focusWasInDialog = Boolean(document.activeElement?.closest('[role="dialog"]'))
     setModalTarget(null)
+    setEnsuringResourceTypeIds([])
     if (closingAccountId !== null && focusWasInDialog) {
       // If the account moved between "Needs reconnection" and "Connected" while Manage was open,
       // the card that opened the dialog unmounted (and Kumo may hand focus to an older trigger);
@@ -638,16 +639,10 @@ function ConnectorsPage() {
 
   const handleEnsureResources = async (resourceTypeIds: string[]) => {
     if (!modalTarget || modalTarget.kind !== 'manage') return
-    const accountId = modalTarget.accountId
-    setEnsuring((prev) => ({
-      accountId,
-      resourceTypeIds: prev?.accountId === accountId
-        ? [...new Set([...prev.resourceTypeIds, ...resourceTypeIds])]
-        : [...resourceTypeIds],
-    }))
+    setEnsuringResourceTypeIds((prev) => [...new Set([...prev, ...resourceTypeIds])])
     try {
       const flow = await authenticatedApi.ensureAccountResources(
-        accountId,
+        modalTarget.accountId,
         resourceTypeIds,
       )
       if (flow) await openConnectWindow(flow, authenticatedApi)
@@ -658,11 +653,9 @@ function ConnectorsPage() {
       console.error('Failed to expand account access:', err)
       toasts.add({ title: err instanceof Error ? err.message : 'Failed to request additional access', variant: 'error' })
     } finally {
-      setEnsuring((prev) => {
-        if (!prev || prev.accountId !== accountId) return prev
-        const remaining = prev.resourceTypeIds.filter((p) => !resourceTypeIds.includes(p))
-        return remaining.length > 0 ? { accountId, resourceTypeIds: remaining } : null
-      })
+      setEnsuringResourceTypeIds((prev) =>
+        prev.filter((p) => !resourceTypeIds.includes(p)),
+      )
     }
   }
 
@@ -686,7 +679,6 @@ function ConnectorsPage() {
   }
 
   const handleReconnect = async (accountId: number) => {
-    if (ensuring?.accountId === accountId) return
     reconnectCancellation.current?.abort()
     const cancellation = new AbortController()
     reconnectCancellation.current = cancellation
@@ -964,11 +956,7 @@ function ConnectorsPage() {
           grantedResourceTypeIds={activeAccount?.accountDescription.grantedResourceTypeIds}
           grantedResourceUrlPatterns={activeAccount?.accountDescription.grantedResourceUrlPatterns}
           onEnsureResources={handleEnsureResources}
-          ensuringResourceTypeIds={
-            ensuring && activeAccount && ensuring.accountId === activeAccount.id
-              ? ensuring.resourceTypeIds
-              : []
-          }
+          ensuringResourceTypeIds={ensuringResourceTypeIds}
           disconnecting={disconnecting}
           onDisconnect={handleDisconnect}
           onOpenChange={(open) => {
