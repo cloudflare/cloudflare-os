@@ -102,6 +102,12 @@ describe("chooseSender", () => {
     expect(chooseSender(SEND_AS.slice(0, 2)).replyTo).toEqual([]);
   });
 
+  it("infers the sender from a plus-addressed recipient, but takes only an exact from", () => {
+    expect(chooseSender(SEND_AS, {addressedTo: ["me+support@example.com"]}).from).toBe("me@example.com");
+    expect(() => chooseSender(SEND_AS, {requested: "me+support@example.com"}))
+      .toThrow(/not an address this Gmail mailbox can send mail as/);
+  });
+
   it("infers a delegated identity only from mail this mailbox sent from it", () => {
     expect(chooseSender(SEND_AS, {addressedTo: ["boss@example.com", "me@example.com"]}).from)
       .toBe("me@example.com");
@@ -177,6 +183,18 @@ describe("outbound builders", () => {
     expect({from: reply.from, to: reply.to}).toEqual({from: sender.from, to: ["team@example.com"]});
     const replyAll = await api().buildReplyRaw(sender, message, "Reply", true);
     expect({to: replyAll.to, cc: replyAll.cc}).toEqual({to: ["team@example.com"], cc: ["other@example.com"]});
+  });
+
+  it("reply to a group alias named in Reply-To even when it is also a Delivered-To hop", async () => {
+    const groupMail = buildEncodedEmail({
+      from: "customer@example.com", replyTo: ["team@example.com"], to: ["team@example.com"],
+      cc: ["other@example.com"], bcc: [], subject: "Help", text: "Source",
+      messageId: "<hop@example.com>", attachments: [],
+    });
+    const raw = btoa("Delivered-To: team@example.com\r\n" + atob(groupMail.replaceAll("-", "+").replaceAll("_", "/")))
+      .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const message = {id: "m7", threadId: "t7", internalDate: "1", raw};
+    expect((await api().buildReplyRaw(sender, message, "Reply", false)).to).toEqual(["team@example.com"]);
   });
 
   it("keep a group alias that mail this mailbox sent was addressed to", async () => {

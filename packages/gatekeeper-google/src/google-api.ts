@@ -3291,7 +3291,10 @@ export class GmailApi {
     const without = (own: ReadonlySet<string>) => (values: EmailAddress[]) => values
       .filter(value => value.address && !own.has(value.address.toLowerCase()))
       .map(formatEmailAddress);
-    const withoutSelf = without(ownAddresses);
+    // A group alias the mail was delivered through (a Delivered-To hop) still gets the replies its
+    // Reply-To asks for.
+    const aliases = new Set((sender.mailboxAddresses ?? []).map(address => address.toLowerCase()));
+    const withoutSelf = without(new Set([...ownAddresses].filter(own => own === self || !aliases.has(own))));
     const originalTo = without(aliasAddresses)(postalAddressListToEmailAddresses(original.to));
     const originalCc = without(aliasAddresses)(postalAddressListToEmailAddresses(original.cc));
     // For an incoming message, Reply-To overrides From per normal email

@@ -70,7 +70,9 @@ export function chooseSender(
   const sent = options.sentFrom !== undefined ? byAddress.get(options.sentFrom.toLowerCase()) : undefined;
   if (sent) return senderFor(sent, sendAs);
   for (const address of options.addressedTo ?? []) {
-    const entry = byAddress.get(address.toLowerCase());
+    // Gmail delivers user+tag@domain to user@domain, so a tag names the same address here.
+    const entry = byAddress.get(address.toLowerCase()) ??
+      byAddress.get(address.toLowerCase().replace(/\+[^@]*@/, "@"));
     if (entry?.treatAsAlias) return senderFor(entry, sendAs);
   }
   const entry = sendAs.find(candidate => candidate.isDefault) ??
