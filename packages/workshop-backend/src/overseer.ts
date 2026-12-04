@@ -6630,6 +6630,14 @@ class OverseerImpl implements AgentHooks {
     // -- the remote side of that window is the gatekeeper's applyAction idempotency
     // responsibility.
     this.storage.transaction(() => {
+      // A new-chat slash command attaches its chatId once the chat row commits, which can happen
+      // while an auto-approved action is awaiting its facet.
+      let latest = this.storage.actions.get(record.id);
+      if (latest?.type === "action" && latest.caller.from === "user" &&
+          latest.caller.chatId !== undefined &&
+          record.caller.from === "user" && record.caller.chatId === undefined) {
+        record.caller = latest.caller;
+      }
       this.gitCache.convertPushMarksToOnRemote(record.id);
       this.storage.actions.put(record);
       if (gatekeeperRecord) this.storage.gatekeepers.put(gatekeeperRecord);
@@ -10659,8 +10667,16 @@ class OverseerImpl implements AgentHooks {
       // for a later pass, and a memory turned off since the turn began is sent nothing. The
       // turn after passes these messages over (see prepareChatBindings).
       let facet = await this.getGatekeeperFacet(record.id) as unknown as MemoryGatekeeperFacet;
-      if ((await facet.getAgentCatalog())?.memoryRevision === undefined) return;
-
+      if ((await facet.getAgentCatalog())?.memoryRevision === undefined) {
+        let latest = this.getChatAgentContext(chatId);
+        if (latest.memoryCapture && this.storage.chatMeta.get(chatId)) {
+          this.storage.chatContext.put(
+              {...latest, memoryCapture: {...latest.memoryCapture, through, off: true}});
+        }
+        return;
+      }
+      // Recheck after async lookups: a gadget share or turn abort can land while they run.
+      if (signal.aborted || this.ownerPrivateRefusal(caller, "action") !== undefined) return;
       let model = getModel(this.env, quick.config, quick.initiator, {
         userGateway,
         metadata: {source: "memory-capture", gadgetId: this.ctx.id.toString(), chatId},

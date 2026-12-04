@@ -366,7 +366,7 @@ describe("automatic capture", () => {
     expect(prompts[1]).toContain("And I have two cats.");
   }));
 
-  it("asks nothing when the memory was turned off while the turn ran",
+  it("asks nothing when Memory turns off mid-turn and skips those messages once turned back on",
       () => withCapture(async (impl, account) => {
     say(impl, "I live in Lisbon.");
     say(impl, "Plan a week of dinners.");
@@ -375,8 +375,34 @@ describe("automatic capture", () => {
     await capture(impl);
     expect(prompts).toHaveLength(0);
     expect(actionRows(impl)).toEqual([]);
+
+    // Turning Memory back on before the next turn must not replay the pre-reset batch.
+    account.on = true;
+    say(impl, "One new message.");
+    await impl.prepareChatBindings(CHAT, [...impl.storage.chats.list()]);
+    await capture(impl);
+    expect(prompts).toHaveLength(0);
   }));
 
+  it("skips sending the capture prompt if a gadget is shared while awaiting the catalog",
+      () => withCapture(async impl => {
+    say(impl, "I live in Lisbon.");
+    say(impl, "Plan a week of dinners.");
+    let prompts = provider(() => JSON.stringify([item("city", "I live in Lisbon.")]));
+    let origFacet = impl.getGatekeeperFacet;
+    impl.getGatekeeperFacet = (async (id: number) => {
+      let facet = await origFacet(id);
+      let sharing = await impl.getSharingManager();
+      sharing.addCollaborator(
+          {userId: String(impl.ownerId), profileId: OWNER.id, isOwner: true},
+          {userId: "guest-1", profileId: "guest-profile"},
+          {role: "use", gadgets: [impl.defaultGadgetId]});
+      return facet;
+    }) as Impl["getGatekeeperFacet"];
+    await capture(impl);
+    expect(prompts).toHaveLength(0);
+    expect(actionRows(impl)).toEqual([]);
+  }));
   it("does not read, once the memory is on again, what the person wrote before then",
       () => withCapture(async (impl, account) => {
     // A message that starts a turn, which learns whether the memory is on.
