@@ -2042,14 +2042,18 @@ export function usableGmailSendAs(value: unknown, primary: string): GmailSendAs[
       ...(replyToAddress ? {replyToAddress} : {}),
       isPrimary,
       isDefault: entry.isDefault === true,
+      treatAsAlias: isPrimary || entry.treatAsAlias !== false,
     });
   }
   if (!entries.some(entry => entry.isPrimary)) {
     const index = entries.findIndex(entry => entry.address.toLowerCase() === primary.toLowerCase());
-    if (index >= 0) entries[index] = {...entries[index], isPrimary: true};
-    else entries.unshift({address: primary, isPrimary: true, isDefault: false});
+    if (index >= 0) entries[index] = {...entries[index], isPrimary: true, treatAsAlias: true};
+    else entries.unshift({address: primary, isPrimary: true, isDefault: false, treatAsAlias: true});
   }
-  return entries;
+  // Gmail sends an alias with no name of its own under the primary address's name.
+  const primaryName = entries.find(entry => entry.isPrimary)?.displayName;
+  return primaryName === undefined ? entries : entries.map(entry =>
+    entry.displayName === undefined ? {...entry, displayName: primaryName} : entry);
 }
 
 function validSender(value: string): boolean {

@@ -9,6 +9,11 @@ export type GmailSendAs = {
   replyToAddress?: string;
   isPrimary: boolean;
   isDefault: boolean;
+  /**
+   * Whether the address is this mailbox's own (always, for the primary). Gmail's "Treat as an
+   * alias" unchecked means it belongs to someone else, such as a manager whose mail is delegated.
+   */
+  treatAsAlias: boolean;
 };
 
 /** Who an outbound message is from, resolved against Gmail's Send mail as settings. */
@@ -17,7 +22,7 @@ export type GmailSender = {
   from: string;
   /** The Reply-To header Gmail's settings give the sending address, or empty. */
   replyTo: string[];
-  /** Every Send mail as address, which a calculated reply leaves out of its recipients. */
+  /** This mailbox's own addresses, which a calculated reply leaves out of its recipients. */
   mailboxAddresses?: readonly string[];
 };
 
@@ -25,7 +30,7 @@ function senderFor(entry: GmailSendAs, sendAs: readonly GmailSendAs[]): GmailSen
   return {
     from: formatEmailAddress({address: entry.address, name: entry.displayName}),
     replyTo: entry.replyToAddress ? [entry.replyToAddress] : [],
-    mailboxAddresses: sendAs.map(candidate => candidate.address),
+    mailboxAddresses: sendAs.filter(candidate => candidate.treatAsAlias).map(candidate => candidate.address),
   };
 }
 
@@ -40,11 +45,18 @@ export function chooseSender(
     options: {requested?: string; addressedTo?: readonly string[]} = {}): GmailSender {
   const byAddress = new Map(sendAs.map(entry => [entry.address.toLowerCase(), entry]));
   if (options.requested !== undefined) {
-    let address: string;
+    let address: string | undefined;
     try {
-      address = emailRecipientToAddress(options.requested).address;
+      const parsed = emailRecipientToAddress(options.requested);
+      // A bare address only: the display name comes from Gmail's settings.
+      if (!parsed.name && parsed.address.toLowerCase() === options.requested.trim().toLowerCase()) {
+        address = parsed.address;
+      }
     } catch {
-      throw new Error(`"from" must be an email address. ${usableAddresses(sendAs)}`);
+      // Refused below.
+    }
+    if (address === undefined) {
+      throw new Error(`"from" must be a bare email address. ${usableAddresses(sendAs)}`);
     }
     const entry = byAddress.get(address.toLowerCase());
     if (!entry) {

@@ -351,10 +351,13 @@ and each alias verified under Settings > Accounts > "Send mail as". `send`, `rep
 and the draft methods take one of them as `from`; the display name and any Reply-To come from that
 alias's Gmail settings. Without `from`, new mail goes from Gmail's default address, and replies
 and forwards from the first of the mailbox's addresses the source was sent to (To, then Cc, then
-Delivered-To), as Gmail's "Reply from the same address the message was sent to" does. The list is
-read from Gmail (`users.settings.sendAs.list`, covered by `gmail.modify`) on every submit and
-again before a send is applied: Gmail sends mail from an address it no longer offers from the
-primary instead, so a send whose alias has gone is refused rather than sent from another address.
+Delivered-To; for mail the mailbox sent, its From first), as Gmail's default "Reply from the same
+address the message was sent to" does. The gatekeeper does not read Gmail's reply preference. The
+list is read from Gmail (`users.settings.sendAs.list`, covered by `gmail.modify`) whenever a
+message's sender is chosen, and again before a send from an alias is applied: Gmail sends mail
+from an address it no longer offers from the primary instead, so a send whose alias has gone is
+refused rather than sent from another address. A calculated reply leaves out the mailbox's own
+addresses; an identity with Gmail's "Treat as an alias" unchecked belongs to someone else and stays.
 
 ## Sharing Gmail with a Google Group
 

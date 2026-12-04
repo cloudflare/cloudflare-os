@@ -370,7 +370,7 @@ export type GmailDraftAttachmentEntry = {
 
 /** An address the connected mailbox can send mail as, from Gmail's "Send mail as" settings. */
 export type GmailSendAsAddress = {
-  /** The email address, to pass as `from` when sending. */
+  /** The bare email address, to pass as `from` when sending. */
   address: string;
   /** The display name Gmail sends this address with, when its settings give one. */
   displayName?: string;
@@ -640,9 +640,11 @@ export interface GmailMessage {
    * connected mailbox, it uses the first original To recipient. Calculated
    * lists remove the connected mailbox and its "Send mail as" addresses, omit original
    * BCC recipients, and remove duplicates.
-   * It is sent from `options.from`, or else, as Gmail does, from the first "Send mail as"
-   * address this message was sent to (To, then Cc, then Delivered-To), or else from
-   * Gmail's default address.
+   * It is sent from `options.from`, or else from the first "Send mail as" address this
+   * message was sent to (To, then Cc, then Delivered-To; for mail this mailbox sent, its
+   * From comes first), or else from Gmail's default address. This follows Gmail's default
+   * "Reply from the same address the message was sent to"; a mailbox set to "Always reply
+   * from default address" should pass `from`.
    * Returns an identifier that can be passed to {@link GmailScopedSession.getMessage}.
    */
   reply(body: string, options?: GmailReplyOptions): Promise<GmailMessageId>;

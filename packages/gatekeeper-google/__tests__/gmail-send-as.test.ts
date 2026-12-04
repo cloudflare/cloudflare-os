@@ -5,10 +5,11 @@ import {addressedTo, chooseSender, type GmailSendAs} from "../src/gmail-send-as"
 const api = () => new GmailApi("me@example.com", async () => "token");
 
 const SEND_AS: GmailSendAs[] = [
-  {address: "me@example.com", isPrimary: true, isDefault: false},
+  {address: "me@example.com", isPrimary: true, isDefault: false, treatAsAlias: true},
   {address: "team@example.com", displayName: "Team \"Ops\"", replyToAddress: "help@example.com",
-    isPrimary: false, isDefault: false},
-  {address: "default@example.com", isPrimary: false, isDefault: true},
+    isPrimary: false, isDefault: false, treatAsAlias: true},
+  {address: "default@example.com", isPrimary: false, isDefault: true, treatAsAlias: true},
+  {address: "boss@example.com", isPrimary: false, isDefault: false, treatAsAlias: false},
 ];
 
 afterEach(() => vi.unstubAllGlobals());
@@ -27,18 +28,30 @@ describe("usableGmailSendAs", () => {
       {sendAsEmail: "bad-reply@example.com", verificationStatus: "accepted", replyToAddress: "nope",
         displayName: "Bad\r\nBcc: x@example.com"},
     ]}, "me@example.com")).toEqual([
-      {address: "me@example.com", isPrimary: true, isDefault: true},
+      {address: "me@example.com", isPrimary: true, isDefault: true, treatAsAlias: true},
       {address: "team@example.com", displayName: "Team", replyToAddress: "help@example.com",
-        isPrimary: false, isDefault: false},
-      {address: "bad-reply@example.com", isPrimary: false, isDefault: false},
+        isPrimary: false, isDefault: false, treatAsAlias: true},
+      {address: "bad-reply@example.com", isPrimary: false, isDefault: false, treatAsAlias: true},
+    ]);
+  });
+
+  it("gives a nameless alias the primary's name, and keeps Treat as an alias", () => {
+    expect(usableGmailSendAs({sendAs: [
+      {sendAsEmail: "me@example.com", isPrimary: true, displayName: "Me Person"},
+      {sendAsEmail: "team@example.com", verificationStatus: "accepted", treatAsAlias: true},
+      {sendAsEmail: "boss@example.com", verificationStatus: "accepted", displayName: "Boss", treatAsAlias: false},
+    ]}, "me@example.com")).toEqual([
+      {address: "me@example.com", displayName: "Me Person", isPrimary: true, isDefault: false, treatAsAlias: true},
+      {address: "team@example.com", displayName: "Me Person", isPrimary: false, isDefault: false, treatAsAlias: true},
+      {address: "boss@example.com", displayName: "Boss", isPrimary: false, isDefault: false, treatAsAlias: false},
     ]);
   });
 
   it("always includes the primary address", () => {
     expect(usableGmailSendAs({}, "me@example.com"))
-      .toEqual([{address: "me@example.com", isPrimary: true, isDefault: false}]);
+      .toEqual([{address: "me@example.com", isPrimary: true, isDefault: false, treatAsAlias: true}]);
     expect(usableGmailSendAs({sendAs: [{sendAsEmail: "me@example.com", verificationStatus: "accepted"}]},
-      "me@example.com")).toEqual([{address: "me@example.com", isPrimary: true, isDefault: false}]);
+      "me@example.com")).toEqual([{address: "me@example.com", isPrimary: true, isDefault: false, treatAsAlias: true}]);
     expect(() => usableGmailSendAs({sendAs: "x"}, "me@example.com")).toThrow(/invalid response/);
   });
 
@@ -51,7 +64,7 @@ describe("usableGmailSendAs", () => {
         : Response.json({error: {code: 403}}, {status: 403});
     });
     await expect(api().listSendAs()).resolves.toEqual([
-      {address: "me@example.com", isPrimary: true, isDefault: false},
+      {address: "me@example.com", isPrimary: true, isDefault: false, treatAsAlias: true},
     ]);
     expect(calls[0]).toBe("https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs");
     const error = await api().listSendAs().catch(caught => caught);
@@ -68,15 +81,17 @@ describe("chooseSender", () => {
         replyTo: ["help@example.com"],
         mailboxAddresses: ["me@example.com", "team@example.com", "default@example.com"],
       });
-    expect(chooseSender(SEND_AS, {requested: "Anything <me@example.com>"}).from).toBe("me@example.com");
+    expect(chooseSender(SEND_AS, {requested: " me@example.com "}).from).toBe("me@example.com");
   });
 
   it("refuses an address Gmail does not offer, naming the ones it does", () => {
     expect(() => chooseSender(SEND_AS, {requested: "other@example.com"})).toThrow(
       "other@example.com is not an address this Gmail mailbox can send mail as. Use one of the " +
-      "addresses listSendAsAddresses() returns: me@example.com, team@example.com, default@example.com.");
-    expect(() => chooseSender(SEND_AS, {requested: "not an address"}))
-      .toThrow(/"from" must be an email address/);
+      "addresses listSendAsAddresses() returns: me@example.com, team@example.com, default@example.com, " +
+      "boss@example.com.");
+    for (const requested of ["not an address", "Anything <me@example.com>", "team@example.com sales@example.com"]) {
+      expect(() => chooseSender(SEND_AS, {requested})).toThrow(/"from" must be a bare email address/);
+    }
   });
 
   it("defaults to the first address the source reached, then Gmail's default, then the primary", () => {
@@ -111,7 +126,7 @@ describe("outbound builders", () => {
   const source = buildEncodedEmail({
     from: "customer@example.com",
     to: ["team@example.com"],
-    cc: ["me@example.com", "default@example.com", "other@example.com"],
+    cc: ["me@example.com", "default@example.com", "boss@example.com", "other@example.com"],
     bcc: [],
     subject: "Help",
     text: "Source",
@@ -141,8 +156,9 @@ describe("outbound builders", () => {
     expect((await parseMimeMessage(message.raw)).from?.address).toBe("cash$&$$@example.com");
   });
 
-  it("leave every Send mail as address out of a calculated reply-all", async () => {
+  it("leave the mailbox's own addresses out of a calculated reply-all, not someone else's identity", async () => {
     const reply = await api().buildReplyRaw(sender, sourceMessage, "Reply", true);
-    expect({to: reply.to, cc: reply.cc}).toEqual({to: ["customer@example.com"], cc: ["other@example.com"]});
+    expect({to: reply.to, cc: reply.cc})
+      .toEqual({to: ["customer@example.com"], cc: ["boss@example.com", "other@example.com"]});
   });
 });
