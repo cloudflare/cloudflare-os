@@ -40,7 +40,8 @@ type AccountProps = {
 type AccountActions = {
   /** Gives the account kinds of access it does not have. */
   onAddAccess: (access: string[]) => ActionResult
-  onReconnect: () => ActionResult
+  /** Re-authorizes the account in place; omitted for auto-provisioned ambient accounts. */
+  onReconnect?: () => ActionResult
   /** Connects another account of the service, where it takes more than one. */
   onConnectAnother?: () => ActionResult
   onDisconnect: () => ActionResult
@@ -117,13 +118,20 @@ const ManageConnectionDialogContent = ({ name, logoUrl, color, tagline, descript
           <Banner
             title="Sign-in expired"
             description={`Sign in to ${name} again to keep using this account.`}
-            action={{ label: waiting('reconnect') ? 'Opening…' : 'Reconnect', disabled: pending, onSelect: () => ask('reconnect', onReconnect) }}
+            action={onReconnect
+              ? { label: waiting('reconnect') ? 'Opening…' : 'Reconnect', disabled: pending, onSelect: () => ask('reconnect', onReconnect) }
+              : undefined}
           />
         )}
       </ServiceDialogBody>
 
       <footer className="flex flex-col gap-3 p-6">
         {problem && <Banner title={problem} />}
+        {!expired && onReconnect && adding.length === 0 && (
+          <p className="text-xs text-kumo-subtle">
+            Reconnect replaces this account’s credentials while keeping existing bindings; sign in with the same account and permissions to keep them working.{onConnectAnother ? ' Use Add account for a different identity.' : ''}
+          </p>
+        )}
         {/* Where there is no room for its three buttons, Disconnect goes on a line of its own, above the two that end the dialog. A button that says the service's name is cut short instead, as the name may be longer than any line. */}
         <div className={cn('flex items-center gap-2', adding.length === 0 && 'flex-wrap')}>
           {adding.length > 0 ? (
@@ -137,7 +145,12 @@ const ManageConnectionDialogContent = ({ name, logoUrl, color, tagline, descript
           ) : (
             <>
               <ConfirmMenu {...disconnect} label={waiting('disconnect') ? 'Disconnecting…' : 'Disconnect'} align="start" />
-              <span className="ms-auto flex items-center gap-2">
+              <span className="ms-auto flex flex-wrap items-center justify-end gap-2">
+                {!expired && onReconnect && (
+                  <Button disabled={pending} onClick={() => ask('reconnect', onReconnect)}>
+                    {waiting('reconnect') ? 'Opening…' : 'Reconnect'}
+                  </Button>
+                )}
                 {onConnectAnother && (
                   <Button icon={UserAdd01Icon} disabled={pending} onClick={() => ask('another', onConnectAnother)}>
                     {waiting('another') ? 'Opening…' : 'Add account'}
