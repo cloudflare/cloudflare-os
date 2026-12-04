@@ -109,6 +109,7 @@ describe('startConversation', () => {
 
     expect(fake.made).toEqual(['8 https://example.com/repo', 'sonnet', 'agent Helper haiku'])
     const [text, , , options] = fake.newChat.mock.calls[0]
+    if (Array.isArray(options)) throw new Error('Expected chat message options')
     expect(text).toBe('Compare [0] [1] [2] [3]')
     expect(options?.capsules?.map(({ gatekeeperId, description: { title } }) => [title, gatekeeperId])).toEqual([['Kept', 3], ['Repo', 50], ['Sonnet', 51], ['Helper', 52]])
   })

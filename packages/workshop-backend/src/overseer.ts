@@ -17016,7 +17016,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async newChat(initialMessage: string | SlashCommandRequest, chosenModelId: string | null,
-                mode: ChatMode, options?: ChatMessageOptions): Promise<number> {
+                mode: ChatMode, options?: ChatMessageOptions | CapsuleSpecifier[],
+                attachments?: ChatAttachmentHandle[], formats?: MessageFormatRef[]): Promise<number> {
+    if (Array.isArray(options) || options === undefined) options = {capsules: options, attachments, formats};
     let userMeta = await retryOnDoReset(
         () => this.#clientUser.getChatContext(chosenModelId), this.impl.logger);
     return this.impl.newChat(this.#clientUser, userMeta, initialMessage, mode, options);
@@ -17024,7 +17026,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   async sendChatMessage(
       chatId: number, message: string | SlashCommandRequest, chosenModelId: string | null,
-      options?: ChatMessageOptions): Promise<void> {
+      options?: ChatMessageOptions | CapsuleSpecifier[],
+      attachments?: ChatAttachmentHandle[], formats?: MessageFormatRef[]): Promise<void> {
+    if (Array.isArray(options) || options === undefined) options = {capsules: options, attachments, formats};
     using _starting = this.#startingTurn(chatId);
     // A steer runs on the running turn's model, so it is queued before the sender's model is
     // looked up: a collaborator need not have that model.
