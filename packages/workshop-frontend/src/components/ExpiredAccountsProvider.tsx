@@ -1,12 +1,10 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { Plug } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
 import type { AuthenticatedApi } from '@gadgets/workshop-shared/api'
 import { Tooltip, useKumoToastManager } from '@cloudflare/kumo'
 import { AccountsSubscriberAdapter, type AccountEvent } from '../accountsSubscriber'
-import { openConnectWindow } from '../connectHandoff'
-import { AuthPopupCancelledError } from '../features/native-app/authPopup'
 import { logRpcFailure } from '../rpcErrors'
 
 const ExpiredAccountsContext = createContext<AccountEvent[]>([])
@@ -60,43 +58,18 @@ export function ExpiredAccountsProvider({
   const toasts = useKumoToastManager()
   const toastsRef = useRef(toasts)
   toastsRef.current = toasts
+  const navigate = useNavigate()
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
 
   useEffect(() => {
     let cancelled = false
     let ready = false
     const byId = new Map<number, AccountEvent>()
     const activeToasts = new Map<number, string>()
-    const reconnecting = new Set<number>()
 
     const sync = () => {
       if (!cancelled) setExpiredAccounts(Array.from(byId.values()))
-    }
-
-    const startReconnect = async (accountId: number) => {
-      if (reconnecting.has(accountId)) return
-      reconnecting.add(accountId)
-      try {
-        const result = await openConnectWindow(
-          await authenticatedApi.reconnectAccount(accountId),
-          authenticatedApi,
-        )
-        if (result === 'connected') {
-          const toastId = activeToasts.get(accountId)
-          if (toastId) {
-            activeToasts.delete(accountId)
-            toastsRef.current.close(toastId)
-          }
-        }
-      } catch (err) {
-        if (err instanceof AuthPopupCancelledError) return
-        toastsRef.current.add({
-          title: 'Failed to reconnect',
-          description: err instanceof Error ? err.message : String(err),
-          variant: 'error',
-        })
-      } finally {
-        reconnecting.delete(accountId)
-      }
     }
 
     const subscriber = new AccountsSubscriberAdapter({
@@ -121,7 +94,12 @@ export function ExpiredAccountsProvider({
               children: 'Reconnect',
               variant: 'primary',
               onClick: () => {
-                void startReconnect(event.id)
+                const currentToastId = activeToasts.get(event.id)
+                if (currentToastId) {
+                  activeToasts.delete(event.id)
+                  toastsRef.current.close(currentToastId)
+                }
+                void navigateRef.current({ to: '/gatekeepers' })
               },
             },
           ],

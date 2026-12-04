@@ -29,6 +29,7 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, children, ...props }: { to: string; children: React.ReactNode } & Record<string, unknown>) => (
     <a href={to} {...props}>{children}</a>
   ),
+  useNavigate: () => vi.fn<() => Promise<void>>(async () => {}),
   useRouterState: ({ select }: { select: (s: { location: { pathname: string } }) => unknown }) =>
     select({ location: { pathname: '/' } }),
 }))

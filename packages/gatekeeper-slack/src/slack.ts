@@ -13,9 +13,6 @@ import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/co
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
-import { createLogger } from "@gadgets/observability/logger";
-
-const logger = createLogger<{ vendorId: string }>({ component: "gatekeeper.slack", vendorId: "slack" });
 import {
   SlackApi, SlackApiError, SlackAccessToken, SlackConversationTypeFilter, SlackOAuthGrant,
   exchangeAuthCode, refreshAccessToken, revokeToken, isWorkspaceId, type SlackInstallation,
@@ -539,22 +536,15 @@ export class UserAccount extends DurableObject<Env> {
       return { callback, grant, stageId };
     });
 
-    // When a refresh token is present, Slack rotates the short-lived access token silently and
-    // notifies Workshop via credentialsExpired() only if refresh fails; passing accessToken.expires
-    // would falsely mark healthy refreshable connections as expired after 12h.
-    let expiresAt = completion.grant.refreshToken
-        ? undefined
-        : completion.grant.accessToken.expires;
-
     let handoff: ConnectHandoff;
     if (completion.stageId !== undefined) {
       handoff = await completion.callback.reconnectComplete(
-          completion.stageId, expiresAt);
+          completion.stageId, completion.grant.accessToken.expires);
     } else {
       try {
         let props: SlackUserImplProps = { userObjectId: this.ctx.id.toString() };
         handoff = await completion.callback.complete(
-            this.ctx.exports.SlackUserImpl({ props }), expiresAt);
+            this.ctx.exports.SlackUserImpl({ props }), completion.grant.accessToken.expires);
       } catch (err) {
         await this.#updateCredentials(async () => {
           let storedToken = this.ctx.storage.kv.get<SlackAccessToken>("accessToken");
@@ -651,13 +641,6 @@ export class UserAccount extends DurableObject<Env> {
     if (result.grantedScopes.length > 0) {
       this.ctx.storage.kv.put<string[]>("grantedScopes", result.grantedScopes);
     }
-    // Clear any legacy credentialExpiresAt or earlier expiry flag in Workshop storage.
-    let callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
-    callback?.credentialsRestored().catch(err =>
-        logger.warn("failed to notify Slack credential restoration", {
-          event: "slack.credentials.restored.notify_failed",
-          error: err,
-        }));
     return result.accessToken;
   }
 

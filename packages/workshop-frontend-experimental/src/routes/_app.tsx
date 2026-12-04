@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams, useRouter } from '@tanstack/react-router'
 import { asideItemFor, carriedOpen, formatAsideRef, itemPageId, keptVersion, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
 import { AsidePane, EmptyAsidePane } from '@/aside/AsidePane'
@@ -55,9 +55,8 @@ import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { chatTitle } from '@/workspaces/chatList'
 import { chatsPaused, joinedWorkspaces, workspaceTitle } from '@/workspaces/workspaceList'
 import { ObserverAccessProvider, usePageAccessQuestion } from '@/connections/ObserverAccessProvider'
-import { openConnectWindow } from '@/connections/connectHandoff'
 import { sidebarConnections } from '@/connections/sidebarConnections'
-import { formatExpiredAccountNames, runExpiredReconnect, useExpiredAccounts } from '@/connections/useExpiredAccounts'
+import { formatExpiredAccountNames, useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
@@ -122,7 +121,7 @@ const absolute = (href: string) => new URL(href, window.location.origin).href
  * beneath the page, and what is beside a chat comes over it.
  */
 const AppFrame = () => {
-  const { api, user } = useApi()
+  const { user } = useApi()
   const avatarUrl = useOwnAvatar()
   const config = useServerConfig()
   const connection = useConnectionNotice()!
@@ -146,8 +145,6 @@ const AppFrame = () => {
   const { state: connectionsState, accountsSnapshot } = useConnections()
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
   const { expired: expiredAccounts, liveExpired, dismissLiveExpired, reconnected: reconnectedAccount, dismissReconnected } = useExpiredAccounts(accountsSnapshot)
-  const [reconnectProblem, setReconnectProblem] = useState<{ id: number; message: string }>()
-  const reconnectingIdsRef = useRef(new Set<number>())
   const gatekeeperApps = useGatekeeperApps()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
@@ -598,27 +595,14 @@ const AppFrame = () => {
       : liveExpired
         ? {
             status: 'expired',
-          name: liveExpired.accountName ? `${liveExpired.vendorName} (${liveExpired.accountName})` : liveExpired.vendorName,
-          problem: reconnectProblem?.id === liveExpired.id ? reconnectProblem.message : undefined,
-          onReconnect: () => {
-            if (connection.blocked()) return
-            const id = liveExpired.id
-            if (reconnectingIdsRef.current.has(id)) return
-            reconnectingIdsRef.current.add(id)
-            const name = liveExpired.vendorName
-            setReconnectProblem(undefined)
-            void runExpiredReconnect({
-              id,
-              name,
-              reconnectAccount: (accountId) => api.reconnectAccount(accountId),
-              openWindow: openConnectWindow,
-              onSuccess: dismissLiveExpired,
-              onError: (accountId, message) => setReconnectProblem({ id: accountId, message }),
-            }).finally(() => {
-              reconnectingIdsRef.current.delete(id)
-            })
-          },
-        }
+            name: liveExpired.accountName ? `${liveExpired.vendorName} (${liveExpired.accountName})` : liveExpired.vendorName,
+            onReconnect: () => {
+              const id = liveExpired.id
+              dismissLiveExpired(id)
+              leaveSidebar()
+              void navigate({ to: '/connections', search: { open: `account:${id}` } })
+            },
+          }
         : reconnectedAccount && {
             status: 'reconnected',
             name: reconnectedAccount.vendorName,
@@ -632,10 +616,7 @@ const AppFrame = () => {
           : taskNotice
             ? () => dismissNotice(taskNotice.id)
             : liveExpired
-              ? () => {
-                  setReconnectProblem(undefined)
-                  dismissLiveExpired(liveExpired.id)
-                }
+              ? () => dismissLiveExpired(liveExpired.id)
               : reconnectedAccount
                 ? dismissReconnected
                 : connection.dismiss
