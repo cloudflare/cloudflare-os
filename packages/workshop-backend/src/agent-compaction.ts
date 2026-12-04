@@ -230,12 +230,27 @@ export type CompactionProjectionMessage = {
   canCut?: boolean;
 };
 
+const utf8 = new TextEncoder();
+
 function projectionMessageWeight(message: Message): number {
+  // What Anthropic sent for a web search (see StoredAssistantMessage.providerContent) goes back
+  // in place of the reply's text and thinking, so only it is weighed for those. It holds a
+  // client tool call without its arguments, which the reply's own block supplies.
+  let kept = "providerContent" in message && typeof message.providerContent === "string"
+      ? message.providerContent : undefined;
+  let own = kept !== undefined && message.role === "assistant"
+      ? {...message, content: message.content.filter(block => block.type === "toolCall")}
+      : message;
   // Use serialized length to divide the measured prompt size between messages. Replace attachment
   // data (base64 image payloads ride ImageContent.data) with a short marker because the model's
   // attachment cost depends on the content it processes, not the byte count.
-  return JSON.stringify(message, (key, value) =>
-    key === "data" && typeof value === "string" && value.length > 64 ? "[binary]" : value).length;
+  let weight = JSON.stringify(own, (key, value) =>
+    key === "data" && typeof value === "string" && value.length > 64 ? "[binary]"
+    : key === "providerContent" ? undefined : value).length;
+  // Kept content came to a token for every 2 bytes in 5 measured responses (2% under to 25%
+  // over), where other messages are taken at 4 characters.
+  if (kept !== undefined) weight += 2 * utf8.encode(kept).length;
+  return weight;
 }
 
 /** Estimate tokens for messages not included in provider usage, or when usage data is unavailable. */
