@@ -31,6 +31,7 @@ type TestHooks = {
       actionId: number): ReturnType<GoogleChatGatekeeperImpl["rejectAction"]>;
   failNextObservation(queueId: string, title: string): void;
   chatStorageKeys(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string): Promise<string[]>;
+  chatAgeAttachments(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void>;
   readQueue(queueId: string): Promise<{
     submissions: Array<{actionId: number; description: unknown}>;
     observations: unknown[];
@@ -504,6 +505,8 @@ function chatHarness(
       runHook(hook, instance => instance.readQueue(queueId))),
     storageKeys: (prefix: string): Promise<string[]> => ready.then(() =>
       runHook(hook, instance => instance.chatStorageKeys(facetName, id, props, prefix))),
+    ageAttachments: (ms: number): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.chatAgeAttachments(facetName, id, props, ms))),
   };
 }
 
@@ -2432,6 +2435,21 @@ describe("Google Chat attachments", () => {
     expect(backend.state.uploads).toHaveLength(1);
     expect(backend.state.creates).toHaveLength(1);
     expect(await kept(chat)).toEqual([]);
+  });
+
+  it("keeps the files of every queued send when clearing out unused ones, however many are queued", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    // Action 99 sorts last among 101 queued actions, past the first page the sweep reads.
+    for (let n = 1; n <= 101; n++) {
+      using _queued = (await space.post(`Note ${n}`, n === 99 ? {attachments: [png()]} : {})).message;
+    }
+    await chat.ageAttachments(2 * 60 * 60 * 1000);
+    // Queueing another file clears out kept files no queued send names.
+    using _another = (await space.post("Another", {attachments: [png("another.png")]})).message;
+    await chat.applyAction(99);
+    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["impact.png"]);
   });
 
   it("lets go of a send's files when the approval queue refuses it", async () => {

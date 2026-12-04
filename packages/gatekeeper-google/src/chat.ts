@@ -180,6 +180,8 @@ const MAX_PENDING_ATTACHMENT_BYTES = 50 * 1024 * 1024;
  * name it until the capture finishes.
  */
 const ATTACHMENT_GRACE_MS = 60 * 60 * 1000;
+/** Queued actions read at once when looking for the files they hold, each at most about 32 KB. */
+const ACTION_SCAN_PAGE = 100;
 
 class ChatStore {
   #kv: DurableObjectStorage["kv"];
@@ -201,8 +203,19 @@ class ChatStore {
    */
   async captureAttachments(inputs: readonly ChatAttachmentInput[]): Promise<ChatQueuedAttachment[]> {
     if (inputs.length === 0) return [];
-    const referenced = new Set(this.list().flatMap(({ action }) => attachmentFiles(action))
-      .map(file => file.handle));
+    // A page at a time, keeping only file handles: the queue can hold many large text sends.
+    const referenced = new Set<string>();
+    let startAfter: string | undefined;
+    for (let read = ACTION_SCAN_PAGE; read === ACTION_SCAN_PAGE;) {
+      read = 0;
+      for (const [key, action] of this.#kv.list<ChatAction>({
+        prefix: "chat:action:", limit: ACTION_SCAN_PAGE, ...(startAfter !== undefined ? { startAfter } : {}),
+      })) {
+        for (const file of attachmentFiles(action)) referenced.add(file.handle);
+        startAfter = key;
+        read++;
+      }
+    }
     this.#files.pruneUnreferenced(referenced, Date.now() - ATTACHMENT_GRACE_MS);
     const captured: ChatQueuedAttachment[] = [];
     try {

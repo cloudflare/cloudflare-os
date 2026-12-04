@@ -774,6 +774,13 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return (this.#chat(facetName, id, props) as unknown as TestChat).testStorageKeys(prefix);
   }
 
+  /** Date every attached file the facet keeps this much earlier, as if it had been kept that long. */
+  async chatAgeAttachments(
+      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number,
+  ): Promise<void> {
+    await (this.#chat(facetName, id, props) as unknown as TestChat).testAgeAttachments(ms);
+  }
+
   failNextObservation(queueId: string, title: string): void {
     const queue = this.#queues.get(queueId);
     if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
@@ -1689,6 +1696,7 @@ type TestChat = GoogleChatGatekeeperImpl & {
   testDeliver(params: ChatHookParams, callback: unknown, queue: unknown, message: ChatMessageRaw): Promise<void>;
   testRestoreThrough(hooks: string, facet: ChatFacet): void;
   testStorageKeys(prefix: string): string[];
+  testAgeAttachments(ms: number): void;
 };
 
 const testChatPrototype = GoogleChatGatekeeperImpl.prototype as TestChat;
@@ -1712,6 +1720,13 @@ testChatPrototype.testRestoreThrough = function(hooks, facet) {
 testChatPrototype.testStorageKeys = function(prefix) {
   const { ctx } = this as unknown as { ctx: DurableObjectState };
   return [...ctx.storage.kv.list({ prefix })].map(([key]) => key);
+};
+
+testChatPrototype.testAgeAttachments = function(ms) {
+  const { ctx } = this as unknown as { ctx: DurableObjectState };
+  for (const [key, allocation] of ctx.storage.kv.list<{ createdAt?: number }>({ prefix: "chat:attachmentAllocation:" })) {
+    if (typeof allocation?.createdAt === "number") ctx.storage.kv.put(key, { ...allocation, createdAt: allocation.createdAt - ms });
+  }
 };
 
 testChatPrototype.runChatTestOperation = async function(
