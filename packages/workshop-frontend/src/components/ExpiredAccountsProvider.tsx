@@ -6,6 +6,7 @@ import type { AuthenticatedApi } from '@gadgets/workshop-shared/api'
 import { Tooltip, useKumoToastManager } from '@cloudflare/kumo'
 import { AccountsSubscriberAdapter, type AccountEvent } from '../accountsSubscriber'
 import { openConnectWindow } from '../connectHandoff'
+import { AuthPopupCancelledError } from '../features/native-app/authPopup'
 import { logRpcFailure } from '../rpcErrors'
 
 const ExpiredAccountsContext = createContext<AccountEvent[]>([])
@@ -64,7 +65,6 @@ export function ExpiredAccountsProvider({
     let cancelled = false
     let ready = false
     const byId = new Map<number, AccountEvent>()
-    const knownExpired = new Set<number>()
     const activeToasts = new Map<number, string>()
     const reconnecting = new Set<number>()
 
@@ -88,6 +88,7 @@ export function ExpiredAccountsProvider({
           }
         }
       } catch (err) {
+        if (err instanceof AuthPopupCancelledError) return
         toastsRef.current.add({
           title: 'Failed to reconnect',
           description: err instanceof Error ? err.message : String(err),
@@ -101,11 +102,11 @@ export function ExpiredAccountsProvider({
     const subscriber = new AccountsSubscriberAdapter({
       add(event) {
         if (cancelled) return
+        const isNew = !byId.has(event.id)
         byId.set(event.id, event)
-        sync()
-        if (knownExpired.has(event.id)) return
-        knownExpired.add(event.id)
         if (!ready) return
+        sync()
+        if (!isNew) return
 
         const accountLabel = event.description.displayName ?? event.description.uniqueName
         const toastId = toastsRef.current.add({
@@ -132,8 +133,7 @@ export function ExpiredAccountsProvider({
       },
       remove(id) {
         byId.delete(id)
-        knownExpired.delete(id)
-        sync()
+        if (ready) sync()
         const toastId = activeToasts.get(id)
         if (toastId) {
           activeToasts.delete(id)
@@ -141,7 +141,11 @@ export function ExpiredAccountsProvider({
         }
       },
       ready() {
+        if (cancelled) return
         ready = true
+        // Always publish the initial snapshot on ready() — even when empty — so a replacement
+        // subscription clears stale expired accounts from a previous API instance.
+        sync()
       },
     })
 

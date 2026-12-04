@@ -143,9 +143,10 @@ const AppFrame = () => {
   // Whether the deployment's own settings are listed after the user's.
   const admin = useIsAdmin()
   // The logos on the sidebar's connect button, once the services are read.
-  const { state: connectionsState } = useConnections()
+  const { state: connectionsState, accountsSnapshot } = useConnections()
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
-  const { expired: expiredAccounts, liveExpired, dismissLiveExpired } = useExpiredAccounts()
+  const { expired: expiredAccounts, liveExpired, dismissLiveExpired } = useExpiredAccounts(accountsSnapshot)
+  const [reconnectProblem, setReconnectProblem] = useState<{ id: number; message: string }>()
   const gatekeeperApps = useGatekeeperApps()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
@@ -596,10 +597,22 @@ const AppFrame = () => {
       : liveExpired && {
           status: 'expired',
           name: liveExpired.vendorName,
+          problem: reconnectProblem?.id === liveExpired.id ? reconnectProblem.message : undefined,
           onReconnect: () => {
+            if (connection.blocked()) return
             const id = liveExpired.id
-            dismissLiveExpired(id)
-            void api.reconnectAccount(id).then((flow) => openConnectWindow(flow)).catch(() => {})
+            const name = liveExpired.vendorName
+            setReconnectProblem(undefined)
+            void api.reconnectAccount(id).then(
+              (flow) => {
+                openConnectWindow(flow)
+                dismissLiveExpired(id)
+              },
+              (error: unknown) => {
+                const detail = error instanceof Error ? error.message : String(error)
+                setReconnectProblem({ id, message: `Couldn’t reconnect ${name}: ${detail}` })
+              },
+            )
           },
         }
   const status = (
@@ -611,7 +624,10 @@ const AppFrame = () => {
           : taskNotice
             ? () => dismissNotice(taskNotice.id)
             : liveExpired
-              ? () => dismissLiveExpired(liveExpired.id)
+              ? () => {
+                  setReconnectProblem(undefined)
+                  dismissLiveExpired(liveExpired.id)
+                }
               : connection.dismiss
       }
     />

@@ -64,6 +64,7 @@ vi.mock('../connectHandoff', () => ({
 }))
 
 import { ExpiredAccountsProvider, ExpiredGatekeepersButton } from './ExpiredAccountsProvider'
+import { AuthPopupCancelledError } from '../features/native-app/authPopup'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 let host: HTMLDivElement | undefined
@@ -191,5 +192,115 @@ describe('ExpiredAccountsProvider & ExpiredGatekeepersButton', () => {
       liveSubscriber.remove(2)
     })
     expect(mocks.closed).toContain(secondToastId)
+  })
+
+  it('clears stale expired indicator when replaced with an API whose initial snapshot is empty', async () => {
+    const makeApi = (expiredIds: number[]) =>
+      ({
+        subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+          for (const id of expiredIds) {
+            subscriber.add(
+              id,
+              { displayName: 'old@work.com', avatar: { url: '' } },
+              { displayName: 'Slack', url: 'https://slack.com' },
+              [],
+              false,
+              'slack',
+            )
+          }
+          subscriber.ready()
+          return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
+        },
+        reconnectAccount: vi.fn<(id: number) => Promise<ConnectFlowStart>>(),
+      }) as unknown as RpcStub<AuthenticatedApi>
+
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    await act(async () => {
+      root!.render(
+        <ExpiredAccountsProvider authenticatedApi={makeApi([1])}>
+          <ExpiredGatekeepersButton />
+        </ExpiredAccountsProvider>,
+      )
+    })
+    expect(host.querySelector('a[href="/gatekeepers"]')).not.toBeNull()
+
+    // Replacement API has 0 expired accounts and only emits ready().
+    await act(async () => {
+      root!.render(
+        <ExpiredAccountsProvider authenticatedApi={makeApi([])}>
+          <ExpiredGatekeepersButton />
+        </ExpiredAccountsProvider>,
+      )
+    })
+    expect(host.querySelector('a[href="/gatekeepers"]')).toBeNull()
+    expect(mocks.added).toHaveLength(0)
+  })
+
+  it('surfaces reconnect errors while keeping the retry action, and ignores native popup cancellation', async () => {
+    let liveSubscriber!: ConnectedAccountsSubscriber
+    const reconnectAccount = vi.fn<(id: number) => Promise<ConnectFlowStart>>(async (id) => ({
+      url: `https://workshop.example/reconnect/${id}`,
+      nonce: 'b'.repeat(64),
+    }))
+    const api = {
+      subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+        liveSubscriber = subscriber
+        subscriber.ready()
+        return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
+      },
+      reconnectAccount,
+    } as unknown as RpcStub<AuthenticatedApi>
+
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    await act(async () => {
+      root!.render(
+        <ExpiredAccountsProvider authenticatedApi={api}>
+          <ExpiredGatekeepersButton />
+        </ExpiredAccountsProvider>,
+      )
+    })
+
+    await act(async () => {
+      liveSubscriber.add(
+        7,
+        { displayName: 'bob@work.com', avatar: { url: '' } },
+        { displayName: 'Google', url: 'https://google.com' },
+        [],
+        false,
+        'google',
+      )
+    })
+    const warningToast = mocks.added[0]!
+    const reconnectAction = warningToast.actions!.find((a) => a.children === 'Reconnect')!
+
+    // 1. Intentional native cancellation -> no error toast, warning toast stays open for retry.
+    mocks.openConnectWindow.mockRejectedValueOnce(new AuthPopupCancelledError())
+    await act(async () => {
+      reconnectAction.onClick?.()
+    })
+    expect(mocks.added).toHaveLength(1)
+    expect(mocks.closed).not.toContain(warningToast.id)
+
+    // 2. Real failure -> error toast shown, warning toast stays open so user can retry.
+    mocks.openConnectWindow.mockRejectedValueOnce(new Error('Popup blocked'))
+    await act(async () => {
+      reconnectAction.onClick?.()
+    })
+    expect(mocks.added).toHaveLength(2)
+    expect(mocks.added[1]).toMatchObject({
+      title: 'Failed to reconnect',
+      description: 'Popup blocked',
+      variant: 'error',
+    })
+    expect(mocks.closed).not.toContain(warningToast.id)
+
+    // 3. Retry succeeds -> warning toast closes.
+    mocks.openConnectWindow.mockResolvedValueOnce('connected')
+    await act(async () => {
+      reconnectAction.onClick?.()
+    })
+    expect(mocks.closed).toContain(warningToast.id)
   })
 })

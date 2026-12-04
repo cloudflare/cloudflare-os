@@ -23,7 +23,7 @@ export type ConnectionIslandState =
    */
   | { status: 'notified'; kind: 'finished' | 'approval'; title: string; onOpen: () => void }
   /** A connected service's credentials expired during the current session. */
-  | { status: 'expired'; name: string; onReconnect: () => void }
+  | { status: 'expired'; name: string; problem?: string; onReconnect: () => void }
 
 export type ConnectionIslandProps = {
   /** What there is to say; left out, it goes. */
@@ -142,7 +142,7 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
   }, [width, reduced])
 
   const label = state.status === 'notified' ? `${state.title}\n${state.kind}`
-    : state.status === 'expired' ? `${state.name}\nexpired`
+    : state.status === 'expired' ? `${state.name}\n${state.problem ?? 'expired'}`
       : state.status === 'reconnected' ? 'Reconnected'
         : state.offline ? 'You’re offline'
           : state.long ? 'Can’t reach the server'
@@ -230,8 +230,14 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
                 : expired
                   ? (
                       <span className="flex items-center">
-                        <span className="max-w-48 truncate">{expired.name}</span>
-                        &nbsp;disconnected
+                        {expired.problem
+                          ? <span className="max-w-64 truncate">{expired.problem}</span>
+                          : (
+                              <>
+                                <span className="max-w-48 truncate">{expired.name}</span>
+                                &nbsp;disconnected
+                              </>
+                            )}
                       </span>
                     )
                   : (

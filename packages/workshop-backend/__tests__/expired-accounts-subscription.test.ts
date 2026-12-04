@@ -156,4 +156,48 @@ describe("UserDurableObject.subscribeConnectedAccounts({ expiredOnly: true })", 
       subscription[Symbol.dispose]();
     });
   });
+
+  it("drops a stale expired add when the account recovers while vendor.describe() is still pending", async () => {
+    const { inDo } = freshUser();
+
+    await inDo(async (user) => {
+      let resolveDescribe!: (desc: VendorDescription) => void;
+      const slowVendor = {
+        describe: () => new Promise<VendorDescription>((resolve) => {
+          resolveDescribe = resolve;
+        }),
+      } as unknown as Fetcher<GatekeeperVendor>;
+      user.vendors.set("google", slowVendor);
+
+      const google = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "google" } });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: google as unknown as Fetcher<GatekeeperUser>,
+        description: { displayName: "alice@work.com" },
+        vendorId: "google",
+        credentialsExpired: false,
+      });
+
+      const { subscriber, added, removed } = makeFakeSubscriber();
+      const subscription = await user.subscribeConnectedAccounts(subscriber, { expiredOnly: true });
+      expect(added).toEqual([]);
+
+      // Expire Google — notifyAdd() starts awaiting slowVendor.describe().
+      await user.markCredentialsExpired(1);
+      await vi.waitFor(() => expect(resolveDescribe).toBeTypeOf("function"));
+
+      // Restore Google before describe() resolves.
+      await user.markCredentialsRestored(1);
+
+      // Now let the earlier describe() resolve; the stale expired add must be dropped.
+      resolveDescribe({ displayName: "Google", url: "https://google.example" });
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(added).toEqual([]);
+      expect(removed).toEqual([]);
+
+      subscription[Symbol.dispose]();
+    });
+  });
 });

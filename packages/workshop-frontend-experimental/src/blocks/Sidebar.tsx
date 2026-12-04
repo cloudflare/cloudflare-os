@@ -4,7 +4,7 @@ import {
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
-import { Avatar, Button, DropdownMenu, Markdown, useNarrowScreen } from '@gadgets/ui'
+import { Avatar, Button, DropdownMenu, Markdown, Tooltip, useNarrowScreen } from '@gadgets/ui'
 import { ConnectButton } from '@/components/ConnectButton'
 import { LogoIcon } from '@/components/LogoIcon'
 import { MaskIcon } from '@/components/MaskIcon'
@@ -332,14 +332,20 @@ export const Sidebar = ({
           {automationsButton}
           {appButtons}
           <span className="relative flex">
-            <Button
-              icon={PuzzleIcon}
-              aria-label={expiredConnections > 0 ? `Connections (${expiredConnections} ${expiredConnections === 1 ? 'connection needs' : 'connections need'} reconnection)` : 'Connections'}
-              title={expiredConnections > 0 ? connectionsPage?.expiredTitle : undefined}
-              aria-current={connectionsPage?.current ? 'page' : undefined}
-              onClick={connectionsPage?.onOpen}
-              className="aria-[current=page]:bg-kumo-tint"
-            />
+            {(() => {
+              const railConnect = (
+                <Button
+                  icon={PuzzleIcon}
+                  aria-label={expiredConnections > 0 ? `Connections (${expiredConnections} ${expiredConnections === 1 ? 'connection needs' : 'connections need'} reconnection)` : 'Connections'}
+                  aria-current={connectionsPage?.current ? 'page' : undefined}
+                  onClick={connectionsPage?.onOpen}
+                  className="aria-[current=page]:bg-kumo-tint"
+                />
+              )
+              return expiredConnections > 0 && connectionsPage?.expiredTitle
+                ? <Tooltip content={connectionsPage.expiredTitle} side="right">{railConnect}</Tooltip>
+                : railConnect
+            })()}
             {expiredConnections > 0 && (
               <span
                 aria-hidden="true"

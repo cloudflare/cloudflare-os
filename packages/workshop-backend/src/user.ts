@@ -2931,9 +2931,28 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
       }
 
+      // Re-read the record from synchronous DO storage after the async vendor/resource lookups
+      // so a recovery or deletion that occurred mid-flight isn't overwritten by stale state.
+      let current = connectedAccounts.get(record.id);
+      if (!current) {
+        if (seenIds.has(record.id)) {
+          subscriber.remove(record.id);
+          seenIds.delete(record.id);
+        }
+        return;
+      }
+      credentialsValid = areCredentialsValid(current);
+      if (filter?.expiredOnly && credentialsValid) {
+        if (seenIds.has(record.id)) {
+          subscriber.remove(record.id);
+          seenIds.delete(record.id);
+        }
+        return;
+      }
+
       seenIds.add(record.id);
-      subscriber.add(record.id, record.description, vendorDescription,
-          supportedResources, credentialsValid, record.vendorId).catch(unsubscribe)
+      subscriber.add(record.id, current.description, vendorDescription,
+          supportedResources, credentialsValid, current.vendorId).catch(unsubscribe)
     }
 
     let dbSubscriber = {
