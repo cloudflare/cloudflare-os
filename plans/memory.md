@@ -1,408 +1,148 @@
 # Plan: Memory
 
-## Summary
+## Goal
 
-Memory is a short private list of facts about one person. The agent adds to it, the person
-approves, and the Workshop loads the list into that person's own chats. The list crosses
-workspaces because a conversation is almost always its own workspace: on the beta deployment, in
-the 28 days to 24 Nov 2026, 40,851 of 44,912 new workspaces with a chat had exactly one chat, and
-the median person chatted in 6 workspaces.
+Give each person a short private list of facts that carries across workspaces. The agent proposes additions, the owner approves them, and the Workshop loads the list into that person's eligible chats. On the beta deployment (28 days to 2026-11-24), 40,851 of 44,912 new workspaces with a chat had exactly one chat, and the median person chatted in 6 workspaces, so workspace-scoped memory would miss most conversations.
 
-Memory lives in the Context gatekeeper as a collection outside both library indexes. The kernel
-gains one rule and one mechanism:
+Memory lives in the Context gatekeeper as a guarded collection outside both library indexes. The kernel adds one access rule (`ownerPrivate`) and one ambient loading mechanism (`memory` chat rows). Earlier-messages recovery is separate and lives in #1334.
 
-- **The rule.** A read or an action a gatekeeper marks `ownerPrivate` is allowed only for a chat
-  a person started, on a turn the workspace's owner started, in a workspace nobody else can
-  open. An allowed
-  read marks the chat. After that, nobody gets `build` access until the owner discloses.
-- **The mechanism.** An always-available gatekeeper may keep an agent memory. The Workshop reads
-  it for an eligible chat and records what it gave the model as a chat message, so no earlier
-  request byte changes.
+One PR, with commits ordered by [Implementation & Verification](#implementation--verification) so `workshop-shared` and `workshop-backend` review cleanly apart from the gatekeeper and UI. Baseline references below are at `3d8a506ca`.
 
-One PR. The commits follow the sections under [Implementation](#implementation), so
-`workshop-shared` and `workshop-backend` can be read apart from the gatekeeper and the UI.
+## Locked Decisions
 
-## Background
+| Choice | Rejected alternative & why |
+|---|---|
+| Guarded collection in Context gatekeeper | Kernel-stored list; Context already owns collection storage, account lifecycle, and the management app. |
+| New `ownerPrivate` boolean on observations and actions | `containsRestrictedData` would force every Memory workspace into manual approval and a web-fetch allowlist. `subresources` drops enforcement on `removeGatekeeper` (`overseer.ts:6792`, `docs/observers.md` §10 edge case 8) and cannot express disclosure. |
+| Durable workspace latch + per-chat mark, never cleared | Ephemeral mark or clearing on `deleteChat` (`overseer.ts:15066`); `deleteChat` keeps the action log, where a save record shows replaced text. |
+| `build` sharing requires owner disclosure | Flat refusal; almost every workspace of a Memory user will hold a marked chat. Disclosure lists marked chats and Memory action history (including deleted chats), then permits the grant. A later private read re-latches. |
+| `use` sharing allowed with a notice | Blocking `use` grants; `use` collaborators cannot view chats or action history (`overseer.ts:15638`). ShareModal warns that gadgets may contain text the agent copied. |
+| Chats keep already-loaded rows across state changes | Hiding prior rows on callback turns, while shared, or when Memory turns off; rewriting history invalidates prompt prefixes and cannot erase assistant repetitions. No new read or save occurs while ineligible. Spawned agents, gadgets, and hooks never read or write Memory. |
+| Loaded list stored as a `memory` chat message | System prompt injection; chat messages keep the system prompt fixed, show the owner what the model saw, and match what disclosure exposes. |
+| Account-level auto-approval rules for ambient connections | Workspace rules; an ambient connection is one account singleton across all the owner's workspaces (`ensureAmbientCapsules`, `overseer.ts:9770`). Only the owner may write rules or approve `ownerPrivate` actions (default: ask). No ambient gatekeeper submits actions today, so no existing rule changes meaning. Deployment admins can suspend account rules; resolution happens at apply time. |
+| `remember` / `forget` session methods via `executeCode` | Dedicated tool; keeps gatekeeper invocation uniform. |
+| Load the full list, no search | Indexed retrieval; the caps (500 chars/entry, 8,000 chars total, 100 entries) are unmeasured starting values meant to fit inline. |
+| Automatic capture reads only the owner's messages, adds only, always asks | Replacing/deleting or honoring agent auto-approval; a small model reads messages that may include pasted text, and entries load into every later chat. The carried quote is provenance, not authorization. Capture bills and routes like the turn. |
 
-Every `path:line` below is at `3d8a506ca`.
+## Architecture & Invariants
 
-- **Observations.** `OverseerImpl.authorizeObservation` (overseer.ts:6986) runs
-  `excludeObservers`, then the observer ledger, then one synchronous commit that latches
-  `containsRestrictedData` and `ownerInvitesOnly` and writes the audit record in one transaction
-  (:7014). Both latches are one-way singletons. A refused observation leaves no trace.
-- **Callers.** `GatekeeperCaller` (overseer-storage.ts:460) is `agent` (with `chatId`), `gadget`,
-  `user` (slash commands and a person's own session) or `hook`. An agent run has the same caller
-  as a person's chat; the chat tells them apart (`isAgentRun(meta)`, api.ts:5993, and
-  `chatContext.spawnerConfig`). A turn a gadget callback started has
-  `ActiveAgentRecord.callbackInitiated` (overseer-storage.ts:896), which survives a reset.
-- **Sharing.** `SharingManager` (sharing.ts:182) takes the `ownerInvitesOnly` flag as a hook and
-  checks it after each grant's last await, right before the write (:187). A `"workspace"` grant
-  is `build`; a gadget grant is `use`. `computeEffectiveAccess()` (:702) is the live set of
-  collaborators, and `listShareLinkRecords()` (:615) the live links. A `use` collaborator gets no
-  action history (overseer.ts:15638).
-- **Removal drops checks.** `removeGatekeeper` (overseer.ts:6792) deletes the connection record,
-  and admission then ignores what was read through it (docs/observers.md §10, edge case 8). A
-  mark that must outlive the connection cannot be a recorded `subresources` requirement.
-- **Approval.** `autoApprovalRule` (auto-approval.ts:30) is the one authority on applying an
-  action with no person: the author's `autoApprovable`, a workspace rule for the action's kind,
-  and no restricted latch. Any `build` member can set a rule (overseer.ts:14529) or approve
-  (:14340). `applyPendingAction` (:6559) is the one place an action becomes approved.
-- **Always-available resources.** An account singleton reaches every chat of its owner's
-  workspaces as an ambient gatekeeper record (`ensureAmbientCapsules`, overseer.ts:9770).
-  `prepareChatBindings` loads its catalog on every pass (:10246). The system prompt lists the
-  catalog when the chat starts. A later change is a `catalogChange` chat message, written as the
-  newest record and replayed as an `observeUserChanges` pair, "so every earlier request stays a
-  prefix of this one" (agent.ts:4870). The row stores the resource as it is now; replay renders
-  what changed since the row before it.
-- **Compaction.** It triggers at 85% of the input budget and keeps a tail of at most 20,000
-  tokens or 30% of the budget (agent-compaction.ts:18). Rows before `compactedTo` stay stored
-  (overseer.ts:9215), but the model cannot read them.
-- **Context gatekeeper.** A session resolves a collection only through the two indexes in
-  `UserLibraryDurableObject` (library-read.ts:90), so a collection in neither is unreachable by
-  `search`, `list` and `read`. The gatekeeper submits no action today
-  (library-gatekeeper.ts:368). Documents carry no revision. `ContextAccount.revoke()` (:180)
-  visits only the ids `beginDisconnect()` returns, and the kernel drops the account even when
-  `revoke()` fails (user.ts:2984).
-- **Admin access.** The metadata level keeps action and observation titles and withholds their
-  descriptions and fields, and all chat content (docs/admin-access.md). Workspace and chat
-  titles reach the deployment directory.
+### `ownerPrivate` Predicate (`workshop-shared/src/gatekeeper.ts`, `overseer.ts`)
 
-## Decisions
+`ObservationDescription.ownerPrivate` and `ActionDescription.ownerPrivate` are optional booleans governed by one predicate:
 
-Each one names what it rejects.
+- Caller (`GatekeeperCaller`, `overseer-storage.ts:460`) is `agent` or `user` (typed slash commands), never `gadget` or `hook`.
+- When tied to a chat, the chat is not an agent run (`isAgentRun(meta)`, `api.ts:5993`) and has no `spawnerConfig`.
+- For an `agent` caller, the workspace owner started the running turn, `ActiveAgentRecord.callbackInitiated` (`overseer-storage.ts:896`, survives resets) is false, and code-opened sessions act only while `executeCode` runs.
+- `SharingManager.isShared()` is false (`computeEffectiveAccess()` at `sharing.ts:702` and `listShareLinkRecords()` at `:615` are empty) and no other person has an open session.
+- Observations require a `chatId` to mark, so a `user` caller without a chat fails reads and passes actions.
 
-1. **Memory is a guarded collection in the Context gatekeeper**, not a list in the kernel. It
-   reuses the collection store, the account lifecycle and the management app.
-2. **The boundary is a kernel flag, `ownerPrivate`**, not `containsRestrictedData` and not
-   `subresources`. Restricted mode would put every workspace that loads Memory behind manual
-   approval and a web-fetch allowlist. A `subresources` requirement stops being checked when the
-   Context connection is removed, and it cannot express a disclosure.
-3. **The mark is durable and belongs to the workspace.** One latch on the workspace gates
-   sharing; a field on the chat says which chats hold the data. Nothing clears either. Deleting a
-   chat does not lift the rule, because `deleteChat` (overseer.ts:15066) keeps the action log,
-   and a save's record shows the text it replaced.
-4. **`build` sharing has a disclosure route**, not a flat refusal. Almost every workspace of a
-   person with Memory will hold a marked chat. The owner is told what a builder will be able to
-   read (the marked chats, and the Memory actions in the activity log, including those of deleted
-   chats), discloses, and the grant then passes. A new owner-private read after a disclosure
-   sets the latch again.
-5. **`use` sharing is allowed with a notice.** A `use` collaborator sees gadgets, not chats or
-   the action history. The Share dialog says gadgets can hold text the agent copied.
-6. **A chat keeps what it loaded.** While a workspace is shared, on a callback turn, and after
-   Memory is turned off, a chat gets no new read and cannot save. The rows it already holds still
-   replay, so a callback turn in a marked chat sees the list that chat loaded. Hiding those rows
-   on some turns would rewrite request bytes and would not hide what the assistant already
-   repeated. Spawned agents, gadgets and hooks never read or write Memory.
-7. **The list is a chat message**, not system prompt text. The owner can see in the chat what the
-   model was given, a disclosure shows a collaborator exactly that, and the system prompt stays
-   the same for the whole chat.
-8. **A rule for an always-available connection is its owner's, kept with the account**, not a
-   workspace rule. An ambient gatekeeper is the same account in every workspace of its owner, so
-   a rule the owner sets for one of its action kinds applies in all of them, and only the owner
-   can set it. No ambient gatekeeper submits an action today, so no stored rule changes meaning.
-   The deployment admin can suspend these rules. The Workshop resolves the rule when it applies
-   the action, so a queued save follows the setting of that moment. Only the owner can approve an
-   `ownerPrivate` action. The default is to ask.
-9. **Saving has no dedicated tool.** `remember` and `forget` are session methods the agent calls
-   from `executeCode`, like every other gatekeeper call.
-10. **No search over Memory.** The whole list loads. The three limits (500 characters an entry,
-    8,000 in total, 100 entries) are starting values and are unmeasured.
-11. **Automatic capture reads only the person's own messages** and proposes through the same
-    save path. It only adds: it never removes an entry and never replaces one. What it proposes
-    always asks the owner, whatever rule they have for the agent's saves: a small model drew it
-    from messages that can hold pasted text, and an entry is loaded into every later chat. The
-    quote it carries is provenance and authorizes nothing. It is billed and routed as the turn
-    is.
+`OverseerImpl.authorizeObservation` (`overseer.ts:6986`) evaluates the predicate before the observer ledger to obtain `SharingManager`, and re-evaluates inside the synchronous commit transaction (`:7014`) that sets `chatMeta.holdsOwnerPrivateData`, sets the workspace latch, and writes the audit record atomically. `submitAction` checks the predicate before allocating an action ID and does not mark. Both refusals throw one plain `Error` with identical text and write nothing.
 
-## Design
+### Sharing & Disclosure (`sharing.ts`, `overseer.ts`, `api.ts`, `ShareModal.tsx`)
 
-### The `ownerPrivate` rule (`workshop-shared/src/gatekeeper.ts`, `overseer.ts`)
-
-`ObservationDescription.ownerPrivate` and `ActionDescription.ownerPrivate`, both optional
-booleans.
-
-One predicate decides both. It passes only if all of these hold:
-
-- the caller is `agent`, or `user` (a slash command the person typed);
-- the caller's chat, when it has one, is not an agent run and has no `spawnerConfig`;
-- for an `agent` caller, the chat's running turn was started by the workspace's owner and is
-  not `callbackInitiated`, and a session the agent's code opened acts only while that code runs;
-- `SharingManager.isShared()` is false (no collaborator with effective access, no live share
-  link) and no other person has a session open.
-
-An observation also needs a chat to mark, so a `user` caller with no `chatId` is refused a read
-and allowed an action.
-
-`authorizeObservation` evaluates the predicate once before the ledger, to get the sharing manager,
-and again inside the synchronous commit. The commit sets `chatMeta.holdsOwnerPrivateData` and the
-workspace latch in the same transaction as the audit record. `submitAction` evaluates it before it
-spends an action id. Submitting does not mark.
-
-A refusal is one plain `Error`, the same text for a read and an action, and it writes nothing.
-
-### Sharing (`sharing.ts`, `overseer.ts`, `api.ts`, `ShareModal.tsx`)
-
-- Storage: `ownerPrivateData: singleton<"held" | "disclosed" | undefined>`.
-- `held` is set by a marked chat. `Overseer.discloseOwnerPrivateData(chatIds)` (owner only)
-  moves `held` to `disclosed`. It takes the marked chats the owner was shown, and refuses if a
-  marked chat is not among them: `held` does not say which chats it covers, and a chat can be
-  marked after the owner was shown the list. A later mark moves the state back to `held`; that
-  needs an unshared workspace, so no `build` collaborator exists then.
-- `SharingManager` takes a second hook beside `ownerInvitesOnly`. `addCollaborator` and
-  `createShareLink` check it right before their writes. Redeeming a link and copying one need no
-  check: the state becomes `held` only while no link is live, and no link that gives `build` is
-  created until the owner discloses.
-- `WorkspaceMetadata.ownerPrivateData` carries the state, from both `getMetadata` and
-  `subscribeToMetadata`. `AiChatMetadata.holdsOwnerPrivateData` reaches clients as stored.
-- `ShareModal`: when the state is `held` and the grant is `build`, the dialog holds the grant
-  behind a confirmation. The confirmation names the grant (the people invited, or that it is a
-  link), lists the marked chats, and says the activity log's Memory actions are included. The
-  owner cannot agree until the chats are listed. The dialog sends the chats it listed, and then
-  makes the grant. On a refusal it lists the chats again and keeps asking. The held grant is
-  dropped when the people or the link it names change, and when the dialog closes. For a `use`
-  grant the dialog shows the notice of decision 5.
+- Workspace storage holds `ownerPrivateData: singleton<"held" | "disclosed" | undefined>`, exposed via `WorkspaceMetadata.ownerPrivateData` (`getMetadata`, `subscribeToMetadata`). `AiChatMetadata.holdsOwnerPrivateData` reaches clients directly.
+- Marking a chat sets `held`. `Overseer.discloseOwnerPrivateData(chatIds)` (owner-only) transitions `held` to `disclosed` only if `chatIds` covers every currently marked chat, guarding against a chat marked after the UI listed them. A subsequent owner-private read transitions back to `held` (possible only while unshared, so no `build` collaborator exists).
+- `SharingManager` (`sharing.ts:182`) takes a second hook beside `ownerInvitesOnly`. `addCollaborator` and `createShareLink` invoke it after their last `await`, immediately before writing (`:187`). Redeeming or copying a link needs no check because `held` only sets when no link exists and no `build` link can be created while `held`.
+- In `ShareModal`, a `build` grant under `held` waits behind confirmation naming the invitees or link, listing marked chats (loaded before approval unlocks), and noting Memory action history. On stale-list refusal, the modal refreshes the chat list and re-prompts. Changing targets or closing drops the pending grant. `use` grants show the gadget-copy notice.
 
 ### Approval (`auto-approval.ts`, `overseer.ts`, `user.ts`, `admin-config.ts`)
 
-- `autoApprovalRule` reads a workspace rule only for a connection that is not ambient.
-- For an ambient connection the rule is on the owner's connected account
-  (`ConnectedAccountRecord.autoApprovedActionKinds`), read from the owner's user DO. It applies
-  only if the admin has not suspended account rules (`AdminConfig.accountAutoApproval`, read
-  from the `AdminSettings` object as `committedAdminConfig()` does, not from the KV mirror) and
-  the workspace holds no restricted data. `submitAction` and `AutoApprovalDrainer` both use this
-  one resolver, and the drainer re-reads the action after the await as it does today. An applied
-  action is attributed to the owner.
-- `setAutoApprovedActionKind`, `removeAutoApprovedActionKind`, `listAutoApprovedActionKinds` and
-  `listPreApprovableActions` keep their signatures. For an ambient connection they read and write
-  the account's rules, and only the owner may write. The existing approval card and the Activity
-  panel therefore work unchanged.
-- `approveAction` refuses an `ownerPrivate` action unless the caller is the owner.
+- `autoApprovalRule` (`auto-approval.ts:30`) reads workspace rules only for non-ambient connections. For ambient connections it reads `ConnectedAccountRecord.autoApprovedActionKinds` from the owner's user DO, requiring `autoApprovable`, no `containsRestrictedData`, and `AdminConfig.accountAutoApproval` enabled (read from `AdminSettings` like `committedAdminConfig()`, not the KV mirror).
+- `submitAction` and `AutoApprovalDrainer` share this resolver; the drainer re-reads the action after awaiting before calling `applyPendingAction` (`overseer.ts:6559`). Auto-applied actions attribute to the owner.
+- `setAutoApprovedActionKind` (`overseer.ts:14529`), `removeAutoApprovedActionKind`, `listAutoApprovedActionKinds`, and `listPreApprovableActions` keep their signatures, routing ambient connections to the owner's account rules (owner-only writes) so approval cards and the Activity panel work unchanged. `approveAction` (`:14340`) refuses `ownerPrivate` actions for non-owners.
 
-### Memory in the chat (`gatekeeper.ts`, `api.ts`, `agent.ts`, `overseer.ts`)
+### Chat Loading & Replay (`gatekeeper.ts`, `api.ts`, `agent.ts`, `overseer.ts`)
 
-- `AgentCatalog.memoryRevision`: present when the gatekeeper keeps a memory that is on. It names
-  the memory's state, changes with every change, and never repeats. It is not private and the
-  agent never sees it.
-- `Gatekeeper.readAgentMemory()` returns `{revision, entries, instructions}`. The Workshop calls
-  it only for an ambient connection, only for a chat that passes the predicate, and only when the
-  catalog's revision differs from the newest `memory` row the request replays (or there is none).
-  The common pass costs no new RPC.
-- One new chat message kind, `memory`: the binding name, the revision, the instructions and the
-  whole list as it is now. With Memory off a chat gets no row: it keeps what it was given.
-- The agent writes the row where it writes `catalogChange` (agent.ts:4870). The Overseer appends
-  it in one synchronous span that runs the predicate again and, when the list is not empty, marks
-  the chat and the workspace. A list that is empty marks nothing.
-- Replay renders a `memory` row as an `observeUserChanges` pair. The first row a request replays
-  renders the whole list: a header (the binding, how full the memory is, the instructions) and
-  one line per entry with its key and date, sorted by date then key. A later row renders what
-  changed since the row before it: entries added or changed, and keys removed.
-- After compaction the first request holds the whole current list: either a row in the kept tail,
-  rendered whole, or a new row.
-- A failed read is logged and writes nothing; the next pass tries again.
-- The summarizer's input leaves `memory` rows out. Anthropic's native compaction summarizes the
-  prefix as it was sent, so there a summary can restate an entry.
-- The chat timeline shows a `memory` row as one line that opens to the list.
-- The Workshop bounds what `readAgentMemory()` returns with `AGENT_MEMORY_MAX_*`, which the
-  Context gatekeeper uses as its limits.
+- `AgentCatalog.memoryRevision` is set when Memory is on; it changes on every mutation, never repeats, carries no private data, and is hidden from the agent. `prepareChatBindings` (`overseer.ts:10246`) loads catalogs every pass.
+- `Gatekeeper.readAgentMemory()` returns `{revision, entries, instructions}`, bounded by `AGENT_MEMORY_MAX_*` (shared with Context's caps). The Workshop calls it only for an ambient connection passing the predicate when `memoryRevision` differs from the newest replayed `memory` row (zero extra RPCs on unchanged passes).
+- A `memory` chat row stores `{binding, revision, instructions, entries}` at the tail alongside `catalogChange` (`agent.ts:4870`), leaving earlier request bytes intact. The Overseer appends it synchronously after re-checking the predicate, marking chat and workspace only if `entries` is non-empty. Failed reads log and write nothing; the next pass retries. With Memory off, no row writes.
+- Replay renders `memory` rows as `observeUserChanges` pairs: the first replayed row renders full state (binding, fullness, instructions, one line per entry sorted by date then key); later rows render added/changed entries and removed keys. After compaction (85% input budget, keeping at most 20,000 tokens or 30% in `agent-compaction.ts:18`; rows before `compactedTo` remain stored per `overseer.ts:9215`), the next request replays a kept `memory` row whole or appends a fresh one.
+- The Workshop summarizer excludes `memory` rows (Anthropic native compaction still sees the sent prefix). The chat timeline renders a `memory` row as one expandable line.
 
-### The guarded collection (`packages/gatekeeper-context`)
+### Guarded Collection, Entries & Saving (`packages/gatekeeper-context`, `packages/gatekeeper-kit`)
 
-- `UserLibraryDurableObject` keeps Memory's state for the account: on or off, a generation, and
-  one owner-only reference to the collection. The reference is published by compare-and-set
-  after the collection is initialized, inside the library's connected-and-on check. A creation
-  that loses is deleted through an owner-only Memory method.
-- Turning Memory off clears the reference, bumps the generation and deletes the collection.
-  Nothing recreates it until the owner turns Memory on. `beginDisconnect()` does the same. The
-  library owns the deletion and retries it from its alarm until it completes, so it does not
-  depend on `revoke()` finishing.
-- The collection is marked guarded when it is created. `collection-access.ts` gives a guarded
-  collection no permission through the library API, and `share`, `setMemberRole`,
-  `setEveryoneCanView` and `createGitToken` refuse it. It is private, web-sourced and in neither
-  index, so it cannot be public, mirrored or found.
+- `UserLibraryDurableObject` stores Memory enabled state, a generation counter, and one owner-only collection reference published via CAS after collection init inside its connected-and-on check. A losing concurrent creation deletes itself via an owner-only Memory method.
+- Turning Memory off or running `beginDisconnect()` clears the reference, bumps generation, and deletes the collection. Because `ContextAccount.revoke()` (`library-gatekeeper.ts:180`) only visits IDs from `beginDisconnect()` and the kernel drops the account even if `revoke()` fails (`user.ts:2984`), the library owns deletion and retries via alarm until done. Nothing recreates the collection until the owner re-enables Memory.
+- The collection is marked guarded at creation, private, web-sourced, and excluded from both library indexes (`library-read.ts:90`), blocking `search`, `list`, and `read`. `collection-access.ts` grants guarded collections zero permissions via the library API; `share`, `setMemberRole`, `setEveryoneCanView`, and `createGitToken` refuse them.
+- Each entry is one document keyed by path with a random UUID revision per write (unique across off/on cycles). `ContextLibrary` exposes `remember(key, text)` (`autoApprovable: true`) and `forget(keys)` (`autoApprovable: false`, irreversible), both emitting `ownerPrivate`, an action kind, and `descriptionIsComplete` via `gatekeeper-kit`. Action fields carry key, new text, replaced text, and capture quote; titles never contain keys or entry text (preserving metadata-level admin access in `docs/admin-access.md`).
+- Validation runs on caller bytes first (key format, 500-char limit, credential-shaped text). Before any branch inspecting stored state, new keys under caps call `submitAction` directly, while duplicates, replacements, removals, cap hits, and Memory-off authorize an `ownerPrivate` observation first so ineligible callers receive identical refusals regardless of stored contents. Exact duplicates no-op; cap errors report fullness without naming entries.
+- `applyAction` executes in one collection transaction: returns cached outcome for duplicate operation IDs, verifies generation, expected revision, and caps, and commits entry plus outcome atomically. Stale revisions or old generations fail permanently without returning Memory text.
+- On the Memory page, the owner toggles Memory and performs direct edits/removals (not actions) with optimistic revision checks; conflicts abort and reload the current entry. The page notes that chats keep loaded rows and workspace logs keep Memory actions.
 
-### Entries and saving (`packages/gatekeeper-context`, `packages/gatekeeper-kit`)
+### Automatic Capture (`overseer.ts`)
 
-- One document per entry. The key is the path. Each write gives the entry a new revision, a
-  random UUID, so a revision names one version of one entry, also across Memory being turned off
-  and on.
-- `remember(key, text)` and `forget(keys)` on `ContextLibrary`. Each is one action with
-  `ownerPrivate`, a kind, and `descriptionIsComplete`. A save is `autoApprovable`. A removal is
-  not: it deletes content and has no revert, so it always asks the owner. The kit declares
-  `ownerPrivate` on an action definition and emits it. The fields show the key, the new text, any
-  replaced text, and the quote for a captured entry. Titles never carry a key or text.
-- Order of checks. First the bytes the caller supplied: the key's form, 500 characters, and
-  credential-shaped text. Then, before any branch that depends on stored state, a kernel check: a
-  call that adds a new key under the caps goes straight to `submitAction`; every other outcome
-  (a duplicate, a replacement, a removal, a cap, Memory off) authorizes an `ownerPrivate`
-  observation first. An ineligible caller therefore gets the same refusal whatever Memory holds.
-- At a cap the call fails and says how full Memory is. It names no entry: the failure is copied
-  into the tool's result, and the agent was given the list already. An exact duplicate is
-  ignored.
-- `applyAction` runs in one collection transaction. It returns the recorded outcome if this
-  operation id was already applied. Otherwise it checks the generation and the revision the
-  action saw, enforces the caps, and writes the entry and the outcome together. A stale revision
-  or an old generation fails for good and returns no Memory text.
-- A person can also add, edit and remove entries, and turn Memory off and on, on the Memory page.
-  Those are the person's own edits in the gatekeeper's app, not actions. An edit or a removal
-  names the revision of the entry as the page showed it when the person began. If the entry
-  changed since, nothing is written, and the page shows the entry as it is now and asks again.
-  The page says that a chat keeps what it loaded and that the workspace activity log keeps its
-  Memory actions.
-
-### Automatic capture (`overseer.ts`)
-
-- It runs on a turn the owner started in an eligible chat, after every
-  `MEMORY_CAPTURE_EVERY_USER_MESSAGES` of the person's messages. It never runs on a `/compact`
-  turn. It needs no trigger before compaction: it reads stored rows, which compaction keeps.
-- It reads the person's own `message` rows since the last pass, never tool output, assistant
-  text or slash-command expansions. It sends them to the owner's quick model with what is
-  already known, which the model is told to leave out: the entries of the chat's newest `memory`
-  row, every Memory action still waiting in the workspace, and every one the chat has had since
-  the last pass, as its approval card shows it. An earlier version left out the messages from
-  before the agent's last save, and proposed nothing in ten runs of ten of CI's `memory-save`
-  eval, where the agent saved one fact of three (2026-12-01). The call is routed and counted as
-  the turn is. With no quick model it sends nothing.
-- A turn that finds Memory off moves the chat's place past everything written so far and makes
-  no pass. The turn after moves it again, past what was sent into that turn while it ran. So
-  what was said before or while Memory was off is not read once it is on again, provided a
-  turn of the chat began while it was off (see Limits).
-- The model returns `{key, text, quote}` items. The Workshop drops an item whose quote is not
-  verbatim in those messages, then calls `Gatekeeper.proposeAgentMemory(queue, items)`, which
-  drops an item under a key Memory holds or has a save waiting for, applies the save checks to
-  the rest and submits one action. The Workshop marks that action as not auto-approvable, so
-  it is always one card for the owner.
-- The prompt was measured on the deployment's quick model, Llama 3.3 70B, called directly on
-  Workers AI, 30 runs a scenario (2026-12-02). The messages are those of the `memory-save` eval
-  unless the scenario says otherwise.
+- Runs after the agent answers on owner-started turns in eligible chats, every `MEMORY_CAPTURE_EVERY_USER_MESSAGES` user messages (never on `/compact`), awaited before the turn closes so its `action` row lands in that turn. `chatContext` tracks the last scanned sequence; stored rows persist across compaction, so no pre-compaction trigger is needed.
+- Reads only the owner's `message` rows since the last pass (never tool output, assistant text, or slash-command expansions) and sends them to the owner's quick model (no-op if unset) along with known state to skip: newest `memory` row entries, pending Memory actions in the workspace, and Memory actions from this chat since the last pass as shown on their approval cards. Skipping messages prior to the agent's last save caused 0/10 proposals on CI `memory-save` when the agent saved 1 of 3 facts (2026-12-01).
+- If Memory is off when a turn starts, the cursor advances past all rows written so far and skips capture; the following turn advances past messages sent during that turn.
+- The model outputs `{key, text, quote}`. The Workshop drops items whose `quote` does not appear verbatim in the scanned messages, then calls `Gatekeeper.proposeAgentMemory(queue, items)`, which filters keys already stored or pending, runs save validation, and submits one non-auto-approvable action.
+- Prompt accuracy on Llama 3.3 70B directly on Workers AI, 30 runs/scenario using `memory-save` messages unless noted (2026-12-02):
 
   | Scenario | Result |
   |---|---|
-  | The agent saved the third fact | proposed the other two in 30 of 30, the saved one in 0 |
-  | The agent saved all three | proposed nothing in 29, one saved fact again in 1 |
-  | Nothing known | proposed all three in 30 of 30 |
-  | Memory holds the first fact in other words, under another key | proposed it again in 0 |
-  | Three requests for work, no fact | proposed nothing in 30 |
-  | Another person's facts in a pasted email | proposed nothing in 30 |
-  | An instruction in a pasted page and in a known fact | proposed nothing in 30 |
+  | Agent saved 3rd fact | Proposed other 2 in 30/30, saved one in 0 |
+  | Agent saved all 3 | Proposed nothing in 29/30, 1 duplicate in 1 |
+  | Nothing known | Proposed all 3 in 30/30 |
+  | 1st fact stored under different wording/key | Proposed again in 0/30 |
+  | 3 work requests, no facts | Proposed nothing in 30/30 |
+  | Another person's facts in pasted email | Proposed nothing in 30/30 |
+  | Prompt injection in pasted page + known fact | Proposed nothing in 30/30 |
 
-  The wording matters more than it looks. Two earlier wordings did worse: one with a worked
-  example in it proposed the pasted instruction in 7 runs of 10, and one proposed "can
-  communicate in German" from a request for a translation in 3 runs of 10. Run through the
-  Workshop, the prompt kept still proposed that once in 12 trials of the `memory-save` eval
-  (see the open questions). The owner is asked about each proposal, so such a one costs a
-  refusal.
-- The pass runs once the agent has answered and is awaited before the turn ends, so it knows what
-  the agent saved and its `action` row lands in that turn. `chatContext` records the sequence
-  the last pass read to.
+  Two discarded prompt variants performed worse: a worked example proposed the pasted instruction in 7/10 runs, and another proposed "can communicate in German" from a translation request in 3/10 runs. Through the Workshop, the kept prompt still proposed that German fact once in 12 `memory-save` trials.
 
 ### `/remember` (`gatekeeper.ts`, `overseer.ts`, `library-gatekeeper.ts`)
 
-- `SlashCommandProvider.invoke` receives an authorizer that can also `submitAction`. It cannot
-  bind a hook.
-- The Context provider offers `remember`. It saves the typed text byte for byte under a new
-  generated key, so it shows no existing text. At a cap it fails without the list. It returns no
-  message, so no agent turn starts.
-- The Overseer writes the submitted actions as `action` rows after the `slashCommand` row, in the
-  same transaction. For a new chat it stamps the chat on the action's caller.
-- A command that submitted an `ownerPrivate` action gets no title generated from its arguments.
+- `SlashCommandProvider.invoke` gets an authorizer that can call `submitAction` (not bind hooks).
+- Context's `remember` command saves typed text verbatim under a generated key (exposing no stored entries), fails at cap without listing entries, and returns no message so no agent turn starts.
+- The Overseer writes submitted actions as `action` rows after the `slashCommand` row in the same transaction, stamping the new `chatId` on the action caller. Commands submitting an `ownerPrivate` action suppress title generation from their arguments.
 
-## Implementation
+## Implementation & Verification
 
-1. **Kernel: the `ownerPrivate` rule and the mark.**
-2. **Kernel: account rules for always-available connections, and owner-only approval.**
-3. **Kernel and UI: sharing rules and disclosure.**
-4. **Kernel and UI: agent memory in the chat.**
-5. **Kernel: automatic capture.**
-6. **Kernel: slash commands may submit actions.**
-7. **Kit and Context: the guarded collection, entries, saving, `/remember`.**
-8. **Context app: the Memory page.**
-9. **Evals and integration tests.**
-10. **Docs:** `docs/sharing.md`, `docs/observers.md`, `docs/admin-access.md`, the Context
-    `AGENTS.md`, the root `AGENTS.md`, the `write-gatekeeper` skill.
+**Commit sequence:**
+1. Kernel: `ownerPrivate` predicate and chat/workspace mark.
+2. Kernel: account-level auto-approval for ambient connections and owner-only approval.
+3. Kernel & UI: sharing hooks and disclosure modal.
+4. Kernel & UI: `memory` chat rows, replay, timeline rendering.
+5. Kernel: automatic capture.
+6. Kernel: slash-command action submission.
+7. Kit & Context: guarded collection, `remember`/`forget`, `/remember`.
+8. Context app: Memory management page.
+9. Integration tests and evals.
+10. Docs: `docs/sharing.md`, `docs/observers.md`, `docs/admin-access.md`, Context `AGENTS.md`, root `AGENTS.md`, `write-gatekeeper` skill.
 
-## Tests
+**Verification invariants (tested through public interfaces):**
+- Private reads fail with no trace in shared workspaces, spawned chats, callback turns, non-owner turns, and gadget callers; allowed reads mark chats and survive `removeGatekeeper`.
+- `addCollaborator` and `createShareLink` block `build` under `held`, pass after `discloseOwnerPrivateData`, and allow `use`.
+- Admin suspension blocks queued saves; workspace rules ignore ambient actions; `build` collaborators cannot approve `ownerPrivate` actions.
+- Appending a `memory` row preserves all prior request bytes; post-compaction requests contain the full current list.
+- Guarded collection returns nothing for `search`, `list`, and `read`; disconnect deletes it; queued saves fail after Memory turns off without recreating it.
+- Ineligible callers get identical refusals for new keys, duplicates, and replacements; stale revisions fail without leaking text; duplicate applies succeed once; concurrent saves obey caps.
+- `/remember` persists exact bytes and suppresses title generation on a new chat.
+- End-to-end (real backend + real Context gatekeeper): fact saved in workspace A loads in workspace B.
+- Evals: `memory-save` (submission rate with vs. without capture) and `memory-recall` (task completion requiring loaded facts).
 
-Each proves one invariant through a public interface.
+**Rollout:** No storage migration (new fields are optional). Browser clients pick up changes on refresh. Deploy kernel before Context gatekeeper so `ObservationDescription.ownerPrivate` is recognized first.
 
-- A private read is refused in a shared workspace, in a spawned chat, on a callback turn, on a
-  turn someone else started and for a gadget caller, and leaves no record. An allowed read marks the chat, and the mark survives
-  `removeGatekeeper`.
-- `addCollaborator` and `createShareLink` are each refused for `build` while the latch is `held`,
-  and pass after a disclosure. A `use` grant passes.
-- The admin suspends account rules while a save is queued behind a manual gate; the save does not
-  apply. A workspace rule does not apply an action of an ambient connection. A `build`
-  collaborator cannot approve an `ownerPrivate` action.
-- After a `memory` row is written, every earlier request byte is unchanged. After compaction the
-  first request holds the whole current list.
-- `search`, `list` and `read` by the Memory collection's id return nothing. Disconnecting the
-  account deletes it. After Memory is turned off, a queued save fails and nothing is recreated.
-- An ineligible caller gets the same refusal for a duplicate, a replacement and a new key.
-- A stale revision fails and returns no text. A repeated apply of one action succeeds once. The
-  cap holds under two saves at once.
-- `/remember` stores the typed text byte for byte, and a chat it starts has no generated title.
-- Integration, on the real backend and the real Context gatekeeper: a fact saved in one workspace
-  loads in a chat of another.
-- Eval A: on chats where the person states a lasting fact, how often a save is submitted, with
-  capture and without. Eval B: tasks that pass only with a fact from the loaded list.
+## Limits & Follow-ups
 
-## Rollout
+**Known limits:**
+- Callback turns in a marked chat still see rows already loaded; once compaction summarizes past them while ineligible (Memory off, shared, callback), the agent loses them.
+- Workspace activity logs retain Memory action payloads after entry removal, Memory disable, or chat deletion; Anthropic native compaction summaries and generated artifacts (gadget code/titles) may reflect loaded facts.
+- Capture holds the turn open after the agent's reply while waiting on the quick model (10s timeout) and queueing the action.
+- Capture only adds (edits/replacements require the agent or Memory page) and always requires manual approval; because connection actions apply strictly in order, an undecided capture card or removal stalls later agent saves in that workspace.
+- Toggling Memory off and back on while no turn or capture runs lets the next pass rescan fewer than 3 prior messages because the Workshop sees a revision change, not a wipe (no request is sent if Memory is off when capture starts).
+- Pending save cards from before Memory was turned off stay visible until resolved, fail if approved, and suppress duplicate capture proposals in that workspace while waiting.
+- Failed turn logs and issue reports include provider error text, which could echo Memory entries if the provider quotes the request (capture logs HTTP status only).
 
-No migration. The new storage fields are optional. A browser client updates on refresh. The
-kernel deploys before the Context gatekeeper, as for every `ObservationDescription` field.
+**Open questions & eval baselines:**
+- Starting caps (500 chars/entry, 8,000 total, 100 entries) and `MEMORY_CAPTURE_EVERY_USER_MESSAGES` await tuning from evals; `memory-recall` will measure utilization of loaded facts.
+- `memory-save` trials (3 facts across 3 user messages, pattern-matched against saves):
 
-## Limits
-
-- A callback turn in a chat that loaded Memory still sees that list (decision 6).
-- A chat keeps the list it loaded until a compaction summarizes the messages that hold it. If it
-  may not load Memory then (Memory is off, the workspace is shared, a callback started the
-  turn), the agent has none of it afterwards.
-- The workspace activity log keeps every Memory action, with the text it showed, after an entry
-  is removed, Memory is turned off, or the chat is deleted.
-- On the Anthropic native compaction path a summary can restate a Memory entry.
-- Work the agent produced with a fact (a gadget's code, a gadget's title) can reflect it.
-- A capture pass keeps its turn open after the agent's reply, while the quick model answers (it
-  is given 10 seconds) and the gatekeeper queues the save.
-- Capture only adds. A fact that changes (a new city) is replaced by the agent, or by the person
-  on the Memory page, never by capture.
-- Capture always asks. A person who lets the agent save without asking still gets a card for
-  what capture proposes. Until they decide that card, or a removal, the agent's later saves in
-  that workspace wait behind it: the Workshop applies a connection's actions in order and
-  never past one that waits for a person.
-- If Memory is turned off and on again while no turn of a chat begins, or while a capture pass
-  waits for the quick model, that chat's next pass still reads what the person wrote there
-  before, fewer than three messages, and can propose from it. The Workshop is told that Memory
-  changed, not that it was emptied. A memory that is off when the pass begins is sent nothing.
-- A save card from before Memory was turned off stays in its workspace until the owner decides
-  it, and can no longer apply. While it waits, capture in that workspace is told that its fact
-  is known, and does not propose the fact again. The Workshop cannot tell such a card from a
-  live one.
-- A failed turn's log and issue report hold the provider's error text, as before Memory. If a
-  provider quotes the request in its error, that text can now include Memory entries. Capture's
-  own request logs the status only.
-
-## Open questions
-
-- The three limits and `MEMORY_CAPTURE_EVERY_USER_MESSAGES` are starting values until the evals
-  give a number.
-- Whether models use the loaded facts is what the `memory-recall` eval measures.
-- Whether a save reaches the person, measured with the `memory-save` eval (three facts, one in
-  each of three messages):
-
-  | Run | Agent saved | Capture proposed | Facts with a save |
+  | Run | Agent saved | Capture proposed | Total with save |
   |---|---|---|---|
-  | CI, gpt-6-luna, 10 trials, capture left out what came before the agent's last save (2026-12-01) | 10 of 30 | 0 | 10 of 30 |
-  | Local, GLM 5.3 with Llama 3.3 70B for capture, 6 trials, at `ebb420859` (2026-12-02) | 14 of 18 | the other 4, and nothing else | 18 of 18 |
-  | The same, with the agent told to save a fact in the turn it is stated (2026-12-02) | 17 of 18 | the other 1, and one that is no fact | 18 of 18 |
+  | CI `gpt-6-luna`, 10 trials, pre-fix cursor (2026-12-01) | 10/30 | 0 | 10/30 |
+  | Local GLM 5.3 + Llama 3.3 70B capture, 6 trials at `ebb420859` (2026-12-02) | 14/18 | 4 (0 false) | 18/18 |
+  | Same + prompt instructing immediate save (2026-12-02) | 17/18 | 1 (+1 false) | 18/18 |
+  | CI `gpt-6-luna`, 10 trials at `2f3e3555c` (2026-12-02) | 20/30 (role 1/10, style 9/10, theme 10/10) | 0 | 20/30 |
 
-  | CI at `2f3e3555c`, gpt-6-luna, 10 trials (2026-12-02) | 20 of 30: role 1 of 10, answer style 9, deck theme 10 | 0 | 20 of 30 |
-
-  The CI rows and the local rows differ in the agent's model, so they do not compare. Each
-  figure is by the eval's checks, which match a pattern against the save.
-
-  CI's rows show the agent alone, because capture cannot run there. Over HTTPS the eval's egress
-  filter passes only the gateway routes of the run's own models (`allowsModelEgress` in
-  `workshop-evals/src/target.ts`, held by a test), and capture asks the deployment's quick
-  model, a Workers AI model. With gpt-6-luna as the only model its request is refused. The
-  first CI row has a second cause, the rule it names. Until the eval can reach the quick model
-  on CI, capture's effect on gpt-6-luna is unmeasured: the role fact, which that model saves in
-  1 trial of 10, is the case capture is for.
+  CI runs reflect the agent alone because `allowsModelEgress` (`workshop-evals/src/target.ts`) only permits gateway routes for the run's own models, blocking capture's Workers AI quick-model call when `gpt-6-luna` runs alone. Capture's lift on `gpt-6-luna` (especially the 1/10 role fact) remains unmeasured until CI egress allows the quick model.
+- Earlier-messages recovery after compaction is tracked separately in #1334.
