@@ -404,9 +404,11 @@ const actionItem = (id: number, log: ActionLog): Omit<ActionItem, 'key'> => {
     state,
     resolution: resolutionOf(log),
     incomplete: state === 'pending' && description.descriptionIsComplete !== true,
-    // Only where a rule would apply to this very action: its gatekeeper allows one for its kind.
+    // Only where a workspace rule would apply: always-available connections need the account-wide
+    // confirmation modal (not yet ported to the experimental UI).
     rule:
-      state === 'pending' && gatekeeperId !== undefined && actionKind && description.autoApprovable === true
+      state === 'pending' && gatekeeperId !== undefined && actionKind &&
+      description.autoApprovable === true && !log.alwaysAvailable
         ? { gatekeeperId, actionKind }
         : undefined,
     creation: state === 'pending' && log.creation && gatekeeperId !== undefined ? { gatekeeperId } : undefined,

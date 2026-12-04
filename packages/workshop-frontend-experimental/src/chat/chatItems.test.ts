@@ -378,10 +378,24 @@ describe('toChatFeed', () => {
       expect(only(result, 'action')).toMatchObject([{ title: 'Label', state: 'approved', resolution: 'Auto-approved (Ada Lovelace’s rule)', rule: undefined }])
     })
 
-    it('offers a standing approval only for a pending action whose gatekeeper allows one', () => {
-      const result = feed(action({ title: 'Label', kind: LABEL }), action({ title: 'Create issue' }), action({ title: 'Relabel', kind: LABEL, state: 'approved' }))
+    it('offers a standing approval only for a pending workspace action whose gatekeeper allows one', () => {
+      const base = action({ title: 'Remember', kind: LABEL })
+      const alwaysAction: MessageSource = base.actionLog?.type === 'action'
+        ? { ...base, actionLog: { ...base.actionLog, alwaysAvailable: true } }
+        : base
+      const result = feed(
+        action({ title: 'Label', kind: LABEL }),
+        alwaysAction,
+        action({ title: 'Create issue' }),
+        action({ title: 'Relabel', kind: LABEL, state: 'approved' }),
+      )
       const rules = Object.fromEntries(only(result, 'action').map(({ title, rule }) => [title, rule]))
-      expect(rules).toEqual({ Label: { gatekeeperId: 7, actionKind: LABEL }, 'Create issue': undefined, Relabel: undefined })
+      expect(rules).toEqual({
+        Label: { gatekeeperId: 7, actionKind: LABEL },
+        Remember: undefined,
+        'Create issue': undefined,
+        Relabel: undefined,
+      })
     })
 
     it('marks a pending action that creates something, to ask where, and not once it is decided', () => {
