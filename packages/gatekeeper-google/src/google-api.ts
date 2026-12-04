@@ -10,6 +10,7 @@ import { createMimeMessage } from "mimetext/browser";
 import PostalMime, { addressParser } from "postal-mime";
 import type {Attachment as PostalAttachment} from "postal-mime";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import type { GmailSendAs } from "./gmail-send-as";
 import { reportGoogleRequestFailure, safeProviderCode } from "./google-response";
 
 /**
@@ -752,7 +753,8 @@ function parseEmailRecipient(input: string): EmailAddress {
   return name ? {address, name} : {address};
 }
 
-function formatEmailAddress(value: EmailAddress): string {
+/** `"Name" <address>`, or the bare address when it has no name, as the MIME builder writes it. */
+export function formatEmailAddress(value: EmailAddress): string {
   if (!value.name) return value.address;
   return `"${value.name.replace(/(["\\])/g, "\\$1")}" <${value.address}>`;
 }
@@ -2000,6 +2002,62 @@ export function headerValue(
 
 export function parseAddressHeader(value: string | undefined): EmailAddress[] {
   return value ? postalAddressListToEmailAddresses(parseAddressList(value)) : [];
+}
+
+/**
+ * The entries of a users.settings.sendAs.list answer that Gmail's compose menu offers: the primary,
+ * and aliases whose verification Gmail accepted. An entry Gmail returns malformed is left out, and
+ * the primary is always present.
+ */
+export function usableGmailSendAs(value: unknown, primary: string): GmailSendAs[] {
+  const list = value && typeof value === "object" ? (value as {sendAs?: unknown}).sendAs : undefined;
+  if (list !== undefined && !Array.isArray(list)) {
+    throw new Error("Gmail users.settings.sendAs.list returned an invalid response.");
+  }
+  const entries: GmailSendAs[] = [];
+  const seen = new Set<string>();
+  for (const item of (list ?? []) as unknown[]) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    const isPrimary = entry.isPrimary === true;
+    if (!isPrimary && entry.verificationStatus !== "accepted") continue;
+    let address: string;
+    try {
+      if (typeof entry.sendAsEmail !== "string") continue;
+      address = parseEmailRecipient(entry.sendAsEmail).address;
+    } catch {
+      continue;
+    }
+    if (seen.has(address.toLowerCase())) continue;
+    seen.add(address.toLowerCase());
+    const displayName = typeof entry.displayName === "string" && entry.displayName.trim() &&
+      validSender(formatEmailAddress({address, name: entry.displayName.trim()}))
+      ? entry.displayName.trim() : undefined;
+    const replyToAddress = typeof entry.replyToAddress === "string" &&
+      validSender(entry.replyToAddress) ? entry.replyToAddress : undefined;
+    entries.push({
+      address,
+      ...(displayName ? {displayName} : {}),
+      ...(replyToAddress ? {replyToAddress} : {}),
+      isPrimary,
+      isDefault: entry.isDefault === true,
+    });
+  }
+  if (!entries.some(entry => entry.isPrimary)) {
+    const index = entries.findIndex(entry => entry.address.toLowerCase() === primary.toLowerCase());
+    if (index >= 0) entries[index] = {...entries[index], isPrimary: true};
+    else entries.unshift({address: primary, isPrimary: true, isDefault: false});
+  }
+  return entries;
+}
+
+function validSender(value: string): boolean {
+  try {
+    parseEmailRecipient(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Convert Gmail metadata headers to the public message metadata shape without reading a body. */
@@ -3563,6 +3621,23 @@ export class GmailApi {
     const profile = await response.json() as {emailAddress?: unknown; historyId?: unknown};
     if (typeof profile.emailAddress !== "string") throw new Error("Gmail returned an invalid profile.");
     return {emailAddress: profile.emailAddress, historyId: gmailHistoryId(profile.historyId)};
+  }
+
+  /**
+   * The addresses Gmail's compose menu offers to send from: the primary, and each alias Gmail has
+   * verified. Read fresh on every call, so a change in Gmail's settings applies at once.
+   */
+  async listSendAs(): Promise<GmailSendAs[]> {
+    const response = await this.authedFetch(
+      "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs");
+    if (!response.ok) await gmailApiFailure("users.settings.sendAs.list", response);
+    let value: unknown;
+    try {
+      value = await response.json();
+    } catch {
+      throw new Error("Gmail users.settings.sendAs.list returned invalid JSON.");
+    }
+    return usableGmailSendAs(value, this.selfEmail);
   }
 
   /**

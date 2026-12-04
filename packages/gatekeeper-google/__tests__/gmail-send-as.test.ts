@@ -1,0 +1,107 @@
+import {afterEach, describe, expect, it, vi} from "vitest";
+import {GmailApi, GmailApiError, usableGmailSendAs} from "../src/google-api";
+import {addressedTo, chooseSender, type GmailSendAs} from "../src/gmail-send-as";
+
+const api = () => new GmailApi("me@example.com", async () => "token");
+
+const SEND_AS: GmailSendAs[] = [
+  {address: "me@example.com", isPrimary: true, isDefault: false},
+  {address: "team@example.com", displayName: "Team \"Ops\"", replyToAddress: "help@example.com",
+    isPrimary: false, isDefault: false},
+  {address: "default@example.com", isPrimary: false, isDefault: true},
+];
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("usableGmailSendAs", () => {
+  it("keeps the primary and accepted aliases, and drops pending, unspecified and malformed ones", () => {
+    expect(usableGmailSendAs({sendAs: [
+      {sendAsEmail: "me@example.com", isPrimary: true, isDefault: true, displayName: ""},
+      {sendAsEmail: "team@example.com", verificationStatus: "accepted", displayName: " Team ",
+        replyToAddress: "help@example.com"},
+      {sendAsEmail: "pending@example.com", verificationStatus: "pending"},
+      {sendAsEmail: "unspecified@example.com", verificationStatus: "verificationStatusUnspecified"},
+      {sendAsEmail: "TEAM@example.com", verificationStatus: "accepted"},
+      {sendAsEmail: "not an address", verificationStatus: "accepted"},
+      {verificationStatus: "accepted"},
+      {sendAsEmail: "bad-reply@example.com", verificationStatus: "accepted", replyToAddress: "nope",
+        displayName: "Bad\r\nBcc: x@example.com"},
+    ]}, "me@example.com")).toEqual([
+      {address: "me@example.com", isPrimary: true, isDefault: true},
+      {address: "team@example.com", displayName: "Team", replyToAddress: "help@example.com",
+        isPrimary: false, isDefault: false},
+      {address: "bad-reply@example.com", isPrimary: false, isDefault: false},
+    ]);
+  });
+
+  it("always includes the primary address", () => {
+    expect(usableGmailSendAs({}, "me@example.com"))
+      .toEqual([{address: "me@example.com", isPrimary: true, isDefault: false}]);
+    expect(usableGmailSendAs({sendAs: [{sendAsEmail: "me@example.com", verificationStatus: "accepted"}]},
+      "me@example.com")).toEqual([{address: "me@example.com", isPrimary: true, isDefault: false}]);
+    expect(() => usableGmailSendAs({sendAs: "x"}, "me@example.com")).toThrow(/invalid response/);
+  });
+
+  it("reads the list from users.settings.sendAs and reports a failure by operation", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (input: string) => {
+      calls.push(input);
+      return calls.length === 1
+        ? Response.json({sendAs: [{sendAsEmail: "me@example.com", isPrimary: true}]})
+        : Response.json({error: {code: 403}}, {status: 403});
+    });
+    await expect(api().listSendAs()).resolves.toEqual([
+      {address: "me@example.com", isPrimary: true, isDefault: false},
+    ]);
+    expect(calls[0]).toBe("https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs");
+    const error = await api().listSendAs().catch(caught => caught);
+    expect(error).toBeInstanceOf(GmailApiError);
+    expect(String(error)).toContain("users.settings.sendAs.list");
+  });
+});
+
+describe("chooseSender", () => {
+  it("takes a requested Send mail as address case-insensitively, with its display name and Reply-To", () => {
+    expect(chooseSender(SEND_AS, {requested: "TEAM@example.com", addressedTo: ["default@example.com"]}))
+      .toEqual({
+        from: "\"Team \\\"Ops\\\"\" <team@example.com>",
+        replyTo: ["help@example.com"],
+        mailboxAddresses: ["me@example.com", "team@example.com", "default@example.com"],
+      });
+    expect(chooseSender(SEND_AS, {requested: "Anything <me@example.com>"}).from).toBe("me@example.com");
+  });
+
+  it("refuses an address Gmail does not offer, naming the ones it does", () => {
+    expect(() => chooseSender(SEND_AS, {requested: "other@example.com"})).toThrow(
+      "other@example.com is not an address this Gmail mailbox can send mail as. Use one of the " +
+      "addresses listSendAsAddresses() returns: me@example.com, team@example.com, default@example.com.");
+    expect(() => chooseSender(SEND_AS, {requested: "not an address"}))
+      .toThrow(/"from" must be an email address/);
+  });
+
+  it("defaults to the first address the source reached, then Gmail's default, then the primary", () => {
+    expect(chooseSender(SEND_AS, {addressedTo: ["someone@example.com", "Team@example.com", "me@example.com"]})
+      .from).toBe("\"Team \\\"Ops\\\"\" <team@example.com>");
+    expect(chooseSender(SEND_AS, {addressedTo: ["someone@example.com"]}).from).toBe("default@example.com");
+    expect(chooseSender(SEND_AS.slice(0, 2)).from).toBe("me@example.com");
+    expect(chooseSender(SEND_AS.slice(0, 2)).replyTo).toEqual([]);
+  });
+});
+
+describe("addressedTo", () => {
+  const headers = [
+    {name: "From", value: "me@example.com"},
+    {name: "Delivered-To", value: "delivered@example.com"},
+    {name: "Cc", value: "Cc Person <cc@example.com>"},
+    {name: "To", value: "a@example.com, b@example.com"},
+    {name: "Delivered-To", value: "second@example.com"},
+  ];
+
+  it("lists To, then Cc, then each Delivered-To, and the From first for mail this mailbox sent", () => {
+    expect(addressedTo(headers)).toEqual([
+      "a@example.com", "b@example.com", "cc@example.com", "delivered@example.com", "second@example.com",
+    ]);
+    expect(addressedTo(headers, true)[0]).toBe("me@example.com");
+    expect(addressedTo(undefined)).toEqual([]);
+  });
+});
