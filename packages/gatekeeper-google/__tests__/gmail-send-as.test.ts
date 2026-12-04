@@ -84,11 +84,11 @@ describe("chooseSender", () => {
     expect(chooseSender(SEND_AS, {requested: " me@example.com "}).from).toBe("me@example.com");
   });
 
-  it("refuses an address Gmail does not offer, naming the ones it does", () => {
+  it("refuses an address Gmail does not offer, pointing to listSendAsAddresses() without listing them", () => {
     expect(() => chooseSender(SEND_AS, {requested: "other@example.com"})).toThrow(
       "other@example.com is not an address this Gmail mailbox can send mail as. Use one of the " +
-      "addresses listSendAsAddresses() returns: me@example.com, team@example.com, default@example.com, " +
-      "boss@example.com.");
+      "addresses listSendAsAddresses() returns. Gmail adds");
+    expect(() => chooseSender(SEND_AS, {requested: "other@example.com"})).not.toThrow(/team@example\.com/);
     for (const requested of ["not an address", "Anything <me@example.com>", "team@example.com sales@example.com"]) {
       expect(() => chooseSender(SEND_AS, {requested})).toThrow(/"from" must be a bare email address/);
     }
@@ -200,6 +200,17 @@ describe("outbound builders", () => {
       .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
     const message = {id: "m5", threadId: "t5", internalDate: "1", labelIds: ["SENT"], raw};
     expect((await api().buildReplyRaw(sender, message, "Follow-up", false)).to).toEqual(["customer@example.com"]);
+  });
+
+  it("take delivery to a plus-address of the mailbox as delivery here", async () => {
+    const teammateMail = buildEncodedEmail({
+      from: "team@example.com", replyTo: ["teammate@example.com"], to: ["me+work@example.com"],
+      cc: [], bcc: [], subject: "Handoff", text: "Source", messageId: "<plus@example.com>", attachments: [],
+    });
+    const raw = btoa("Delivered-To: me+work@example.com\r\n" + atob(teammateMail.replaceAll("-", "+").replaceAll("_", "/")))
+      .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const message = {id: "m6", threadId: "t6", internalDate: "1", labelIds: ["SENT"], raw};
+    expect((await api().buildReplyRaw(sender, message, "Reply", false)).to).toEqual(["teammate@example.com"]);
   });
 
   it("answer a delivered copy still labelled SENT as received mail", async () => {

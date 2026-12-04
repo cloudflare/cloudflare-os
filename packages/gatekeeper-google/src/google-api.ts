@@ -2023,7 +2023,11 @@ export function sentByMailbox(
     } catch {
       continue;
     }
-    if (addresses.some(address => address.address.toLowerCase() === mailbox.toLowerCase())) return false;
+    // Gmail delivers user+tag@domain to user@domain's inbox.
+    const own = mailbox.toLowerCase();
+    if (addresses.some(address => address.address.toLowerCase().replace(/\+[^@]*@/, "@") === own)) {
+      return false;
+    }
   }
   return true;
 }

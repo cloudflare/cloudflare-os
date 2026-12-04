@@ -8436,7 +8436,7 @@ describe("Gmail Send mail as addresses", () => {
     for (const from of ["pending@example.com", "stranger@example.com"]) {
       await expect(session.send(["to@example.com"], "Subject", "Body", {from})).rejects.toThrow(
         `${from} is not an address this Gmail mailbox can send mail as. Use one of the addresses ` +
-        "listSendAsAddresses() returns: me@example.com, team@example.com.");
+        "listSendAsAddresses() returns.");
     }
     await expect(session.createDraft({to: ["to@example.com"], from: "pending@example.com"}))
       .rejects.toThrow(/not an address this Gmail mailbox can send mail as/);

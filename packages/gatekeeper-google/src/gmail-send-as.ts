@@ -57,12 +57,12 @@ export function chooseSender(
       // Refused below.
     }
     if (address === undefined) {
-      throw new Error(`"from" must be a bare email address. ${usableAddresses(sendAs)}`);
+      throw new Error(`"from" must be a bare email address. ${USABLE_ADDRESSES}`);
     }
     const entry = byAddress.get(address.toLowerCase());
     if (!entry) {
       throw new Error(
-        `${address} is not an address this Gmail mailbox can send mail as. ${usableAddresses(sendAs)} ` +
+        `${address} is not an address this Gmail mailbox can send mail as. ${USABLE_ADDRESSES} ` +
         "Gmail adds an address once it is verified under Settings > Accounts > Send mail as.");
     }
     return senderFor(entry, sendAs);
@@ -79,10 +79,8 @@ export function chooseSender(
   return senderFor(entry, sendAs);
 }
 
-function usableAddresses(sendAs: readonly GmailSendAs[]): string {
-  return `Use one of the addresses listSendAsAddresses() returns: ${
-    sendAs.map(entry => entry.address).join(", ")}.`;
-}
+// The addresses themselves are disclosed only by listSendAsAddresses(), which records the read.
+const USABLE_ADDRESSES = "Use one of the addresses listSendAsAddresses() returns.";
 
 /**
  * The addresses in a message's `names` headers, in that order, every instance of each. A header that
