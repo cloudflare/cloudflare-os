@@ -683,6 +683,17 @@ const VIEWER_CACHE_TTL_MS = 5 * 60 * 1000;
 const DISCUSSION_SYNC_OVERLAP_MS = 5 * 1000;
 const DISCUSSION_SYNC_BAIL_LIMIT = 500;
 const MAX_REPLY_TARGET_HOPS = 50;
+
+/**
+ * The pending review a `postReview` apply builds, kept under `reviewDraft:<approvalId>` until it
+ * is submitted or deleted. `submitting` is set just before the submit is sent.
+ */
+type ReviewDraft = { id: number; submitting?: true };
+
+/** The state GitHub gives a review submitted with each event. */
+const SUBMITTED_REVIEW_STATE = {
+  APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED",
+} as const;
 // Cap on the queued-but-not-yet-pushed commits walked when simulating a branch's history
 // (mirrors GitHub's own 250-commit cap on compare listings).
 const MAX_PENDING_CHAIN_COMMITS = 250;
@@ -4496,7 +4507,6 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           ? "APPROVE"
           : review.decision === "requestChanges" ? "REQUEST_CHANGES" : "COMMENT";
         const comments = (review.diffComments ?? []).map(comment => ({
-          provisionalCommentId: comment.provisionalCommentId,
           target: comment.target,
           body: this.#rewriteKnownReferences(comment.bodyMarkdown, true),
         }));
@@ -4511,12 +4521,11 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         const fileComments = comments.filter(({ target }) => target.subjectType === "file");
         const { owner, repo } = action;
         if (fileComments.length === 0) {
-          const created = await this.#withApi(api => api.createPullRequestReview(owner, repo, pullNumber, {
+          await this.#withApi(api => api.createPullRequestReview(owner, repo, pullNumber, {
             commit_id: review.revision.headSha, body: summary, event, comments: lineComments,
           }));
           this.#markActionApproved(action);
           this.#clearCaches();
-          await this.#aliasReviewComments(action, pullNumber, created.id, new Map());
           return;
         }
         // GitHub's create-review takes no file-level comments, but GraphQL can add one to a
@@ -4526,32 +4535,37 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         // review per reviewer, so a retry must clear a draft an earlier attempt left, and finds a
         // submitted one already applied rather than posting it twice.
         const draftKey = `reviewDraft:${action.approvalId}`;
-        const earlier = this.ctx.storage.kv.get<number>(draftKey);
+        const earlier = this.ctx.storage.kv.get<ReviewDraft>(draftKey);
         if (earlier !== undefined) {
-          const found = await this.#withApi(api => api.getPullRequestReview(owner, repo, pullNumber, earlier))
+          const found = await this.#withApi(api => api.getPullRequestReview(owner, repo, pullNumber, earlier.id))
             .catch((error: unknown) => {
               if (error instanceof GitHubApiError && error.status === 404) return undefined;
               throw error;
             });
           if (found && found.state !== "PENDING") {
+            // Only this action's own submit, with its verdict, is this review applied: a person can
+            // submit or dismiss a draft on GitHub, with some of its comments still unadded.
+            if (!earlier.submitting || found.state !== SUBMITTED_REVIEW_STATE[event]) {
+              throw new Error(
+                `The pending review this action started on pull request #${realId} was submitted or dismissed ` +
+                `on GitHub outside it, so this review was not applied. Check the pull request, then discard this action.`);
+            }
             this.ctx.storage.kv.delete(draftKey);
             this.#markActionApproved(action);
             this.#clearCaches();
-            await this.#aliasReviewComments(action, pullNumber, found.id, new Map());
             return;
           }
-          if (found) await this.#withApi(api => api.deletePendingPullRequestReview(owner, repo, pullNumber, earlier));
+          if (found) await this.#withApi(api => api.deletePendingPullRequestReview(owner, repo, pullNumber, earlier.id));
           this.ctx.storage.kv.delete(draftKey);
         }
         const draft = await this.#withApi(api => api.createPullRequestReview(
           owner, repo, pullNumber, { commit_id: review.revision.headSha, comments: lineComments }));
-        this.ctx.storage.kv.put(draftKey, draft.id);
-        const fileCommentIds = new Map<string, number>();
+        this.ctx.storage.kv.put(draftKey, { id: draft.id } satisfies ReviewDraft);
         try {
-          for (const { provisionalCommentId, target, body } of fileComments) {
-            fileCommentIds.set(provisionalCommentId, await this.#withApi(api =>
-              api.addPendingReviewFileThread(draft.node_id, target.path, body)));
+          for (const { target, body } of fileComments) {
+            await this.#withApi(api => api.addPendingReviewFileThread(draft.node_id, target.path, body));
           }
+          this.ctx.storage.kv.put(draftKey, { id: draft.id, submitting: true } satisfies ReviewDraft);
           await this.#withApi(api =>
             api.submitPullRequestReview(owner, repo, pullNumber, draft.id, { event, body: summary }));
         } catch (error) {
@@ -4569,7 +4583,6 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         this.ctx.storage.kv.delete(draftKey);
         this.#markActionApproved(action);
         this.#clearCaches();
-        await this.#aliasReviewComments(action, pullNumber, draft.id, fileCommentIds);
         return;
       }
       case "replyToDiffComment": {
@@ -4735,47 +4748,6 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     return new Error(reason, { cause: error });
   }
 
-  /**
-   * Records the GitHub id of each of an applied review's diff comments under its provisional id,
-   * so a reply queued to one before the review applied can find it. GitHub's reply to a review
-   * names no comment ids, so line comments are read back and matched in order per path; file-level
-   * ones were named when added (`known`). Best effort: the review is already applied.
-   */
-  async #aliasReviewComments(
-    action: PostReviewAction, pullNumber: number, reviewId: number, known: Map<string, number>,
-  ): Promise<void> {
-    const pending = (action.review.diffComments ?? []).filter(comment => !known.has(comment.provisionalCommentId));
-    const aliases = new Map(known);
-    try {
-      if (pending.length > 0) {
-        const posted: GitHubPullRequestReviewCommentResponse[] = [];
-        for (let page = 1; ; page++) {
-          const batch = await this.#withApi(api =>
-            api.listCommentsForReview(action.owner, action.repo, pullNumber, reviewId, page, 100));
-          posted.push(...batch);
-          if (batch.length < 100) break;
-        }
-        posted.sort((a, b) => a.id - b.id);
-        const used = new Set<number>();
-        for (const comment of pending) {
-          const fileLevel = comment.target.subjectType === "file";
-          const match = posted.find(found => !used.has(found.id) && found.path === comment.target.path &&
-            (found.subject_type === "file") === fileLevel);
-          if (!match) continue;
-          used.add(match.id);
-          aliases.set(comment.provisionalCommentId, match.id);
-        }
-      }
-    } catch (error) {
-      logger.warn("failed to read back an applied review's comments", {
-        event: "review.comment_alias.failed", error,
-      });
-    }
-    for (const [provisionalId, id] of aliases) {
-      this.ctx.storage.kv.put(`diffAlias:${provisionalId}`, String(id));
-    }
-  }
-
   async #resolveReplyTarget(commentId: string): Promise<number> {
     const pendingReplies = new Map(
       this.#listPendingActions()
@@ -4814,6 +4786,27 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     return comment.in_reply_to_id ?? comment.id;
   }
 
+  /**
+   * Deletes the pending review an earlier apply of `action` left on GitHub, if any. Once, and best
+   * effort: a discard must succeed whatever GitHub answers.
+   */
+  async #discardReviewDraft(action: PostReviewAction): Promise<void> {
+    const draftKey = `reviewDraft:${action.approvalId}`;
+    const draft = this.ctx.storage.kv.get<ReviewDraft>(draftKey);
+    if (draft === undefined) return;
+    this.ctx.storage.kv.delete(draftKey);
+    const realId = action.pullId.startsWith("~") ? this.#resolveProvisionalId(action.pullId) : action.pullId;
+    if (!realId) return;
+    try {
+      await this.#withApi(api =>
+        api.deletePendingPullRequestReview(action.owner, action.repo, Number(realId), draft.id));
+    } catch (error) {
+      logger.warn("failed to delete a discarded review's pending GitHub review", {
+        event: "review.pending_delete.failed", error,
+      });
+    }
+  }
+
   async rejectAction(actionId: number): Promise<void | { restart?: boolean }> {
     const record = this.#requireActionRecord(actionId);
     const action = record.action;
@@ -4845,6 +4838,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     }
 
     if (action.type === "postReview") {
+      await this.#discardReviewDraft(action);
       this.#rejectReplyDependencyChain((action.review.diffComments ?? []).map(comment => comment.provisionalCommentId));
     } else if (action.type === "replyToDiffComment") {
       this.#rejectReplyDependencyChain([action.provisionalCommentId]);

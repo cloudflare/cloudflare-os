@@ -264,16 +264,16 @@ describe.skipIf(!token || !repoName)("GitHub, as the GitHub gatekeeper's hooks r
       comments: [{ path, body: "On a line.", line: 2, side: "RIGHT" }],
     });
     expect((await api.getPullRequestReview(owner, name, pull.number, draft.id)).state).toBe("PENDING");
-    const fileCommentId = await api.addPendingReviewFileThread(draft.node_id, path, "On the whole file.");
+    await api.addPendingReviewFileThread(draft.node_id, path, "On the whole file.");
     // A COMMENT review needs no body when it holds comments.
     const submitted = await api.submitPullRequestReview(owner, name, pull.number, draft.id, { event: "COMMENT" });
     expect(submitted.state).toBe("COMMENTED");
 
-    const comments = await api.listCommentsForReview(owner, name, pull.number, draft.id, 1, 100);
+    const comments = await github<{ body: string; subject_type: string }[]>(
+      "GET", `${repoPath}/pulls/${pull.number}/reviews/${draft.id}/comments`);
     expect(comments.map(comment => [comment.body, comment.subject_type]).toSorted()).toEqual([
       ["On a line.", "line"], ["On the whole file.", "file"],
     ]);
-    expect(comments.find(comment => comment.subject_type === "file")?.id).toBe(fileCommentId);
     // Submitted, it can no longer be deleted as a draft.
     await expect(api.deletePendingPullRequestReview(owner, name, pull.number, draft.id)).rejects.toThrow();
   });

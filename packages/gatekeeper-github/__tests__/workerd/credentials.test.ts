@@ -11,7 +11,6 @@ import type { GatekeeperConnectCallback } from "@gadgets/workshop-shared/gatekee
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   connectCallbackEvents, type MergePullRequestActionData, type PostReviewActionData,
-  type ReplyToDiffCommentActionData,
 } from "./worker";
 
 const TOKEN_URL = "https://github.com/login/oauth/access_token";
@@ -180,26 +179,25 @@ const MERGE: MergePullRequestActionData = {
 
 /**
  * Queues `action` as the account.
- * @returns Its apply, as plain data.
+ * @returns Its apply, as plain data, with its discard as `reject`.
  */
-async function queueAction(
-  userObjectId: string,
-  action: PostReviewActionData | ReplyToDiffCommentActionData | MergePullRequestActionData,
-  facet = `apply-${++connections}`,
-) {
+async function queueAction(userObjectId: string, action: PostReviewActionData | MergePullRequestActionData) {
+  const facet = `apply-${++connections}`;
   const props = { userObjectId, resourceKind: "repo", owner: "octo", repo: "repo" } as const;
   const hooks = env.TEST_HOOKS.get(env.TEST_HOOKS.idFromName("credentials"));
   const description = { title: action.type, description: "test", implementsRevert: false };
   // The caller keeps ownership of a stub it passes as a param (see capnweb's README).
   using queue = new RpcStub(new TestApprovalQueue());
-  const submitted = action.type !== "mergePullRequest"
+  const submitted = action.type === "postReview"
     ? await hooks.submitReview(facet, props, queue, action, description)
     : await hooks.submitMerge(facet, props, queue, action, description);
   expect(submitted).not.toHaveProperty("error");
-  return async () => {
+  return Object.assign(async () => {
     using cache = new RpcStub(new UnusedGitCache());
     return await hooks.applyAction(facet, props, action.approvalId, cache as never);
-  };
+  }, {
+    reject: async () => await hooks.rejectAction(facet, props, action.approvalId),
+  });
 }
 
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -340,14 +338,14 @@ describe("UserAccount with an expiring grant", () => {
     expect(events()).toEqual(["complete"]);
   });
 
-  it("applies a review with only its comments read back, and re-applying it posts nothing", async () => {
+  it("applies a review with no follow-up reads, and re-applying it posts nothing", async () => {
     const github = new FakeGitHub();
     const { id } = await connect(github, tokens(1));
     github.respondWrite = () => json({ id: 99 });
     const reads: string[] = [];
     github.respondApi = (_token, path) => {
       reads.push(path);
-      return json(path.endsWith("/comments") ? [] : { id: 1 });
+      return json({ id: 1 });
     };
     const apply = await queueAction(id.toString(), REVIEW);
 
@@ -355,18 +353,16 @@ describe("UserAccount with an expiring grant", () => {
     // Recorded as applied, so a re-delivered apply succeeds without posting a second review.
     expect(await apply()).not.toHaveProperty("error");
     expect(github.writes).toEqual(["POST /repositories/1/pulls/7/reviews"]);
-    // Besides the bound repository's one-time identity read, only the review's comments, read once
-    // for their ids.
-    expect(reads.filter(path => path !== "/repos/octo/repo"))
-      .toEqual(["/repositories/1/pulls/7/reviews/99/comments"]);
+    // At most the bound repository's one-time identity read; nothing about the review.
+    expect(reads.filter(path => path !== "/repos/octo/repo")).toEqual([]);
   });
 
   it("applies a review with a file-level comment as a pending review it then submits", async () => {
     const github = new FakeGitHub();
     const { id } = await connect(github, tokens(1));
-    github.respondApi = (_token, path) => json(path.endsWith("/comments") ? [] : { id: 1 });
+    github.respondApi = () => json({ id: 1 });
     github.respondWrite = write => write === "POST /graphql"
-      ? json({ data: { addPullRequestReviewThread: { thread: { comments: { nodes: [{ databaseId: 502 }] } } } } })
+      ? json({ data: { addPullRequestReviewThread: { thread: { id: "T_1" } } } })
       : json({ id: 99, node_id: "PRR_99" });
     const apply = await queueAction(id.toString(), FILE_REVIEW);
 
@@ -418,13 +414,13 @@ describe("UserAccount with an expiring grant", () => {
     github.respondApi = (_token, path) => {
       if (path.includes("/reviews/")) reviewReads.push(path);
       if (path === "/repositories/1/pulls/7/reviews/99") return json({ id: 99, state: "PENDING" });
-      return json(path.endsWith("/comments") ? [] : { id: 1 });
+      return json({ id: 1 });
     };
     github.respondWrite = write => {
       if (write === "POST /graphql") {
         return attempt === 1
           ? json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Something went wrong" }] })
-          : json({ data: { addPullRequestReviewThread: { thread: { comments: { nodes: [{ databaseId: 502 }] } } } } });
+          : json({ data: { addPullRequestReviewThread: { thread: { id: "T_1" } } } });
       }
       if (write.startsWith("DELETE ")) {
         return attempt === 1 ? json({ message: "Server Error" }, 500) : new Response(null, { status: 204 });
@@ -454,11 +450,11 @@ describe("UserAccount with an expiring grant", () => {
       if (path === "/repositories/1/pulls/7/reviews/99") {
         return json({ id: 99, state: submitted ? "CHANGES_REQUESTED" : "PENDING" });
       }
-      return json(path.endsWith("/comments") ? [] : { id: 1 });
+      return json({ id: 1 });
     };
     github.respondWrite = write => {
       if (write === "POST /graphql") {
-        return json({ data: { addPullRequestReviewThread: { thread: { comments: { nodes: [{ databaseId: 502 }] } } } } });
+        return json({ data: { addPullRequestReviewThread: { thread: { id: "T_1" } } } });
       }
       if (write.endsWith("/events")) {
         submitted = true;
@@ -476,30 +472,66 @@ describe("UserAccount with an expiring grant", () => {
     expect(github.writes).toEqual([]);
   });
 
-  it("applies a reply queued to a review's comment once the review has applied", async () => {
+  it("refuses to record a draft someone submitted on GitHub as this review applied", async () => {
     const github = new FakeGitHub();
     const { id } = await connect(github, tokens(1));
-    github.respondApi = (_token, path) => {
-      if (path === "/repositories/1/pulls/7/reviews/99/comments") {
-        return json([{ id: 501, path: "a.ts", subject_type: "line" }]);
+    github.respondApi = (_token, path) => path === "/repositories/1/pulls/7/reviews/99"
+      // Submitted by hand with a verdict of its own, before this action's submit was attempted.
+      ? json({ id: 99, state: "COMMENTED" })
+      : json({ id: 1 });
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Something went wrong" }] });
       }
-      if (path === "/repositories/1/pulls/comments/501") return json({ id: 501 });
-      return json({ id: 1 });
+      if (write.startsWith("DELETE ")) return json({ message: "Server Error" }, 500);
+      return json({ id: 99, node_id: "PRR_99" });
     };
-    github.respondWrite = () => json({ id: 99 });
-    const facet = `apply-${++connections}`;
-    const applyReview = await queueAction(id.toString(), REVIEW, facet);
-    const applyReply = await queueAction(id.toString(), {
-      type: "replyToDiffComment", approvalId: 2, submittedAt: 0, owner: "octo", repo: "repo",
-      pullId: "7", commentId: "~c1", bodyMarkdown: "Fixed", provisionalCommentId: "~c2",
-    }, facet);
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
 
-    expect(await applyReview()).not.toHaveProperty("error");
-    expect(await applyReply()).not.toHaveProperty("error");
-    expect(github.writes).toEqual([
-      "POST /repositories/1/pulls/7/reviews",
-      "POST /repositories/1/pulls/7/comments/501/replies",
-    ]);
+    expect(await apply()).toHaveProperty("error");
+    github.writes.length = 0;
+    expect(JSON.stringify(await apply())).toContain("submitted or dismissed on GitHub outside it");
+    expect(github.writes).toEqual([]);
+  });
+
+  it("deletes the pending review a failed apply left when the review is discarded", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    let deleteStatus = 500;
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Something went wrong" }] });
+      }
+      if (write.startsWith("DELETE ")) {
+        return deleteStatus === 204 ? new Response(null, { status: 204 }) : json({ message: "Server Error" }, deleteStatus);
+      }
+      return json({ id: 99, node_id: "PRR_99" });
+    };
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).toHaveProperty("error");
+    deleteStatus = 204;
+    github.writes.length = 0;
+    expect(await apply.reject()).not.toHaveProperty("error");
+    expect(github.writes).toEqual(["DELETE /repositories/1/pulls/7/reviews/99"]);
+  });
+
+  it("discards a review whose pending review GitHub will not delete", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Something went wrong" }] });
+      }
+      if (write.startsWith("DELETE ")) return json({ message: "Server Error" }, 500);
+      return json({ id: 99, node_id: "PRR_99" });
+    };
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).toHaveProperty("error");
+    expect(await apply.reject()).not.toHaveProperty("error");
   });
 
   it("names what a 422 found invalid", async () => {

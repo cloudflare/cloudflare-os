@@ -129,10 +129,6 @@ export type CreatePullRequestActionData = {
 export type PostReviewActionData = Extract<
   Parameters<GitHubGatekeeperImpl["submitActionForApproval"]>[1], { type: "postReview" }>;
 
-/** github.ts's (unexported) `ReplyToDiffCommentAction` record, read off the real submit signature. */
-export type ReplyToDiffCommentActionData = Extract<
-  Parameters<GitHubGatekeeperImpl["submitActionForApproval"]>[1], { type: "replyToDiffComment" }>;
-
 /** github.ts's (unexported) `MergePullRequestAction` record, read off the real submit signature. */
 export type MergePullRequestActionData = Extract<
   Parameters<GitHubGatekeeperImpl["submitActionForApproval"]>[1], { type: "mergePullRequest" }>;
@@ -331,7 +327,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   async submitReview(
     facetName: string, props: GatekeeperProps,
-    queue: unknown, action: PostReviewActionData | ReplyToDiffCommentActionData, description: ActionPresentation,
+    queue: unknown, action: PostReviewActionData, description: ActionPresentation,
   ): Promise<Outcome<void>> {
     return await outcome(() =>
       this.#gatekeeper(facetName, props).submitActionForApproval(queue, action, description));
