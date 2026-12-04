@@ -122,7 +122,8 @@ const currentPresentationPosition = (
 
 const removeUnusedGatekeeper = async (gatekeeper: RpcStub<GatekeeperClient<any>>) => {
   try {
-    await gatekeeper.remove();
+    // Never attached, so no chat has read through it.
+    await gatekeeper.remove([]);
   } catch (error) {
     console.error("Failed to remove unused resource connection:", error);
   }

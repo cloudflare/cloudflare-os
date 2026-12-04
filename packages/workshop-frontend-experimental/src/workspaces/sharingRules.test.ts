@@ -168,7 +168,7 @@ describe('removalOutcome', () => {
   })
 })
 
-const need = (gatekeeperId: number, vendorId: string): ObserverBindingNeed => ({ gatekeeperId, vendorId, resourceTitle: `Connection ${gatekeeperId}` })
+const need = (gatekeeperId: number, vendorId: string): ObserverBindingNeed => ({ gatekeeperId, vendorId, resourceTitle: `Connection ${gatekeeperId}`, creationType: 'gatekeeper' })
 const vendor = (id: string, displayName: string, autoProvisionsAccount = false) =>
   ({ id, description: { displayName, autoProvisionsAccount } }) as unknown as GatekeeperVendorInfo
 

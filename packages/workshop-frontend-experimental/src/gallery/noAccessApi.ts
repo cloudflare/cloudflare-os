@@ -125,7 +125,7 @@ const CONNECTED: Record<string, Account> = {
 // some at services the viewer has no account at.
 let lastGatekeeperId = 10
 const needOf = (vendorId: string, resourceTitle: string, resourceUrl: string, resourceTypeId: string): ObserverBindingNeed =>
-  ({ gatekeeperId: ++lastGatekeeperId, vendorId, resourceTitle, resourceUrl, resourceTypeId })
+  ({ gatekeeperId: ++lastGatekeeperId, vendorId, resourceTitle, resourceUrl, resourceTypeId, creationType: 'gatekeeper' })
 const BUDGET = needOf('google', 'Q3 budget', 'https://docs.google.com/document/d/q3-budget', 'docs')
 const NEEDS: ObserverBindingNeed[] = [
   BUDGET,

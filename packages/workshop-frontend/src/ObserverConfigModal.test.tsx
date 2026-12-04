@@ -88,6 +88,7 @@ const NEED: ObserverBindingNeed = {
   vendorId: 'google',
   resourceTitle: 'Q3 planning',
   resourceUrl: 'https://docs.google.com/document/d/quarterly',
+  creationType: 'gatekeeper',
 }
 
 function account(
@@ -483,6 +484,7 @@ describe('ObserverConfigModal account selection', () => {
       vendorId: 'google',
       resourceTitle: 'Budget',
       resourceUrl: 'https://docs.google.com/spreadsheets/d/budget',
+      creationType: 'gatekeeper',
     }
 
     it('requests every type the connections need when connecting', async () => {

@@ -7,30 +7,42 @@ interface DeleteConfirmationDialogProps {
   open: boolean
   title: string
   description: ReactNode
+  /** Content below the description, for what a sentence can't hold, such as a list. */
+  children?: ReactNode
   isDeleting?: boolean
+  /** Keeps the confirm button disabled while what it would confirm isn't known yet. */
+  confirmDisabled?: boolean
   /** Label for the confirm button (defaults to "Delete"). */
   confirmLabel?: string
   /** Label for the confirm button while the action runs (defaults to "Deleting..."). */
   confirmingLabel?: string
   onOpenChange: (open: boolean) => void
   onConfirm: () => void
+  /** Called once the dialog has finished closing, and focus has returned. */
+  onClosed?: () => void
 }
 
 export default function DeleteConfirmationDialog({
   open,
   title,
   description,
+  children,
   isDeleting = false,
+  confirmDisabled = false,
   confirmLabel = 'Delete',
   confirmingLabel = 'Deleting...',
   onOpenChange,
   onConfirm,
+  onClosed,
 }: DeleteConfirmationDialogProps) {
   return (
     <Dialog.Root
       open={open}
       onOpenChange={(nextOpen) => {
         if (!isDeleting) onOpenChange(nextOpen)
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) onClosed?.()
       }}
     >
       <Dialog
@@ -60,6 +72,8 @@ export default function DeleteConfirmationDialog({
           />
         </div>
 
+        {children}
+
         <div className="flex items-center justify-end gap-2 border-t border-kumo-line px-5 py-3">
           <Dialog.Close
             render={(props) => (
@@ -75,7 +89,7 @@ export default function DeleteConfirmationDialog({
           <WorkshopButton
             tone="danger"
             onClick={onConfirm}
-            disabled={isDeleting}
+            disabled={isDeleting || confirmDisabled}
             className="!h-9 min-w-[64px]"
           >
             {isDeleting ? confirmingLabel : confirmLabel}
