@@ -190,6 +190,18 @@ describe("outbound builders", () => {
       .toEqual(["team@example.com", "customer@example.com"]);
   });
 
+  it("answer an imported Sent copy whose Delivered-To names an earlier hop as mail it sent", async () => {
+    const imported = buildEncodedEmail({
+      from: "me@example.com", replyTo: ["helpdesk@example.com"], to: ["customer@example.com"],
+      cc: [], bcc: [], subject: "Imported", text: "Source", messageId: "<imported@example.com>",
+      attachments: [],
+    });
+    const raw = btoa("Delivered-To: previous-hop@example.net\r\n" + atob(imported.replaceAll("-", "+").replaceAll("_", "/")))
+      .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const message = {id: "m5", threadId: "t5", internalDate: "1", labelIds: ["SENT"], raw};
+    expect((await api().buildReplyRaw(sender, message, "Follow-up", false)).to).toEqual(["customer@example.com"]);
+  });
+
   it("answer a delivered copy still labelled SENT as received mail", async () => {
     const teammateMail = buildEncodedEmail({
       from: "team@example.com", replyTo: ["teammate@example.com"],

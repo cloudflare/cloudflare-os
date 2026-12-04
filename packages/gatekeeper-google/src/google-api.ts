@@ -2006,14 +2006,25 @@ export function parseAddressHeader(value: string | undefined): EmailAddress[] {
 }
 
 /**
- * Whether a message is this mailbox's own Sent copy: labelled SENT and never delivered here. Gmail
- * also labels SENT the mail a teammate sends from an alias the two share, and that copy carries a
- * Delivered-To, as received mail does.
+ * Whether a message is this mailbox's own Sent copy: labelled SENT and never delivered to `mailbox`.
+ * Gmail also labels SENT the mail a teammate sends from an alias the two share, and that copy names
+ * this mailbox in a Delivered-To, as received mail does; a Delivered-To naming another address is
+ * an earlier hop, as an imported message can carry.
  */
 export function sentByMailbox(
-    labelIds: readonly string[] | undefined, headerNames: Iterable<string>): boolean {
+    labelIds: readonly string[] | undefined, headers: Iterable<{name: string; value: string}>,
+    mailbox: string): boolean {
   if (!labelIds?.includes("SENT")) return false;
-  for (const name of headerNames) if (name.toLowerCase() === "delivered-to") return false;
+  for (const {name, value} of headers) {
+    if (name.toLowerCase() !== "delivered-to") continue;
+    let addresses: EmailAddress[] = [];
+    try {
+      addresses = parseAddressHeader(value);
+    } catch {
+      continue;
+    }
+    if (addresses.some(address => address.address.toLowerCase() === mailbox.toLowerCase())) return false;
+  }
   return true;
 }
 
@@ -3263,8 +3274,8 @@ export class GmailApi {
         if (address.address) ownAddresses.add(address.address.toLowerCase());
       }
     }
-    const sentBySelf = sentByMailbox(
-      originalMessage.labelIds, original.headers.map(header => header.originalKey));
+    const sentBySelf = sentByMailbox(originalMessage.labelIds,
+      original.headers.map(header => ({name: header.originalKey, value: header.value})), this.selfEmail);
     if (sentBySelf && originalFromAddr) ownAddresses.add(originalFromAddr.toLowerCase());
     // The mailbox's Send mail as addresses leave only the incidental To and Cc recipients of
     // incoming mail: a group that is one of them can set Reply-To to itself, and the recipients of

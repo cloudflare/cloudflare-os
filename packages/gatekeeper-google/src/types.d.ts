@@ -641,9 +641,10 @@ export interface GmailMessage {
    * lists remove the connected mailbox, omit original BCC recipients, and remove duplicates.
    * From received mail they also remove the mailbox's own "Send mail as" addresses among the To
    * and Cc recipients; a Reply-To naming one (a group that asks for replies) stays, as does an
-   * address with Gmail's "Treat as an alias" unchecked, which belongs to someone else. A reply
-   * to mail this mailbox sent keeps every recipient it was addressed to, a group alias included;
-   * pass explicit recipients to leave one out.
+   * address with Gmail's "Treat as an alias" unchecked, which belongs to someone else. For mail
+   * this mailbox sent, every original To and Cc recipient stays eligible, a group alias included:
+   * reply() answers the first eligible To and replyAll() keeps all of them. Pass explicit
+   * recipients to leave one out.
    * It is sent from `options.from`; else, for mail this mailbox sent, from the address it
    * went out from; else from the first of the mailbox's own addresses this message was sent
    * to (To, then Cc, then Delivered-To); else from Gmail's default address. This follows Gmail's default

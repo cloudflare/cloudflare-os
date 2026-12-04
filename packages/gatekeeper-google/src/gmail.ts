@@ -1362,7 +1362,7 @@ async function resolveSender(ctx: GmailContext, requested: string | undefined): 
 async function sourceSender(
     ctx: GmailContext, source: GmailMessageFull, requested: string | undefined): Promise<GmailSender> {
   const headers = source.payload?.headers;
-  const sentFrom = sentByMailbox(source.labelIds, (headers ?? []).map(header => header.name))
+  const sentFrom = sentByMailbox(source.labelIds, headers ?? [], ctx.selfEmail)
     ? headerAddresses(headers, ["from"])[0] : undefined;
   return chooseSender(await ctx.api.listSendAs(), {
     requested, ...(sentFrom !== undefined ? {sentFrom} : {}), addressedTo: headerAddresses(headers),
