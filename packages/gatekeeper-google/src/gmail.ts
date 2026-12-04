@@ -5945,6 +5945,8 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
           store.completeSentAction(actionId, action.messageId!, sent);
           return;
         }
+        // Before the draft's last read: nothing may come between that revision check and the send.
+        await assertSenderUsable(api, action.approved.from, selfEmail);
         const id = providerDraftId(store, action.draftId);
         const current = await api.getDraft(id);
         if (action.expectedProviderMessageId &&
@@ -5959,7 +5961,6 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         }
         const approved = await buildPendingOutbound(
           api, store, action, {draft: {message: current.message, parsed}});
-        await assertSenderUsable(api, approved.from, selfEmail);
         if (action.messageId) {
           store.setSendFingerprint(
             actionId, action.messageId,

@@ -8514,7 +8514,7 @@ describe("Gmail Send mail as addresses", () => {
   });
 
   it("creates and patches a draft's sender, reports it, and sends the draft from it", async () => {
-    const {gatekeeper, sent, draftRaw} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT]});
+    const {calls, gatekeeper, sent, draftRaw} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT]});
     const session = await gatekeeper.startSession(approvalQueue());
     const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body", from: "team@example.com"});
     await expect(draft.getMetadata()).resolves.toMatchObject({from: {address: "team@example.com", name: "Team"}});
@@ -8530,8 +8530,14 @@ describe("Gmail Send mail as addresses", () => {
     expect(patched.replyTo ?? []).toEqual([]);
 
     await draft.send();
+    const beforeApply = calls.length;
     await gatekeeper.applyAction(3);
     expect((await parseMimeMessage(sent[0])).from).toEqual({address: "default@example.com", name: ""});
+    // The draft's last read comes after the Send mail as check, with nothing between it and the send.
+    const applied = calls.slice(beforeApply).map(call => `${call.init.method ?? "GET"} ${call.url.pathname}`);
+    const lastRead = applied.lastIndexOf("GET /gmail/v1/users/me/drafts/provider-draft");
+    expect(applied.lastIndexOf("GET /gmail/v1/users/me/settings/sendAs")).toBeLessThan(lastRead);
+    expect(applied[lastRead + 1]).toBe("POST /gmail/v1/users/me/drafts/send");
   });
 
   it.each([
