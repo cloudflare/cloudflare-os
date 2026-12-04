@@ -45,6 +45,7 @@ function stubFetch(responses: Response[]) {
 }
 
 const api = () => new GmailApi("me@example.com", async () => "token");
+const SELF = {from: "me@example.com", replyTo: []};
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -136,7 +137,7 @@ describe("Gmail recipient and MIME construction", () => {
       bcc: [],
     });
     const message = api().buildSendRaw(
-      ["Person <person@example.com>"], "Subject", "Body", {}, "<named@gadgets.invalid>");
+      SELF, ["Person <person@example.com>"], "Subject", "Body", {}, "<named@gadgets.invalid>");
     expect((await parseMimeMessage(message.raw)).to?.[0]).toMatchObject({
       address: "person@example.com", name: "Person",
     });
@@ -165,7 +166,7 @@ describe("Gmail recipient and MIME construction", () => {
 
   it("builds multipart plain+HTML mail with CC and BCC", async () => {
     const message = api().buildSendRaw(
-      ["to@example.com"], "Subject", "Plain", {
+      SELF, ["to@example.com"], "Subject", "Plain", {
         cc: ["cc@example.com"],
         bcc: ["bcc@example.com"],
         html: "<strong>HTML</strong>",
@@ -183,13 +184,13 @@ describe("Gmail recipient and MIME construction", () => {
     const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x00, 0x80, 0xff, 0x0d, 0x0a]);
     const input = {filename: "report.pdf", mimeType: "application/pdf", content: bytes.buffer};
     const source = api().buildSendRaw(
-      ["me@example.com"], "Source", "Original", {attachments: [input]}, "<upload-source@example.com>");
+      SELF, ["me@example.com"], "Source", "Original", {attachments: [input]}, "<upload-source@example.com>");
     const sourceMessage = {id: "source", threadId: "thread", internalDate: "1", raw: source.raw};
     const reply = await api().buildReplyRaw(
-      sourceMessage, "Reply", false, {to: ["target@example.com"], attachments: [input]},
+      SELF, sourceMessage, "Reply", false, {to: ["target@example.com"], attachments: [input]},
       "<upload-reply@example.com>");
     const forward = await api().buildForwardRaw(
-      sourceMessage, ["target@example.com"], "Forward", {
+      SELF, sourceMessage, ["target@example.com"], "Forward", {
         attachments: [{...input, filename: "extra.pdf"}],
       }, "<upload-forward@example.com>");
     for (const message of [source, reply, forward]) {
@@ -238,12 +239,12 @@ describe("Gmail recipient and MIME construction", () => {
     const input = {filename: "large.bin", mimeType: "application/octet-stream",
       content: new ArrayBuffer(MAX_GMAIL_ATTACHMENT_BYTES + 1)};
     expect(() => gmailAttachmentInputToOutbound(input)).toThrow(/byte limit/);
-    expect(() => api().buildSendRaw(["to@example.com"], "Subject", "Body", {attachments: [input]}))
+    expect(() => api().buildSendRaw(SELF, ["to@example.com"], "Subject", "Body", {attachments: [input]}))
       .toThrow(/byte limit/);
     const invalidSource = {id: "source", threadId: "thread", internalDate: "1", raw: "invalid"};
-    await expect(api().buildReplyRaw(invalidSource, "Reply", false, {attachments: [input]}))
+    await expect(api().buildReplyRaw(SELF, invalidSource, "Reply", false, {attachments: [input]}))
       .rejects.toThrow(/byte limit/);
-    await expect(api().buildForwardRaw(invalidSource, ["to@example.com"], undefined, {attachments: [input]}))
+    await expect(api().buildForwardRaw(SELF, invalidSource, ["to@example.com"], undefined, {attachments: [input]}))
       .rejects.toThrow(/byte limit/);
   });
 
@@ -266,7 +267,7 @@ describe("Gmail recipient and MIME construction", () => {
       }],
     });
     const message = await api().buildForwardRaw(
-      {id: "source", threadId: "thread", internalDate: "1", raw: sourceRaw},
+      SELF, {id: "source", threadId: "thread", internalDate: "1", raw: sourceRaw},
       ["recipient@example.com"], "Intro", {html: "<p>Intro</p>"},
       "<forward@gadgets.invalid>");
 
@@ -319,7 +320,7 @@ describe("Gmail recipient and MIME construction", () => {
     });
 
     const forwarded = await api().buildForwardRaw(
-      source, ["target@example.com"], undefined, {}, "<forward@gadgets.invalid>");
+      SELF, source, ["target@example.com"], undefined, {}, "<forward@gadgets.invalid>");
     expect((await parseMimeMessage(forwarded.raw)).attachments[0]).toMatchObject({
       contentId: "<logo>",
       disposition: "inline",
@@ -340,7 +341,7 @@ describe("Gmail recipient and MIME construction", () => {
       attachments: [],
     });
     const withPlainPreface = await api().buildForwardRaw(
-      {id: "source", threadId: "thread", internalDate: "1", raw: htmlSource},
+      SELF, {id: "source", threadId: "thread", internalDate: "1", raw: htmlSource},
       ["recipient@example.com"], "Plain preface");
     const parsedWithPreface = await parseMimeMessage(withPlainPreface.raw);
     expect(parsedWithPreface.html).toContain("Plain preface");
@@ -357,7 +358,7 @@ describe("Gmail recipient and MIME construction", () => {
       attachments: [],
     });
     const forwardedHtmlOnly = await api().buildForwardRaw(
-      {id: "source", threadId: "thread", internalDate: "1", raw: htmlOnlySource},
+      SELF, {id: "source", threadId: "thread", internalDate: "1", raw: htmlOnlySource},
       ["recipient@example.com"]);
     const parsedHtmlOnly = await parseMimeMessage(forwardedHtmlOnly.raw);
     expect(parsedHtmlOnly.text).not.toContain("Only HTML source");
@@ -382,7 +383,7 @@ describe("Gmail recipient and MIME construction", () => {
       attachments: [],
     });
     const message = await api().buildForwardRaw(
-      {id: "source", threadId: "thread", internalDate: "1", raw: sourceRaw},
+      SELF, {id: "source", threadId: "thread", internalDate: "1", raw: sourceRaw},
       ["recipient@example.com"]);
 
     expect(message.body).toContain("x".repeat(70 * 1024));
@@ -399,7 +400,7 @@ describe("Gmail recipient and MIME construction", () => {
       messageId: "<source@example.com>",
       attachments: [],
     });
-    const reply = await api().buildReplyRaw({
+    const reply = await api().buildReplyRaw(SELF, {
       id: "m1", threadId: "t1", raw, internalDate: "1",
     }, "Reply", true, {bcc: ["only@example.com"]}, "<reply@gadgets.invalid>");
     expect({to: reply.to, cc: reply.cc, bcc: reply.bcc})
@@ -418,7 +419,7 @@ describe("Gmail recipient and MIME construction", () => {
       messageId: "<source@example.com>",
       attachments: [],
     });
-    await expect(api().buildReplyRaw({
+    await expect(api().buildReplyRaw(SELF, {
       id: "m1", threadId: "t1", raw, internalDate: "1",
     }, "Reply", false)).rejects.toThrow(/no usable recipient/);
   });
@@ -434,7 +435,7 @@ describe("Gmail recipient and MIME construction", () => {
       messageId: "<source@example.com>",
       attachments: [],
     });
-    await expect(api().buildReplyRaw({
+    await expect(api().buildReplyRaw(SELF, {
       id: "m1", threadId: "t1", raw, internalDate: "1", labelIds: ["INBOX"],
     }, "Reply", false)).rejects.toThrow(/no usable recipient/);
   });
@@ -469,7 +470,7 @@ describe("Gmail recipient and MIME construction", () => {
       attachments: [],
     });
 
-    const reply = await api().buildReplyRaw({
+    const reply = await api().buildReplyRaw(SELF, {
       id: "m1", threadId: "t1", internalDate: "1", raw: source,
     }, "Reply", false);
 
@@ -1047,7 +1048,7 @@ describe("Gmail recipient and MIME construction", () => {
       expect(parsed.attachments[0].contentType).toBe(contentType);
       expect(atob(parsed.attachments[0].data.replace(/\s/g, ""))).toBe(calendar);
 
-      const forwarded = await api().buildForwardRaw(source, ["recipient@example.com"]);
+      const forwarded = await api().buildForwardRaw(SELF, source, ["recipient@example.com"]);
       expect(forwarded.attachments[0].contentType).toBe(contentType);
       expect(atob(forwarded.attachments[0].data.replace(/\s/g, ""))).toBe(calendar);
       const reparsed = await parseGmailDraft({...source, id: "forward", raw: forwarded.raw});
@@ -1085,7 +1086,7 @@ describe("Gmail recipient and MIME construction", () => {
         description: "Calendar invitation",
       }],
     });
-    const forwarded = await api().buildForwardRaw({
+    const forwarded = await api().buildForwardRaw(SELF, {
       id: "source", threadId: "thread", internalDate: "1", raw: source.raw,
     }, ["recipient@example.com"]);
 

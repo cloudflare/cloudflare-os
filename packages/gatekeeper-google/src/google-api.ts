@@ -10,7 +10,7 @@ import { createMimeMessage } from "mimetext/browser";
 import PostalMime, { addressParser } from "postal-mime";
 import type {Attachment as PostalAttachment} from "postal-mime";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
-import type { GmailSendAs } from "./gmail-send-as";
+import type { GmailSendAs, GmailSender } from "./gmail-send-as";
 import { reportGoogleRequestFailure, safeProviderCode } from "./google-response";
 
 /**
@@ -3153,11 +3153,12 @@ export class GmailApi {
    * used to generate it, for approval display.
    */
   buildSendRaw(
-      to: string[], subject: string, body: string, options: GmailComposeOptions = {},
-      messageId = newGmailMessageId()): GmailOutboundMessage {
+      sender: GmailSender, to: string[], subject: string, body: string,
+      options: GmailComposeOptions = {}, messageId = newGmailMessageId()): GmailOutboundMessage {
     const recipients = normalizeAggregateRecipients(to, options.cc, options.bcc);
     const message = this.buildOutbound({
-      from: this.selfEmail,
+      from: sender.from,
+      replyTo: sender.replyTo,
       ...recipients,
       subject,
       text: body,
@@ -3203,18 +3204,18 @@ export class GmailApi {
 
   /**
    * Build a raw reply to an existing message. `originalMessage` is the cached
-   * raw message being replied to (no extra fetch). When replyAll is true, this
-   * mailbox's own address is filtered out of the CC list. Returns the encoded
+   * raw message being replied to (no extra fetch). Calculated recipients leave out this
+   * mailbox's own addresses, including each of `sender.mailboxAddresses`. Returns the encoded
    * raw message along with the resolved recipients and subject so the caller
    * can describe exactly what will be sent in the approval prompt.
    */
   async buildReplyFromMetadata(
-      originalMessage: GmailMessageFull, body: string, replyAll: boolean,
+      sender: GmailSender, originalMessage: GmailMessageFull, body: string, replyAll: boolean,
       options: GmailReplyOptions = {}, messageId = newGmailMessageId()): Promise<GmailOutboundMessage> {
     const headers = originalMessage.payload?.headers ?? [];
     const raw = base64UrlEncodeUtf8(
       headers.map(header => `${header.name}: ${header.value}`).join("\r\n") + "\r\n\r\n");
-    return this.buildReplyRaw({
+    return this.buildReplyRaw(sender, {
       id: originalMessage.id,
       threadId: originalMessage.threadId,
       labelIds: originalMessage.labelIds,
@@ -3224,6 +3225,7 @@ export class GmailApi {
   }
 
   async buildReplyRaw(
+      sender: GmailSender,
       originalMessage: GmailMessageRaw,
       body: string,
       replyAll: boolean,
@@ -3237,7 +3239,9 @@ export class GmailApi {
     const originalFromAddr = originalFrom?.address ?? '';
     const originalSubject = original.subject ?? '';
     const self = this.selfEmail.toLowerCase();
-    const ownAddresses = new Set([self]);
+    const ownAddresses = new Set([
+      self, ...(sender.mailboxAddresses ?? []).map(address => address.toLowerCase()),
+    ]);
     for (const header of original.headers) {
       if (header.originalKey.toLowerCase() !== "delivered-to") continue;
       for (const address of postalAddressListToEmailAddresses(parseAddressList(header.value))) {
@@ -3270,7 +3274,7 @@ export class GmailApi {
       const candidates = sentBySelf ? originalCc : [...originalTo, ...originalCc];
       cc = candidates.filter(addr => {
         const lower = parseEmailRecipient(addr).address.toLowerCase();
-        if (lower === self || seen.has(lower)) return false;
+        if (ownAddresses.has(lower) || seen.has(lower)) return false;
         seen.add(lower);
         return true;
       });
@@ -3299,7 +3303,8 @@ export class GmailApi {
     const references = foldReferences(original.references, parentId);
 
     const message = this.buildOutbound({
-      from: this.selfEmail,
+      from: sender.from,
+      replyTo: sender.replyTo,
       ...recipients,
       subject,
       text: body,
@@ -3320,6 +3325,7 @@ export class GmailApi {
    * `historical` reproduces the pre-upgrade forward, including its normalized source parts.
    */
   async buildForwardRaw(
+    sender: GmailSender,
     originalMessage: GmailMessageRaw,
     to: string[],
     body?: string,
@@ -3367,7 +3373,8 @@ export class GmailApi {
     attachments.push(...uploadedAttachments);
 
     return this.buildOutbound({
-      from: this.selfEmail,
+      from: sender.from,
+      replyTo: sender.replyTo,
       ...recipients,
       subject: subjectOverride ?? subject,
       text: forwardBody,
@@ -3383,11 +3390,11 @@ export class GmailApi {
    * `historical` is as on `buildForwardRaw`.
    */
   async buildForwardFromBytes(
-      sourceBytes: Uint8Array, to: string[], body?: string,
+      sender: GmailSender, sourceBytes: Uint8Array, to: string[], body?: string,
       options: GmailComposeOptions = {}, messageId = newGmailMessageId(), subjectOverride?: string,
       date?: string, historical = false):
       Promise<GmailOutboundMessage> {
-    return this.buildForwardRaw({
+    return this.buildForwardRaw(sender, {
       id: "forward-snapshot", threadId: "forward-snapshot", internalDate: "0",
       raw: base64UrlEncodeBytes(sourceBytes),
     }, to, body, options, messageId, subjectOverride, date, historical);

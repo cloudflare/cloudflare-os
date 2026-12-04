@@ -16,7 +16,7 @@ import type {GmailGatekeeperImpl, GmailGatekeeperImplProps} from "../../src/gmai
 import type {
   EmailContent, GmailAttachmentInfo, GmailAttachmentInput, GmailComposeOptions, GmailCustomLabel, GmailDraftInfo,
   GmailLabel,
-  GmailDraftInput, GmailDraftPatch, GmailMessageInfo, GmailReplyOptions, GmailThreadInfo,
+  GmailDraftInput, GmailDraftPatch, GmailMessageInfo, GmailReplyOptions, GmailSendAsAddress, GmailThreadInfo,
 } from "../../src/types";
 import {containsBytes} from "../gmail-test-utils";
 
@@ -389,6 +389,10 @@ class TestSession {
     return this.call("session.getMailboxAddress") as Promise<{address: string; name?: string}>;
   }
 
+  listSendAsAddresses(): Promise<GmailSendAsAddress[]> {
+    return this.call("session.listSendAsAddresses") as Promise<GmailSendAsAddress[]>;
+  }
+
   listThreads(): Promise<TestCursor<{info: GmailThreadInfo; thread: TestThread}>> {
     return Promise.resolve(new TestCursor(async () => {
       const infos = await this.call("session.listThreads") as GmailThreadInfo[] | null;
@@ -498,6 +502,8 @@ class TestSession {
   }
 }
 
+const SELF = {from: "me@example.com", replyTo: []};
+
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
@@ -513,16 +519,25 @@ function actionHarness(
       searchQuery?: string;
       labelName?: string;
       userInfo?: () => {sub: string; email: string};
+      /** Gmail's users.settings.sendAs.list answer; by default, the primary address alone. */
+      sendAs?: () => unknown[];
     } = {}) {
   const {searchQuery, labelName, userInfo = () => ({
     sub: "account-subject", email: "me@example.com",
   })} = options;
+  const sendAs = options.sendAs ?? (() => [{
+    sendAsEmail: userInfo().email, isPrimary: true, isDefault: true,
+  }]);
   const calls: FetchCall[] = [];
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     calls.push({url, init});
     if (url.hostname === "www.googleapis.com" && url.pathname === "/oauth2/v3/userinfo") {
       return json(userInfo());
+    }
+    if (url.hostname === "gmail.googleapis.com" &&
+        url.pathname === "/gmail/v1/users/me/settings/sendAs" && !init.method) {
+      return json({sendAs: sendAs()});
     }
     return gmailFetch(url, init);
   });
@@ -7024,7 +7039,7 @@ describe("Gmail draft dependency reconciliation", () => {
     };
     const api = new GmailApi("me@example.com", async () => "token");
     const providerRaw = (await api.buildForwardFromBytes(
-      source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date)).raw;
+      SELF, source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date)).raw;
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/drafts" && !init.method) {
         return json({drafts: [{id: providerId, message: {id: providerMessageId}}]});
@@ -7103,7 +7118,7 @@ describe("Gmail draft dependency reconciliation", () => {
       };
       // The old builder wrote the forwarded calendar as CRLF UTF-8 before its response was lost.
       const providerRaw = (await new GmailApi("me@example.com", async () => "token").buildForwardFromBytes(
-        source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date, true)).raw;
+        SELF, source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date, true)).raw;
       const {gatekeeper, storage, values} = actionHarness((url, init) => {
         if (url.pathname === "/gmail/v1/users/me/drafts" && !init.method) {
           return json({drafts: [{id: providerId, message: {id: providerMessageId}}]});

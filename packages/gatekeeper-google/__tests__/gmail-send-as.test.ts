@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
-import {GmailApi, GmailApiError, usableGmailSendAs} from "../src/google-api";
+import {buildEncodedEmail, GmailApi, GmailApiError, parseMimeMessage, usableGmailSendAs} from "../src/google-api";
 import {addressedTo, chooseSender, type GmailSendAs} from "../src/gmail-send-as";
 
 const api = () => new GmailApi("me@example.com", async () => "token");
@@ -103,5 +103,40 @@ describe("addressedTo", () => {
     ]);
     expect(addressedTo(headers, true)[0]).toBe("me@example.com");
     expect(addressedTo(undefined)).toEqual([]);
+  });
+});
+
+describe("outbound builders", () => {
+  const sender = chooseSender(SEND_AS, {requested: "team@example.com"});
+  const source = buildEncodedEmail({
+    from: "customer@example.com",
+    to: ["team@example.com"],
+    cc: ["me@example.com", "default@example.com", "other@example.com"],
+    bcc: [],
+    subject: "Help",
+    text: "Source",
+    messageId: "<source@example.com>",
+    attachments: [],
+  });
+  const sourceMessage = {id: "m1", threadId: "t1", internalDate: "1", raw: source};
+
+  it("write the given sender's From and Reply-To", async () => {
+    const built = [
+      api().buildSendRaw(sender, ["to@example.com"], "Subject", "Body"),
+      await api().buildReplyRaw(sender, sourceMessage, "Reply", false),
+      await api().buildForwardRaw(sender, sourceMessage, ["to@example.com"]),
+    ];
+    for (const message of built) {
+      expect(message.from).toBe(sender.from);
+      expect(message.replyTo).toEqual(["help@example.com"]);
+      const parsed = await parseMimeMessage(message.raw);
+      expect(parsed.from).toEqual({address: "team@example.com", name: "Team \"Ops\""});
+      expect(parsed.replyTo).toEqual([{address: "help@example.com", name: ""}]);
+    }
+  });
+
+  it("leave every Send mail as address out of a calculated reply-all", async () => {
+    const reply = await api().buildReplyRaw(sender, sourceMessage, "Reply", true);
+    expect({to: reply.to, cc: reply.cc}).toEqual({to: ["customer@example.com"], cc: ["other@example.com"]});
   });
 });
