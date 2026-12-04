@@ -3253,10 +3253,12 @@ export class GmailApi {
     }
     const sentBySelf = originalMessage.labelIds?.includes('SENT') === true;
     if (sentBySelf && originalFromAddr) ownAddresses.add(originalFromAddr.toLowerCase());
-    // The mailbox's Send mail as addresses leave only the incidental To and Cc recipients: a group
-    // that is one of them can set Reply-To to itself, and a reply must still reach it.
+    // The mailbox's Send mail as addresses leave only the incidental To and Cc recipients of
+    // incoming mail: a group that is one of them can set Reply-To to itself, and the recipients of
+    // mail this mailbox sent, such as that group, were chosen.
     const aliasAddresses = new Set([
-      ...ownAddresses, ...(sender.mailboxAddresses ?? []).map(address => address.toLowerCase()),
+      ...ownAddresses,
+      ...(sentBySelf ? [] : (sender.mailboxAddresses ?? []).map(address => address.toLowerCase())),
     ]);
     const without = (own: ReadonlySet<string>) => (values: EmailAddress[]) => values
       .filter(value => value.address && !own.has(value.address.toLowerCase()))

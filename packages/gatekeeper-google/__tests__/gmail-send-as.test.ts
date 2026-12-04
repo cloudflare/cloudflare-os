@@ -179,6 +179,17 @@ describe("outbound builders", () => {
     expect({to: replyAll.to, cc: replyAll.cc}).toEqual({to: ["team@example.com"], cc: ["other@example.com"]});
   });
 
+  it("keep a group alias that mail this mailbox sent was addressed to", async () => {
+    const sentMail = buildEncodedEmail({
+      from: "me@example.com", to: ["team@example.com", "customer@example.com"], cc: [], bcc: [],
+      subject: "Update", text: "Source", messageId: "<sent@example.com>", attachments: [],
+    });
+    const message = {id: "m3", threadId: "t3", internalDate: "1", labelIds: ["SENT"], raw: sentMail};
+    expect((await api().buildReplyRaw(sender, message, "Follow-up", false)).to).toEqual(["team@example.com"]);
+    expect((await api().buildReplyRaw(sender, message, "Follow-up", true)).to)
+      .toEqual(["team@example.com", "customer@example.com"]);
+  });
+
   it("leave the mailbox's own addresses out of a calculated reply-all, not someone else's identity", async () => {
     const reply = await api().buildReplyRaw(sender, sourceMessage, "Reply", true);
     expect({to: reply.to, cc: reply.cc})
