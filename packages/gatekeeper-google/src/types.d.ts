@@ -640,7 +640,8 @@ export interface GmailMessage {
    * connected mailbox, it uses the first original To recipient. Calculated
    * lists remove the connected mailbox and its own "Send mail as" addresses, omit original
    * BCC recipients, and remove duplicates. An address with Gmail's "Treat as an alias"
-   * unchecked belongs to someone else, such as a manager whose mail is delegated, and stays.
+   * unchecked belongs to someone else, such as a manager whose mail is delegated, and stays,
+   * as does a Reply-To naming one of the mailbox's aliases (a group that asks for replies).
    * It is sent from `options.from`; else, for mail this mailbox sent, from the address it
    * went out from; else from the first of the mailbox's own addresses this message was sent
    * to (To, then Cc, then Delivered-To); else from Gmail's default address. This follows Gmail's default

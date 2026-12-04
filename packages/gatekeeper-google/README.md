@@ -357,7 +357,8 @@ list is read from Gmail (`users.settings.sendAs.list`, covered by `gmail.modify`
 message's sender is chosen, and again before a send from an alias is applied: Gmail sends mail
 from an address it no longer offers from the primary instead, so a send whose alias has gone is
 refused rather than sent from another address. A calculated reply leaves out the mailbox's own
-addresses; an identity with Gmail's "Treat as an alias" unchecked belongs to someone else and stays.
+addresses from the source's To and Cc; an identity with Gmail's "Treat as an alias" unchecked belongs
+to someone else and stays, and so does a Reply-To naming an alias, as a group asking for replies does.
 
 ## Sharing Gmail with a Google Group
 

@@ -8550,9 +8550,10 @@ describe("Gmail Send mail as addresses", () => {
     ["the alias mail this mailbox sent went out from", [
       {name: "From", value: "team@example.com"}, {name: "To", value: "me@example.com"},
     ], ["SENT"], "team@example.com"],
-    ["the address a teammate sharing an alias sent to (SENT and INBOX)", [
+    ["the address a teammate sharing an alias sent to, archived or not", [
+      {name: "Delivered-To", value: "me@example.com"},
       {name: "From", value: "team@example.com"}, {name: "To", value: "me@example.com"},
-    ], ["SENT", "INBOX"], "me@example.com"],
+    ], ["SENT"], "me@example.com"],
   ] as const)("forwards and drafts a forward from %s", async (_case, sourceHeaders, sourceLabels, address) => {
     const {gatekeeper, sent, draftRaw} = sendAsHarness({
       sendAs: () => [PRIMARY, TEAM, DEFAULT], sourceHeaders: [...sourceHeaders], sourceLabels: [...sourceLabels],

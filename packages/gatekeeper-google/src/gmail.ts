@@ -1357,14 +1357,14 @@ async function resolveSender(ctx: GmailContext, requested: string | undefined): 
 
 // The sender of a reply to or forward of `source`: `requested`, or else the Send mail as address
 // the source reached this mailbox at, as Gmail's default reply setting chooses.
-// Mail this mailbox sent is answered from the address it went out from. A copy that is also in the
-// inbox may have been delivered here, as when a teammate who shares an alias sends to this mailbox,
-// so it is answered as incoming mail.
+// Mail this mailbox sent is answered from the address it went out from. A Sent copy that was also
+// delivered here (it has a Delivered-To), as when a teammate who shares an alias sends to this
+// mailbox, is answered as incoming mail, whatever labels it has since been given or lost.
 async function sourceSender(
     ctx: GmailContext, source: GmailMessageFull, requested: string | undefined): Promise<GmailSender> {
   const headers = source.payload?.headers;
-  const labels = source.labelIds ?? [];
-  const sentFrom = labels.includes("SENT") && !labels.includes("INBOX")
+  const delivered = headerAddresses(headers, ["delivered-to"]).length > 0;
+  const sentFrom = source.labelIds?.includes("SENT") && !delivered
     ? headerAddresses(headers, ["from"])[0] : undefined;
   return chooseSender(await ctx.api.listSendAs(), {
     requested, ...(sentFrom !== undefined ? {sentFrom} : {}), addressedTo: headerAddresses(headers),

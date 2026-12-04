@@ -3244,9 +3244,7 @@ export class GmailApi {
     const originalFromAddr = originalFrom?.address ?? '';
     const originalSubject = original.subject ?? '';
     const self = this.selfEmail.toLowerCase();
-    const ownAddresses = new Set([
-      self, ...(sender.mailboxAddresses ?? []).map(address => address.toLowerCase()),
-    ]);
+    const ownAddresses = new Set([self]);
     for (const header of original.headers) {
       if (header.originalKey.toLowerCase() !== "delivered-to") continue;
       for (const address of postalAddressListToEmailAddresses(parseAddressList(header.value))) {
@@ -3255,11 +3253,17 @@ export class GmailApi {
     }
     const sentBySelf = originalMessage.labelIds?.includes('SENT') === true;
     if (sentBySelf && originalFromAddr) ownAddresses.add(originalFromAddr.toLowerCase());
-    const withoutSelf = (values: EmailAddress[]) => values
-      .filter(value => value.address && !ownAddresses.has(value.address.toLowerCase()))
+    // The mailbox's Send mail as addresses leave only the incidental To and Cc recipients: a group
+    // that is one of them can set Reply-To to itself, and a reply must still reach it.
+    const aliasAddresses = new Set([
+      ...ownAddresses, ...(sender.mailboxAddresses ?? []).map(address => address.toLowerCase()),
+    ]);
+    const without = (own: ReadonlySet<string>) => (values: EmailAddress[]) => values
+      .filter(value => value.address && !own.has(value.address.toLowerCase()))
       .map(formatEmailAddress);
-    const originalTo = withoutSelf(postalAddressListToEmailAddresses(original.to));
-    const originalCc = withoutSelf(postalAddressListToEmailAddresses(original.cc));
+    const withoutSelf = without(ownAddresses);
+    const originalTo = without(aliasAddresses)(postalAddressListToEmailAddresses(original.to));
+    const originalCc = without(aliasAddresses)(postalAddressListToEmailAddresses(original.cc));
     // For an incoming message, Reply-To overrides From per normal email
     // semantics. For a message authored by this mailbox (e.g. from Sent), reply
     // to its original recipients rather than sending back to ourselves.
@@ -3279,7 +3283,7 @@ export class GmailApi {
       const candidates = sentBySelf ? originalCc : [...originalTo, ...originalCc];
       cc = candidates.filter(addr => {
         const lower = parseEmailRecipient(addr).address.toLowerCase();
-        if (ownAddresses.has(lower) || seen.has(lower)) return false;
+        if (aliasAddresses.has(lower) || seen.has(lower)) return false;
         seen.add(lower);
         return true;
       });

@@ -166,6 +166,19 @@ describe("outbound builders", () => {
     expect((await parseMimeMessage(message.raw)).from?.address).toBe("cash$&$$@example.com");
   });
 
+  it("reply to a group alias that names itself as Reply-To", async () => {
+    const groupMail = buildEncodedEmail({
+      from: "customer@example.com", replyTo: ["team@example.com"], to: ["team@example.com"],
+      cc: ["other@example.com"], bcc: [], subject: "Help", text: "Source",
+      messageId: "<group@example.com>", attachments: [],
+    });
+    const message = {id: "m2", threadId: "t2", internalDate: "1", raw: groupMail};
+    const reply = await api().buildReplyRaw(sender, message, "Reply", false);
+    expect({from: reply.from, to: reply.to}).toEqual({from: sender.from, to: ["team@example.com"]});
+    const replyAll = await api().buildReplyRaw(sender, message, "Reply", true);
+    expect({to: replyAll.to, cc: replyAll.cc}).toEqual({to: ["team@example.com"], cc: ["other@example.com"]});
+  });
+
   it("leave the mailbox's own addresses out of a calculated reply-all, not someone else's identity", async () => {
     const reply = await api().buildReplyRaw(sender, sourceMessage, "Reply", true);
     expect({to: reply.to, cc: reply.cc})
