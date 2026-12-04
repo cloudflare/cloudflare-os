@@ -4489,26 +4489,50 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       case "postReview": {
         const realId = action.pullId.startsWith("~") ? this.#resolveProvisionalId(action.pullId) : action.pullId;
         if (!realId) throw new Error(`Pull request ${action.pullId} has not been created on GitHub yet.`);
-        await this.#withApi(api => api.createPullRequestReview(action.owner, action.repo, Number(realId), {
-          commit_id: action.review.revision.headSha,
-          body: action.review.bodyMarkdown ? this.#rewriteKnownReferences(action.review.bodyMarkdown, true) : undefined,
-          event: action.review.decision === "approve"
-            ? "APPROVE"
-            : action.review.decision === "requestChanges"
-              ? "REQUEST_CHANGES"
-              : "COMMENT",
-          comments: action.review.diffComments?.map(comment => ({
-            path: comment.target.path,
-            body: this.#rewriteKnownReferences(comment.bodyMarkdown, true),
-            line: comment.target.subjectType === "file" ? undefined : comment.target.line,
-            side: comment.target.subjectType === "file" ? undefined : comment.target.side === "old" ? "LEFT" : "RIGHT",
-            start_line: comment.target.subjectType === "file" ? undefined : comment.target.startLine,
-            start_side: comment.target.subjectType === "file" || !comment.target.startSide
-              ? undefined
-              : comment.target.startSide === "old" ? "LEFT" : "RIGHT",
-            subject_type: comment.target.subjectType,
-          })),
+        const { review } = action;
+        const pullNumber = Number(realId);
+        const summary = review.bodyMarkdown ? this.#rewriteKnownReferences(review.bodyMarkdown, true) : undefined;
+        const event = review.decision === "approve"
+          ? "APPROVE"
+          : review.decision === "requestChanges" ? "REQUEST_CHANGES" : "COMMENT";
+        const comments = (review.diffComments ?? []).map(comment => ({
+          target: comment.target,
+          body: this.#rewriteKnownReferences(comment.bodyMarkdown, true),
         }));
+        const lineComments = comments.flatMap(({ target, body }) => target.subjectType === "file" ? [] : [{
+          path: target.path,
+          body,
+          line: target.line,
+          side: target.side === "old" ? "LEFT" as const : "RIGHT" as const,
+          start_line: target.startLine,
+          start_side: !target.startSide ? undefined : target.startSide === "old" ? "LEFT" as const : "RIGHT" as const,
+        }]);
+        const fileComments = comments.filter(({ target }) => target.subjectType === "file");
+        if (fileComments.length === 0) {
+          await this.#withApi(api => api.createPullRequestReview(action.owner, action.repo, pullNumber, {
+            commit_id: review.revision.headSha, body: summary, event, comments: lineComments,
+          }));
+        } else {
+          // GitHub's create-review takes no file-level comments, but GraphQL can add one to a
+          // pending review, so the review is built pending and then submitted.
+          await this.#withApi(async api => {
+            const pending = await api.createPullRequestReview(
+              action.owner, action.repo, pullNumber, { commit_id: review.revision.headSha, comments: lineComments });
+            try {
+              for (const { target, body } of fileComments) {
+                await api.addPendingReviewFileThread(pending.node_id, target.path, body);
+              }
+              await api.submitPullRequestReview(action.owner, action.repo, pullNumber, pending.id, { event, body: summary });
+            } catch (error) {
+              // GitHub allows one pending review per reviewer, so a leftover one would fail the retry.
+              await api.deletePendingPullRequestReview(action.owner, action.repo, pullNumber, pending.id)
+                .catch((deleteError: unknown) => logger.warn("failed to delete a pending GitHub review", {
+                  event: "review.pending_delete.failed", error: deleteError,
+                }));
+              throw error;
+            }
+          });
+        }
         this.#markActionApproved(action);
         this.#clearCaches();
         return;

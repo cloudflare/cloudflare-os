@@ -44,6 +44,8 @@ class FakeGitHub {
   readonly apiTokens: string[] = [];
   /** REST API writes as `METHOD path`, in order. */
   readonly writes: string[] = [];
+  /** The JSON body of each write in `writes`, or undefined for one without. */
+  readonly writeBodies: unknown[] = [];
   /** Access tokens revoked through `DELETE /applications/{client_id}/token`, in order. */
   readonly revoked: string[] = [];
   onRevoke: (token: string) => void | Promise<void> = () => {};
@@ -51,7 +53,7 @@ class FakeGitHub {
     () => json({ error: "unexpected_token_request" }, 500);
   respondApi: (token: string, path: string) => Response | Promise<Response> =
     () => json({ login: "octocat", name: "Octo Cat", avatar_url: "https://avatars.example/1" });
-  respondWrite: (write: string) => Response | Promise<Response> =
+  respondWrite: (write: string, body: unknown) => Response | Promise<Response> =
     () => json({ message: "unexpected write" }, 500);
 
   constructor() {
@@ -79,10 +81,14 @@ class FakeGitHub {
       this.apiTokens.push(token);
       return await this.respondApi(token, url.pathname);
     }
-    if (url.hostname === "api.github.com" && (request.method === "POST" || request.method === "PUT")) {
+    if (url.hostname === "api.github.com" && ["POST", "PUT", "DELETE"].includes(request.method) &&
+        url.pathname !== "/applications/test-client/token") {
       const write = `${request.method} ${url.pathname}`;
+      const text = await request.text();
+      const body: unknown = text ? JSON.parse(text) : undefined;
       this.writes.push(write);
-      return await this.respondWrite(write);
+      this.writeBodies.push(body);
+      return await this.respondWrite(write, body);
     }
     if (url.pathname === "/applications/test-client/token" && request.method === "DELETE") {
       const token = (await request.json<{ access_token: string }>()).access_token;
@@ -148,6 +154,20 @@ const REVIEW: PostReviewActionData = {
     diffComments: [{
       provisionalCommentId: "~c1", bodyMarkdown: "nit", target: { path: "a.ts", line: 3, side: "new" },
     }],
+  },
+};
+
+/** A review of pull request #7 with a summary, a line comment and a file-level comment. */
+const FILE_REVIEW: PostReviewActionData = {
+  ...REVIEW,
+  review: {
+    ...REVIEW.review,
+    decision: "requestChanges",
+    bodyMarkdown: "Summary",
+    diffComments: [
+      ...REVIEW.review.diffComments!,
+      { provisionalCommentId: "~c2", bodyMarkdown: "whole file", target: { path: "b.ts", subjectType: "file" } },
+    ],
   },
 };
 
@@ -333,6 +353,62 @@ describe("UserAccount with an expiring grant", () => {
     expect(github.writes).toEqual(["POST /repositories/1/pulls/7/reviews"]);
     // At most the bound repository's one-time identity read; nothing about the review.
     expect(reads.filter(path => path !== "/repos/octo/repo")).toEqual([]);
+  });
+
+  it("applies a review with a file-level comment as a pending review it then submits", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    github.respondWrite = write => write === "POST /graphql"
+      ? json({ data: { addPullRequestReviewThread: { thread: { id: "T_1" } } } })
+      : json({ id: 99, node_id: "PRR_99" });
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).not.toHaveProperty("error");
+    expect(github.writes).toEqual([
+      "POST /repositories/1/pulls/7/reviews",
+      "POST /graphql",
+      "POST /repositories/1/pulls/7/reviews/99/events",
+    ]);
+    const [created, thread, submitted] = github.writeBodies as Record<string, unknown>[];
+    // Left pending, with no event and only the line comments, which create-review can take.
+    expect(created).toEqual({
+      commit_id: "b".repeat(40),
+      comments: [{ path: "a.ts", body: "nit", line: 3, side: "RIGHT" }],
+    });
+    expect(thread).toMatchObject({
+      variables: { review: "PRR_99", path: "b.ts", body: "whole file" },
+    });
+    expect(submitted).toEqual({ event: "REQUEST_CHANGES", body: "Summary" });
+  });
+
+  it("deletes the pending review when a file-level comment fails, so the apply can be retried", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    github.respondWrite = write => write === "POST /graphql"
+      ? json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Path is invalid" }] })
+      : write.startsWith("DELETE ") ? new Response(null, { status: 204 }) : json({ id: 99, node_id: "PRR_99" });
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(JSON.stringify(await apply())).toContain("Path is invalid");
+    expect(github.writes).toEqual([
+      "POST /repositories/1/pulls/7/reviews",
+      "POST /graphql",
+      "DELETE /repositories/1/pulls/7/reviews/99",
+    ]);
+  });
+
+  it("names what a 422 found invalid", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    github.respondWrite = () => json({
+      message: "Unprocessable Entity", errors: ["Line could not be resolved"], status: "422",
+    }, 422);
+    const apply = await queueAction(id.toString(), REVIEW);
+
+    expect(JSON.stringify(await apply())).toContain("Unprocessable Entity: Line could not be resolved");
   });
 
   it("finishes applying a merge whose lost-reply check lost its token to a refresh", async () => {
