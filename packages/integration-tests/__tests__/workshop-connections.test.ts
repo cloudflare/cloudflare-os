@@ -217,6 +217,36 @@ it.concurrent("an agent spawner request is granted, and the bindings the agent g
   expect(model.remainingSteps()).toBe(0);
 });
 
+it.concurrent("an AI model request is granted, and the chosen model enters the chat's env " +
+    "once accepted", async () => {
+  const model = models.script([
+    { toolCall: { id: "request", name: "requestConnection", arguments: {
+      vendorId: "ai-model", reason: "Summarize each new ticket.", bindingName: "SUMMARIZER",
+    } } },
+    // Resumed once the user picks a model.
+    { toolCall: { id: "describe", name: "describeBinding", arguments: { name: "SUMMARIZER" } } },
+    { text: "Ready." },
+  ]);
+  await using session = await openSession(model, "aimodelrequest");
+
+  const first = await session.runTurn("Give a ticket summarizer its own model.");
+  expect(first.outcome).toEqual({ status: "completed" });
+  const pending = connectionCard(first.history);
+  expect(pending).toMatchObject(
+      { state: "pending", vendorId: "ai-model", vendorName: "AI model", bindingName: "SUMMARIZER" });
+
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    using llm = await ws.newAiModelGatekeeper(SCRIPTED_MODEL_ID);
+    await ws.acceptConnectionRequest(pending.requestId, { gatekeeperId: await llm.getId() });
+    await waitFor("the resumed turn", async () => model.requests.length === 3 || null);
+    await waitForIdleChat(ws, pending.chatId);
+  });
+
+  expect(JSON.stringify(model.requests[1])).toContain("accepted your connection request");
+  expect(JSON.stringify(model.requests[2])).toContain("Binding: env.SUMMARIZER");
+  expect(model.remainingSteps()).toBe(0);
+});
+
 it.concurrent("removing a connection cuts off its pending action, its bindings and its sessions",
     async () => {
   const model = models.script([
