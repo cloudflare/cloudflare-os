@@ -11,6 +11,7 @@ import type { GatekeeperConnectCallback } from "@gadgets/workshop-shared/gatekee
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   connectCallbackEvents, type MergePullRequestActionData, type PostReviewActionData,
+  type ReplyToDiffCommentActionData,
 } from "./worker";
 
 const TOKEN_URL = "https://github.com/login/oauth/access_token";
@@ -181,14 +182,17 @@ const MERGE: MergePullRequestActionData = {
  * Queues `action` as the account.
  * @returns Its apply, as plain data.
  */
-async function queueAction(userObjectId: string, action: PostReviewActionData | MergePullRequestActionData) {
-  const facet = `apply-${++connections}`;
+async function queueAction(
+  userObjectId: string,
+  action: PostReviewActionData | ReplyToDiffCommentActionData | MergePullRequestActionData,
+  facet = `apply-${++connections}`,
+) {
   const props = { userObjectId, resourceKind: "repo", owner: "octo", repo: "repo" } as const;
   const hooks = env.TEST_HOOKS.get(env.TEST_HOOKS.idFromName("credentials"));
   const description = { title: action.type, description: "test", implementsRevert: false };
   // The caller keeps ownership of a stub it passes as a param (see capnweb's README).
   using queue = new RpcStub(new TestApprovalQueue());
-  const submitted = action.type === "postReview"
+  const submitted = action.type !== "mergePullRequest"
     ? await hooks.submitReview(facet, props, queue, action, description)
     : await hooks.submitMerge(facet, props, queue, action, description);
   expect(submitted).not.toHaveProperty("error");
@@ -336,14 +340,14 @@ describe("UserAccount with an expiring grant", () => {
     expect(events()).toEqual(["complete"]);
   });
 
-  it("applies a review with no follow-up reads, and re-applying it posts nothing", async () => {
+  it("applies a review with only its comments read back, and re-applying it posts nothing", async () => {
     const github = new FakeGitHub();
     const { id } = await connect(github, tokens(1));
     github.respondWrite = () => json({ id: 99 });
     const reads: string[] = [];
     github.respondApi = (_token, path) => {
       reads.push(path);
-      return json({ id: 1 });
+      return json(path.endsWith("/comments") ? [] : { id: 1 });
     };
     const apply = await queueAction(id.toString(), REVIEW);
 
@@ -351,16 +355,18 @@ describe("UserAccount with an expiring grant", () => {
     // Recorded as applied, so a re-delivered apply succeeds without posting a second review.
     expect(await apply()).not.toHaveProperty("error");
     expect(github.writes).toEqual(["POST /repositories/1/pulls/7/reviews"]);
-    // At most the bound repository's one-time identity read; nothing about the review.
-    expect(reads.filter(path => path !== "/repos/octo/repo")).toEqual([]);
+    // Besides the bound repository's one-time identity read, only the review's comments, read once
+    // for their ids.
+    expect(reads.filter(path => path !== "/repos/octo/repo"))
+      .toEqual(["/repositories/1/pulls/7/reviews/99/comments"]);
   });
 
   it("applies a review with a file-level comment as a pending review it then submits", async () => {
     const github = new FakeGitHub();
     const { id } = await connect(github, tokens(1));
-    github.respondApi = () => json({ id: 1 });
+    github.respondApi = (_token, path) => json(path.endsWith("/comments") ? [] : { id: 1 });
     github.respondWrite = write => write === "POST /graphql"
-      ? json({ data: { addPullRequestReviewThread: { thread: { id: "T_1" } } } })
+      ? json({ data: { addPullRequestReviewThread: { thread: { comments: { nodes: [{ databaseId: 502 }] } } } } })
       : json({ id: 99, node_id: "PRR_99" });
     const apply = await queueAction(id.toString(), FILE_REVIEW);
 
@@ -379,6 +385,11 @@ describe("UserAccount with an expiring grant", () => {
     expect(thread).toMatchObject({
       variables: { review: "PRR_99", path: "b.ts", body: "whole file" },
     });
+    // A file-level thread, added to this pending review.
+    const query = (thread as { query: string }).query.replace(/\s+/g, " ");
+    expect(query).toContain("addPullRequestReviewThread(input: {");
+    expect(query).toContain("pullRequestReviewId: $review");
+    expect(query).toContain("subjectType: FILE");
     expect(submitted).toEqual({ event: "REQUEST_CHANGES", body: "Summary" });
   });
 
@@ -396,6 +407,98 @@ describe("UserAccount with an expiring grant", () => {
       "POST /repositories/1/pulls/7/reviews",
       "POST /graphql",
       "DELETE /repositories/1/pulls/7/reviews/99",
+    ]);
+  });
+
+  it("clears a pending review an earlier attempt could not delete, then applies the review", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    let attempt = 1;
+    const reviewReads: string[] = [];
+    github.respondApi = (_token, path) => {
+      if (path.includes("/reviews/")) reviewReads.push(path);
+      if (path === "/repositories/1/pulls/7/reviews/99") return json({ id: 99, state: "PENDING" });
+      return json(path.endsWith("/comments") ? [] : { id: 1 });
+    };
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return attempt === 1
+          ? json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Something went wrong" }] })
+          : json({ data: { addPullRequestReviewThread: { thread: { comments: { nodes: [{ databaseId: 502 }] } } } } });
+      }
+      if (write.startsWith("DELETE ")) {
+        return attempt === 1 ? json({ message: "Server Error" }, 500) : new Response(null, { status: 204 });
+      }
+      return attempt === 1 ? json({ id: 99, node_id: "PRR_99" }) : json({ id: 100, node_id: "PRR_100" });
+    };
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).toHaveProperty("error");
+    attempt = 2;
+    github.writes.length = 0;
+    expect(await apply()).not.toHaveProperty("error");
+    expect(reviewReads[0]).toBe("/repositories/1/pulls/7/reviews/99");
+    expect(github.writes).toEqual([
+      "DELETE /repositories/1/pulls/7/reviews/99",
+      "POST /repositories/1/pulls/7/reviews",
+      "POST /graphql",
+      "POST /repositories/1/pulls/7/reviews/100/events",
+    ]);
+  });
+
+  it("records a review whose submit landed but whose reply was lost as applied, posting nothing more", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    let submitted = false;
+    github.respondApi = (_token, path) => {
+      if (path === "/repositories/1/pulls/7/reviews/99") {
+        return json({ id: 99, state: submitted ? "CHANGES_REQUESTED" : "PENDING" });
+      }
+      return json(path.endsWith("/comments") ? [] : { id: 1 });
+    };
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return json({ data: { addPullRequestReviewThread: { thread: { comments: { nodes: [{ databaseId: 502 }] } } } } });
+      }
+      if (write.endsWith("/events")) {
+        submitted = true;
+        return json({ message: "Server Error" }, 500);
+      }
+      // Submitted, the review is no longer pending, so GitHub refuses to delete it.
+      if (write.startsWith("DELETE ")) return json({ message: "Unprocessable Entity" }, 422);
+      return json({ id: 99, node_id: "PRR_99" });
+    };
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).toHaveProperty("error");
+    github.writes.length = 0;
+    expect(await apply()).not.toHaveProperty("error");
+    expect(github.writes).toEqual([]);
+  });
+
+  it("applies a reply queued to a review's comment once the review has applied", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = (_token, path) => {
+      if (path === "/repositories/1/pulls/7/reviews/99/comments") {
+        return json([{ id: 501, path: "a.ts", subject_type: "line" }]);
+      }
+      if (path === "/repositories/1/pulls/comments/501") return json({ id: 501 });
+      return json({ id: 1 });
+    };
+    github.respondWrite = () => json({ id: 99 });
+    const facet = `apply-${++connections}`;
+    const applyReview = await queueAction(id.toString(), REVIEW, facet);
+    const applyReply = await queueAction(id.toString(), {
+      type: "replyToDiffComment", approvalId: 2, submittedAt: 0, owner: "octo", repo: "repo",
+      pullId: "7", commentId: "~c1", bodyMarkdown: "Fixed", provisionalCommentId: "~c2",
+    }, facet);
+
+    expect(await applyReview()).not.toHaveProperty("error");
+    expect(await applyReply()).not.toHaveProperty("error");
+    expect(github.writes).toEqual([
+      "POST /repositories/1/pulls/7/reviews",
+      "POST /repositories/1/pulls/7/comments/501/replies",
     ]);
   });
 

@@ -1320,21 +1320,55 @@ export class GitHubApi {
   /**
    * Adds a file-level comment thread to a pending review. Only GraphQL can: REST's create-review
    * `comments` take no `subject_type`, and its standalone review comment joins no review.
+   * @returns The REST id of the thread's comment.
    */
-  async addPendingReviewFileThread(reviewNodeId: string, path: string, body: string): Promise<void> {
-    const { data, errors } = await this.graphql<{ addPullRequestReviewThread: { thread: { id: string } | null } | null }>(
+  async addPendingReviewFileThread(reviewNodeId: string, path: string, body: string): Promise<number> {
+    const { data, errors } = await this.graphql<{
+      addPullRequestReviewThread: {
+        thread: { comments: { nodes: ({ databaseId: number | null } | null)[] } } | null;
+      } | null;
+    }>(
       `mutation($review: ID!, $path: String!, $body: String!) {
         addPullRequestReviewThread(input: {
           pullRequestReviewId: $review, path: $path, body: $body, subjectType: FILE
-        }) { thread { id } }
+        }) { thread { comments(first: 1) { nodes { databaseId } } } }
       }`,
       { review: reviewNodeId, path, body },
     );
-    if (!data.addPullRequestReviewThread?.thread) {
+    const commentId = data.addPullRequestReviewThread?.thread?.comments.nodes[0]?.databaseId;
+    if (typeof commentId !== "number") {
       throw new GitHubApiError(422,
-        `GitHub did not add the comment on ${path}: ${errors.map(error => error.message).join("; ") || "no thread"}`,
+        `GitHub refused a file-level review comment: ${errors.map(error => error.message).join("; ") || "no thread"}`,
         errors);
     }
+    return commentId;
+  }
+
+  async getPullRequestReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+  ): Promise<GitHubPullRequestReviewResponse> {
+    return (await this.#request<GitHubPullRequestReviewResponse>(
+      "GET",
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews/${reviewId}`,
+    )).data;
+  }
+
+  async listCommentsForReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+    page: number,
+    perPage: number,
+  ): Promise<GitHubPullRequestReviewCommentResponse[]> {
+    return (await this.#request<GitHubPullRequestReviewCommentResponse[]>(
+      "GET",
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews/${reviewId}/comments`,
+      { query: { page, per_page: perPage } },
+    )).data;
   }
 
   async submitPullRequestReview(
