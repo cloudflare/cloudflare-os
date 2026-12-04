@@ -219,7 +219,7 @@ function connections(removeFailure?: Error) {
   const removed: number[] = []
   // The fake stands in for the RpcPromise of a GatekeeperClient, of which it has what is called.
   const getGatekeeperById = ((id: number) => ({
-    listChatsUsing: async () => [{ id: 1, title: 'Quarterly review' }],
+    listChatsUsing: async () => [{ id: 1, title: 'Quarterly review', cutoff: { sequence: 4, timestamp: new Date(0) } }],
     remove: async () => {
       if (removeFailure) throw removeFailure
       removed.push(id)

@@ -11,7 +11,7 @@ import { cdp, page, userEvent } from 'vitest/browser'
 import { TooltipProvider, Toasty } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import type {
-  AiChatAuthorInfo, AiChatMetadata, AuthenticatedApi, CollaboratorInfo, ObserverBindingNeed, Overseer,
+  AiChatAuthorInfo, AuthenticatedApi, CollaboratorInfo, ConnectionChatRollback, ObserverBindingNeed, Overseer,
   ShareLinkInfo,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
@@ -70,18 +70,21 @@ afterEach(async () => {
   }
 })
 
-type ChatUsing = Pick<AiChatMetadata, 'id' | 'title'>
-const chat = (id: number, title: string): ChatUsing => ({ id, title })
+type ChatUsing = ConnectionChatRollback
+const chat = (id: number, title: string): ChatUsing =>
+  ({ id, title, cutoff: { sequence: id * 10, timestamp: new Date(2026, 0, 1) } })
 
 const renderModal = (
   link = FROZEN_LINK, initiallyOpen = true, metadata = {}, requirements: ObserverBindingNeed[] = [],
   {
     target = { kind: 'workspace' }, snapshot, remove = async () => {}, listChatsUsing = async () => [],
+    deleteChat = async () => {},
   }: {
     target?: ShareTarget
     snapshot?: object
-    remove?: (deleteChats?: number[]) => Promise<void>
+    remove?: (rollBack?: { chatId: number; sequence: number }[]) => Promise<void>
     listChatsUsing?: () => Promise<ChatUsing[]>
+    deleteChat?: (chatId: number) => Promise<void>
   } = {},
 ) => {
   const overseer = {
@@ -94,9 +97,10 @@ const renderModal = (
       { [Symbol.dispose]: () => {} }),
     getGatekeeperById: () => ({
       listChatsUsing,
-      remove: (deleteChats: number[]) => remove(deleteChats),
+      remove: (rollBack: { chatId: number; sequence: number }[]) => remove(rollBack),
       [Symbol.dispose]() {},
     }),
+    deleteChat,
   } as unknown as RpcStub<Overseer>
   const Harness = () => {
     const [open, setOpen] = useState(initiallyOpen)
@@ -256,8 +260,8 @@ it('requires confirmation again after the list of chats changes', async () => {
   let refused = false
   renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
     listChatsUsing: async () => chats,
-    remove: async (deleteChats = []) => {
-      if (deleteChats.length !== chats.length) {
+    remove: async (rollBack = []) => {
+      if (rollBack.length !== chats.length) {
         refused = true
         throw new Error('The chats using this connection changed.')
       }
@@ -265,32 +269,58 @@ it('requires confirmation again after the list of chats changes', async () => {
   })
   await openResources()
   await pressDelete('Q3 planning')
-  await expect.element(confirmDialog('Q3 planning').getByRole('list', { name: /also delete these chats/ }))
-    .toHaveTextContent('Quarterly review')
+  await expect.element(confirmDialog('Q3 planning').getByText(/Quarterly review — from/)).toBeVisible()
   chats = [...chats, chat(11, 'New research')]
   await userEvent.click(confirmButton('Q3 planning'))
   await expect.element(page.getByText('The chats using this connection changed.')).toBeVisible()
   await expect.element(confirmDialog('Q3 planning').getByText('New research')).toBeVisible()
   expect(refused).toBe(true)
   await userEvent.click(confirmButton('Q3 planning'))
-  await expect.element(page.getByText('Connection and listed chats deleted.')).toBeVisible()
+  await expect.element(page.getByText('Connection deleted and listed chats rolled back.')).toBeVisible()
 })
 
-it('keeps the connection and refreshes the confirmation when a chat deletion fails', async () => {
+it('keeps the connection and refreshes the confirmation when a chat rollback fails', async () => {
   let chats = [chat(10, 'Quarterly review'), chat(11, 'New research')]
   renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
     listChatsUsing: async () => chats,
     remove: async () => {
       chats = chats.slice(1)
-      throw new Error('Connection kept because one chat could not be deleted.')
+      throw new Error('Connection kept because one chat could not be fully rolled back.')
     },
   })
   await openResources()
   await pressDelete('Q3 planning')
   await userEvent.click(confirmButton('Q3 planning'))
-  await expect.element(page.getByText('Connection kept because one chat could not be deleted.')).toBeVisible()
+  await expect.element(page.getByText('Connection kept because one chat could not be fully rolled back.')).toBeVisible()
   await expect.element(confirmDialog('Q3 planning').getByText('New research')).toBeVisible()
   await expect.element(confirmDialog('Q3 planning').getByText('Quarterly review')).not.toBeInTheDocument()
+  await expect.element(confirmButton('Q3 planning')).toBeEnabled()
+})
+
+it('offers to delete a chat that can’t be rolled back, which is what keeps the connection', async () => {
+  let chats: ChatUsing[] = [chat(10, 'Quarterly review'), { id: 11, title: 'Imported chat' }]
+  const deleted: number[] = []
+  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
+    listChatsUsing: async () => chats,
+    deleteChat: async chatId => {
+      deleted.push(chatId)
+      chats = chats.filter(({ id }) => id !== chatId)
+    },
+  })
+  await openResources()
+  ;(page.getByRole('button', { name: 'Delete Q3 planning from workspace' }).element() as HTMLElement).focus()
+  await userEvent.keyboard('{Enter}')
+  const dialogue = confirmDialog('Q3 planning')
+  await expect.element(dialogue.getByText(/Imported chat/)).toBeVisible()
+  await expect.element(dialogue.getByText(/Quarterly review — from/)).toBeVisible()
+  await expect.element(confirmButton('Q3 planning')).toBeDisabled()
+
+  // One click only arms the button.
+  await userEvent.click(dialogue.getByRole('button', { name: 'Delete chat' }))
+  expect(deleted).toEqual([])
+  await userEvent.click(dialogue.getByRole('button', { name: 'Confirm delete' }))
+  await expect.element(dialogue.getByText(/Imported chat/)).not.toBeInTheDocument()
+  expect(deleted).toEqual([11])
   await expect.element(confirmButton('Q3 planning')).toBeEnabled()
 })
 

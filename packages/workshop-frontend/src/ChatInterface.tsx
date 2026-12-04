@@ -3571,6 +3571,31 @@ function ChatInterface({
     emitEditPreviewEvent(chatId, { kind: "reset" });
   };
 
+  // Caches a chat's metadata, from the subscription or from the list loaded after subscribing,
+  // whichever brings it first. A changed `historyRevision` means the server removed messages from
+  // the chat (see AiChatMetadata.historyRevision), perhaps while this client was disconnected:
+  // catch-up replays what was added since, never what was removed. So the chat's whole cached
+  // history goes, what the code view builds from included, and loads again as opening the chat
+  // would. Touches only refs and state setters, like the subscriber that calls it.
+  const cacheChatMetadata = (chat: AiChatMetadata) => {
+    const previous = cacheRef.current.chats.get(chat.id);
+    cacheRef.current.chats.set(chat.id, chat);
+    if (previous === undefined ||
+        (previous.historyRevision ?? 0) === (chat.historyRevision ?? 0)) return;
+    const reload = cacheRef.current.messages.delete(chat.id);
+    cacheRef.current.compacted.delete(chat.id);
+    removeChatFromActionMessageIndex(chat.id);
+    provisionalRef.current.delete(chat.id);
+    answerKeysRef.current.delete(chat.id);
+    chatChangeRowsRef.current.delete(chat.id);
+    resetEditPreviews(chat.id);
+    if (reload) {
+      void refreshBoundaryRef.current(chat.id).then(reloaded => {
+        if (reloaded) bumpChangesVersion(chat.id);
+      });
+    }
+  };
+
   // Proper class implementation of AiChatSubscriber
   // This is necessary so the server receives a single stub for the object,
   // not separate stubs for each method
@@ -3630,7 +3655,7 @@ function ChatInterface({
         }
       }
 
-      cacheRef.current.chats.set(chat.id, chat);
+      cacheChatMetadata(chat);
       bumpChatListVersion();
       forceUpdate();
     }
@@ -3960,9 +3985,7 @@ function ChatInterface({
             syncSelectedModel(authenticatedApiRef.current),
           ]);
 
-          chats.forEach((chat) => {
-            cacheRef.current.chats.set(chat.id, chat);
-          });
+          chats.forEach(cacheChatMetadata);
           bumpChatListVersion();
           setChatListReady(true);
 
