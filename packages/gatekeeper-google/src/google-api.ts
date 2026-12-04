@@ -2006,6 +2006,21 @@ export function parseAddressHeader(value: string | undefined): EmailAddress[] {
 }
 
 /**
+ * Whether `address` reaches the Gmail mailbox `mailbox`: Gmail delivers user+tag@domain to
+ * user@domain, and ignores the dots in a gmail.com address. Only the mailbox's own address is
+ * matched so; another domain's delivery rules are its own.
+ */
+export function reachesMailbox(address: string, mailbox: string): boolean {
+  const canonical = (value: string) => {
+    const [local = "", domain = ""] = value.toLowerCase().split(/@(?=[^@]*$)/);
+    const untagged = local.replace(/\+.*$/, "");
+    return `${domain === "gmail.com" || domain === "googlemail.com"
+      ? untagged.replaceAll(".", "") : untagged}@${domain === "googlemail.com" ? "gmail.com" : domain}`;
+  };
+  return canonical(address) === canonical(mailbox);
+}
+
+/**
  * Whether a message is this mailbox's own Sent copy: labelled SENT and never delivered to `mailbox`.
  * Gmail also labels SENT the mail a teammate sends from an alias the two share, and that copy names
  * this mailbox in a Delivered-To, as received mail does; a Delivered-To naming another address is
@@ -2023,11 +2038,7 @@ export function sentByMailbox(
     } catch {
       continue;
     }
-    // Gmail delivers user+tag@domain to user@domain's inbox.
-    const own = mailbox.toLowerCase();
-    if (addresses.some(address => address.address.toLowerCase().replace(/\+[^@]*@/, "@") === own)) {
-      return false;
-    }
+    if (addresses.some(address => reachesMailbox(address.address, mailbox))) return false;
   }
   return true;
 }

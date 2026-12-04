@@ -1,4 +1,4 @@
-import {emailRecipientToAddress, formatEmailAddress, parseAddressHeader} from "./google-api";
+import {emailRecipientToAddress, formatEmailAddress, parseAddressHeader, reachesMailbox} from "./google-api";
 
 /** An address Gmail's compose menu offers to send from: the primary address or a verified alias. */
 export type GmailSendAs = {
@@ -69,10 +69,11 @@ export function chooseSender(
   }
   const sent = options.sentFrom !== undefined ? byAddress.get(options.sentFrom.toLowerCase()) : undefined;
   if (sent) return senderFor(sent, sendAs);
+  const primary = sendAs.find(candidate => candidate.isPrimary);
   for (const address of options.addressedTo ?? []) {
-    // Gmail delivers user+tag@domain to user@domain, so a tag names the same address here.
+    // The primary is also reached by its Gmail variants; any other alias only exactly.
     const entry = byAddress.get(address.toLowerCase()) ??
-      byAddress.get(address.toLowerCase().replace(/\+[^@]*@/, "@"));
+      (primary && reachesMailbox(address, primary.address) ? primary : undefined);
     if (entry?.treatAsAlias) return senderFor(entry, sendAs);
   }
   const entry = sendAs.find(candidate => candidate.isDefault) ??

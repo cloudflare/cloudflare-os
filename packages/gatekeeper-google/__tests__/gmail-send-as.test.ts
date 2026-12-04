@@ -102,8 +102,17 @@ describe("chooseSender", () => {
     expect(chooseSender(SEND_AS.slice(0, 2)).replyTo).toEqual([]);
   });
 
-  it("infers the sender from a plus-addressed recipient, but takes only an exact from", () => {
+  it("infers the sender from the primary's Gmail variants only, and takes only an exact from", () => {
     expect(chooseSender(SEND_AS, {addressedTo: ["me+support@example.com"]}).from).toBe("me@example.com");
+    // Another domain's plus-addressing is its own: the alias is not inferred from a tagged variant.
+    expect(chooseSender(SEND_AS, {addressedTo: ["team+reports@example.com", "me@example.com"]}).from)
+      .toBe("me@example.com");
+    const gmail: GmailSendAs[] = [
+      {address: "jane.doe@gmail.com", isPrimary: true, isDefault: false, treatAsAlias: true},
+      {address: "support@partner.example", isPrimary: false, isDefault: true, treatAsAlias: true},
+    ];
+    expect(chooseSender(gmail, {addressedTo: ["JaneDoe+x@googlemail.com", "support@partner.example"]}).from)
+      .toBe("jane.doe@gmail.com");
     expect(() => chooseSender(SEND_AS, {requested: "me+support@example.com"}))
       .toThrow(/not an address this Gmail mailbox can send mail as/);
   });
