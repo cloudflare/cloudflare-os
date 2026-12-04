@@ -8320,3 +8320,196 @@ describe("Gmail draft dependency reconciliation", () => {
     expect(await values.get(`gmail:draft:${providerId}`)).toMatchObject({status: "deleted"});
   });
 });
+
+describe("Gmail Send mail as addresses", () => {
+  const PRIMARY = {sendAsEmail: "me@example.com", isPrimary: true, isDefault: false};
+  const TEAM = {
+    sendAsEmail: "team@example.com", displayName: "Team", replyToAddress: "help@example.com",
+    verificationStatus: "accepted", isPrimary: false, isDefault: false,
+  };
+  const DEFAULT = {
+    sendAsEmail: "default@example.com", verificationStatus: "accepted", isPrimary: false, isDefault: true,
+  };
+  const PENDING = {sendAsEmail: "pending@example.com", verificationStatus: "pending", isPrimary: false, isDefault: false};
+
+  // A mailbox with the given Send mail as list, a source message `abc123` addressed as `sourceTo`,
+  // and Gmail's send, draft and label routes, recording what each write carries.
+  function sendAsHarness(options: {
+    sendAs: () => unknown[];
+    sourceTo?: string;
+    labelName?: string;
+  }) {
+    const sent: string[] = [];
+    let draftRaw: string | undefined;
+    let draftMessageId = "provider-message";
+    const harness = actionHarness(async (url, init) => {
+      if (url.pathname === "/gmail/v1/users/me/messages/abc123" && !init.method) {
+        return json({
+          id: "abc123", threadId: "def456", internalDate: "1", sizeEstimate: 100, labelIds: ["INBOX"],
+          payload: {headers: [
+            {name: "From", value: "customer@example.com"},
+            {name: "To", value: options.sourceTo ?? "me@example.com"},
+            {name: "Subject", value: "Question"},
+            {name: "Message-ID", value: "<question@example.com>"},
+          ]},
+        });
+      }
+      if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) {
+        return json({messages: [{id: "abc123", threadId: "def456"}]});
+      }
+      if (url.pathname === "/gmail/v1/users/me/threads/def456" && !init.method) {
+        return json(threadMinimal("def456", ["abc123"]));
+      }
+      if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
+        return json({labels: [{id: "Label_9", name: "Important", type: "user"}]});
+      }
+      if (url.pathname === "/gmail/v1/users/me/messages/send" && init.method === "POST") {
+        sent.push((JSON.parse(String(init.body)) as {raw: string}).raw);
+        return json({id: `sent${sent.length}`, threadId: "sent-thread"});
+      }
+      if (url.pathname === "/gmail/v1/users/me/drafts" && init.method === "POST") {
+        draftRaw = (JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw;
+        return json({id: "provider-draft", message: {id: draftMessageId}});
+      }
+      if (url.pathname === "/gmail/v1/users/me/drafts/provider-draft" && !init.method) {
+        return json({id: "provider-draft", message: {
+          id: draftMessageId, threadId: "draft-thread", internalDate: "1", raw: draftRaw,
+        }});
+      }
+      if (url.pathname === "/gmail/v1/users/me/drafts/provider-draft" && init.method === "PUT") {
+        draftRaw = (JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw;
+        draftMessageId = "provider-message-2";
+        return json({id: "provider-draft", message: {id: draftMessageId}});
+      }
+      if (url.pathname === "/gmail/v1/users/me/drafts/send" && init.method === "POST") {
+        sent.push((JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw);
+        return json({id: `sent${sent.length}`, threadId: "sent-thread"});
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }, {
+      sendAs: options.sendAs,
+      ...(options.labelName !== undefined ? {labelName: options.labelName} : {}),
+    });
+    return {...harness, sent, draftRaw: () => draftRaw};
+  }
+
+  it("sends from a requested alias with its display name and Reply-To, and says so to the approver", async () => {
+    const {gatekeeper, sent} = sendAsHarness({sendAs: () => [PRIMARY, TEAM]});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+
+    await session.send(["to@example.com"], "Subject", "Body", {from: "Team@Example.com"});
+
+    const {submissions} = await queue.read!();
+    expect(fieldOf(submissions[0].description, "From")).toMatchObject({value: "\"Team\" <team@example.com>"});
+    expect(JSON.stringify(submissions[0].description))
+      .toContain("Sent as team@example.com, a Send mail as address of me@example.com.");
+    await gatekeeper.applyAction(1);
+    const parsed = await parseMimeMessage(sent[0]);
+    expect(parsed.from).toEqual({address: "team@example.com", name: "Team"});
+    expect(parsed.replyTo).toEqual([{address: "help@example.com", name: ""}]);
+  });
+
+  it("refuses an unverified or unknown from at submit, queueing nothing", async () => {
+    const {gatekeeper} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, PENDING]});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+
+    for (const from of ["pending@example.com", "stranger@example.com"]) {
+      await expect(session.send(["to@example.com"], "Subject", "Body", {from})).rejects.toThrow(
+        `${from} is not an address this Gmail mailbox can send mail as. Use one of the addresses ` +
+        "listSendAsAddresses() returns: me@example.com, team@example.com.");
+    }
+    await expect(session.createDraft({to: ["to@example.com"], from: "pending@example.com"}))
+      .rejects.toThrow(/not an address this Gmail mailbox can send mail as/);
+    expect((await queue.read!()).submissions).toEqual([]);
+  });
+
+  it("refuses to apply a send whose alias Gmail stopped offering, sending nothing", async () => {
+    let sendAs = [PRIMARY, TEAM];
+    const {gatekeeper, sent, values} = sendAsHarness({sendAs: () => sendAs});
+    const session = await gatekeeper.startSession(approvalQueue());
+    await session.send(["to@example.com"], "Subject", "Body", {from: "team@example.com"});
+
+    sendAs = [PRIMARY];
+    await expect(gatekeeper.applyAction(1)).rejects.toThrow(
+      "This message is from team@example.com, which Gmail no longer lists as an address this " +
+      "mailbox can send mail as, so it was not sent.");
+    expect(sent).toEqual([]);
+    expect(await values.has("gmail:applying:1")).toBe(false);
+
+    sendAs = [PRIMARY, TEAM];
+    await gatekeeper.applyAction(1);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("refuses to send a draft whose alias Gmail stopped offering", async () => {
+    let sendAs = [PRIMARY, TEAM];
+    const {gatekeeper, sent} = sendAsHarness({sendAs: () => sendAs});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body", from: "team@example.com"});
+    await gatekeeper.applyAction(1);
+    await draft.send();
+
+    sendAs = [PRIMARY];
+    await expect(gatekeeper.applyAction(2)).rejects.toThrow(/from team@example\.com, which Gmail no longer lists/);
+    expect(sent).toEqual([]);
+  });
+
+  it("sends new mail with no from from Gmail's default address", async () => {
+    const {gatekeeper, sent} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    await session.send(["to@example.com"], "Subject", "Body");
+    await gatekeeper.applyAction(1);
+    expect((await parseMimeMessage(sent[0])).from).toEqual({address: "default@example.com", name: ""});
+  });
+
+  it.each([
+    ["the alias it was sent to", "Team <team@example.com>", {address: "team@example.com", name: "Team"}],
+    ["the primary address it was sent to", "me@example.com", {address: "me@example.com", name: ""}],
+    ["Gmail's default for mail that reached none of its addresses", "list@example.com",
+      {address: "default@example.com", name: ""}],
+  ])("replies from %s", async (_case, sourceTo, from) => {
+    const {gatekeeper, sent} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT], sourceTo});
+    const session = await gatekeeper.startSession(approvalQueue());
+    await (await session.getMessage("abc123")).reply("Answer");
+    await gatekeeper.applyAction(1);
+    const parsed = await parseMimeMessage(sent[0]);
+    expect(parsed.from).toEqual(from);
+    expect(parsed.to).toEqual([{address: "customer@example.com", name: ""}]);
+  });
+
+  it("creates and patches a draft's sender, reports it, and sends the draft from it", async () => {
+    const {gatekeeper, sent, draftRaw} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, DEFAULT]});
+    const session = await gatekeeper.startSession(approvalQueue());
+    const draft = await session.createDraft({to: ["to@example.com"], subject: "Draft", text: "Body", from: "team@example.com"});
+    await expect(draft.getMetadata()).resolves.toMatchObject({from: {address: "team@example.com", name: "Team"}});
+    await gatekeeper.applyAction(1);
+    expect((await parseMimeMessage(draftRaw()!)).replyTo).toEqual([{address: "help@example.com", name: ""}]);
+
+    await draft.update({from: "default@example.com"});
+    await expect(draft.getMetadata()).resolves.toMatchObject({from: {address: "default@example.com"}});
+    await gatekeeper.applyAction(2);
+    const patched = await parseMimeMessage(draftRaw()!);
+    expect(patched.from).toEqual({address: "default@example.com", name: ""});
+    // The Reply-To came from the old alias's settings, so it goes with it.
+    expect(patched.replyTo ?? []).toEqual([]);
+
+    await draft.send();
+    await gatekeeper.applyAction(3);
+    expect((await parseMimeMessage(sent[0])).from).toEqual({address: "default@example.com", name: ""});
+  });
+
+  it("lists the usable addresses on a label-scoped binding, as an observation", async () => {
+    const {gatekeeper} = sendAsHarness({sendAs: () => [PRIMARY, TEAM, PENDING], labelName: "Important"});
+    const queue = approvalQueue();
+    const session = await gatekeeper.startSession(queue);
+    await expect(session.listSendAsAddresses()).resolves.toEqual([
+      {address: "me@example.com", isPrimary: true, isDefault: false},
+      {address: "team@example.com", displayName: "Team", isPrimary: false, isDefault: false},
+    ]);
+    expect((await queue.read!()).observations).toEqual(expect.arrayContaining([
+      expect.objectContaining({title: "List Gmail Send mail as addresses"}),
+    ]));
+  });
+});

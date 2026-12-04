@@ -1378,6 +1378,20 @@ function draftSenderPatch(
   return {from: sender.from, replyTo: keepsReplyTo ? state.replyTo : sender.replyTo};
 }
 
+// Gmail sends mail whose From it no longer offers from the primary address instead, quietly. That
+// is not what was approved, so a send refuses it first.
+async function assertSenderUsable(api: GmailApi, from: string, mailbox: string): Promise<void> {
+  const address = senderAddress(from);
+  if (address?.toLowerCase() === mailbox.toLowerCase()) return;
+  if (address !== undefined &&
+      (await api.listSendAs()).some(entry => entry.address.toLowerCase() === address.toLowerCase())) {
+    return;
+  }
+  throw new Error(
+    `This message is from ${address ?? from}, which Gmail no longer lists as an address this ` +
+    "mailbox can send mail as, so it was not sent. Check Gmail's Settings > Accounts > Send mail as.");
+}
+
 // Every header the message is written with, its thread placement, and both bodies, exactly as
 // they will be sent. The identifiers are shown too: a reply's In-Reply-To and References name the
 // message it answers, and every recipient receives them.
@@ -5662,6 +5676,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
           return;
         }
         const message = await buildPendingOutbound(api, store, action);
+        await assertSenderUsable(api, message.from, selfEmail);
         store.setSendFingerprint(
           actionId, action.spec.messageId,
           await sentMessageFingerprint(message.raw, action.threadId));
@@ -5943,6 +5958,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         }
         const approved = await buildPendingOutbound(
           api, store, action, {draft: {message: current.message, parsed}});
+        await assertSenderUsable(api, approved.from, selfEmail);
         if (action.messageId) {
           store.setSendFingerprint(
             actionId, action.messageId,
