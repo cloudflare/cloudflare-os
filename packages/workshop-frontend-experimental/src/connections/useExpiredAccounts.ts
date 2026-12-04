@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ConnectFlowStart } from '@gadgets/workshop-shared/api'
 import type { AccountsSnapshot } from './useConnections'
 
 export type ExpiredAccount = {
@@ -65,3 +66,27 @@ export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
 
   return { expired, liveExpired, dismissLiveExpired }
 }
+
+/**
+ * Runs the direct reconnect flow for an expired connection and catches BOTH RPC rejections and
+ * synchronous popup-opening errors (e.g. browser popup blockers), reporting them through
+ * `onError` instead of leaving an unhandled rejection.
+ */
+export const runExpiredReconnect = (opts: {
+  id: number
+  name: string
+  reconnectAccount: (id: number) => Promise<ConnectFlowStart>
+  openWindow: (flow: ConnectFlowStart) => unknown
+  onSuccess: (id: number) => void
+  onError: (id: number, message: string) => void
+}): Promise<void> =>
+  Promise.resolve()
+    .then(() => opts.reconnectAccount(opts.id))
+    .then((flow) => {
+      opts.openWindow(flow)
+      opts.onSuccess(opts.id)
+    })
+    .catch((error: unknown) => {
+      const detail = error instanceof Error ? error.message : String(error)
+      opts.onError(opts.id, `Couldn’t reconnect ${opts.name}: ${detail}`)
+    })

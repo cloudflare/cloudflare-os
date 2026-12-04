@@ -2,10 +2,11 @@
 /* eslint-disable react/react-in-jsx-scope */
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ConnectFlowStart } from '@gadgets/workshop-shared/api'
 import type { ConnectedAccount } from './connectionList'
 import type { AccountsSnapshot } from './useConnections'
-import { useExpiredAccounts } from './useExpiredAccounts'
+import { runExpiredReconnect, useExpiredAccounts } from './useExpiredAccounts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -124,5 +125,42 @@ describe('useExpiredAccounts', () => {
     })
     expect(latest.expired.map((a) => a.id)).toEqual([3])
     expect(latest.liveExpired).toBeUndefined()
+  })
+})
+
+describe('runExpiredReconnect', () => {
+  const flow: ConnectFlowStart = { url: 'https://workshop.example/reconnect/2', nonce: 'a'.repeat(64) }
+
+  it('surfaces popup-blocker throws after reconnectAccount succeeds and allows retry', async () => {
+    const reconnectAccount = vi.fn<(id: number) => Promise<ConnectFlowStart>>(async () => flow)
+    const openWindow = vi.fn<(start: ConnectFlowStart) => void>()
+    const onSuccess = vi.fn<(id: number) => void>()
+    const onError = vi.fn<(id: number, message: string) => void>()
+
+    // 1. RPC succeeds, but openConnectWindow() throws synchronously (e.g. popup blocked).
+    openWindow.mockImplementationOnce(() => {
+      throw new Error('Popup blocked by browser')
+    })
+    await runExpiredReconnect({ id: 2, name: 'Google', reconnectAccount, openWindow, onSuccess, onError })
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledExactlyOnceWith(2, 'Couldn’t reconnect Google: Popup blocked by browser')
+
+    // 2. Retry succeeds -> onSuccess dismisses the notice.
+    await runExpiredReconnect({ id: 2, name: 'Google', reconnectAccount, openWindow, onSuccess, onError })
+    expect(onSuccess).toHaveBeenCalledExactlyOnceWith(2)
+  })
+
+  it('surfaces reconnectAccount RPC failures without dismissing', async () => {
+    const reconnectAccount = vi.fn<(id: number) => Promise<ConnectFlowStart>>(async () => {
+      throw new Error('Network unavailable')
+    })
+    const openWindow = vi.fn<(start: ConnectFlowStart) => void>()
+    const onSuccess = vi.fn<(id: number) => void>()
+    const onError = vi.fn<(id: number, message: string) => void>()
+
+    await runExpiredReconnect({ id: 5, name: 'Slack', reconnectAccount, openWindow, onSuccess, onError })
+    expect(openWindow).not.toHaveBeenCalled()
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledExactlyOnceWith(5, 'Couldn’t reconnect Slack: Network unavailable')
   })
 })

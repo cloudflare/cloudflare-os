@@ -57,7 +57,7 @@ import { chatsPaused, joinedWorkspaces, workspaceTitle } from '@/workspaces/work
 import { ObserverAccessProvider, usePageAccessQuestion } from '@/connections/ObserverAccessProvider'
 import { openConnectWindow } from '@/connections/connectHandoff'
 import { sidebarConnections } from '@/connections/sidebarConnections'
-import { formatExpiredAccountNames, useExpiredAccounts } from '@/connections/useExpiredAccounts'
+import { formatExpiredAccountNames, runExpiredReconnect, useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
@@ -603,16 +603,14 @@ const AppFrame = () => {
             const id = liveExpired.id
             const name = liveExpired.vendorName
             setReconnectProblem(undefined)
-            void api.reconnectAccount(id).then(
-              (flow) => {
-                openConnectWindow(flow)
-                dismissLiveExpired(id)
-              },
-              (error: unknown) => {
-                const detail = error instanceof Error ? error.message : String(error)
-                setReconnectProblem({ id, message: `Couldn’t reconnect ${name}: ${detail}` })
-              },
-            )
+            void runExpiredReconnect({
+              id,
+              name,
+              reconnectAccount: (accountId) => api.reconnectAccount(accountId),
+              openWindow: openConnectWindow,
+              onSuccess: dismissLiveExpired,
+              onError: (accountId, message) => setReconnectProblem({ id: accountId, message }),
+            })
           },
         }
   const status = (
