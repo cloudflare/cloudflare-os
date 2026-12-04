@@ -9,6 +9,7 @@ import {
 import { Type } from "typebox";
 import type { AiChatAuthorInfo, AiChatMessage, AiChatMetadata } from "@gadgets/workshop-shared/api";
 import { runAgent, type AgentHooks } from "../src/agent.js";
+import { EARLIER_MESSAGES_BINDING_NAME } from "../src/agent-compaction.js";
 import { AgentTurnError, zeroUsage } from "../src/ai-invoke.js";
 import { getModel } from "../src/ai-models.js";
 import {
@@ -285,12 +286,15 @@ describe("Anthropic compaction in a chat", () => {
     await claudeTurn();
     expect(bodies).toHaveLength(1);
     expect(bodies[0]?.compaction).toBeDefined();
+    // Keeping the summarized messages as files changes nothing Anthropic is asked.
+    expect(JSON.stringify(bodies[0])).not.toContain(EARLIER_MESSAGES_BINDING_NAME);
     const summarized = JSON.stringify(bodies[0]?.messages);
     expect(summarized).toContain("Add tags.");
     expect(summarized).not.toContain("Added a Tag entity.");
     const checkpoint = impl.loadChatHistory(CHAT_ID).checkpoint;
     expect(checkpoint?.summary).toBe(BLOCK.content);
     expect(JSON.parse(checkpoint?.anthropicCompactionBlock ?? "null")).toStrictEqual(BLOCK);
+    expect(checkpoint?.earlierMessagesCommit).toBeDefined();
 
     post(impl, OWNER, "Now add search.");
     respond(...REPLY_EVENTS);
@@ -301,7 +305,8 @@ describe("Anthropic compaction in a chat", () => {
     expect(JSON.stringify(turn)).not.toContain("Add tags.");
     expect(JSON.stringify(turn)).not.toContain("prior_conversation");
 
-    // A model that can't read the block gets the summary text in its place.
+    // A model that can't read the block gets the summary text in its place, and with it the note
+    // that names the files.
     post(impl, OWNER, "And sorting?");
     const faux = createFauxCore({ models: [{ id: "faux-model" }] });
     faux.setResponses([fauxAssistantMessage(fauxText("Sorted."))]);
@@ -317,6 +322,53 @@ describe("Anthropic compaction in a chat", () => {
     const summary = contexts[0]?.messages.find(message => message.role === "user");
     expect(summary?.content).toContain("<prior_conversation");
     expect(summary?.content).toContain(BLOCK.content);
+    expect(summary?.content).toContain(EARLIER_MESSAGES_BINDING_NAME);
+  }));
+
+  // A compaction request Anthropic answers with no summary costs the chat its compaction, so a
+  // model it can compact for is sent what it was sent before the files existed.
+  it("asks Anthropic the same of a chat whose checkpoint names files as of one whose does not",
+      () => withImpl(async impl => {
+    const faux = createFauxCore({ models: [{ id: "faux-model" }] });
+    const FAUX: AiChatAuthorInfo = { type: "agent", id: "faux-model", name: "Faux" };
+    const requests: Record<string, unknown>[] = [];
+    for (const chatId of [1, 2]) {
+      impl.storage.chatMeta.put(
+          { id: chatId, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+      const say = (author: AiChatAuthorInfo, message: string) =>
+          impl.addChatMessages(chatId, author, [{ type: "message", message }]);
+      const compact = () => impl.addChatMessages(chatId, OWNER, [{
+        type: "slashCommand", request: { id: { builtin: true, commandId: "compact" }, args: "" },
+      }]);
+
+      // A model that writes its summary as text compacts first, so the checkpoint has no block.
+      // The second chat's names no files either, as no checkpoint did before they existed.
+      say(OWNER, "Plan a recipe app.");
+      say(FAUX, "Recipe, Ingredient and Step.");
+      compact();
+      const { commitEarlierMessages } = impl;
+      if (chatId === 2) impl.commitEarlierMessages = async () => undefined;
+      faux.setResponses([fauxAssistantMessage(fauxText("A recipe app was planned."))]);
+      await runAgent(impl, { model: faux.getModel(), stream: faux.stream }, chatId, FAUX,
+          new AbortController().signal, OWNER,
+          { provider: "cloudflare", model: "faux-model", apiToken: "" });
+      impl.commitEarlierMessages = commitEarlierMessages;
+      const checkpoint = impl.loadChatHistory(chatId).checkpoint;
+      expect(checkpoint?.anthropicCompactionBlock).toBeUndefined();
+      expect(checkpoint?.earlierMessagesCommit !== undefined).toBe(chatId === 1);
+
+      say(OWNER, "Add tags.");
+      say(AGENT, "Added a Tag entity.");
+      compact();
+      const { handle, bodies, respond } = claude();
+      respond(...SUMMARY_EVENTS);
+      await runAgent(impl, handle, chatId, AGENT, new AbortController().signal, OWNER,
+          { provider: "anthropic", model: "claude-sonnet-5-5", apiToken: "" });
+      expect(bodies).toHaveLength(1);
+      requests.push(bodies[0] ?? {});
+    }
+    expect(requests[0]?.compaction).toBeDefined();
+    expect(requests[0]).toStrictEqual(requests[1]);
   }));
 });
 

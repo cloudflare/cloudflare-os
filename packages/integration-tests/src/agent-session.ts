@@ -98,6 +98,8 @@ export type ProvisionalGadget = { client: RpcStub<GadgetClient>; chatId: number 
  */
 export interface WorkshopAgentSession extends AsyncDisposable {
   readonly username: string;
+  /** The id of the session's workspace, which the Workshop's log lines carry as `gadgetId`. */
+  readonly workspaceId: string;
   /** How many times the connection to the Workshop has dropped since the session opened. */
   readonly connectionDrops: number;
   runTurn(prompt: string, options?: AgentTurnOptions): Promise<AgentTurnResult>;
@@ -443,7 +445,7 @@ class WorkpieceSubscriber extends RpcTarget implements WorkpiecesSubscriber {
 class WorkshopAgentSessionImpl implements WorkshopAgentSession {
   readonly username: string;
   readonly #baseUrl: URL;
-  readonly #workspaceId: string;
+  readonly workspaceId: string;
   readonly #openedAt = new Date(Date.now() - 1_000);
   readonly #modelId: string;
   #publicApi: RpcStub<PublicApi>;
@@ -485,7 +487,7 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
   }) {
     this.username = options.username;
     this.#baseUrl = options.baseUrl;
-    this.#workspaceId = options.workspaceId;
+    this.workspaceId = options.workspaceId;
     this.#modelId = options.modelId;
     this.#publicApi = options.publicApi;
     this.#authenticatedApi = options.authenticatedApi;
@@ -538,7 +540,7 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
       try {
         await this.#beforeCancellationDeadline(async () => {
           const authenticated = await logIn(publicApi, this.username);
-          const workspace = await authenticated.openWorkspace(this.#workspaceId);
+          const workspace = await authenticated.openWorkspace(this.workspaceId);
           this.#authenticatedApi = authenticated;
           this.#workspace = workspace;
           this.#publicApi = publicApi;
@@ -712,7 +714,7 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
   async enableAmbientGatekeeper(vendorId: string): Promise<void> {
     await this.#ready();
     await this.#authenticatedApi.provisionAmbientAccount(vendorId);
-    (await this.#authenticatedApi.openWorkspace(this.#workspaceId))[Symbol.dispose]();
+    (await this.#authenticatedApi.openWorkspace(this.workspaceId))[Symbol.dispose]();
     await waitFor(`the workspace's ${vendorId} gatekeeper`, async () =>
       (await this.#workspace.listObserverRequirements("workspace"))
           .some(need => need.vendorId === vendorId) || null);
