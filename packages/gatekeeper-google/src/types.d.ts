@@ -638,10 +638,12 @@ export interface GmailMessage {
    * the complete recipient set calculated from the source message. For received mail,
    * reply uses Reply-To when present and otherwise From. For mail sent by the
    * connected mailbox, it uses the first original To recipient. Calculated
-   * lists remove the connected mailbox and its own "Send mail as" addresses, omit original
-   * BCC recipients, and remove duplicates. An address with Gmail's "Treat as an alias"
-   * unchecked belongs to someone else, such as a manager whose mail is delegated, and stays,
-   * as does a Reply-To naming one of the mailbox's aliases (a group that asks for replies).
+   * lists remove the connected mailbox, omit original BCC recipients, and remove duplicates.
+   * From received mail they also remove the mailbox's own "Send mail as" addresses among the To
+   * and Cc recipients; a Reply-To naming one (a group that asks for replies) stays, as does an
+   * address with Gmail's "Treat as an alias" unchecked, which belongs to someone else. A reply
+   * to mail this mailbox sent keeps every recipient it was addressed to, a group alias included;
+   * pass explicit recipients to leave one out.
    * It is sent from `options.from`; else, for mail this mailbox sent, from the address it
    * went out from; else from the first of the mailbox's own addresses this message was sent
    * to (To, then Cc, then Delivered-To); else from Gmail's default address. This follows Gmail's default
@@ -653,9 +655,9 @@ export interface GmailMessage {
 
   /**
    * Reply to the sender plus the original To and CC recipients. Supplying any
-   * recipient option replaces that complete calculated set. The connected
-   * mailbox, its own "Send mail as" addresses (not one with "Treat as an alias" unchecked)
-   * and duplicates are removed from calculated recipients. The sender is chosen as for {@link reply}. Returns an
+   * recipient option replaces that complete calculated set. The connected mailbox and
+   * duplicates are removed from calculated recipients, and its own "Send mail as" addresses
+   * are removed as {@link reply} describes. The sender is chosen as for {@link reply}. Returns an
    * identifier that can be passed to {@link GmailScopedSession.getMessage}.
    */
   replyAll(body: string, options?: GmailReplyOptions): Promise<GmailMessageId>;

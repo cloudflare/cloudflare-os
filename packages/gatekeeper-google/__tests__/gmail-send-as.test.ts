@@ -190,6 +190,19 @@ describe("outbound builders", () => {
       .toEqual(["team@example.com", "customer@example.com"]);
   });
 
+  it("answer a delivered copy still labelled SENT as received mail", async () => {
+    const teammateMail = buildEncodedEmail({
+      from: "team@example.com", replyTo: ["teammate@example.com"],
+      to: ["me@example.com", "customer@example.com"], cc: ["default@example.com"], bcc: [],
+      subject: "Handoff", text: "Source", messageId: "<handoff@example.com>", attachments: [],
+    });
+    const raw = btoa("Delivered-To: me@example.com\r\n" + atob(teammateMail.replaceAll("-", "+").replaceAll("_", "/")))
+      .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const message = {id: "m4", threadId: "t4", internalDate: "1", labelIds: ["SENT", "INBOX"], raw};
+    const reply = await api().buildReplyRaw(sender, message, "Reply", true);
+    expect({to: reply.to, cc: reply.cc}).toEqual({to: ["teammate@example.com"], cc: ["customer@example.com"]});
+  });
+
   it("leave the mailbox's own addresses out of a calculated reply-all, not someone else's identity", async () => {
     const reply = await api().buildReplyRaw(sender, sourceMessage, "Reply", true);
     expect({to: reply.to, cc: reply.cc})

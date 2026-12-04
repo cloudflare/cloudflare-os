@@ -18,7 +18,7 @@ import {
   gmailAttachmentInputToOutbound, normalizeGmailAttachmentInput,
   normalizeContentId, normalizeEmailRecipients, normalizeMessageIdHeader, normalizeReferencesHeader,
   normalizeTextBody, parseGmailDraft, parseGmailDraftAttachments, parseLegacyGmailDraft,
-  parseGmailMessageMetadata, parseMimeMessage, GmailThreadMetadataRaw,
+  parseGmailMessageMetadata, parseMimeMessage, GmailThreadMetadataRaw, sentByMailbox,
   shouldIncludeSpamTrash, summarizeGmailThread,
 } from "./google-api";
 import type {
@@ -1357,14 +1357,12 @@ async function resolveSender(ctx: GmailContext, requested: string | undefined): 
 
 // The sender of a reply to or forward of `source`: `requested`, or else the Send mail as address
 // the source reached this mailbox at, as Gmail's default reply setting chooses.
-// Mail this mailbox sent is answered from the address it went out from. A Sent copy that was also
-// delivered here (it has a Delivered-To), as when a teammate who shares an alias sends to this
-// mailbox, is answered as incoming mail, whatever labels it has since been given or lost.
+// Mail this mailbox sent is answered from the address it went out from; a copy delivered here is
+// answered as incoming mail (see sentByMailbox).
 async function sourceSender(
     ctx: GmailContext, source: GmailMessageFull, requested: string | undefined): Promise<GmailSender> {
   const headers = source.payload?.headers;
-  const delivered = headerAddresses(headers, ["delivered-to"]).length > 0;
-  const sentFrom = source.labelIds?.includes("SENT") && !delivered
+  const sentFrom = sentByMailbox(source.labelIds, (headers ?? []).map(header => header.name))
     ? headerAddresses(headers, ["from"])[0] : undefined;
   return chooseSender(await ctx.api.listSendAs(), {
     requested, ...(sentFrom !== undefined ? {sentFrom} : {}), addressedTo: headerAddresses(headers),

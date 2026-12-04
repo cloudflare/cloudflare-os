@@ -2006,6 +2006,18 @@ export function parseAddressHeader(value: string | undefined): EmailAddress[] {
 }
 
 /**
+ * Whether a message is this mailbox's own Sent copy: labelled SENT and never delivered here. Gmail
+ * also labels SENT the mail a teammate sends from an alias the two share, and that copy carries a
+ * Delivered-To, as received mail does.
+ */
+export function sentByMailbox(
+    labelIds: readonly string[] | undefined, headerNames: Iterable<string>): boolean {
+  if (!labelIds?.includes("SENT")) return false;
+  for (const name of headerNames) if (name.toLowerCase() === "delivered-to") return false;
+  return true;
+}
+
+/**
  * The entries of a users.settings.sendAs.list answer that Gmail's compose menu offers: the primary,
  * and aliases whose verification Gmail accepted. An entry Gmail returns malformed is left out, and
  * the primary is always present.
@@ -3251,7 +3263,8 @@ export class GmailApi {
         if (address.address) ownAddresses.add(address.address.toLowerCase());
       }
     }
-    const sentBySelf = originalMessage.labelIds?.includes('SENT') === true;
+    const sentBySelf = sentByMailbox(
+      originalMessage.labelIds, original.headers.map(header => header.originalKey));
     if (sentBySelf && originalFromAddr) ownAddresses.add(originalFromAddr.toLowerCase());
     // The mailbox's Send mail as addresses leave only the incidental To and Cc recipients of
     // incoming mail: a group that is one of them can set Reply-To to itself, and the recipients of
