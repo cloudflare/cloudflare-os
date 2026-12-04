@@ -332,20 +332,18 @@ export const Sidebar = ({
           {automationsButton}
           {appButtons}
           <span className="relative flex">
-            {(() => {
-              const railConnect = (
-                <Button
-                  icon={PuzzleIcon}
-                  aria-label={expiredConnections > 0 ? `Connections (${expiredConnections} ${expiredConnections === 1 ? 'connection needs' : 'connections need'} reconnection)` : 'Connections'}
-                  aria-current={connectionsPage?.current ? 'page' : undefined}
-                  onClick={connectionsPage?.onOpen}
-                  className="aria-[current=page]:bg-kumo-tint"
-                />
-              )
-              return expiredConnections > 0 && connectionsPage?.expiredTitle
-                ? <Tooltip content={connectionsPage.expiredTitle} side="right">{railConnect}</Tooltip>
-                : railConnect
-            })()}
+            <Tooltip
+              content={expiredConnections > 0 && connectionsPage?.expiredTitle ? connectionsPage.expiredTitle : 'Connections'}
+              side="right"
+            >
+              <Button
+                icon={PuzzleIcon}
+                aria-label={expiredConnections > 0 ? `Connections (${expiredConnections} ${expiredConnections === 1 ? 'connection needs' : 'connections need'} reconnection)` : 'Connections'}
+                aria-current={connectionsPage?.current ? 'page' : undefined}
+                onClick={connectionsPage?.onOpen}
+                className="aria-[current=page]:bg-kumo-tint"
+              />
+            </Tooltip>
             {expiredConnections > 0 && (
               <span
                 aria-hidden="true"

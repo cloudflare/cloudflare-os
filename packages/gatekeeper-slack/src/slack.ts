@@ -15,7 +15,7 @@ import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { createLogger } from "@gadgets/observability/logger";
 
-const logger = createLogger({ component: "gatekeeper-slack" });
+const logger = createLogger<{ vendorId: string }>({ component: "gatekeeper.slack", vendorId: "slack" });
 import {
   SlackApi, SlackApiError, SlackAccessToken, SlackConversationTypeFilter, SlackOAuthGrant,
   exchangeAuthCode, refreshAccessToken, revokeToken, isWorkspaceId, type SlackInstallation,

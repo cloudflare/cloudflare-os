@@ -3192,8 +3192,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // the credentials are live either way, and a record still showing as expired over a failed
     // describe() would send the user back through a reconnect that changes nothing.
     try {
-      record.description = await record.account.describe();
-      this.storage.connectedAccounts.put(record);
+      let description = await record.account.describe();
+      let current = this.storage.connectedAccounts.get(accountId);
+      if (current && current.vendorId === record.vendorId) {
+        current.description = description;
+        this.storage.connectedAccounts.put(current);
+      }
     } catch (err) {
       logger.warn("failed to refresh the description of a restored account", {
         event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,

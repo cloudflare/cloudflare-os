@@ -38,9 +38,7 @@ export const ConnectButton = ({ children, onConnect, current, expired = 0, expir
   )
   return (
     <span className="relative inline-flex">
-      {expired > 0 && expiredTitle
-        ? <Tooltip content={expiredTitle}>{button}</Tooltip>
-        : button}
+      <Tooltip content={expired > 0 && expiredTitle ? expiredTitle : 'Connect an app'}>{button}</Tooltip>
       {expired > 0 && (
         <span
           aria-hidden="true"

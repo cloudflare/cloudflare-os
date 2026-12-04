@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams, useRouter } from '@tanstack/react-router'
 import { asideItemFor, carriedOpen, formatAsideRef, itemPageId, keptVersion, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
 import { AsidePane, EmptyAsidePane } from '@/aside/AsidePane'
@@ -147,6 +147,7 @@ const AppFrame = () => {
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
   const { expired: expiredAccounts, liveExpired, dismissLiveExpired } = useExpiredAccounts(accountsSnapshot)
   const [reconnectProblem, setReconnectProblem] = useState<{ id: number; message: string }>()
+  const reconnectingIdsRef = useRef(new Set<number>())
   const gatekeeperApps = useGatekeeperApps()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
@@ -596,11 +597,13 @@ const AppFrame = () => {
         }
       : liveExpired && {
           status: 'expired',
-          name: liveExpired.vendorName,
+          name: liveExpired.accountName ? `${liveExpired.vendorName} (${liveExpired.accountName})` : liveExpired.vendorName,
           problem: reconnectProblem?.id === liveExpired.id ? reconnectProblem.message : undefined,
           onReconnect: () => {
             if (connection.blocked()) return
             const id = liveExpired.id
+            if (reconnectingIdsRef.current.has(id)) return
+            reconnectingIdsRef.current.add(id)
             const name = liveExpired.vendorName
             setReconnectProblem(undefined)
             void runExpiredReconnect({
@@ -610,6 +613,8 @@ const AppFrame = () => {
               openWindow: openConnectWindow,
               onSuccess: dismissLiveExpired,
               onError: (accountId, message) => setReconnectProblem({ id: accountId, message }),
+            }).finally(() => {
+              reconnectingIdsRef.current.delete(id)
             })
           },
         }
