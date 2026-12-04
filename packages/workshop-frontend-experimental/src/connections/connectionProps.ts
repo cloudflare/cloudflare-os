@@ -65,9 +65,7 @@ export const manageDialogProps = (connection: ListedAccount, actions: Connection
     account: whose(connection),
     resources: connection.resources.map(({ urlPattern, title, description, grantable }) => ({ id: urlPattern, title, description, choice: grantable, granted: !missing.includes(urlPattern) })),
     onAddAccess: (access) => actions.addAccess(connection, access),
-    onReconnect: (connection.vendor.supportsReconnect ?? !connection.vendor.autoProvisionsAccount)
-      ? () => actions.reconnect(connection)
-      : undefined,
+    onReconnect: connection.vendor.autoProvisionsAccount ? undefined : () => actions.reconnect(connection),
     onConnectAnother: connection.takesAnother ? () => actions.connect(connection) : undefined,
     onDisconnect: () => actions.disconnect(connection),
   }

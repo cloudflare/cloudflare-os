@@ -486,45 +486,6 @@ describe('reconnecting and expanding existing connections', () => {
     expect(disconnectBtn.disabled).toBe(true)
   })
 
-  it('hides Reconnect for user-connected gatekeepers with supportsReconnect: false (e.g. Email)', async () => {
-    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
-    const email = {
-      id: 'email',
-      description: { displayName: 'Email', url: 'https://email.example', supportsReconnect: false },
-      supportedResources: [],
-    }
-    const api = {
-      listAddableGatekeepers: async () => [],
-      listGatekeeperVendors: async () => [email],
-      subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
-        subscriber.add(
-          4,
-          { displayName: 'inbox@example.com', avatar: { url: '' } },
-          email.description,
-          [],
-          true,
-          email.id,
-        )
-        subscriber.ready()
-        return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
-      },
-      reconnectAccount: vi.fn<() => Promise<ConnectFlowStart>>(),
-    } as unknown as RpcStub<AuthenticatedApi>
-    state.api = api
-    container = document.body.appendChild(document.createElement('div'))
-    root = createRoot(container)
-    await act(async () => root!.render(<GatekeepersPage />))
-
-    const card = Array.from(document.body.querySelectorAll<HTMLElement>('[role="button"]'))
-      .find(el => el.textContent?.includes('inbox@example.com'))!
-    await act(async () => card.click())
-
-    const dialog = document.body.querySelector('[role="dialog"]')!
-    const reconnectBtn = Array.from(dialog.querySelectorAll('button'))
-      .find(b => b.textContent?.trim() === 'Reconnect')
-    expect(reconnectBtn).toBeUndefined()
-    expect(dialog.textContent).not.toContain('re-authorize')
-  })
 
   it('keeps a newer native reconnect busy and cancellable when it supersedes an earlier reconnect', async () => {
     await renderWithAccounts()

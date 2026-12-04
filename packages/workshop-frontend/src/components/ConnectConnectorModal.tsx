@@ -161,8 +161,7 @@ export default function ConnectConnectorModal({
     accountDescription?.uniqueName ??
     'Connected'
 
-  const canReconnect =
-    isManage && (vendorDescription.supportsReconnect ?? !autoProvisions) && Boolean(onReconnect)
+  const canReconnect = isManage && !autoProvisions && Boolean(onReconnect)
 
   const headerTitle = isManage
     ? vendorDescription.displayName
