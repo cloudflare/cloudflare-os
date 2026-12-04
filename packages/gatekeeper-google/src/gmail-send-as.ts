@@ -37,7 +37,8 @@ function senderFor(entry: GmailSendAs, sendAs: readonly GmailSendAs[]): GmailSen
 /**
  * The sender of an outbound message. `requested` is the address the caller asked for, which must be
  * one of `sendAs`. Without one, `sentFrom` (the From of mail this mailbox sent) answers when it is a
- * Send mail as address, then the first of `addressedTo` that is one of the mailbox's own addresses
+ * Send mail as address; for received mail (no `sentFrom`), the first of `addressedTo` that is one of
+ * the mailbox's own addresses
  * (Gmail's "Reply from the same address the message was sent to"; a delegated identity is never
  * inferred from where mail went), then Gmail's default address, then the primary.
  */
@@ -70,7 +71,8 @@ export function chooseSender(
   const sent = options.sentFrom !== undefined ? byAddress.get(options.sentFrom.toLowerCase()) : undefined;
   if (sent) return senderFor(sent, sendAs);
   const primary = sendAs.find(candidate => candidate.isPrimary);
-  for (const address of options.addressedTo ?? []) {
+  // Mail this mailbox sent went to its recipients: none of them is where it was received.
+  for (const address of options.sentFrom !== undefined ? [] : options.addressedTo ?? []) {
     // The primary is also reached by its Gmail variants; any other alias only exactly.
     const entry = byAddress.get(address.toLowerCase()) ??
       (primary && reachesMailbox(address, primary.address) ? primary : undefined);

@@ -123,8 +123,9 @@ describe("chooseSender", () => {
     expect(chooseSender(SEND_AS, {addressedTo: ["boss@example.com"]}).from).toBe("default@example.com");
     expect(chooseSender(SEND_AS, {sentFrom: "Boss@example.com", addressedTo: ["team@example.com"]}).from)
       .toBe("boss@example.com");
-    expect(chooseSender(SEND_AS, {sentFrom: "stranger@example.com", addressedTo: ["team@example.com"]}).from)
-      .toBe("\"Team \\\"Ops\\\"\" <team@example.com>");
+    // A Sent message's recipients are never where it was received: a retired From falls to the default.
+    expect(chooseSender(SEND_AS, {sentFrom: "retired@example.com", addressedTo: ["team@example.com"]}).from)
+      .toBe("default@example.com");
   });
 });
 
