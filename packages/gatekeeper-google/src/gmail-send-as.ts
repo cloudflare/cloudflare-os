@@ -63,7 +63,7 @@ export function chooseSender(
     const entry = byAddress.get(address.toLowerCase());
     if (!entry) {
       throw new Error(
-        `${address} is not an address this Gmail mailbox can send mail as. ${USABLE_ADDRESSES} ` +
+        `The requested from is not an address this Gmail mailbox can send mail as. ${USABLE_ADDRESSES} ` +
         "Gmail adds an address once it is verified under Settings > Accounts > Send mail as.");
     }
     return senderFor(entry, sendAs);

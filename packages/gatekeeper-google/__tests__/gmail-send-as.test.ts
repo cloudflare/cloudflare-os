@@ -86,9 +86,9 @@ describe("chooseSender", () => {
 
   it("refuses an address Gmail does not offer, pointing to listSendAsAddresses() without listing them", () => {
     expect(() => chooseSender(SEND_AS, {requested: "other@example.com"})).toThrow(
-      "other@example.com is not an address this Gmail mailbox can send mail as. Use one of the " +
+      "The requested from is not an address this Gmail mailbox can send mail as. Use one of the " +
       "addresses listSendAsAddresses() returns. Gmail adds");
-    expect(() => chooseSender(SEND_AS, {requested: "other@example.com"})).not.toThrow(/team@example\.com/);
+    expect(() => chooseSender(SEND_AS, {requested: "other@example.com"})).not.toThrow(/@example\.com/);
     for (const requested of ["not an address", "Anything <me@example.com>", "team@example.com sales@example.com"]) {
       expect(() => chooseSender(SEND_AS, {requested})).toThrow(/"from" must be a bare email address/);
     }
