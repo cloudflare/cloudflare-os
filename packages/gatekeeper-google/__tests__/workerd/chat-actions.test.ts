@@ -213,7 +213,8 @@ function chatBackend() {
             controller.enqueue(new TextEncoder().encode(JSON.stringify(refusal)));
             controller.close();
           },
-        }), {status: 403, headers: {"Content-Type": "application/json"}});
+          // No buffering, so `pull()` runs only once the body is read, after the token is reloaded.
+        }, {highWaterMark: 0}), {status: 403, headers: {"Content-Type": "application/json"}});
       }
       // A replayed request returns the conversation the first one created.
       if (!state.setups.some(setup => setup.requestId === body.requestId)) {

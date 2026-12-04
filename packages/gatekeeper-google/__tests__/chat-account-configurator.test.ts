@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 /** A fresh module, since it keeps what the grant check found at module level, and its frame. */
-async function open(covered: boolean[]) {
+async function open(covered: Array<boolean | Error>) {
   vi.resetModules();
   const spec = (await import("../src/configurator/chat-account-configurator-ui")).default as unknown as {
     initial: Record<string, unknown>;
@@ -29,7 +29,13 @@ async function open(covered: boolean[]) {
   };
   let values = { ...spec.initial };
   let renders = 0;
-  const ui = { canStartConversations: vi.fn(async () => covered.shift() ?? true) };
+  const ui = {
+    canStartConversations: vi.fn(async () => {
+      const next = covered.shift() ?? true;
+      if (next instanceof Error) throw next;
+      return next;
+    }),
+  };
   const ensureResources = vi.fn(async (_patterns: string[]) => false);
   const notices = () => nodes(spec.render({
     values,
@@ -44,8 +50,27 @@ async function open(covered: boolean[]) {
     notices: () => notices().map(node => ({ tone: node.props.tone, text: text(node), action: node.props.action?.label })),
     allow: () => notices().find(node => node.props.action?.label === "Allow access")?.props.action.onClick(),
     openAgain: () => notices().find(node => node.props.action?.label === "Open it again")?.props.action.onClick(),
+    tryAgain: () => notices().find(node => node.props.action?.label === "Try again")?.props.action.onClick(),
   };
 }
+
+// The send error sends the user here to restore access, so a failed check can't be a dead end.
+it("offers to check again when the grant check fails, and then to allow access", async () => {
+  const frame = await open([new Error("RPC failed"), false]);
+  frame.notices();
+  await vi.waitFor(() => expect(frame.renders()).toBe(1));
+
+  expect(frame.notices()).toEqual([{
+    tone: "error", text: expect.stringContaining("Couldn't check"), action: "Try again",
+  }]);
+  expect(frame.ready()).toBe(true);
+
+  frame.tryAgain();
+  await vi.waitFor(() => expect(frame.notices()).toEqual([{
+    tone: undefined, text: expect.stringContaining("can't start new conversations"), action: "Allow access",
+  }]));
+  expect(frame.ui.canStartConversations).toHaveBeenCalledTimes(2);
+});
 
 it("shows nothing for an account whose grant covers starting conversations", async () => {
   const frame = await open([true]);

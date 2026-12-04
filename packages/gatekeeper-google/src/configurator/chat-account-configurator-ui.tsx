@@ -20,7 +20,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
  * can offer that account the grant again. Module state, as the runtime keeps none for a module.
  */
 let grant:
-  | { step: "checking" | "covered" }
+  | { step: "checking" | "covered" | "failed" }
   | { step: "missing"; note?: string; tone?: "error"; waiting?: boolean }
   | undefined;
 
@@ -28,9 +28,14 @@ const check = ({ ui, setValues }: Context) => {
   grant = { step: "checking" };
   void ui.canStartConversations().then(
     covered => { grant = covered ? { step: "covered" } : { step: "missing" }; },
-    // Unconfirmed, as before this check: a send still says what to do if Google refuses it.
-    () => { grant = { step: "covered" }; },
+    // The form stays usable, but only another check can offer the grant to an account that lacks it.
+    () => { grant = { step: "failed" }; },
   ).then(() => setValues({}));
+};
+
+const retry = (context: Context) => {
+  check(context);
+  context.setValues({});
 };
 
 /** The latest ask: opening the pop-up again supersedes an earlier one's wait. */
@@ -97,6 +102,9 @@ export default {
           onChange={() => setValues({ scope: "account" })}
         />
       </Field>
+      {grant?.step === "failed" && <Notice tone="error" action={{ label: "Try again", onClick: () => retry(context) }}>
+        Couldn't check whether this account can start new conversations.
+      </Notice>}
       {grant?.step === "missing" && <Notice
         tone={grant.tone}
         action={{ label: grant.waiting ? "Open it again" : "Allow access", onClick: () => void allow(context) }}
