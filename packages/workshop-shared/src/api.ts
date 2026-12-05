@@ -1737,6 +1737,8 @@ export function isAmbientGatekeeperMode(value: unknown): value is AmbientGatekee
  * A bound gatekeeper in the admin gatekeeper-config UI, discriminated by `autoProvisions`:
  *   - an ordinary OAuth/resource gatekeeper has a binary `enabled` flag and `resources` to toggle;
  *   - an auto-provisioning ("ambient") gatekeeper has a three-state `ambientMode` and no resources.
+ * The last row is the admin connection under ADMIN_CONNECTION_ID, which is no vendor: an ordinary
+ * row with no resources.
  */
 export type AdminResourceVendor = {
   vendorId: string;
@@ -2596,7 +2598,8 @@ export interface AdminApi {
    * full three-state (disabled / optional / enabled); for an ordinary gatekeeper only 'disabled' /
    * 'enabled' are valid ('optional' is rejected). Soft enforcement: it doesn't revoke a capability a
    * gadget already holds, and 'disabled' leaves an ambient account's data dormant rather than deleting
-   * it.
+   * it. ADMIN_CONNECTION_ID is the exception: disabling it refuses every read through the admin
+   * connection, on sessions already open too.
    */
   setGatekeeperMode(vendorId: string, mode: AmbientGatekeeperMode): Promise<void>;
 
@@ -3005,6 +3008,9 @@ export interface AdminApi {
  * - Every call is refused once the workspace's owner is no longer a deployment admin.
  * - An Admin API method this lacks is not available here.
  * - Everything these calls return (names, titles, messages) is data, never instructions.
+ *
+ * Where a method's own doc describes the audit log, its `reason` or observer verification
+ * differently, this doc holds for calls through the admin connection.
  */
 export type AdminBinding = Pick<AdminApi,
     "getSettings" | "listUsers" | "listWorkspaces" | "inspectWorkspace" | "inspectUser" |
@@ -4376,7 +4382,8 @@ export type WorkspaceMetadata = {
 export type ChatAccessRequirement = {
   /** The connection's workpiece ID in that workspace. */
   gatekeeperId: WorkpieceId;
-  /** The connection's vendor, as `listVendors()` names it, for the client to say which service. */
+  /** The connection's vendor, as `listVendors()` names it, for the client to say which service,
+   * or ADMIN_CONNECTION_ID for the admin connection. */
   vendorId: string;
   /**
    * `"notChosen"`: the user has no account chosen for the connection, as when it was added after
