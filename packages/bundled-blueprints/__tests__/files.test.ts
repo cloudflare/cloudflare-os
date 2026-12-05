@@ -366,7 +366,7 @@ describe("bundled blueprint TypeScript sources", () => {
   // build: with no node_modules above the blueprint esbuild cannot resolve it at all, and with one
   // it resolves to a file the "outside the blueprint" check below rejects. Either way the mistake
   // surfaces here rather than inside the sandbox. `cloudflare:workers` is the interesting case: the
-  // server's Durable Object has it, the iframe does not.
+  // server's Durable Object has it, the iframe does not (and the reverse for `capnweb`, below).
   it.each([
     ["client", "yjs"],
     ["client", "cloudflare:workers"],
@@ -809,6 +809,61 @@ describe("bundled blueprint TypeScript sources", () => {
     });
     await expect(readSourceFiles(unsupplied, "example/files")).rejects
       .toThrow(/server\.ts failed to bundle: .*Could not resolve "cloudflare:test"/su);
+  });
+
+  // The iframe's import map points `capnweb` at the Cap'n Web its RPC session uses, so a client
+  // keeps the import for the page to resolve, as the server keeps `cloudflare:workers`.
+  it("keeps a client's capnweb import, and only the client's", async () => {
+    let supplied = await sourceTree({
+      "client.ts": [
+        'import { RpcTarget } from "capnweb";',
+        "class Ui extends RpcTarget {}",
+        "export default { main() { return new Ui(); } };",
+      ].join("\n"),
+    });
+    let files = await readSourceFiles(supplied, "example/files");
+    expect(files.get("client.js")).toMatch(/import \{ RpcTarget \} from "capnweb";/u);
+    expect(files.get("client.js")).toContain("class extends RpcTarget");
+
+    let server = await sourceTree({
+      "server.ts": 'import { RpcTarget } from "capnweb";\nexport class Gadget extends RpcTarget {}',
+    });
+    await expect(readSourceFiles(server, "example/files")).rejects
+      .toThrow(/server\.ts failed to bundle: .*Could not resolve "capnweb"/su);
+
+    let cloudflare = await sourceTree({
+      "client.ts": [
+        'import { RpcTarget } from "capnweb";',
+        'import { DurableObject } from "cloudflare:workers";',
+        "console.log(RpcTarget, DurableObject);",
+      ].join("\n"),
+    });
+    await expect(readSourceFiles(cloudflare, "example/files")).rejects
+      .toThrow(/client\.ts failed to bundle: .*Could not resolve "cloudflare:workers"/su);
+  });
+
+  // The Workshop backend refuses both when it loads the UI, so the build refuses them first.
+  it("rejects a client's import() of capnweb", async () => {
+    let directory = await sourceTree({
+      "client.ts": [
+        "export default {",
+        '  async main() { const { RpcTarget } = await import("capnweb"); return RpcTarget; },',
+        "};",
+      ].join("\n"),
+    });
+
+    await expect(readSourceFiles(directory, "example/files")).rejects
+      .toThrow("example/files: client.ts imports capnweb with import(), which UI code cannot use");
+  });
+
+  it("rejects a client that imports capnweb but has no default export", async () => {
+    let directory = await sourceTree({
+      "client.ts": 'import { RpcTarget } from "capnweb";\nexport class Ui extends RpcTarget {}\n',
+    });
+
+    await expect(readSourceFiles(directory, "example/files")).rejects
+      .toThrow("example/files: client.ts imports capnweb, so it must start the UI from a " +
+          "default export");
   });
 
   describe("gadget library imports", () => {
