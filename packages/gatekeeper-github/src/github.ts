@@ -683,6 +683,17 @@ const VIEWER_CACHE_TTL_MS = 5 * 60 * 1000;
 const DISCUSSION_SYNC_OVERLAP_MS = 5 * 1000;
 const DISCUSSION_SYNC_BAIL_LIMIT = 500;
 const MAX_REPLY_TARGET_HOPS = 50;
+
+/**
+ * The pending review a `postReview` apply builds, kept under `reviewDraft:<approvalId>` until it
+ * is submitted or deleted. `submitting` is set just before the submit is sent.
+ */
+type ReviewDraft = { id: number; submitting?: true };
+
+/** The state GitHub gives a review submitted with each event. */
+const SUBMITTED_REVIEW_STATE = {
+  APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED",
+} as const;
 // Cap on the queued-but-not-yet-pushed commits walked when simulating a branch's history
 // (mirrors GitHub's own 250-commit cap on compare listings).
 const MAX_PENDING_CHAIN_COMMITS = 250;
@@ -4489,26 +4500,88 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       case "postReview": {
         const realId = action.pullId.startsWith("~") ? this.#resolveProvisionalId(action.pullId) : action.pullId;
         if (!realId) throw new Error(`Pull request ${action.pullId} has not been created on GitHub yet.`);
-        await this.#withApi(api => api.createPullRequestReview(action.owner, action.repo, Number(realId), {
-          commit_id: action.review.revision.headSha,
-          body: action.review.bodyMarkdown ? this.#rewriteKnownReferences(action.review.bodyMarkdown, true) : undefined,
-          event: action.review.decision === "approve"
-            ? "APPROVE"
-            : action.review.decision === "requestChanges"
-              ? "REQUEST_CHANGES"
-              : "COMMENT",
-          comments: action.review.diffComments?.map(comment => ({
-            path: comment.target.path,
-            body: this.#rewriteKnownReferences(comment.bodyMarkdown, true),
-            line: comment.target.subjectType === "file" ? undefined : comment.target.line,
-            side: comment.target.subjectType === "file" ? undefined : comment.target.side === "old" ? "LEFT" : "RIGHT",
-            start_line: comment.target.subjectType === "file" ? undefined : comment.target.startLine,
-            start_side: comment.target.subjectType === "file" || !comment.target.startSide
-              ? undefined
-              : comment.target.startSide === "old" ? "LEFT" : "RIGHT",
-            subject_type: comment.target.subjectType,
-          })),
+        const { review } = action;
+        const pullNumber = Number(realId);
+        const summary = review.bodyMarkdown ? this.#rewriteKnownReferences(review.bodyMarkdown, true) : undefined;
+        const event = review.decision === "approve"
+          ? "APPROVE"
+          : review.decision === "requestChanges" ? "REQUEST_CHANGES" : "COMMENT";
+        const comments = (review.diffComments ?? []).map(comment => ({
+          target: comment.target,
+          body: this.#rewriteKnownReferences(comment.bodyMarkdown, true),
         }));
+        const lineComments = comments.flatMap(({ target, body }) => target.subjectType === "file" ? [] : [{
+          path: target.path,
+          body,
+          line: target.line,
+          side: target.side === "old" ? "LEFT" as const : "RIGHT" as const,
+          start_line: target.startLine,
+          start_side: !target.startSide ? undefined : target.startSide === "old" ? "LEFT" as const : "RIGHT" as const,
+        }]);
+        const fileComments = comments.filter(({ target }) => target.subjectType === "file");
+        const { owner, repo } = action;
+        if (fileComments.length === 0) {
+          await this.#withApi(api => api.createPullRequestReview(owner, repo, pullNumber, {
+            commit_id: review.revision.headSha, body: summary, event, comments: lineComments,
+          }));
+          this.#markActionApproved(action);
+          this.#clearCaches();
+          return;
+        }
+        // GitHub's create-review takes no file-level comments, but GraphQL can add one to a
+        // pending review, so the review is built pending and then submitted. Each step is its own
+        // `#withApi`, so a 401 is judged against the token that request presented.
+        // The draft's id is kept until it is submitted or deleted: GitHub allows one pending
+        // review per reviewer, so a retry must clear a draft an earlier attempt left, and finds a
+        // submitted one already applied rather than posting it twice.
+        const draftKey = `reviewDraft:${action.approvalId}`;
+        const earlier = this.ctx.storage.kv.get<ReviewDraft>(draftKey);
+        if (earlier !== undefined) {
+          const found = await this.#withApi(api => api.getPullRequestReview(owner, repo, pullNumber, earlier.id))
+            .catch((error: unknown) => {
+              if (error instanceof GitHubApiError && error.status === 404) return undefined;
+              throw error;
+            });
+          if (found && found.state !== "PENDING") {
+            // Only this action's own submit, with its verdict, is this review applied: a person can
+            // submit or dismiss a draft on GitHub, with some of its comments still unadded. A
+            // dismissal can also follow this action's own submit, so what was published is unknown.
+            if (!earlier.submitting || found.state !== SUBMITTED_REVIEW_STATE[event]) {
+              throw new Error(
+                `The pending review this action started on pull request #${realId} was submitted or dismissed ` +
+                `on GitHub, so this action can't confirm what was published. Check the pull request, then discard this action.`);
+            }
+            this.ctx.storage.kv.delete(draftKey);
+            this.#markActionApproved(action);
+            this.#clearCaches();
+            return;
+          }
+          if (found) await this.#withApi(api => api.deletePendingPullRequestReview(owner, repo, pullNumber, earlier.id));
+          this.ctx.storage.kv.delete(draftKey);
+        }
+        const draft = await this.#withApi(api => api.createPullRequestReview(
+          owner, repo, pullNumber, { commit_id: review.revision.headSha, comments: lineComments }));
+        this.ctx.storage.kv.put(draftKey, { id: draft.id } satisfies ReviewDraft);
+        try {
+          for (const { target, body } of fileComments) {
+            await this.#withApi(api => api.addPendingReviewFileThread(draft.node_id, target.path, body));
+          }
+          this.ctx.storage.kv.put(draftKey, { id: draft.id, submitting: true } satisfies ReviewDraft);
+          await this.#withApi(api =>
+            api.submitPullRequestReview(owner, repo, pullNumber, draft.id, { event, body: summary }));
+        } catch (error) {
+          try {
+            await this.#withApi(api => api.deletePendingPullRequestReview(owner, repo, pullNumber, draft.id));
+            this.ctx.storage.kv.delete(draftKey);
+          } catch (deleteError) {
+            // Kept under `draftKey`, so the retry clears it.
+            logger.warn("failed to delete a pending GitHub review", {
+              event: "review.pending_delete.failed", error: deleteError,
+            });
+          }
+          throw error;
+        }
+        this.ctx.storage.kv.delete(draftKey);
         this.#markActionApproved(action);
         this.#clearCaches();
         return;
@@ -4714,6 +4787,27 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     return comment.in_reply_to_id ?? comment.id;
   }
 
+  /**
+   * Deletes the pending review an earlier apply of `action` left on GitHub, if any. Once, and best
+   * effort: a discard must succeed whatever GitHub answers.
+   */
+  async #discardReviewDraft(action: PostReviewAction): Promise<void> {
+    const draftKey = `reviewDraft:${action.approvalId}`;
+    const draft = this.ctx.storage.kv.get<ReviewDraft>(draftKey);
+    if (draft === undefined) return;
+    this.ctx.storage.kv.delete(draftKey);
+    const realId = action.pullId.startsWith("~") ? this.#resolveProvisionalId(action.pullId) : action.pullId;
+    if (!realId) return;
+    try {
+      await this.#withApi(api =>
+        api.deletePendingPullRequestReview(action.owner, action.repo, Number(realId), draft.id));
+    } catch (error) {
+      logger.warn("failed to delete a discarded review's pending GitHub review", {
+        event: "review.pending_delete.failed", error,
+      });
+    }
+  }
+
   async rejectAction(actionId: number): Promise<void | { restart?: boolean }> {
     const record = this.#requireActionRecord(actionId);
     const action = record.action;
@@ -4746,6 +4840,8 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
 
     if (action.type === "postReview") {
       this.#rejectReplyDependencyChain((action.review.diffComments ?? []).map(comment => comment.provisionalCommentId));
+      // Last, after every storage change: the object can stop while GitHub answers.
+      await this.#discardReviewDraft(action);
     } else if (action.type === "replyToDiffComment") {
       this.#rejectReplyDependencyChain([action.provisionalCommentId]);
     }

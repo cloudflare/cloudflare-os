@@ -581,6 +581,16 @@ async function request<T>(
       if (errorMessage) {
         message = errorMessage;
       }
+      // A 422's `message` is just "Unprocessable Entity" or "Validation Failed"; what failed is in
+      // `errors`, each a string or an object with its own `message` or `code`.
+      const details = (parsed as { errors?: unknown }).errors;
+      if (Array.isArray(details)) {
+        const described = details
+          .map(detail => typeof detail === "string" ? detail
+            : (detail as { message?: unknown; code?: unknown } | null)?.message ?? (detail as { code?: unknown } | null)?.code)
+          .filter((detail): detail is string => typeof detail === "string" && detail.length > 0);
+        if (described.length > 0) message = `${message}: ${described.join("; ")}`;
+      }
     }
     throw new GitHubApiError(response.status, message, parsed, response.headers);
   }
@@ -1286,7 +1296,8 @@ export class GitHubApi {
     body: {
       commit_id: string;
       body?: string;
-      event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+      /** Omitted, the review is left pending. */
+      event?: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
       comments?: Array<{
         path: string;
         body: string;
@@ -1294,17 +1305,75 @@ export class GitHubApi {
         line?: number;
         start_line?: number;
         start_side?: "LEFT" | "RIGHT";
-        subject_type?: "line" | "file";
       }>;
     },
-  ): Promise<GitHubPullRequestReviewResponse> {
-    return (await this.#request<GitHubPullRequestReviewResponse>(
+  ): Promise<GitHubPullRequestReviewResponse & { node_id: string }> {
+    return (await this.#request<GitHubPullRequestReviewResponse & { node_id: string }>(
       "POST",
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews`,
       {
         body,
       },
     )).data;
+  }
+
+  /**
+   * Adds a file-level comment thread to a pending review. Only GraphQL can: REST's create-review
+   * `comments` take no `subject_type`, and its standalone review comment joins no review.
+   */
+  async addPendingReviewFileThread(reviewNodeId: string, path: string, body: string): Promise<void> {
+    const { data, errors } = await this.graphql<{ addPullRequestReviewThread: { thread: { id: string } | null } | null }>(
+      `mutation($review: ID!, $path: String!, $body: String!) {
+        addPullRequestReviewThread(input: {
+          pullRequestReviewId: $review, path: $path, body: $body, subjectType: FILE
+        }) { thread { id } }
+      }`,
+      { review: reviewNodeId, path, body },
+    );
+    if (!data.addPullRequestReviewThread?.thread) {
+      throw new GitHubApiError(422,
+        `GitHub refused a file-level review comment: ${errors.map(error => error.message).join("; ") || "no thread"}`,
+        errors);
+    }
+  }
+
+  async getPullRequestReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+  ): Promise<GitHubPullRequestReviewResponse> {
+    return (await this.#request<GitHubPullRequestReviewResponse>(
+      "GET",
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews/${reviewId}`,
+    )).data;
+  }
+
+  async submitPullRequestReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+    body: { event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body?: string },
+  ): Promise<GitHubPullRequestReviewResponse> {
+    return (await this.#request<GitHubPullRequestReviewResponse>(
+      "POST",
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews/${reviewId}/events`,
+      { body },
+    )).data;
+  }
+
+  /** Deletes a review that is still pending; GitHub refuses once it is submitted. */
+  async deletePendingPullRequestReview(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    reviewId: number,
+  ): Promise<void> {
+    await this.#request<void>(
+      "DELETE",
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${pullNumber}/reviews/${reviewId}`,
+    );
   }
 
   async updatePullRequestReview(

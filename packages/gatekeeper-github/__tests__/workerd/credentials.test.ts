@@ -44,6 +44,8 @@ class FakeGitHub {
   readonly apiTokens: string[] = [];
   /** REST API writes as `METHOD path`, in order. */
   readonly writes: string[] = [];
+  /** The JSON body of each write in `writes`, or undefined for one without. */
+  readonly writeBodies: unknown[] = [];
   /** Access tokens revoked through `DELETE /applications/{client_id}/token`, in order. */
   readonly revoked: string[] = [];
   onRevoke: (token: string) => void | Promise<void> = () => {};
@@ -51,7 +53,7 @@ class FakeGitHub {
     () => json({ error: "unexpected_token_request" }, 500);
   respondApi: (token: string, path: string) => Response | Promise<Response> =
     () => json({ login: "octocat", name: "Octo Cat", avatar_url: "https://avatars.example/1" });
-  respondWrite: (write: string) => Response | Promise<Response> =
+  respondWrite: (write: string, body: unknown) => Response | Promise<Response> =
     () => json({ message: "unexpected write" }, 500);
 
   constructor() {
@@ -79,10 +81,14 @@ class FakeGitHub {
       this.apiTokens.push(token);
       return await this.respondApi(token, url.pathname);
     }
-    if (url.hostname === "api.github.com" && (request.method === "POST" || request.method === "PUT")) {
+    if (url.hostname === "api.github.com" && ["POST", "PUT", "DELETE"].includes(request.method) &&
+        url.pathname !== "/applications/test-client/token") {
       const write = `${request.method} ${url.pathname}`;
+      const text = await request.text();
+      const body: unknown = text ? JSON.parse(text) : undefined;
       this.writes.push(write);
-      return await this.respondWrite(write);
+      this.writeBodies.push(body);
+      return await this.respondWrite(write, body);
     }
     if (url.pathname === "/applications/test-client/token" && request.method === "DELETE") {
       const token = (await request.json<{ access_token: string }>()).access_token;
@@ -151,6 +157,20 @@ const REVIEW: PostReviewActionData = {
   },
 };
 
+/** A review of pull request #7 with a summary, a line comment and a file-level comment. */
+const FILE_REVIEW: PostReviewActionData = {
+  ...REVIEW,
+  review: {
+    ...REVIEW.review,
+    decision: "requestChanges",
+    bodyMarkdown: "Summary",
+    diffComments: [
+      ...REVIEW.review.diffComments!,
+      { provisionalCommentId: "~c2", bodyMarkdown: "whole file", target: { path: "b.ts", subjectType: "file" } },
+    ],
+  },
+};
+
 /** A merge of pull request #7, bound to head `b…`. */
 const MERGE: MergePullRequestActionData = {
   type: "mergePullRequest", approvalId: 1, submittedAt: 0, owner: "octo", repo: "repo",
@@ -159,7 +179,7 @@ const MERGE: MergePullRequestActionData = {
 
 /**
  * Queues `action` as the account.
- * @returns Its apply, as plain data.
+ * @returns Its apply, as plain data, with its discard as `reject`.
  */
 async function queueAction(userObjectId: string, action: PostReviewActionData | MergePullRequestActionData) {
   const facet = `apply-${++connections}`;
@@ -172,10 +192,12 @@ async function queueAction(userObjectId: string, action: PostReviewActionData | 
     ? await hooks.submitReview(facet, props, queue, action, description)
     : await hooks.submitMerge(facet, props, queue, action, description);
   expect(submitted).not.toHaveProperty("error");
-  return async () => {
+  return Object.assign(async () => {
     using cache = new RpcStub(new UnusedGitCache());
     return await hooks.applyAction(facet, props, action.approvalId, cache as never);
-  };
+  }, {
+    reject: async () => await hooks.rejectAction(facet, props, action.approvalId),
+  });
 }
 
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -333,6 +355,195 @@ describe("UserAccount with an expiring grant", () => {
     expect(github.writes).toEqual(["POST /repositories/1/pulls/7/reviews"]);
     // At most the bound repository's one-time identity read; nothing about the review.
     expect(reads.filter(path => path !== "/repos/octo/repo")).toEqual([]);
+  });
+
+  it("applies a review with a file-level comment as a pending review it then submits", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    github.respondWrite = write => write === "POST /graphql"
+      ? json({ data: { addPullRequestReviewThread: { thread: { id: "T_1" } } } })
+      : json({ id: 99, node_id: "PRR_99" });
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).not.toHaveProperty("error");
+    expect(github.writes).toEqual([
+      "POST /repositories/1/pulls/7/reviews",
+      "POST /graphql",
+      "POST /repositories/1/pulls/7/reviews/99/events",
+    ]);
+    const [created, thread, submitted] = github.writeBodies as Record<string, unknown>[];
+    // Left pending, with no event and only the line comments, which create-review can take.
+    expect(created).toEqual({
+      commit_id: "b".repeat(40),
+      comments: [{ path: "a.ts", body: "nit", line: 3, side: "RIGHT" }],
+    });
+    expect(thread).toMatchObject({
+      variables: { review: "PRR_99", path: "b.ts", body: "whole file" },
+    });
+    // A file-level thread, added to this pending review.
+    const query = (thread as { query: string }).query.replace(/\s+/g, " ");
+    expect(query).toContain("addPullRequestReviewThread(input: {");
+    expect(query).toContain("pullRequestReviewId: $review");
+    expect(query).toContain("subjectType: FILE");
+    expect(submitted).toEqual({ event: "REQUEST_CHANGES", body: "Summary" });
+  });
+
+  it("deletes the pending review when a file-level comment fails, so the apply can be retried", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    github.respondWrite = write => write === "POST /graphql"
+      ? json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Path is invalid" }] })
+      : write.startsWith("DELETE ") ? new Response(null, { status: 204 }) : json({ id: 99, node_id: "PRR_99" });
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(JSON.stringify(await apply())).toContain("Path is invalid");
+    expect(github.writes).toEqual([
+      "POST /repositories/1/pulls/7/reviews",
+      "POST /graphql",
+      "DELETE /repositories/1/pulls/7/reviews/99",
+    ]);
+  });
+
+  it("clears a pending review an earlier attempt could not delete, then applies the review", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    let attempt = 1;
+    const reviewReads: string[] = [];
+    github.respondApi = (_token, path) => {
+      if (path.includes("/reviews/")) reviewReads.push(path);
+      if (path === "/repositories/1/pulls/7/reviews/99") return json({ id: 99, state: "PENDING" });
+      return json({ id: 1 });
+    };
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return attempt === 1
+          ? json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Something went wrong" }] })
+          : json({ data: { addPullRequestReviewThread: { thread: { id: "T_1" } } } });
+      }
+      if (write.startsWith("DELETE ")) {
+        return attempt === 1 ? json({ message: "Server Error" }, 500) : new Response(null, { status: 204 });
+      }
+      return attempt === 1 ? json({ id: 99, node_id: "PRR_99" }) : json({ id: 100, node_id: "PRR_100" });
+    };
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).toHaveProperty("error");
+    attempt = 2;
+    github.writes.length = 0;
+    expect(await apply()).not.toHaveProperty("error");
+    expect(reviewReads[0]).toBe("/repositories/1/pulls/7/reviews/99");
+    expect(github.writes).toEqual([
+      "DELETE /repositories/1/pulls/7/reviews/99",
+      "POST /repositories/1/pulls/7/reviews",
+      "POST /graphql",
+      "POST /repositories/1/pulls/7/reviews/100/events",
+    ]);
+  });
+
+  it("records a review whose submit landed but whose reply was lost as applied, posting nothing more", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    let submitted = false;
+    github.respondApi = (_token, path) => {
+      if (path === "/repositories/1/pulls/7/reviews/99") {
+        return json({ id: 99, state: submitted ? "CHANGES_REQUESTED" : "PENDING" });
+      }
+      return json({ id: 1 });
+    };
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return json({ data: { addPullRequestReviewThread: { thread: { id: "T_1" } } } });
+      }
+      if (write.endsWith("/events")) {
+        submitted = true;
+        return json({ message: "Server Error" }, 500);
+      }
+      // Submitted, the review is no longer pending, so GitHub refuses to delete it.
+      if (write.startsWith("DELETE ")) return json({ message: "Unprocessable Entity" }, 422);
+      return json({ id: 99, node_id: "PRR_99" });
+    };
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).toHaveProperty("error");
+    github.writes.length = 0;
+    expect(await apply()).not.toHaveProperty("error");
+    expect(github.writes).toEqual([]);
+  });
+
+  it("refuses to record a draft someone submitted on GitHub as this review applied", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = (_token, path) => path === "/repositories/1/pulls/7/reviews/99"
+      // Submitted by hand with a verdict of its own, before this action's submit was attempted.
+      ? json({ id: 99, state: "COMMENTED" })
+      : json({ id: 1 });
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Something went wrong" }] });
+      }
+      if (write.startsWith("DELETE ")) return json({ message: "Server Error" }, 500);
+      return json({ id: 99, node_id: "PRR_99" });
+    };
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).toHaveProperty("error");
+    github.writes.length = 0;
+    expect(JSON.stringify(await apply())).toContain("can't confirm what was published");
+    expect(github.writes).toEqual([]);
+  });
+
+  it("deletes the pending review a failed apply left when the review is discarded", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    let deleteStatus = 500;
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Something went wrong" }] });
+      }
+      if (write.startsWith("DELETE ")) {
+        return deleteStatus === 204 ? new Response(null, { status: 204 }) : json({ message: "Server Error" }, deleteStatus);
+      }
+      return json({ id: 99, node_id: "PRR_99" });
+    };
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).toHaveProperty("error");
+    deleteStatus = 204;
+    github.writes.length = 0;
+    expect(await apply.reject()).not.toHaveProperty("error");
+    expect(github.writes).toEqual(["DELETE /repositories/1/pulls/7/reviews/99"]);
+  });
+
+  it("discards a review whose pending review GitHub will not delete", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    github.respondWrite = write => {
+      if (write === "POST /graphql") {
+        return json({ data: { addPullRequestReviewThread: null }, errors: [{ message: "Something went wrong" }] });
+      }
+      if (write.startsWith("DELETE ")) return json({ message: "Server Error" }, 500);
+      return json({ id: 99, node_id: "PRR_99" });
+    };
+    const apply = await queueAction(id.toString(), FILE_REVIEW);
+
+    expect(await apply()).toHaveProperty("error");
+    expect(await apply.reject()).not.toHaveProperty("error");
+  });
+
+  it("names what a 422 found invalid", async () => {
+    const github = new FakeGitHub();
+    const { id } = await connect(github, tokens(1));
+    github.respondApi = () => json({ id: 1 });
+    github.respondWrite = () => json({
+      message: "Unprocessable Entity", errors: ["Line could not be resolved"], status: "422",
+    }, 422);
+    const apply = await queueAction(id.toString(), REVIEW);
+
+    expect(JSON.stringify(await apply())).toContain("Unprocessable Entity: Line could not be resolved");
   });
 
   it("finishes applying a merge whose lost-reply check lost its token to a refresh", async () => {
