@@ -2307,6 +2307,7 @@ export default function GadgetEditor() {
                   workspaceId={id}
                   overseer={overseer.stub}
                   restricted={metadata?.containsRestrictedData === true}
+                  ownsWorkspace={metadata !== null && !metadata.owner}
                   selectedChatId={shownChatId}
                   codeChatId={paneChatId}
                   returnChatId={agentChatId !== null ? workingChatId : null}
@@ -2603,6 +2604,7 @@ export default function GadgetEditor() {
                   onConnectionsChange={() => setUiReloadTrigger(t => t + 1)}
                   isVisible={activeTab === 'connections'}
                   onHasGatekeepersChange={setHasBindings}
+                  ownsWorkspace={metadata !== null && !metadata.owner}
                 />
               ) : (
                 <NoGadgetPlaceholder height="100%" />
