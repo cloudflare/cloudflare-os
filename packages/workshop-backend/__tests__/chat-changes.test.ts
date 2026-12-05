@@ -1860,7 +1860,13 @@ describe("narrowed chat content", () => {
       expect([...narrowed.keys()], at).toEqual(files === undefined ? [] : [gadgetId]);
       expect([...narrowed.get(gadgetId)?.keys() ?? []], at)
           .toEqual(files?.has(path) ? [path] : []);
-      expect(narrowed.get(gadgetId)?.get(path), at).toEqual(files?.get(path));
+      // A pin's base file the chat leaves as it was stays its unread blob.
+      let file = narrowed.get(gadgetId)?.get(path);
+      if (typeof file === "object" && typeof files?.get(path) === "string") {
+        let blob = impl.gitCache.openLocalBlob(file.oid)!;
+        file = new TextDecoder().decode(blob.read(0, blob.size));
+      }
+      expect(file, at).toEqual(files?.get(path));
     }
     return Object.fromEntries(
         [...whole].map(([gadgetId, files]) => [gadgetId, Object.fromEntries(files)]));
@@ -1916,6 +1922,26 @@ describe("narrowed chat content", () => {
     putLiveRow(impl, editChange(10, { "live.txt": "live\n" }, { "live.txt": "live\nedited\n" }));
     expect(await expectNarrowedFoldsAgree(impl, [[10, "untouched.txt"]])).toEqual({
       10: { "w.txt": "base\nagain\n", "live.txt": "live\nedited\n" },
+    });
+  }));
+
+  it("agrees for a gadget's base edited in a live row beside a worktree",
+      () => withImpl(async impl => {
+    let c1 = await commitFiles(impl, { "a.txt": "one\n", "b.txt": "kept\n" });
+    let base = await commitFiles(impl, { "w.txt": "base\n" });
+    addGadget(impl, 1, "APP", c1);
+    addChat(impl, 1);
+    addWorktree(impl, 10, base);
+    putMessage(impl, {
+      type: "changes",
+      pins: [{ gadgetId: 1, baseCommit: c1 }, { gadgetId: 10, baseCommit: base }],
+      change: editChange(10, { "w.txt": "base\n" }, { "w.txt": "base\nedit\n" }),
+    });
+    setPins(impl, [{ gadgetId: 1, baseCommit: c1 }, { gadgetId: 10, baseCommit: base }]);
+    putLiveRow(impl, editChange(1, { "a.txt": "one\n" }, { "a.txt": "one\nlive\n" }));
+    expect(await expectNarrowedFoldsAgree(impl)).toEqual({
+      1: { "a.txt": "one\nlive\n", "b.txt": "kept\n" },
+      10: { "w.txt": "base\nedit\n" },
     });
   }));
 
@@ -1977,9 +2003,15 @@ describe("narrowed chat content", () => {
     let meta = impl.storage.chatMeta.get(1)!;
     let only = { gadgetId: 1, path: "b.txt" };
     using reads = vi.spyOn(impl.gitCache, "readCommitFiles");
+    using texts = vi.spyOn(impl.gitCache, "readLocalFileAtCommitIfExists");
     let narrowed: CodeContent = await impl.getCurrentChatContent(1, meta, readBase(impl), only);
     expect(narrowed).toEqual(new Map([[1, new Map([["b.txt", "live\n"]])]]));
     expect(reads).not.toHaveBeenCalled();
+    // The live row sets b.txt, so its base is never read; only a.txt's edit reads its base.
+    expect(texts).not.toHaveBeenCalled();
+    await impl.getCurrentChatContent(1, meta, readBase(impl), { gadgetId: 1, path: "a.txt" });
+    expect(texts.mock.calls.map(([, path]) => path)).toEqual(["a.txt"]);
+    texts.mockClear();
 
     // The narrowed fold was not cached: a whole read folds everything.
     let whole: CodeContent = await impl.getCurrentChatContent(1, meta, readBase(impl));

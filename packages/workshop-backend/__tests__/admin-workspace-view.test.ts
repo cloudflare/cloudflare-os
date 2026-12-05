@@ -3374,6 +3374,46 @@ describe("a chat's pending files", () => {
         .toStrictEqual({ kind: "text", text: "code\n" });
   }));
 
+  it("read a base file the chat leaves as it was in pieces, and none a change replaces",
+      () => withWorkspace(async ws => {
+    allowContent(ws);
+    putGrant(ws);
+    let view = await openForContent(ws);
+    let large = "x".repeat(LARGE_SIZE);
+    let base = await commitFiles(ws, {
+      "kept.txt": large, "set.txt": large, "gone.txt": large, "small.txt": "small\n",
+      "edited.txt": "one\n",
+    });
+    let { id } = ws.impl.createGadget("Big", "BIG", undefined, undefined, base);
+    const chatId = 5;
+    ws.impl.storage.chatMeta.put(
+        { id: chatId, title: "Big", started: new Date(0), lastActive: new Date(3000) });
+    await submit(ws, chatId, {
+      [id]: [
+        ["set.txt", { set: "set\n" }], ["gone.txt", { remove: true }],
+        ...editChange(id, "edited.txt", "one\n", "one\ntwo\n")[id]!,
+      ],
+    }, [{ gadgetId: id, baseCommit: base }]);
+    ws.impl.invalidateChatContent(chatId);
+    using texts = vi.spyOn(ws.impl.gitCache, "readLocalFileAtCommitIfExists");
+    let noneWhole = watchWholeReads(ws);
+
+    let kept = await view.readPendingFile(chatId, id, "kept.txt");
+    expect(kept).toMatchObject({ kind: "stream", byteLength: LARGE_SIZE });
+    expect(new TextDecoder().decode(await streamedBytes(kept)) === large).toBe(true);
+    expect(await view.readPendingFile(chatId, id, "set.txt"))
+        .toStrictEqual({ kind: "text", text: "set\n" });
+    expect(await view.readPendingFile(chatId, id, "gone.txt")).toStrictEqual({ kind: "absent" });
+    noneWhole();
+    expect(await view.readPendingFile(chatId, id, "small.txt"))
+        .toStrictEqual({ kind: "text", text: "small\n" });
+    // Only an edit reads its base's text.
+    expect(texts).not.toHaveBeenCalled();
+    expect(await view.readPendingFile(chatId, id, "edited.txt"))
+        .toStrictEqual({ kind: "text", text: "one\ntwo\n" });
+    expect(texts.mock.calls).toStrictEqual([[base, "edited.txt"]]);
+  }));
+
   it("stream a file the chat holds as bytes", () => withWorkspace(async ws => {
     allowContent(ws);
     putGrant(ws);
