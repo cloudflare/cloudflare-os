@@ -644,8 +644,9 @@ export type ObserverBindingFailure = {
  * Describes one connection a non-owner must verify using one of their own accounts. Passed to
  * ObserverConfigCallback.configure() when the opening user needs to choose an account; its result
  * echoes `gatekeeperId` in an ObserverAccountChoice. An entry whose `vendorId` is
- * ADMIN_CONNECTION_ID asks no account: only deployment admins can be added while the workspace
- * holds the admin connection. It appears in listObserverRequirements(), never in configure().
+ * ADMIN_CONNECTION_ID asks no account: while the workspace holds the admin connection, only
+ * deployment admins can open what is shared. It appears in listObserverRequirements(), never in
+ * configure().
  */
 export type ObserverBindingNeed = {
   /** The overseer-assigned gatekeeper id (a workpiece id). */
