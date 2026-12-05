@@ -46,6 +46,9 @@ export function ExpiredGatekeepersTooltip({ accounts }: { accounts: AccountEvent
  *   zero gatekeeper RPCs for healthy accounts).
  * - Pops a toast with a Reconnect action (goes to Gatekeepers) when an account transitions from
  *   valid to expired during the current session (ignoring accounts already expired on initial load).
+ *
+ * Classic-only: the new UI reuses `useConnections()`, so this provider and the `expiredOnly`
+ * filter can be removed once classic retires.
  */
 export function ExpiredAccountsProvider({
   authenticatedApi,

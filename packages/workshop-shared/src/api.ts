@@ -553,6 +553,10 @@ export type ConnectedAccountsFilter = GatekeeperVendorFilter & {
    * Only emit accounts whose credentials are known to be expired. Healthy accounts are skipped
    * locally without contacting their gatekeeper Workers; an account that recovers is removed via
    * `subscriber.remove(id)`.
+   *
+   * Only used by the classic UI's shell indicator (the new UI reuses its existing full
+   * `useConnections()` subscription), so this filter can be removed once classic retires if no
+   * other callers need it.
    */
   expiredOnly?: boolean;
 };
