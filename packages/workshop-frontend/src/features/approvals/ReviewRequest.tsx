@@ -7,7 +7,7 @@ import {
   IncompleteDescriptionNotice, isDescriptionIncomplete,
 } from '../../components/IncompleteDescriptionNotice'
 import { RestrictedApprovalNotice } from '../../components/RestrictedApprovalNotice'
-import { ResolveButton } from '../../components/ResolveButton'
+import { AlwaysApproveButton, ResolveButton } from '../../components/ResolveButton'
 import { safeExternalUrl } from '../../utils/safeExternalUrl'
 import { formatRelativeTime } from '../../utils/formatRelativeTime'
 import { needsReview } from './pendingChangeGroups'
@@ -52,6 +52,7 @@ export function ReviewRequest({
     /** What Approve says, where it does something more particular, such as saving a resource. */
     approveLabel?: string
     onReject: () => void
+    onAlwaysApprove?: () => void
   }
 }) {
   const resourceUrl = safeExternalUrl(record.resourceUrl)
@@ -123,6 +124,9 @@ export function ReviewRequest({
           </p>
         </div>
         <div className="ml-auto flex flex-shrink-0 items-center gap-0.5">
+          {decide.onAlwaysApprove && (
+            <AlwaysApproveButton onClick={decide.onAlwaysApprove} disabled={processing} />
+          )}
           <ResolveButton tone="deny" onClick={decide.onReject} disabled={processing} describedBy={describedBy} />
           {decide.onApprove && (
             <ResolveButton

@@ -27,10 +27,13 @@ function request(id: number, over: {
   actionKind?: { tag: string, label: string }
   creation?: true
   origin?: RequestOrigin
+  /** The chat that made it; null for one no chat made, or one staging holds. */
+  chatId?: number | null
 } = {}): PendingChange {
   return {
     id,
     gatekeeperId: over.gatekeeperId ?? 1,
+    ...(over.chatId === null ? {} : { chatId: over.chatId ?? 1 }),
     resourceTitle: 'Road trip 2026',
     createdAt: new Date(Date.now() - 60_000),
     state: 'pending',
@@ -60,6 +63,7 @@ function group(entries: PendingChange[], over: Partial<PendingChangeGroup> = {})
 async function render(options: {
   groups: PendingChangeGroup[]
   restricted?: boolean
+  enabledTags?: string[]
   actions?: Partial<PendingChangeActions>
   previewFor?: (group: PendingChangeGroup) => { title: string, onOpen: () => void } | undefined
 }) {
@@ -68,6 +72,8 @@ async function render(options: {
     processing: new Set<number>(),
     onApprove: entry => calls.push(`approve:${entry.id}`),
     onReject: entry => calls.push(`reject:${entry.id}`),
+    onAlwaysApprove: entry => calls.push(`always:${entry.id}`),
+    onManageRules: () => calls.push('manage'),
     canApprove: () => true,
     onRetry: entry => calls.push(`retry:${entry.id}`),
     ...options.actions,
@@ -78,7 +84,10 @@ async function render(options: {
   await act(async () => root!.render(
     <PendingChangesTray
       groups={options.groups}
-      restricted={options.restricted === true}
+      rules={{
+        isEnabled: (_gatekeeperId, tag) => (options.enabledTags ?? []).includes(tag),
+        restricted: options.restricted === true,
+      }}
       vendorIdByGatekeeper={new Map()}
       vendorBranding={new Map()}
       actions={actions}
@@ -110,12 +119,73 @@ describe('PendingChangesTray', () => {
     expect(document.body.textContent).toContain('every request is reviewed on its own')
   })
 
-  it('offers no rule controls, since chat modes replaced the rules', async () => {
-    await render({ groups: [group([request(1, { autoApprovable: true })])] })
+  it('offers "Always approve" only where a rule could apply the request', async () => {
+    await render({ groups: [group([
+      request(1, { autoApprovable: true, title: 'Auto-approvable' }),
+      request(2, { autoApprovable: false, title: 'Manual only' }),
+    ])] })
+    await openGroup()
+
+    expect(buttons().filter(b => b.textContent === 'Always approve')).toHaveLength(1)
+  })
+
+  it('offers no "Always approve" while restricted, where no rule applies', async () => {
+    await render({ groups: [group([request(1, { autoApprovable: true })])], restricted: true })
     await openGroup()
 
     expect(button('Always approve')).toBeUndefined()
-    expect(document.body.textContent).not.toContain('Standing rule')
+  })
+
+  it('offers no "Always approve" on a request no chat holds, which no rule applies', async () => {
+    await render({ groups: [group([request(1, { autoApprovable: true, chatId: null })])] })
+    await openGroup()
+
+    expect(button('Always approve')).toBeUndefined()
+  })
+
+  it('asks to enable the rule from a request', async () => {
+    const { calls } = await render({ groups: [group([request(1, { autoApprovable: true })])] })
+    await openGroup()
+    await click(button('Always approve'))
+
+    expect(calls).toEqual(['always:1'])
+  })
+
+  it('stops offering "Always approve" once a rule covers the kind', async () => {
+    await render({
+      groups: [group([request(1, { autoApprovable: true })])],
+      enabledTags: ['append'],
+    })
+    await openGroup()
+
+    // Still pending does not mean no rule: a chat is accepted automatically only when rules cover
+    // all of it, and only once its agent finishes a turn.
+    expect(button('Always approve')).toBeUndefined()
+    expect(document.body.textContent).toContain('Standing rule enabled')
+  })
+
+  it('keeps a covered request decidable, since an automatic apply can give up on it', async () => {
+    // An automatic apply that fails stops there for good and leaves the request pending, so a
+    // row with no controls would leave it decidable nowhere in the chat.
+    const { calls } = await render({
+      groups: [group([request(1, { autoApprovable: true })])],
+      enabledTags: ['append'],
+    })
+    await openGroup()
+
+    await click(button('Approve'))
+    expect(calls).toEqual(['approve:1'])
+  })
+
+  it('links to where a standing rule is turned off', async () => {
+    const { calls } = await render({
+      groups: [group([request(1, { autoApprovable: true })])],
+      enabledTags: ['append'],
+    })
+    await openGroup()
+    await click(button('Manage rule'))
+
+    expect(calls).toEqual(['manage'])
   })
 
   it('marks the requests this conversation did not ask for', async () => {

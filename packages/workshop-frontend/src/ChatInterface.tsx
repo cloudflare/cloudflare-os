@@ -114,9 +114,10 @@ import { HookToggle, hookToggleFailureToast } from "./components/HookToggle";
 import { IncompleteDescriptionNotice, isDescriptionIncomplete } from "./components/IncompleteDescriptionNotice";
 import { ActionFields, entryFields } from "./components/ActionFields";
 import DeleteConfirmationDialog from "./components/DeleteConfirmationDialog";
-import { ResolveButton } from "./components/ResolveButton";
+import AutoApproveConfirmDialog from "./components/AutoApproveConfirmDialog";
+import { AlwaysApproveButton, ResolveButton } from "./components/ResolveButton";
 import { RestrictedApprovalNotice } from "./components/RestrictedApprovalNotice";
-import { PENDING_CHECKING_COPY, PENDING_ERROR_COPY } from "./Activity";
+import { PENDING_CHECKING_COPY, PENDING_ERROR_COPY, type ActivityView } from "./Activity";
 import { WorkshopButton, WorkshopIconButton, WorkshopInput } from "./components/WorkshopControls";
 import { WebFetchRequestCard } from "./features/web-fetch/WebFetchRequestCard";
 import { PendingChangesTray } from "./features/approvals/PendingChangesTray";
@@ -130,6 +131,10 @@ import {
   OUTCOME_UNKNOWN_COPY,
   type PendingChange,
 } from "./features/approvals/pendingChangeGroups";
+import {
+  canOfferAlwaysApprove, type AutoApprovalRules,
+} from "./features/approvals/autoApprovalRules";
+import type { AutoApprovalChannel } from "./features/approvals/autoApprovalChannel";
 import { AgentListRow } from "./features/chat/agents/AgentListRow";
 import { AgentRunsPane } from "./features/chat/agents/AgentRunsPane";
 import { ChatListTabs, type ChatListTab } from "./features/chat/agents/ChatListTabs";
@@ -137,13 +142,14 @@ import {
   agentsNeedingAttention, deriveAgents, ownConversations,
 } from "./features/chat/agents/agentList";
 import { actionLogResumed, useActionEntries, useActions } from "./useActions";
-import { useConnectionVendors } from "./features/approvals/useConnectionVendors";
+import { useAlwaysApproveTag } from "./useAlwaysApproveTag";
+import { useStandingRules } from "./features/approvals/useStandingRules";
 import { useResolveAction } from "./useResolveAction";
 import { safeExternalUrl } from "./utils/safeExternalUrl";
 import { useAuthenticatedApi } from "./AuthContext";
 import { useVendorBranding } from "./useVendorBranding";
 import { useGatekeeperVendors } from "./useGatekeeperVendors";
-import { findResourceType } from "@gadgets/workshop-shared/gatekeeper";
+import { findResourceType, type ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import OutOfCreditsModal from "./components/billing/OutOfCreditsModal";
 import { formatFullTimestamp } from "./utils/formatTimestamp";
 import { copyToClipboard } from "./clipboard";
@@ -2458,6 +2464,12 @@ interface ChatInterfaceProps {
   onChatListChange?: (chats: readonly AiChatMetadata[]) => void;
   // Whether the code chat's agent is running; with no code chat, whether any chat's is.
   onAgentActiveChange?: (chatId: number | null, isActive: boolean) => void;
+  // Shared with the Activity pane, which is the other surface that changes these rules. Rules
+  // are not subscribable (listAutoApprovedActionKinds is a one-shot read), so without this a
+  // rule changed there would stay stale here until the chat remounts.
+  autoApproval?: AutoApprovalChannel;
+  // Opens the Activity pane, which is where a standing auto-approval rule is turned off again.
+  onViewActivity?: (view: ActivityView) => void;
   // The previews offered of what has changes waiting, and what opens one beside the chat.
   connectionPreviews?: { offered: readonly ConnectionPreview[]; onOpen: (preview: ConnectionPreview) => void };
   sidebarMode?: boolean;
@@ -2679,6 +2691,8 @@ function ChatInterface({
   onChatCountChange,
   onChatListChange,
   onAgentActiveChange,
+  autoApproval,
+  onViewActivity,
   connectionPreviews,
   sidebarMode,
   sidebarWidth = 280,
@@ -4701,6 +4715,18 @@ function ChatInterface({
     }
   }, [overseer, selectedChatId, toasts]);
 
+  // Pending "always approve this type" confirmation, opened from a pending action card.
+  const [autoApproveConfirm, setAutoApproveConfirm] = useState<
+    { actionId: number; gatekeeperId: number; resourceTitle: string;
+      actionKind: ActionKind; actionLabel: string } | null
+  >(null);
+
+  // Enable auto-approval of an action tag on its connection (gated by the confirm dialog). It
+  // applies nothing pending now: a chat in Review applies what rules cover when its agent next
+  // finishes a turn (see Overseer.setAutoApprovedActionKind()).
+  const { alwaysApproveTag, isTagAutoApproved, forgetOptimisticTags } =
+    useAlwaysApproveTag(overseer, setProcessingActions, autoApproval?.changed);
+
   const { resolveAction, creationAccountModal } =
     useResolveAction(overseer, setProcessingActions, (actionId, state) => {
       if (applyOptimisticActionState(actionId, state)) forceUpdate();
@@ -4727,9 +4753,39 @@ function ChatInterface({
   // What the open chat's accept applies, for its banner.
   const branchRequests = selectedChatId !== null ? pendingChangeEntries(trayGroups) : [];
 
+  // The real rule list, not an inference from a request still being pending: a chat is accepted
+  // automatically only when rules cover everything it would apply, so a covered request can sit
+  // behind an uncovered one indefinitely.
+  const {
+    enabledRuleKeys,
+    vendorIdByGatekeeper,
+    refresh: refreshAutoApproval,
+  } = useStandingRules(overseer, trayGroups.length > 0);
+  const autoApproveReload = autoApproval?.reloadTrigger;
+  // Re-read whenever a change settles anywhere in this view. The refreshed list is authoritative,
+  // including about a rule someone has just turned off, so the optimistic overlay has nothing left
+  // to add and must stop outranking it -- unless the read was overtaken or failed, which set
+  // nothing: retiring the overlay against a list that never landed would read a just-enabled rule
+  // as off.
+  const rulesReadFor = useRef(autoApproveReload);
+  useEffect(() => {
+    if (autoApproveReload === rulesReadFor.current) return;
+    rulesReadFor.current = autoApproveReload;
+    void refreshAutoApproval().then(applied => {
+      if (applied) forgetOptimisticTags();
+    });
+  }, [autoApproveReload, refreshAutoApproval, forgetOptimisticTags]);
+
+  const autoApprovalRules: AutoApprovalRules = useMemo(() => ({
+    // A rule enabled in this session counts before the catalog is re-read, so the affordance
+    // disappears on the click rather than a round trip later.
+    isEnabled: (gatekeeperId, tag) =>
+      enabledRuleKeys.has(`${gatekeeperId}:${tag}`) || isTagAutoApproved(gatekeeperId, tag),
+    restricted: restricted === true,
+  }), [enabledRuleKeys, isTagAutoApproved, restricted]);
+
   // Vendor logos for the tray's group rows; a connection with no known vendor falls back to its
   // resource title's initial.
-  const vendorIdByGatekeeper = useConnectionVendors(overseer, trayGroups.length > 0);
   const vendorBranding = useVendorBranding(authenticatedApi);
 
   // What each resource this chat created is, from the call that created it, for its card.
@@ -4756,6 +4812,17 @@ function ChatInterface({
     processing: processingActions,
     onApprove: (entry: PendingChange) => void resolveAction(entry, "approve"),
     onReject: (entry: PendingChange) => void resolveAction(entry, "deny"),
+    onAlwaysApprove: (entry: PendingChange) => {
+      if (!entry.description.actionKind) return;
+      setAutoApproveConfirm({
+        actionId: entry.id,
+        gatekeeperId: entry.gatekeeperId,
+        resourceTitle: entry.resourceTitle,
+        actionKind: entry.description.actionKind,
+        actionLabel: entry.description.actionKind.label,
+      });
+    },
+    onManageRules: () => onViewActivity?.("auto"),
     canApprove: (entry: PendingChange) => canApproveAlone(entry, unsavedResources),
     // A chat's other requests apply only with its accept, which resumes at the failed one.
     onRetry: (entry: PendingChange) => {
@@ -4765,7 +4832,7 @@ function ChatInterface({
         acceptChangesRef.current();
       }
     },
-  }), [processingActions, resolveAction, unsavedResources]);
+  }), [processingActions, resolveAction, unsavedResources, onViewActivity]);
 
   // The queue belongs to the workspace, not to whichever conversation happens to be open, so it
   // docks above the new-chat composer as well as the in-chat one. Going back to the conversation
@@ -4785,7 +4852,7 @@ function ChatInterface({
     <PendingChangesTray
       groups={trayGroups}
       code={{ changes: trayCodeChanges, onOpen: onOpenWorkpieceCode }}
-      restricted={restricted === true}
+      rules={autoApprovalRules}
       vendorIdByGatekeeper={vendorIdByGatekeeper}
       vendorBranding={vendorBranding}
       actions={trayActions}
@@ -5521,6 +5588,24 @@ function ChatInterface({
     const stateLabelCls = isRejected || saveError
       ? "text-kumo-danger"
       : "text-kumo-inactive";
+    // Auto-approval target: offer "Always approve this type" on the blocking callout (the tray
+    // offers it for the rest) where a rule could apply this kind of action: not one waiting on
+    // its resource's save, nor one staging holds. Same check the tray makes, against the same rule
+    // list -- a request a rule already covers can still be pending, behind one no rule covers, and
+    // offering a rule that exists would do nothing.
+    const autoApproveTarget =
+      isBlocking && !unsaved && !heldAfterSave &&
+      log.gatekeeperId !== undefined && log.description.actionKind !== undefined &&
+      canOfferAlwaysApprove(
+        { gatekeeperId: log.gatekeeperId, description: log.description }, autoApprovalRules)
+        ? {
+            actionId: msg.actionId,
+            gatekeeperId: log.gatekeeperId,
+            resourceTitle: log.resourceTitle,
+            actionKind: log.description.actionKind,
+            actionLabel: log.description.actionKind.label,
+          }
+        : undefined;
     // While restricted the notices and the request follow the controls in DOM order, so the
     // approve/deny buttons name them as their description. Ids derive from the action id: this is
     // a render closure, not a component, so useId is unavailable, and one card renders per action.
@@ -5543,6 +5628,16 @@ function ChatInterface({
 
     const actionControls = isPending ? (
       <>
+        {autoApproveTarget && (
+          <Tooltip content="Always approve this type of action on this connection, without future prompts." asChild>
+            <span className="flex">
+              <AlwaysApproveButton
+                onClick={() => setAutoApproveConfirm(autoApproveTarget)}
+                disabled={isProc}
+              />
+            </span>
+          </Tooltip>
+        )}
         <ResolveButton
           tone="deny"
           onClick={() => void resolveAction(log, "deny")}
@@ -7220,6 +7315,25 @@ function ChatInterface({
         }}
         onConfirm={handleDeleteConfirm}
       />
+
+      {/* The workspace latched: the affordance is gone and confirming could only error. */}
+      {!restricted && autoApproveConfirm && (
+        <AutoApproveConfirmDialog
+          open
+          actionLabel={autoApproveConfirm.actionLabel}
+          resourceTitle={autoApproveConfirm.resourceTitle}
+          isProcessing={processingActions.has(autoApproveConfirm.actionId)}
+          onOpenChange={(open) => {
+            if (!open) setAutoApproveConfirm(null);
+          }}
+          onConfirm={async () => {
+            const { actionId, gatekeeperId, actionKind } = autoApproveConfirm;
+            if (await alwaysApproveTag(actionId, gatekeeperId, actionKind)) {
+              setAutoApproveConfirm(null);
+            }
+          }}
+        />
+      )}
 
       {creationAccountModal}
 

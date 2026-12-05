@@ -60,6 +60,15 @@ vi.mock('./features/chat/composer/ComposerModeSelector', () => ({
     </div>
   ),
 }))
+// Kumo's dialogs render nothing here, so the rule's confirmation stands in as its two parts.
+vi.mock('./components/AutoApproveConfirmDialog', () => ({
+  default: ({ actionLabel, onConfirm }: { actionLabel: string, onConfirm: () => void }) => (
+    <dialog open>
+      {`Always approve ${actionLabel}?`}
+      <button type="button" onClick={onConfirm}>Confirm rule</button>
+    </dialog>
+  ),
+}))
 vi.mock('./ThemeContext', async (importOriginal) => ({
   ...await importOriginal() as typeof import('./ThemeContext'),
   useTheme: () => ({ resolvedThemeMode: 'light' }),
@@ -93,8 +102,9 @@ function withChatApi(
     getChatHistory: async () => ({ messages: [] }),
     listChats: async () => chats,
     listModels: async () => [],
-    // Read by the pending-changes tray, for its connections' vendors.
+    // Read by the pending-changes tray, for its connections' vendors and its rule labels.
     listPreApprovableActions: async () => [],
+    listAutoApprovedActionKinds: async () => [],
     onRpcBroken: () => {},
     subscribeToChat: (next: AiChatSubscriber) => {
       subscriber = next
@@ -678,8 +688,51 @@ describe('restricted approval', () => {
     expect(labels).toContain('Deny')
   })
 
-  it('offers no rule controls on a card, auto-approvable or not', async () => {
-    await renderPendingCard(pendingLog({ autoApprovable: true, actionKind: { tag: 'send', label: 'Send' } }))
+  it('enables a rule from a request, which applies nothing until the turn ends', async () => {
+    const setRule = vi.fn<(gatekeeperId: number, kind: { tag: string, label: string }) => Promise<void>>(
+      async () => {})
+    const server = makeOverseer()
+    Object.assign(server.overseer as object, { setAutoApprovedActionKind: setRule })
+    const chat = withChatApi(server, undefined, [
+      { id: 1, title: 'Chat', mode: 'review', started: new Date(), lastActive: new Date() },
+    ])
+    await renderChat(server.overseer, { selectedChatId: 1 })
+    await server.resolveSubscription()
+    const log = pendingLog({ autoApprovable: true, actionKind: { tag: 'send', label: 'Send' } })
+    await server.resolvePendingQuery({ entries: [log] })
+    chat.emitMessage({ ...actionMessage, actionLog: log } as AiChatMessage)
+    await openTray()
+
+    const alwaysApprove = () =>
+      [...document.querySelectorAll('button')].find(b => b.textContent === 'Always approve')
+    await act(async () => alwaysApprove()!.click())
+    expect(document.querySelector('dialog')?.textContent).toContain('Always approve Send?')
+    expect(setRule).not.toHaveBeenCalled()
+
+    const confirm = [...document.querySelectorAll('dialog button')]
+      .find(b => b.textContent === 'Confirm rule') as HTMLButtonElement
+    await act(async () => confirm.click())
+
+    expect(setRule).toHaveBeenCalledWith(1, { tag: 'send', label: 'Send' })
+    // Nothing was decided: the request waits for the end of a turn, under its rule.
+    expect(server.decisionCalls).toEqual([])
+    expect(alwaysApprove()).toBeUndefined()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(document.body.textContent).toContain('Standing rule enabled.')
+  })
+
+  it('offers "Always approve" only where a rule could apply the request', async () => {
+    await renderPendingCard(pendingLog({ autoApprovable: false, actionKind: { tag: 'send', label: 'Send' } }))
+    await openTray()
+
+    expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Always approve'))
+      .toBe(false)
+  })
+
+  it('offers no "Always approve" while the workspace is restricted', async () => {
+    await renderPendingCard(
+      pendingLog({ autoApprovable: true, actionKind: { tag: 'send', label: 'Send' } }),
+      { restricted: true })
     await openTray()
 
     expect([...document.querySelectorAll('button')].some(b => b.textContent === 'Always approve'))

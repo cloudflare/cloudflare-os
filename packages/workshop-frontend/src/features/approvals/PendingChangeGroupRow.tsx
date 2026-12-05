@@ -1,8 +1,11 @@
 import { Badge, Button, Tooltip } from '@cloudflare/kumo'
-import { ArrowSquareOut, CaretRight } from '@phosphor-icons/react'
+import { ArrowSquareOut, CaretRight, Lightning } from '@phosphor-icons/react'
 import { GatekeeperIcon } from '../../components/GatekeeperIcon'
 import type { VendorBranding } from '../../useVendorBranding'
 import { ReviewRequest } from './ReviewRequest'
+import {
+  canOfferAlwaysApprove, isAutoApproved, type AutoApprovalRules,
+} from './autoApprovalRules'
 import {
   branchChatId, describeGroupSize, isFromElsewhere, needsReview, OUTCOME_UNKNOWN_COPY,
   type PendingChange, type PendingChangeGroup,
@@ -13,6 +16,10 @@ export interface PendingChangeActions {
   processing: ReadonlySet<number>
   onApprove: (entry: PendingChange) => void
   onReject: (entry: PendingChange) => void
+  /** Enables a standing rule for the request's kind on its connection. */
+  onAlwaysApprove: (entry: PendingChange) => void
+  /** Opens the pane where a standing rule is turned off again. */
+  onManageRules: () => void
   /**
    * Whether a request is approved on its own. Most apply when their chat's changes are accepted.
    */
@@ -33,7 +40,7 @@ export const PendingChangeGroupRow = ({
   group,
   vendorId,
   branding,
-  restricted,
+  rules,
   expandedActionId,
   onToggleAction,
   open,
@@ -44,7 +51,7 @@ export const PendingChangeGroupRow = ({
   group: PendingChangeGroup
   vendorId?: string
   branding?: VendorBranding
-  restricted: boolean
+  rules: AutoApprovalRules
   expandedActionId: number | null
   onToggleAction: (actionId: number) => void
   open: boolean
@@ -56,6 +63,7 @@ export const PendingChangeGroupRow = ({
    */
   preview?: { title: string, onOpen: () => void }
 }) => {
+  const autoApprovedCount = group.entries.filter(entry => isAutoApproved(entry, rules)).length
   // Nothing in this group is something the open chat asked for, so the row says so once rather
   // than every request inside it repeating the same sentence. This is also why the group sorts
   // below the ones this conversation did ask for.
@@ -101,6 +109,16 @@ export const PendingChangeGroupRow = ({
               <span className="truncate">Asked elsewhere</span>
             </span>
           )}
+          {autoApprovedCount > 0 && (
+            <span className={badgeClass}>
+              <Lightning size={11} weight="fill" className="flex-shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {autoApprovedCount === group.entries.length
+                  ? 'Standing rule'
+                  : `${autoApprovedCount} on a standing rule`}
+              </span>
+            </span>
+          )}
         </button>
         {preview && (
           <Button
@@ -131,6 +149,12 @@ export const PendingChangeGroupRow = ({
               request can carry a whole JSON document. */}
           <div className="max-h-[min(18rem,20vh)] overflow-y-auto">
             {group.entries.map(entry => {
+              // A rule covers this one, so the kernel may apply it unasked, with the rest of its
+              // chat's (see Overseer.setAutoApprovedActionKind()). The controls stay, though: an
+              // automatic apply stops for good at one that fails, and a request nobody can decide
+              // here would be stranded with nothing saying why. One being applied right now
+              // refuses a second decision, whoever sends it.
+              const ruled = isAutoApproved(entry, rules)
               // An apply stops at the first request that fails, and what its own chat, or no
               // chat, queued behind it on the connection waits for it to be retried or denied.
               // Whether another's requests wait too depends on the order the connection applies
@@ -146,6 +170,18 @@ export const PendingChangeGroupRow = ({
                     <p className="m-0 flex items-center gap-1.5 px-5 pt-2 text-[11.5px] leading-4 text-kumo-inactive">
                       <ArrowSquareOut size={11} aria-hidden="true" />
                       Asked elsewhere in this workspace
+                    </p>
+                  )}
+                  {ruled && (
+                    <p className="m-0 flex flex-wrap items-center gap-x-1.5 bg-kumo-tint/60 px-5 pt-2 text-[11.5px] leading-4 text-kumo-inactive">
+                      Standing rule enabled.
+                      <button
+                        type="button"
+                        onClick={actions.onManageRules}
+                        className="cursor-pointer text-kumo-default underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
+                      >
+                        Manage rule
+                      </button>
                     </p>
                   )}
                   {entry.applyError && (
@@ -180,7 +216,7 @@ export const PendingChangeGroupRow = ({
                   )}
                   <ReviewRequest
                     record={entry}
-                    restricted={restricted}
+                    restricted={rules.restricted}
                     showResource={false}
                     expanded={expandedActionId === entry.id}
                     processing={actions.processing.has(entry.id)}
@@ -188,6 +224,11 @@ export const PendingChangeGroupRow = ({
                     decide={{
                       onApprove: actions.canApprove(entry) ? () => actions.onApprove(entry) : undefined,
                       onReject: () => actions.onReject(entry),
+                      // A rule applies only a chat's own requests, not what staging holds.
+                      onAlwaysApprove: branchChatId(entry) !== undefined &&
+                        canOfferAlwaysApprove(entry, rules)
+                        ? () => actions.onAlwaysApprove(entry)
+                        : undefined,
                     }}
                   />
                 </div>
