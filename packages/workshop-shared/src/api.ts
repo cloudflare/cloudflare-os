@@ -315,11 +315,11 @@ export type ChatTimelineHead = {
    */
   working?: true;
   /**
-   * Present while the chat waits on someone: on an action of its own to be approved
-   * (`"approval"`), or, with its agent stopped, on another decision, such as a connection request
-   * (`"action"`). `ask` is what it asks, where that can be told: one of its pending actions for
-   * `"approval"`, else its pending request. Absent when its head was recorded before this field
-   * was.
+   * Present while the chat waits on someone: on an action of its own to be approved or a code or
+   * binding change it proposes to be accepted (`"approval"`), or, with its agent stopped, on
+   * another decision, such as a connection request (`"action"`). `ask` is what it asks, where
+   * that can be told: one of its pending actions for `"approval"`, else its pending request.
+   * Absent when its head was recorded before this field was.
    */
   waiting?: {kind: "approval" | "action"; ask?: WaitingAsk};
 };

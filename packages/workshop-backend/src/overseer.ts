@@ -2140,15 +2140,17 @@ class OverseerImpl implements AgentHooks {
   // What a chat waits on (see ChatTimelineHead.waiting): an action of its own while one is pending,
   // asking by that action's title if any is one; otherwise, while its agent is stopped, the
   // request its decision wait is pending on, unless `requests` is false (just past a decision
-  // boundary, which ends that wait). `approval` is what its own pending actions ask (see
-  // #approvalsByChat()). Scans the chat: run only when its state changes.
+  // boundary, which ends that wait); otherwise the code and binding changes it proposes, if any.
+  // `approval` is what its own pending actions ask (see #approvalsByChat()). Scans the chat: run
+  // only when its state changes.
   #chatWaiting(meta: AiChatMetadata, requests: boolean, approval: ChatTimelineHead["waiting"]): ChatTimelineHead["waiting"] {
-    if (approval || meta.activeAgent || !requests) return approval;
-    let request = this.#decisionWait(meta.id)?.request;
+    if (approval) return approval;
+    let request = meta.activeAgent || !requests ? undefined : this.#decisionWait(meta.id)?.request;
     let ask: WaitingAsk | undefined = request?.type === "connectionRequest"
       ? {type: "connection", vendorName: request.vendorName.slice(0, 240), reason: request.reason.slice(0, 240)}
       : request?.type === "webFetchRequest" ? {type: "webFetch", url: request.url.slice(0, 240)} : undefined;
-    return ask && {kind: "action", ask};
+    if (ask) return {kind: "action", ask};
+    return this.proposedChangeWorkpieceIds(meta.id, meta).length > 0 ? {kind: "approval"} : undefined;
   }
 
   // Note that a chat's head changed other than by a new message (see `headStateAt` on
@@ -2423,7 +2425,12 @@ class OverseerImpl implements AgentHooks {
     this.storage.chatMeta.subscribe({
       add: meta => this.markChatDirty(meta.id),
       update: (old, meta) => {
-        if (!old.activeAgent !== !meta.activeAgent) this.#headStateChanged(meta.id, {meta});
+        // Its first code or binding change proposed while it waited on nothing, or its last one
+        // gone while it waited on those alone. Each writes the chat (see #rebroadcastChatMeta()).
+        let waiting = this.storage.nextChatSequences.get(meta.id)?.waiting;
+        let proposals = this.proposedChangeWorkpieceIds(meta.id, meta).length > 0 ? !waiting
+            : waiting?.kind === "approval" && !waiting.ask && !this.#pendingOnBranch(`chat:${meta.id}`).length;
+        if (!old.activeAgent !== !meta.activeAgent || proposals) this.#headStateChanged(meta.id, {meta});
         // A rename is a head change too: one stamped no later than the head before it would be
         // refused as stale (see chatHeadUpdatedAt()).
         else if (old.title !== meta.title) this.#headStateChanged(meta.id, {meta, rename: true});
