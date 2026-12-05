@@ -12,7 +12,7 @@
 //   3. Slide templates                9. Inspector & fields
 //   4. State & server calls          10. Slide list
 //   5. Slide renderer & interactions 11. Commands, navigation, keyboard
-//   6. Styles (app chrome)           12. Live edits  ·  13. Collaboration & boot
+//   6. Styles (app chrome)           12. Live edits  ·  13. Collaboration, focus & boot
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type {
@@ -33,16 +33,16 @@ import type {
   UndoState,
 } from "./lib/protocol.ts";
 import { highlightColorFor } from "./lib/highlight.ts";
-import { clampView, isFit, stepScale, wheelPixels, wheelZoomFactor, zoomAt, type ZoomView } from "./lib/zoom.ts";
+import { clampView, isFit, panTo, stepScale, wheelPixels, wheelZoomFactor, zoomAt, type ZoomView } from "./lib/zoom.ts";
 import { parseSvgMarkup, scopeSvgIds, svgArtworkSize } from "./lib/svg.ts";
 import { SLIDE_LAYOUTS, type SlideTemplate } from "./lib/layouts.ts";
 import { LOGO_IMAGE_TYPES, LOGO_POSITIONS, deckLogoBox, isEmptyLogoSlot, logoAlt, logoBlockBox, logoShowsOn, newLogoBlockBox } from "./lib/logo.ts";
+import { type SlideTarget, parseAnchor, slideFocus } from "./lib/focus.ts";
+import { RpcTarget } from "capnweb";
+import { type FocusReporter, type FocusSpot, type GadgetHost, createFocusReporter } from "@gadgets/bundled-blueprints/libraries/ui/client";
 
-// The bindings the Workshop's iframe bootstrap defines before this module runs: the RPC stub to
-// this gadget's Durable Object, Cap'n Web's RpcTarget for the callbacks it is handed, and, in an
-// export render, the id of the format being exported.
-declare const gadget: GadgetStub;
-declare const RpcTarget: new () => object;
+// The RPC stub to this gadget's Durable Object, as main() is handed it.
+let gadget: GadgetStub;
 
 /* ═════════════════════════ 1. Helpers & platform ═════════════════════════ */
 
@@ -153,7 +153,6 @@ function keysEl(keys: string[], className: string): HTMLSpanElement {
   });
   return box;
 }
-document.documentElement.classList.toggle("mac", isMac);
 
 const ICONS: Record<string, string> = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H12"/>',
@@ -296,8 +295,8 @@ var toneColor: Record<string, string> = {
 };
 var FONT = "Inter, Arial, sans-serif";
 var MONO = '"Apercu Mono Pro", ui-monospace, SFMono-Regular, Menlo, monospace';
-var isSlidesExport = ["html", "pdf"].includes((globalThis as { gadgetExportFormatId?: string }).gadgetExportFormatId ?? "");
-if (isSlidesExport) document.documentElement.classList.add("slides-export");
+// An HTML or PDF export render (set by main(), from the id of the format being exported).
+let isSlidesExport = false;
 
 var COMPONENTS: Record<string, ComponentDef> = {
   sectionLabel: {
@@ -1335,6 +1334,9 @@ var currentIndex = 0;
 var editMode = false;
 var presenting = false;
 var selectedBlockId: string | null = null;
+// Viewing: the blocks picked as the focus (a dashed ring on stage, nothing else): the one clicked,
+// or those a link names. Entering edit mode makes them the selection; editing, the selection is the focus.
+var pickedBlockIds: string[] = [];
 var stageScale = 1;
 // The editor's zoom (lib/zoom.ts): null shows the whole slide (fit); else the
 // slide's on-screen scale and pan. It stays as you move between slides and
@@ -1356,10 +1358,17 @@ var inspectorOpen = false;
 // Select tool (V): plain clicks add to / remove from the selection and
 // text is not editable in place, so blocks are easy to grab and group.
 var selectTool = false;
-function setSelection(ids: Iterable<string>): void {
+// `silent`: the caller redraws the stage and reports the focus itself, once the stage shows it.
+function setSelection(ids: Iterable<string>, { silent = false } = {}): void {
   selection = new Set(ids);
   selectedBlockId = selection.size === 1 ? [...selection][0] : null;
   if (!selection.size) inspectorOpen = false;
+  if (!silent) focusReporter.report();
+}
+// Those of `ids` that are blocks on the slide on stage.
+function onSlide(ids: readonly string[]): string[] {
+  const blocks = currentSlide()?.blocks ?? [];
+  return ids.filter((id) => blocks.some((b) => b.id === id));
 }
 function selectedBlocks(slide: Slide | null = currentSlide()): Block[] {
   return slide ? slide.blocks.filter((b) => selection.has(b.id)) : [];
@@ -1401,6 +1410,8 @@ interface ShellRefs {
 }
 var shellRef: ShellRefs = {};
 let ready = false;
+// The pointer is held down on the stage (see mountShell()).
+let stagePress = false;
 let lastUserNav = 0;
 let stageStale = false, inspectorStale = false;
 const THUMB_W = 108;
@@ -1716,27 +1727,8 @@ function renderBlockUnsafe(slide: Slide, block: Block): HTMLElement | SVGSVGElem
         e.stopPropagation();
         beginBlockPress(e, slide, block);
       };
-      if (block.type === "arrow") {
-        const p = block.props || {};
-        const groupSelected = selection.has(block.id) && block.id !== selectedBlockId;
-        const hit = svg("line", {
-          x1: p.x1,
-          y1: p.y1,
-          x2: p.x2,
-          y2: p.y2,
-          stroke: groupSelected ? hexA(C.orange, 0.3) : "transparent",
-          "stroke-width": "18",
-          "stroke-linecap": "round",
-          style: "cursor:pointer;pointer-events:stroke;"
-        });
-        hit.addEventListener("pointerdown", onSelect);
-        content2.appendChild(hit);
-      }
-      for (const node of content2.querySelectorAll("text")) {
-        node.style.pointerEvents = "auto";
-        node.style.cursor = "pointer";
-        node.addEventListener("pointerdown", onSelect);
-      }
+      const groupSelected = selection.has(block.id) && block.id !== selectedBlockId;
+      for (const target of fullBleedTargets(content2, block, groupSelected ? hexA(C.orange, 0.3) : "transparent")) target.addEventListener("pointerdown", onSelect);
       if (block.id === selectedBlockId) {
         const handles = renderArrowHandles(slide, block);
         const layer = el("div", { style: {
@@ -1789,6 +1781,34 @@ function renderBlockUnsafe(slide: Slide, block: Block): HTMLElement | SVGSVGElem
     }
   }
   return wrap;
+}
+// A full-bleed block's press targets (its drawing takes no presses): an
+// arrow's wide invisible line along it, tinted `stroke` when it should show,
+// and any label text.
+function fullBleedTargets(content: HTMLElement | SVGSVGElement, block: Block, stroke = "transparent"): SVGElement[] {
+  const targets: SVGElement[] = [];
+  if (block.type === "arrow") {
+    const p = block.props || {};
+    const hit = svg("line", {
+      class: "pick-hit",
+      x1: p.x1,
+      y1: p.y1,
+      x2: p.x2,
+      y2: p.y2,
+      stroke,
+      "stroke-width": "18",
+      "stroke-linecap": "round",
+      style: "cursor:pointer;pointer-events:stroke;"
+    });
+    content.appendChild(hit);
+    targets.push(hit);
+  }
+  for (const node of content.querySelectorAll<SVGElement>("text")) {
+    node.style.pointerEvents = "auto";
+    node.style.cursor = "pointer";
+    targets.push(node);
+  }
+  return targets;
 }
 // Text is edited in place on a single selection, except with the Select
 // tool, where a press always grabs the block.
@@ -2140,8 +2160,10 @@ function setDragging(on: boolean): void {
   if (on) { hideTip(); closePop(true); }
   else if (stageStale) render();
 }
+// By exact id (a selector would read some ids as others: CSS takes U+0000 for U+FFFD).
 function blockNode(id: string): HTMLElement | null {
-  return stageRef.el?.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`) || null;
+  for (const node of stageRef.el?.querySelectorAll<HTMLElement>("[data-block-id]") ?? []) if (node.dataset.blockId === id) return node;
+  return null;
 }
 // A block's box in slide coordinates. Blocks without an explicit size are
 // measured; arrows use the bounds of their two endpoints.
@@ -2595,7 +2617,17 @@ function render(): void {
   stageStale = false;
   stageRef.el.innerHTML = "";
   const slide = currentSlide();
-  if (slide) stageRef.el.appendChild(renderSlide(slide));
+  if (slide) {
+    stageRef.el.appendChild(renderSlide(slide));
+    // Viewing: full-bleed blocks (arrows) take clicks too, so they can be picked.
+    if (viewPicking()) {
+      for (const b of slide.blocks) {
+        const node = COMPONENTS[b.type]?.fullBleed ? blockNode(b.id) : null;
+        if (node) fullBleedTargets(node, b);
+      }
+    }
+  }
+  paintPick();
   updateFloatBar();
 }
 function renderPrintDeck(): void {
@@ -2615,10 +2647,47 @@ function renderPrintDeck(): void {
     selectedBlockId = prevSelection;
   }
 }
-window.addEventListener("beforeprint", renderPrintDeck);
-window.matchMedia("print").addEventListener("change", (event) => {
-  if (event.matches) renderPrintDeck();
-});
+
+// ── Picking a block while viewing ──
+// Viewing (not presenting, not an export), a click on a block picks it as
+// the focus the Workshop's chat refers to: a dashed ring on stage, and never
+// handles or editing. Thumbnails and the print deck never show it.
+function viewPicking(): boolean {
+  return !editMode && !presenting && !isSlidesExport;
+}
+// Marks the picked block on stage, in place (a redraw would drop a text
+// selection the pick came from).
+function paintPick(): void {
+  for (const node of stageRef.el?.querySelectorAll(".focus-pick") ?? []) node.classList.remove("focus-pick");
+  if (viewPicking()) for (const id of pickedBlockIds) blockNode(id)?.classList.add("focus-pick");
+}
+function pickBlock(id: string | null): void {
+  pickedBlockIds = onSlide(id ? [id] : []);
+  paintPick();
+  focusReporter.report();
+}
+// A click picks the block under it -- or, after dragging a text selection,
+// the block the selection starts in -- and a click on the slide's background
+// or around it clears the pick.
+function onViewClick(e: MouseEvent): void {
+  if (!viewPicking() || !(e.target instanceof Element) || e.target.closest("button, .zoom-ctl")) return;
+  const dragged = stageSelection();
+  const node = dragged ? null : e.target.closest("[data-block-id]");
+  pickBlock(dragged ? dragged.blockId : node && stageRef.el?.contains(node) ? node.getAttribute("data-block-id") : null);
+}
+// Text selected on the slide on stage: the text, trimmed, and the block it
+// starts in (null when it starts outside every block).
+function stageSelection(): { text: string; blockId: string | null } | null {
+  const sel = document.getSelection();
+  const frame = stageRef.el?.querySelector(".slide-frame");
+  if (!sel || sel.isCollapsed || !sel.rangeCount || !frame) return null;
+  const range = sel.getRangeAt(0);
+  const text = frame.contains(range.commonAncestorContainer) ? sel.toString().trim() : "";
+  if (!text) return null;
+  const start = range.startContainer;
+  const node = (start instanceof Element ? start : start.parentElement)?.closest("[data-block-id]");
+  return { text, blockId: node?.getAttribute("data-block-id") ?? null };
+}
 
 /* ═════════════════════════ 6. Styles (app chrome) ════════════════════════ */
 // The same tokens, surfaces and motion as Docs. Dark mode re-tints the chrome
@@ -3172,6 +3241,12 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 .editing.select-tool .stage-wrap { cursor: crosshair; }
 .dragging, .dragging * { user-select: none; -webkit-user-select: none; }
 
+/* ── Focus: the block picked while viewing, and where a link landed ────── */
+.slide-frame > .focus-pick:not(svg) { outline: 1.5px dashed var(--accent); outline-offset: 3px; border-radius: 4px; }
+.slide-frame > svg.focus-pick .pick-hit { stroke: color-mix(in srgb, var(--accent) 22%, transparent); }
+.slide-frame > .focus-flash:not(svg) { animation: focus-flash 1.1s var(--ease); }
+@keyframes focus-flash { from { box-shadow: 0 0 0 10px color-mix(in srgb, var(--accent) 28%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
+
 /* ── Live edits (agent changes landing) ─────────────────────────────────── */
 .ag-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 6; }
 .ag-layer > * { position: absolute; left: 0; top: 0; pointer-events: none; }
@@ -3231,7 +3306,6 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 `;
-document.head.appendChild(el("style", { text: APP_CSS }));
 
 /* ═══════════════ 7. Chrome primitives: tips, menus, sheet, status ════════ */
 
@@ -3353,13 +3427,13 @@ function toggleMenu(owner: HTMLElement, build: (owner: HTMLElement) => void): vo
   if (openPop?.owner === owner) return closePop();
   build(owner);
 }
-document.addEventListener("mousedown", (e) => {
+// A press outside the open popover (and its button) closes it.
+function closePopOnOutsidePress(e: MouseEvent): void {
   if (!openPop) return;
   const target = e.target instanceof Node ? e.target : null;
   if (openPop.pop.contains(target) || openPop.owner?.contains(target)) return;
   closePop();
-}, true);
-window.addEventListener("resize", () => closePop(true));
+}
 
 // Row anatomy: [icon | number] [label (+ sub) ……… shortcut] [check slot].
 /** A menu row: see menuItem(). */
@@ -3769,6 +3843,11 @@ function mountShell(): void {
   stageWrap.addEventListener("pointerdown", (e) => {
     if (e.target === stageWrap || e.target === plate || e.target === stage) startMarquee(e);
   });
+  // A press on the stage (a block, a handle, the canvas) is held until the pointer is released:
+  // its release acts on what was pressed, so nothing may move the stage meanwhile (see reveal()).
+  stageWrap.addEventListener("pointerdown", () => { stagePress = true; }, true);
+  for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, () => { stagePress = false; }, true);
+  stageWrap.addEventListener("click", onViewClick);
 
   // Inspector
   const inspectorBody = el("div", { class: "insp-scroll" });
@@ -4441,8 +4520,9 @@ function updateFloatBar(): void {
     }
     return;
   }
-  // Rebuilt when the selection, the Format toggle, or a quick-style value changes.
-  const sig = blocks.map((b) => `${b.id}:${quickSig(b)}`).join(",") + "|" + inspectorOpen;
+  // Rebuilt when the slide, the selection, the Format toggle, or a quick-style value changes
+  // (its buttons act on the slide they were built for).
+  const sig = JSON.stringify([slide.id, inspectorOpen, ...blocks.map((b) => [b.id, quickSig(b)])]);
   if (sig !== floatSig || !floatBar?.isConnected) {
     const fresh = buildFloatBar(slide, blocks);
     if (tipOwner && floatBar?.contains(tipOwner)) hideTip();
@@ -5485,7 +5565,8 @@ function go(i: number): void {
   const dir = Math.sign(next - currentIndex);
   lastUserNav = Date.now();
   currentIndex = next;
-  setSelection([]);
+  pickedBlockIds = [];
+  setSelection([], { silent: true });
   updateCounter();
   render();
   renderSlideList();
@@ -5493,6 +5574,7 @@ function go(i: number): void {
   scrollActiveRow();
   if (dir) animateSlideIn(dir);
   if (presenting) presentNote("count");
+  focusReporter.report();
 }
 // A small slide change: the next slide arrives from the side it lives on.
 function animateSlideIn(dir: number): void {
@@ -5512,7 +5594,11 @@ function shell(): Required<ShellRefs> {
 function toggleEdit(): void {
   editMode = !editMode;
   if (editMode && presenting) setPresenting(false);
-  setSelection([]);
+  // The blocks picked while viewing become the selection; leaving edit mode
+  // clears both.
+  const carried = editMode ? onSlide(pickedBlockIds) : [];
+  pickedBlockIds = [];
+  setSelection(carried, { silent: true });
   closePop(true);
   shell().root.classList.toggle("editing", editMode);
   shell().editBtn.classList.toggle("on", editMode);
@@ -5525,6 +5611,7 @@ function toggleEdit(): void {
   renderSlideList();
   renderInspector();
   if (editMode) requestAnimationFrame(scrollActiveRow);
+  focusReporter.report();
 }
 // Hide or show the slide list in edit mode (⌘\), to give the slide more room.
 function toggleRail(): void {
@@ -5552,9 +5639,10 @@ function togglePresent(): void {
   closePop(true);
   hideTip();
   const next = !presenting;
+  pickedBlockIds = [];
   if (next && editMode) {
     editMode = false;
-    setSelection([]);
+    setSelection([], { silent: true });
     shell().root.classList.remove("editing");
     shell().editBtn.classList.remove("on");
     shell().editLabel.textContent = "Edit";
@@ -5567,6 +5655,7 @@ function togglePresent(): void {
   renderInspector();
   if (presenting) presentNote("hint");
   else shell().presentNote.classList.remove("show");
+  focusReporter.report();
 }
 // Present-mode notes: a one-time hint on entering, then the slide number as you move.
 let noteTimer: ReturnType<typeof setTimeout> | undefined;
@@ -5720,6 +5809,7 @@ function onKeyDown(e: KeyboardEvent): void {
     if (selection.size) selectBlock(null);
     else if (editMode && selectTool) toggleSelectTool(false);
     else if (presenting) togglePresent();
+    else if (pickedBlockIds.length) pickBlock(null);
   }
 }
 
@@ -6148,11 +6238,13 @@ function onDeckChanged(newDeck: Deck, patch: DeckPatch): void {
       }
     }
   }
+  // Ids picked or selected on a slide that left the stage don't carry over to the one now there.
+  const sameSlide = currentSlide()?.id === prevSlideId;
   if (selection.size) {
-    const s = currentSlide();
-    const keep = s ? s.blocks.filter((b) => selection.has(b.id)).map((b) => b.id) : [];
-    if (keep.length !== selection.size) setSelection(keep);
+    const keep = sameSlide ? selectedBlocks().map((b) => b.id) : [];
+    if (keep.length !== selection.size) setSelection(keep, { silent: true });
   }
+  pickedBlockIds = sameSlide ? onSlide(pickedBlockIds) : [];
   // Never yank text out from under someone typing, or a block out from under
   // a drag: the stage and inspector catch up as soon as that ends. A change
   // that left the slide on stage untouched doesn't rebuild it at all.
@@ -6173,6 +6265,7 @@ function onDeckChanged(newDeck: Deck, patch: DeckPatch): void {
     }
   }
   scheduleSvgRasters();
+  focusReporter.report();
 }
 function applySnapshot(fresh: Deck | null | undefined): void {
   const prevSlideId = currentSlide()?.id;
@@ -6191,10 +6284,10 @@ function applySnapshot(fresh: Deck | null | undefined): void {
   overlayNudges();
   const i = prevSlideId ? deck.slides.findIndex((s) => s.id === prevSlideId) : -1;
   currentIndex = i >= 0 ? i : clamp(currentIndex, 0, Math.max(0, deck.slides.length - 1));
-  if (selection.size) {
-    const s = currentSlide();
-    setSelection(s ? s.blocks.filter((b) => selection.has(b.id)).map((b) => b.id) : []);
-  }
+  // As for a patch: ids picked or selected on a slide gone from the stage don't carry over.
+  const sameSlide = currentSlide()?.id === prevSlideId;
+  if (selection.size) setSelection(sameSlide ? selectedBlocks().map((b) => b.id) : [], { silent: true });
+  pickedBlockIds = sameSlide ? onSlide(pickedBlockIds) : [];
   // As for a patch: text being typed (saved on blur) or a drag keeps its stage.
   if (isEditingInline() || shellRef.root?.classList.contains("dragging")) stageStale = true;
   else render();
@@ -6203,6 +6296,7 @@ function applySnapshot(fresh: Deck | null | undefined): void {
   else renderInspector();
   updateCounter();
   scheduleSvgRasters();
+  focusReporter.report();
 }
 
 // ── SVG rasters for PowerPoint ──
@@ -6323,14 +6417,21 @@ async function connect(): Promise<void> {
       applySnapshot(fresh);
       updateUndoButtons();
       ready = true;
-      if (!connectedOnce) {
-        connectedOnce = true;
+      const first = !connectedOnce;
+      connectedOnce = true;
+      // A spot the host asked for before the deck arrived is shown, and reported, before the slide is revealed.
+      if (pendingNav) {
+        navLanded = reveal(pendingNav);
+        pendingNav = null;
+      }
+      if (first) {
         shell().stage.classList.remove("loading");
         shell().updateToolFades();
         const frame = shell().stage.querySelector(".slide-frame");
         if (frame && !isSlidesExport) frame.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
       }
       if (syncShown === "offline") hideSync();
+      focusReporter.report();
       return;
     } catch (e) {
       console.error(e);
@@ -6345,20 +6446,121 @@ function ensureConnected(): Promise<void> {
   return connecting;
 }
 
-mountShell();
-try {
-  const brand = await gadget.getBrandAssets();
-  COVER_ORANGE_PNG = brand?.coverOrange || "";
-} catch (e) {
-  console.error("Could not load the slide artwork", e);
+/* ── Focus: what the Workshop's chat refers to, and links back to it ── */
+// The spot is reported to the host as the user moves (lib/focus.ts says how
+// it is described): the selection while editing, the picked block while
+// viewing, else the slide, with any text selected on it. A blur (the user
+// clicking into the chat to ask about it) leaves the report standing.
+let focusReporter: FocusReporter; // main() makes it, before anything can report
+function currentFocus(): FocusSpot | null | false {
+  if (!connectedOnce || isSlidesExport) return false;
+  const slide = currentSlide();
+  if (!slide) return null;
+  const selected = stageSelection();
+  // Text selected in a block names that block; else the selection (editing) or the pick (viewing).
+  const ids = presenting ? [] : selected?.blockId ? [selected.blockId] : viewPicking() ? pickedBlockIds : [];
+  const blocks = editMode && selection.size ? selectedBlocks(slide) : slide.blocks.filter((b) => ids.includes(b.id));
+  return slideFocus({ slide, index: currentIndex, slideCount: deck.slides.length, blocks, selectedText: selected?.text ?? "" });
 }
-await ensureConnected();
-if (isSlidesExport) {
-  renderPrintDeck();
-  shell().root.remove();
-  // Exports are captured when this script finishes: let the embedded images decode first.
-  await Promise.race([
-    Promise.all(Array.from(shell().printDeck.querySelectorAll("img"), (img) => img.decode?.().catch(() => {}))),
-    sleep(1500)
-  ]);
+// Viewing, selecting text in a block picks that block (without a redraw,
+// which would drop the selection); the report follows once it settles.
+function onSelectionChange(): void {
+  const id = viewPicking() ? stageSelection()?.blockId : null;
+  if (id && (pickedBlockIds.length !== 1 || pickedBlockIds[0] !== id)) {
+    pickedBlockIds = [id];
+    paintPick();
+  }
+  focusReporter.schedule();
 }
+// The host sends the user back to an anchor (a pasted link, an old chip): it
+// may name a slide or blocks that are gone, and is only ever shown, never
+// acted on. Before the first snapshot it waits for the deck and is shown
+// before the slide is revealed.
+let pendingNav: SlideTarget | null = null, navLanded = false;
+async function goTo(anchor: string): Promise<boolean> {
+  const target = parseAnchor(anchor);
+  if (!target || isSlidesExport) return false;
+  if (connectedOnce) return reveal(target);
+  pendingNav = target;
+  navLanded = false;
+  await ensureConnected();
+  return navLanded;
+}
+// Shows the target's slide with those of its blocks still there selected
+// (editing) or picked (viewing), and reports it -- even when unchanged: the
+// host has dropped its last report. False when the slide is gone, or while
+// the user is typing (in place, in Format, in the floating bar), pressing or
+// dragging on the stage, dragging a thumbnail, or has a menu or palette open
+// (what it picks applies to the selection): a link never takes the stage from
+// under them, nor saves for them.
+function reveal({ slideId, blockIds }: SlideTarget): boolean {
+  const index = deck.slides.findIndex((s) => s.id === slideId);
+  const slide = deck.slides[index];
+  const busy = stagePress || openPop || isEditingInline() || document.activeElement?.matches("input, textarea, select") || dragSrcIndex != null;
+  if (!slide || busy) return false;
+  const moved = index !== currentIndex;
+  lastUserNav = Date.now();
+  currentIndex = index;
+  const ids = onSlide(blockIds);
+  pickedBlockIds = viewPicking() ? ids : [];
+  setSelection(editMode ? ids : [], { silent: true });
+  updateCounter();
+  render();
+  renderSlideList();
+  renderInspector();
+  if (moved) scrollActiveRow();
+  // Zoomed in, the stage pans just enough to show the blocks the link names.
+  const vp = stageViewport();
+  if (zoomView && !presenting && vp && ids.length) {
+    const boxes = slide.blocks.filter((b) => ids.includes(b.id)).map((b) => slideBox(b));
+    const x = Math.min(...boxes.map((r) => r.x)), y = Math.min(...boxes.map((r) => r.y));
+    const box = { x, y, w: Math.max(...boxes.map((r) => r.x + r.w)) - x, h: Math.max(...boxes.map((r) => r.y + r.h)) - y };
+    setZoom(panTo(zoomView, box, fitScale, vp));
+  }
+  // A brief glow where the link landed (blocks only: an arrow's pick tint is enough).
+  for (const id of pickedBlockIds) {
+    const picked = blockNode(id);
+    if (!picked || picked instanceof SVGElement) continue;
+    picked.classList.add("focus-flash");
+    picked.addEventListener("animationend", () => picked.classList.remove("focus-flash"), { once: true });
+  }
+  focusReporter.report(true);
+  return true;
+}
+
+export default {
+  async main(gadgetArg: GadgetStub, host?: GadgetHost): Promise<void> {
+    gadget = gadgetArg;
+    isSlidesExport = ["html", "pdf"].includes((globalThis as { gadgetExportFormatId?: string }).gadgetExportFormatId ?? "");
+    focusReporter = createFocusReporter(host, currentFocus);
+    document.documentElement.classList.toggle("mac", isMac);
+    document.documentElement.classList.toggle("slides-export", isSlidesExport);
+    document.head.appendChild(el("style", { text: APP_CSS }));
+    document.addEventListener("mousedown", closePopOnOutsidePress, true);
+    document.addEventListener("selectionchange", onSelectionChange);
+    window.addEventListener("resize", () => closePop(true));
+    window.addEventListener("beforeprint", renderPrintDeck);
+    matchMedia("print").addEventListener("change", (event) => {
+      if (event.matches) renderPrintDeck();
+    });
+    mountShell();
+    try {
+      const brand = await gadget.getBrandAssets();
+      COVER_ORANGE_PNG = brand?.coverOrange || "";
+    } catch (e) {
+      console.error("Could not load the slide artwork", e);
+    }
+    // Before connecting: a spot to return to is shown as the first snapshot lands.
+    await host?.onNavigate(goTo);
+    if (!connectedOnce) await ensureConnected();
+    if (isSlidesExport) {
+      renderPrintDeck();
+      shell().root.remove();
+      // Exports are captured when main() finishes: let the embedded images decode first.
+      await Promise.race([
+        Promise.all(Array.from(shell().printDeck.querySelectorAll("img"), (img) => img.decode?.().catch(() => {}))),
+        sleep(1500)
+      ]);
+    }
+  }
+};
