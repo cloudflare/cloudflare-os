@@ -2,7 +2,7 @@ import { Checkbox } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import { GatekeeperIcon } from './GatekeeperIcon'
 import { WorkshopInput, WorkshopInputArea } from './WorkshopControls'
-import type { BlueprintBindingAnnotation, GadgetClient, GatekeeperCreationSpec } from '@gadgets/workshop-shared/api'
+import { isCatalogModel, type BlueprintBindingAnnotation, type GadgetClient, type GatekeeperCreationSpec } from '@gadgets/workshop-shared/api'
 
 export type BindingCardData = {
   bindingName: string
@@ -12,18 +12,33 @@ export type BindingCardData = {
   annotation: BlueprintBindingAnnotation
 }
 
-export function suggestValueLabel(spec: GatekeeperCreationSpec, title?: string): string {
-  const displayTitle = title?.trim()
+// A card's footer: a suggestion the publisher may opt into, the one the blueprint makes anyway, or
+// nothing (a spawner from before its model's name was recorded).
+type Footer = { offer: string } | { notice: string } | null
+
+// A blueprint suggests a public model (see isCatalogModel) without asking, so the card names it.
+// Any other model ID may be private, so the publisher opts in, told the very ID that would show.
+const modelFooter = (provider: string, modelName: string): Footer =>
+  isCatalogModel(provider, modelName)
+    ? { notice: modelName }
+    : { offer: `Suggest "${modelName}" by default` }
+
+const footerFor = (spec: GatekeeperCreationSpec, resourceTitle: string): Footer => {
   switch (spec.type) {
-    case 'gatekeeper':
-      return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this resource by default'
+    case 'gatekeeper': {
+      const title = resourceTitle.trim()
+      return { offer: title ? `Suggest "${title}" by default` : 'Suggest this resource by default' }
+    }
     case 'aiModel':
-      return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this model by default'
+      return modelFooter(spec.provider, spec.modelName)
     case 'agentSpawner':
-      return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this agent setup by default'
+      if (spec.config.modelId === null) return { notice: 'No agent' }
+      return spec.modelProvider && spec.modelName
+        ? modelFooter(spec.modelProvider, spec.modelName)
+        : null
     case 'ambient':
       // Ambient resources are auto-provided and excluded from blueprints, so this never renders.
-      return 'Suggest this by default'
+      return null
   }
 }
 
@@ -50,7 +65,8 @@ export function BlueprintBindingCard({
   const headerClass = flat
     ? 'flex items-start gap-3'
     : 'flex items-start gap-3 px-3 pt-3'
-  const descriptionWrapperClass = flat ? '' : 'px-3 pt-2'
+  const footer = footerFor(creationSpec, resourceTitle)
+  const descriptionWrapperClass = flat ? '' : footer ? 'px-3 pt-2' : 'px-3 pt-2 pb-3'
   const footerClass = flat
     ? 'flex items-center [&_label]:!text-[12px] [&_label]:!leading-4 [&_label]:!tracking-[-0.2px] [&_label]:!font-normal [&_label]:!text-kumo-subtle'
     : 'mt-2 flex items-center border-t border-kumo-line/70 px-3 py-2 [&_label]:!text-[12px] [&_label]:!leading-4 [&_label]:!tracking-[-0.2px] [&_label]:!font-normal [&_label]:!text-kumo-subtle'
@@ -88,15 +104,23 @@ export function BlueprintBindingCard({
         />
       </div>
 
-      <div className={footerClass}>
-        <Checkbox
-          label={suggestValueLabel(creationSpec, resourceTitle)}
-          checked={annotation.suggestValue ?? false}
-          onCheckedChange={(checked) =>
-            onChange({ ...annotation, suggestValue: checked === true })
-          }
-        />
-      </div>
+      {footer && (
+        <div className={footerClass}>
+          {'offer' in footer ? (
+            <Checkbox
+              label={footer.offer}
+              checked={annotation.suggestValue ?? false}
+              onCheckedChange={(checked) =>
+                onChange({ ...annotation, suggestValue: checked === true })
+              }
+            />
+          ) : (
+            <p className="m-0 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
+              Suggested to people using this blueprint: {footer.notice}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   )
 }

@@ -35,22 +35,12 @@ interface Props {
 type BindingFormState = Record<string, any>
 const NO_AGENT_MODEL_ID = 'gadgets:sentinel:no-agent-model'
 
-function findSuggestedModelId(models: AiChatAuthorInfo[], suggested: {provider: string, modelName: string}) {
-  const provider = suggested.provider.trim().toLowerCase()
-  const modelName = suggested.modelName.trim().toLowerCase()
-  const exactMatches = models.filter(model =>
-    model.id.toLowerCase() === modelName ||
-    model.name.toLowerCase() === modelName ||
-    model.id.toLowerCase() === `${provider}/${modelName}` ||
-    model.id.toLowerCase() === `${provider}:${modelName}`
-  )
-  if (exactMatches.length === 1) return exactMatches[0].id
-
-  const providerScopedMatches = models.filter(model => {
-    const text = `${model.id} ${model.name}`.toLowerCase()
-    return text.includes(provider) && text.includes(modelName)
-  })
-  return providerScopedMatches.length === 1 ? providerScopedMatches[0].id : null
+// A suggestion is applied without the installer opening the picker, so only the very model it
+// names will do: a near name could be another model entirely (gpt-5-mini for gpt-5).
+const findSuggestedModelId = (models: AiChatAuthorInfo[], suggested: {provider: string, modelName: string}) => {
+  const matches = models.filter(({ providerModel }) =>
+    providerModel?.provider === suggested.provider && providerModel.modelName === suggested.modelName)
+  return matches.length === 1 ? matches[0].id : null
 }
 
 export default function BlueprintLandingPage({ rpcStub }: Props) {

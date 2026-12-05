@@ -285,8 +285,10 @@ export class GatewayModels {
   list(kind: ModelKind): AiChatAuthorInfo[] {
     return this.all.filter(model =>
             model.mode === "enabled" && modelKind(model.provider, model.id) === kind)
-        .map(({ id, name, description }) =>
-            ({ type: "agent", id, name, ...(description && { description }) }));
+        .map(({ id, name, description, provider }) => ({
+          type: "agent", id, name, ...(description && { description }),
+          providerModel: { provider, modelName: id },
+        }));
   }
 
   /**

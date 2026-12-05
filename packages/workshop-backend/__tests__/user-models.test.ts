@@ -141,7 +141,8 @@ describe("UserDurableObject model editing", () => {
   it("lists and resolves models without the admin config outside AI Gateway mode", async () => {
     const { inDo } = await userWithModel();
     await inDo(async user => {
-      expect(await user.listModels()).toEqual([PROFILE]);
+      expect(await user.listModels()).toEqual(
+          [{ ...PROFILE, providerModel: { provider: CONFIG.provider, modelName: CONFIG.model } }]);
       await user.setPreferredModel(PROFILE.id);
       expect((await user.getChatContext(PROFILE.id)).aiModel?.config).toEqual(CONFIG);
       expect(await user.getPreferredModel()).toBe(PROFILE.id);

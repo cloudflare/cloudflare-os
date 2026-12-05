@@ -1576,7 +1576,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     for (let model of this.storage.aiModels.list()) {
       if (!models?.get(model.profile.id) &&
           modelKind(model.config.provider, model.config.model) === kind) {
-        result.push(model.profile);
+        result.push({...model.profile,
+            providerModel: {provider: model.config.provider, modelName: model.config.model}});
       }
     }
     return result;

@@ -117,6 +117,7 @@ const MODEL: AiChatAuthorInfo = {
   type: 'agent',
   id: 'model-one',
   name: 'Model one',
+  providerModel: { provider: 'anthropic', modelName: 'model-one' },
 }
 
 const DECISION_MODEL: AiChatAuthorInfo = {
@@ -268,6 +269,61 @@ describe('BlueprintLandingPage model configuration', () => {
 
     expect(Array.from(document.body.querySelectorAll('[role="option"]'), option => option.textContent))
       .toEqual(options)
+  })
+
+  // Renders a blueprint whose agent spawner suggests `suggestedModel`, to an installer with `models`.
+  const renderSpawnerBlueprint = async (
+    suggestedModel: { provider: string, modelName: string },
+    models: AiChatAuthorInfo[] = [MODEL],
+  ) => {
+    testState.authenticatedApi = {
+      ...(authenticatedApi() as object),
+      listModels: async (kind?: ModelKind) => kind === 'decision' ? [] : models,
+    } as unknown as RpcStub<AuthenticatedApi>
+    rootContainer = document.createElement('div')
+    document.body.appendChild(rootContainer)
+    root = createRoot(rootContainer)
+    const blueprint: BlueprintPublicInfo = {
+      ...BLUEPRINT,
+      metadata: {
+        ...BLUEPRINT.metadata,
+        bindings: {
+          AGENTS: { type: 'agentSpawner', title: 'Responder', description: '', env: {}, suggestedModel },
+        },
+      },
+    }
+    await act(async () => root!.render(<BlueprintLandingPage rpcStub={publicApi(blueprint)} />))
+    await act(async () => { await Promise.resolve() })
+    return document.body.querySelector('main')!.textContent
+  }
+
+  it('starts an agent spawner on the model its source spawner ran', async () => {
+    expect(await renderSpawnerBlueprint(MODEL.providerModel!)).toContain('Using: Model one')
+
+    await act(async () => findButton('Change')!.click())
+    const trigger = document.body.querySelector('[aria-label="Choose a model for the agent spawner"]')!
+    expect(trigger.textContent).toContain('Model one')
+    expect(findButton('Save connection')!.disabled).toBe(false)
+  })
+
+  // The suggestion is applied unseen, so a model merely like the suggested one must not stand in.
+  it.each<[string, AiChatAuthorInfo[]]>([
+    ['one with a similar name', [{
+      type: 'agent', id: 'gpt-5-mini', name: 'OpenAI GPT-5 mini',
+      providerModel: { provider: 'openai', modelName: 'gpt-5-mini' },
+    }]],
+    ['the same model name from another provider', [{
+      type: 'agent', id: 'gpt-5', name: 'GPT-5',
+      providerModel: { provider: 'ollama', modelName: 'gpt-5' },
+    }]],
+    ['two of them that both run it', ['gpt-5', 'gpt-5-work'].map(id => ({
+      type: 'agent' as const, id, name: id,
+      providerModel: { provider: 'openai', modelName: 'gpt-5' },
+    }))],
+  ])('leaves an agent spawner to set up when the installer has %s', async (_, models) => {
+    const text = await renderSpawnerBlueprint({ provider: 'openai', modelName: 'gpt-5' }, models)
+    expect(text).toContain('0 of 1 ready')
+    expect(text).not.toContain('Using:')
   })
 })
 
