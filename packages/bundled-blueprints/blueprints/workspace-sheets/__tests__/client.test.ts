@@ -1545,7 +1545,7 @@ describe("focus", () => {
     const meta: SheetMeta = { ...sheet("s1"), filter: { row: 0, endRow: 3, columns: [0], criteria: { 0: ["s:keep"] }, rowOrder: [1, 2, 3], sort: null } };
     const h = await loadClient(meta, { A1: cell("Name"), A2: cell("keep"), A3: cell("hide"), A4: cell("keep") });
     expect(await h.host.navigate("s1!A2:A4")).toBe(true);
-    expect(h.host.last()).toEqual({ anchor: "s1!r1c0:r3c0", label: "Sheet1 › A2:A4", context: "keep\nkeep" });
+    expect(h.host.last()).toEqual({ anchor: "s1!r1c0:r3c0", label: "Sheet1 › A2:A4", context: "A2: keep\nA4: keep" });
     const filterMenu = () => {
       td("A1")!.querySelector<HTMLElement>(".filter-trigger")!.click();
       return document.querySelector(".pop.filter-menu:not(.closing)")!;
@@ -1557,7 +1557,7 @@ describe("focus", () => {
     [...menu.querySelectorAll(".filter-option")].find((option) => option.textContent === "hide")!.querySelector("input")!.checked = false;
     [...menu.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Apply")!.click();
     await settle();
-    expect(h.host.last()?.context).toBe("keep\nkeep");
+    expect(h.host.last()?.context).toBe("A2: keep\nA4: keep");
     document.querySelector<HTMLElement>('button.tb[aria-label="Filter"]')!.click();
     await settle();
     expect(h.host.last()?.context).toBe("keep\nhide\nkeep");

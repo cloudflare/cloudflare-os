@@ -123,11 +123,27 @@ describe("cellsFocus", () => {
     expect(cellsFocus(sheetOf({}), [at(2, 2), at(0, 0), at(5, 0, 6, 1)])!.label).toBe("Sheet1 › C3 (+2 more)");
   });
 
-  it("leaves out the rows a filter hides", () => {
+  it("leaves out the rows a filter hides, saying where the values shown are", () => {
     const sheet = { ...sheetOf({ A2: ["keep", "keep"], A3: ["hide", "hide"], A4: ["keep", "keep"] }), rowVisible: (r: number) => r !== 2 };
-    expect(cellsFocus(sheet, [at(1, 0, 3, 0)])).toEqual({ anchor: "s1!r1c0:r3c0", label: "Sheet1 › A2:A4", context: "keep\nkeep" });
+    expect(cellsFocus(sheet, [at(1, 0, 3, 0)])).toEqual({ anchor: "s1!r1c0:r3c0", label: "Sheet1 › A2:A4", context: "A2: keep\nA4: keep" });
     expect(cellsFocus(sheet, [at(2, 0)])).toEqual({ anchor: "s1!r2c0", label: "Sheet1 › A3", context: undefined });
     expect(cellsFocus(sheet, [at(2, 0, 2, 1)])!.context).toBe("");
+  });
+
+  it("keeps a small range's rows in place around those a filter hides", () => {
+    const cells: Record<string, [string, string]> = { A2: ["Item", "Item"], B2: ["10", "10"], A3: ["x", "x"], B3: ["20", "20"], A4: ["Total", "Total"], B4: ["30", "30"] };
+    let filledReads = 0;
+    const sheet = sheetOf(cells);
+    const hiding = (row: number): FocusSheet => ({ ...sheet, filled: () => { filledReads++; return sheet.filled(); }, rowVisible: (r) => r !== row });
+    expect(cellsFocus(hiding(2), [at(1, 1, 3, 1)])!.context).toBe("B2: 10\nB4: 30");
+    expect(cellsFocus(hiding(2), [at(1, 0, 3, 1)])!.context).toBe("A2: Item\tB2: 10\nA4: Total\tB4: 30");
+    expect(cellsFocus(hiding(1), [at(1, 1, 3, 1)])!.context).toBe("B3: 20\nB4: 30");
+    expect(cellsFocus(hiding(3), [at(1, 1, 3, 1)])!.context).toBe("B2: 10\nB3: 20");
+    // No row of the range hidden: plain rows, as without a filter.
+    expect(cellsFocus(hiding(9), [at(1, 1, 3, 1)])!.context).toBe("10\n20\n30");
+    expect(filledReads).toBe(0);
+    const marks = { ...sheetOf({ A2: ["\u200e".repeat(2000), "\u200e".repeat(2000)], B2: ["42", "42"] }), rowVisible: (r: number) => r !== 2 };
+    expect(normalizeFocus(cellsFocus(marks, [at(1, 0, 2, 1)]))?.context).toBe("B2: 42");
   });
 
   it("says where each value of a big range is, as its label names the whole range", () => {

@@ -89,6 +89,14 @@ describe("block text", () => {
   it("never takes a noun from the object prototype", () => {
     expect(spot([block("x", "constructor")])).toEqual({ anchor: "s3#x", label: "Slide 3 › Block", context: "Block" });
   });
+
+  it.each([
+    ["1\n2\n3\n4\n5\n6\n7\n8", "1\n2\n3\n4\n5\n6"],
+    ["  one  \n\n  \ntwo\n3\n4\n5\n6\n7", "one\ntwo\n3\n4\n5\n6"],
+    [" \n\n  ", ""],
+  ])("reads bullet list %j as the items it shows: trimmed, non-blank, the first six", (text, shown) => {
+    expect(blockText(block("b", "bulletList", { text }))).toBe(shown);
+  });
 });
 
 describe("slideFocus", () => {
@@ -129,5 +137,14 @@ describe("slideFocus", () => {
     const focus = normalizeFocus(slideFocus({ slide: slide("s1", many), index: 0, slideCount: 2, blocks: many, selectedText: "" }));
     expect(focus!.context!.length).toBeLessThanOrEqual(2000);
     expect(focus!.context!.split("\n")[0]!.length).toBeLessThanOrEqual(200);
+  });
+
+  it("reports only the bullets a list shows, or names an empty list", () => {
+    const list = block("b1", "bulletList", { text: "  one  \n\n  \ntwo\n3\n4\n5\n6\n7" });
+    expect(spot([list])).toEqual({ anchor: "s3#b1", label: "Slide 3 › “one two 3 4 5 6”", context: "one\ntwo\n3\n4\n5\n6" });
+    expect(spot([title, list])).toEqual({ anchor: "s3#h1,b1", label: "Slide 3 › 2 blocks", context: "Title: Revenue by quarter\nBullet list: one two 3 4 5 6" });
+    const empty = block("b2", "bulletList", { text: " \n\n  " });
+    expect(spot([empty])).toEqual({ anchor: "s3#b2", label: "Slide 3 › Bullet list", context: "Bullet list" });
+    expect(spot([title, empty])!.context).toBe("Title: Revenue by quarter\nBullet list");
   });
 });

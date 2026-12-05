@@ -13,7 +13,7 @@
 //   ...,r<id>c<id>:r<id>c<id>          further ranges of a multi-range selection
 // A1 (`<sheetId>!B7`, `<sheetId>!B7:D9`) is accepted in place of ids, for an anchor a person wrote.
 // ---------------------------------------------------------------------------
-import { type FocusSpot, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, escapeAnchorId, joinLabel, quote, unescapeAnchorId } from "@gadgets/bundled-blueprints/libraries/ui/client";
+import { type FocusSpot, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, escapeAnchorId, joinLabel, quote, seen, unescapeAnchorId } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { parseRef, rcToRef } from "./formula.ts";
 import type { LineOrder, SheetOrder } from "./lines.ts";
 import type { Chart } from "./protocol.ts";
@@ -178,22 +178,25 @@ const TSV_BREAKS = /[\t\r\n]+/g;
 /**
  * A range as text for the agent, up to about the length a focus context can have; "" when
  * nothing in it shows. A small range is read whole, as tab-separated rows of what its cells show
- * (blank cells kept, so columns line up). A big one is read through its filled cells only, each
- * that shows something as `B7: text`, tab-separated within a row and a row per line, so where a
- * value is stays known. Rows `rowVisible` hides (a filter's) are left out, as they are off screen.
+ * (blank cells kept, so columns line up). A big one, or a small one with rows `rowVisible` hides
+ * (a filter's, off screen and left out), lists each cell that shows something as `B7: text`,
+ * tab-separated within a row and a row per line, so where a value is stays known; a big one is
+ * read through its filled cells only.
  */
 export function rangeContext(area: Area, shown: (r: number, c: number) => string, filled: () => Iterable<RC>, rowVisible?: (r: number) => boolean): string {
   if (area.r2 - area.r1 < WALK_ROWS && area.c2 - area.c1 < WALK_COLS) {
+    const rows = Array.from({ length: area.r2 - area.r1 + 1 }, (_, i) => area.r1 + i);
+    if (rowVisible && !rows.every(rowVisible)) return labelledContext(cellsIn(rows.filter(rowVisible), area), shown);
     const lines: string[] = [];
     let length = 0, any = false;
-    for (let r = area.r1; r <= area.r2 && length <= MAX_FOCUS_CONTEXT_LENGTH; r++) {
-      if (rowVisible && !rowVisible(r)) continue;
+    for (const r of rows) {
       const cells: string[] = [];
       for (let c = area.c1; c <= area.c2; c++) cells.push(shown(r, c).replace(TSV_BREAKS, " "));
       const line = cells.join("\t");
       if (line.length > cells.length - 1) any = true;
       lines.push(line);
       length += line.length + 1;
+      if (length > MAX_FOCUS_CONTEXT_LENGTH) break;
     }
     return any ? lines.join("\n") : "";
   }
@@ -202,10 +205,19 @@ export function rangeContext(area: Area, shown: (r: number, c: number) => string
     const { r, c } = at;
     if (r >= area.r1 && r <= area.r2 && c >= area.c1 && c <= area.c2 && (!rowVisible || rowVisible(r))) inside.push(at);
   }
-  inside.sort((a, b) => a.r - b.r || a.c - b.c);
+  return labelledContext(inside.sort((a, b) => a.r - b.r || a.c - b.c), shown);
+}
+
+/** Each of `rows`' cells across `area`'s columns, row by row. */
+function* cellsIn(rows: number[], area: Area): Generator<RC> {
+  for (const r of rows) for (let c = area.c1; c <= area.c2; c++) yield { r, c };
+}
+
+/** Cells in row-major order as `B7: text`, tab-separated within a row and a row per line, those showing nothing left out. */
+function labelledContext(cells: Iterable<RC>, shown: (r: number, c: number) => string): string {
   let context = "", row = -1;
-  for (const { r, c } of inside) {
-    const text = shown(r, c).replace(TSV_BREAKS, " ").trim();
+  for (const { r, c } of cells) {
+    const text = seen(shown(r, c).replace(TSV_BREAKS, " ")).trim();
     if (!text) continue;
     context += `${context ? (r === row ? "\t" : "\n") : ""}${rcToRef(r, c)}: ${text}`;
     row = r;

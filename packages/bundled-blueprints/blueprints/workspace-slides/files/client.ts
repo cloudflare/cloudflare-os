@@ -37,7 +37,7 @@ import { clampView, isFit, panTo, stepScale, wheelPixels, wheelZoomFactor, zoomA
 import { parseSvgMarkup, scopeSvgIds, svgArtworkSize } from "./lib/svg.ts";
 import { SLIDE_LAYOUTS, type SlideTemplate } from "./lib/layouts.ts";
 import { LOGO_IMAGE_TYPES, LOGO_POSITIONS, deckLogoBox, isEmptyLogoSlot, logoAlt, logoBlockBox, logoShowsOn, newLogoBlockBox } from "./lib/logo.ts";
-import { type SlideTarget, parseAnchor, slideFocus } from "./lib/focus.ts";
+import { BULLET_LIST_MAX_ITEMS, type SlideTarget, listItems, parseAnchor, slideFocus } from "./lib/focus.ts";
 import { RpcTarget } from "capnweb";
 import { type FocusReporter, type FocusSpot, type GadgetHost, createFocusReporter } from "@gadgets/bundled-blueprints/libraries/ui/client";
 
@@ -693,7 +693,7 @@ var COMPONENTS: Record<string, ComponentDef> = {
         row.appendChild(textEl);
         return { row, textEl };
       };
-      return ctx.inlineList(list, "text", makeRow, 6);
+      return ctx.inlineList(list, "text", makeRow, BULLET_LIST_MAX_ITEMS);
     }
   },
   card: {
@@ -1987,7 +1987,7 @@ function placeCaret(root: HTMLElement, offset: number): void {
 // browser's own undo covers typing).
 function bindInlineList<E extends HTMLElement>(list: E, slide: Slide, block: Block, propKey: string, makeRow: (item: string) => ListRow, maxItems = Infinity): E {
   const raw = String((block.props || {})[propKey] ?? "");
-  const allItems = raw.split("\n").map((s) => s.trim()).filter(Boolean);
+  const allItems = listItems(raw);
   const items = allItems.slice(0, maxItems);
   // Items past the limit aren't shown; keep them when saving.
   const hidden = allItems.slice(maxItems);

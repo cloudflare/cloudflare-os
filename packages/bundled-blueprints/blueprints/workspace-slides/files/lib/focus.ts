@@ -75,6 +75,13 @@ const blockNoun = (type: string): string => (Object.hasOwn(BLOCK_NOUNS, type) ? 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const lines = (...parts: unknown[]): string => parts.map(str).filter((s) => s.trim()).join("\n");
 
+/** How many items a `bulletList` block shows; the rest are kept but hidden. */
+export const BULLET_LIST_MAX_ITEMS = 6;
+
+/** A list's items, one per line, trimmed and non-blank: the first `maxItems` of them. */
+export const listItems = (raw: string, maxItems = Infinity): string[] =>
+  raw.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, maxItems);
+
 /** The words a block shows (an image's alt text), or "" for artwork with none. */
 export function blockText({ type, props }: Block): string {
   switch (type) {
@@ -82,9 +89,10 @@ export function blockText({ type, props }: Block): string {
     case "subtitle":
     case "text":
     case "sectionLabel":
-    case "bulletList":
     case "tonePill":
       return str(props.text);
+    case "bulletList":
+      return listItems(str(props.text), BULLET_LIST_MAX_ITEMS).join("\n");
     case "card":
       return lines(props.eyebrow, props.title, props.body);
     case "box":
