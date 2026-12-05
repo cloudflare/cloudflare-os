@@ -1,6 +1,7 @@
 // The anchors and descriptions of lib/focus.ts, over editor markup built here: what the focus chip
 // says, and which spot an anchor leads back to.
 import { describe, expect, it } from "vitest";
+import { normalizeFocus } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, resolveAnchor, textOf } from "../files/lib/focus.ts";
 
 function editorWith(html: string) {
@@ -159,8 +160,42 @@ describe("descriptions", () => {
 
   it("reads table cells a tab apart and rows a line apart, and a cell alone as its text", () => {
     const table = editorWith("<table><tbody><tr><td>a</td><td>b<br>c</td></tr><tr><td>d</td><td></td></tr></tbody></table>");
-    expect(textOf(table)).toBe("a\tb\nc\nd\t");
+    expect(textOf(table)).toBe("a\tb c\nd\t");
     expect(textOf(table.querySelector("td")!)).toBe("a");
+  });
+
+  // An empty cell holds a placeholder <br>, and a cell's own lines or tabs would forge rows and
+  // columns: a table reads as the TSV of its cells.
+  it("reads a table as TSV, an empty cell as nothing and a cell's lines on one", () => {
+    const tsv = (rows: string) => textOf(editorWith(`<table data-block-id="t">${rows}</table>`).firstElementChild!);
+    const editor = editorWith('<table data-block-id="t"><tbody><tr><td><br></td><td>Total</td></tr><tr><td>North</td><td>6</td></tr></tbody></table>');
+    expect(textOf(at(editor, "t"))).toBe("\tTotal\nNorth\t6");
+    expect(normalizeFocus(describeTarget({ block: at(editor, "t") }))?.context).toBe("\tTotal\nNorth\t6");
+
+    const lines = editorWith('<table data-block-id="t"><tbody><tr><td>Line 1<br>Line 2</td><td>Total</td></tr><tr><td>North</td><td>6</td></tr></tbody></table>');
+    const cell = lines.querySelector("td")!;
+    expect(textOf(at(lines, "t"))).toBe("Line 1 Line 2\tTotal\nNorth\t6");
+    expect(textOf(cell)).toBe("Line 1\nLine 2");
+    expect(describeTarget({ block: at(lines, "t"), cell })?.context).toBe("Line 1\nLine 2");
+    expect(tsv("<tbody><tr><td>a\tb</td><td>c</td></tr></tbody>")).toBe("a b\tc");
+
+    expect(textOf(editorWith("<table><tbody><tr><td><br></td></tr></tbody></table>").querySelector("td")!)).toBe("");
+    expect(textOf(editorWith("<table><tbody><tr><td>\u200B<br></td></tr></tbody></table>").querySelector("td")!)).toBe("");
+    expect(tsv("<tbody><tr><td>Hi<br></td><td>x</td></tr></tbody>")).toBe("Hi\tx");
+    expect(tsv("<tbody><tr><td><br></td></tr><tr><td><br></td></tr><tr><td>North</td></tr></tbody>")).toBe("\n\nNorth");
+    expect(tsv("<thead></thead><tbody><tr><td>North</td><td>6</td></tr></tbody>")).toBe("North\t6");
+
+    // Cells selected out of one row, with no row around them.
+    const row = editorWith("<table><tbody><tr><td><br></td><td>Total</td></tr></tbody></table>").querySelector("tr")!;
+    const range = document.createRange();
+    range.selectNodeContents(row);
+    expect(textOf(range.cloneContents())).toBe("\tTotal");
+
+    // The markup's indentation between a table's rows is not text; a cell's own spaces are.
+    expect(tsv("\n  <tbody>\n    <tr>\n      <td>A</td>\n      <td>B</td>\n    </tr>\n  </tbody>\n")).toBe("A\tB");
+    const indented = editorWith('<table data-block-id="t">\n  <tbody>\n    <tr>\n      <td><br></td>\n      <td>Total</td>\n    </tr>\n    <tr>\n      <td>North</td>\n      <td> 6 </td>\n    </tr>\n  </tbody>\n</table>');
+    expect(textOf(at(indented, "t"))).toBe("\tTotal\nNorth\t 6 ");
+    expect(normalizeFocus(describeTarget({ block: at(indented, "t") }))?.context).toBe("\tTotal\nNorth\t 6");
   });
 });
 

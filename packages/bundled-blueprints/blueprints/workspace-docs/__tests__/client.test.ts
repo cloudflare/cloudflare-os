@@ -1148,6 +1148,111 @@ describe("focus", () => {
     expect(await navigateTo("block/fh2")).toBe(true);
     expect(scroll).toHaveBeenCalledTimes(1);
   });
+
+  // A native drag ends the press as it starts (Chromium sends pointercancel after dragstart), yet
+  // the pointer still holds what is dragged until it is dropped or the drag ends.
+  describe("refuses to navigate while dragging", () => {
+    // Returns false when the page claimed the event (as it does a drop it inserts).
+    const fire = (target: EventTarget, type: string, text = "", types = ["text/plain"]) => target.dispatchEvent(Object.assign(
+      new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }),
+      { dataTransfer: { types, items: [], files: [], getData: (kind: string) => kind === "text/plain" ? text : "", setData() {} } },
+    ));
+    const startDrag = (target: Node) => {
+      for (const type of ["pointerdown", "dragstart", "pointercancel"]) fire(target, type);
+    };
+
+    it("an image, until the drag ends", async () => {
+      const img = block("fi").querySelector("img")!;
+      startDrag(img);
+      expect(await navigateTo("block/fh2")).toBe(false);
+      fire(img, "dragend");
+      expect(await navigateTo("block/fh2")).toBe(true);
+    });
+
+    it("text, until it is dropped or its drag ends, though its node has left the page", async () => {
+      const words = block("fp1").firstChild!;
+      startDrag(words);
+      expect(await navigateTo("block/fh2")).toBe(false);
+      fire(block("fp1"), "drop");
+      expect(await navigateTo("block/fh2")).toBe(true);
+
+      startDrag(words);
+      expect(await navigateTo("block/fh2")).toBe(false);
+      // A collaborator's change takes the dragged text off the page.
+      const parent = words.parentNode!;
+      words.remove();
+      try {
+        fire(words, "dragend");
+        expect(await navigateTo("block/fh2")).toBe(true);
+      } finally { parent.appendChild(words); }
+    });
+
+    // A confirmed drag (a drag or dragover came) lasts across the frame's blur: Firefox blurs the
+    // frame as the drag crosses to another tab, and the drag can come back.
+    it("a confirmed drag, across the frame's blur and however long it takes", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const words = block("fp1").firstChild!;
+        startDrag(words);
+        fire(words, "drag");
+        window.dispatchEvent(new Event("blur"));
+        vi.advanceTimersByTime(1000);
+        expect(await navigateTo("block/fh2")).toBe(false);
+        fire(block("fp1"), "drop");
+        expect(await navigateTo("block/fh2")).toBe(true);
+
+        const img = block("fi").querySelector("img")!;
+        startDrag(img);
+        fire(block("fp2"), "dragover", "", ["application/x-doc-image-move", "text/plain"]);
+        window.dispatchEvent(new Event("blur"));
+        vi.advanceTimersByTime(1000);
+        expect(await navigateTo("block/fh2")).toBe(false);
+        fire(img, "dragend");
+        expect(await navigateTo("block/fh2")).toBe(true);
+      } finally {
+        vi.runOnlyPendingTimers();
+        vi.useRealTimers();
+      }
+    });
+
+    // A dragstart that nothing confirms (Chrome for Android can send it alone, and no dragend)
+    // ends in a moment by itself, or at the next click.
+    it("not once a drag nothing confirmed has had its moment, or a click came", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        startDrag(block("fi").querySelector("img")!);
+        expect(await navigateTo("block/fh2")).toBe(false);
+        vi.advanceTimersByTime(500);
+        expect(await navigateTo("block/fh2")).toBe(true);
+        // Something dragged in from outside, passing over, is not that drag.
+        fire(block("fp2"), "dragover", "elsewhere");
+        expect(await navigateTo("block/fh2")).toBe(true);
+
+        // A drag that moves after its moment (ChromeOS can start one before the pointer moves
+        // again) guards once more, and its drop is still this page's own: the browser moves it.
+        const words = block("fp1").firstChild!;
+        startDrag(words);
+        vi.advanceTimersByTime(600);
+        expect(await navigateTo("block/fh2")).toBe(true);
+        fire(block("fp2"), "dragover", "elsewhere");
+        expect(await navigateTo("block/fh2")).toBe(true);
+        fire(words, "drag");
+        expect(await navigateTo("block/fh2")).toBe(false);
+        expect(fire(block("fp2"), "drop", "words")).toBe(true);
+        expect(block("fp2").textContent).toBe("Second line");
+        expect(await navigateTo("block/fh2")).toBe(true);
+
+        startDrag(block("fp1").firstChild!);
+        expect(await navigateTo("block/fh2")).toBe(false);
+        fire(block("fp2"), "pointerdown");
+        fire(block("fp2"), "pointerup");
+        expect(await navigateTo("block/fh2")).toBe(true);
+      } finally {
+        vi.runOnlyPendingTimers();
+        vi.useRealTimers();
+      }
+    });
+  });
 });
 
 // A blueprint's preview and its mainline build share storage, each taking a block on from the

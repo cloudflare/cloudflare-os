@@ -89,23 +89,45 @@ export function resolveAnchor(editor: Element, { block: id, end: endId, cell, it
   return { block };
 }
 
-// Elements whose text is a line (or lines) of its own, and the cells of a row.
-const LINE = /^(P|H[1-6]|LI|TR|PRE|BLOCKQUOTE|DIV|UL|OL|TABLE|THEAD|TBODY|HR|FIGURE)$/;
+// Elements whose text is a line (or lines) of its own.
+const LINE = /^(P|H[1-6]|LI|TR|PRE|BLOCKQUOTE|DIV|UL|OL|TABLE|HR|FIGURE)$/;
+// What would split a cell across TSV rows or columns.
+const CELL_BREAKS = /[\t\r\n]+/g;
+// Elements whose own text is only the markup's indentation, never shown.
+const TABLE_STRUCT = /^(TABLE|THEAD|TBODY|TFOOT|TR)$/;
+const isCell = (n: Element | null) => n?.tagName === "TD" || n?.tagName === "TH";
+// A cell's text on one TSV line: an empty cell's placeholder `<br>` reads as nothing.
+const cellText = (cell: Element) => textOf(cell).replace(CELL_BREAKS, " ");
 
 /**
  * The text `node` shows, as plain lines: a `<br>` and the end of a line or block break the line,
- * cells of a row are tab-separated, and the editor's zero-width spaces are dropped.
+ * and the editor's zero-width spaces are dropped. A table reads as TSV, a row a line and its cells
+ * a tab apart, each cell's own breaks and tabs turned to spaces; a cell alone keeps its lines.
  */
 export function textOf(node: Node): string {
   let out = "";
   const walk = (n: Node) => {
-    if (n.nodeType === Node.TEXT_NODE) { out += (n as Text).data; return; }
+    if (n.nodeType === Node.TEXT_NODE) {
+      const data = (n as Text).data;
+      if (data.trim() || !TABLE_STRUCT.test(n.parentElement?.tagName ?? "")) out += data;
+      return;
+    }
     if (n.nodeType !== Node.ELEMENT_NODE && n.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
-    const tag = (n as Element).tagName ?? "";
+    const el = n as Element, tag = el.tagName ?? "";
     if (tag === "BR") { out += "\n"; return; }
+    const cells = tag === "TR" ? Array.from(el.children).filter(isCell) : [];
+    if (cells.length) {
+      if (out && !out.endsWith("\n")) out += "\n";
+      out += cells.map(cellText).join("\t") + "\n";
+      return;
+    }
+    // Cells selected out of one row, with no row around them.
+    if (n !== node && isCell(el)) {
+      out += cellText(el) + (isCell(el.nextElementSibling) ? "\t" : "");
+      return;
+    }
     for (const child of n.childNodes) walk(child);
-    if (n !== node && (tag === "TD" || tag === "TH") && (n as Element).nextElementSibling) out += "\t";
-    else if (LINE.test(tag) && !out.endsWith("\n")) out += "\n";
+    if (LINE.test(tag) && !out.endsWith("\n")) out += "\n";
   };
   walk(node);
   return out.replace(/\u200B/g, "").replace(/\n+$/, "");

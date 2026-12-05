@@ -2414,12 +2414,46 @@ imageHandle.addEventListener("pointerdown", (e) => {
     imageHandle.addEventListener("lostpointercapture", up);
   } catch {}
 });
+// A drag begun in the editor, until it ends: its dragend is also heard on the
+// dragged node itself, which a collaborator's change may have taken off the
+// page, and the drop routes by it. While it holds the pointer, the host's
+// navigation waits (nativeDragGuard). That lasts across the frame's blur
+// (Firefox blurs it when the drag crosses to another tab) once a drag or
+// dragover confirms it; a dragstart that brings neither (Chrome for Android
+// can send dragstart alone, with no dragend) stops guarding in a moment, and a
+// drag that then moves after all (ChromeOS can start one before the pointer
+// moves again) guards once more.
+const DRAG_CONFIRM_MS = 500;
+let dragConfirmTimer: number | null = null, dragTarget: EventTarget | null = null, nativeDragGuard = false;
+const dragFromEditor = () => (draggedImage && editor.contains(draggedImage)) || textDragFromEditor;
+function confirmNativeDrag() {
+  clearTimeout(dragConfirmTimer);
+  dragConfirmTimer = null;
+  nativeDragGuard = !!dragFromEditor();
+}
+function clearNativeDrag() {
+  dragTarget?.removeEventListener("dragend", clearNativeDrag);
+  dragTarget?.removeEventListener("drag", confirmNativeDrag);
+  dragTarget = null;
+  draggedImage = null;
+  textDragFromEditor = false;
+  editor.classList.remove("drop-target");
+  confirmNativeDrag();
+}
 editor.addEventListener("dragstart", (e) => {
+  clearNativeDrag();
   const img = e.target instanceof Element && e.target.closest<HTMLElement>("img.doc-image");
   // Dragging selected text within the document: the browser's own drop moves it.
   textDragFromEditor = !img && e.target instanceof Node && editor.contains(e.target);
-  if (!img || !editor.contains(img)) return;
-  draggedImage = img;
+  if (img && editor.contains(img)) draggedImage = img;
+  if (textDragFromEditor || draggedImage) {
+    dragTarget = e.target;
+    dragTarget?.addEventListener("dragend", clearNativeDrag);
+    dragTarget?.addEventListener("drag", confirmNativeDrag);
+    nativeDragGuard = true;
+    dragConfirmTimer = setTimeout(() => { dragConfirmTimer = null; nativeDragGuard = false; }, DRAG_CONFIRM_MS);
+  }
+  if (!draggedImage) return;
   hideImageControls();
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = "move";
@@ -2427,11 +2461,14 @@ editor.addEventListener("dragstart", (e) => {
     e.dataTransfer.setData("text/plain", "");
   }
 });
-editor.addEventListener("dragend", () => { draggedImage = null; textDragFromEditor = false; editor.classList.remove("drop-target"); });
+editor.addEventListener("dragend", clearNativeDrag);
 editor.addEventListener("dragover", (e) => {
   // Cancelling dragover claims the drop, and the browser then moves no text.
   if (textDragFromEditor) return;
   const types = Array.from(e.dataTransfer?.types || []);
+  // Only this page's image drag confirms it here (text drags are confirmed by their own drag
+  // events): an outside drag passing over must not guard for a drag that never ended.
+  if (draggedImage && types.includes("application/x-doc-image-move")) confirmNativeDrag();
   if (draggedImage || types.includes("Files") || types.includes("text/html") || types.includes("text/plain")) {
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = draggedImage ? "move" : "copy";
@@ -2444,7 +2481,7 @@ editor.addEventListener("drop", (e) => {
   if (draggedImage && editor.contains(draggedImage)) {
     e.preventDefault();
     const img = draggedImage;
-    draggedImage = null;
+    clearNativeDrag();
     setCaretFromPoint(e.clientX, e.clientY);
     const range = getRange();
     if (range) editBlocks(() => {
@@ -2466,7 +2503,7 @@ editor.addEventListener("drop", (e) => {
   }
   // Text dragged within the document: let the browser move it. Inserting a
   // copy here would leave the original behind, duplicating the text.
-  if (textDragFromEditor) { textDragFromEditor = false; return; }
+  if (textDragFromEditor) { clearNativeDrag(); return; }
   const html = e.dataTransfer?.getData("text/html");
   const text = e.dataTransfer?.getData("text/plain");
   if (html?.trim() || text) {
@@ -5279,10 +5316,15 @@ document.addEventListener("keydown", (e) => { if (/^(Page(Up|Down)|Arrow(Up|Down
 canvas.addEventListener("mousedown", (e) => { if (e.target === canvas && e.clientX >= canvas.getBoundingClientRect().left + canvas.clientWidth) userScrolls(); });
 // A press on the page -- a block drag, an image resize, a margin sweep, a click held down -- until
 // its release (which, outside the frame, never comes: the frame's blur stands in for it).
+// A native drag, which takes the pointer over with a pointercancel, has no presses or releases
+// until it ends; seeing one ends a drag whose dragend never came (see clearNativeDrag). The
+// frame's blur doesn't: a drag can cross to another tab and come back.
 let pressing = false;
 const released = () => { pressing = false; };
-for (const type of ["pointerdown", "mousedown"]) canvas.addEventListener(type, () => { pressing = true; }, true);
-for (const type of ["pointerup", "pointercancel", "mouseup"]) window.addEventListener(type, released, true);
+const releasedAll = () => { released(); clearNativeDrag(); };
+for (const type of ["pointerdown", "mousedown"]) canvas.addEventListener(type, () => { pressing = true; clearNativeDrag(); }, true);
+for (const type of ["pointerup", "mouseup"]) window.addEventListener(type, releasedAll, true);
+window.addEventListener("pointercancel", released, true);
 // Not captured: an element's blur (no bubbling) is not the frame's.
 window.addEventListener("blur", released);
 window.addEventListener("resize", () => {
@@ -5369,7 +5411,10 @@ async function goTo(anchor: unknown): Promise<boolean> {
   if (!target) return false;
   const cold = !connectedOnce;
   if (cold) await ensureConnected();
-  if (pressing || resizingImage || openPop?.kind === "link-edit" || openPop?.pop.contains(document.activeElement)) return false;
+  // A native drag (an image or selected text) ends the press as it starts, yet still holds the
+  // pointer (see nativeDragGuard).
+  const dragging = nativeDragGuard && dragFromEditor();
+  if (pressing || resizingImage || dragging || openPop?.kind === "link-edit" || openPop?.pop.contains(document.activeElement)) return false;
   return navigate(target, !cold, true);
 }
 
