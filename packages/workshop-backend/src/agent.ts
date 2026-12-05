@@ -1517,9 +1517,7 @@ Wire a resource from your \`env\` into a Gadget's own \`env\`, so the Gadget's c
 
 The bindings in your \`env\` belong to this chat; a Gadget's code sees only the Gadget's own bindings, which are listed in the system prompt. Use this tool to add one of your bindings to a Gadget: \`gadget\` names the target Gadget (by its name in your env), \`source\` names the resource binding to wire in, and \`name\` is the name the Gadget's code will see it as (\`env.<name>\` in server.js), defaulting to the same name as \`source\`.
 
-The addition is part of your proposed changes: like code edits, it takes permanent effect when the user accepts your changes.
-
-\`gadget\` may also name an agent spawner. The binding then goes to each agent the spawner starts, and \`source\` may also be a Gadget. Spawned agents get it only once the user accepts your changes.
+\`gadget\` may also name an agent spawner. The binding then goes to each agent the spawner starts, and \`source\` may also be a Gadget.
 
 NOTE: You do NOT need this tool to use a resource yourself with \`executeCode\` — your own bindings are already available there. ONLY use it when a Gadget's code, or a spawner's agents, need the resource.
 `.trim();
