@@ -490,7 +490,7 @@ describe("UserAccount with an expiring grant", () => {
 
     expect(await apply()).toHaveProperty("error");
     github.writes.length = 0;
-    expect(JSON.stringify(await apply())).toContain("submitted or dismissed on GitHub outside it");
+    expect(JSON.stringify(await apply())).toContain("can't confirm what was published");
     expect(github.writes).toEqual([]);
   });
 

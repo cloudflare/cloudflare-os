@@ -4544,11 +4544,12 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
             });
           if (found && found.state !== "PENDING") {
             // Only this action's own submit, with its verdict, is this review applied: a person can
-            // submit or dismiss a draft on GitHub, with some of its comments still unadded.
+            // submit or dismiss a draft on GitHub, with some of its comments still unadded. A
+            // dismissal can also follow this action's own submit, so what was published is unknown.
             if (!earlier.submitting || found.state !== SUBMITTED_REVIEW_STATE[event]) {
               throw new Error(
                 `The pending review this action started on pull request #${realId} was submitted or dismissed ` +
-                `on GitHub outside it, so this review was not applied. Check the pull request, then discard this action.`);
+                `on GitHub, so this action can't confirm what was published. Check the pull request, then discard this action.`);
             }
             this.ctx.storage.kv.delete(draftKey);
             this.#markActionApproved(action);
@@ -4838,8 +4839,9 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     }
 
     if (action.type === "postReview") {
-      await this.#discardReviewDraft(action);
       this.#rejectReplyDependencyChain((action.review.diffComments ?? []).map(comment => comment.provisionalCommentId));
+      // Last, after every storage change: the object can stop while GitHub answers.
+      await this.#discardReviewDraft(action);
     } else if (action.type === "replyToDiffComment") {
       this.#rejectReplyDependencyChain([action.provisionalCommentId]);
     }
