@@ -157,9 +157,10 @@ describe("descriptions", () => {
     expect(select(milk!, 2, eggs!, 2)).toEqual({ anchor: "block/l", label: "Plan › “lk eg”", context: "lk\neg" });
   });
 
-  it("reads table cells a tab apart and rows a line apart", () => {
+  it("reads table cells a tab apart and rows a line apart, and a cell alone as its text", () => {
     const table = editorWith("<table><tbody><tr><td>a</td><td>b<br>c</td></tr><tr><td>d</td><td></td></tr></tbody></table>");
     expect(textOf(table)).toBe("a\tb\nc\nd\t");
+    expect(textOf(table.querySelector("td")!)).toBe("a");
   });
 });
 

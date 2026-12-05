@@ -5369,7 +5369,7 @@ async function goTo(anchor: unknown): Promise<boolean> {
   if (!target) return false;
   const cold = !connectedOnce;
   if (cold) await ensureConnected();
-  if (pressing || openPop?.kind === "link-edit" || openPop?.pop.contains(document.activeElement)) return false;
+  if (pressing || resizingImage || openPop?.kind === "link-edit" || openPop?.pop.contains(document.activeElement)) return false;
   return navigate(target, !cold, true);
 }
 
@@ -5721,7 +5721,8 @@ class SaveScheduler {
     let outcome: SaveOutcome | null = null;
     try {
       outcome = await this.#o.save(this.#failures);
-      // "deferred": not connected. Reconnecting saves whatever is left.
+      // "deferred": not connected, or the reply of a connection since replaced.
+      // Reconnecting saves whatever is left; a flush asked for meanwhile still runs.
       if (outcome !== "deferred") {
         this.#failures = 0;
         this.#o.onStatus(outcome === "conflict" ? "saving" : "saved");
@@ -5736,7 +5737,7 @@ class SaveScheduler {
       let more = this.#again;
       this.#again = false;
       if (!more && outcome !== "deferred") { try { more = this.#o.isDirty(); } catch { more = true; } }
-      if (more && outcome !== "deferred") {
+      if (more) {
         const delay = this.#failures ? Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (this.#failures + 3)) : RETRY_BASE_MS;
         if (this.#timer) clearTimeout(this.#timer);
         this.#timer = setTimeout(() => void this.flush(), delay);
@@ -6056,6 +6057,9 @@ function isDirty() {
 }
 async function sendChanges(failures = 0): Promise<SaveOutcome> {
   if (!ready) return "deferred";
+  // A reply that comes after the page has connected again is the old
+  // connection's: the reconnect's snapshot has settled the save (see connect).
+  const gen = connectGen;
   settlePendingBlocks();
   const { blocks, upserts, deletes, reordered, dirty } = computeChanges();
   if (!dirty) return "saved";
@@ -6069,17 +6073,16 @@ async function sendChanges(failures = 0): Promise<SaveOutcome> {
   let result: ApplyOperationResult;
   try {
     result = await withTimeout(gadget.applyOperation({ senderId: clientId, seq: ++saveSeq, baseRevision: revision, upserts, deletes, order: sentOrder }), saveTimeoutMs(failures));
+    if (gen !== connectGen) return "deferred";
     unconfirmedSave = null;
-    revision = Math.max(revision, result.revision || 0);
-    confirmOrder(Array.isArray(result.order) ? result.order : sentOrder, result.revision || 0);
-    for (const b of result.upserts || []) {
-      acknowledge(b);
-      // A block deleted remotely while it was being typed in, and re-created by
-      // this save: the deletion is settled, and the next merge rests on the save.
-      if (pendingByBlock.get(b.id)?.type === "delete") pendingByBlock.delete(b.id);
-    }
-    for (const id of result.deletedIds || []) acknowledged.delete(id);
+    confirmSave(result, Array.isArray(result.order) ? result.order : sentOrder);
+    // A deletion is either applied, rejected as stale (a conflict), or skipped
+    // because the server no longer has the block -- one a save retired by a
+    // reconnect deleted, whose echo may not have come yet. Gone all the same.
+    const rejected = new Set(result.conflicts?.map((b) => b.id));
+    for (const { id } of deletes) if (!rejected.has(id) && confirmsBlock(id, result.revision || 0)) acknowledged.delete(id);
   } catch (error) {
+    if (gen !== connectGen) return "deferred";
     // A move that failed is sent again as it stands, over any order held meanwhile.
     // The remote changes held for its blocks stay held: the save may have been
     // applied with its reply lost, and merged against the old baseline its words
@@ -6096,6 +6099,30 @@ async function sendChanges(failures = 0): Promise<SaveOutcome> {
   } finally {
     applyHeldChanges();
   }
+}
+// The revision of the save that last confirmed each block, written or deleted.
+// A save's reply and its echo cross with another save's, and the older must not
+// undo the newer. (Live events need no entry: the subscription delivers them in
+// order with the echoes.) Starts over with each connection.
+const confirmedAt = new Map<string, number>();
+function confirmsBlock(id: string, rev: number) {
+  if ((confirmedAt.get(id) ?? 0) > rev) return false;
+  confirmedAt.set(id, rev);
+  return true;
+}
+// What the server says a save of this page's wrote: the save's reply, or its
+// echo (see applyRemoteOperation). The page already shows it.
+function confirmSave({ revision: rev = 0, upserts = [], deletedIds = [] }: Partial<OperationEvent>, order: string[] | undefined) {
+  revision = Math.max(revision, rev);
+  if (order) confirmOrder(order, rev);
+  for (const b of upserts) {
+    if (!confirmsBlock(b.id, rev)) continue;
+    acknowledge(b);
+    // A block deleted remotely while it was being typed in, and re-created by
+    // this save: the deletion is settled, and the next merge rests on the save.
+    if (pendingByBlock.get(b.id)?.type === "delete") pendingByBlock.delete(b.id);
+  }
+  for (const id of deletedIds) if (confirmsBlock(id, rev)) acknowledged.delete(id);
 }
 function mergeConflicts(result: ApplyOperationResult): SaveOutcome {
   if (!result.conflicts?.length) return "saved";
@@ -6164,14 +6191,19 @@ function applyHeldChanges() {
   afterRemoteChange();
   saveMergedDrafts();
 }
-function remoteUpsert(block: StoredBlock, activeId: string | null) {
+// An authoritative block (a reconnect's snapshot) replaces what was confirmed
+// even at the same or a lower version: storage shared with another build can
+// have diverged from what this page was told.
+function remoteUpsert(block: StoredBlock, activeId: string | null, authoritative = false) {
   if (savingIds?.has(block.id)) { heldWhileSaving.set(block.id, block); return; }
+  const known = acknowledged.get(block.id);
   // Already have this version (or a newer one): nothing to do. (An unknown
   // block's missing version compares false.)
-  if (acknowledged.get(block.id)?.version! >= block.version) return;
-  const baseHtml = pendingBaseline(block.id);
+  if (!authoritative && known?.version! >= block.version) return;
   const next = parseBlock(block);
   const html = canonicalBlockHtml(next);
+  if (known?.version === block.version && known.html === html) return;
+  const baseHtml = pendingBaseline(block.id);
   acknowledged.set(block.id, { html, version: block.version });
   const old = findBlock(block.id);
   // The DOM under an IME composition can't be rewritten: wait for compositionend.
@@ -6260,7 +6292,17 @@ function unsentMove() {
   return page.filter((id) => known.has(id));
 }
 function applyRemoteOperation(event: OperationEvent) {
-  if (!event || staleEvent(event.revision) || event.senderId === clientId) return;
+  if (!event || staleEvent(event.revision)) return;
+  // This page's own save, which its reply may have confirmed already, or not
+  // (the reply crossed another save's, or was retired by a reconnect, see
+  // connect): confirmed here, each block unless a newer save has (see confirmedAt).
+  if (event.senderId === clientId) {
+    confirmSave(event, Array.isArray(event.order) ? event.order : undefined);
+    // It can confirm what the page no longer has (a block inserted, then
+    // undone while the save was retired): that is sent next.
+    if (!savingIds && isDirty()) scheduleSave(20);
+    return;
+  }
   revision = Math.max(revision, event.revision || 0);
   const activeId = editingBlockId();
   const live = event.senderId === "agent" && liveEffectsOn() ? captureLiveEdit(event) : null;
@@ -6297,7 +6339,7 @@ function applySnapshot(doc: DocumentSnapshot) {
 }
 // After a reconnect, or when someone replaces the document wholesale: bring in
 // what changed on the server without discarding anything typed locally.
-function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave) {
+function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConnect = false) {
   // The snapshot is newer than any change held for a save.
   heldWhileSaving.clear();
   // This page's save whose reply was lost, which the server applied: the blocks
@@ -6311,16 +6353,23 @@ function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave) {
     ackOrder = unconfirmedSave.order;
   }
   unconfirmedSave = null;
-  revision = Math.max(revision, doc.revision || 0);
-  lastEventRevision = Math.max(lastEventRevision, doc.revision || 0);
+  // A reconnect's snapshot is the baseline: a server rolled back to an older
+  // revision must not leave later events or orders looking stale. A live one
+  // (past staleEvent) is only ever newer.
+  if (fromConnect) {
+    revision = doc.revision || 0;
+    lastEventRevision = revision;
+    ackOrderRevision = 0;
+    confirmedAt.clear();
+  } else revision = Math.max(revision, doc.revision || 0);
   const activeId = editingBlockId();
   keepSelection(() => applyRemote(() => {
     const serverIds = new Set<string>();
     for (const block of doc.blocks || []) {
       serverIds.add(block.id);
       const known = acknowledged.get(block.id);
-      if (known && known.version === block.version) continue;
-      remoteUpsert(block, activeId);
+      if (known && known.version === block.version && known.html === block.html) continue;
+      remoteUpsert(block, activeId, fromConnect);
     }
     for (const id of Array.from(acknowledged.keys())) if (!serverIds.has(id)) remoteDelete(id, activeId);
     remoteOrder((doc.blocks || []).map((b: StoredBlock) => b.id), doc.revision || 0);
@@ -6493,21 +6542,28 @@ function replayBuffered() {
     if ((r || 0) > revision) handleOperation(event);
   }
 }
+// Each connection attempt subscribes afresh. The old subscription can still
+// deliver for a while, events of a history the server may since have rolled
+// back, and its dropped handle must not take the new connection down.
 class Subscriber extends RpcTarget implements SubscriberCallbacks {
-  // Set below: the RPC layer calls it when the server drops its handle on this subscriber.
-  declare [Symbol.dispose]: () => void;
   operation(event: DocumentEvent) {
+    if (this !== activeSub) return;
     if (!ready) { buffered.push(event); return; }
     handleOperation(event);
   }
   // Kept as a no-op so an older server build that still sends presence can't break the connection.
   presence() {}
+  // The RPC layer calls this when the server drops its handle on this
+  // subscriber, as the connection breaks: subscribe again.
+  [Symbol.dispose]() {
+    if (this === activeSub) connectionLost(300);
+  }
 }
-const subscriber = new Subscriber();
+let activeSub: Subscriber | null = null, connectGen = 0;
 
 let connectedOnce = false, connecting: Promise<void> | null = null;
-async function loadFromServer() {
-  let doc: SubscribeSnapshot | StoredDocument = await gadget.subscribe(subscriber, { clientId });
+async function loadFromServer(sub: Subscriber) {
+  let doc: SubscribeSnapshot | StoredDocument = await gadget.subscribe(sub, { clientId });
   // Still the subscribe() snapshot here; only it carries the settings and this page's last save.
   const { settings: docSettings, lastSave } = doc as SubscribeSnapshot;
   if (!doc.blocks) {
@@ -6534,12 +6590,20 @@ async function connect(settleMs = 0) {
   // request sent this instant can be lost with it. Give it a moment.
   if (settleMs) await sleep(settleMs);
   for (let attempt = 0; ; attempt++) {
+    const sub = activeSub = new Subscriber();
+    connectGen++;
+    buffered = [];
     try {
-      const { doc, settings: docSettings, lastSave } = await withTimeout(loadFromServer(), isExport ? 6e4 : connectTimeoutMs(attempt), isExport ? null : nextKick());
+      const { doc, settings: docSettings, lastSave } = await withTimeout(loadFromServer(sub), isExport ? 6e4 : connectTimeoutMs(attempt), isExport ? null : nextKick());
       if (docSettings) receiveSettings(docSettings);
       const firstLoad = !connectedOnce;
-      if (connectedOnce) reconcileSnapshot(doc, lastSave);
-      else applySnapshot(doc);
+      if (connectedOnce) {
+        // A save still in flight on the old connection is retired: the snapshot
+        // says whether it was applied (unconfirmedSave stays for that).
+        savingIds = savingOrder = null;
+        orderHeld = false;
+        reconcileSnapshot(doc, lastSave, true);
+      } else applySnapshot(doc);
       ready = true;
       if (!connectedOnce) {
         connectedOnce = true;
@@ -6565,7 +6629,6 @@ async function connect(settleMs = 0) {
       return;
     } catch (e) {
       if (!(e instanceof RetryNow)) console.error(e);
-      buffered = [];
       if (isExport) return;
       // No amount of retrying gets past this one: say so right away.
       if (needsReload(e)) { stopForReload(); return; }
@@ -6588,10 +6651,6 @@ function connectionLost(settleMs = 0) {
   if (connecting) setTimeout(kickConnect, settleMs);
   else ensureConnected(settleMs);
 }
-// The server's handle on our subscriber is dropped when the connection breaks;
-// subscribe again so live updates keep flowing.
-subscriber[Symbol.dispose] = () => connectionLost(300);
-
 // A connection can also die silently, and that's most likely right after the
 // laptop wakes or the network changes. So on those moments, a quick check
 // that the server still answers -- before you type into a dead connection.

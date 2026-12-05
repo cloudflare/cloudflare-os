@@ -1133,4 +1133,264 @@ describe("focus", () => {
     expect(await navigateTo("block/fh2")).toBe(true);
     expect(scroll).toHaveBeenCalledTimes(1);
   });
+
+  // The resize handle sits outside the page, so its press is not one on the page.
+  it("refuses to navigate while an image is being resized", async () => {
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    block("fi").querySelector("img")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    scroll.mockClear();
+    document.querySelector(".img-handle")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+    expect(await navigateTo("block/fh2")).toBe(false);
+    expect(scroll).not.toHaveBeenCalled();
+    window.dispatchEvent(new MouseEvent("pointerup", { button: 0 }));
+    expect(await navigateTo("block/fh2")).toBe(true);
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A blueprint's preview and its mainline build share storage, each taking a block on from the
+// same version its own way. Reconnected to a server rolled back to the other's history, the page
+// takes the server's block and revision, whatever versions it had seen.
+describe("a reconnect to a diverged history", () => {
+  const gadget = () => (globalThis as unknown as { gadget: GadgetStub }).gadget;
+  const ids = () => Array.from(editor().children, (n) => n.getAttribute("data-block-id")!);
+  const block = (id: string) => editor().querySelector<HTMLElement>(`[data-block-id="${id}"]`)!;
+  const send = (revision: number, upsert: StoredBlock) =>
+    subscriber.operation({ type: "operation", senderId: "someone", revision, title: "Doc", lastModified: 0, upserts: [upsert], deletedIds: [], order: [...new Set([...ids(), upsert.id])] });
+  // The server: the other blocks as the page has them, and `changed` as the other build left it.
+  // Done once the block reads `text`.
+  const reconnect = async (revision: number, changed: StoredBlock, text = changed.html.replace(/<[^>]*>/g, "")) => {
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      const blocks = ids().map((id) => id === changed.id ? changed : { id, html: block(id).outerHTML, version: 50 });
+      return { revision, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false }, blocks };
+    });
+    (subscriber as SubscriberCallbacks & Disposable)[Symbol.dispose]();
+    await vi.waitFor(() => expect(block(changed.id).textContent).toBe(text));
+  };
+  // Saves now, the server taking the drafts as sent, and returns what was sent once the reply has
+  // landed (a macrotask later: the page takes it a few promise turns after the server answers).
+  const save = async (revision: number) => {
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    applyOperation.mockImplementationOnce(async (op) => ({
+      status: "applied", revision, conflicts: [], order: op.order,
+      upserts: (op.upserts ?? []).map((b) => ({ id: b.id, html: b.html, version: b.baseVersion + 1 })),
+    }));
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return applyOperation.mock.calls[0]![0];
+  };
+
+  beforeAll(() => {
+    getSelection()!.removeAllRanges();
+    editor().blur();
+  });
+
+  it("takes the server's block at the version this page saved, and edits go on from it", async () => {
+    send(400, { id: "dv1", html: "<p>base</p>", version: 3 });
+    block("dv1").textContent = "preview";
+    expect((await save(401)).upserts).toContainEqual({ id: "dv1", html: '<p data-block-id="dv1">preview</p>', baseVersion: 3 });
+    await reconnect(401, { id: "dv1", html: "<p>mainline</p>", version: 4 });
+    block("dv1").append(" too");
+    expect((await save(402)).upserts).toContainEqual({ id: "dv1", html: '<p data-block-id="dv1">mainline too</p>', baseVersion: 4 });
+  });
+
+  it("takes the server's older block and revision, and the live edits after them", async () => {
+    send(410, { id: "dv2", html: "<p>preview</p>", version: 5 });
+    await reconnect(409, { id: "dv2", html: "<p>mainline</p>", version: 4 });
+    send(410, { id: "dv2", html: "<p>mainline next</p>", version: 5 });
+    expect(block("dv2").textContent).toBe("mainline next");
+  });
+
+  it("ignores the old subscription's events and dropped handle once reconnected", async () => {
+    send(420, { id: "dv3", html: "<p>preview</p>", version: 5 });
+    const old = subscriber as SubscriberCallbacks & Disposable;
+    await reconnect(419, { id: "dv3", html: "<p>mainline</p>", version: 4 });
+    old.operation({ type: "operation", senderId: "someone", revision: 420, title: "Doc", lastModified: 0, upserts: [{ id: "dv3", html: "<p>stale</p>", version: 6 }], deletedIds: [], order: ids() });
+    expect(block("dv3").textContent).toBe("mainline");
+    // Still connected: the next event is applied, not held for a reconnect.
+    old[Symbol.dispose]();
+    send(420, { id: "dv3", html: "<p>mainline next</p>", version: 5 });
+    expect(block("dv3").textContent).toBe("mainline next");
+  });
+
+  // The save's reply comes only after the reconnect: the snapshot, which doesn't name it, has
+  // settled the block, and the late reply confirms nothing.
+  it("merges the snapshot over a save still in flight, and the save's late reply changes nothing", async () => {
+    send(430, { id: "dv4", html: "<p>alpha</p>", version: 5 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      reply = () => resolve({ status: "applied", revision: 431, conflicts: [], order: op.order, upserts: [{ id: "dv4", html: '<p data-block-id="dv4">alpha beta</p>', version: 6 }] });
+    }));
+    block("dv4").append(" beta");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    await reconnect(429, { id: "dv4", html: "<p>gamma alpha</p>", version: 4 }, "gamma alpha beta");
+    reply();
+    // The merged draft is saved on the snapshot's version.
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    expect(applyOperation.mock.calls[1]![0].upserts).toContainEqual({ id: "dv4", html: '<p data-block-id="dv4">gamma alpha beta</p>', baseVersion: 4 });
+  });
+
+  // A deletion retired by the reconnect lands on the server after the snapshot was taken, so the
+  // snapshot still has the block; the server's echo of it on the new subscription confirms it, or
+  // the page would send it again and again.
+  it("confirms its own save echoed on the new subscription after the snapshot", async () => {
+    send(440, { id: "dv5", html: "<p>gone</p>", version: 1 });
+    send(441, { id: "dv6", html: "<p>six</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "applied", revision: 443, conflicts: [], order: op.order, deletedIds: ["dv5"] });
+    }));
+    block("dv5").remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      const blocks = ids().map((id) => id === "dv6" ? { id, html: "<p>six later</p>", version: 2 } : { id, html: block(id).outerHTML, version: 50 });
+      return { revision: 442, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false }, blocks: [...blocks, { id: "dv5", html: "<p>gone</p>", version: 1 }] };
+    });
+    (subscriber as SubscriberCallbacks & Disposable)[Symbol.dispose]();
+    await vi.waitFor(() => expect(block("dv6").textContent).toBe("six later"));
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 443, title: "Doc", lastModified: 0, upserts: [], deletedIds: ["dv5"], order: ids() });
+    reply();
+    // The next save carries only the next edit.
+    block("dv6").append(" more");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    expect(applyOperation.mock.calls[1]![0].deletes).toEqual([]);
+    expect(block("dv5")).toBeNull();
+  });
+
+  // The same, but the page's next try at the deletion reaches the server before the echo comes:
+  // the server, no longer having the block, skips it, and its reply says no more.
+  it("forgets a block whose deletion the server skipped, as already deleted", async () => {
+    send(460, { id: "dv8", html: "<p>gone</p>", version: 1 });
+    send(461, { id: "dv9", html: "<p>nine</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "applied", revision: 463, conflicts: [], order: op.order, deletedIds: ["dv8"] });
+    }));
+    applyOperation.mockImplementationOnce(async (op) => ({ status: "unchanged", revision: 463, conflicts: [], order: op.order }));
+    block("dv8").remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      const blocks = ids().map((id) => id === "dv9" ? { id, html: "<p>nine later</p>", version: 2 } : { id, html: block(id).outerHTML, version: 50 });
+      return { revision: 462, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false }, blocks: [...blocks, { id: "dv8", html: "<p>gone</p>", version: 1 }] };
+    });
+    (subscriber as SubscriberCallbacks & Disposable)[Symbol.dispose]();
+    await vi.waitFor(() => expect(block("dv9").textContent).toBe("nine later"));
+    reply();
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    expect(applyOperation.mock.calls[1]![0].deletes).toEqual([{ id: "dv8", baseVersion: 1 }]);
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 463, title: "Doc", lastModified: 0, upserts: [], deletedIds: ["dv8"], order: ids() });
+    block("dv9").append(" more");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(3));
+    expect(applyOperation.mock.calls[2]![0].deletes).toEqual([]);
+  });
+
+  // A save's reply confirmed the block after this page's earlier save deleted it; that earlier
+  // save's echo, coming last, must not forget it again.
+  it("keeps a block a later save confirmed over an earlier save's echo deleting it", async () => {
+    send(470, { id: "dv10", html: "<p>ten</p>", version: 1 });
+    block("dv10").append(" again");
+    const { senderId } = await save(472);
+    subscriber.operation({ type: "operation", senderId, revision: 471, title: "Doc", lastModified: 0, upserts: [], deletedIds: ["dv10"], order: ids().filter((id) => id !== "dv10") });
+    block("dv10").append(" more");
+    expect((await save(473)).upserts).toContainEqual({ id: "dv10", html: '<p data-block-id="dv10">ten again more</p>', baseVersion: 2 });
+  });
+
+  // A block inserted and undone while its save was retired: the snapshot predates the insertion,
+  // so the page looks saved until the save's echo confirms the block, which is then deleted.
+  it("deletes a block its own echo confirms after the page undid it", async () => {
+    send(489, { id: "dv12", html: "<p>twelve</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "applied", revision: 491, conflicts: [], order: op.order, upserts: [{ id: "dv11", html: "<p>new</p>", version: 491 }] });
+    }));
+    const inserted = Object.assign(document.createElement("p"), { textContent: "new" });
+    inserted.dataset.blockId = "dv11";
+    editor().append(inserted);
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    inserted.remove();
+    await reconnect(490, { id: "dv12", html: "<p>twelve later</p>", version: 2 });
+    reply();
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 491, title: "Doc", lastModified: 0, upserts: [{ id: "dv11", html: "<p>new</p>", version: 491 }], deletedIds: [], order: [...ids(), "dv11"] });
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    expect(applyOperation.mock.calls[1]![0].deletes).toEqual([{ id: "dv11", baseVersion: 491 }]);
+  });
+
+  // A save's reply can confirm a version before its broadcast arrives, so a live snapshot from
+  // the same history may still hold an older one.
+  it("keeps a block's newer version over an older one in a live snapshot", () => {
+    send(500, { id: "dv7", html: "<p>five</p>", version: 5 });
+    const blocks = ids().map((id) => id === "dv7" ? { id, html: "<p>four</p>", version: 4 } : { id, html: block(id).outerHTML, version: 50 });
+    subscriber.operation({ type: "snapshot", senderId: "someone", document: { revision: 501, title: "Doc", lastModified: 0, blocks } });
+    expect(block("dv7").textContent).toBe("five");
+  });
+
+  // As above, but a later save of another block has its reply in before the echo: the echo is
+  // older than the page's revision, and still the only word on the undone block.
+  it("deletes a block its own echo confirms after a later save's reply", async () => {
+    send(510, { id: "dv14", html: "<p>fourteen</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "applied", revision: 512, conflicts: [], order: op.order, upserts: [{ id: "dv13", html: "<p>new</p>", version: 512 }] });
+    }));
+    const inserted = Object.assign(document.createElement("p"), { textContent: "new" });
+    inserted.dataset.blockId = "dv13";
+    editor().append(inserted);
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    inserted.remove();
+    await reconnect(511, { id: "dv14", html: "<p>fourteen later</p>", version: 2 });
+    reply();
+    applyOperation.mockImplementationOnce(async (op) => ({
+      status: "applied", revision: 513, conflicts: [], order: op.order,
+      upserts: (op.upserts ?? []).map((b) => ({ id: b.id, html: b.html, version: b.baseVersion + 1 })),
+    }));
+    block("dv14").append(" edited");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    // A macrotask, for the reply to land before the echo.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 512, title: "Doc", lastModified: 0, upserts: [{ id: "dv13", html: "<p>new</p>", version: 512 }], deletedIds: [], order: [...ids(), "dv13"] });
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(3));
+    expect(applyOperation.mock.calls[2]![0].deletes).toEqual([{ id: "dv13", baseVersion: 512 }]);
+  });
+
+  // A block inserted and deleted, both replies in, then the insertion's echo: it must not bring
+  // the block back for the page to delete again.
+  it("keeps a block deleted over the echo of the save that inserted it", async () => {
+    send(520, { id: "dv16", html: "<p>sixteen</p>", version: 1 });
+    const inserted = Object.assign(document.createElement("p"), { textContent: "brief" });
+    inserted.dataset.blockId = "dv15";
+    editor().append(inserted);
+    const { senderId } = await save(521);
+    inserted.remove();
+    expect((await save(522)).deletes).toEqual([{ id: "dv15", baseVersion: 1 }]);
+    subscriber.operation({ type: "operation", senderId, revision: 521, title: "Doc", lastModified: 0, upserts: [{ id: "dv15", html: '<p data-block-id="dv15">brief</p>', version: 1 }], deletedIds: [], order: [...ids(), "dv15"] });
+    block("dv16").append(" again");
+    expect((await save(523)).deletes).toEqual([]);
+  });
 });

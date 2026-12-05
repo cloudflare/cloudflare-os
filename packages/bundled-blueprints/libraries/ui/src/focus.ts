@@ -55,16 +55,21 @@ const UNSEEN = /(?![\t\n])[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 export const seen = (text: string): string => text.replace(UNSEEN, "");
 
 /**
- * `text` in at most `max` UTF-16 units, ending in `…` if it had to be shortened. Never splits a
- * surrogate pair, so a cut through an emoji drops the whole emoji.
+ * `text` in at most `max` UTF-16 units, ending in `…` if it had to be shortened, with `trim`
+ * applied to what is kept before the `…`. Never splits a surrogate pair, so a cut through an emoji
+ * drops the whole emoji.
  */
-export function cut(text: string, max: number): string {
+export function cut(
+  text: string,
+  max: number,
+  trim = (kept: string): string => kept.trimEnd(),
+): string {
   if (text.length <= max) return text;
   if (max < 1) return "";
   let end = max - 1;
   const last = text.charCodeAt(end - 1);
   if (last >= 0xd800 && last <= 0xdbff) end--;
-  return `${text.slice(0, end).trimEnd()}…`;
+  return `${trim(text.slice(0, end))}…`;
 }
 
 /** `label` cleaned with {@link seen}, trimmed, and cut to `max` (a host's label limit by default). */
@@ -98,18 +103,34 @@ export function joinLabel(
   return head && tail ? `${head} › ${tail}` : head || tail;
 }
 
+/** A whitespace character but tab and newline, which may be blank cells in a TSV. */
+const EDGE_SPACE = /[^\S\t\n]/u;
+
+/** `text` without whitespace at either end, but tabs and newlines; a linear scan, not a regex. */
+function trimSpaces(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && EDGE_SPACE.test(text.charAt(start))) start++;
+  while (end > start && EDGE_SPACE.test(text.charAt(end - 1))) end--;
+  return text.slice(start, end);
+}
+
 /**
  * `spot` as a `GadgetFocus` the host accepts: label and context cleaned and cut to their limits,
- * an empty context left out. Null for no spot, or one whose anchor is empty or too long to send
- * (an anchor is not cut: a shortened one would not lead back) or whose label cleans to nothing.
+ * an empty context left out. The context keeps tabs and newlines at its ends and where it is cut,
+ * which in a TSV separate blank cells and rows. Null for no spot, or one whose anchor is empty or
+ * too long to send (an anchor is not cut: a shortened one would not lead back) or whose label
+ * cleans to nothing.
  */
 export function normalizeFocus(spot: FocusSpot | null | undefined): GadgetFocus | null {
   const anchor = spot?.anchor;
   if (!anchor || anchor.length > MAX_FOCUS_ANCHOR_LENGTH) return null;
   const label = fitLabel(spot.label ?? "");
   if (!label) return null;
-  const context = cut(seen(spot.context ?? "").trim(), MAX_FOCUS_CONTEXT_LENGTH);
-  return context ? { anchor, label, context } : { anchor, label };
+  const raw = seen(spot.context ?? "");
+  if (!raw.trim()) return { anchor, label };
+  const context = cut(trimSpaces(raw), MAX_FOCUS_CONTEXT_LENGTH, trimSpaces);
+  return { anchor, label, context };
 }
 
 /** What an anchor id may not hold as written: whitespace, controls, invisible and bidi formatting. */

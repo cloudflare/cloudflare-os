@@ -98,6 +98,9 @@ describe("joinLabel", () => {
   });
 });
 
+const contextOf = (text: string) =>
+  normalizeFocus({ anchor: "range:A1:B2", label: "A1:B2", context: text })?.context;
+
 describe("normalizeFocus", () => {
   it("cleans the label and context, and leaves out an empty context", () => {
     expect(normalizeFocus({ anchor: "cell:B7", label: " B7\u202e ", context: " 42\u0000 " }))
@@ -106,6 +109,27 @@ describe("normalizeFocus", () => {
       .toStrictEqual({ anchor: "cell:B7", label: "B7" });
     expect(normalizeFocus({ anchor: "cell:B7", label: "B7" }))
       .toStrictEqual({ anchor: "cell:B7", label: "B7" });
+  });
+
+  it("keeps tabs and newlines at the context's ends, which are blank cells in a TSV", () => {
+    expect(contextOf("\tTotal\nNorth\t6")).toBe("\tTotal\nNorth\t6");
+    expect(contextOf("\t\nNorth\t6")).toBe("\t\nNorth\t6");
+    expect(contextOf("North\t\nSouth\t")).toBe("North\t\nSouth\t");
+    expect(contextOf(" \u00a0\tTotal\nNorth\t6\r ")).toBe("\tTotal\nNorth\t6");
+    expect(contextOf("\t\n \t")).toBeUndefined();
+  });
+
+  it("keeps tabs and newlines at both ends of a cut context", () => {
+    const b1 = "b".repeat(MAX_FOCUS_CONTEXT_LENGTH - 3);
+    // A1 blank, B1 long, C1 cut off: the tab before C1 stays, so B1 does not look shortened.
+    expect(contextOf(`\t${b1}\tok`)).toBe(`\t${b1}\t…`);
+    expect(contextOf(`\t${b1.slice(1)} \tok`)).toBe(`\t${b1.slice(1)} \t…`);
+    expect(contextOf(`\t${b1}  ok`)).toBe(`\t${b1}…`);
+  });
+
+  it("trims long runs of spaces in linear time", () => {
+    expect(contextOf(`${" ".repeat(20_000)}x`)).toBe("x");
+    expect(contextOf(`a${" ".repeat(20_000)}x`)).toBe("a…");
   });
 
   it("cuts the label and context to the host's limits", () => {
@@ -232,6 +256,12 @@ describe("createFocusReporter", () => {
     const reporter = createFocusReporter(host, () => current);
     reporter.report();
     expect(reported).toEqual([]);
+  });
+
+  it("passes a context's leading tab and newline through to the host", () => {
+    current = { anchor: "range:A1:B2", label: "A1:B2", context: "\t\nNorth\t6" };
+    createFocusReporter(host, () => current).report();
+    expect(reported).toEqual([{ anchor: "range:A1:B2", label: "A1:B2", context: "\t\nNorth\t6" }]);
   });
 
   it("leaves the last report standing while spot() returns false", () => {

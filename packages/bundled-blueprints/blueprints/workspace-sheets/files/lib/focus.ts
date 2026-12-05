@@ -178,17 +178,19 @@ const TSV_BREAKS = /[\t\r\n]+/g;
 /**
  * A range as tab-separated rows of what its cells show, up to the length a focus context can
  * have; "" when nothing in it shows. A small range is read whole; a big one row by filled row,
- * from its first filled column across at most WALK_COLS columns.
+ * from its first filled column across at most WALK_COLS columns. Rows `rowVisible` hides (a
+ * filter's) are left out, as they are off screen.
  */
-export function rangeContext(area: Area, shown: (r: number, c: number) => string, filled: () => Iterable<RC>): string {
+export function rangeContext(area: Area, shown: (r: number, c: number) => string, filled: () => Iterable<RC>, rowVisible?: (r: number) => boolean): string {
   let rows: Iterable<number>, c1 = area.c1, c2 = area.c2;
   if (area.r2 - area.r1 < WALK_ROWS && area.c2 - area.c1 < WALK_COLS) {
-    rows = Array.from({ length: area.r2 - area.r1 + 1 }, (_, i) => area.r1 + i);
+    const all = Array.from({ length: area.r2 - area.r1 + 1 }, (_, i) => area.r1 + i);
+    rows = rowVisible ? all.filter(rowVisible) : all;
   } else {
     const inside = new Set<number>();
     c1 = Infinity; c2 = -Infinity;
     for (const { r, c } of filled()) {
-      if (r < area.r1 || r > area.r2 || c < area.c1 || c > area.c2) continue;
+      if (r < area.r1 || r > area.r2 || c < area.c1 || c > area.c2 || (rowVisible && !rowVisible(r))) continue;
       inside.add(r); c1 = Math.min(c1, c); c2 = Math.max(c2, c);
     }
     rows = Float64Array.from(inside).sort();
@@ -217,6 +219,8 @@ export interface FocusSheet {
   cell(r: number, c: number): { value: string; shown: string } | null;
   /** Every filled cell's position, in no particular order. */
   filled(): Iterable<RC>;
+  /** Whether a row shows (a filter hides those it doesn't); absent when every row does. */
+  rowVisible?: (r: number) => boolean;
 }
 
 /**
@@ -230,14 +234,14 @@ export function cellsFocus(sheet: FocusSheet, ranges: Area[]): FocusSpot | null 
   const [area] = ranges, more = ranges.length - 1;
   const single = area.r1 === area.r2 && area.c1 === area.c2;
   if (single && !more) {
-    const cell = sheet.cell(area.r1, area.c1);
+    const cell = sheet.rowVisible && !sheet.rowVisible(area.r1) ? null : sheet.cell(area.r1, area.c1);
     return { anchor, label: joinLabel(sheet.name, rcToRef(area.r1, area.c1)), context: cell ? cellContext(cell.value, cell.shown) : undefined };
   }
   const ref = single ? rcToRef(area.r1, area.c1) : `${rcToRef(area.r1, area.c1)}:${rcToRef(area.r2, area.c2)}`;
   return {
     anchor,
     label: joinLabel(sheet.name, more ? `${ref} (+${more} more)` : ref),
-    context: rangeContext(area, (r, c) => sheet.cell(r, c)?.shown ?? "", () => sheet.filled()),
+    context: rangeContext(area, (r, c) => sheet.cell(r, c)?.shown ?? "", () => sheet.filled(), sheet.rowVisible),
   };
 }
 

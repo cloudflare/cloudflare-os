@@ -3487,6 +3487,7 @@ function toggleFilterRow() {
   queueStructure();
   renderGrid();
   refreshToolbarState();
+  focusReporter.schedule(); // rows the filter hides leave the focus's context
 }
 /** One table row as a filter sort moves it: its cells by column, where it began, and where it is. */
 interface FilterRow { rowCells: Record<number, Cell>; originalOrder: number; currentRow: number }
@@ -3582,7 +3583,7 @@ function openFilterMenu(column: number, trigger: HTMLElement) {
     if (!now) return;
     // A new criteria object (never edited in place: rowPassesFilter caches by it).
     const next = { ...now.criteria }; delete next[column]; now.criteria = next;
-    queueStructure(); renderGrid(); refreshToolbarState();
+    queueStructure(); renderGrid(); refreshToolbarState(); focusReporter.schedule();
   });
   apply.addEventListener("click", () => {
     const now = liveFilter();
@@ -3601,7 +3602,7 @@ function openFilterMenu(column: number, trigger: HTMLElement) {
     if (selected.length === checks.length) delete next[column];
     else next[column] = selected.length ? selected : ["x:__none__"];
     now.criteria = next;
-    queueStructure(); renderGrid(); refreshToolbarState();
+    queueStructure(); renderGrid(); refreshToolbarState(); focusReporter.schedule();
   });
   menu.push(el("div", { class: "filter-actions" }, [current.length ? clear : null, el("span", { class: "grow" }), apply]));
   showPop(menu, trigger.getBoundingClientRect(), { owner: trigger, kind: "dialog", className: "filter-menu", onClose: () => gridScroll.focus({ preventScroll: true }) });
@@ -7450,7 +7451,7 @@ function settleOvertakenStructure(sent: StructureSnapshot) {
   });
   const rest = localStructureChanges(structureSnapshot());
   pendingStructure = rest.title != null || rest.sheetOrder || rest.added.length || rest.removed.length || Object.keys(rest.sheets).length ? structureSnapshot() : null;
-  renderTabs(); renderGrid(); refreshToolbarState(); updateTabTitle();
+  renderTabs(); renderGrid(); refreshToolbarState(); updateTabTitle(); focusReporter.schedule();
 }
 /** What a local structure snapshot changed relative to the last acknowledged one: `null` title/order when unchanged, sheets added and removed, and each sheet's changed fields. */
 interface StructureChanges {
@@ -7668,7 +7669,7 @@ function focusSpot(): FocusSpot | null | false {
   if (!sheet || !order) return null;
   const chart = selectedChartId ? sheet.charts?.find((item) => item.id === selectedChartId) : undefined;
   if (chart) return chartFocus(activeSheetId, sheet.name, chart);
-  const cells = cellPicked ? cellsFocus({ id: activeSheetId, name: sheet.name, order, cell: focusCell, filled: filledCells }, [selRange(), ...extraRanges]) : null;
+  const cells = cellPicked ? cellsFocus({ id: activeSheetId, name: sheet.name, order, cell: focusCell, filled: filledCells, rowVisible: sheet.filter ? (r) => rowPassesFilter(r) : undefined }, [selRange(), ...extraRanges]) : null;
   return cells ?? (model.sheetOrder.length > 1 ? { anchor: activeSheetId, label: sheet.name } : null);
 }
 function focusCell(r: number, c: number): { value: string; shown: string } | null {

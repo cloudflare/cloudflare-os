@@ -104,7 +104,7 @@ export function textOf(node: Node): string {
     const tag = (n as Element).tagName ?? "";
     if (tag === "BR") { out += "\n"; return; }
     for (const child of n.childNodes) walk(child);
-    if ((tag === "TD" || tag === "TH") && (n as Element).nextElementSibling) out += "\t";
+    if (n !== node && (tag === "TD" || tag === "TH") && (n as Element).nextElementSibling) out += "\t";
     else if (LINE.test(tag) && !out.endsWith("\n")) out += "\n";
   };
   walk(node);

@@ -121,6 +121,13 @@ describe("cellsFocus", () => {
   it("counts the further ranges of a multi-range selection", () => {
     expect(cellsFocus(sheetOf({}), [at(2, 2), at(0, 0), at(5, 0, 6, 1)])!.label).toBe("Sheet1 › C3 (+2 more)");
   });
+
+  it("leaves out the rows a filter hides", () => {
+    const sheet = { ...sheetOf({ A2: ["keep", "keep"], A3: ["hide", "hide"], A4: ["keep", "keep"] }), rowVisible: (r: number) => r !== 2 };
+    expect(cellsFocus(sheet, [at(1, 0, 3, 0)])).toEqual({ anchor: "s1!r1c0:r3c0", label: "Sheet1 › A2:A4", context: "keep\nkeep" });
+    expect(cellsFocus(sheet, [at(2, 0)])).toEqual({ anchor: "s1!r2c0", label: "Sheet1 › A3", context: undefined });
+    expect(cellsFocus(sheet, [at(2, 0, 2, 1)])!.context).toBe("");
+  });
 });
 
 describe("rangeContext", () => {
@@ -140,6 +147,12 @@ describe("rangeContext", () => {
     const context = rangeContext(at(0, 0, 49999, 25), (r, c) => sheet.cell(r, c)?.shown ?? "", sheet.filled);
     expect(context.startsWith("value 1\nvalue 2\n")).toBe(true);
     expect(context.length).toBeLessThan(2100);
+  });
+
+  it("leaves the rows a filter hides out of a big range, and out of its columns", () => {
+    const sheet = sheetOf({ A1: ["a", "a"], A2: ["hidden", "hidden"], D2: ["wide", "wide"], A3: ["c", "c"] });
+    expect(rangeContext(at(0, 0, 99, 25), (r, c) => sheet.cell(r, c)?.shown ?? "", sheet.filled, (r) => r !== 1)).toBe("a\nc");
+    expect(rangeContext(at(0, 0, 99, 25), (r, c) => sheet.cell(r, c)?.shown ?? "", sheet.filled, () => false)).toBe("");
   });
 });
 

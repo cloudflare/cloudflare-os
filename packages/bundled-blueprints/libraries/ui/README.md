@@ -32,7 +32,7 @@ else.
 | `isImageFile`, `imageFilesFrom(transfer)`, `IMAGE_TYPES`, `DEFAULT_IMAGE_LIMITS`, `altFromFileName` | The rest of the image module. |
 | `createFocusReporter(host, spot, {defaultDelayMs?}?)` | `{report, schedule, cancel}`: asks `spot()` where the user is and sends it through `host.reportFocus` when it changed; `schedule(delayMs?)` debounces (150 ms by default). |
 | `normalizeFocus(spot)` | A `{anchor, label?, context?}` as the `GadgetFocus` a host accepts, or `null`. |
-| `fitLabel`, `joinLabel(prefix, suffix, max?)`, `quote(text, max?)`, `cut(text, max)`, `seen(text)` | Label text: cleaned of invisible characters, cut with `…`, `prefix › suffix`, `“quoted”`. |
+| `fitLabel`, `joinLabel(prefix, suffix, max?)`, `quote(text, max?)`, `cut(text, max, trim?)`, `seen(text)` | Label text: cleaned of invisible characters, cut with `…`, `prefix › suffix`, `“quoted”`. |
 | `escapeAnchorId(id, delimiters?)`, `unescapeAnchorId(raw)` | The reversible codec for an id inside an anchor: `%XX` for `%`, the anchor's own `delimiters`, whitespace, controls and invisible formatting, `%uXXXX` for a lone surrogate, everything else as written. Unescaping a malformed escape gives `null`. |
 | `GadgetHost`, `GadgetFocus`, `FocusSpot`, `FocusReporter`, `MAX_FOCUS_*_LENGTH` | The host's side of `main(gadget, host)` and its limits, as `@gadgets/workshop-shared/gadget-ui` defines them. |
 
@@ -62,10 +62,12 @@ ships no CSS but `PROMPT_STYLES`.
   preview without one needs no branch.
 - **`normalizeFocus`** never cuts an anchor -- a shortened one would not lead back -- so an anchor
   over `MAX_FOCUS_ANCHOR_LENGTH` is no focus at all; a label or context is cleaned and cut to its
-  limit, and a label that cleans to nothing is no focus either.
+  limit, and a label that cleans to nothing is no focus either. A context keeps tabs and newlines
+  at its ends and where it is cut, so a TSV with a blank first cell or row keeps its columns.
 - **`joinLabel`** fits the suffix (the specific part: the cell, the slide) first, and drops the
   prefix rather than show a lone `…` of it.
-- **`cut`** counts UTF-16 units, as a host's limits do, and never splits a surrogate pair.
+- **`cut`** counts UTF-16 units, as a host's limits do, and never splits a surrogate pair. `trim`
+  (`trimEnd` by default) tidies what is kept before the `…`.
 - **`escapeAnchorId`** keeps non-ASCII text as written, so a 90-character accented id stays 90
   characters of the 256 an anchor has. Its output is well-formed and has no whitespace, so it
   survives a query string. `unescapeAnchorId` returns `null` for an escape it did not write

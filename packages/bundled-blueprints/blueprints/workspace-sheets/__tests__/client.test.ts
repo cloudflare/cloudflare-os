@@ -1532,6 +1532,37 @@ describe("focus", () => {
     expect(h.host.last()).toEqual({ anchor: "s1!r0c0:r1c1", label: "Sheet1 › A1:B2", context: "Region\tTotal\nNorth\t6" });
   });
 
+  it("keeps a range's blank leading cells and rows, so its columns stay in line", async () => {
+    const h = await loadClient(sheet("s1"), { B1: cell("Total"), A2: cell("North"), B2: cell("6") });
+    expect(await h.host.navigate("s1!A1:B2")).toBe(true);
+    expect(h.host.last()?.context).toBe("\tTotal\nNorth\t6");
+    h.callbacks.operation(remoteEvent(sheet("s1"), 2, { deletes: [{ sheetId: "s1", ref: "B1" }] }));
+    await settle();
+    expect(h.host.last()?.context).toBe("\t\nNorth\t6");
+  });
+
+  it("leaves the rows a filter hides out of a range's context, as the filter changes", async () => {
+    const meta: SheetMeta = { ...sheet("s1"), filter: { row: 0, endRow: 3, columns: [0], criteria: { 0: ["s:keep"] }, rowOrder: [1, 2, 3], sort: null } };
+    const h = await loadClient(meta, { A1: cell("Name"), A2: cell("keep"), A3: cell("hide"), A4: cell("keep") });
+    expect(await h.host.navigate("s1!A2:A4")).toBe(true);
+    expect(h.host.last()).toEqual({ anchor: "s1!r1c0:r3c0", label: "Sheet1 › A2:A4", context: "keep\nkeep" });
+    const filterMenu = () => {
+      td("A1")!.querySelector<HTMLElement>(".filter-trigger")!.click();
+      return document.querySelector(".pop.filter-menu:not(.closing)")!;
+    };
+    [...filterMenu().querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Reset")!.click();
+    await settle();
+    expect(h.host.last()?.context).toBe("keep\nhide\nkeep");
+    const menu = filterMenu();
+    [...menu.querySelectorAll(".filter-option")].find((option) => option.textContent === "hide")!.querySelector("input")!.checked = false;
+    [...menu.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Apply")!.click();
+    await settle();
+    expect(h.host.last()?.context).toBe("keep\nkeep");
+    document.querySelector<HTMLElement>('button.tb[aria-label="Filter"]')!.click();
+    await settle();
+    expect(h.host.last()?.context).toBe("keep\nhide\nkeep");
+  });
+
   it("reads a whole-column selection through its filled cells only", async () => {
     const h = await loadClient(sheet("s1", 50000), { A1: cell("a"), A2: cell("b"), A40000: cell("z"), B1: cell("beside") });
     mousePress(document.querySelector('th.colhead[data-col="0"]'));
