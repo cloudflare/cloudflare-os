@@ -98,6 +98,12 @@ type OperationsOf<S extends Schema, M extends keyof S = keyof S> =
 type OperationAt<S extends Schema, M extends keyof S, P> = Extract<OperationsOf<S, M>, { readonly path: P }>;
 
 /**
+ * The operation of schema `S` at method `M` and path `P`, to name what it sends or returns.
+ * @example `OperationOf<Api, "get", "/users/{id}">["response"]` is the user that call's reply holds as `data`.
+ */
+export type OperationOf<S extends Schema, M extends keyof S, P extends `/${string}`> = OperationAt<S, M, P>;
+
+/**
  * `P`, or `never` when it is a union. A call names one operation: over several, an argument only
  * some of them need would no longer be required.
  */
