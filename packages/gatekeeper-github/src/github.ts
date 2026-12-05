@@ -1167,6 +1167,69 @@ function submittedDiffCommentFromResponse(comment: GitHubPullRequestReviewCommen
   };
 }
 
+/**
+ * One page of a pull request's review threads, carrying each thread's resolution state and its
+ * first comment's 64-bit database id (`fullDatabaseId`; `databaseId` overflows 32-bit Int on
+ * recent GitHub comments). Reads `repository(...) { databaseId }` for `GitHubApi.queryRepository`.
+ */
+const PULL_REVIEW_THREADS_QUERY = `
+query($owner: String!, $name: String!, $followRenames: Boolean!, $pull: Int!, $after: String) {
+  repository(owner: $owner, name: $name, followRenames: $followRenames) {
+    databaseId
+    pullRequest(number: $pull) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved
+          comments(first: 1) {
+            nodes {
+              fullDatabaseId
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+type GqlPullReviewThreadsData = {
+  repository: {
+    databaseId: number | null;
+    pullRequest: {
+      reviewThreads: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: Array<{
+          isResolved: boolean;
+          comments: {
+            nodes: Array<{ fullDatabaseId: string | number | null } | null> | null;
+          };
+        } | null> | null;
+      } | null;
+    } | null;
+  } | null;
+};
+
+type CachedPullThreadStates = {
+  states: Record<string, boolean>;
+  /** Thread ids already checked during a complete scan that had no GraphQL match (e.g. deleted). */
+  unmatchedThreadIds: string[];
+};
+
+/**
+ * Matches a REST-grouped diff thread to its GraphQL resolution state by root thread id first, then
+ * by any surviving comment id (for threads whose original root comment was deleted).
+ */
+function findThreadResolution(
+  states: Record<string, boolean>,
+  thread: GitHubDiffThread,
+): boolean | undefined {
+  if (Object.hasOwn(states, thread.id)) return states[thread.id];
+  for (const comment of thread.comments) {
+    if (Object.hasOwn(states, comment.id)) return states[comment.id];
+  }
+  return undefined;
+}
+
 const PULL_REQUEST_ACTION_WORDS: Record<GitHubPullRequestEvent["action"], string> = {
   opened: "opened",
   closed: "closed",
@@ -3964,6 +4027,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
             id: comment.provisionalCommentId,
             target: comment.target,
             isOutdated: false,
+            isResolved: false,
             comments: [{
               id: comment.provisionalCommentId,
               reviewId: action.provisionalReviewId,
@@ -4028,7 +4092,90 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       });
     }
 
-    return [...byThread.values()].toSorted((a, b) => a.comments[0].createdAt.getTime() - b.comments[0].createdAt.getTime());
+    const threads = [...byThread.values()].toSorted((a, b) => a.comments[0].createdAt.getTime() - b.comments[0].createdAt.getTime());
+    if (threads.length === 0) return threads;
+
+    const resolutionStates = await this.#getPullThreadResolutionStates(realId, threads);
+    for (const thread of threads) {
+      const resolved = findThreadResolution(resolutionStates, thread);
+      if (resolved !== undefined) {
+        thread.isResolved = resolved;
+      }
+    }
+    return threads;
+  }
+
+  async #getPullThreadResolutionStates(
+    realId: string,
+    threads: readonly GitHubDiffThread[],
+  ): Promise<Record<string, boolean>> {
+    const key = this.#cacheKey("pull-thread-states", realId);
+    const cached = this.#loadCached<CachedPullThreadStates>(key, ENTITY_CACHE_TTL_MS);
+    if (cached !== undefined) {
+      const unmatched = cached.unmatchedThreadIds.length > 0 ? new Set(cached.unmatchedThreadIds) : undefined;
+      if (threads.every(thread => findThreadResolution(cached.states, thread) !== undefined || unmatched?.has(thread.id))) {
+        return cached.states;
+      }
+    }
+    const generation = this.#cacheGeneration();
+    const { states, complete } = await this.#fetchPullThreadResolutionStates(realId);
+    if (complete) {
+      const unmatchedThreadIds = threads
+        .filter(thread => findThreadResolution(states, thread) === undefined)
+        .map(thread => thread.id);
+      this.#storeCached<CachedPullThreadStates>(key, { states, unmatchedThreadIds }, generation);
+    }
+    return states;
+  }
+
+  async #fetchPullThreadResolutionStates(
+    realId: string,
+  ): Promise<{ states: Record<string, boolean>; complete: boolean }> {
+    const { owner, repo } = this.ctx.props;
+    const states: Record<string, boolean> = {};
+    const seenCursors = new Set<string>();
+    let after: string | null = null;
+    let complete = true;
+    for (;;) {
+      const result: GitHubGraphqlResult<GqlPullReviewThreadsData> = await this.#readApi(api =>
+        api.queryRepository<GqlPullReviewThreadsData>(owner, repo, PULL_REVIEW_THREADS_QUERY, {
+          pull: Number(realId),
+          after,
+        }));
+      if (result.errors.length > 0) {
+        complete = false;
+        logger.warn("GitHub answered a review threads query with partial data", {
+          event: "pulls.review_threads.graphql.partial",
+          graphqlErrorCount: result.errors.length,
+        });
+      }
+      const reviewThreads = result.data.repository?.pullRequest?.reviewThreads ?? null;
+      if (reviewThreads === null) {
+        if (result.errors.length > 0) {
+          throw new Error("GitHub could not read this pull request's review thread states just now; read again shortly.");
+        }
+        return { states, complete: false };
+      }
+      if (reviewThreads.nodes === null) {
+        complete = false;
+      }
+      for (const node of reviewThreads.nodes ?? []) {
+        if (node === null) {
+          complete = false;
+          continue;
+        }
+        const commentId = node.comments.nodes?.[0]?.fullDatabaseId;
+        if (commentId !== undefined && commentId !== null) {
+          states[String(commentId)] = node.isResolved;
+        }
+      }
+      const { hasNextPage, endCursor } = reviewThreads.pageInfo;
+      if (!hasNextPage || endCursor === null || seenCursors.has(endCursor)) {
+        return { states, complete };
+      }
+      seenCursors.add(endCursor);
+      after = endCursor;
+    }
   }
 
   async describe(): Promise<ResourceDescription> {

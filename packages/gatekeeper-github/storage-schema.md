@@ -206,6 +206,10 @@ Implemented TTL cache families:
   page, where they went stale -- the page's etag changes only with the reviews, so edits, and
   comments the stream hadn't seen yet when the page was built, stayed invisible until the next
   review)
+- `cache:pull-thread-states:<realId>` -> `{ states, unmatchedThreadIds }` mapping each review
+  thread's first comment id to its GraphQL `isResolved` state plus thread ids already absent in
+  that complete scan (e.g. deleted threads retained by the REST `since` cache), bypassed when a
+  newly synced thread is absent from both
 - `cache:resolve-ref:<encodedRef>` -> full commit id the ref resolved to
 - `cache:diff-v2:<realId>:<baseSha>:<headSha>` -> `{ revision, files }` (v2: the revision gained
   `mergeBaseSha`)
@@ -218,8 +222,8 @@ Implemented TTL cache families:
 ### Cache TTLs
 
 - Viewer cache: 5 minutes
-- Entity caches (`repo-v2`, `issue`, `pull-v2`, `discussion-reviews-v2`, `resolve-ref`, `diff-v2`,
-  `required-checks`): 30 seconds
+- Entity caches (`repo-v2`, `issue`, `pull-v2`, `discussion-reviews-v2`, `pull-thread-states`,
+  `resolve-ref`, `diff-v2`, `required-checks`): 30 seconds
 - List/search caches: 15 seconds
 - `merge-base` entries never expire (a merge base is a pure function of its two key commits);
   only the generation bump below evicts them

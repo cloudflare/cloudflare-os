@@ -26,11 +26,18 @@ const user = (login: string) => ({ login, html_url: `https://github.com/${login}
 class FakeGitHub {
   readonly reviews: Row[] = [];
   readonly comments: Row[] = [];
+  /** Thread resolution state by root comment id (defaults to false). */
+  readonly resolvedByThread = new Map<number, boolean>();
   /** Bumped whenever `reviews` changes, as the review listing's etag would be. */
   #reviewsVersion = 0;
   /** `GET /pulls/7/reviews` answered 304, unchanged since the etag sent. */
   reviewsNotModified = 0;
-
+  /** Number of GraphQL `reviewThreads` requests served. */
+  graphqlRequests = 0;
+  /** Max review threads returned per GraphQL page (to test cursor pagination). */
+  graphqlPageSize = 100;
+  /** Optional custom GraphQL response handler for edge-case tests. */
+  graphqlOverride?: (variables: Record<string, unknown>) => unknown;
   constructor() {
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
       this.#handle(new Request(input, init)));
@@ -65,8 +72,20 @@ class FakeGitHub {
     comment.updated_at = new Date().toISOString();
   }
 
+  setThreadResolved(rootCommentId: number, resolved: boolean): void {
+    this.resolvedByThread.set(rootCommentId, resolved);
+  }
+
   async #handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/graphql" && request.method === "POST") {
+      this.graphqlRequests++;
+      const { variables } = await request.json<{ query: string; variables: Record<string, unknown> }>();
+      if (this.graphqlOverride) {
+        return Response.json(this.graphqlOverride(variables));
+      }
+      return Response.json(this.#graphqlReviewThreads(variables));
+    }
     const path = url.pathname.replace(REPO_PATH, "");
     const firstPage = (url.searchParams.get("page") ?? "1") === "1";
 
@@ -106,6 +125,38 @@ class FakeGitHub {
       return Response.json(firstPage ? rows : []);
     }
     throw new Error(`test: unexpected fetch ${request.method} ${request.url}`);
+  }
+
+  #graphqlReviewThreads(variables: Record<string, unknown>) {
+    // Group comments by thread the same way GitHub does, keeping the first surviving comment.
+    const firstByThread = new Map<number, number>();
+    for (const comment of this.comments) {
+      const rootId = (comment.in_reply_to_id as number | undefined) ?? (comment.id as number);
+      if (!firstByThread.has(rootId)) {
+        firstByThread.set(rootId, comment.id as number);
+      }
+    }
+    const allNodes = [...firstByThread.entries()].map(([rootId, firstCommentId]) => ({
+      isResolved: this.resolvedByThread.get(rootId) ?? false,
+      comments: { nodes: [{ fullDatabaseId: String(firstCommentId) }] },
+    }));
+    const start = typeof variables.after === "string" ? Number(variables.after) : 0;
+    const slice = allNodes.slice(start, start + this.graphqlPageSize);
+    const nextOffset = start + slice.length;
+    const hasNextPage = nextOffset < allNodes.length;
+    return {
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage, endCursor: hasNextPage ? String(nextOffset) : null },
+              nodes: slice,
+            },
+          },
+        },
+      },
+    };
   }
 }
 
@@ -202,5 +253,202 @@ describe("readDiscussion", () => {
     expect(await gk.reviews()).toEqual({ "11": [["501", "Edited finding"]] });
     // The review page itself was served from its cache, revalidated by etag.
     expect(github.reviewsNotModified).toBe(1);
+  });
+});
+
+describe("readDiffThreads", () => {
+  it("reports whether each thread is resolved and refreshes after the cache TTL", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Fix this");
+    github.addComment(502, 10, "ada", "And this too");
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    const first = await gk.threads();
+    expect(first.map(thread => [thread.id, thread.isResolved])).toEqual([
+      ["501", true],
+      ["502", false],
+    ]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // Within the TTL, resolution state is served from cache without another GraphQL call.
+    github.setThreadResolved(502, true);
+    expect((await gk.threads()).map(thread => [thread.id, thread.isResolved])).toEqual([
+      ["501", true],
+      ["502", false],
+    ]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // Once the cache expires, the new resolution state is picked up even though no comment changed.
+    vi.setSystemTime(start + STALE);
+    expect((await gk.threads()).map(thread => [thread.id, thread.isResolved])).toEqual([
+      ["501", true],
+      ["502", true],
+    ]);
+    expect(github.graphqlRequests).toBe(2);
+  });
+
+  it("skips GraphQL when the pull request has no diff comments", async () => {
+    const github = new FakeGitHub();
+    const gk = await gatekeeper();
+
+    expect(await gk.threads()).toEqual([]);
+    expect(github.graphqlRequests).toBe(0);
+  });
+
+  it("paginates reviewThreads and matches 64-bit comment ids and deleted root comments", async () => {
+    const github = new FakeGitHub();
+    github.graphqlPageSize = 1;
+    github.addReview(10, "ada", "COMMENTED");
+    // Comment id above 32-bit signed int max (2_147_483_647)
+    const bigId = 2_500_000_001;
+    github.addComment(bigId, 10, "ada", "64-bit id thread");
+    github.setThreadResolved(bigId, true);
+    // Surviving reply whose original root comment (600) was deleted on GitHub
+    github.addComment(601, 10, "max", "Surviving reply", 600);
+    github.setThreadResolved(600, true);
+    const gk = await gatekeeper();
+
+    const threads = await gk.threads();
+    expect(threads.map(thread => [thread.id, thread.isResolved])).toEqual([
+      [String(bigId), true],
+      ["600", true],
+    ]);
+    expect(github.graphqlRequests).toBe(2);
+  });
+
+  it("refetches resolution states when a newly synced thread is missing from the cached map", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "First thread");
+    const gk = await gatekeeper();
+
+    // Prime pullReviewComments via readDiscussion at t=0, then pull-thread-states at t=10s.
+    await gk.reviews();
+    vi.setSystemTime(start + 10_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", false]]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // At t=31s readDiscussion syncs a new thread (pullReviewComments refreshes), while
+    // pull-thread-states (cached at t=10s) is still within its 30s TTL.
+    vi.setSystemTime(start + STALE);
+    github.addReview(11, "ada", "COMMENTED");
+    github.addComment(502, 11, "ada", "Second thread");
+    github.setThreadResolved(502, true);
+    await gk.reviews();
+
+    // readDiffThreads at t=35s notices 502 is absent from the cached map and refetches GraphQL.
+    vi.setSystemTime(start + 35_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", false],
+      ["502", true],
+    ]);
+    expect(github.graphqlRequests).toBe(2);
+  });
+
+  it("omits isResolved and avoids caching when GraphQL returns partial thread data", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.addComment(502, 10, "ada", "Thread two");
+    github.graphqlOverride = () => ({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                { isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } },
+                null,
+              ],
+            },
+          },
+        },
+      },
+      errors: [{ message: "could not load thread", path: ["repository", "pullRequest", "reviewThreads", "nodes", 1] }],
+    });
+    const gk = await gatekeeper();
+
+    const first = await gk.threads();
+    expect(first.map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", undefined],
+    ]);
+
+    // Partial result was not cached, so once GraphQL recovers the next read sees both states.
+    github.graphqlOverride = undefined;
+    github.setThreadResolved(501, true);
+    github.setThreadResolved(502, false);
+    const second = await gk.threads();
+    expect(second.map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", false],
+    ]);
+    expect(github.graphqlRequests).toBe(2);
+  });
+
+  it("caches known misses for stale REST-only threads until TTL expiry while still refreshing new ones", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Live thread");
+    github.addComment(502, 10, "ada", "Deleted on GitHub");
+    github.setThreadResolved(501, true);
+    // GraphQL complete scan reports only 501; 502 was deleted but remains in REST's since cache.
+    github.graphqlOverride = () => ({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+            },
+          },
+        },
+      },
+    });
+    const gk = await gatekeeper();
+
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", undefined],
+    ]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // A second read within the TTL reuses the cached complete scan without re-querying for 502.
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", undefined],
+    ]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // After the TTL expires, GraphQL is queried again.
+    vi.setSystemTime(start + STALE);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", undefined],
+    ]);
+    expect(github.graphqlRequests).toBe(2);
+  });
+
+  it("throws when GraphQL fails to read reviewThreads", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.graphqlOverride = () => ({
+      data: { repository: { databaseId: 1, pullRequest: { reviewThreads: null } } },
+      errors: [{ message: "Something went wrong", path: ["repository", "pullRequest", "reviewThreads"] }],
+    });
+    const gk = await gatekeeper();
+
+    await expect(gk.threads()).rejects.toThrow(/review thread states/i);
   });
 });
