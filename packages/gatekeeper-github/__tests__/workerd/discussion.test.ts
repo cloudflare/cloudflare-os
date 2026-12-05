@@ -92,11 +92,11 @@ class FakeGitHub {
     const url = new URL(request.url);
     if (url.pathname === "/graphql" && request.method === "POST") {
       this.graphqlRequests++;
-      const { variables } = await request.json<{ query: string; variables: Record<string, unknown> }>();
+      const { query, variables } = await request.json<{ query: string; variables: Record<string, unknown> }>();
       if (this.graphqlOverride) {
         return Response.json(await this.graphqlOverride(variables));
       }
-      return Response.json(this.#graphqlReviewThreads(variables));
+      return Response.json(this.#graphqlReviewThreads(query, variables));
     }
     const path = url.pathname.replace(REPO_PATH, "");
     const firstPage = (url.searchParams.get("page") ?? "1") === "1";
@@ -143,7 +143,7 @@ class FakeGitHub {
     throw new Error(`test: unexpected fetch ${request.method} ${request.url}`);
   }
 
-  #graphqlReviewThreads(variables: Record<string, unknown>) {
+  #graphqlReviewThreads(query: string, variables: Record<string, unknown>) {
     // Group comments by thread the same way GitHub does, keeping the first surviving comment.
     const firstByThread = new Map<number, number>();
     for (const comment of this.comments) {
@@ -153,9 +153,11 @@ class FakeGitHub {
       }
     }
     const allNodes = [...firstByThread.entries()].map(([rootId, firstCommentId]) => ({
-      isResolved: this.resolvedByThread.get(rootId) ?? false,
-      isOutdated: this.outdatedByThread.get(rootId) ?? false,
-      comments: { nodes: [{ fullDatabaseId: String(firstCommentId) }] },
+      ...(/\bisResolved\b/.test(query) ? { isResolved: this.resolvedByThread.get(rootId) ?? false } : {}),
+      ...(/\bisOutdated\b/.test(query) ? { isOutdated: this.outdatedByThread.get(rootId) ?? false } : {}),
+      comments: {
+        nodes: [/\bfullDatabaseId\b/.test(query) ? { fullDatabaseId: String(firstCommentId) } : {}],
+      },
     }));
     const start = typeof variables.after === "string" ? Number(variables.after) : 0;
     const slice = allNodes.slice(start, start + this.graphqlPageSize);
