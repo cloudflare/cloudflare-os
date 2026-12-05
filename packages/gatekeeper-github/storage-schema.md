@@ -210,6 +210,9 @@ Implemented TTL cache families:
   thread's first comment id to its GraphQL `{ isResolved, isOutdated }` state plus thread ids
   already absent in that complete scan (e.g. deleted threads retained by the REST `since` cache),
   bypassed when a newly synced thread is absent from both
+- `graphql:review-threads:retry-after` -> epoch ms cooldown deadline set when GraphQL review-thread
+  lookups hit a rate limit (`Retry-After`, `x-ratelimit-reset`, clamped to `[1s, 15m]`, 60s default);
+  separate from `cache:*` so cache invalidation does not retry during an active GitHub rate limit
 - `cache:resolve-ref:<encodedRef>` -> full commit id the ref resolved to
 - `cache:diff-v2:<realId>:<baseSha>:<headSha>` -> `{ revision, files }` (v2: the revision gained
   `mergeBaseSha`)

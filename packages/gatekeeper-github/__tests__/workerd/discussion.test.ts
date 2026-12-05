@@ -43,7 +43,7 @@ class FakeGitHub {
   /** Optional custom GraphQL response handler for edge-case tests. */
   graphqlOverride?: (variables: Record<string, unknown>) => unknown | Promise<unknown>;
   /** Optional custom response handler for repository-root metadata requests. */
-  repoRootOverride?: () => Response | Promise<Response>;
+  repoRootOverride?: (request: Request) => Response | Promise<Response>;
   /** Number of `since`-parameterized `/pulls/7/comments` requests served. */
   sinceCommentRequests = 0;
   /** Optional gate held before answering `since`-parameterized `/pulls/7/comments` requests. */
@@ -105,7 +105,7 @@ class FakeGitHub {
     const firstPage = (url.searchParams.get("page") ?? "1") === "1";
 
     if (path === "") {
-      if (this.repoRootOverride) return await this.repoRootOverride();
+      if (this.repoRootOverride) return await this.repoRootOverride(request);
       return Response.json({
         id: 1, name: this.currentRepo, full_name: `${this.currentOwner}/${this.currentRepo}`,
         owner: { login: this.currentOwner }, html_url: `https://github.com/${this.currentOwner}/${this.currentRepo}`,
@@ -227,6 +227,9 @@ async function gatekeeper() {
         ? [[entry.id, entry.diffComments.map(comment => [comment.id, comment.bodyMarkdown])]]
         : [])),
     threads: () => drained<GitHubDiffThread>("readDiffThreads"),
+    rotateToken: (token: string) => runInDurableObject(env.USER_ACCOUNT.get(accountId), async (_instance, state) => {
+      state.storage.kv.put("credentials", { accessToken: token, scopes: [] });
+    }),
   };
 }
 
@@ -470,7 +473,7 @@ describe("readDiffThreads", () => {
     expect(github.graphqlRequests).toBe(2);
   });
 
-  it("falls back to REST threads without caching when GraphQL is unavailable or rate-limited", async () => {
+  it("falls back to REST threads without caching when GraphQL is transiently unavailable", async () => {
     const github = new FakeGitHub();
     github.addReview(10, "ada", "COMMENTED");
     github.addComment(501, 10, "ada", "Thread one");
@@ -478,15 +481,6 @@ describe("readDiffThreads", () => {
     github.comments[0].original_position = 3;
     github.setThreadResolved(501, true);
     const gk = await gatekeeper();
-
-    // Primary GraphQL rate limit (HTTP 403 with x-ratelimit-remaining: 0).
-    github.graphqlOverride = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
-      status: 403,
-      headers: { "content-type": "application/json", "x-ratelimit-remaining": "0" },
-    });
-    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
-      ["501", undefined, true],
-    ]);
 
     // Timeout from AbortSignal.timeout / network error.
     github.graphqlOverride = () => {
@@ -542,6 +536,15 @@ describe("readDiffThreads", () => {
       ["501", undefined, true],
     ]);
 
+    // Malformed JSON on an HTTP 200 GraphQL response degrades cleanly too.
+    github.graphqlOverride = () => new Response("{truncated", {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
     // Transient 503 on the repository-name lookup before GraphQL degrades cleanly too.
     github.graphqlOverride = undefined;
     github.repoRootOverride = () => new Response("Service Unavailable", { status: 503 });
@@ -557,6 +560,370 @@ describe("readDiffThreads", () => {
     expect(github.graphqlRequests).toBe(7);
   });
 
+  it("respects GraphQL rate-limit retry deadlines across HTTP 403, HTTP 429, and HTTP 200 RATE_LIMITED", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.comments[0].position = null;
+    github.comments[0].original_position = 3;
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    // Primary GraphQL rate limit with short Retry-After (10s) and later x-ratelimit-reset (120s):
+    // the later applicable deadline must win.
+    const resetAtSec = Math.floor(start / 1000) + 120;
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "retry-after": "10",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetAtSec),
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // Still cooled down at +60s (past the 10s Retry-After, before the 120s x-ratelimit-reset).
+    vi.setSystemTime(start + 60_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // HTTP 429 with malformed Retry-After (-1) falls back to x-ratelimit-reset rather than 1s minimum.
+    const t2 = resetAtSec * 1000 + 1_000;
+    vi.setSystemTime(t2);
+    const reset2Sec = Math.floor(t2 / 1000) + 90;
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "Too Many Requests" }), {
+      status: 429,
+      headers: {
+        "content-type": "application/json",
+        "retry-after": "-1",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(reset2Sec),
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(2);
+
+    vi.setSystemTime(t2 + 30_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(2);
+
+    // HTTP 429 with HTTP-date Retry-After 180s in the future.
+    const t3 = reset2Sec * 1000 + 1_000;
+    vi.setSystemTime(t3);
+    const retryDate = new Date(t3 + 180_000).toUTCString();
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "Too Many Requests" }), {
+      status: 429,
+      headers: {
+        "content-type": "application/json",
+        "retry-after": retryDate,
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(3);
+
+    vi.setSystemTime(t3 + 120_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(3);
+
+    // HTTP 429 with huge Retry-After (2 hours) is clamped to the 15-minute maximum.
+    const t4 = t3 + 181_000;
+    vi.setSystemTime(t4);
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "Too Many Requests" }), {
+      status: 429,
+      headers: {
+        "content-type": "application/json",
+        "retry-after": "7200",
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(4);
+
+    vi.setSystemTime(t4 + 14 * 60_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(4);
+
+    // Past 15m cap: HTTP 200 RATE_LIMITED (no headers -> 60s default).
+    const t5 = t4 + 15 * 60_000 + 1_000;
+    vi.setSystemTime(t5);
+    github.graphqlOverride = () => ({
+      data: null,
+      errors: [{ type: "RATE_LIMITED", message: "API rate limit already exceeded for user ID 1." }],
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(5);
+
+    vi.setSystemTime(t5 + 30_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(5);
+
+    // HTTP 403 with structured GraphQL secondary rate-limit error (no Retry-After, nonzero remaining)
+    // degrades and triggers the 60s default cooldown.
+    const t6 = t5 + 60_000;
+    vi.setSystemTime(t6);
+    github.graphqlOverride = () => new Response(JSON.stringify({
+      errors: [{ type: "FORBIDDEN", message: "You have exceeded a secondary rate limit." }],
+    }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "20",
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(6);
+
+    vi.setSystemTime(t6 + 30_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(6);
+
+    // Recovers once the 60s default cooldown elapses.
+    vi.setSystemTime(t6 + 60_000);
+    github.graphqlOverride = undefined;
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", true, false],
+    ]);
+    expect(github.graphqlRequests).toBe(7);
+  });
+
+  it("preserves valid GraphQL thread states on the last quota-consuming page without paging further", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.addComment(502, 10, "ada", "Thread two");
+    github.setThreadResolved(501, true);
+    github.setThreadResolved(502, false);
+    const gk = await gatekeeper();
+
+    const resetAtSec = Math.floor(start / 1000) + 120;
+    github.graphqlOverride = () => new Response(JSON.stringify({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: true, endCursor: "1" },
+              nodes: [
+                { isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } },
+                null,
+              ],
+            },
+          },
+        },
+      },
+      errors: [{ type: "INTERNAL", message: "transient node error" }],
+    }), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetAtSec),
+      },
+    });
+
+    // Valid state for 501 is preserved, page 2 is not fetched because remaining quota is 0.
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", undefined],
+    ]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // Cooldown prevents hitting /graphql again until resetAtSec.
+    vi.setSystemTime(start + 30_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", undefined],
+      ["502", undefined],
+    ]);
+    expect(github.graphqlRequests).toBe(1);
+  });
+
+  it("records exhausted quota on a complete final page while caching its validated states", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    const resetAtSec = Math.floor(start / 1000) + 120;
+    github.graphqlOverride = () => new Response(JSON.stringify({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                { isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } },
+              ],
+            },
+          },
+        },
+      },
+    }), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetAtSec),
+      },
+    });
+
+    // Final page returns and caches complete data even though remaining quota reached 0.
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // After the entity cache expires (still before resetAtSec), cooldown avoids hitting /graphql.
+    vi.setSystemTime(start + STALE);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // After resetAtSec, GraphQL is queried again.
+    vi.setSystemTime(resetAtSec * 1000 + 1_000);
+    github.graphqlOverride = undefined;
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    expect(github.graphqlRequests).toBe(2);
+
+    // Null reviewThreads with an INTERNAL error and remaining=0 also records the reset cooldown.
+    const tNull = resetAtSec * 1000 + 1_000 + STALE;
+    vi.setSystemTime(tNull);
+    const resetNullSec = Math.floor(tNull / 1000) + 120;
+    github.graphqlOverride = () => new Response(JSON.stringify({
+      data: { repository: { databaseId: 1, pullRequest: { reviewThreads: null } } },
+      errors: [{ type: "INTERNAL", message: "transient" }],
+    }), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetNullSec),
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(3);
+
+    vi.setSystemTime(tNull + 30_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(3);
+
+    // Transient repository: null with remaining=0 also preserves the reset cooldown.
+    const tRepoNull = resetNullSec * 1000 + 1_000;
+    vi.setSystemTime(tRepoNull);
+    const resetRepoNullSec = Math.floor(tRepoNull / 1000) + 120;
+    github.graphqlOverride = () => new Response(JSON.stringify({
+      data: { repository: null },
+      errors: [{ type: "INTERNAL", message: "transient", path: ["repository"] }],
+    }), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetRepoNullSec),
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(4);
+
+    vi.setSystemTime(tRepoNull + 30_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(4);
+  });
+
+  it("does not persist a GraphQL cooldown for a REST-only primary rate limit on repository lookup", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    // Pin repo id 1 first, then advance past entity TTL so #currentRepoName() hits /repositories/1.
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    vi.setSystemTime(start + STALE);
+
+    const resetAtSec = Math.floor((start + STALE) / 1000) + 120;
+    github.repoRootOverride = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "retry-after": "10",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetAtSec),
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // Once REST repo lookup succeeds again (still well before resetAtSec), GraphQL runs immediately.
+    github.repoRootOverride = undefined;
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    expect(github.graphqlRequests).toBe(2);
+  });
+
+  it("replays the repository-name lookup when a concurrent token refresh replaces the token", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    const start = Date.now();
+    vi.setSystemTime(start);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    vi.setSystemTime(start + STALE);
+
+    let repoNameAttempts = 0;
+    github.repoRootOverride = async (request) => {
+      repoNameAttempts++;
+      if (request.headers.get("authorization") === "Bearer test-token") {
+        await gk.rotateToken("fresh-token");
+        return new Response(JSON.stringify({ message: "Bad credentials" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return Response.json({
+        id: 1, name: github.currentRepo, full_name: `${github.currentOwner}/${github.currentRepo}`,
+        owner: { login: github.currentOwner }, html_url: `https://github.com/${github.currentOwner}/${github.currentRepo}`,
+        description: null, visibility: "public", private: false, default_branch: "main",
+      });
+    };
+
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    expect(repoNameAttempts).toBe(2);
+  });
+
   it("still throws on credential, permission, and pinned-repository identity failures during GraphQL lookup", async () => {
     const github = new FakeGitHub();
     github.addReview(10, "ada", "COMMENTED");
@@ -569,18 +936,28 @@ describe("readDiffThreads", () => {
     });
     await expect(gk.threads()).rejects.toThrow(/out of the bound repository/i);
 
+    // Null repository.databaseId with an unrelated reviewThreads error (not repository.databaseId) must fail closed.
+    github.graphqlOverride = () => ({
+      data: { repository: { databaseId: null, pullRequest: { reviewThreads: null } } },
+      errors: [{ type: "INTERNAL", message: "Secret upstream detail", path: ["repository", "pullRequest", "reviewThreads"] }],
+    });
+    await expect(gk.threads()).rejects.toThrow(/out of the bound repository/i);
+
     // Missing repository with no transient GraphQL error must fail closed.
     github.graphqlOverride = () => ({
       data: { repository: null },
     });
     await expect(gk.threads()).rejects.toThrow(/was not found/i);
 
-    // Partial reviewThreads: null with a FORBIDDEN GraphQL error must fail closed.
+    // Partial reviewThreads: null with a FORBIDDEN GraphQL error must fail closed without leaking upstream text.
     github.graphqlOverride = () => ({
       data: { repository: { databaseId: 1, pullRequest: { reviewThreads: null } } },
-      errors: [{ type: "FORBIDDEN", message: "Resource not accessible", path: ["repository", "pullRequest", "reviewThreads"] }],
+      errors: [{ type: "FORBIDDEN", message: "Secret upstream policy detail", path: ["repository", "pullRequest", "reviewThreads"] }],
     });
-    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+    const partialDenied = await gk.threads().catch(err => err as Error);
+    expect(partialDenied).toBeInstanceOf(Error);
+    expect((partialDenied as Error).message).toMatch(/denied access/i);
+    expect((partialDenied as Error).message).not.toContain("Secret upstream");
 
     // Partial reviewThreads.nodes: null with a FORBIDDEN GraphQL error must also fail closed.
     github.graphqlOverride = () => ({
@@ -594,22 +971,103 @@ describe("readDiffThreads", () => {
     });
     await expect(gk.threads()).rejects.toThrow(/denied access/i);
 
-    // No-data GraphQL response with FORBIDDEN listed after INTERNAL must still fail closed.
+    // No-data GraphQL response with FORBIDDEN listed after INTERNAL must fail closed with fixed message.
     github.graphqlOverride = () => ({
       data: null,
       errors: [
         { type: "INTERNAL", message: "Transient issue" },
-        { type: "FORBIDDEN", message: "Resource not accessible" },
+        { type: "FORBIDDEN", message: "Secret upstream org policy" },
       ],
     });
-    await expect(gk.threads()).rejects.toThrow(/Resource not accessible/i);
+    const noDataDenied = await gk.threads().catch(err => err as Error);
+    expect(noDataDenied).toBeInstanceOf(Error);
+    expect((noDataDenied as Error).message).toMatch(/denied access/i);
+    expect((noDataDenied as Error).message).not.toContain("Secret upstream");
+
+    // No-data GraphQL response with FORBIDDEN AND secondary rate limit text must still fail closed.
+    github.graphqlOverride = () => ({
+      data: null,
+      errors: [
+        { type: "FORBIDDEN", message: "Resource not accessible" },
+        { type: "FORBIDDEN", message: "You have exceeded a secondary rate limit." },
+      ],
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+
+    // Explicit HTTP 403 SAML SSO denial with quota headers must still fail closed.
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "Resource protected by organization SAML enforcement" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-github-sso": "required; url=https://github.com/orgs/acme/sso",
+        "x-ratelimit-remaining": "0",
+      },
+    });
+    const ssoDenied = await gk.threads().catch(err => err as Error);
+    expect(ssoDenied).toBeInstanceOf(Error);
+    expect((ssoDenied as Error).message).toMatch(/denied access/i);
+    expect((ssoDenied as Error).message).not.toContain("SAML enforcement");
+
+    // Explicit HTTP 403 permission denial with quota headers must still fail closed.
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "Resource not accessible by integration" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+      },
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+
+    // HTTP 403 carrying a structured GraphQL FORBIDDEN error with quota headers must fail closed.
+    github.graphqlOverride = () => new Response(JSON.stringify({
+      errors: [{ type: "FORBIDDEN", message: "Secret structured denial" }],
+    }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+      },
+    });
+    const structured403 = await gk.threads().catch(err => err as Error);
+    expect(structured403).toBeInstanceOf(Error);
+    expect((structured403 as Error).message).toMatch(/denied access/i);
+    expect((structured403 as Error).message).not.toContain("Secret structured");
+
+    // Upstream 404 spoofing "out of the bound repository" must not forward upstream text.
+    github.graphqlOverride = () => new Response(JSON.stringify({
+      message: "Secret moved out of the bound repository leak",
+    }), {
+      status: 404,
+      headers: { "content-type": "application/json" },
+    });
+    const spoofed404 = await gk.threads().catch(err => err as Error);
+    expect(spoofed404).toBeInstanceOf(Error);
+    expect((spoofed404 as Error).message).toMatch(/was not found/i);
+    expect((spoofed404 as Error).message).not.toContain("Secret moved");
+
+    // HTTP 403 with invalid Retry-After header must not be treated as rate-limited.
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "Forbidden" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "retry-after": "-1",
+      },
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+
+    // HTTP 403 with non-string JSON `message` field must still fail closed (never throw TypeError into fallback).
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: { nested: true } }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
 
     // Non-rate-limited 403 (even with malformed JSON error body) must fail closed.
     github.graphqlOverride = () => new Response("{not-json", {
       status: 403,
       headers: { "content-type": "application/json" },
     });
-    await expect(gk.threads()).rejects.toThrow(/403/);
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
 
     // Credential expiry (401, even with unreadable/malformed body) must still fail closed.
     github.graphqlOverride = () => new Response("{not-json", {

@@ -43,8 +43,11 @@ import {
   exchangeAuthCode,
   refreshGitHubGrant,
   revokeOAuthToken,
+  GitHubRequestSkippedError,
   graphqlErrorStatus,
   isConnectionExpired,
+  isGraphqlRateLimitError,
+  parseRetryAfterAt,
   withAccountApi,
   type GitHubOAuthGrant,
   type ConditionalRequestResult,
@@ -1252,19 +1255,54 @@ function isThreadSetCovered(
   return threads.every(thread => findThreadState(cached.states, thread) !== undefined || unmatched?.has(thread.id));
 }
 
+const GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY = "graphql:review-threads:retry-after";
+const GRAPHQL_RATE_LIMIT_DEFAULT_MS = 60_000;
+const GRAPHQL_RATE_LIMIT_MIN_MS = 1_000;
+const GRAPHQL_RATE_LIMIT_MAX_MS = 15 * 60_000;
+
+function nextGraphqlRetryAt(retryAfterAt: number | undefined, now: number): number {
+  if (retryAfterAt === undefined) return now + GRAPHQL_RATE_LIMIT_DEFAULT_MS;
+  return Math.min(Math.max(retryAfterAt, now + GRAPHQL_RATE_LIMIT_MIN_MS), now + GRAPHQL_RATE_LIMIT_MAX_MS);
+}
+
 /**
  * True for transient GraphQL availability failures (rate limits, timeouts, 5xx, network errors,
- * or GraphQL no-data errors other than NOT_FOUND/FORBIDDEN). Auth, permission, and pinned-repo
- * identity failures return false so callers still see them.
+ * malformed HTTP 200 JSON, or GraphQL no-data errors other than NOT_FOUND/FORBIDDEN). Auth,
+ * permission, and pinned-repo identity failures return false so callers still see them.
  */
 function isGraphqlAvailabilityError(error: unknown): boolean {
   if (isConnectionExpired(error)) return false;
   if (error instanceof GitHubApiError) {
     return error.rateLimited || error.status === 408 || error.status >= 500;
   }
-  if (error instanceof TypeError) return true;
+  if (error instanceof TypeError || error instanceof SyntaxError) return true;
   return (error instanceof Error || error instanceof DOMException)
     && (error.name === "TimeoutError" || error.name === "AbortError");
+}
+
+/** Keeps raw upstream GitHub error text out of uncaught exceptions thrown to gadgets/reports. */
+function sanitizePullThreadError(error: unknown): unknown {
+  if (isConnectionExpired(error)) return error;
+  if (error instanceof GitHubApiError) {
+    if (error.outOfBoundRepository) {
+      return new Error("GitHub moved this resource out of the bound repository; it was not followed.");
+    }
+    if (error.status === 403) {
+      return new Error("GitHub denied access to this pull request's review threads.");
+    }
+    if (error.status === 404) {
+      return new Error("GitHub pull request or repository was not found.");
+    }
+    return new Error(`GitHub review threads request failed (HTTP ${error.httpStatus}).`);
+  }
+  return error;
+}
+
+function graphqlFailureLogFields(error: unknown): { status?: number; rateLimited?: boolean; errorName?: string } {
+  if (error instanceof GitHubApiError) {
+    return { status: error.httpStatus, rateLimited: error.rateLimited };
+  }
+  return { errorName: error instanceof Error || error instanceof DOMException ? error.name : typeof error };
 }
 
 const PULL_REQUEST_ACTION_WORDS: Record<GitHubPullRequestEvent["action"], string> = {
@@ -2254,7 +2292,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   async #currentRepoName(): Promise<{ owner: string; repo: string }> {
     const { id } = await this.#pinnedRepo();
     return await this.#loadCachedWithEtag(this.#cacheKey("repo-name", String(id)), 0, async etag => {
-      const result = await this.#withApi(api => api.getRepoByIdConditional(id, { ifNoneMatch: etag }));
+      const result = await this.#readApi(api => api.getRepoByIdConditional(id, { ifNoneMatch: etag }));
       return result.status === 304
         ? result
         : { ...result, data: { owner: result.data.owner.login, repo: result.data.name } };
@@ -4144,6 +4182,24 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     return threads;
   }
 
+  #getGraphqlRetryAfter(now: number): number | undefined {
+    const retryAt = this.ctx.storage.kv.get<number>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
+    if (retryAt === undefined) return undefined;
+    if (now >= retryAt) {
+      this.ctx.storage.kv.delete(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
+      return undefined;
+    }
+    return retryAt;
+  }
+
+  #recordGraphqlRateLimit(retryAfterAt: number | undefined, now = Date.now()): void {
+    const next = nextGraphqlRetryAt(retryAfterAt, now);
+    const existing = this.ctx.storage.kv.get<number>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
+    if (existing === undefined || next > existing) {
+      this.ctx.storage.kv.put(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY, next);
+    }
+  }
+
   async #getPullThreadStates(
     realId: string,
     threads: readonly GitHubDiffThread[],
@@ -4155,7 +4211,6 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       if (cached !== undefined && isThreadSetCovered(cached, threads)) {
         return cached.states;
       }
-
       const generation = this.#cacheGeneration();
       const inFlight = this.#inFlightPullThreadScans.get(realId);
       if (
@@ -4170,6 +4225,9 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           return joined.states;
         }
         continue;
+      }
+      if (this.#getGraphqlRetryAfter(Date.now()) !== undefined) {
+        return {};
       }
       break;
     }
@@ -4207,23 +4265,63 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     const seenCursors = new Set<string>();
     let after: string | null = null;
     let complete = true;
+    let owner: string;
+    let repo: string;
     try {
-      const { owner, repo } = await this.#currentRepoName();
+      ({ owner, repo } = await this.#currentRepoName());
+    } catch (error) {
+      if (!isGraphqlAvailabilityError(error)) throw sanitizePullThreadError(error);
+      // REST primary quota is separate from GraphQL primary quota; only persist a GraphQL
+      // cooldown if GitHub reported a shared secondary rate limit.
+      if (error instanceof GitHubApiError && error.secondaryRateLimited) {
+        this.#recordGraphqlRateLimit(error.secondaryRetryAfterAt);
+      }
+      logger.warn("GitHub review threads repository-name lookup unavailable; falling back to REST thread data", {
+        event: "pulls.review_threads.graphql.failed",
+        ...graphqlFailureLogFields(error),
+      });
+      return { states, complete: false };
+    }
+
+    try {
       for (;;) {
+        if (this.#getGraphqlRetryAfter(Date.now()) !== undefined) {
+          return { states, complete: false };
+        }
         const result = await this.#readApi(api =>
           api.queryRepository<GqlPullReviewThreadsData>(owner, repo, PULL_REVIEW_THREADS_QUERY, {
             pull: Number(realId),
             after,
+          }, {
+            beforeFetch: () => this.#getGraphqlRetryAfter(Date.now()) === undefined,
           }));
+        let rateLimitedPage = false;
         if (result.errors.length > 0) {
-          if (graphqlErrorStatus(result.errors) !== 502) {
+          const errorStatus = graphqlErrorStatus(result.errors);
+          if (errorStatus === 404) {
+            throw new Error("GitHub pull request or repository was not found.");
+          }
+          if (errorStatus !== 502) {
             throw new Error("GitHub denied access to this pull request's review threads.");
           }
           complete = false;
-          logger.warn("GitHub answered a review threads query with partial data", {
-            event: "pulls.review_threads.graphql.partial",
-            graphqlErrorCount: result.errors.length,
-          });
+          if (isGraphqlRateLimitError(result.errors)) {
+            rateLimitedPage = true;
+            this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers));
+            logger.warn("GitHub review threads GraphQL lookup rate-limited; falling back to REST thread data", {
+              event: "pulls.review_threads.graphql.failed",
+              status: result.httpStatus ?? 200,
+              rateLimited: true,
+            });
+          } else {
+            logger.warn("GitHub answered a review threads query with partial data", {
+              event: "pulls.review_threads.graphql.partial",
+              graphqlErrorCount: result.errors.length,
+            });
+          }
+        }
+        if (!rateLimitedPage && result.headers?.get("x-ratelimit-remaining")?.trim() === "0") {
+          this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers));
         }
         const reviewThreads = result.data.repository?.pullRequest?.reviewThreads ?? null;
         if (reviewThreads === null) {
@@ -4237,38 +4335,42 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
             complete = false;
             continue;
           }
-          const commentNodes = node.comments.nodes;
-          if (commentNodes === null) {
-            complete = false;
-            continue;
-          }
-          if (commentNodes.length === 0) {
-            continue;
-          }
-          const commentId = commentNodes[0]?.fullDatabaseId;
-          if (commentId === undefined || commentId === null) {
-            complete = false;
+          const commentNodes = node.comments?.nodes ?? null;
+          const commentId = commentNodes?.[0]?.fullDatabaseId;
+          if (commentId === null || commentId === undefined) {
+            // Only omit threads that actually have zero comments; a null/missing fullDatabaseId
+            // (e.g. partial GraphQL error on `comments` or `comments.nodes[0]`) is incomplete.
+            if (commentNodes === null || commentNodes.length > 0) {
+              complete = false;
+            }
             continue;
           }
           states[String(commentId)] = { isResolved: node.isResolved, isOutdated: node.isOutdated };
+        }
+        if (rateLimitedPage) {
+          return { states, complete: false };
         }
         const { hasNextPage, endCursor } = reviewThreads.pageInfo;
         if (!hasNextPage) {
           return { states, complete };
         }
-        if (endCursor === null || seenCursors.has(endCursor)) {
+        if (endCursor === null || seenCursors.has(endCursor) || this.#getGraphqlRetryAfter(Date.now()) !== undefined) {
           return { states, complete: false };
         }
         seenCursors.add(endCursor);
         after = endCursor;
       }
     } catch (error) {
-      if (!isGraphqlAvailabilityError(error)) throw error;
+      if (error instanceof GitHubRequestSkippedError) {
+        return { states, complete: false };
+      }
+      if (!isGraphqlAvailabilityError(error)) throw sanitizePullThreadError(error);
+      if (error instanceof GitHubApiError && (error.rateLimited || error.quotaExhausted)) {
+        this.#recordGraphqlRateLimit(error.retryAfterAt);
+      }
       logger.warn("GitHub review threads GraphQL lookup unavailable; falling back to REST thread data", {
         event: "pulls.review_threads.graphql.failed",
-        ...(error instanceof GitHubApiError
-          ? { status: error.status, rateLimited: error.rateLimited }
-          : { errorName: error instanceof Error || error instanceof DOMException ? error.name : typeof error }),
+        ...graphqlFailureLogFields(error),
       });
       return { states, complete: false };
     }
