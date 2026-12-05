@@ -1,10 +1,11 @@
-// The Sheets client in a jsdom page, against a scripted `gadget` stub: how it keeps local and
-// remote edits apart while it syncs. The module runs on import (it builds its page and connects),
-// so each test imports a fresh copy.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// The Sheets client in a jsdom page, against a scripted `gadget` stub and a fake Workshop `host`:
+// how it keeps local and remote edits apart while it syncs, and what it tells the host about where
+// the user is. Its module state lives for the page, so each test imports a fresh copy and runs main().
+import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetOrder, type LineOp, type StoredOrder } from "../files/lib/lines.ts";
 import type { Cell, CellMap, CellOp, CellsPage, GadgetStub, OpenedDocument, Operation, OperationEvent, OperationResult, SheetMeta, SheetSlice, SheetsPresenceEvent, SubscriberCallbacks, SubscriberEvent } from "../files/lib/protocol.ts";
 import { render, renderRange, toStored, type RefContext } from "../files/lib/refs.ts";
+import type { GadgetFocus, GadgetHost } from "@gadgets/bundled-blueprints/libraries/ui/client";
 
 /** A promise with its resolver, for replies the test releases. */
 function deferred<T>() {
@@ -27,6 +28,16 @@ interface Harness {
   gadget: { [K in keyof GadgetStub]: ReturnType<typeof vi.fn> };
   /** Each operation as the client sent it, by key. */
   sent: Operation[];
+  /** The fake host: what was reported to it, and its way back to an anchor. */
+  host: FakeHost;
+}
+interface FakeHost {
+  reportFocus: Mock<(focus: GadgetFocus | null) => void>;
+  /** What the client answered the starting anchor (undefined: none was given). */
+  started: boolean | undefined;
+  /** The focus last reported (undefined: none yet). */
+  last(): GadgetFocus | null | undefined;
+  navigate(anchor: string): Promise<boolean>;
 }
 
 // The client names cells by key ("rowId:colId", see lib/lines.ts); most of these tests name them
@@ -79,7 +90,7 @@ function inA1(operation: Operation): Operation {
   };
 }
 
-async function loadClient(meta: SheetMeta, cells: CellMap = {}, doc: Partial<OpenedDocument> = {}): Promise<Harness> {
+async function loadClient(meta: SheetMeta, cells: CellMap = {}, doc: Partial<OpenedDocument> = {}, { start }: { start?: string } = {}): Promise<Harness> {
   let callbacks: SubscriberCallbacks | null = null;
   const sent: Operation[] = [];
   const serverLines = new Map<string, SheetOrder>();
@@ -124,11 +135,25 @@ async function loadClient(meta: SheetMeta, cells: CellMap = {}, doc: Partial<Ope
     updatePresence: async (presence) => mocks.updatePresence(presence),
     leavePresence: async (id) => mocks.leavePresence(id),
   };
-  Object.assign(globalThis, { gadget, RpcTarget: class {} });
+  let navigate: ((anchor: string) => boolean | Promise<boolean>) | null = null;
+  const reportFocus = vi.fn<(focus: GadgetFocus | null) => void>();
+  const host: FakeHost = {
+    reportFocus,
+    started: undefined,
+    last: () => reportFocus.mock.calls.at(-1)?.[0],
+    navigate: async (anchor) => navigate!(anchor),
+  };
+  // As the Workshop's page does: the starting anchor (a `?at=` link) is shown before onNavigate resolves.
+  const gadgetHost: GadgetHost = {
+    reportFocus,
+    onNavigate: async (fn) => { navigate = fn; if (start !== undefined) host.started = await fn(start); },
+  };
   vi.resetModules();
-  await import("../files/client.ts");
+  // Imported here, after resetModules, for a fresh copy of the client's module state per test.
+  const client = await import("../files/client.ts");
+  await client.default.main(gadget, gadgetHost);
   await settle();
-  return { callbacks: callbacks!, gadget: mocks, sent };
+  return { callbacks: callbacks!, gadget: mocks, sent, host };
 }
 
 const shown = (ref: string) => document.querySelector(`td.cell[data-ref="${ref}"] .cv`)?.textContent ?? null;
@@ -1450,5 +1475,368 @@ describe("pivot tables", () => {
     await settle(); await settle();
     expect(shown("B2")).toBe("10");
     expect(lastPivot()).toContain("10");
+  });
+});
+
+describe("focus", () => {
+  const data = (): SheetMeta => ({ ...sheet("s2"), name: "Data" });
+  const twoSheets = (s1: SheetMeta, s2: SheetMeta) => ({ title: "Book", sheetOrder: [s1.id, s2.id], sheets: { [s1.id]: s1, [s2.id]: s2 } });
+  const mousePress = (target: Element | null, init: MouseEventInit = {}) => {
+    target!.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, ...init }));
+    window.dispatchEvent(new MouseEvent("mouseup"));
+  };
+  const td = (ref: string) => document.querySelector(`td.cell[data-ref="${ref}"]`);
+  const nameBox = () => document.querySelector<HTMLInputElement>(".namebox")!.value;
+  const activeTab = () => document.querySelector<HTMLElement>(".tab.active")?.dataset.id;
+
+  it("says nothing for a one-sheet workbook nobody has touched, then names the cell clicked, A1 included", async () => {
+    const h = await loadClient(sheet("s1"), { A1: cell("Revenue") });
+    expect(h.host.reportFocus).not.toHaveBeenCalled();
+    mousePress(td("A1"));
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r0c0", label: "Sheet1 › A1", context: "Revenue" });
+  });
+
+  it("names the sheet on screen in a workbook of several, until a cell is picked, and the sheet a tab switches to", async () => {
+    const s1 = sheet("s1"), s2 = data();
+    const h = await loadClient(s1, {}, { ...twoSheets(s1, s2), cells: { s1: {}, s2: {} } });
+    expect(h.host.last()).toEqual({ anchor: "s1", label: "Sheet1" });
+    mousePress(td("B2"));
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r1c1", label: "Sheet1 › B2" });
+    document.querySelector<HTMLElement>('.tab[data-id="s2"]')!.click();
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s2", label: "Data" });
+  });
+
+  it("keeps the focus when the page loses focus to the chat beside it", async () => {
+    const h = await loadClient(sheet("s1"), { B2: cell("x") });
+    mousePress(td("B2"));
+    await settle();
+    const reports = h.host.reportFocus.mock.calls.length;
+    window.dispatchEvent(new Event("blur"));
+    document.querySelector(".grid-scroll")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    await settle();
+    expect(h.host.reportFocus).toHaveBeenCalledTimes(reports);
+    expect(h.host.last()?.anchor).toBe("s1!r1c1");
+  });
+
+  it("gives a formula with what it shows, and a range as tab-separated rows", async () => {
+    const h = await loadClient(sheet("s1"), { A1: cell("Region"), B1: cell("Total"), A2: cell("North"), B2: cell("=2*3") });
+    mousePress(td("B2"));
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r1c1", label: "Sheet1 › B2", context: "=2*3 → 6" });
+    mousePress(td("A1"));
+    mousePress(td("B2"), { shiftKey: true });
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r0c0:r1c1", label: "Sheet1 › A1:B2", context: "Region\tTotal\nNorth\t6" });
+  });
+
+  it("reads a whole-column selection through its filled cells only", async () => {
+    const h = await loadClient(sheet("s1", 50000), { A1: cell("a"), A2: cell("b"), A40000: cell("z"), B1: cell("beside") });
+    mousePress(document.querySelector('th.colhead[data-col="0"]'));
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r0c0:r49999c0", label: "Sheet1 › A1:A50000", context: "a\nb\nz" });
+  });
+
+  it("names a picked chart, hands over to cells clicked after it, and goes back to it", async () => {
+    const chart = { id: "chart_1", type: "line" as const, range: "A1:B3", title: "Revenue", xAxisTitle: "", yAxisTitle: "", legend: true, firstRowHeaders: true, firstColLabels: true, smooth: false, x: 600, y: 0, width: 520, height: 320 };
+    const h = await loadClient({ ...sheet("s1"), charts: [chart] }, { A1: cell("k"), B1: cell("v"), A2: cell("a"), B2: cell("1") });
+    mousePress(document.querySelector(".chart-card"));
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1#chart:chart_1", label: "Sheet1 › Chart: “Revenue”", context: "Chart (line): A1:B3\nTitle: Revenue" });
+    mousePress(td("C5"));
+    await settle();
+    expect(h.host.last()?.anchor).toBe("s1!r4c2");
+    expect(document.querySelector(".chart-card.selected")).toBeNull();
+    expect(await h.host.navigate("s1#chart:chart_1")).toBe(true);
+    expect(h.host.last()?.anchor).toBe("s1#chart:chart_1");
+    expect(document.querySelector(".chart-card.selected")).not.toBeNull();
+    expect(await h.host.navigate("s1#chart:chart_2")).toBe(false);
+  });
+
+  it("keeps the anchor on its cell through someone else's inserts and moves, with the label where it is now", async () => {
+    const meta = sheet("s1");
+    const h = await loadClient(meta, { B7: cell("x") });
+    expect(await h.host.navigate("s1!B7")).toBe(true);
+    expect(h.host.last()).toEqual({ anchor: "s1!r6c1", label: "Sheet1 › B7", context: "x" });
+    const order = SheetOrder.from(null, meta.rows, meta.cols);
+    h.callbacks.operation(lineEvent(meta, 2, [{ kind: "insert", axis: "rows", ids: [NEW], before: 0 }], {}, order));
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r6c1", label: "Sheet1 › B8", context: "x" });
+    h.callbacks.operation(lineEvent(meta, 3, [{ kind: "move", axis: "cols", ids: [1], before: 0 }], {}, order));
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r6c1", label: "Sheet1 › A8", context: "x" });
+    expect(nameBox()).toBe("A8");
+  });
+
+  it("opens on a link back to a cell on another sheet, without naming the first sheet first", async () => {
+    const s1 = sheet("s1"), s2 = data();
+    const h = await loadClient(s1, {}, { ...twoSheets(s1, s2), cells: { s1: {}, s2: { B3: cell("x") } } }, { start: "s2!r2c1" });
+    expect(h.host.started).toBe(true);
+    expect(activeTab()).toBe("s2");
+    expect(nameBox()).toBe("B3");
+    expect(h.host.reportFocus.mock.calls).toEqual([[{ anchor: "s2!r2c1", label: "Data › B3", context: "x" }]]);
+    expect(h.gadget.subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens on the first sheet when the link back leads nowhere", async () => {
+    const s1 = sheet("s1"), s2 = data();
+    const h = await loadClient(s1, {}, { ...twoSheets(s1, s2), cells: { s1: {}, s2: {} } }, { start: "s9!A1" });
+    expect(h.host.started).toBe(false);
+    expect(activeTab()).toBe("s1");
+    expect(h.host.last()).toEqual({ anchor: "s1", label: "Sheet1" });
+  });
+
+  it("goes to a range, several ranges and a sheet", async () => {
+    const s1 = sheet("s1"), s2 = data();
+    const h = await loadClient(s1, {}, { ...twoSheets(s1, s2), cells: { s1: {}, s2: {} } });
+    expect(await h.host.navigate("s1!C3:D4")).toBe(true);
+    expect(nameBox()).toBe("C3:D4");
+    expect(h.host.last()).toEqual({ anchor: "s1!r2c2:r3c3", label: "Sheet1 › C3:D4" });
+    expect(await h.host.navigate("s1!r2c2,r0c0:r1c1")).toBe(true);
+    expect(nameBox()).toBe("2 ranges");
+    expect(h.host.last()).toEqual({ anchor: "s1!r2c2,r0c0:r1c1", label: "Sheet1 › C3 (+1 more)" });
+    expect(await h.host.navigate("s2")).toBe(true);
+    expect(activeTab()).toBe("s2");
+    expect(h.host.last()).toEqual({ anchor: "s2", label: "Data" });
+    expect(await h.host.navigate("s1!r9c0")).toBe(true);
+    expect(activeTab()).toBe("s1");
+    expect(h.host.last()).toEqual({ anchor: "s1!r9c0", label: "Sheet1 › A10" });
+  });
+
+  it("refuses an anchor that is malformed or leads nowhere, changing nothing", async () => {
+    const meta = sheet("s1");
+    const h = await loadClient(meta, { A1: cell("x") });
+    expect(await h.host.navigate("s1!B2")).toBe(true);
+    h.callbacks.operation(lineEvent(meta, 2, [{ kind: "delete", axis: "rows", ids: [5] }]));
+    await settle();
+    const reports = h.host.reportFocus.mock.calls.length;
+    for (const anchor of ["", "s1!", "s1!r5c0", "s1!r0c0:r5c0", "s1!r0c99", "s1!A100", "s1!ZZZ1", "nope", "nope!A1", "s1#chart:c1", "s1!<img src=x>", 's1"]', "s1!r1c1".padEnd(300, "1")]) {
+      expect(await h.host.navigate(anchor), anchor).toBe(false);
+    }
+    expect(nameBox()).toBe("B2");
+    expect(h.host.reportFocus).toHaveBeenCalledTimes(reports);
+    expect(h.gadget.applyOperation).not.toHaveBeenCalled();
+  });
+
+  it("never writes: keeps an open edit as it is, and leaves a stale pivot sheet as it is", async () => {
+    const source = sheet("s1"), pivot: SheetMeta = { ...sheet("p1"), name: "Pivot", pivot: {
+      sourceSheetId: "s1", sourceRange: "A1:B2", rowField: "Region", columnField: "", valueField: "Amount", aggregate: "sum",
+      showRowTotals: false, showColumnTotals: false, filterField: "", filterValues: [],
+    } };
+    const book = twoSheets(source, pivot);
+    const h = await loadClient(source, {}, { ...book, cells: { s1: { A1: cell("Region"), B1: cell("Amount"), A2: cell("North"), B2: cell("10") }, p1: {} } });
+    await settle(); await settle();
+    // Someone else's edit leaves the pivot behind its source, for a visit to its sheet to rebuild.
+    h.callbacks.operation(remoteEvent(source, 5, { structure: book, upserts: [{ sheetId: "s1", ref: "B2", cell: cell("20", 2) }] }));
+    await settle();
+    const writes = h.gadget.applyOperation.mock.calls.length;
+    const grid = document.querySelector<HTMLElement>(".grid-scroll")!;
+    grid.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }));
+    const editor = document.querySelector<HTMLTextAreaElement>(".cell-editor")!;
+    editor.value = "half-typed";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    // The draft is the user's: a link back neither saves nor drops it.
+    expect(await h.host.navigate("p1")).toBe(false);
+    expect(await h.host.navigate("s1!C3")).toBe(false);
+    expect(activeTab()).toBe("s1");
+    expect(nameBox()).toBe("A1");
+    expect(document.querySelector("td.cell.editing")).not.toBeNull();
+    expect(editor.value).toBe("half-typed");
+    await settle(); await settle();
+    expect(h.gadget.applyOperation).toHaveBeenCalledTimes(writes);
+    press(editor, { key: "Escape" });
+    expect(document.querySelector("td.cell.editing")).toBeNull();
+    expect(await h.host.navigate("p1")).toBe(true);
+    expect(activeTab()).toBe("p1");
+    await settle(); await settle();
+    expect(h.gadget.applyOperation).toHaveBeenCalledTimes(writes);
+    expect(await h.host.navigate("s1!A1")).toBe(true);
+    expect(shown("A1")).toBe("Region");
+    // Where a visit through the tabs does rebuild it.
+    document.querySelector<HTMLElement>('.tab[data-id="p1"]')!.click();
+    await settle(); await settle();
+    expect(h.gadget.applyOperation.mock.calls.length).toBeGreaterThan(writes);
+  });
+
+  it("refuses to move while a drag is under way, so the drag never lands on the sheet it would go to", async () => {
+    const s1 = sheet("s1"), s2 = data();
+    const h = await loadClient(s1, {}, { ...twoSheets(s1, s2), cells: { s1: {}, s2: {} } });
+    // Dragging column B's edge.
+    document.querySelector('.col-resize[data-col="1"]')!.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, clientX: 100 }));
+    expect(await h.host.navigate("s2!A1")).toBe(false);
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 160 }));
+    window.dispatchEvent(new MouseEvent("mouseup"));
+    expect(activeTab()).toBe("s1");
+    await settle();
+    const sheets = h.sent.flatMap((op) => (op.structure?.sheets ? [op.structure.sheets as Record<string, SheetMeta>] : [])).at(-1)!;
+    expect(Object.keys(sheets.s1.colWidths)).toHaveLength(1);
+    expect(sheets.s2.colWidths).toEqual({});
+    // Selecting by dragging over cells.
+    td("B2")!.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+    expect(await h.host.navigate("s2!A1")).toBe(false);
+    window.dispatchEvent(new MouseEvent("mouseup"));
+    expect(await h.host.navigate("s2!A1")).toBe(true);
+    expect(activeTab()).toBe("s2");
+  });
+
+  it("refuses to move while a sheet is being renamed, so the half-typed name isn't saved", async () => {
+    const s1 = sheet("s1"), s2 = data();
+    const h = await loadClient(s1, {}, { ...twoSheets(s1, s2), cells: { s1: {}, s2: {} } });
+    document.querySelector('.tab[data-id="s1"]')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    const input = document.querySelector<HTMLInputElement>(".tab-rename")!;
+    input.value = "Half";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(await h.host.navigate("s2")).toBe(false);
+    await settle();
+    expect(document.querySelector(".tab-rename")).toBe(input);
+    expect(activeTab()).toBe("s1");
+    expect(h.gadget.applyOperation).not.toHaveBeenCalled();
+  });
+
+  it("names the cell an edit starts in on a fresh one-sheet open", async () => {
+    const h = await loadClient(sheet("s1"), { A1: cell("x") });
+    expect(h.host.reportFocus).not.toHaveBeenCalled();
+    document.querySelector(".grid-scroll")!.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
+    await settle();
+    expect(h.host.last()).toEqual({ anchor: "s1!r0c0", label: "Sheet1 › A1", context: "x" });
+  });
+
+  it("keeps the selection on its cells through a reconnect's snapshot", async () => {
+    const meta = sheet("s1");
+    const h = await loadClient(meta, { B7: cell("x") });
+    mousePress(td("B7"));
+    await settle();
+    // Someone inserted a row at the top while this tab was away.
+    const order = SheetOrder.from(null, meta.rows, meta.cols);
+    order.rows.apply({ kind: "insert", sheetId: "s1", axis: "rows", ids: [NEW], before: 0 });
+    h.gadget.subscribe.mockImplementation(async (): Promise<OpenedDocument> => ({
+      revision: 3, lastModified: 0, ...structure({ ...meta, rows: 101 }), cells: { s1: { "6:1": cell("x") } }, cursors: {}, orders: { s1: order.toStored() },
+    }));
+    (h.callbacks as unknown as Disposable)[Symbol.dispose]();
+    await settle(); await settle();
+    expect(nameBox()).toBe("B8");
+    expect(h.host.last()).toEqual({ anchor: "s1!r6c1", label: "Sheet1 › B8", context: "x" });
+  });
+
+  it("drops a picked chart when a reconnect's snapshot loses its sheet, even if the next sheet has one by that id", async () => {
+    const chart = { id: "chart_1", type: "line" as const, range: "A1:B3", title: "Revenue", xAxisTitle: "", yAxisTitle: "", legend: true, firstRowHeaders: true, firstColLabels: true, smooth: false, x: 600, y: 0, width: 520, height: 320 };
+    const first: SheetMeta = { ...sheet("s1"), charts: [chart] }, copy: SheetMeta = { ...sheet("s2"), name: "Copy", charts: [chart] }, other = sheet("s3");
+    const h = await loadClient(first, {}, { ...twoSheets(first, copy), cells: { s1: {}, s2: {} } });
+    mousePress(document.querySelector(".chart-card"));
+    await settle();
+    expect(h.host.last()?.anchor).toBe("s1#chart:chart_1");
+    h.gadget.subscribe.mockImplementation(async (): Promise<OpenedDocument> => ({
+      revision: 3, lastModified: 0, ...twoSheets(copy, { ...other, name: "Other" }), cells: { s2: {}, s3: {} }, cursors: {},
+    }));
+    (h.callbacks as unknown as Disposable)[Symbol.dispose]();
+    await settle(); await settle();
+    expect(activeTab()).toBe("s2");
+    expect(document.querySelector(".chart-card.selected")).toBeNull();
+    expect(h.host.last()).toEqual({ anchor: "s2", label: "Copy" });
+  });
+
+  it("drops a picked chart when someone deletes its sheet, even if the next sheet has one by that id", async () => {
+    const chart = { id: "chart_1", type: "line" as const, range: "A1:B3", title: "Revenue", xAxisTitle: "", yAxisTitle: "", legend: true, firstRowHeaders: true, firstColLabels: true, smooth: false, x: 600, y: 0, width: 520, height: 320 };
+    const first: SheetMeta = { ...sheet("s1"), charts: [chart] }, copy: SheetMeta = { ...sheet("s2"), name: "Copy", charts: [chart] };
+    const h = await loadClient(first, {}, { ...twoSheets(first, copy), cells: { s1: {}, s2: {} } });
+    mousePress(document.querySelector(".chart-card"));
+    await settle();
+    expect(h.host.last()?.anchor).toBe("s1#chart:chart_1");
+    h.callbacks.operation({ type: "operation", senderId: "someone-else", revision: 2, lastModified: 0, upserts: [], deletes: [], structure: twoSheets(copy, { ...sheet("s3"), name: "Other" }) });
+    await settle();
+    expect(activeTab()).toBe("s2");
+    expect(document.querySelector(".chart-card.selected")).toBeNull();
+    expect(h.host.last()).toEqual({ anchor: "s2", label: "Copy" });
+  });
+
+  it("reports the spot it was sent to even when it is already there, as the host forgot its last report", async () => {
+    const h = await loadClient(sheet("s1"), { A1: cell("Revenue") });
+    mousePress(td("A1"));
+    await settle();
+    expect(h.host.reportFocus).toHaveBeenCalledTimes(1);
+    expect(await h.host.navigate("s1!A1")).toBe(true);
+    expect(h.host.reportFocus).toHaveBeenCalledTimes(2);
+    expect(h.host.last()?.anchor).toBe("s1!r0c0");
+  });
+
+  it("refuses a cell a filter hides rather than going to the one beside it", async () => {
+    const filtered: SheetMeta = { ...sheet("s1"), filter: { row: 0, endRow: 3, columns: [0], criteria: { 0: ["s:keep"] }, rowOrder: [1, 2, 3], sort: null } };
+    const other = data();
+    const h = await loadClient(other, {}, { ...twoSheets(other, filtered), cells: { s2: {}, s1: { A1: cell("Name"), A2: cell("keep"), A3: cell("hide"), A4: cell("keep") } } });
+    expect(await h.host.navigate("s1!A3")).toBe(false);
+    expect(activeTab()).toBe("s2");
+    expect(await h.host.navigate("s1!A2")).toBe(true);
+    expect(await h.host.navigate("s1!A3")).toBe(false);
+    expect(nameBox()).toBe("A2");
+    // A range whose first rows are hidden starts at its first row shown.
+    expect(await h.host.navigate("s1!A3:B4")).toBe(true);
+    expect(nameBox()).toBe("A4:B4");
+  });
+
+  it("refuses to move while the formula bar is being typed in", async () => {
+    const h = await loadClient(sheet("s1"), { A1: cell("x") });
+    const bar = document.querySelector<HTMLInputElement>(".finput")!;
+    bar.focus();
+    bar.value = "half";
+    bar.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(await h.host.navigate("s1!C3")).toBe(false);
+    expect(document.activeElement).toBe(bar);
+    expect(bar.value).toBe("half");
+    await settle();
+    expect(h.gadget.applyOperation).not.toHaveBeenCalled();
+  });
+
+  it("refuses to move while a pivot's settings are being typed in, so nothing is saved on the way out", async () => {
+    const source = sheet("s1"), pivot: SheetMeta = { ...sheet("p1"), name: "Pivot", pivot: {
+      sourceSheetId: "s1", sourceRange: "A1:B2", rowField: "Region", columnField: "", valueField: "Amount", aggregate: "sum",
+      showRowTotals: false, showColumnTotals: false, filterField: "", filterValues: [],
+    } };
+    const h = await loadClient(source, {}, { ...twoSheets(source, pivot), cells: { s1: { A1: cell("Region"), B1: cell("Amount"), A2: cell("North"), B2: cell("10") }, p1: {} } });
+    expect(await h.host.navigate("p1")).toBe(true);
+    await settle(); await settle();
+    document.querySelector<HTMLElement>(".tools .tb.on")!.click(); // the pivot button, lit on a pivot sheet
+    const range = document.querySelector<HTMLInputElement>(".settings-pop input[type=text]")!;
+    range.focus();
+    range.value = "A1:B9";
+    range.dispatchEvent(new Event("input", { bubbles: true }));
+    const writes = h.gadget.applyOperation.mock.calls.length;
+    expect(await h.host.navigate("s1!A1")).toBe(false);
+    expect(activeTab()).toBe("p1");
+    expect(document.activeElement).toBe(range);
+    await settle(); await settle();
+    expect(h.gadget.applyOperation).toHaveBeenCalledTimes(writes);
+  });
+
+  it("refuses to move while a filter's choices are unapplied, then moves once it is closed", async () => {
+    const filtered: SheetMeta = { ...sheet("s1"), filter: { row: 0, endRow: 3, columns: [0], criteria: {}, rowOrder: [1, 2, 3], sort: null } };
+    const h = await loadClient(filtered, { A1: cell("Name"), A2: cell("keep"), A3: cell("other"), A4: cell("keep") });
+    document.querySelector<HTMLElement>('td.cell[data-ref="A1"] .filter-trigger')!.click();
+    const menu = document.querySelector<HTMLElement>(".filter-menu")!;
+    Array.from(menu.querySelectorAll<HTMLButtonElement>(".filter-links button")).find((b) => b.textContent === "Clear")!.click();
+    const writes = h.gadget.applyOperation.mock.calls.length;
+    expect(await h.host.navigate("s1!C3")).toBe(false);
+    expect(menu.isConnected).toBe(true);
+    expect(nameBox()).toBe("A1");
+    await settle();
+    expect(h.gadget.applyOperation).toHaveBeenCalledTimes(writes);
+    press(document.body, { key: "Escape" });
+    expect(await h.host.navigate("s1!C3")).toBe(true);
+    expect(nameBox()).toBe("C3");
+  });
+
+  it("reports nothing and goes nowhere in a browser export", async () => {
+    (globalThis as { gadgetExportFormatId?: string }).gadgetExportFormatId = "pdf";
+    try {
+      const h = await loadClient(sheet("s1"), { A1: cell("x") }, {}, { start: "s1!A1" });
+      expect(h.host.started).toBe(false);
+      expect(h.host.reportFocus).not.toHaveBeenCalled();
+      expect(document.documentElement.classList.contains("document-export")).toBe(true);
+      expect(document.querySelector("#printWorkbook .print-sheet")?.textContent).toContain("x");
+    } finally {
+      delete (globalThis as { gadgetExportFormatId?: string }).gadgetExportFormatId;
+      document.documentElement.classList.remove("document-export");
+    }
   });
 });

@@ -1,0 +1,167 @@
+// @vitest-environment node
+// Anchors, labels and context for the Workshop's focus chip (lib/focus.ts), and how a selection
+// follows its cells by line id.
+import { describe, expect, it } from "vitest";
+import { type Area, type FocusSheet, cellsAnchor, cellsFocus, chartFocus, holdSelection, parseAnchor, placeSelection, rangeContext, resolveTarget } from "../files/lib/focus.ts";
+import { SheetOrder } from "../files/lib/lines.ts";
+import type { Chart } from "../files/lib/protocol.ts";
+
+const NEW = 2 ** 32;
+const at = (r1: number, c1: number, r2 = r1, c2 = c1): Area => ({ r1, c1, r2, c2 });
+function chart(rest: Partial<Chart> = {}): Chart {
+  return { id: "chart_1", type: "line", range: "A1:B4", title: "", xAxisTitle: "", yAxisTitle: "", legend: true, firstRowHeaders: true, firstColLabels: true, smooth: false, x: 0, y: 0, width: 520, height: 320, ...rest };
+}
+/** A sheet of `cells` (A1 ref -> [value, shown]) in identity order. */
+function sheetOf(cells: Record<string, [string, string]>, rows = 100, cols = 26, order = SheetOrder.from(null, rows, cols)): FocusSheet {
+  const byPos = new Map(Object.entries(cells).map(([ref, [value, shown]]) => {
+    const m = /^([A-Z]+)(\d+)$/.exec(ref)!;
+    return [`${Number(m[2]) - 1}:${m[1].charCodeAt(0) - 65}`, { value, shown }];
+  }));
+  return {
+    id: "s1", name: "Sheet1", order,
+    cell: (r, c) => byPos.get(`${r}:${c}`) ?? null,
+    filled: () => [...byPos.keys()].map((key) => { const [r, c] = key.split(":").map(Number); return { r, c }; }),
+  };
+}
+
+describe("parseAnchor", () => {
+  it("reads a sheet, a chart, a cell, a range and several ranges", () => {
+    expect(parseAnchor("s_ab12")).toEqual({ sheetId: "s_ab12" });
+    expect(parseAnchor("s1#chart:chart_x9")).toEqual({ sheetId: "s1", chartId: "chart_x9" });
+    expect(parseAnchor("s1!r6c1")).toEqual({ sheetId: "s1", ranges: [{ by: "ids", r1: 6, c1: 1, r2: 6, c2: 1 }] });
+    expect(parseAnchor(`s1!r0c0:r${NEW}c2,r5c0`)).toEqual({ sheetId: "s1", ranges: [{ by: "ids", r1: 0, c1: 0, r2: NEW, c2: 2 }, { by: "ids", r1: 5, c1: 0, r2: 5, c2: 0 }] });
+  });
+
+  it("reads back any chart id through a link's query string", () => {
+    const ids = ["imported\nchart\r1\u2028\u2029", "a".repeat(79) + "\uD83D", "\uDC00 50% #2 &+=😀\u200d", "%u0041%41"];
+    for (const id of ids) {
+      const { anchor } = chartFocus("s1", "Sheet1", chart({ id }));
+      expect(anchor).toMatch(/^s1#chart:\S+$/);
+      const query = new URLSearchParams({ at: anchor }).toString();
+      expect(parseAnchor(new URLSearchParams(query).get("at")!), JSON.stringify(id)).toEqual({ sheetId: "s1", chartId: id });
+    }
+  });
+
+  it("names the sheet instead when an escaped chart id makes too long an anchor", () => {
+    expect(chartFocus("s".repeat(64), "Sheet1", chart({ id: "\n".repeat(80) })).anchor).toBe("s".repeat(64));
+  });
+
+  it("takes A1 a person wrote, either way round", () => {
+    expect(parseAnchor("s1!B7")).toEqual({ sheetId: "s1", ranges: [{ by: "a1", r1: 6, c1: 1, r2: 6, c2: 1 }] });
+    expect(parseAnchor("s1!$D$9:b7")).toEqual({ sheetId: "s1", ranges: [{ by: "a1", r1: 6, c1: 1, r2: 8, c2: 3 }] });
+  });
+
+  it("refuses anything else", () => {
+    for (const anchor of ["", "s1!", "s1!A0", "s1!R1C1", "s1!r1c1:", "s1!A1,", "s1#chart:", "s1#chart:%ZZ", "s1#chart:%uZZZZ", "s1#chart:a%", "s1#chart:%E2%80", `s1#chart:${"a".repeat(81)}`, "s 1", "s1!<img>", "s1!r99999999999999999c0", "x".repeat(65), `s1!${"r1c1,".repeat(60)}r1c1`]) {
+      expect(parseAnchor(anchor), anchor).toBeNull();
+    }
+  });
+});
+
+describe("resolveTarget", () => {
+  it("finds cells by their line ids wherever the lines went", () => {
+    const order = SheetOrder.from(null, 10, 5);
+    order.rows.apply({ kind: "insert", sheetId: "s1", axis: "rows", ids: [NEW], before: 0 });
+    expect(resolveTarget(parseAnchor("s1!r6c1:r2c3")!, {}, order)).toEqual({ areas: [at(3, 1, 7, 3)] });
+  });
+
+  it("is null when a line, the sheet or the chart is gone, or A1 runs off the sheet", () => {
+    const order = SheetOrder.from(null, 10, 5);
+    order.rows.apply({ kind: "delete", sheetId: "s1", axis: "rows", ids: [2] });
+    expect(resolveTarget(parseAnchor("s1!r2c0")!, {}, order)).toBeNull();
+    expect(resolveTarget(parseAnchor("s1!r0c0:r99c0")!, {}, order)).toBeNull();
+    expect(resolveTarget(parseAnchor("s1!A1")!, undefined, undefined)).toBeNull();
+    expect(resolveTarget(parseAnchor("s1!F1")!, {}, order)).toBeNull();
+    expect(resolveTarget(parseAnchor("s1!E9")!, {}, order)).toEqual({ areas: [at(8, 4)] });
+    expect(resolveTarget(parseAnchor("s1#chart:gone")!, { charts: [chart()] }, order)).toBeNull();
+    expect(resolveTarget(parseAnchor("s1#chart:chart_1")!, { charts: [chart()] }, order)).toEqual({ chartId: "chart_1" });
+    expect(resolveTarget(parseAnchor("s1")!, {}, order)).toEqual({});
+  });
+});
+
+describe("cellsAnchor", () => {
+  it("names cells by line id, the range being selected first", () => {
+    const order = SheetOrder.from(null, 10, 5);
+    order.cols.apply({ kind: "move", sheetId: "s1", axis: "cols", ids: [4], before: 0 });
+    expect(cellsAnchor("s1", order, [at(0, 0)])).toBe("s1!r0c4");
+    expect(cellsAnchor("s1", order, [at(0, 0, 2, 2), at(5, 1)])).toBe("s1!r0c4:r2c1,r5c0");
+    expect(cellsAnchor("s1", order, [at(20, 0)])).toBeNull();
+  });
+
+  it("keeps the ranges that fit an anchor, and always the first", () => {
+    const order = SheetOrder.from(null, 100, 26);
+    const ranges = Array.from({ length: 40 }, (_, i) => at(i, 0, i, 25));
+    const anchor = cellsAnchor("s1", order, ranges)!;
+    expect(anchor.length).toBeLessThanOrEqual(256);
+    expect(anchor.startsWith("s1!r0c0:r0c25,r1c0:r1c25,")).toBe(true);
+    expect(parseAnchor(anchor)!.ranges!.length).toBeGreaterThan(5);
+  });
+});
+
+describe("cellsFocus", () => {
+  it("labels a cell in A1 and gives a formula with what it shows", () => {
+    const sheet = sheetOf({ B7: ["=SUM(B1:B6)", "1,200"], C1: ["12", "$12.00"], D1: ["=A1", ""] });
+    expect(cellsFocus(sheet, [at(6, 1)])).toEqual({ anchor: "s1!r6c1", label: "Sheet1 › B7", context: "=SUM(B1:B6) → 1,200" });
+    expect(cellsFocus(sheet, [at(0, 2)])!.context).toBe("$12.00");
+    expect(cellsFocus(sheet, [at(0, 3)])!.context).toBe("=A1");
+    expect(cellsFocus(sheet, [at(0, 0)])!.context).toBeUndefined();
+  });
+
+  it("keeps the A1 reference whole when the sheet's name is long", () => {
+    const sheet = { ...sheetOf({}), name: "Quarterly revenue ".repeat(10) };
+    expect(cellsFocus(sheet, [at(6, 1)])!.label).toMatch(/… › B7$/);
+  });
+
+  it("reads a range as tab-separated rows, line breaks inside cells flattened", () => {
+    const sheet = sheetOf({ A1: ["Region", "Region"], B1: ["Q1", "Q1"], A2: ["North\nwest", "North\nwest"], B2: ["=1+1", "2"] });
+    expect(cellsFocus(sheet, [at(0, 0, 1, 1)])).toEqual({ anchor: "s1!r0c0:r1c1", label: "Sheet1 › A1:B2", context: "Region\tQ1\nNorth west\t2" });
+    expect(cellsFocus(sheet, [at(5, 5, 6, 6)])!.context).toBe("");
+  });
+
+  it("counts the further ranges of a multi-range selection", () => {
+    expect(cellsFocus(sheetOf({}), [at(2, 2), at(0, 0), at(5, 0, 6, 1)])!.label).toBe("Sheet1 › C3 (+2 more)");
+  });
+});
+
+describe("rangeContext", () => {
+  it("reads a whole column through its filled cells only, in row order", () => {
+    const cells: Record<string, [string, string]> = { A3: ["c", "c"], A1: ["a", "a"], A2: ["b", "b"], B1: ["out", "out"] };
+    const sheet = sheetOf(cells, 50000);
+    let reads = 0;
+    const context = rangeContext(at(0, 0, 49999, 0), (r, c) => { reads++; return sheet.cell(r, c)?.shown ?? ""; }, sheet.filled);
+    expect(context).toBe("a\nb\nc");
+    expect(reads).toBe(3);
+  });
+
+  it("stops at the length a focus context can have", () => {
+    const cells: Record<string, [string, string]> = {};
+    for (let r = 1; r <= 5000; r++) cells["A" + r] = ["value " + r, "value " + r];
+    const sheet = sheetOf(cells, 50000);
+    const context = rangeContext(at(0, 0, 49999, 25), (r, c) => sheet.cell(r, c)?.shown ?? "", sheet.filled);
+    expect(context.startsWith("value 1\nvalue 2\n")).toBe(true);
+    expect(context.length).toBeLessThan(2100);
+  });
+});
+
+describe("chartFocus", () => {
+  it("names a chart by its title, or its range", () => {
+    expect(chartFocus("s1", "Sheet1", chart({ title: "Revenue", yAxisTitle: "USD" }))).toEqual({
+      anchor: "s1#chart:chart_1", label: "Sheet1 › Chart: “Revenue”", context: "Chart (line): A1:B4\nTitle: Revenue\nVertical axis: USD",
+    });
+    expect(chartFocus("s1", "Sheet1", chart()).label).toBe("Sheet1 › Chart (A1:B4)");
+  });
+});
+
+describe("holdSelection / placeSelection", () => {
+  it("keeps a selection on its cells through inserts, moves and deletes", () => {
+    const before = SheetOrder.from(null, 10, 5);
+    const held = holdSelection(before, { r: 6, c: 1 }, { r: 2, c: 3 }, [at(8, 0)])!;
+    const after = before.clone();
+    after.rows.apply({ kind: "insert", sheetId: "s1", axis: "rows", ids: [NEW], before: 0 });
+    after.cols.apply({ kind: "move", sheetId: "s1", axis: "cols", ids: [3], before: 0 });
+    expect(placeSelection(after, held)).toEqual({ anchor: { r: 7, c: 2 }, focus: { r: 3, c: 0 }, extra: [at(9, 1)] });
+    // A deleted end walks inward; a deleted single cell goes to the line that took its place.
+    after.rows.apply({ kind: "delete", sheetId: "s1", axis: "rows", ids: [6, 8] });
+    expect(placeSelection(after, held)).toEqual({ anchor: { r: 6, c: 2 }, focus: { r: 3, c: 0 }, extra: [at(8, 1)] });
+  });
+});
