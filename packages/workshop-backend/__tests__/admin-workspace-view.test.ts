@@ -3396,14 +3396,19 @@ describe("a chat's pending files", () => {
     }, [{ gadgetId: id, baseCommit: base }]);
     ws.impl.invalidateChatContent(chatId);
     using texts = vi.spyOn(ws.impl.gitCache, "readLocalFileAtCommitIfExists");
+    using opens = vi.spyOn(ws.impl.gitCache, "openLocalBlob");
     let noneWhole = watchWholeReads(ws);
 
+    // The file the chat leaves as it was is opened once, by the read that streams it.
     let kept = await view.readPendingFile(chatId, id, "kept.txt");
     expect(kept).toMatchObject({ kind: "stream", byteLength: LARGE_SIZE });
     expect(new TextDecoder().decode(await streamedBytes(kept)) === large).toBe(true);
+    expect(opens).toHaveBeenCalledTimes(1);
+    // A change that sets or removes a file opens no blob of the base.
     expect(await view.readPendingFile(chatId, id, "set.txt"))
         .toStrictEqual({ kind: "text", text: "set\n" });
     expect(await view.readPendingFile(chatId, id, "gone.txt")).toStrictEqual({ kind: "absent" });
+    expect(opens).toHaveBeenCalledTimes(1);
     noneWhole();
     expect(await view.readPendingFile(chatId, id, "small.txt"))
         .toStrictEqual({ kind: "text", text: "small\n" });
