@@ -44,8 +44,8 @@ export function ExpiredGatekeepersTooltip({ accounts }: { accounts: AccountEvent
  * Shared subscription for expired accounts across the authenticated shell:
  * - Feeds `useExpiredAccounts()` for the sidebar and workspace/gadget top bars (1 subscription,
  *   zero gatekeeper RPCs for healthy accounts).
- * - Pops a toast with an in-place Reconnect action when an account transitions from valid to
- *   expired during the current session (ignoring accounts already expired on initial load).
+ * - Pops a toast with a Reconnect action (goes to Gatekeepers) when an account transitions from
+ *   valid to expired during the current session (ignoring accounts already expired on initial load).
  */
 export function ExpiredAccountsProvider({
   authenticatedApi,
@@ -72,9 +72,25 @@ export function ExpiredAccountsProvider({
       if (!cancelled) setExpiredAccounts(Array.from(byId.values()))
     }
 
+    const removeAccount = (id: number) => {
+      byId.delete(id)
+      if (ready) sync()
+      const toastId = activeToasts.get(id)
+      if (toastId) {
+        activeToasts.delete(id)
+        toastsRef.current.close(toastId)
+      }
+    }
+
     const subscriber = new AccountsSubscriberAdapter({
       add(event) {
         if (cancelled) return
+        // During a rolling deploy against an older backend that ignores expiredOnly, healthy
+        // accounts may still arrive via add(); treat them as removals instead of false expiries.
+        if (event.credentialsValid) {
+          removeAccount(event.id)
+          return
+        }
         const isNew = !byId.has(event.id)
         byId.set(event.id, event)
         if (!ready) return
@@ -110,13 +126,7 @@ export function ExpiredAccountsProvider({
         activeToasts.set(event.id, toastId)
       },
       remove(id) {
-        byId.delete(id)
-        if (ready) sync()
-        const toastId = activeToasts.get(id)
-        if (toastId) {
-          activeToasts.delete(id)
-          toastsRef.current.close(toastId)
-        }
+        removeAccount(id)
       },
       ready() {
         if (cancelled) return

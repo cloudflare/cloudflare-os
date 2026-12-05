@@ -190,9 +190,10 @@ describe("UserDurableObject.subscribeConnectedAccounts({ expiredOnly: true })", 
       // Restore Google before describe() resolves.
       await user.markCredentialsRestored(1);
 
-      // Now let the earlier describe() resolve; the stale expired add must be dropped.
+      // Now let the earlier describe() resolve; wait for its getSupportedResources() continuation
+      // to complete, then verify the stale expired add was dropped.
       resolveDescribe({ displayName: "Google", url: "https://google.example" });
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(async () => expect(await google.calls()).toContain("getSupportedResources"));
 
       expect(added).toEqual([]);
       expect(removed).toEqual([]);

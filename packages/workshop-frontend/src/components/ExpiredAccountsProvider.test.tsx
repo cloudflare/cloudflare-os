@@ -223,4 +223,49 @@ describe('ExpiredAccountsProvider & ExpiredGatekeepersButton', () => {
     expect(host.querySelector('a[href="/gatekeepers"]')).toBeNull()
     expect(mocks.added).toHaveLength(0)
   })
+
+  it('ignores healthy accounts emitted via add() (e.g. rolling deploy against an older backend)', async () => {
+    let liveSubscriber!: ConnectedAccountsSubscriber
+    const api = {
+      subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+        liveSubscriber = subscriber
+        subscriber.add(
+          1,
+          { displayName: 'healthy@work.com', avatar: { url: '' } },
+          { displayName: 'Google', url: 'https://google.com' },
+          [],
+          true,
+          'google',
+        )
+        subscriber.ready()
+        return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
+      },
+    } as unknown as RpcStub<AuthenticatedApi>
+
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    await act(async () => {
+      root!.render(
+        <ExpiredAccountsProvider authenticatedApi={api}>
+          <ExpiredGatekeepersButton />
+        </ExpiredAccountsProvider>,
+      )
+    })
+    expect(host.querySelector('a[href="/gatekeepers"]')).toBeNull()
+    expect(mocks.added).toHaveLength(0)
+
+    // Healthy add() after ready() also stays quiet.
+    await act(async () => {
+      liveSubscriber.add(
+        2,
+        { displayName: 'other@work.com', avatar: { url: '' } },
+        { displayName: 'Slack', url: 'https://slack.com' },
+        [],
+        true,
+        'slack',
+      )
+    })
+    expect(host.querySelector('a[href="/gatekeepers"]')).toBeNull()
+    expect(mocks.added).toHaveLength(0)
+  })
 })

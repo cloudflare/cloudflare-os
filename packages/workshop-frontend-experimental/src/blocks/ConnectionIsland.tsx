@@ -230,7 +230,7 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
                 : expired
                   ? (
                       <span className="flex items-center">
-                        <span className="max-w-48 truncate">{expired.name}</span>
+                        <span className="max-w-36 truncate sm:max-w-48">{expired.name}</span>
                         &nbsp;disconnected
                       </span>
                     )
