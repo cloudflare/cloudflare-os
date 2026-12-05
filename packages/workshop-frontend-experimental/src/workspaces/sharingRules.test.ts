@@ -186,11 +186,11 @@ describe('protectedResources', () => {
     expect(resources?.[0]?.service).toEqual({ name: 'Google', logoUrl: undefined, color: undefined })
   })
 
-  it('lists the admin connection, which asks no account, as admitting only deployment admins', () => {
+  it('lists the admin connection, which asks no account, as opening only for deployment admins', () => {
     const admin = { ...need(9, ADMIN_CONNECTION_ID), resourceTitle: 'Deployment admin' }
     expect(protectedResources([doc, admin], vendors)?.map(({ title, detail, needs }) => [title, detail, needs.length])).toEqual([
       ['Plan', undefined, 1],
-      ['Deployment admin', 'Only deployment admins can be added', 1],
+      ['Deployment admin', 'Only deployment admins can open what you share', 1],
     ])
   })
 

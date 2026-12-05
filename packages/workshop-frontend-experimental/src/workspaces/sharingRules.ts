@@ -223,7 +223,7 @@ export const protectedResources = (requirements: readonly ObserverBindingNeed[],
         title: need.resourceTitle,
         vendorId: need.vendorId,
         service: { name: 'Deployment admin' },
-        detail: 'Only deployment admins can be added',
+        detail: 'Only deployment admins can open what you share',
         needs: [...resources.get(key)?.needs ?? [], need],
       })
       continue

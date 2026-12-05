@@ -102,7 +102,7 @@ export const ProtectedResourceList = ({
         const { vendorId, resourceTitle, resourceUrl } = branch.requirement
         // The admin connection asks no account: it admits only deployment admins.
         const admin = vendorId === ADMIN_CONNECTION_ID
-        const detail = admin ? 'Only deployment admins can be added' : resourceUrl
+        const detail = admin ? 'Only deployment admins can open what you share' : resourceUrl
         return (
           <li key={key} className="flex min-w-0 items-center gap-3 rounded-xl px-2 py-2">
             {admin

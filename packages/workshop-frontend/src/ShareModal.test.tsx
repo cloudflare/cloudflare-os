@@ -1302,7 +1302,7 @@ describe('ShareModal', () => {
       .toEqual([expect.stringContaining('Q3 planning'), expect.stringContaining('Pipeline dashboard')])
   })
 
-  it('lists the admin connection as admitting only deployment admins, with no account to verify', async () => {
+  it('lists the admin connection as opening only for deployment admins, with no account to verify', async () => {
     const rendered = await render(fakeOverseer({ requirements: [
       DOC_REQUIREMENT,
       { gatekeeperId: 9, vendorId: ADMIN_CONNECTION_ID, resourceTitle: 'Deployment admin' },
@@ -1315,7 +1315,7 @@ describe('ShareModal', () => {
     const rows = Array.from(rendered.querySelectorAll('ul[role="list"] > li'), li => li.textContent)
     expect(rows).toEqual([
       expect.stringContaining('Q3 planning'),
-      'Deployment adminOnly deployment admins can be added',
+      'Deployment adminOnly deployment admins can open what you share',
     ])
   })
 
