@@ -883,21 +883,111 @@ describe("chat modes", () => {
     expect(chats.find(chat => chat.id === 2)?.mode).toBe("review");
   });
 
-  it("leave rules without effect", async () => {
+  it("accept a chat in Review at the end of a turn when a rule covers every action, for who enabled it",
+      async () => {
     const gatekeeper = legacyGatekeeper();
-    const {visit, client} = await workspace(gatekeeper.facet);
+    const {visit, client, userId} = await workspace(gatekeeper.facet);
     await visit(async impl => {
       setMode(impl, 1, "review");
-      await impl.submitAction(GK, 1, description(true), CHAT_A);
+      await impl.submitAction(GK, 1, description(true), AGENT_A);
+      await impl.autoAcceptBranch(1, userId);
+      expect(states(impl, 1)).toEqual(["pending"]);
     });
     using overseer = await client();
     await overseer.setAutoApprovedActionKind(GK, EDITS);
     expect(await overseer.listAutoApprovedActionKinds())
         .toEqual([{gatekeeperId: GK, actionKind: EDITS}]);
+    const enabledBy = await visit(impl => impl.storage.autoApproveTags.get(`${GK}:edit`)!.enabledBy);
     await visit(async impl => {
-      await impl.autoAcceptBranch(1, impl.ownerId!);
+      // Enabling the rule applies nothing; the end of the next turn does.
       expect(states(impl, 1)).toEqual(["pending"]);
-      expect(gatekeeper.applied).toEqual([]);
+      await impl.autoAcceptBranch(1, userId);
+      expect(states(impl, 1)).toEqual(["approved"]);
+      expect(record(impl, 1)).toMatchObject({resolvedBy: enabledBy, autoApproved: true});
+      expect(impl.isForked(1, impl.storage.chatMeta.get(1)!)).toBe(false);
+    });
+  });
+
+  it.each([
+    ["an action no rule covers", async (impl: Impl) => {
+      await impl.submitAction(GK, 2, {...description(true), actionKind: {tag: "send", label: "Sends"}}, AGENT_A);
+    }],
+    ["an action its author did not judge auto-approvable", async (impl: Impl) => {
+      await impl.submitAction(GK, 2, description(false), AGENT_A);
+    }],
+    ["a change to a gadget's code", async (impl: Impl, userId: string) => {
+      await proposeCode(impl, userId);
+    }],
+    ["restricted data in the workspace", async (impl: Impl) => { holdStaging(impl); }],
+  ])("leave a chat in Review for a user over %s", async (_name, arrange) => {
+    const {visit, client, userId} = await workspace(legacyGatekeeper().facet);
+    using overseer = await client();
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      setMode(impl, 1, "review");
+      await impl.submitAction(GK, 1, description(true), AGENT_A);
+      await arrange(impl, userId);
+      await impl.autoAcceptBranch(1, userId);
+      expect(record(impl, 1).state).toBe("pending");
+    });
+  });
+
+  it("accept a chat in Review that changed only a worktree, with its ruled actions or alone",
+      async () => {
+    const {visit, client, userId} = await workspace(legacyGatekeeper().facet);
+    using overseer = await client();
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      setMode(impl, 1, "review");
+      const head = await impl.gitCache.writeFilesAsCommit(new Map([["a.txt", "one\n"]]),
+          {parents: [], author: AUTHOR, message: "Create", timestamp: new Date(0)});
+      const {id} = await impl.createWorktree("Repo", 1, head);
+      // The step that records its creation, without which it is reaped as a crash's orphan.
+      await impl.commitAgentStep(1, {type: "agent", id: "model", name: "Model"},
+          [{type: "message", message: "step"}], {changes: [], createdGadgets: [],
+            createdWorktrees: [{worktreeId: id, title: "Repo", bindingName: "REPO"}],
+            addedBindings: [], worktreeCommits: []});
+      expect(impl.isForked(1, impl.storage.chatMeta.get(1)!)).toBe(false);
+      const files = (text: string) => new Map([[id, new Map([["a.txt", text]])]]);
+      const edit = async (seq: number, was: string, text: string) => {
+        const {generation, revision} = impl.storage.chatMeta.get(1)!.codeBase ??
+            {generation: 0, revision: 0};
+        await impl.submitCodeChange(1, {generation, revision, clientId: "test", seq,
+          pins: [{gadgetId: id, baseCommit: (impl.storage.gadgets.get(id) as {pinBase: string}).pinBase}],
+          change: diffFiles(files(was), files(text))},
+        USER, userId);
+        expect(impl.isForked(1, impl.storage.chatMeta.get(1)!)).toBe(true);
+      };
+      await edit(1, "one\n", "two\n");
+      await impl.submitAction(GK, 1, description(true), AGENT_A);
+      await impl.autoAcceptBranch(1, userId);
+      expect(states(impl, 1)).toEqual(["approved"]);
+      expect(impl.isForked(1, impl.storage.chatMeta.get(1)!)).toBe(false);
+
+      await edit(2, "two\n", "three\n");
+      await impl.autoAcceptBranch(1, userId);
+      expect(impl.isForked(1, impl.storage.chatMeta.get(1)!)).toBe(false);
+    });
+  });
+
+  it("apply an awaited action at once in Review when rules cover it and what it follows",
+      async () => {
+    const {visit, client, userId} = await workspace(legacyGatekeeper().facet);
+    using overseer = await client();
+    await overseer.setAutoApprovedActionKind(GK, EDITS);
+    await visit(async impl => {
+      setMode(impl, 1, "review");
+      startTurn(impl, userId);
+      await impl.submitAction(GK, 1, description(true), AGENT_A);
+      await impl.submitAction(GK, 2, description(true, true), AGENT_A);
+      await vi.waitFor(() => expect(states(impl, 1, 2)).toEqual(["approved", "approved"]));
+      expect(impl.consumeCapturedActions(1)?.awaitDecision).toBe(false);
+
+      // Behind one no rule covers, it waits for a user.
+      await impl.submitAction(GK, 3, {...description(true), actionKind: {tag: "send", label: "Sends"}}, AGENT_A);
+      await impl.submitAction(GK, 4, description(true, true), AGENT_A);
+      expect(impl.consumeCapturedActions(1)?.awaitDecision).toBe(true);
+      expect(states(impl, 3, 4)).toEqual(["pending", "pending"]);
     });
   });
 });

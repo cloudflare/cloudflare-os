@@ -637,8 +637,8 @@ export type BoundHookRecord = {
   enabled: boolean;
 };
 
-/** A user opt-in to auto-approve actions carrying a given `actionKind` on a given gatekeeper. It
- * has no effect: chat modes replaced rules (see AiChatMetadata.mode). */
+/** A user opt-in to auto-approve actions carrying a given `actionKind` on a given gatekeeper, in
+ * chats in Review (see ChatMode). */
 export type AutoApproveTagRecord = {
   gatekeeperId: WorkpieceId;
   /**
@@ -1800,8 +1800,8 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
 
       // User-enabled rules to auto-approve actions carrying a given action kind on a given
       // gatekeeper. Presence of a record -> the rule is enabled. Keyed by
-      // `${gatekeeperId}:${actionKind.tag}`. Rules have no effect: chat modes replaced them (see
-      // AiChatMetadata.mode), and nothing consults them.
+      // `${gatekeeperId}:${actionKind.tag}`. A rule covers actions in chats in Review (see
+      // ChatMode).
       autoApproveTags: collection<AutoApproveTagRecord>()({
         primaryKey: (r) => `${r.gatekeeperId}:${r.actionKind.tag}`,
       }),

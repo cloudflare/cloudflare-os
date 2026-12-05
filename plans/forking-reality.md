@@ -1978,9 +1978,10 @@ gains Review's case:
 > `autoApprovable: true`, and either the chat's mode is Auto, or its mode is Review and a rule
 > covers the action's kind on its connection.
 
-- `#autoAcceptable()` asks for Auto today before it looks at the branch. It also takes a Review
-  chat, when none of the workpieces it proposes changes to is a gadget or a connection, and
-  leaves the actions to the check above.
+- Whether a chat's code may be merged automatically is one condition, asked in two places: by
+  `#autoAcceptable()` before it looks at the branch, and by `mergeChanges()` again just before
+  it writes, since the mode may have changed meanwhile. Both ask for Auto today. They also take
+  a Review chat, when every workpiece it proposes changes to is a worktree.
 - Nothing else in the accept changes: it is the same `acceptBranch()`, and in Review the only
   code it merges is a worktree's.
 - The API's doc comments that say rules "have no effect" are restored to say what they do, and

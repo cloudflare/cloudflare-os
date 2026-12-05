@@ -30,6 +30,7 @@ import {
   actionBranch, actionLastChangedKey, branchOf, chatChangeClientKey, chatKey, chatKeyPrefix,
   chatListingSpawnerKey, connectionVendorId, makeOverseerStorage, STAGING_KEY,
   type ActionRecord, type ActiveAgentRecord, type ApplyError, type AgentSpawnerBindingProps,
+  type AutoApproveTagRecord,
   type AiChatAgentContext, type BindingRecord,
   type BlueprintGadgetRecord, type BoundHookRecord, type ChatBindingEntry,
   type ChatChangeBoundaryRecord, type ChatChangeRecord, type ChatFanoutStart, type CompactionCheckpoint,
@@ -5800,9 +5801,9 @@ class OverseerImpl implements AgentHooks {
     if (this.nextChatSequencePeek(chatId) !== sequenceToken) {
       return {outcome: "stale"};
     }
-    // An automatic accept leaves the code to the user once the chat has left Auto meanwhile, as
-    // it does the actions (see #autoItems).
-    if (auto && this.chatMode(freshMeta) !== "auto") return {outcome: "stale"};
+    // An automatic accept leaves the code to the user once the chat's mode has changed meanwhile
+    // to one that does not merge it, as it does the actions (see #autoItems).
+    if (auto && !this.#mergesCodeAutomatically(chatId, freshMeta)) return {outcome: "stale"};
 
     // Rows accepted during the awaits above are acknowledged content the flatten didn't cover:
     // submitCodeChange() runs outside the chat lock, appends no message (so the sequence token
@@ -6961,9 +6962,17 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Whether chat `chatId`'s branch may be accepted automatically (see autoAcceptBranch): its mode
-  // is Auto (chatMode), its agent waits on no decision and had none denied, which cut its turn
-  // short, it has something to accept, and every pending action the accept would apply may be
+  // Whether the code and binding changes chat `chatId` proposes may be accepted automatically: in
+  // Auto (chatMode) any may, and in Review a worktree's alone, which is private to the chat.
+  #mergesCodeAutomatically(chatId: number, meta: AiChatMetadata): boolean {
+    let mode = this.chatMode(meta);
+    return mode === "auto" || (mode === "review" && this.proposedChangeWorkpieceIds(chatId, meta)
+        .every(id => this.storage.gadgets.get(id)?.type === "worktree"));
+  }
+
+  // Whether chat `chatId`'s branch may be accepted automatically (see autoAcceptBranch): its code
+  // may be (#mergesCodeAutomatically), its agent waits on no decision and had none denied, which
+  // cut its turn short, it has something to accept, and every pending action the accept would apply may be
   // applied automatically (#autoApprovable), which none that staging holds may. A creation, which
   // saving decides (see applyPendingAction), does not count, nor does what staging holds accepted
   // until its resource is saved. Nor may the chat still propose a merge that left conflicts,
@@ -6972,7 +6981,9 @@ class OverseerImpl implements AgentHooks {
   #autoAcceptable(chatId: number): boolean {
     let meta = this.storage.chatMeta.get(chatId);
     let wait = this.#decisionWait(chatId);
-    if (!meta || this.chatMode(meta) !== "auto" || wait?.pending || wait?.denied) return false;
+    if (!meta || !this.#mergesCodeAutomatically(chatId, meta) || wait?.pending || wait?.denied) {
+      return false;
+    }
     let branch = `chat:${chatId}`;
     let pending = this.#pendingOnBranch(branch);
     if (!(pending.length > 0 || this.proposedChangeWorkpieceIds(chatId, meta).length > 0) ||
@@ -7029,26 +7040,45 @@ class OverseerImpl implements AgentHooks {
   // Each connection's last automatic apply of an awaited action (see #autoApply), while one runs.
   #autoApplying = new Map<number, Promise<void>>();
 
-  // `records` as an automatic approval applies them, each on behalf of `resolvedBy`: undefined
-  // unless every one may be applied so (#autoApprovable). That is asked again before each call to
+  // `records` as an automatic approval applies them, each on behalf of `resolvedBy`, or of whoever
+  // enabled the rule it is applied under (#reviewRule): undefined unless every one may be applied
+  // so (#autoApprovable). That is asked again before each call to
   // the gatekeeper (see ApplyItem), since the chat's mode may change while earlier ones apply.
   #autoItems(records: (ActionRecord & {type: "action"})[], resolvedBy: AiChatAuthorInfo)
       : ApplyItem[] | undefined {
     if (!records.every(record => this.#autoApprovable(record))) return undefined;
-    return records.map(record =>
-        ({record, resolvedBy, autoApproved: true, eligible: () => this.#autoApprovable(record)}));
+    return records.map(record => ({
+      record, resolvedBy: this.#reviewRule(record)?.enabledBy ?? resolvedBy, autoApproved: true,
+      eligible: () => this.#autoApprovable(record),
+    }));
+  }
+
+  // The rule `record` may be applied under: the one a user enabled for its kind of action on its
+  // connection (see setAutoApprovedActionKind), while its chat's mode is Review and the workspace
+  // holds no restricted data, which suspends rules.
+  #reviewRule(record: ActionRecord & {type: "action"}): AutoApproveTagRecord | undefined {
+    let chatId = record.caller.from !== "hook" ? record.caller.chatId : undefined;
+    let meta = chatId === undefined ? undefined : this.storage.chatMeta.get(chatId);
+    let tag = record.description.actionKind?.tag;
+    if (!meta || tag === undefined || this.chatMode(meta) !== "review" ||
+        this.storage.containsRestrictedData.get()) {
+      return undefined;
+    }
+    return this.storage.autoApproveTags.get(`${record.gatekeeperId}:${tag}`);
   }
 
   // Whether `record` may be applied without a person: a chat's action that its author judged
   // auto-approvable (a stored description without the verdict counts as no), in a chat whose mode
-  // is Auto (chatMode). A staged action may not, a chat's that an accept moved there included:
+  // is Auto (chatMode), or is Review where a rule covers the action (#reviewRule). A staged action
+  // may not, a chat's that an accept moved there included:
   // one still pending is one staging holds, or one applying at once that the caller did not wait
   // for (see #stagedRun).
   #autoApprovable(record: ActionRecord & {type: "action"}): boolean {
     let chatId = record.caller.from !== "hook" ? record.caller.chatId : undefined;
     let meta = chatId === undefined ? undefined : this.storage.chatMeta.get(chatId);
     return meta !== undefined && actionBranch(record) !== null &&
-        record.description.autoApprovable === true && this.chatMode(meta) === "auto";
+        record.description.autoApprovable === true &&
+        (this.chatMode(meta) === "auto" || this.#reviewRule(record) !== undefined);
   }
 
   // Rejects chat `chatId`'s pending actions whose `action` message is at or after `revertFrom`,
@@ -8685,8 +8715,8 @@ class OverseerImpl implements AgentHooks {
     }
 
     // A chat's action waits for its chat to be accepted (see acceptBranch), but an agent's turn
-    // cannot wait inside the branch for the real result of an awaited one. In a chat in Auto,
-    // that applies at once, with the actions approving it applies before it, when every one of
+    // cannot wait inside the branch for the real result of an awaited one. In a chat in Auto, or
+    // in Review under the user's rules, that applies at once, with the actions approving it applies before it, when every one of
     // them may be applied automatically (#autoApprovable), on behalf of the turn's user (see
     // autoAcceptBranch); otherwise the turn waits for a user. On a resource that is unsaved, it
     // waits until the resource is saved, since nothing can apply to it before.
@@ -15527,7 +15557,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   // Stores an auto-approval rule for `actionKind` on the given gatekeeper, with the kind's display
-  // label. Rules have no effect: chat modes replaced them, and nothing consults them.
+  // label. It covers actions in chats in Review (see #reviewRule).
   async setAutoApprovedActionKind(gatekeeperId: WorkpieceId, actionKind: ActionKind)
       : Promise<void> {
     let gatekeeper = this.impl.storage.gatekeepers.get(gatekeeperId);
@@ -17172,7 +17202,7 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         () => this.#impl.shareLinkInfos(() => this.#ownerProfile()));
   }
 
-  // The stored rules as they are, which have no effect (see AdminAutoApproval). What each
+  // The stored rules as they are (see AdminAutoApproval). What each
   // connection could auto-approve is not read: that would ask every bound connection.
   async listAutoApprovals(): Promise<AdminAutoApproval[]> {
     return this.#call("listAutoApprovals", {},
@@ -18190,8 +18220,9 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
       chatToken: crypto.randomUUID(),
       spawnerName: config.displayName,
       spawnerId: this.gatekeeperId,
-      // Nobody attends a spawned agent's chat, so nobody would accept its changes.
-      mode: "auto",
+      // Nobody attends a spawned agent's chat, so it applies by itself what the user's rules
+      // cover, and no more (see ChatMode).
+      mode: "review",
       ...(spawnedByGadgetId !== undefined ? {spawnedByGadgetId} : {}),
     };
     this.impl.storage.chatMeta.put(meta);
