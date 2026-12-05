@@ -26,8 +26,9 @@ const user = (login: string) => ({ login, html_url: `https://github.com/${login}
 class FakeGitHub {
   readonly reviews: Row[] = [];
   readonly comments: Row[] = [];
-  /** Thread resolution state by root comment id (defaults to false). */
+  /** Thread resolution and outdated states by root comment id (both default to false). */
   readonly resolvedByThread = new Map<number, boolean>();
+  readonly outdatedByThread = new Map<number, boolean>();
   /** Bumped whenever `reviews` changes, as the review listing's etag would be. */
   #reviewsVersion = 0;
   /** `GET /pulls/7/reviews` answered 304, unchanged since the etag sent. */
@@ -81,6 +82,10 @@ class FakeGitHub {
 
   setThreadResolved(rootCommentId: number, resolved: boolean): void {
     this.resolvedByThread.set(rootCommentId, resolved);
+  }
+
+  setThreadOutdated(rootCommentId: number, outdated: boolean): void {
+    this.outdatedByThread.set(rootCommentId, outdated);
   }
 
   async #handle(request: Request): Promise<Response> {
@@ -149,6 +154,7 @@ class FakeGitHub {
     }
     const allNodes = [...firstByThread.entries()].map(([rootId, firstCommentId]) => ({
       isResolved: this.resolvedByThread.get(rootId) ?? false,
+      isOutdated: this.outdatedByThread.get(rootId) ?? false,
       comments: { nodes: [{ fullDatabaseId: String(firstCommentId) }] },
     }));
     const start = typeof variables.after === "string" ? Number(variables.after) : 0;
@@ -271,7 +277,7 @@ describe("readDiscussion", () => {
 });
 
 describe("readDiffThreads", () => {
-  it("reports whether each thread is resolved and refreshes after the cache TTL", async () => {
+  it("reports whether each thread is resolved and outdated, and refreshes after the cache TTL", async () => {
     const github = new FakeGitHub();
     const start = Date.now();
     vi.setSystemTime(start);
@@ -279,28 +285,31 @@ describe("readDiffThreads", () => {
     github.addComment(501, 10, "ada", "Fix this");
     github.addComment(502, 10, "ada", "And this too");
     github.setThreadResolved(501, true);
+    github.setThreadOutdated(501, true);
     const gk = await gatekeeper();
 
     const first = await gk.threads();
-    expect(first.map(thread => [thread.id, thread.isResolved])).toEqual([
-      ["501", true],
-      ["502", false],
+    expect(first.map(thread => [thread.id, thread.isResolved, thread.isOutdated])).toEqual([
+      ["501", true, true],
+      ["502", false, false],
     ]);
     expect(github.graphqlRequests).toBe(1);
 
-    // Within the TTL, resolution state is served from cache without another GraphQL call.
+    // Within the TTL, thread states are served from cache without another GraphQL call.
     github.setThreadResolved(502, true);
-    expect((await gk.threads()).map(thread => [thread.id, thread.isResolved])).toEqual([
-      ["501", true],
-      ["502", false],
+    github.setThreadOutdated(502, true);
+    expect((await gk.threads()).map(thread => [thread.id, thread.isResolved, thread.isOutdated])).toEqual([
+      ["501", true, true],
+      ["502", false, false],
     ]);
     expect(github.graphqlRequests).toBe(1);
 
-    // Once the cache expires, the new resolution state is picked up even though no comment changed.
+    // Once the cache expires, updated resolved and outdated states are picked up even though no
+    // REST comment changed (REST still holds position: 1 for 502).
     vi.setSystemTime(start + STALE);
-    expect((await gk.threads()).map(thread => [thread.id, thread.isResolved])).toEqual([
-      ["501", true],
-      ["502", true],
+    expect((await gk.threads()).map(thread => [thread.id, thread.isResolved, thread.isOutdated])).toEqual([
+      ["501", true, true],
+      ["502", true, true],
     ]);
     expect(github.graphqlRequests).toBe(2);
   });
@@ -378,7 +387,7 @@ describe("readDiffThreads", () => {
             reviewThreads: {
               pageInfo: { hasNextPage: false, endCursor: null },
               nodes: [
-                { isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } },
+                { isResolved: true, isOutdated: true, comments: { nodes: [{ fullDatabaseId: "501" }] } },
                 null,
               ],
             },
@@ -390,9 +399,11 @@ describe("readDiffThreads", () => {
     const gk = await gatekeeper();
 
     const first = await gk.threads();
-    expect(first.map(t => [t.id, t.isResolved])).toEqual([
-      ["501", true],
-      ["502", undefined],
+    // Thread 501 uses GraphQL isResolved/isOutdated; unreadable 502 omits isResolved and falls
+    // back to its REST-derived isOutdated value (false).
+    expect(first.map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", true, true],
+      ["502", undefined, false],
     ]);
 
     // Partial result was not cached, so once GraphQL recovers the next read sees both states.
@@ -423,7 +434,7 @@ describe("readDiffThreads", () => {
           pullRequest: {
             reviewThreads: {
               pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+              nodes: [{ isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
             },
           },
         },
@@ -502,7 +513,7 @@ describe("readDiffThreads", () => {
           pullRequest: {
             reviewThreads: {
               pageInfo: { hasNextPage: true, endCursor: null },
-              nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+              nodes: [{ isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
             },
           },
         },
@@ -523,7 +534,7 @@ describe("readDiffThreads", () => {
           pullRequest: {
             reviewThreads: {
               pageInfo: { hasNextPage: true, endCursor: "stuck" },
-              nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+              nodes: [{ isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
             },
           },
         },
@@ -543,8 +554,8 @@ describe("readDiffThreads", () => {
             reviewThreads: {
               pageInfo: { hasNextPage: false, endCursor: null },
               nodes: [
-                { isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } },
-                { isResolved: true, comments: { nodes: null } },
+                { isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } },
+                { isResolved: true, isOutdated: false, comments: { nodes: null } },
               ],
             },
           },
@@ -587,7 +598,7 @@ describe("readDiffThreads", () => {
             pullRequest: {
               reviewThreads: {
                 pageInfo: { hasNextPage: false, endCursor: null },
-                nodes: [{ isResolved: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+                nodes: [{ isResolved: false, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
               },
             },
           },
@@ -610,7 +621,7 @@ describe("readDiffThreads", () => {
           pullRequest: {
             reviewThreads: {
               pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+              nodes: [{ isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
             },
           },
         },
@@ -633,7 +644,7 @@ describe("readDiffThreads", () => {
             pullRequest: {
               reviewThreads: {
                 pageInfo: { hasNextPage: false, endCursor: null },
-                nodes: [{ isResolved: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+                nodes: [{ isResolved: false, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
               },
             },
           },
@@ -704,7 +715,7 @@ describe("readDiffThreads", () => {
           pullRequest: {
             reviewThreads: {
               pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: [{ isResolved: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+              nodes: [{ isResolved: false, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
             },
           },
         },
@@ -719,8 +730,8 @@ describe("readDiffThreads", () => {
             reviewThreads: {
               pageInfo: { hasNextPage: false, endCursor: null },
               nodes: [
-                { isResolved: false, comments: { nodes: [{ fullDatabaseId: "501" }] } },
-                { isResolved: true, comments: { nodes: [{ fullDatabaseId: "502" }] } },
+                { isResolved: false, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } },
+                { isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "502" }] } },
               ],
             },
           },

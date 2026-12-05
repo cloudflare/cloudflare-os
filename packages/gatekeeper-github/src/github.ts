@@ -1168,9 +1168,9 @@ function submittedDiffCommentFromResponse(comment: GitHubPullRequestReviewCommen
 }
 
 /**
- * One page of a pull request's review threads, carrying each thread's resolution state and its
- * first comment's 64-bit database id (`fullDatabaseId`; `databaseId` overflows 32-bit Int on
- * recent GitHub comments). Reads `repository(...) { databaseId }` for `GitHubApi.queryRepository`.
+ * One page of a pull request's review threads, carrying each thread's resolution/outdated state
+ * and its first comment's 64-bit database id (`fullDatabaseId`; `databaseId` overflows 32-bit Int
+ * on recent GitHub comments). Reads `repository(...) { databaseId }` for `GitHubApi.queryRepository`.
  */
 const PULL_REVIEW_THREADS_QUERY = `
 query($owner: String!, $name: String!, $followRenames: Boolean!, $pull: Int!, $after: String) {
@@ -1181,6 +1181,7 @@ query($owner: String!, $name: String!, $followRenames: Boolean!, $pull: Int!, $a
         pageInfo { hasNextPage endCursor }
         nodes {
           isResolved
+          isOutdated
           comments(first: 1) {
             nodes {
               fullDatabaseId
@@ -1200,6 +1201,7 @@ type GqlPullReviewThreadsData = {
         pageInfo: { hasNextPage: boolean; endCursor: string | null };
         nodes: Array<{
           isResolved: boolean;
+          isOutdated: boolean;
           comments: {
             nodes: Array<{ fullDatabaseId: string | number | null } | null> | null;
           };
@@ -1209,20 +1211,25 @@ type GqlPullReviewThreadsData = {
   } | null;
 };
 
+type PullThreadState = {
+  isResolved: boolean;
+  isOutdated: boolean;
+};
+
 type CachedPullThreadStates = {
-  states: Record<string, boolean>;
+  states: Record<string, PullThreadState>;
   /** Thread ids already checked during a complete scan that had no GraphQL match (e.g. deleted). */
   unmatchedThreadIds: string[];
 };
 
 /**
- * Matches a REST-grouped diff thread to its GraphQL resolution state by root thread id first, then
- * by any surviving comment id (for threads whose original root comment was deleted).
+ * Matches a REST-grouped diff thread to its GraphQL state by root thread id first, then by any
+ * surviving comment id (for threads whose original root comment was deleted).
  */
-function findThreadResolution(
-  states: Record<string, boolean>,
+function findThreadState(
+  states: Record<string, PullThreadState>,
   thread: GitHubDiffThread,
-): boolean | undefined {
+): PullThreadState | undefined {
   if (Object.hasOwn(states, thread.id)) return states[thread.id];
   for (const comment of thread.comments) {
     if (Object.hasOwn(states, comment.id)) return states[comment.id];
@@ -1235,7 +1242,7 @@ function isThreadSetCovered(
   threads: readonly GitHubDiffThread[],
 ): boolean {
   const unmatched = cached.unmatchedThreadIds.length > 0 ? new Set(cached.unmatchedThreadIds) : undefined;
-  return threads.every(thread => findThreadResolution(cached.states, thread) !== undefined || unmatched?.has(thread.id));
+  return threads.every(thread => findThreadState(cached.states, thread) !== undefined || unmatched?.has(thread.id));
 }
 
 const PULL_REQUEST_ACTION_WORDS: Record<GitHubPullRequestEvent["action"], string> = {
@@ -2157,7 +2164,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     generation: number;
     seq: number;
     startedAt: number;
-    promise: Promise<{ states: Record<string, boolean>; complete: boolean; unmatchedThreadIds: string[] }>;
+    promise: Promise<{ states: Record<string, PullThreadState>; complete: boolean; unmatchedThreadIds: string[] }>;
   }>();
 
   /**
@@ -4110,20 +4117,21 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     const threads = [...byThread.values()].toSorted((a, b) => a.comments[0].createdAt.getTime() - b.comments[0].createdAt.getTime());
     if (threads.length === 0) return threads;
 
-    const resolutionStates = await this.#getPullThreadResolutionStates(realId, threads);
+    const threadStates = await this.#getPullThreadStates(realId, threads);
     for (const thread of threads) {
-      const resolved = findThreadResolution(resolutionStates, thread);
-      if (resolved !== undefined) {
-        thread.isResolved = resolved;
+      const state = findThreadState(threadStates, thread);
+      if (state !== undefined) {
+        thread.isResolved = state.isResolved;
+        thread.isOutdated = state.isOutdated;
       }
     }
     return threads;
   }
 
-  async #getPullThreadResolutionStates(
+  async #getPullThreadStates(
     realId: string,
     threads: readonly GitHubDiffThread[],
-  ): Promise<Record<string, boolean>> {
+  ): Promise<Record<string, PullThreadState>> {
     const key = this.#cacheKey("pull-thread-states", realId);
     let lastJoinedSeq = 0;
     for (;;) {
@@ -4155,9 +4163,9 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     this.#pullThreadScanSeq.set(realId, seq);
 
     const run = (async () => {
-      const { states, complete } = await this.#fetchPullThreadResolutionStates(realId);
+      const { states, complete } = await this.#fetchPullThreadStates(realId);
       const unmatchedThreadIds = complete
-        ? threads.filter(thread => findThreadResolution(states, thread) === undefined).map(thread => thread.id)
+        ? threads.filter(thread => findThreadState(states, thread) === undefined).map(thread => thread.id)
         : [];
       if (complete && this.#pullThreadScanSeq.get(realId) === seq) {
         this.#storeCached<CachedPullThreadStates>(
@@ -4178,11 +4186,11 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     }
   }
 
-  async #fetchPullThreadResolutionStates(
+  async #fetchPullThreadStates(
     realId: string,
-  ): Promise<{ states: Record<string, boolean>; complete: boolean }> {
+  ): Promise<{ states: Record<string, PullThreadState>; complete: boolean }> {
     const { owner, repo } = await this.#currentRepoName();
-    const states: Record<string, boolean> = {};
+    const states: Record<string, PullThreadState> = {};
     const seenCursors = new Set<string>();
     let after: string | null = null;
     let complete = true;
@@ -4227,7 +4235,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           complete = false;
           continue;
         }
-        states[String(commentId)] = node.isResolved;
+        states[String(commentId)] = { isResolved: node.isResolved, isOutdated: node.isOutdated };
       }
       const { hasNextPage, endCursor } = reviewThreads.pageInfo;
       if (!hasNextPage) {

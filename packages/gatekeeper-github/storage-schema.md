@@ -207,9 +207,9 @@ Implemented TTL cache families:
   comments the stream hadn't seen yet when the page was built, stayed invisible until the next
   review)
 - `cache:pull-thread-states:<realId>` -> `{ states, unmatchedThreadIds }` mapping each review
-  thread's first comment id to its GraphQL `isResolved` state plus thread ids already absent in
-  that complete scan (e.g. deleted threads retained by the REST `since` cache), bypassed when a
-  newly synced thread is absent from both
+  thread's first comment id to its GraphQL `{ isResolved, isOutdated }` state plus thread ids
+  already absent in that complete scan (e.g. deleted threads retained by the REST `since` cache),
+  bypassed when a newly synced thread is absent from both
 - `cache:resolve-ref:<encodedRef>` -> full commit id the ref resolved to
 - `cache:diff-v2:<realId>:<baseSha>:<headSha>` -> `{ revision, files }` (v2: the revision gained
   `mergeBaseSha`)
