@@ -169,7 +169,7 @@ describe("UserDurableObject.subscribeConnectedAccounts({ expiredOnly: true })", 
       } as unknown as Fetcher<GatekeeperVendor>;
       user.vendors.set("google", slowVendor);
 
-      const google = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "google" } });
+      const google = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "google-mid-flight" } });
       user.storage.nextAccountId.put(2);
       user.storage.connectedAccounts.put({
         id: 1,
