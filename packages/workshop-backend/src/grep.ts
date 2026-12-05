@@ -197,6 +197,19 @@ export async function scanWorkpieceForGrep(
 }
 
 /**
+ * The grep tool's pattern string as a RegExp. A leading inline flag group such as `(?i)`, the
+ * PCRE/Python way of asking for a case-insensitive match that models often write, is taken as
+ * the RegExp's flags, since JavaScript accepts only the scoped `(?i:...)` form. Its letters are
+ * limited to those meaning the same in both (`i`, `m`, `s`); any other is left in the source
+ * for RegExp to reject.
+ */
+export function grepPattern(pattern: string): RegExp {
+  let inline = /^\(\?([ims]+)\)/.exec(pattern);
+  return inline === null ? new RegExp(pattern)
+      : new RegExp(pattern.slice(inline[0].length), [...new Set(inline[1])].join(""));
+}
+
+/**
  * The lines of `text` matching `pattern`, 1-based, in order. Lines are taken as `grep` takes
  * them, without a trailing CR, so `$` anchors on a CRLF file and the rendered line carries no
  * stray `\r`. The RegExp may have arrived over RPC (structured clone); match against a fresh copy
