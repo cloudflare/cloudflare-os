@@ -595,6 +595,14 @@ describe("auto-approval", () => {
     });
     expect(await verdict(zeroQuotaGithub, "feature"))
       .toMatchObject({ gatedBranch: true, tag: "github.push", autoApprovable: false });
+
+    const bodyOnlyRateLimitGithub = repoWith("main", "feature");
+    bodyOnlyRateLimitGithub.branchRulesResponse = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    });
+    expect(await verdict(bodyOnlyRateLimitGithub, "feature"))
+      .toMatchObject({ gatedBranch: true, tag: "github.push", autoApprovable: false });
   });
 });
 

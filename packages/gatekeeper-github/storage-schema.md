@@ -210,11 +210,14 @@ Implemented TTL cache families:
   thread's first comment id to its GraphQL `{ isResolved, isOutdated }` state plus thread ids
   already absent in that complete scan (e.g. deleted threads retained by the REST `since` cache),
   bypassed when a newly synced thread is absent from both
-- `graphql:review-threads:retry-after` -> epoch ms cooldown deadline set when GraphQL review-thread
-  lookups hit a rate limit or exhaust quota (preserves valid `Retry-After` / `x-ratelimit-reset`
-  within `[1s, 24h]`, ignoring malformed resets beyond GitHub's 1h primary window + 5m skew, or
-  60s default when missing/invalid); separate from `cache:*` so cache invalidation does not retry
-  during an active GitHub rate limit
+- `graphql:review-threads:retry-after` -> `{ [connectionGeneration]: retryAfterAt }`, epoch ms
+  cooldown deadlines set when GraphQL review-thread lookups hit a rate limit or exhaust quota
+  (preserves valid `Retry-After` / `x-ratelimit-reset` within `[1s, 24h]`, ignoring malformed
+  resets beyond GitHub's 1h primary window + 5m skew, or 60s default when missing/invalid). Keyed
+  by the account's credential connection generation, so a deadline survives token refresh but not
+  a reconnect, which may sign in as another GitHub user; expired entries are dropped on the next
+  write, and a bare number left by an earlier release is ignored. Separate from `cache:*` so cache
+  invalidation does not retry during an active GitHub rate limit
 - `cache:resolve-ref:<encodedRef>` -> full commit id the ref resolved to
 - `cache:diff-v2:<realId>:<baseSha>:<headSha>` -> `{ revision, files }` (v2: the revision gained
   `mergeBaseSha`)

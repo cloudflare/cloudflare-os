@@ -468,6 +468,25 @@ export class GitHubRequestSkippedError extends Error {
   }
 }
 
+/**
+ * Raised when a GitHub HTTP fetch or 2xx response body read fails at the transport/parsing layer
+ * (including workerd's plain `Error("Network connection lost.")`, timeouts, or malformed 200 JSON).
+ */
+export class GitHubTransportError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error || cause instanceof DOMException ? cause.message : String(cause), { cause });
+    this.name = "GitHubTransportError";
+  }
+}
+
+async function fetchGitHub(url: URL, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  } catch (error) {
+    throw new GitHubTransportError(error);
+  }
+}
+
 type RequestOptions = {
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
@@ -636,11 +655,11 @@ async function request<T>(
   if (options.beforeFetch && !options.beforeFetch()) {
     throw new GitHubRequestSkippedError();
   }
-  let response = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  let response = await fetchGitHub(url, init);
   if (isRedirect(response.status) && !handedOff(response)) {
     const target = redirectTarget(url, response.headers.get("location"), pin);
     if (target) {
-      response = await fetch(target, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      response = await fetchGitHub(target, init);
     }
     if (!target || (isRedirect(response.status) && !handedOff(response))) {
       // The destination is withheld: it may name a repository the binding's observers cannot read.
@@ -685,7 +704,12 @@ async function request<T>(
     throw new GitHubApiError(response.status, message, parsed, response.headers, { bodyUnreadable });
   }
 
-  const parsed = await parseBody(response);
+  let parsed: unknown;
+  try {
+    parsed = await parseBody(response);
+  } catch (error) {
+    throw new GitHubTransportError(error);
+  }
   return {
     data: parsed as T,
     headers: response.headers,
@@ -2107,17 +2131,22 @@ export const CREDENTIALS_EXPIRED_MESSAGE =
  * its id (see GitHubApi). GitHub's rejection of the token a request presented is the account's to
  * adjudicate, so a token replaced while the request was in flight fails as retryable rather than
  * marking the account expired. With `replayable`, which only calls safe to run twice may pass, such
- * a failure instead reruns `fn` once with the replacement token.
+ * a failure instead reruns `fn` once with the replacement token. With `connectionGeneration`, a
+ * request is sent only with that connection's token: after a reconnect it fails with
+ * `GitHubRequestSkippedError` instead.
  */
 export async function withAccountApi<T>(
   account: Pick<UserAccount, "getAccessToken" | "reportTokenRejected">,
   fn: (api: GitHubApi) => Promise<T>,
-  options: { replayable?: true; repo?: PinnedRepo } = {},
+  options: { replayable?: true; repo?: PinnedRepo; connectionGeneration?: string } = {},
 ): Promise<T> {
   for (let replays = options.replayable ? 1 : 0; ; replays--) {
     let presented: string | undefined;
-    const api = new GitHubApi(async () => (presented = await account.getAccessToken()),
-      { repo: options.repo });
+    const api = new GitHubApi(async () => {
+      const token = await account.getAccessToken(options.connectionGeneration);
+      if (token === null) throw new GitHubRequestSkippedError();
+      return (presented = token);
+    }, { repo: options.repo });
     try {
       return await fn(api);
     } catch (error) {

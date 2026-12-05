@@ -6,6 +6,7 @@
 import { RpcStub, RpcTarget } from "cloudflare:workers";
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import type { GitHubDiscussionEntry, GitHubDiffThread } from "../../src/types";
 import type { GatekeeperProps, Outcome, SessionCall } from "./worker";
 
@@ -229,6 +230,10 @@ async function gatekeeper() {
     threads: () => drained<GitHubDiffThread>("readDiffThreads"),
     rotateToken: (token: string) => runInDurableObject(env.USER_ACCOUNT.get(accountId), async (_instance, state) => {
       state.storage.kv.put("credentials", { accessToken: token, scopes: [] });
+    }),
+    reconnect: (token: string) => runInDurableObject(env.USER_ACCOUNT.get(accountId), async (instance, state) => {
+      const stageId = stageCredentials(state.storage.kv, { accessToken: token, scopes: ["repo"] }, Date.now());
+      await instance.commitReconnect(stageId);
     }),
   };
 }
@@ -490,6 +495,27 @@ describe("readDiffThreads", () => {
       ["501", undefined, true],
     ]);
 
+    // Plain Error("Network connection lost.") from workerd fetch() before response headers.
+    github.graphqlOverride = () => {
+      throw new Error("Network connection lost.");
+    };
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
+    // Plain Error("Network connection lost.") from workerd during response.json() body streaming.
+    github.graphqlOverride = () => new Response(new ReadableStream({
+      start(controller) {
+        controller.error(new Error("Network connection lost."));
+      },
+    }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
     // GraphQL partial/null reviewThreads error.
     github.graphqlOverride = () => ({
       data: { repository: { databaseId: 1, pullRequest: { reviewThreads: null } } },
@@ -557,7 +583,7 @@ describe("readDiffThreads", () => {
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", true, false],
     ]);
-    expect(github.graphqlRequests).toBe(7);
+    expect(github.graphqlRequests).toBe(9);
   });
 
   it("respects GraphQL rate-limit retry deadlines across HTTP 403, HTTP 429, and HTTP 200 RATE_LIMITED", async () => {
@@ -758,6 +784,84 @@ describe("readDiffThreads", () => {
       ["501", true, false],
     ]);
     expect(github.graphqlRequests).toBe(9);
+  });
+
+  it("preserves GraphQL rate-limit cooldown across token refresh but clears it after reconnect", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    const reset45mSec = Math.floor(start / 1000) + 45 * 60;
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(reset45mSec),
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // A token refresh for the same GitHub user must keep the cooldown active.
+    github.graphqlOverride = undefined;
+    await gk.rotateToken("refreshed-token-user-a");
+    vi.setSystemTime(start + 5 * 60_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(1);
+
+    // Reconnecting (potentially as a different GitHub user) clears the old user's cooldown immediately.
+    await gk.reconnect("fresh-token-user-b");
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    expect(github.graphqlRequests).toBe(2);
+  });
+
+  it.each([
+    ["rejects the old token", () => new Response(JSON.stringify({ message: "Bad credentials" }), {
+      status: 401, headers: { "content-type": "application/json" },
+    })],
+    ["rate-limits the old connection", () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 45 * 60),
+      },
+    })],
+  ])("keeps a scan to the connection it started on when GitHub %s after a reconnect", async (_case, oldAnswer) => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    // Resolved with how to answer, so the answer's body is built in the request that reads it.
+    const held = Promise.withResolvers<() => Response>();
+    github.graphqlOverride = async () => (await held.promise)();
+    const before = gk.threads();
+    await vi.waitUntil(() => github.graphqlRequests === 1);
+
+    // A reader after the reconnect runs its own scan instead of joining the old connection's.
+    await gk.reconnect("token-of-another-user");
+    github.graphqlOverride = undefined;
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    expect(github.graphqlRequests).toBe(2);
+
+    // The old scan falls back to REST data: its 401 is not replayed with the new token, and its
+    // rate limit does not cool down the new connection.
+    held.resolve(oldAnswer);
+    expect((await before).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(2);
+
+    vi.setSystemTime(start + STALE);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    expect(github.graphqlRequests).toBe(3);
   });
 
   it("preserves valid GraphQL thread states on the last quota-consuming page without paging further", async () => {

@@ -44,6 +44,7 @@ import {
   refreshGitHubGrant,
   revokeOAuthToken,
   GitHubRequestSkippedError,
+  GitHubTransportError,
   graphqlErrorStatus,
   isConnectionExpired,
   isGraphqlRateLimitError,
@@ -290,6 +291,12 @@ type StoredProvisionalResource = {
   kind: EntityKind;
   realId?: string;
 };
+
+/**
+ * GraphQL review-thread cooldown deadlines (epoch ms), keyed by the credential connection GitHub
+ * limited: a reconnect may sign in as another GitHub user, whose quota is its own.
+ */
+type StoredGraphqlCooldowns = Record<string, number>;
 
 type StoredActionState = "staged" | "pending" | "approved" | "rejected";
 
@@ -1228,6 +1235,8 @@ type CachedPullThreadStates = {
 
 type InFlightPullThreadScan = {
   generation: number;
+  /** The credential connection the scan runs as: its requests are never sent with another's token. */
+  connectionGeneration: string;
   startedAt: number;
   promise: Promise<{ states: Record<string, PullThreadState>; complete: boolean; unmatchedThreadIds: string[] }>;
 };
@@ -1268,20 +1277,18 @@ function nextGraphqlRetryAt(retryAfterAt: number | undefined, now: number): numb
 }
 
 /**
- * True for transient GraphQL availability failures (rate limits, timeouts, 5xx, network errors,
- * malformed HTTP 200 JSON, or GraphQL no-data errors other than NOT_FOUND/FORBIDDEN). Auth,
- * permission, and pinned-repo identity failures return false so callers still see them.
+ * True for transient GraphQL availability failures (confirmed rate limits, timeouts, 5xx,
+ * transport/body-read errors from GitHub, or GraphQL no-data errors other than
+ * NOT_FOUND/FORBIDDEN). Auth, permission, and pinned-repo identity failures return false so
+ * callers still see them.
  */
 function isGraphqlAvailabilityError(error: unknown): boolean {
   if (isConnectionExpired(error)) return false;
   if (error instanceof GitHubApiError) {
     return error.rateLimit === "confirmed" || error.status === 408 || error.status >= 500;
   }
-  if (error instanceof TypeError || error instanceof SyntaxError) return true;
-  return (error instanceof Error || error instanceof DOMException)
-    && (error.name === "TimeoutError" || error.name === "AbortError");
+  return error instanceof GitHubTransportError;
 }
-
 /** Keeps raw upstream GitHub error text out of uncaught exceptions thrown to gadgets/reports. */
 function sanitizePullThreadError(error: unknown): unknown {
   if (isConnectionExpired(error)) return error;
@@ -1304,7 +1311,8 @@ function graphqlFailureLogFields(error: unknown): { status?: number; rateLimited
   if (error instanceof GitHubApiError) {
     return { status: error.httpStatus, rateLimited: error.rateLimit === "confirmed" };
   }
-  return { errorName: error instanceof Error || error instanceof DOMException ? error.name : typeof error };
+  const cause = error instanceof GitHubTransportError ? error.cause : error;
+  return { errorName: cause instanceof Error || cause instanceof DOMException ? cause.name : typeof cause };
 }
 
 const PULL_REQUEST_ACTION_WORDS: Record<GitHubPullRequestEvent["action"], string> = {
@@ -1801,13 +1809,23 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * @returns The current access token, refreshing an expiring grant shortly before it expires.
+   * @param connectionGeneration The connection the caller acts for, when it must not act for
+   * another: the token is served only while that connection is still the account's.
+   * @returns The current access token, refreshing an expiring grant shortly before it expires, or
+   * null when `connectionGeneration` is no longer the current connection.
    * @throws `CredentialsExpiredError` when the account is disconnected or its grant is dead, after
    * notifying the Workshop of a death.
    */
-  async getAccessToken(): Promise<string> {
-    const { creds } = await this.#creds.snapshot(this.#recovery.refresh, this.#recovery);
-    return creds.accessToken;
+  async getAccessToken(connectionGeneration?: string): Promise<string | null> {
+    // Checked first too, so a caller acting for a replaced connection never refreshes its successor.
+    if (connectionGeneration !== undefined && this.#creds.connectionGeneration() !== connectionGeneration) return null;
+    const { creds, generation } = await this.#creds.snapshot(this.#recovery.refresh, this.#recovery);
+    return connectionGeneration === undefined || generation === connectionGeneration ? creds.accessToken : null;
+  }
+
+  /** Stable identifier for the current OAuth connection; rotates on reconnect, not on token refresh. */
+  getConnectionGeneration(): string {
+    return this.#creds.connectionGeneration();
   }
 
   getScopes(): string[] {
@@ -2268,9 +2286,9 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
    * instead of failing. An apply's follow-up reads need this, since failing them after GitHub
    * accepted the mutation leaves the action pending, and retrying it repeats the mutation.
    */
-  async #readApi<T>(fn: (api: GitHubApi) => Promise<T>): Promise<T> {
+  async #readApi<T>(fn: (api: GitHubApi) => Promise<T>, options?: { connectionGeneration?: string }): Promise<T> {
     return await withAccountApi(this.#userAccount(), fn,
-      { replayable: true, repo: await this.#pinnedRepo() });
+      { replayable: true, repo: await this.#pinnedRepo(), connectionGeneration: options?.connectionGeneration });
   }
 
   /**
@@ -2291,11 +2309,14 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
    * them. Asked of GitHub each time, with the last answer's ETag, so an unchanged repository
    * answers 304, which costs no rate limit.
    */
-  async #currentRepoName(options?: { preserveErrorStatus?: true }): Promise<{ owner: string; repo: string }> {
+  async #currentRepoName(
+    options?: { preserveErrorStatus?: true; connectionGeneration?: string },
+  ): Promise<{ owner: string; repo: string }> {
     const { id } = await this.#pinnedRepo();
     return await this.#loadCachedWithEtag(this.#cacheKey("repo-name", String(id)), 0, async etag => {
       const result = await this.#readApi(api =>
-        api.getRepoByIdConditional(id, { ifNoneMatch: etag, preserveErrorStatus: options?.preserveErrorStatus }));
+        api.getRepoByIdConditional(id, { ifNoneMatch: etag, preserveErrorStatus: options?.preserveErrorStatus }),
+      { connectionGeneration: options?.connectionGeneration });
       return result.status === 304
         ? result
         : { ...result, data: { owner: result.data.owner.login, repo: result.data.name } };
@@ -4185,22 +4206,20 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     return threads;
   }
 
-  #getGraphqlRetryAfter(now: number): number | undefined {
-    const retryAt = this.ctx.storage.kv.get<number>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
-    if (retryAt === undefined) return undefined;
-    if (now >= retryAt) {
-      this.ctx.storage.kv.delete(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
-      return undefined;
-    }
-    return retryAt;
+  #isGraphqlCooledDown(connectionGeneration: string, now = Date.now()): boolean {
+    const stored = this.ctx.storage.kv.get<StoredGraphqlCooldowns | number>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
+    // A bare number is a deadline from before cooldowns were per connection, whose it was unknown.
+    return typeof stored === "object" && (stored[connectionGeneration] ?? 0) > now;
   }
 
-  #recordGraphqlRateLimit(retryAfterAt: number | undefined, now = Date.now()): void {
-    const next = nextGraphqlRetryAt(retryAfterAt, now);
-    const existing = this.ctx.storage.kv.get<number>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
-    if (existing === undefined || next > existing) {
-      this.ctx.storage.kv.put(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY, next);
-    }
+  #recordGraphqlRateLimit(retryAfterAt: number | undefined, connectionGeneration: string, now = Date.now()): void {
+    const stored = this.ctx.storage.kv.get<StoredGraphqlCooldowns | number>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
+    const cooldowns: StoredGraphqlCooldowns = typeof stored === "object"
+      ? Object.fromEntries(Object.entries(stored).filter(([, deadline]) => deadline > now))
+      : {};
+    cooldowns[connectionGeneration] = Math.max(
+      cooldowns[connectionGeneration] ?? 0, nextGraphqlRetryAt(retryAfterAt, now));
+    this.ctx.storage.kv.put(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY, cooldowns);
   }
 
   async #getPullThreadStates(
@@ -4208,18 +4227,26 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     threads: readonly GitHubDiffThread[],
   ): Promise<Record<string, PullThreadState>> {
     const key = this.#cacheKey("pull-thread-states", realId);
+    const coveredStates = () => {
+      const cached = this.#loadCached<CachedPullThreadStates>(key, ENTITY_CACHE_TTL_MS);
+      return cached !== undefined && isThreadSetCovered(cached, threads) ? cached.states : undefined;
+    };
+    const warm = coveredStates();
+    if (warm !== undefined) return warm;
+    // A scan and its cooldown belong to one connection. Nothing awaits from here until the scan
+    // is published, so concurrent readers of one connection coalesce onto one scan.
+    const connectionGeneration = await this.#userAccount().getConnectionGeneration();
     let lastJoined: InFlightPullThreadScan | undefined;
     for (;;) {
-      const cached = this.#loadCached<CachedPullThreadStates>(key, ENTITY_CACHE_TTL_MS);
-      if (cached !== undefined && isThreadSetCovered(cached, threads)) {
-        return cached.states;
-      }
+      const cached = coveredStates();
+      if (cached !== undefined) return cached;
       const generation = this.#cacheGeneration();
       const inFlight = this.#inFlightPullThreadScans.get(realId);
       if (
         inFlight !== undefined
         && inFlight !== lastJoined
         && inFlight.generation === generation
+        && inFlight.connectionGeneration === connectionGeneration
         && Date.now() - inFlight.startedAt < ENTITY_CACHE_TTL_MS
       ) {
         lastJoined = inFlight;
@@ -4229,7 +4256,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         }
         continue;
       }
-      if (this.#getGraphqlRetryAfter(Date.now()) !== undefined) {
+      if (this.#isGraphqlCooledDown(connectionGeneration)) {
         return {};
       }
       break;
@@ -4237,13 +4264,13 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     const startGeneration = this.#cacheGeneration();
     const startedAt = Date.now();
     const promise = (async () => {
-      const { states, complete } = await this.#fetchPullThreadStates(realId);
+      const { states, complete } = await this.#fetchPullThreadStates(realId, connectionGeneration);
       const unmatchedThreadIds = complete
         ? threads.filter(thread => findThreadState(states, thread) === undefined).map(thread => thread.id)
         : [];
       return { states, complete, unmatchedThreadIds };
     })();
-    const entry: InFlightPullThreadScan = { generation: startGeneration, startedAt, promise };
+    const entry: InFlightPullThreadScan = { generation: startGeneration, connectionGeneration, startedAt, promise };
     this.#inFlightPullThreadScans.set(realId, entry);
     try {
       const result = await promise;
@@ -4261,8 +4288,13 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     }
   }
 
+  /**
+   * Reads every review thread's state as `connectionGeneration`. A reconnect mid-scan ends it
+   * incomplete rather than sending its requests, cursor and quota with another connection's token.
+   */
   async #fetchPullThreadStates(
     realId: string,
+    connectionGeneration: string,
   ): Promise<{ states: Record<string, PullThreadState>; complete: boolean }> {
     const states: Record<string, PullThreadState> = {};
     const seenCursors = new Set<string>();
@@ -4271,13 +4303,14 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     let owner: string;
     let repo: string;
     try {
-      ({ owner, repo } = await this.#currentRepoName({ preserveErrorStatus: true }));
+      ({ owner, repo } = await this.#currentRepoName({ preserveErrorStatus: true, connectionGeneration }));
     } catch (error) {
+      if (error instanceof GitHubRequestSkippedError) return { states, complete: false };
       if (!isGraphqlAvailabilityError(error)) throw sanitizePullThreadError(error);
       // REST primary quota is separate from GraphQL primary quota; only persist a GraphQL
       // cooldown if GitHub reported a shared secondary rate limit.
       if (error instanceof GitHubApiError && error.secondaryRateLimited) {
-        this.#recordGraphqlRateLimit(error.secondaryRetryAfterAt);
+        this.#recordGraphqlRateLimit(error.secondaryRetryAfterAt, connectionGeneration);
       }
       logger.warn("GitHub review threads repository-name lookup unavailable; falling back to REST thread data", {
         event: "pulls.review_threads.graphql.failed",
@@ -4288,7 +4321,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
 
     try {
       for (;;) {
-        if (this.#getGraphqlRetryAfter(Date.now()) !== undefined) {
+        if (this.#isGraphqlCooledDown(connectionGeneration)) {
           return { states, complete: false };
         }
         const result = await this.#readApi(api =>
@@ -4296,8 +4329,8 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
             pull: Number(realId),
             after,
           }, {
-            beforeFetch: () => this.#getGraphqlRetryAfter(Date.now()) === undefined,
-          }));
+            beforeFetch: () => !this.#isGraphqlCooledDown(connectionGeneration),
+          }), { connectionGeneration });
         let rateLimitedPage = false;
         if (result.errors.length > 0) {
           const errorStatus = graphqlErrorStatus(result.errors);
@@ -4310,7 +4343,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           complete = false;
           if (isGraphqlRateLimitError(result.errors)) {
             rateLimitedPage = true;
-            this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers));
+            this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers), connectionGeneration);
             logger.warn("GitHub review threads GraphQL lookup rate-limited; falling back to REST thread data", {
               event: "pulls.review_threads.graphql.failed",
               status: result.httpStatus ?? 200,
@@ -4324,7 +4357,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           }
         }
         if (!rateLimitedPage && result.headers?.get("x-ratelimit-remaining")?.trim() === "0") {
-          this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers));
+          this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers), connectionGeneration);
         }
         const reviewThreads = result.data.repository?.pullRequest?.reviewThreads ?? null;
         if (reviewThreads === null) {
@@ -4357,7 +4390,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         if (!hasNextPage) {
           return { states, complete };
         }
-        if (endCursor === null || seenCursors.has(endCursor) || this.#getGraphqlRetryAfter(Date.now()) !== undefined) {
+        if (endCursor === null || seenCursors.has(endCursor) || this.#isGraphqlCooledDown(connectionGeneration)) {
           return { states, complete: false };
         }
         seenCursors.add(endCursor);
@@ -4369,7 +4402,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       }
       if (!isGraphqlAvailabilityError(error)) throw sanitizePullThreadError(error);
       if (error instanceof GitHubApiError && (error.rateLimit === "confirmed" || error.quotaExhausted)) {
-        this.#recordGraphqlRateLimit(error.retryAfterAt);
+        this.#recordGraphqlRateLimit(error.retryAfterAt, connectionGeneration);
       }
       logger.warn("GitHub review threads GraphQL lookup unavailable; falling back to REST thread data", {
         event: "pulls.review_threads.graphql.failed",
