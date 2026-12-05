@@ -33,6 +33,8 @@ import { NO_USAGE, sameUsage, usageOf, type ChatUsage } from './chatUsage'
  */
 export type KeepAsk = {
   changes: ProposedChanges
+  /** How many of the chat's pending actions keeping applies (`AiChatMetadata.pendingActions`), as discarding rejects them. */
+  actions: number
   /** Edits made beside the chat are still on their way into it, which keeping now would leave out. */
   sending: boolean
   /** Where the chat's changes were last kept (`ChatCodeBase.epoch`), which tells one ask from the next. */
@@ -312,9 +314,11 @@ export class ChatSession {
   // Set when the subscription fails, for the rest of the run: a conversation that is no longer
   // live must not go back to looking ready because the initial load finished.
   #failure: string | undefined
-  // The workpieces the chat proposes changes to, as last seen, and what they do read one after
-  // another so two never race.
+  // What the chat proposes, as last seen: the workpieces it changes, how many pending actions it
+  // holds (`#proposedActions`) and whether a decision is awaited, as one key, empty for nothing.
+  // What they do is read one after another so two never race.
   #proposed = ''
+  #proposedActions = 0
   #reading: Promise<void> = Promise.resolve()
   // What the user is asked to keep, and the wait before asking, from when the turn ended.
   #keep: KeepAsk | undefined
@@ -998,6 +1002,7 @@ export class ChatSession {
     this.#historyError = undefined
     this.#failure = undefined
     this.#proposed = ''
+    this.#proposedActions = 0
     this.#reading = Promise.resolve()
     clearTimeout(this.#keepTimer)
     this.#keep = undefined
@@ -1213,20 +1218,26 @@ export class ChatSession {
   /**
    * Asks the user to keep the chat's changes once nobody is working on them: when its turn ends, or
    * when what it proposes changes while its agent is not running (as on opening). Nothing is kept
-   * without asking.
+   * without asking. What it proposes is its code and binding changes and its pending actions, as
+   * keeping applies them too. Not while the agent waits on a decision, as nothing can be kept
+   * until it is made.
    */
   #offerKeep(run: number, chat: AiChatMetadata, turnEnded: boolean) {
-    const proposed = (chat.proposedChangeWorkpieces ?? []).join()
+    const workpieces = (chat.proposedChangeWorkpieces ?? []).join()
+    const actions = chat.pendingActions ?? 0
+    const proposed = workpieces === '' && actions === 0 ? '' : `${workpieces};${actions};${chat.awaitingDecision === true}`
     const changed = proposed !== this.#proposed
     this.#proposed = proposed
+    this.#proposedActions = actions
     if (turnEnded) this.#turnEndedAt = Date.now()
     // Kept, discarded, or worked on again: what was asked no longer stands.
-    if (changed || chat.activeAgent) this.#stopAsking()
-    if (proposed === '' || chat.activeAgent || !(turnEnded || changed)) return
+    if (changed || chat.activeAgent || chat.awaitingDecision) this.#stopAsking()
+    if (proposed === '' || chat.activeAgent || chat.awaitingDecision || !(turnEnded || changed)) return
     const epoch = chat.codeBase?.epoch
     this.#reading = this.#reading.then(async () => {
       // What is asked about is what has been loaded, should the start of the epoch be out of reach.
-      await this.#loadedSince(run, epoch)
+      // Actions alone are counted by the metadata, with nothing to read back for.
+      if (workpieces !== '') await this.#loadedSince(run, epoch)
       if (run === this.#run && !this.#agentActive) this.#askToKeep(epoch)
     })
   }
@@ -1244,13 +1255,14 @@ export class ChatSession {
    */
   #askToKeep(epoch: number | undefined) {
     // What was kept while this was worked out (a save on the gadget's own page, through its own chat, keeps at once) is not asked about.
-    if (this.#proposed === '') return this.#stopAsking()
+    // Nor while a decision is awaited, which arrived while it was read.
+    if (this.#proposed === '' || this.#awaitingDecision) return this.#stopAsking()
     clearTimeout(this.#keepTimer)
     const run = this.#run
     const proposed = this.#proposed
     this.#keepTimer = setTimeout(() => {
-      if (run !== this.#run || proposed !== this.#proposed || this.#agentActive) return
-      this.#keep = { changes: proposedChanges([...this.#messages.values()], epoch), sending: this.#codeSending, epoch }
+      if (run !== this.#run || proposed !== this.#proposed || this.#agentActive || this.#awaitingDecision) return
+      this.#keep = { changes: proposedChanges([...this.#messages.values()], epoch), actions: this.#proposedActions, sending: this.#codeSending, epoch }
       this.#keepEpoch = epoch
       this.#publishReady()
     }, Math.max(0, this.#turnEndedAt + KEEP_GRACE - Date.now()))

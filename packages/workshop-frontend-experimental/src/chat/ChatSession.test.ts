@@ -33,6 +33,7 @@ const chat = (id: number, title: string, lastActive: number, activeAgent?: AiCha
   title,
   started: new Date(0),
   lastActive: new Date(lastActive),
+  mode: 'review',
   activeAgent,
 })
 
@@ -1124,9 +1125,53 @@ describe('ChatSession', () => {
       await vi.advanceTimersByTimeAsync(1500)
       expect(ready(session).keep).toEqual({
         changes: { created: [], edited: [], bindings: [{ gadgetId: 1, name: 'JIRA', target: 9 }], updates: [], mainline: false, conflicts: [], files: {} },
+        actions: 0,
         sending: false,
         epoch: undefined,
       })
+    })
+
+    it('asks about the actions waiting in a chat that changes no code, saying how many', async () => {
+      const acting = (activeAgent?: AiChatAuthorInfo): AiChatMetadata => ({ ...chat(0, 'Chat', 1, activeAgent), pendingActions: 2 })
+      const fake = fakeOverseer(Promise.resolve([acting(agentAuthor)]))
+      const session = await started(fake)
+      vi.useFakeTimers()
+      fake.server().metadata(acting())
+      await flush()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toMatchObject({ actions: 2, changes: { edited: [], bindings: [] } })
+
+      // One approved on its own card: what Keep applies is asked about again.
+      fake.server().metadata({ ...acting(), pendingActions: 1 })
+      await flush()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(ready(session).keep?.actions).toBe(1)
+    })
+
+    it('reads back nothing to ask about actions alone', async () => {
+      const fake = fakeOverseer(Promise.resolve([{ ...chat(0, 'Chat', 1), pendingActions: 1 }]), { 0: { messages: [userMessage(40, 'go')], nextBeforeSequence: 40 } })
+      const session = await started(fake)
+      await vi.waitFor(() => expect(ready(session).keep?.actions).toBe(1))
+      expect(fake.getChatHistory).toHaveBeenCalledOnce()
+    })
+
+    it('does not ask while the agent waits on a decision, which nothing can be kept before', async () => {
+      const { fake, session, endTurn } = await workingOn([changes(1, binding)])
+      vi.useFakeTimers()
+      await endTurn()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toBeDefined()
+
+      fake.server().metadata({ ...proposing(), pendingActions: 1, awaitingDecision: true })
+      await flush()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep).toBeUndefined()
+
+      // Made, and the agent stopped there: what is left is asked about again.
+      fake.server().metadata({ ...proposing(), pendingActions: 1 })
+      await flush()
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(ready(session).keep?.actions).toBe(1)
     })
 
     it('asks about the agent’s code too, keeping nothing itself', async () => {

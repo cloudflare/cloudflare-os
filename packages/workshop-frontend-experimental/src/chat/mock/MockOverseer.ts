@@ -224,6 +224,7 @@ export class MockOverseer {
       title: scenario.title,
       started: scenario.history[0]?.timestamp ?? new Date(0),
       lastActive: scenario.history.at(-1)?.timestamp ?? new Date(0),
+      mode: 'review',
     }
     this.player = new ScriptPlayer(scenario.script, (step) => this.#run(step))
   }

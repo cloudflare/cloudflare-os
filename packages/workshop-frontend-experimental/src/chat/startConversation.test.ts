@@ -34,7 +34,7 @@ describe('startConversation', () => {
     const ids = await startConversation(() => fake.overseer, 'Build me a dashboard', [], 'model-1')
 
     expect(ids).toEqual({ workspaceId: 'abc123', chatId: 7 })
-    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Build me a dashboard', 'model-1', undefined)
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Build me a dashboard', 'model-1', 'review', undefined)
   })
 
   it('starts the chat with a command the workspace offers, given the words', async () => {
@@ -43,7 +43,7 @@ describe('startConversation', () => {
 
     await startConversation(() => fake.overseer, 'for Tuesday', [], 'model-1', command)
 
-    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith({ id: { gatekeeperId: 4, commandId: 'c1/brief/SKILL.md' }, args: 'for Tuesday', commandPosition: 0 }, 'model-1')
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith({ id: { gatekeeperId: 4, commandId: 'c1/brief/SKILL.md' }, args: 'for Tuesday', commandPosition: 0 }, 'model-1', 'review')
   })
 
   it('says so, and starts nothing, for a skill the workspace does not offer', async () => {
@@ -61,7 +61,7 @@ describe('startConversation', () => {
 
     await startConversation(() => fake.overseer, 'Document about Q3', [], 'model-1', undefined, formats)
 
-    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Document about Q3', 'model-1', { formats })
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Document about Q3', 'model-1', 'review', { formats })
   })
 
   it('uploads the files into the workspace, and starts the chat with them', async () => {
@@ -69,7 +69,7 @@ describe('startConversation', () => {
 
     await startConversation(() => fake.overseer, 'Chart this', [new File(['a,b'], 'data.csv', { type: 'text/csv' })], 'model-1')
 
-    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Chart this', 'model-1', {
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Chart this', 'model-1', 'review', {
       attachments: [{ oid: 'oid-3', mimeType: 'text/csv', name: 'data.csv' }],
     })
   })
@@ -108,7 +108,7 @@ describe('startConversation', () => {
     await startConversation(() => fake.overseer, 'Compare', [], 'model-1', undefined, undefined, connections)
 
     expect(fake.made).toEqual(['8 https://example.com/repo', 'sonnet', 'agent Helper haiku'])
-    const [text, , options] = fake.newChat.mock.calls[0]
+    const [text, , , options] = fake.newChat.mock.calls[0]
     expect(text).toBe('Compare [0] [1] [2] [3]')
     expect(options?.capsules?.map(({ gatekeeperId, description: { title } }) => [title, gatekeeperId])).toEqual([['Kept', 3], ['Repo', 50], ['Sonnet', 51], ['Helper', 52]])
   })

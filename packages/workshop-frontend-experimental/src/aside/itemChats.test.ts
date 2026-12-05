@@ -4,7 +4,7 @@ import { itemChats } from './itemChats'
 
 const day = (n: number) => new Date(2026, 10, n, 10)
 const chat = (id: number, title: string, lastActive: Date, rest: Partial<AiChatMetadata> = {}): AiChatMetadata => ({
-  id, title, started: lastActive, lastActive, ...rest,
+  id, title, started: lastActive, lastActive, mode: 'review', ...rest,
 })
 const nothingShown = () => undefined
 

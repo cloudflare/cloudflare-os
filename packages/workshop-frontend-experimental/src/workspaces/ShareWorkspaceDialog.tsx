@@ -416,7 +416,7 @@ const Snapshot = ({ workspaceId, gadget, workspaceTitle, owner, expanded, onExpa
     // Disposed by hand: `using` is not lowered for every browser this runs in.
     const overseer = api.openWorkspace(workspaceId)
     try {
-      const chatId = await overseer.newChat(snapshotFixPrompt(gadget.title), model.id)
+      const chatId = await overseer.newChat(snapshotFixPrompt(gadget.title), model.id, 'review')
       onClose()
       await navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId }, search: { open: formatAsideRef({ kind: 'output', workpieceId: gadget.gadgetId }) } })
     } catch {
