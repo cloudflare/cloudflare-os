@@ -144,7 +144,7 @@ const AppFrame = () => {
   // The logos on the sidebar's connect button, once the services are read.
   const { state: connectionsState, accountsSnapshot } = useConnections()
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
-  const { expired: expiredAccounts, liveExpired, dismissLiveExpired, reconnected: reconnectedAccount, dismissReconnected } = useExpiredAccounts(accountsSnapshot)
+  const { expired: expiredAccounts, notice: expiredNotice, dismissNotice: dismissExpiredNotice } = useExpiredAccounts(accountsSnapshot)
   const gatekeeperApps = useGatekeeperApps()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
@@ -592,21 +592,22 @@ const AppFrame = () => {
             void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: taskNotice.workspaceId, chatId: taskNotice.chatId }, state: { chatTitle: taskNotice.chatTitle } })
           },
         }
-      : liveExpired
+      : expiredNotice?.kind === 'expired'
         ? {
             status: 'expired',
-            name: liveExpired.accountName ? `${liveExpired.vendorName} (${liveExpired.accountName})` : liveExpired.vendorName,
+            name: expiredNotice.account.accountName
+              ? `${expiredNotice.account.vendorName} (${expiredNotice.account.accountName})`
+              : expiredNotice.account.vendorName,
             onReconnect: () => {
-              const id = liveExpired.id
-              dismissLiveExpired(id)
+              const id = expiredNotice.account.id
+              dismissExpiredNotice()
               leaveSidebar()
               void navigate({ to: '/connections', search: { open: `account:${id}` } })
             },
           }
-        : reconnectedAccount && {
-            status: 'reconnected',
-            name: reconnectedAccount.vendorName,
-          }
+        : expiredNotice?.kind === 'reconnected'
+          ? { status: 'reconnected', name: expiredNotice.account.vendorName }
+          : undefined
   const status = (
     <ConnectionIsland
       state={island}
@@ -615,11 +616,9 @@ const AppFrame = () => {
           ? connection.dismiss
           : taskNotice
             ? () => dismissNotice(taskNotice.id)
-            : liveExpired
-              ? () => dismissLiveExpired(liveExpired.id)
-              : reconnectedAccount
-                ? dismissReconnected
-                : connection.dismiss
+            : expiredNotice
+              ? dismissExpiredNotice
+              : connection.dismiss
       }
     />
   )

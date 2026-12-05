@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ConnectedAccount } from './connectionList'
 import type { AccountsSnapshot } from './useConnections'
 
 export type ExpiredAccount = {
@@ -8,6 +9,18 @@ export type ExpiredAccount = {
   accountName?: string
 }
 
+export type ExpiredNotice = {
+  kind: 'expired' | 'reconnected'
+  account: ExpiredAccount
+}
+
+const toExpiredAccount = (a: ConnectedAccount): ExpiredAccount => ({
+  id: a.id,
+  vendorId: a.vendorId,
+  vendorName: a.vendor.displayName || a.vendorId,
+  accountName: a.description.displayName ?? a.description.uniqueName,
+})
+
 export const formatExpiredAccountNames = (accounts: ExpiredAccount[]): string => {
   const maxShown = 3
   const names = accounts.slice(0, maxShown).map((a) => a.vendorName)
@@ -16,27 +29,17 @@ export const formatExpiredAccountNames = (accounts: ExpiredAccount[]): string =>
 }
 
 /**
- * Derives expired accounts and live healthy → expired transitions from `useConnections()`'s
- * existing account snapshot (no second RPC subscription). Each new subscription `generation`
- * establishes a quiet baseline (including when empty) so initial loads and API replacements never
- * fire stale or spurious notices; transitions to expired within the same generation surface as
- * `liveExpired`.
+ * Derives expired accounts and live expiry / recovery notices from `useConnections()`'s existing
+ * account snapshot (no second RPC subscription). Each new subscription `generation` establishes a
+ * quiet baseline (including when empty); transitions within the same generation surface as `notice`.
  */
 export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
-  const expired = useMemo<ExpiredAccount[]>(() => {
-    if (!snapshot) return []
-    return snapshot.accounts
-      .filter((a) => !a.credentialsValid)
-      .map((a) => ({
-        id: a.id,
-        vendorId: a.vendorId,
-        vendorName: a.vendor.displayName || a.vendorId,
-        accountName: a.description.displayName ?? a.description.uniqueName,
-      }))
-  }, [snapshot])
+  const expired = useMemo<ExpiredAccount[]>(
+    () => (snapshot ? snapshot.accounts.filter((a) => !a.credentialsValid).map(toExpiredAccount) : []),
+    [snapshot],
+  )
 
-  const [liveExpired, setLiveExpired] = useState<ExpiredAccount | undefined>()
-  const [reconnected, setReconnected] = useState<ExpiredAccount | undefined>()
+  const [notice, setNotice] = useState<ExpiredNotice | undefined>()
   const prevRef = useRef<{ generation: number; expiredIds: Set<number> } | undefined>(undefined)
 
   useEffect(() => {
@@ -48,43 +51,32 @@ export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
     if (!prev || prev.generation !== snapshot.generation) {
       // Fresh subscription baseline: stay quiet for already-expired accounts, and clear any
       // notice whose account is no longer expired in the replacement snapshot.
-      setLiveExpired((cur) => (cur && nextIds.has(cur.id) ? cur : undefined))
-      setReconnected(undefined)
+      setNotice((cur) => (cur?.kind === 'expired' && nextIds.has(cur.account.id) ? cur : undefined))
       return
     }
 
     const newlyExpired = expired.find((a) => !prev.expiredIds.has(a.id))
     if (newlyExpired) {
-      setLiveExpired(newlyExpired)
-      setReconnected((cur) => (cur?.id === newlyExpired.id ? undefined : cur))
+      setNotice({ kind: 'expired', account: newlyExpired })
       return
     }
 
     const newlyRecovered = snapshot.accounts.find((a) => a.credentialsValid && prev.expiredIds.has(a.id))
     if (newlyRecovered) {
-      setReconnected({
-        id: newlyRecovered.id,
-        vendorId: newlyRecovered.vendorId,
-        vendorName: newlyRecovered.vendor.displayName || newlyRecovered.vendorId,
-        accountName: newlyRecovered.description.displayName ?? newlyRecovered.description.uniqueName,
-      })
+      setNotice({ kind: 'reconnected', account: toExpiredAccount(newlyRecovered) })
+      return
     }
-    setLiveExpired((cur) => (cur && nextIds.has(cur.id) ? cur : undefined))
+
+    setNotice((cur) => (cur?.kind === 'expired' && !nextIds.has(cur.account.id) ? undefined : cur))
   }, [snapshot, expired])
 
   useEffect(() => {
-    if (!reconnected) return
-    const timer = setTimeout(() => setReconnected(undefined), 2500)
+    if (notice?.kind !== 'reconnected') return
+    const timer = setTimeout(() => setNotice(undefined), 2500)
     return () => clearTimeout(timer)
-  }, [reconnected])
+  }, [notice])
 
-  const dismissLiveExpired = (id: number) => {
-    setLiveExpired((cur) => (cur?.id === id ? undefined : cur))
-  }
+  const dismissNotice = () => setNotice(undefined)
 
-  const dismissReconnected = () => {
-    setReconnected(undefined)
-  }
-
-  return { expired, liveExpired, dismissLiveExpired, reconnected, dismissReconnected }
+  return { expired, notice, dismissNotice }
 }

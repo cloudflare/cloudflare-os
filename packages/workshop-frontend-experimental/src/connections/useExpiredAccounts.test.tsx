@@ -53,7 +53,7 @@ describe('useExpiredAccounts', () => {
       ],
     })
     expect(latest.expired.map((a) => a.id)).toEqual([1])
-    expect(latest.liveExpired).toBeUndefined()
+    expect(latest.notice).toBeUndefined()
 
     // 2. Repeated update while already expired: still no live notice.
     await renderSnapshot({
@@ -63,9 +63,9 @@ describe('useExpiredAccounts', () => {
         makeAccount(2, 'google', 'Google', true),
       ],
     })
-    expect(latest.liveExpired).toBeUndefined()
+    expect(latest.notice).toBeUndefined()
 
-    // 3. Healthy -> expired transition in the same generation: badge + live notice.
+    // 3. Healthy -> expired transition in the same generation: badge + expired notice.
     await renderSnapshot({
       generation: 1,
       accounts: [
@@ -74,16 +74,16 @@ describe('useExpiredAccounts', () => {
       ],
     })
     expect(latest.expired.map((a) => a.id)).toEqual([1, 2])
-    expect(latest.liveExpired?.id).toBe(2)
+    expect(latest.notice).toMatchObject({ kind: 'expired', account: { id: 2 } })
 
-    // 4. Dismissal hides the live notice while keeping the expired indicator.
+    // 4. Dismissal hides the notice while keeping the expired indicator.
     await act(async () => {
-      latest.dismissLiveExpired(2)
+      latest.dismissNotice()
     })
-    expect(latest.liveExpired).toBeUndefined()
+    expect(latest.notice).toBeUndefined()
     expect(latest.expired.map((a) => a.id)).toEqual([1, 2])
 
-    // 5. Recovery clears expired status; subsequent expiry triggers a fresh live notice.
+    // 5. Recovery clears expired status and shows reconnected confirmation; subsequent expiry fires a fresh notice.
     await renderSnapshot({
       generation: 1,
       accounts: [
@@ -92,11 +92,12 @@ describe('useExpiredAccounts', () => {
       ],
     })
     expect(latest.expired.map((a) => a.id)).toEqual([1])
-    expect(latest.reconnected?.id).toBe(2)
+    expect(latest.notice).toMatchObject({ kind: 'reconnected', account: { id: 2 } })
     await act(async () => {
-      latest.dismissReconnected()
+      latest.dismissNotice()
     })
-    expect(latest.reconnected).toBeUndefined()
+    expect(latest.notice).toBeUndefined()
+
     await renderSnapshot({
       generation: 1,
       accounts: [
@@ -104,16 +105,15 @@ describe('useExpiredAccounts', () => {
         makeAccount(2, 'google', 'Google', false),
       ],
     })
-    expect(latest.liveExpired?.id).toBe(2)
+    expect(latest.notice).toMatchObject({ kind: 'expired', account: { id: 2 } })
 
-    // 6. Disconnection (account removed) clears both expired list and live notice (without showing reconnected).
+    // 6. Disconnection (account removed) clears both expired list and notice (without showing reconnected).
     await renderSnapshot({
       generation: 1,
       accounts: [makeAccount(1, 'slack', 'Slack', false)],
     })
     expect(latest.expired.map((a) => a.id)).toEqual([1])
-    expect(latest.liveExpired).toBeUndefined()
-    expect(latest.reconnected).toBeUndefined()
+    expect(latest.notice).toBeUndefined()
 
     // 7. API replacement (generation 2) with empty initial snapshot clears stale expired state.
     await renderSnapshot({
@@ -121,7 +121,7 @@ describe('useExpiredAccounts', () => {
       accounts: [],
     })
     expect(latest.expired).toEqual([])
-    expect(latest.liveExpired).toBeUndefined()
+    expect(latest.notice).toBeUndefined()
 
     // 8. API replacement (generation 3) with already-expired account stays quiet (no live notice).
     await renderSnapshot({
@@ -129,6 +129,6 @@ describe('useExpiredAccounts', () => {
       accounts: [makeAccount(3, 'notion', 'Notion', false)],
     })
     expect(latest.expired.map((a) => a.id)).toEqual([3])
-    expect(latest.liveExpired).toBeUndefined()
+    expect(latest.notice).toBeUndefined()
   })
 })
