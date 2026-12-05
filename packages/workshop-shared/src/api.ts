@@ -4877,6 +4877,14 @@ export type AgentSpawnerConfig = {
  */
 export const AGENT_SPAWNER_CONNECTION_ID = "agent-spawner";
 
+/**
+ * The `vendorId` with which the agent's requestConnection asks the user to add an AI model
+ * connection (a chat or decision model, see Overseer.newAiModelGatekeeper) rather than connect a
+ * gatekeeper vendor's resource. The user picks the model in the accept flow. Like
+ * AGENT_SPAWNER_CONNECTION_ID, no vendor can have it: vendor ids have no hyphen.
+ */
+export const AI_MODEL_CONNECTION_ID = "ai-model";
+
 /** One of a workspace's agent spawners, as Overseer.listAgentSpawners() lists them. */
 export type AgentSpawnerInfo = {
   /** The spawner's id, which is its agent's: its runs name it as `AiChatMetadata.spawnerId`. */
@@ -6714,8 +6722,8 @@ export type AiChatMessageBody = {
   requestId: string;
 
   /**
-   * The gatekeeper vendor the agent is requesting (id + denormalized display name), or
-   * AGENT_SPAWNER_CONNECTION_ID for an agent spawner.
+   * The gatekeeper vendor the agent is requesting (id + denormalized display name),
+   * AGENT_SPAWNER_CONNECTION_ID for an agent spawner, or AI_MODEL_CONNECTION_ID for an AI model.
    */
   vendorId: string;
   vendorName: string;

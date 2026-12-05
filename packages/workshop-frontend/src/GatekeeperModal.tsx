@@ -14,6 +14,7 @@ import {
 import { RpcPromise, RpcStub } from 'capnweb'
 import {
   AGENT_SPAWNER_CONNECTION_ID,
+  AI_MODEL_CONNECTION_ID,
   AgentSpawnerConfig,
   AiChatAuthorInfo,
   GatekeeperClient,
@@ -68,7 +69,8 @@ export interface GatekeeperModalProps {
   spawnerEnvCandidates?: Omit<SpawnerEnvRow, 'enabled'>[]
   /**
    * Optional pre-seed: when the modal opens, auto-select the resource connection for this vendor,
-   * or the Agent form for AGENT_SPAWNER_CONNECTION_ID. Used by the agent's requestConnection
+   * the Agent form for AGENT_SPAWNER_CONNECTION_ID, or the AI Model form for
+   * AI_MODEL_CONNECTION_ID. Used by the agent's requestConnection
    * accept flow so the user lands on the right connection with minimal clicks.
    * `initialResourceTypeId` selects the type; old messages use an exact `initialResourceUrlPattern`.
    * Only messages without either reference infer a type from `initialResourceUrl` or the vendor's
@@ -87,7 +89,7 @@ export interface GatekeeperModalProps {
 }
 
 type ConnectionTypeId =
-  | 'ai-model'
+  | typeof AI_MODEL_CONNECTION_ID
   | typeof AGENT_SPAWNER_CONNECTION_ID
   | `resource:${string}:${string}`
 
@@ -138,7 +140,7 @@ type ConfiguratorFrameState = {
 function platformConnectionTypes(siteName: string): ConnectionType[] {
   return [
   {
-    id: 'ai-model',
+    id: AI_MODEL_CONNECTION_ID,
     groupKey: 'platform:ai-model',
     groupLabel: 'AI Model',
     title: 'AI Model',
@@ -321,7 +323,7 @@ export default function GatekeeperModal({
   // unresolved; only messages without either reference may infer a type from the URL or catalog.
   useEffect(() => {
     if (!open || !initialVendorId || selectedConnectionId !== null) return
-    // A platform connection type (the Agent form) has no vendor; its id stands in for one.
+    // A platform connection type (the Agent or AI Model form) has no vendor; its id stands in for one.
     const vendorConnections = allConnections.filter(c => (c.vendorId ?? c.id) === initialVendorId)
     if (vendorConnections.length === 0) return  // vendors may not be loaded yet
 
@@ -810,7 +812,7 @@ export default function GatekeeperModal({
 
   const canCreate = (() => {
     if (!selectedConnection) return false
-    if (selectedConnection.id === 'ai-model') return Boolean(selectedModelId)
+    if (selectedConnection.id === AI_MODEL_CONNECTION_ID) return Boolean(selectedModelId)
     if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
       return Boolean(spawnerDisplayName.trim()) && !spawnerEnvError
     }
@@ -831,7 +833,7 @@ export default function GatekeeperModal({
 
   const handleCreate = () => {
     if (!selectedConnection) return
-    if (selectedConnection.id === 'ai-model') {
+    if (selectedConnection.id === AI_MODEL_CONNECTION_ID) {
       handleCreateAiModel()
     } else if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
       handleCreateAgentSpawner()
@@ -926,7 +928,7 @@ export default function GatekeeperModal({
                   />
                 )}
 
-                {selectedConnection.id === 'ai-model' && (
+                {selectedConnection.id === AI_MODEL_CONNECTION_ID && (
                   <AiModelConnectionConfig
                     chatModels={availableModels}
                     decisionModels={decisionModels}
