@@ -8,6 +8,7 @@ import type {
   ObserverBindingNeed,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
+import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { parseItemPageId } from '@/aside/asideItems'
 
 /** What a workspace's metadata says of who may share it, as the viewer. */
@@ -186,6 +187,8 @@ export type ProtectedResource = {
   url?: string
   vendorId: string
   service: { name: string; logoUrl?: string; color?: string }
+  /** Shown in place of the service's name: what the admin connection asks of whoever is added. */
+  detail?: string
   needs: ObserverBindingNeed[]
 }
 
@@ -201,7 +204,8 @@ export const resourceIdentity = ({ vendorId, resourceUrl, resourceTitle }: Pick<
  * name, in the order its connections were made: those of its connections that need a sign-in, each
  * resource once however many of its connections read it. One whose service sets up an account by
  * itself (Skills, Scheduled Tasks) asks nothing of anyone, so it is left out, as is one not among
- * `vendors`. Undefined until the services are known.
+ * `vendors`. The admin connection asks no account but admits only deployment admins, so it is
+ * listed, saying so. Undefined until the services are known.
  *
  * With `every`, it is every one of them, for confirming access, where each connection has to be
  * answered: those whose service sets up an account by itself, and any of a service not known here,
@@ -212,6 +216,18 @@ export const protectedResources = (requirements: readonly ObserverBindingNeed[],
   const byId = new Map(vendors.map((vendor) => [vendor.id.toLowerCase(), vendor.description]))
   const resources = new Map<string, ProtectedResource>()
   for (const need of requirements) {
+    if (need.vendorId === ADMIN_CONNECTION_ID) {
+      const key = resourceIdentity(need)
+      resources.set(key, {
+        key,
+        title: need.resourceTitle,
+        vendorId: need.vendorId,
+        service: { name: 'Deployment admin' },
+        detail: 'Only deployment admins can be added',
+        needs: [...resources.get(key)?.needs ?? [], need],
+      })
+      continue
+    }
     const known = byId.get(need.vendorId.toLowerCase())
     if (!every && (!known || known.autoProvisionsAccount)) continue
     const vendor = known ?? { displayName: need.vendorId, logo: undefined, color: undefined }

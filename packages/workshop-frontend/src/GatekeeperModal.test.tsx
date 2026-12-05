@@ -512,23 +512,28 @@ describe('GatekeeperModal admin connection', () => {
       expect(offered()).toBe(shown)
     })
 
-  it('reads the deployment\'s switch again as it opens', async () => {
-    testState.isAdmin = true
-    testState.authenticatedApi = authenticatedApi({})
-    const refresh = vi.fn<() => void>()
-    container = document.createElement('div')
-    document.body.appendChild(container)
-    root = createRoot(container)
-    const modal = (open: boolean) => (
-      <ServerConfigRefreshContext.Provider value={refresh}>
-        <GatekeeperModal open={open} ownsWorkspace onClose={() => {}} onCreated={() => Promise.resolve()}
-          getOverseer={() => { throw new Error('not called') }} />
-      </ServerConfigRefreshContext.Provider>)
-    await act(async () => root!.render(modal(false)))
-    expect(refresh).not.toHaveBeenCalled()
-    await act(async () => root!.render(modal(true)))
-    expect(refresh).toHaveBeenCalledTimes(1)
-  })
+  it.each([
+    { isAdmin: true, ownsWorkspace: true, refreshes: 1 },
+    { isAdmin: true, ownsWorkspace: false, refreshes: 0 },
+    { isAdmin: false, ownsWorkspace: true, refreshes: 0 },
+  ])('reads the deployment\'s switch again as it opens, only when it could offer it: $isAdmin, $ownsWorkspace',
+    async ({ isAdmin, ownsWorkspace, refreshes }) => {
+      testState.isAdmin = isAdmin
+      testState.authenticatedApi = authenticatedApi({})
+      const refresh = vi.fn<() => void>()
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      root = createRoot(container)
+      const modal = (open: boolean) => (
+        <ServerConfigRefreshContext.Provider value={refresh}>
+          <GatekeeperModal open={open} ownsWorkspace={ownsWorkspace} onClose={() => {}}
+            onCreated={() => Promise.resolve()} getOverseer={() => { throw new Error('not called') }} />
+        </ServerConfigRefreshContext.Provider>)
+      await act(async () => root!.render(modal(false)))
+      expect(refresh).not.toHaveBeenCalled()
+      await act(async () => root!.render(modal(true)))
+      expect(refresh).toHaveBeenCalledTimes(refreshes)
+    })
 
   it('is left out while the deployment has the admin connection turned off', async () => {
     testState.isAdmin = true

@@ -329,12 +329,13 @@ export default function GatekeeperModal({
 
   const siteName = useSiteName()
   // Left out while the deployment has it turned off (ServerConfig.adminConnectionEnabled), which
-  // is read again as the picker opens, since an admin may have changed it since the page loaded.
+  // is read again as the picker opens for a user it could be offered to, since an admin may have
+  // changed it since the page loaded.
   const adminConnectionEnabled = useServerConfig()?.adminConnectionEnabled !== false
   const refreshServerConfig = useRefreshServerConfig()
   useEffect(() => {
-    if (open) refreshServerConfig()
-  }, [open, refreshServerConfig])
+    if (open && isAdmin && ownsWorkspace) refreshServerConfig()
+  }, [open, isAdmin, ownsWorkspace, refreshServerConfig])
   const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled
   const allConnections = useMemo(() => [
     ...platformConnectionTypes(siteName, offersAdmin),
