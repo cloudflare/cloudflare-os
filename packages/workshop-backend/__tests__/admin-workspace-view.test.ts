@@ -3354,6 +3354,9 @@ describe("a chat's pending files", () => {
     allowContent(ws);
     putGrant(ws);
     let view = await openForContent(ws);
+    // Each read folds its one file, reading no whole tree of the pin's base.
+    ws.impl.invalidateChatContent(DRAFT_CHAT_ID);
+    using wholeTrees = vi.spyOn(ws.impl.gitCache, "readCommitFiles");
     // A modified and an added path hold the chat's text, and a removed one nothing.
     expect(await view.readPendingFile(DRAFT_CHAT_ID, ws.gadgetId, "notes.txt"))
         .toStrictEqual({ kind: "text", text: "draft notes\n" });
@@ -3361,6 +3364,7 @@ describe("a chat's pending files", () => {
         .toStrictEqual({ kind: "text", text: "added\n" });
     expect(await view.readPendingFile(DRAFT_CHAT_ID, ws.gadgetId, "todo.txt"))
         .toStrictEqual({ kind: "absent" });
+    expect(wholeTrees).not.toHaveBeenCalled();
 
     // A gadget the chat created, not accepted yet.
     let created = ws.impl.createGadget("Sketch", "SKETCH", DRAFT_CHAT_ID);
