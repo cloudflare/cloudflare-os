@@ -71,12 +71,23 @@ Every write runs in the Durable Object's mutation queue. One that changes the do
 
 ## Document model and settings
 
-- Stored under `document:v2`: `{ revision, title, blocks: [{ id, html, version }], lastModified }`. Each top-level element in the editor is one block with a stable `data-block-id`; a whole list or table is one block.
+- Stored block by block (v3), so an edit writes only the blocks it changed: `doc:meta` holds `{ v: 3, revision, title, order: [blockId], lastModified, legacyHash }`, and `b:<id>` each block's `{ id, version, html }`. A document of over 1,000 blocks (or 32,000 characters of ids) keeps `orderChunks: n` instead of `order`, the ids split across `doc:order~0` … `doc:order~<n-1>`. A block whose HTML is over 40,000 characters (an embedded screenshot) keeps `html: ""` and `chunks: n`, its HTML split across `b:<id>~0` … `b:<id>~<n-1>`. (A `~` or `%` in an id is written `%7E` / `%25` in its keys, and a lone surrogate `%uXXXX`.) Each top-level element in the editor is one block with a stable `data-block-id`; a whole list or table is one block.
 - Clients send only changed blocks with the version they rest on; the server accepts non-conflicting changes and returns the authoritative block for stale ones, which the client merges word by word with its draft and resends. Two people changing different words of one paragraph both keep their changes; where both changed the same words, the later save's words win.
-- Each editor numbers its saves. Under `lastSaves` the server keeps the last applied save of the 20 most recent editors (`{ senderId, seq, versions: [[id, version]] }`) and tells a reconnecting editor its own, so a save whose reply was lost isn't merged in a second time.
+- Each editor numbers its saves. Under `doc:saves` the server keeps the last applied save of the 20 most recent editors (`{ senderId, seq, versions: [[id, version]] }`) and tells a reconnecting editor its own, so a save whose reply isn't received isn't merged in a second time. Over 32,000 characters of JSON (a paste of thousands of blocks), `doc:saves` holds `{ chunks: n }` and the JSON is split across `doc:saves~0` … `doc:saves~<n-1>`. The previous release kept them as an array under `lastSaves`; that key is read while its `document:v2` is the document loaded (and carried into `doc:saves`), and never written.
 - `title` exists in storage but isn't shown or edited (the gadget has its own title; the browser tab shows the first non-empty line).
 - Shared presentation settings, stored under `settings`: `{ font: "sans" | "serif" | "mono", wide: boolean, revision }` (`wide` widens the page from 700px to 980px; `revision` counts changes, so editors keep the newest when a reply and a broadcast cross). Read and write them with `getSettings()` / `setSettings({ font?, wide? })`. There is deliberately no per-run font or size; text styles come from the block type.
-- Documents from before blocks (a legacy `content` HTML key) are converted to blocks on first load.
+- Documents from before blocks (a legacy `content` HTML key) are converted to blocks on first load. One stored whole under `document:v2` (by the previous release of this blueprint) is stored block by block on its first save, and `document:v2` is kept, so that release still opens its document if this one is previewed and discarded. `legacyHash` is the SHA-256 of the `document:v2` the blocks came from: if that release saves to `document:v2` again, the next load finds the hash changed and opens `document:v2`, and the next save replaces the stale blocks. Opening a document never writes to storage, unless an earlier editor's blocks need rebuilding.
+
+## Focus (`<user-focus>`)
+
+The editor tells the Workshop where the user is, and the Workshop can send them back there. Anchors name blocks by the `id` that `listBlocks` / `getBlocks` / `updateBlock` / `setChecked` use, escaped where it must be (`%`, `.`, `#`, whitespace and invisible characters as `%XX`, a lone surrogate as `%uXXXX`; other text, accents and emoji included, as written); positions are 0-based, while labels count from 1:
+
+- `block/<id>` — a block: the caret's paragraph, heading or code block, a picked image's block, a selected block, or the heading being read while scrolling.
+- `block/<id>#r<row>c<col>` — a table cell (rows count the header row).
+- `block/<id>#item<n>` — a top-level item of a list or to-do list, as `setChecked({ id, item: n })` counts it.
+- `block/<start>..<end>` — a run of blocks: a selection across blocks, or several selected blocks.
+
+The label names the spot under its heading (`Plan › “Ship it”`, `Plan › Table › row 2, column 1`); the context is the selected text, or the spot's text (a to-do item with `[x] ` / `[ ] `; an image by its alt text and width, never its data). Navigating to an anchor only scrolls to and highlights the spot; a cell or item no longer there leads to its block, and a block no longer there leads nowhere.
 
 ## Export formats
 

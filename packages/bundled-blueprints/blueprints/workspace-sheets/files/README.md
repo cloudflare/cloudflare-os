@@ -67,6 +67,19 @@ There is no agent API for filters, pivot tables, row heights or deleting charts;
 - `nf`: `auto`, `text`, `number`, `integer`, `percent`, `scientific`, `currency` (`$`), `date` (`MM/DD/YYYY`), `time`, `datetime`. `d`: decimals, 0–10. `text` keeps what a person types into the cell as text; through the API, write `'00123` to keep a number-like value as text.
 - `fs`: font size in px, 6–96 (13 is the default).
 
+## Focus (`<user-focus>`)
+
+When the user has picked something in the grid, the chat's `<user-focus>` names it. `label` reads `Sheet › B7` (a range `Sheet › A1:C9`, a multi-range selection `Sheet › A1:C9 (+2 more)`); `context` holds the cell's value (a formula with what it shows: `=SUM(B2:B9) → 1,200`), the cells of the range (for a multi-range selection, of its first range) as tab-separated rows, or a chart's type, range and titles. A range too big to read whole (a whole column), or one with rows a filter hides, lists instead each value shown with where it is (`A2: 10` then `A4: 30`), leaving hidden rows out; a big one is read through its filled cells, and the context is cut to about 2,000 characters. A one-sheet workbook nobody has touched yet has no focus; with several sheets, the sheet on screen is the focus until a cell is picked.
+
+`anchor` names rows and columns by line id (see Data model), so it stays on the same cells however lines are inserted, deleted or moved:
+
+- `<sheetId>`: the sheet.
+- `<sheetId>!r<rowId>c<colId>`: a cell.
+- `<sheetId>!r<r1>c<c1>:r<r2>c<c2>`: a range by its corners; further ranges of a multi-range selection follow after `,`, first range first and as many as fit in the anchor's 256 characters (only those are restored by going back to it).
+- `<sheetId>#chart:<chartId>`: a chart (its `id` in `listSheets()`), with `%`, white space, controls and invisible formatting in the id written as `%XX` UTF-8 bytes and a lone surrogate as `%uXXXX`, so it survives a link. Ids the server makes (`chart_…`) appear as they are. When escaping makes the anchor longer than 256 characters, the anchor is just `<sheetId>`.
+
+`<sheetId>` can be passed as `sheet` to `readRange`, `setCell`, `setRange`, `formatRange` and `clearRange`. For a cell or a single range, take the A1 reference from the end of `label`; a multi-range selection's `label` shows only its first range, followed by `(+N more)`, and its other ranges are in `anchor` (by line id, as many as fit). Going back to an anchor only selects what it names (A1 such as `<sheetId>!B7:D9` works too), changes nothing while the user is editing a cell or typing in a field, and fails once the sheet, line or chart is gone.
+
 ## Formulas
 
 The engine (`lib/formula.ts`) has 100+ functions across math, statistics, logic, text, lookup, date/time and information, and aims for Excel's results, so an exported workbook usually recalculates to the values the grid shows. Edge cases can still differ, notably approximate lookups over unsorted data, which Excel answers by binary search. What matters when writing formulas:
@@ -111,5 +124,5 @@ Excel and CSV are computed on the server with the grid's own formula engine, so 
 The gadget is `client.js` (the grid) and `server.js` (the Durable Object and exports). Both are self-contained bundles: each inlined module starts with a `// lib/<name>.ts` comment.
 
 - `server.js` — the `Gadget` Durable Object: storage (`CellWriter`, 32-row blocks), the client RPC (`subscribe`, `openDocument`, `getCellsPage`, `getSheetSlices`, `applyOperation`, `stageCells`, presence), the cell API above, input sanitizers, and `ExportHandler`; inlined are `lib/formula.ts`, `lib/export-data.ts` (paged export reader, `ExportEvaluator`, pivot rebuilds), `lib/pivot.ts` (pivot tables, as the grid builds them), `lib/xlsx.ts` (Excel writer), `lib/charts.ts` (chart placement, value axis), a streaming ZIP writer, and the `sync` library's mutation queue and subscriber registry.
-- `client.js` — the whole UI, with the element builder from the shared `ui` library and the save loop, presence reporter and subscriber from `sync` inlined. Numbered sections indexed at the top of the file: helpers, styles, formula engine, model, chrome, menus, save queue and undo, rendering (pivots, charts, filters, the windowed grid, print), editing/keyboard/clipboard/find, live-edit animation, collaboration.
+- `client.js` — the whole UI, started by its default export's `main(gadget, host)`, with the element builder and focus reporter from the shared `ui` library, the save loop, presence reporter and subscriber from `sync`, and `lib/focus.ts` (the focus anchors above) inlined. Numbered sections indexed at the top of the file: helpers, styles, formula engine, model, chrome, menus, save queue and undo, rendering (pivots, charts, filters, the windowed grid, print), editing/keyboard/clipboard/find, live-edit animation, collaboration, focus.
 - The formula engine (`lib/formula.ts`: `makeEngine`, `FUNCTIONS`, `FUNCTION_HELP`, `displayValue`) is inlined into **both** files, so the grid and the exports compute alike; a change to it must be made in both.

@@ -67,7 +67,9 @@ test runs against a stub of `cloudflare:workers` that the package's vitest confi
 
 - [`ui`](ui/README.md) -- DOM helpers for document-style gadgets: the `el` builder, SVG icons and
   toolbar controls, the in-page prompt, the save-status dot, relative time, and image reading and
-  downscaling. Client-only.
+  downscaling; and focus reporting for a `main(gadget, host)` UI, which tells the `GadgetHost`
+  where the user is, deduplicated and debounced, with label helpers bounded to its limits.
+  Client-only.
 - [`sync`](sync/README.md) -- collaboration plumbing: on the server a mutation queue, a subscriber
   registry with presence seeding and broadcast, and versioned upserts; on the client a save scheduler
   with retry backoff, a presence roster and a subscribe helper. The Docs, Sheets and Slides

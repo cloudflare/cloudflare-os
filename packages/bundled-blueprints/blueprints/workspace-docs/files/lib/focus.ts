@@ -1,0 +1,254 @@
+// Where the user is in the document, as the Workshop's focus chip shows it and an agent reads it:
+// the anchors that name a spot, and the label and context that describe it. Pure DOM reading over
+// the editor element -- nothing here changes the page or the document.
+//
+//   block/<id>                 a top-level block (`<id>` is its data-block-id, as the block API names it)
+//   block/<id>#r<row>c<col>    a cell of a table block, 0-based
+//   block/<id>#item<n>         a top-level item of a list block, 0-based as setChecked counts them
+//   block/<start>..<end>       the blocks from <start> through <end>
+//
+// An id is escaped as the shared escapeAnchorId writes it (`%`, `.`, `#`, whitespace and invisible
+// characters as %XX, a lone surrogate as %uXXXX, the rest as it is), so any id the server accepts
+// leads back to its block, at about its own length. A run, cell or item whose anchor would be too
+// long for the host is named by its block.
+import { MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, escapeAnchorId, fitLabel, joinLabel, quote, unescapeAnchorId, type FocusSpot } from "@gadgets/bundled-blueprints/libraries/ui/client";
+
+/** A parsed anchor: the block, and the end of a run, a cell (row, column) or a list item in it. */
+export interface Anchor {
+  block: string;
+  end?: string;
+  cell?: [row: number, col: number];
+  item?: number;
+}
+
+/** A spot on the page: a top-level block, and the last block of a run, or a cell or item in it. */
+export interface Target {
+  block: HTMLElement;
+  end?: HTMLElement;
+  cell?: HTMLTableCellElement;
+  item?: HTMLLIElement;
+}
+
+const ANCHOR = /^block\/([^#\s.]+)(?:\.\.([^#\s.]+)|#r(\d+)c(\d+)|#item(\d+))?$/;
+// An id as an anchor writes it, or null for an empty one.
+const encodeId = (id: string) => escapeAnchorId(id, ".#") || null;
+// The id an escaped one stands for, or "" for a malformed escape.
+const decodeId = (raw: string) => unescapeAnchorId(raw) ?? "";
+
+/** `anchor` as it names a spot, or null when it is not one this gadget wrote. Says nothing of whether the spot still exists. */
+export function parseAnchor(anchor: string): Anchor | null {
+  const m = ANCHOR.exec(anchor);
+  if (!m) return null;
+  const [, rawBlock, rawEnd, row, col, item] = m;
+  const block = decodeId(rawBlock!), end = rawEnd && decodeId(rawEnd);
+  if (!block || end === "") return null;
+  if (end) return { block, end };
+  if (row) return { block, cell: [Number(row), Number(col)] };
+  if (item) return { block, item: Number(item) };
+  return { block };
+}
+
+const idOf = (node: Element) => node.getAttribute("data-block-id") ?? "";
+const isHeading = (node: Element) => /^H[1-3]$/.test(node.tagName);
+const itemsOf = (list: Element) => Array.from(list.children).filter((n): n is HTMLLIElement => n.tagName === "LI");
+// The anchor of `block`: of the run from it through `end`, or with `suffix` (a cell or an item),
+// when that fits the host's limit, else of the block alone; null when its id can't be written.
+function anchorOf(block: Element, end?: Element, suffix = ""): string | null {
+  const id = encodeId(idOf(block));
+  if (!id) return null;
+  const base = `block/${id}`, last = end && encodeId(idOf(end));
+  const full = base + (last ? `..${last}` : suffix);
+  return full.length <= MAX_FOCUS_ANCHOR_LENGTH ? full : base;
+}
+// A heading's text as a label: one line.
+const headingLabel = (heading: Element) => textOf(heading).replace(/\s+/g, " ").trim();
+
+/**
+ * The spot `anchor` names on the page, or null when its block -- or, for a run, its last block -- is
+ * gone. A cell or item that is gone leaves the block it was in. Blocks are matched by attribute
+ * value, never through a selector built from the anchor.
+ */
+export function resolveAnchor(editor: Element, { block: id, end: endId, cell, item }: Anchor): Target | null {
+  const byId = (wanted: string) => Array.from(editor.children).find((n): n is HTMLElement => idOf(n) === wanted) ?? null;
+  const block = byId(id);
+  if (!block) return null;
+  if (endId !== undefined) {
+    const end = byId(endId);
+    if (!end) return null;
+    // A run named end first is the same run.
+    return block.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_PRECEDING ? { block: end, end: block } : { block, end };
+  }
+  if (cell && block.tagName === "TABLE") {
+    const found = (block as HTMLTableElement).rows[cell[0]]?.cells[cell[1]];
+    if (found) return { block, cell: found };
+  }
+  if (item !== undefined && /^(UL|OL)$/.test(block.tagName)) {
+    const found = itemsOf(block)[item];
+    if (found) return { block, item: found };
+  }
+  return { block };
+}
+
+// Elements whose text is a line (or lines) of its own, and the cells of a row.
+const LINE = /^(P|H[1-6]|LI|TR|PRE|BLOCKQUOTE|DIV|UL|OL|TABLE|THEAD|TBODY|HR|FIGURE)$/;
+
+/**
+ * The text `node` shows, as plain lines: a `<br>` and the end of a line or block break the line,
+ * cells of a row are tab-separated, and the editor's zero-width spaces are dropped.
+ */
+export function textOf(node: Node): string {
+  let out = "";
+  const walk = (n: Node) => {
+    if (n.nodeType === Node.TEXT_NODE) { out += (n as Text).data; return; }
+    if (n.nodeType !== Node.ELEMENT_NODE && n.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
+    const tag = (n as Element).tagName ?? "";
+    if (tag === "BR") { out += "\n"; return; }
+    for (const child of n.childNodes) walk(child);
+    if (n !== node && (tag === "TD" || tag === "TH") && (n as Element).nextElementSibling) out += "\t";
+    else if (LINE.test(tag) && !out.endsWith("\n")) out += "\n";
+  };
+  walk(node);
+  return out.replace(/\u200B/g, "").replace(/\n+$/, "");
+}
+
+/** The last non-empty H1–H3 before `block`, which the block falls under: its text, or "". */
+export function headingBefore(block: Element): string {
+  for (let n = block.previousElementSibling; n; n = n.previousElementSibling) {
+    if (!isHeading(n)) continue;
+    const text = headingLabel(n);
+    if (text) return text;
+  }
+  return "";
+}
+
+/** What kind of block `block` is, in words: "Paragraph", "To-do list", "Table"… */
+export function kindLabel(block: Element): string {
+  switch (block.tagName) {
+    case "H1": case "H2": case "H3": return "Heading";
+    case "UL": return block.classList.contains("checklist") ? "To-do list" : "Bulleted list";
+    case "OL": return "Numbered list";
+    case "BLOCKQUOTE": return "Quote";
+    case "PRE": return "Code block";
+    case "HR": return "Divider";
+    case "TABLE": return "Table";
+    case "P": return block.querySelector("img") && !textOf(block).trim() ? "Image" : "Paragraph";
+    default: return "Block";
+  }
+}
+
+// The text of the blocks `from` through `to`, a line apart, read no further than a context can hold.
+function runText(from: Element, to: Element): { text: string; count: number } {
+  let text = "", count = 0;
+  for (let n: Element | null = from; n; n = n.nextElementSibling) {
+    count++;
+    if (text.length < MAX_FOCUS_CONTEXT_LENGTH) text += (text ? "\n" : "") + textOf(n);
+    if (n === to) break;
+  }
+  return { text, count };
+}
+
+/**
+ * `target` as a focus spot. `selected` is the text the user selected there, which is then what the
+ * context holds and the label quotes; with none, the context is what the spot holds.
+ */
+export function describeTarget({ block, end, cell, item }: Target, selected = ""): FocusSpot | null {
+  const anchor = anchorOf(block);
+  if (!anchor) return null;
+  const heading = isHeading(block) ? "" : headingBefore(block);
+  if (end && end !== block) {
+    const run = runText(block, end);
+    return { anchor: anchorOf(block, end)!, label: joinLabel(heading, quote(selected) || `${run.count} blocks`), context: selected || run.text };
+  }
+  if (cell) {
+    const row = (cell.parentElement as HTMLTableRowElement).rowIndex, col = cell.cellIndex;
+    return { anchor: anchorOf(block, undefined, `#r${row}c${col}`)!, label: joinLabel(heading, `Table › row ${row + 1}, column ${col + 1}`), context: selected || textOf(cell) };
+  }
+  if (item) {
+    const index = itemsOf(block).indexOf(item), text = textOf(item);
+    const todo = block.classList.contains("checklist");
+    const mark = todo ? (item.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
+    return {
+      anchor: anchorOf(block, undefined, `#item${index}`)!,
+      label: joinLabel(heading, quote(selected || text) || `${todo ? "To-do" : "List item"} ${index + 1}`),
+      context: selected || mark + text,
+    };
+  }
+  const text = textOf(block);
+  if (isHeading(block)) return { anchor, label: fitLabel(headingLabel(block)) || "Heading", context: selected || text };
+  return { anchor, label: joinLabel(heading, quote(selected || text) || kindLabel(block)), context: selected || text };
+}
+
+/** The top-level block of the editor holding `node`, if any. */
+export function topBlock(editor: Element, node: Node | null): HTMLElement | null {
+  let n: Node | null = node;
+  while (n && n.parentNode !== editor) n = n.parentNode;
+  return n?.nodeType === Node.ELEMENT_NODE ? n as HTMLElement : null;
+}
+
+/** The cell or list item of `block` that holds `node`, or the block itself. */
+export function targetAt(block: HTMLElement, node: Node): Target {
+  for (let n = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement; n && n !== block; n = n.parentElement) {
+    if ((n.tagName === "TD" || n.tagName === "TH") && n.closest("table") === block) return { block, cell: n as HTMLTableCellElement };
+    if (n.tagName === "LI" && n.parentElement === block) return { block, item: n as HTMLLIElement };
+  }
+  return { block };
+}
+
+/**
+ * A caret or selection in the editor as a focus spot: the cell, item or block it is in, or the run
+ * of blocks it spans. A selection across cells of one table, or items of one list, is the block's.
+ */
+export function describeRange(editor: Element, range: Range): FocusSpot | null {
+  const start = range.startContainer === editor ? editor.children[range.startOffset] ?? editor.lastElementChild : topBlock(editor, range.startContainer);
+  if (!(start instanceof HTMLElement)) return null;
+  const from = targetAt(start, range.startContainer);
+  if (range.collapsed) return describeTarget(from);
+  const selected = textOf(range.cloneContents());
+  const end = range.endContainer === editor ? editor.children[range.endOffset - 1] : topBlock(editor, range.endContainer);
+  if (end instanceof HTMLElement && end !== start) return describeTarget({ block: start, end }, selected);
+  const to = targetAt(start, range.endContainer);
+  return describeTarget(from.cell === to.cell && from.item === to.item ? from : { block: start }, selected);
+}
+
+/** A selected image as a focus spot: its block, named by its alt text, described without its data. */
+export function describeImage(editor: Element, image: HTMLElement): FocusSpot | null {
+  const block = topBlock(editor, image), anchor = block && anchorOf(block);
+  if (!anchor) return null;
+  const alt = (image.getAttribute("alt") ?? "").replace(/\u200B/g, "").trim();
+  const width = image.style.width || image.getAttribute("width");
+  return {
+    anchor,
+    label: joinLabel(headingBefore(block!), alt ? `Image: ${quote(alt)}` : "Image"),
+    context: `Image${alt ? `: ${alt}` : ""}${width ? ` (${/^\d+$/.test(width) ? width + "px" : width} wide)` : ""}`,
+  };
+}
+
+/**
+ * Selected blocks as a focus spot. `units` are what block handles pick up (top-level blocks, or
+ * items of a top-level list); `text` is their plain text as a copy would give it.
+ */
+export function describeUnits(editor: Element, units: Element[], text: string): FocusSpot | null {
+  const first = units[0], last = units[units.length - 1];
+  const block = first && topBlock(editor, first), end = last && topBlock(editor, last);
+  if (!block || !end) return null;
+  if (units.length === 1) {
+    const spot = describeTarget(first === block ? { block } : { block, item: first as HTMLLIElement });
+    return spot && { ...spot, context: text };
+  }
+  const anchor = anchorOf(block, block === end ? undefined : end);
+  return anchor ? { anchor, label: joinLabel(headingBefore(block), `${units.length} ${block === end ? "items" : "blocks"}`), context: text } : null;
+}
+
+/**
+ * The heading the reader is under: the last non-empty H1–H3 whose top is at or above `line` (any,
+ * when scrolled to the bottom), named by its text. Null above the first heading.
+ */
+export function headingInView(editor: Element, line: number, atBottom: boolean): FocusSpot | null {
+  let found: Element | null = null;
+  for (const n of editor.children) {
+    if (!isHeading(n) || !anchorOf(n) || !headingLabel(n)) continue;
+    if (!atBottom && n.getBoundingClientRect().top > line) break;
+    found = n;
+  }
+  return found && { anchor: anchorOf(found)!, label: fitLabel(headingLabel(found)) };
+}

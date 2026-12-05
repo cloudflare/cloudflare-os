@@ -8,11 +8,12 @@
 //   3. Formula engine            9. Editing, keyboard, clipboard, find
 //   4. Model & accessors        10. Live edits (agent API)
 //   5. Chrome                   11. Collaboration (sync, connect)
-//   6. Menus, palette, shortcuts sheet
+//   6. Menus, palette, shortcuts sheet  12. Focus (where the user is) and main()
 // See README.md for architecture and for how agents should edit a sheet. The element builder and
 // the save, presence and subscriber plumbing come from the shared gadget libraries (`ui`, `sync`).
 // ─────────────────────────────────────────────────────────────────────────────
-import { type ElChild, el } from "@gadgets/bundled-blueprints/libraries/ui/client";
+import { RpcTarget } from "capnweb";
+import { type ElChild, type GadgetHost, type FocusSpot, createFocusReporter, el } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { PresenceReporter, type SaveOutcome, SaveScheduler, collaboratorFor, createSubscriber } from "@gadgets/bundled-blueprints/libraries/sync/client";
 import {
   type Ast,
@@ -76,16 +77,18 @@ import type {
 } from "./lib/protocol.ts";
 import { type Axis, type LineOp, SheetOrder, type StoredOrder, newLineIds, parseCellKey } from "./lib/lines.ts";
 import { type RefContext, hasStoredRefs, render, storeSheet, storedSheets, toStored, viewSheet } from "./lib/refs.ts";
+import { type Area, type FocusTarget, type PlacedTarget, type RC, cellsFocus, chartFocus, holdSelection, parseAnchor, placeSelection, resolveTarget } from "./lib/focus.ts";
 
-// The bindings the Workshop's iframe bootstrap defines before this module runs: the RPC stub to
-// this gadget's Durable Object, and Cap'n Web's RpcTarget for the callbacks it is handed.
-declare const gadget: GadgetStub;
-declare const RpcTarget: { new (): object };
 declare global {
-  // Set by the export renderer before this module loads, to the browser-mode format being made.
+  // Set by the export renderer before main() runs, to the browser-mode format being made.
   var gadgetExportFormatId: string | undefined;
 }
-
+// The RPC stub to this gadget's Durable Object, and whether this page is a browser-mode export
+// (read once, read-only, nothing animated): both set by main() before anything runs. Importing
+// the module builds its elements, detached, and touches nothing else: mountPage() puts them on
+// the page and wires them to the window.
+let gadget!: GadgetStub;
+let isExport = false;
 
 /* ═════════════════════════ 1. Helpers & platform ═════════════════════════ */
 
@@ -97,7 +100,6 @@ function svg(paths: string, size = 18): string {
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const isExport = ["html", "pdf"].includes(globalThis.gadgetExportFormatId ?? "");
 const clientId = Math.random().toString(36).slice(2);
 
 // Shortcut labels in each platform's own vocabulary and modifier order.
@@ -116,7 +118,6 @@ function keysEl(keys: string[], className: string): HTMLSpanElement {
   });
   return box;
 }
-document.documentElement.classList.toggle("mac", isMac);
 
 /* ══════════════════════════════ 2. Styles ════════════════════════════════ */
 
@@ -746,7 +747,6 @@ html.document-export .print-grid th.colhead, html.document-export .print-grid th
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 `;
-document.head.appendChild(el("style", { text: STYLES }));
 
 const ICONS = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H12"/>',
@@ -848,18 +848,21 @@ function rebuildEngine(changes?: CellChange[]) {
     && engine.invalidate(edited.length ? changes.concat(edited) : changes);
   if (!incremental) { engine = makeEngine(model); engine.namesKey = names; }
   findModelChanged();
+  focusReporter.schedule(); // what a cell in focus shows may have changed
 }
 // Sheet names (and which sheets exist) decide what a reference means; when they change, every
 // result is worked out again.
 function sheetNamesKey() { return model.sheetOrder.map((id) => id + "\u0000" + (model.sheets[id]?.name || "")).join("\u0001"); }
 
 // Selection: anchor + focus (row/col). The visible rectangle is selRange().
-/** A zero-based cell position. */
-interface RC { r: number; c: number }
-/** A zero-based, inclusive rectangle of cells (r1 <= r2, c1 <= c2). */
-interface Area { r1: number; c1: number; r2: number; c2: number }
+// Positions (RC, Area) are defined in lib/focus.ts, which names them by line ids too.
 let anchor: RC = { r: 0, c: 0 };
 let extraRanges: Area[] = [];
+// Whether the user has picked cells on the sheet on screen: a click, a key, an edit, a link back
+// to them. Until then the focus is the sheet (or the workbook), not the A1 every sheet opens on.
+let cellPicked = false;
+// Tells the Workshop where the user is (focusSpot); main() hands it the page's host.
+let focusReporter = createFocusReporter(undefined, focusSpot);
 function selRange(): Area {
   return { r1: Math.min(anchor.r, focus.r), c1: Math.min(anchor.c, focus.c), r2: Math.max(anchor.r, focus.r), c2: Math.max(anchor.c, focus.c) };
 }
@@ -1083,6 +1086,8 @@ function relayout(change: () => void, renumbered: ReadonlySet<string> = new Set(
   const sheetsBefore = new Map(Object.entries(model.sheets));
   const storedBefore = new Map([...sheetsBefore].map(([id, sheet]) => [id, storeSheet(sheet, (sid) => before.orders.get(sid))]));
   const editAt = editingAnchor();
+  // The selection by line ids, so it stays on its cells (and the focus on its anchor) wherever they go.
+  const heldSheet = activeSheetId, held = holdSelection(before.orders.get(activeSheetId), anchor, focus, extraRanges);
   change();
   computeOrders();
   const after = book();
@@ -1132,9 +1137,11 @@ function relayout(change: () => void, renumbered: ReadonlySet<string> = new Set(
   }
   const dropped = dropDeadEdits();
   followEditing(editAt, after);
-  // A selection past a sheet that shrank comes back inside it.
+  // The selection follows its cells; one past a sheet that shrank comes back inside it.
   const sheet = curSheet();
   if (sheet) {
+    const order = after.orders.get(activeSheetId);
+    if (held && order && heldSheet === activeSheetId && !renumbered.has(activeSheetId)) ({ anchor, focus, extra: extraRanges } = placeSelection(order, held));
     const fit = (rc: RC): RC => ({ r: Math.min(rc.r, Math.max(0, sheet.rows - 1)), c: Math.min(rc.c, Math.max(0, sheet.cols - 1)) });
     anchor = fit(anchor); focus = fit(focus);
     extraRanges = extraRanges.filter((range) => range.r1 < sheet.rows && range.c1 < sheet.cols).map((range) => ({ ...range, r2: Math.min(range.r2, sheet.rows - 1), c2: Math.min(range.c2, sheet.cols - 1) }));
@@ -1309,7 +1316,6 @@ function updateToolFades() {
   tools.classList.toggle("fade-r", max > 2 && tools.scrollLeft < max - 2);
 }
 tools.addEventListener("scroll", updateToolFades, { passive: true });
-window.addEventListener("resize", updateToolFades);
 
 // ── Formula bar ────────────────────────────────────────────────────────────
 const nameBox = el("input", { class: "namebox", value: "A1", spellcheck: "false", "aria-label": "Cell reference" });
@@ -1360,7 +1366,6 @@ const printWorkbook = el("div", { id: "printWorkbook", "data-print-root": "workb
 const formulaAssist = el("div", { class: "formula-assist", role: "listbox", "aria-label": "Formula suggestions" });
 const toastLabel = el("span");
 const toastEl = el("div", { class: "toast", role: "status", "aria-live": "polite" }, [el("span", { class: "t-dot" }), toastLabel]);
-document.body.append(app, printWorkbook, formulaAssist, toastEl);
 
 // The bar's hairline and the headers' lift appear only once the grid scrolls.
 gridScroll.addEventListener("scroll", () => {
@@ -1477,12 +1482,12 @@ function toggleMenu(owner: HTMLElement, build: (owner: HTMLElement) => void) {
   if (openPop?.owner === owner) return closePop();
   build(owner);
 }
-document.addEventListener("mousedown", (e) => {
+function closePopOnOutsidePress(e: MouseEvent) {
   if (!openPop) return;
   if (openPop.pop.contains(e.target as Node) || openPop.owner?.contains(e.target as Node)) return;
   closePop();
-}, true);
-document.addEventListener("keydown", (e) => {
+}
+function closePopOnEscape(e: KeyboardEvent) {
   if (e.key === "Escape" && openPop) {
     e.preventDefault();
     e.stopPropagation();
@@ -1492,11 +1497,11 @@ document.addEventListener("keydown", (e) => {
     if (fromFind) findInput.focus({ preventScroll: true });
     else if (!editing) armEditorCapture(true);
   }
-}, true);
+}
 // A menu works from the keyboard: the arrows, from the button that opened it or inside it, move
 // through its rows, and Enter or Space picks one. In a dialog with rows (a filter's sort rows),
 // they work once a row has focus.
-document.addEventListener("keydown", (e) => {
+function menuKeys(e: KeyboardEvent) {
   if (!openPop) return;
   const { pop, owner } = openPop;
   const inPop = pop.contains(document.activeElement);
@@ -1513,8 +1518,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "Tab" && inPop && openPop.kind === "menu") { closePop(); owner?.focus(); }
   else return;
   e.preventDefault();
-});
-window.addEventListener("resize", () => closePop(true));
+}
 
 // Row anatomy: [icon] [label ……… shortcut | example] [check slot]. Menus that
 // can show a check reserve the slot on every row, so the right column stays put.
@@ -1681,7 +1685,7 @@ function openShortcuts() {
 }
 
 // App-wide shortcuts. Grid-only ones (arrows, B/I/U, undo…) live in handleGridKeydown.
-document.addEventListener("keydown", (e) => {
+function appShortcuts(e: KeyboardEvent) {
   const mod = isMac ? e.metaKey : e.ctrlKey;
   if (document.querySelector(".sheet-overlay")) return;
   if (mod && !e.altKey && e.code === "KeyS") { e.preventDefault(); saveNow(); return; }
@@ -1694,7 +1698,7 @@ document.addEventListener("keydown", (e) => {
   if (mod && !e.altKey && !e.shiftKey && e.key === "\\") { e.preventDefault(); e.stopPropagation(); clearFormatting(); }
   else if (mod && e.shiftKey && !e.altKey && e.code === "KeyX") { e.preventDefault(); e.stopPropagation(); toggleFmt("s"); }
   else if (e.altKey && !mod && !e.shiftKey && (e.key === "=" || e.code === "Equal")) { e.preventDefault(); e.stopPropagation(); autoSum(); }
-}, true);
+}
 // Menus that belong to a place in the grid would drift away from it, so they close on scroll.
 gridScroll.addEventListener("scroll", () => { if (openPop && !openPop.pop.contains(document.activeElement)) closePop(true); }, { passive: true });
 tabbar.addEventListener("scroll", () => closePop(true), { passive: true });
@@ -1847,7 +1851,7 @@ const hasUnsavedEdits = () => !!(outgoing || pendingCellOps.size || pendingStruc
 // sent; the hold's end schedules the save.
 const saves = new SaveScheduler({
   debounceMs: 180,
-  readOnly: isExport,
+  get readOnly() { return isExport; },
   isDirty: hasUnsavedEdits,
   async save(): Promise<SaveOutcome> {
     if (!ready || !hasUnsavedEdits()) return ready ? "saved" : "pending";
@@ -2255,9 +2259,6 @@ async function sendPendingOperation(): Promise<"saved" | "retry" | "conflict"> {
   if (relaid || conflicts.length || adoptedRemote || gone || sorted) renderGrid();
   return conflicts.length ? "conflict" : "saved";
 }
-// Leaving or hiding the page saves immediately rather than after the debounce.
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && ready && hasUnsavedEdits()) saves.flush(); });
-window.addEventListener("pagehide", () => { if (ready && hasUnsavedEdits()) saves.flush(); });
 
 // ===========================================================================
 // Undo / redo (local history of inverse cell/structure snapshots)
@@ -3035,7 +3036,7 @@ function chartCheckbox(label: string, key: "firstRowHeaders" | "firstColLabels" 
 }
 function deleteChart(chartId: string) {
   curSheet().charts = sheetCharts().filter((item) => item.id !== chartId);
-  if (selectedChartId === chartId) selectedChartId = null;
+  if (selectedChartId === chartId) deselectChart();
   queueStructure(); renderCharts();
 }
 // Chart settings: a pop beside the chart (below its title bar, or above when there's no room).
@@ -3044,8 +3045,7 @@ function openChartMenu(chartId: string) {
   const chart = sheetCharts().find((item) => item.id === chartId); if (!chart) return;
   const card = chartLayer.querySelector<HTMLElement>(`.chart-card[data-chart-id="${CSS.escape(chartId)}"]`);
   if (!card) return;
-  selectedChartId = chartId;
-  chartLayer.querySelectorAll(".chart-card").forEach((node) => node.classList.toggle("selected", node === card));
+  selectChart(chart);
   const copy = el("button", { type: "button" }, "Copy SVG");
   copy.addEventListener("click", () => copyChartImage(chart));
   attachTip(copy, "Copies a picture of the chart for Slides, PowerPoint or Keynote");
@@ -3071,7 +3071,7 @@ function openChartMenu(chartId: string) {
   const owner = card.querySelector<HTMLElement>(".chart-card-menu");
   showPop(content, owner ? owner.getBoundingClientRect() : rect, {
     owner, kind: "dialog", className: "settings-pop", align: owner ? "end" : "start",
-    onClose: () => { if (selectedChartId === chartId) { selectedChartId = null; chartLayer.querySelectorAll(".chart-card.selected").forEach((node) => node.classList.remove("selected")); } },
+    onClose: () => { if (selectedChartId === chartId) deselectChart(); },
   });
   openPop!.chartId = chartId; // showPop has just opened it
 }
@@ -3232,10 +3232,18 @@ function renderChartSvg(chart: Chart, data: ChartData): SVGSVGElement {
   if (chart.type === "stackedBar") return renderStackedBarChartSvg(chart, data);
   return renderLineChartSvg(chart, data);
 }
-function selectChart(chart: Chart, card: HTMLElement | null = null) {
+function selectChart(chart: Chart) {
   selectedChartId = chart.id;
-  chartLayer.querySelectorAll(".chart-card.selected").forEach((element) => element.classList.remove("selected"));
-  if (card) card.classList.add("selected");
+  markSelectedChart();
+  focusReporter.schedule();
+}
+function deselectChart() {
+  selectedChartId = null;
+  markSelectedChart();
+  focusReporter.schedule();
+}
+function markSelectedChart() {
+  chartLayer.querySelectorAll<HTMLElement>(".chart-card").forEach((card) => card.classList.toggle("selected", card.dataset.chartId === selectedChartId));
 }
 // Dragging the title bar moves the chart; a click without movement opens its settings. The card
 // is redrawn whenever someone else edits the sheet, so the drag's position is kept here.
@@ -3245,8 +3253,8 @@ function startChartDrag(chart: Chart, card: HTMLElement, event: PointerEvent) {
   event.preventDefault(); event.stopPropagation();
   const wasOpen = openPop?.pop.classList.contains("settings-pop") && selectedChartId === chart.id;
   if (openPop) closePop(true);
-  selectChart(chart, card);
-  const startClientX = event.clientX, startClientY = event.clientY;
+  selectChart(chart);
+  const startClientX = event.clientX, startClientY = event.clientY, pointer = event.pointerId;
   const startX = chart.x ?? 96, startY = chart.y ?? 44;
   const drag = chartDrag = { id: chart.id, x: startX, y: startY };
   const move = (moveEvent: PointerEvent) => {
@@ -3256,14 +3264,24 @@ function startChartDrag(chart: Chart, card: HTMLElement, event: PointerEvent) {
     const shown = chartLayer.querySelector<HTMLElement>(`.chart-card[data-chart-id="${CSS.escape(chart.id)}"]`) ?? card;
     shown.style.left = drag.x + "px"; shown.style.top = drag.y + "px";
   };
-  const up = () => {
+  // Ends however the pointer goes: released (a click without movement opens the settings), or
+  // lost to the page around the frame, where its release is never seen here.
+  const up = (ev: Event) => {
     window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
-    if (chartDrag === drag) chartDrag = null;
+    window.removeEventListener("blur", up); chartLayer.removeEventListener("lostpointercapture", onLost);
+    if (chartLayer.hasPointerCapture?.(pointer)) chartLayer.releasePointerCapture(pointer);
+    if (chartDrag !== drag) return;
+    chartDrag = null;
     const current = sheetCharts().find((c) => c.id === chart.id);
     if (drag.x !== startX || drag.y !== startY) { if (current) { current.x = drag.x; current.y = drag.y; queueStructure(); } renderCharts(); }
-    else if (!wasOpen) openChartMenu(chart.id);
+    else if (!wasOpen && ev.type === "pointerup") openChartMenu(chart.id);
   };
+  // On the layer, which outlives the card: a redraw replaces the card mid-drag. Only the layer's
+  // own capture of this pointer counts: taking it can make a card it holds lose an implicit one.
+  const onLost = (ev: PointerEvent) => { if (ev.target === chartLayer && ev.pointerId === pointer) up(ev); };
+  chartLayer.setPointerCapture?.(pointer);
   window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+  window.addEventListener("blur", up); chartLayer.addEventListener("lostpointercapture", onLost);
 }
 function chartClipboardSvg(chart: Chart): SVGSVGElement | null {
   const data = chartData(chart);
@@ -3327,7 +3345,7 @@ function renderCharts() {
     menuButton.addEventListener("click", (event) => {
       event.stopPropagation();
       if (openPop?.owner === menuButton) { closePop(); return; }
-      selectChart(chart, card); openChartMenu(chart.id);
+      selectChart(chart); openChartMenu(chart.id);
     });
     const head = el("div", { class: "chart-card-head" }, [
       el("strong", {}, chart.title || chartTypeLabel(chart.type)), el("span", { class: "chart-card-range" }, chart.range || "No data range"), menuButton,
@@ -3344,7 +3362,7 @@ function renderCharts() {
     body.addEventListener("pointerdown", () => { settingsWereOpen = !!openPop && openPop.pop.classList.contains("settings-pop") && selectedChartId === chart.id; });
     body.addEventListener("click", () => { if (!settingsWereOpen) openChartMenu(chart.id); });
     card.append(head, body);
-    card.addEventListener("mousedown", (event) => { event.stopPropagation(); if (selectedChartId !== chart.id) selectChart(chart, card); });
+    card.addEventListener("mousedown", (event) => { event.stopPropagation(); if (selectedChartId !== chart.id) selectChart(chart); });
     chartLayer.appendChild(card);
     maxX = Math.max(maxX, (chart.x ?? 96) + (chart.width ?? 520) + 30);
     maxY = Math.max(maxY, (chart.y ?? 44) + (chart.height ?? 320) + 30);
@@ -3479,6 +3497,7 @@ function toggleFilterRow() {
   queueStructure();
   renderGrid();
   refreshToolbarState();
+  focusReporter.schedule(); // rows the filter hides leave the focus's context
 }
 /** One table row as a filter sort moves it: its cells by column, where it began, and where it is. */
 interface FilterRow { rowCells: Record<number, Cell>; originalOrder: number; currentRow: number }
@@ -3574,7 +3593,7 @@ function openFilterMenu(column: number, trigger: HTMLElement) {
     if (!now) return;
     // A new criteria object (never edited in place: rowPassesFilter caches by it).
     const next = { ...now.criteria }; delete next[column]; now.criteria = next;
-    queueStructure(); renderGrid(); refreshToolbarState();
+    queueStructure(); renderGrid(); refreshToolbarState(); focusReporter.schedule();
   });
   apply.addEventListener("click", () => {
     const now = liveFilter();
@@ -3593,7 +3612,7 @@ function openFilterMenu(column: number, trigger: HTMLElement) {
     if (selected.length === checks.length) delete next[column];
     else next[column] = selected.length ? selected : ["x:__none__"];
     now.criteria = next;
-    queueStructure(); renderGrid(); refreshToolbarState();
+    queueStructure(); renderGrid(); refreshToolbarState(); focusReporter.schedule();
   });
   menu.push(el("div", { class: "filter-actions" }, [current.length ? clear : null, el("span", { class: "grow" }), apply]));
   showPop(menu, trigger.getBoundingClientRect(), { owner: trigger, kind: "dialog", className: "filter-menu", onClose: () => gridScroll.focus({ preventScroll: true }) });
@@ -3740,7 +3759,6 @@ function scheduleWindow() {
   requestAnimationFrame(() => { windowScheduled = false; if (!renderScheduled && curSheet()) { renderWindow(); afterWindowRender(); } });
 }
 gridScroll.addEventListener("scroll", () => { if (curSheet() && windowStale()) scheduleWindow(); }, { passive: true });
-if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => { if (curSheet() && windowStale()) scheduleWindow(); }).observe(gridScroll);
 
 function doRenderGrid() {
   const sh = curSheet();
@@ -4199,11 +4217,6 @@ function renderPrintWorkbook() {
     .map(renderPrintSheet));
 }
 
-window.addEventListener("beforeprint", renderPrintWorkbook);
-window.matchMedia("print").addEventListener("change", (event) => {
-  if (event.matches) renderPrintWorkbook();
-});
-
 // The selection outline and active-cell ring glide from cell to cell; a jump
 // to a different sheet, or the ring's first appearance, snaps without motion.
 let ringSheet: string | null = null;
@@ -4350,7 +4363,10 @@ fillHandle.addEventListener("pointermove", (event) => {
   if (target) updateFillPreview(+(target.dataset.r as string), +(target.dataset.c as string));
 });
 fillHandle.addEventListener("pointerup", (event) => { if (fillDrag) applyFillDrag(); fillHandle.releasePointerCapture?.(event.pointerId); });
-fillHandle.addEventListener("pointercancel", () => { fillDrag = null; clearFillPreview(); positionActiveOverlays(); });
+// A drag the frame loses (to the page around it, or the browser) is dropped.
+const cancelFillDrag = () => { if (!fillDrag) return; fillDrag = null; clearFillPreview(); positionActiveOverlays(); };
+fillHandle.addEventListener("pointercancel", cancelFillDrag);
+fillHandle.addEventListener("lostpointercapture", cancelFillDrag);
 
 // ===========================================================================
 // Selection & navigation
@@ -4361,6 +4377,7 @@ function clampRC(r: number, c: number): RC {
 }
 function moveActive(r: number, c: number, extend = false, preserveExtra = false) {
   tabRun = null;
+  pickCells();
   const p = clampRC(r, c);
   // Rows a filter hides are stepped over in the direction of travel, so typing never lands on one.
   if (rowHidden(p.r)) {
@@ -4377,7 +4394,12 @@ function moveActive(r: number, c: number, extend = false, preserveExtra = false)
   armEditorCapture(false);
   sendPresence();
 }
-function setSelection(a: RC, f: RC, preserveExtra = false) { tabRun = null; if (!preserveExtra) extraRanges = []; anchor = { ...a }; focus = { ...f }; updateSelectionUI(); sendPresence(); }
+function setSelection(a: RC, f: RC, preserveExtra = false) { tabRun = null; pickCells(); if (!preserveExtra) extraRanges = []; anchor = { ...a }; focus = { ...f }; updateSelectionUI(); sendPresence(); }
+// The user picked cells (see cellPicked): they, not a chart, are what the user is on now.
+function pickCells() {
+  if (!cellPicked) { cellPicked = true; focusReporter.schedule(); }
+  if (selectedChartId) deselectChart();
+}
 
 // Selection tint and header highlights on the drawn cells only, so selecting a whole column of
 // a huge sheet costs no more than selecting one cell.
@@ -4413,6 +4435,7 @@ function updateSelectionUI() {
   if (!editing) { const active = getCell(rcToRef(focus.r, focus.c)); formulaInput.value = active ? active.value : ""; }
   markMovableHeaders();
   refreshToolbarState(); positionActiveOverlays();
+  focusReporter.schedule();
 }
 function scrollActiveIntoView() { scrollCellIntoView(focus.r, focus.c); }
 // Scrolls just enough to show a cell clear of the sticky headers (its top-left if it's bigger
@@ -4967,13 +4990,13 @@ formulaRangeHandle.addEventListener("pointermove", (event) => {
     updatePickedFormulaRange(formulaPick.r1, formulaPick.c1, Math.max(formulaPick.r1, row), Math.max(formulaPick.c1, column), false);
   }
 });
-const finishFormulaRangeResize = (event: PointerEvent) => {
+// Capture ends by itself on release; a drag the frame loses (lostpointercapture, blur) ends too.
+const finishFormulaRangeResize = () => {
   if (!resizingFormulaRange) return;
   resizingFormulaRange = false;
-  formulaRangeHandle.releasePointerCapture?.(event?.pointerId); renderFormulaPickHighlight();
+  renderFormulaPickHighlight();
 };
-formulaRangeHandle.addEventListener("pointerup", finishFormulaRangeResize);
-formulaRangeHandle.addEventListener("pointercancel", finishFormulaRangeResize);
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) formulaRangeHandle.addEventListener(type, finishFormulaRangeResize);
 
 /** The view to restore when coming back to the edited cell's sheet. */
 interface HomeView { anchor: RC; focus: RC; extraRanges: Area[]; scrollTop: number; scrollLeft: number }
@@ -5001,6 +5024,7 @@ function startEdit(ref: string, replace = false, seed: string | null = null, fro
   // Until the next frame moves the selection off a row a filter just hid (doRenderGrid), nothing types into it.
   if (curSheet().filter && !rowPassesFilter(rc.r)) return;
   editing = { ref, r: rc.r, c: rc.c, sheetId: activeSheetId, home: null };
+  pickCells();
   // Typing into a cell scrolled out of view brings it back first (the window follows).
   if (!rowHidden(rc.r)) scrollCellIntoView(rc.r, rc.c);
   cellEl(rc.r, rc.c)?.classList.add("editing");
@@ -5066,6 +5090,7 @@ function restoreEditingSheet() {
   activeSheetId = edit.sheetId;
   if (home) { anchor = home.anchor; focus = home.focus; extraRanges = home.extraRanges; }
   edit.home = null;
+  cellPicked = true;
   selectedChartId = null;
   if (openPop?.pop.classList.contains("settings-pop")) closePop(true);
   cellEditor.classList.remove("away");
@@ -5087,6 +5112,7 @@ function showSheetWhileEditing(id: string) {
   activeSheetId = id;
   if (model.sheets[id]?.pivot) refreshPivot(id);
   anchor = { r: 0, c: 0 }; focus = { r: 0, c: 0 }; extraRanges = [];
+  cellPicked = false;
   selectedChartId = null;
   if (openPop?.pop.classList.contains("settings-pop")) closePop(true);
   // A range picked on the last sheet is finished; the next click adds or replaces at the caret.
@@ -5323,6 +5349,13 @@ cellEditor.addEventListener("keydown", (e) => {
 // ===========================================================================
 // What a drag across the grid is selecting: cells, whole columns or rows, or a formula reference.
 let mouseSelecting: false | "cell" | "col" | "row" | "formula" = false;
+// A press can end where this frame never hears of it (released over the page around it), so a
+// blur, or a move with the button up, ends it too.
+function endMouseSelecting() {
+  if (!mouseSelecting) return;
+  mouseSelecting = false;
+  sendPresence();
+}
 // A plain click ends an edit first. Returns true when the click should go no further: the edit
 // was still open on another sheet (its formula no longer starts with "="), so saving it went
 // back to its own cell, where the clicked position means nothing.
@@ -5370,7 +5403,10 @@ gridTable.addEventListener("mousedown", (e) => {
   if (pressedHead && plainPress) {
     const rows = pressedHead.classList.contains("rowhead"), index = rows ? Number(pressedHead.dataset.row) : Number(pressedHead.dataset.col);
     const r = selRange();
-    if (movableHeaderAxis() === (rows ? "row" : "col") && (rows ? index >= r.r1 && index <= r.r2 : index >= r.c1 && index <= r.c2) && beginHeaderMove(rows, index, e)) { e.preventDefault(); return; }
+    if (movableHeaderAxis() === (rows ? "row" : "col") && (rows ? index >= r.r1 && index <= r.r2 : index >= r.c1 && index <= r.c2) && beginHeaderMove(rows, index, e)) {
+      if (!editing) gridScroll.focus(); // so a press ending outside the frame blurs it (see cancelHeaderMove)
+      e.preventDefault(); return;
+    }
   }
   const colhead = target.closest<HTMLElement>("th.colhead");
   if (colhead) {
@@ -5381,8 +5417,8 @@ gridTable.addEventListener("mousedown", (e) => {
     const startColumn = e.shiftKey ? anchor.c : c;
     anchor = { r: 0, c: startColumn };
     focus = { r: sh.rows - 1, c };
-    updateSelectionUI(); sendPresence();
-    mouseSelecting = "col"; e.preventDefault(); return;
+    pickCells(); updateSelectionUI(); sendPresence();
+    mouseSelecting = "col"; gridScroll.focus(); e.preventDefault(); return;
   }
   const rowhead = target.closest<HTMLElement>("th.rowhead");
   if (rowhead) {
@@ -5393,15 +5429,15 @@ gridTable.addEventListener("mousedown", (e) => {
     const startRow = e.shiftKey ? anchor.r : r;
     anchor = { r: startRow, c: 0 };
     focus = { r, c: sh.cols - 1 };
-    updateSelectionUI(); sendPresence();
-    mouseSelecting = "row"; e.preventDefault(); return;
+    pickCells(); updateSelectionUI(); sendPresence();
+    mouseSelecting = "row"; gridScroll.focus(); e.preventDefault(); return;
   }
   const td = target.closest<HTMLElement>("td.cell");
   if (td) {
     const r = Number(td.dataset.r), c = Number(td.dataset.c);
     if (commitBeforeGridClick()) { e.preventDefault(); return; }
     if (e.ctrlKey || e.metaKey) { addCurrentRangeToSelection(); moveActive(r, c, false, true); }
-    else if (e.shiftKey) { focus = { r, c }; updateSelectionUI(); sendPresence(); }
+    else if (e.shiftKey) { pickCells(); focus = { r, c }; updateSelectionUI(); sendPresence(); }
     else moveActive(r, c);
     mouseSelecting = "cell";
     gridScroll.focus();
@@ -5411,6 +5447,7 @@ gridTable.addEventListener("mousedown", (e) => {
 gridTable.addEventListener("mousemove", (e) => {
   const target = e.target as Element; // events on the table come from its cells and headers
   if (!mouseSelecting) return;
+  if (!(e.buttons & 1)) { endMouseSelecting(); return; }
   const td = target.closest<HTMLElement>("td.cell") || target.closest<HTMLElement>("th");
   let r, c;
   if (td && td.classList.contains("cell")) { r = Number(td.dataset.r); c = Number(td.dataset.c); }
@@ -5421,11 +5458,6 @@ gridTable.addEventListener("mousemove", (e) => {
   else if (mouseSelecting === "row") { focus = { r, c: sh.cols - 1 }; anchor = { r: anchor.r, c: 0 }; }
   else { focus = { r, c }; }
   updateSelectionUI();
-});
-window.addEventListener("mouseup", () => {
-  if (mouseSelecting) {
-    mouseSelecting = false; sendPresence();
-  }
 });
 
 gridTable.addEventListener("click", (e) => {
@@ -5454,12 +5486,27 @@ gridTable.addEventListener("dblclick", (e) => {
 });
 
 // Dragging a header's edge resizes its column or row.
+// While an edge is dragged, its move handler writes to the sheet on screen (see showTarget); this
+// ends that drag.
+let finishLineResize: (() => void) | null = null;
+// Ends on release, or when the frame loses the press to the page around it; a drag still going
+// (its release never seen) ends as the next begins.
+function trackLineResize(move: (ev: MouseEvent) => void) {
+  finishLineResize?.();
+  if (!editing) gridScroll.focus();
+  const up = () => {
+    if (finishLineResize !== up) return;
+    finishLineResize = null;
+    window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); window.removeEventListener("blur", up);
+    // Done: text that flows into neighbours is measured again.
+    queueStructure(); renderGrid();
+  };
+  finishLineResize = up;
+  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); window.addEventListener("blur", up);
+}
 function startColResize(col: number, e: MouseEvent) {
   const startX = e.clientX; const startW = colWidth(col);
-  const move = (ev: MouseEvent) => { const w = Math.max(30, startW + ev.clientX - startX); curSheet().colWidths[col] = Math.round(w); applyColWidth(col); };
-  // Done: text that flows into neighbours is measured again.
-  const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); queueStructure(); renderGrid(); };
-  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+  trackLineResize((ev) => { const w = Math.max(30, startW + ev.clientX - startX); curSheet().colWidths[col] = Math.round(w); applyColWidth(col); });
 }
 // Resizing in place, while dragging: the column, the layout and the spacers, without a redraw.
 function applyColWidth(col: number) {
@@ -5480,9 +5527,7 @@ function snapOverlays() {
 }
 function startRowResize(row: number, e: MouseEvent) {
   const startY = e.clientY; const startH = rowHeight(row);
-  const move = (ev: MouseEvent) => { const h = Math.max(18, startH + ev.clientY - startY); curSheet().rowHeights[row] = Math.round(h); applyRowHeight(row); };
-  const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); queueStructure(); renderGrid(); };
-  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+  trackLineResize((ev) => { const h = Math.max(18, startH + ev.clientY - startY); curSheet().rowHeights[row] = Math.round(h); applyRowHeight(row); });
 }
 function applyRowHeight(row: number) {
   const L = geo(), tr = renderedRows.get(row);
@@ -5782,7 +5827,7 @@ function moveWithinSelection(dir: number, mode: "h" | "v") {
   let { r, c } = focus;
   if (mode === "h") { c += dir; if (c > rng.c2) { c = rng.c1; r++; if (r > rng.r2) r = rng.r1; } if (c < rng.c1) { c = rng.c2; r--; if (r < rng.r1) r = rng.r2; } }
   else { r += dir; if (r > rng.r2) { r = rng.r1; c++; if (c > rng.c2) c = rng.c1; } if (r < rng.r1) { r = rng.r2; c--; if (c < rng.c1) c = rng.c2; } }
-  focus = { r, c }; updateSelectionUI(); scrollActiveIntoView(); sendPresence();
+  pickCells(); focus = { r, c }; updateSelectionUI(); scrollActiveIntoView(); sendPresence();
 }
 function deleteSelectionContents() {
   beginBatch();
@@ -6542,6 +6587,7 @@ function renderTabs() {
   add.addEventListener("click", addSheet);
   tabbar.appendChild(add);
   updateTabTitle();
+  focusReporter.schedule(); // a sheet may have been renamed
 }
 // An edit is saved before the grid changes sheet. If it can't be saved (an unfinished formula),
 // the switch doesn't happen: the editor stays open on its own sheet, showing what's wrong,
@@ -6555,6 +6601,7 @@ function switchSheet(id: string) {
   activeSheetId = id;
   if (model.sheets[id]?.pivot) refreshPivot(id);
   anchor = { r: 0, c: 0 }; focus = { r: 0, c: 0 }; extraRanges = [];
+  cellPicked = false;
   selectedChartId = null;
   if (openPop?.pop.classList.contains("settings-pop")) closePop(true);
   renderTabs(); renderGrid(); updateSelectionUI(); refreshToolbarState();
@@ -6699,9 +6746,7 @@ const presence = new PresenceReporter<PresenceUpdate>(() => {
   return { ...collaborator, sheetId: activeSheetId, r1, c1, r2, c2 };
 }, (update) => gadget.updatePresence(update));
 function sendPresence() { presence.schedule(); }
-if (!isExport) presence.startHeartbeat();
 gridScroll.addEventListener("scroll", () => { if (formulaAssist.style.display !== "none") positionFormulaAssist(); });
-window.addEventListener("pagehide", () => { if (!isExport) gadget.leavePresence(clientId).catch(() => {}); });
 
 // ===========================================================================
 // Find (⌘F / Ctrl+F)
@@ -6712,7 +6757,7 @@ window.addEventListener("pagehide", () => { if (!isExport) gadget.leavePresence(
 // Matches get a soft tint; the current one is the selection. Typing jumps to the first match
 // at or after the active cell; Enter / ⇧Enter (⌘G / ⇧⌘G) step; Esc closes. Matches in rows a
 // filter hides are counted but skipped. Big sheets are searched in slices, so typing never stalls.
-document.head.appendChild(el("style", { text: `
+const FIND_STYLES = `
 :root { --find-hit: color-mix(in srgb, #f0bf2c 30%, transparent); --find-current: color-mix(in srgb, #f0bf2c 55%, transparent); }
 .findbar { position: absolute; top: 10px; right: 18px; z-index: 30; display: flex; align-items: center; gap: 1px;
   max-width: calc(100% - 24px); padding: 3px 3px 3px 10px; border-radius: 12px;
@@ -6733,7 +6778,7 @@ document.head.appendChild(el("style", { text: `
 .grid td.cell.find-hit.sel, .grid td.cell.find-hit.active { background-image: linear-gradient(var(--find-current), var(--find-current)); }
 @media (max-width: 560px) { .findbar { left: 8px; right: 8px; top: 8px; max-width: none; } .findbar input { width: auto; } }
 @media print { .findbar { display: none !important; } }
-` }));
+`;
 /** A match: a cell on a sheet. */
 interface FindMatch { sheetId: string; r: number; c: number }
 /** The options a search ran with (`sheets`: the searched sheet ids, joined). */
@@ -6778,7 +6823,6 @@ const findBar = el("div", { class: "findbar", role: "search", hidden: "" }, [
   el("span", { class: "find-icon", "aria-hidden": "true", html: svg(ICONS.search, 15) }),
   findInput, findCount, el("span", { class: "find-sep", "aria-hidden": "true" }), findPrev, findNext, findOptions, findClose,
 ]);
-if (!isExport) workarea.appendChild(findBar);
 
 function openFind() {
   if (isExport) return;
@@ -7027,7 +7071,7 @@ function findModelChanged() {
 // Several cells in one change cascade in reading order. Everything is drawn in
 // an overlay inside the grid's scroller, so it scrolls with the cells and can
 // never reach saved content.
-document.head.appendChild(el("style", { text: `
+const LIVE_EDIT_STYLES = `
 .ag-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 9; }
 .ag-layer > * { position: absolute; left: 0; top: 0; pointer-events: none; }
 .ag-mark { border-radius: 3px; background: color-mix(in srgb, var(--accent) 20%, transparent); }
@@ -7042,10 +7086,9 @@ document.head.appendChild(el("style", { text: `
 .ag-pen.show { opacity: .9; transition: opacity .12s var(--ease), transform .28s cubic-bezier(.2,.8,.2,1), width .28s cubic-bezier(.2,.8,.2,1), height .28s cubic-bezier(.2,.8,.2,1); }
 .ag-pen.jump { transition: opacity .12s var(--ease); }
 @media print { .ag-layer { display: none !important; } }
-` }));
+`;
 const agentLayer = el("div", { class: "ag-layer", "aria-hidden": "true" });
 const agentPen = el("div", { class: "ag-pen" });
-if (!isExport) { agentLayer.appendChild(agentPen); gridScroll.appendChild(agentLayer); }
 let penTimer: ReturnType<typeof setTimeout> | undefined;
 const liveEffectsOn = () => ready && !isExport && document.visibilityState === "visible";
 const touchedTabs = new Map<string, number>(); // sheetId -> time its tab dot started
@@ -7361,7 +7404,7 @@ function applyRemoteOperation(event: SubscriberEvent) {
   // being picked from just sends the edit back to its cell.
   if (editing && !model.sheets[editing.sheetId]) cancelEdit();
   else if (editingAway() && !model.sheets[activeSheetId]) returnToEditingCell();
-  if (!model.sheets[activeSheetId]) { if (editing) cancelEdit(); activeSheetId = model.sheetOrder[0]; }
+  if (!model.sheets[activeSheetId]) { if (editing) cancelEdit(); activeSheetId = model.sheetOrder[0]; cellPicked = false; selectedChartId = null; }
   if (dropped) toast(dropped === 1 ? "An unsaved edit was on a row or column someone else just deleted" : `${dropped} unsaved edits were on rows or columns someone else just deleted`, "bad");
   // A merged structure (local changes replayed on a remote one) still has to be sent.
   if (pendingStructure && !saves.busy) scheduleSave(40);
@@ -7371,6 +7414,7 @@ function applyRemoteOperation(event: SubscriberEvent) {
   // Settings left open for a chart or pivot someone else just removed have nothing to edit.
   if (openPop?.pop.classList.contains("settings-pop") && !selectedChartId && !curSheet().pivot) closePop(true);
   renderTabs(); renderGrid(); refreshToolbarState(); updateEditingOrigin(); // (a sheet may have been renamed)
+  if (relaid) updateSelectionUI(); // the selection followed its cells (see relayout)
   if (!editing) requestAnimationFrame(() => { const active = getCell(rcToRef(focus.r, focus.c)); if (document.activeElement !== formulaInput) formulaInput.value = active ? active.value : ""; refreshToolbarState(); });
   noticeReplacedCommits(replaced);
   // The grid re-renders on the next frame; the live touch is drawn right after.
@@ -7440,7 +7484,7 @@ function settleOvertakenStructure(sent: StructureSnapshot) {
   });
   const rest = localStructureChanges(structureSnapshot());
   pendingStructure = rest.title != null || rest.sheetOrder || rest.added.length || rest.removed.length || Object.keys(rest.sheets).length ? structureSnapshot() : null;
-  renderTabs(); renderGrid(); refreshToolbarState(); updateTabTitle();
+  renderTabs(); renderGrid(); refreshToolbarState(); updateTabTitle(); focusReporter.schedule();
 }
 /** What a local structure snapshot changed relative to the last acknowledged one: `null` title/order when unchanged, sheets added and removed, and each sheet's changed fields. */
 interface StructureChanges {
@@ -7483,6 +7527,8 @@ function localStructureChanges(snapshot: Structure, remote?: Structure | null): 
 function applySnapshot(doc: LoadedDocument, reconcile = false): Map<string, number> {
   applyingRemote = true;
   const editAt = editingAnchor();
+  // The selection by line ids, so it stays on its cells however the snapshot moved their lines.
+  const heldSheet = activeSheetId, held = holdSelection(orders.get(activeSheetId), anchor, focus, extraRanges);
   // A save of this tab's acknowledged while the snapshot was read is newer than it.
   const acked = reconcile ? layReloadAcks(doc.revision || 0, (id) => doc.sheets?.[id] ? (doc.cells[id] ||= {}) : undefined) : new Map<string, number>();
   staleAfterSnapshot = reconcile ? [...new Set(reloadReplacements.filter((r) => r.revision > (doc.revision || 0)).map((r) => r.sheetId))] : [];
@@ -7525,8 +7571,16 @@ function applySnapshot(doc: LoadedDocument, reconcile = false): Map<string, numb
   else if (editingAway() && !model.sheets[activeSheetId]) returnToEditingCell();
   else followEditing(editAt, b);
   if (!activeSheetId || !model.sheets[activeSheetId]) activeSheetId = model.sheetOrder[0];
+  const order = orderOf(activeSheetId);
+  if (activeSheetId !== heldSheet) { anchor = { r: 0, c: 0 }; focus = { r: 0, c: 0 }; extraRanges = []; cellPicked = false; selectedChartId = null; }
+  else if (held && order) ({ anchor, focus, extra: extraRanges } = placeSelection(order, held));
   applyingRemote = false;
   rebuildEngine();
+  // A link back to a spot opens the grid there, without a first look at the first sheet (see goTo).
+  if (startAt && !connectedOnce) {
+    const at = locate(startAt);
+    if (at) placeTarget(startAt.sheetId, at);
+  }
   renderTabs(); renderGrid();
   updateSelectionUI(); refreshToolbarState(); updateEditingOrigin();
   if (dropped) toast(dropped === 1 ? "An unsaved edit was on a row or column someone else deleted meanwhile" : `${dropped} unsaved edits were on rows or columns someone else deleted meanwhile`, "bad");
@@ -7572,8 +7626,6 @@ function newSubscriber(): SheetSubscriber {
 // The subscriber the server holds, until it drops it. A connect attempt that fails after
 // subscribing retries without subscribing a second one.
 let subscription: SheetSubscriber | null = null;
-
-if (isExport) document.documentElement.classList.add("document-export");
 
 let connectedOnce = false, connecting: Promise<void> | null = null;
 async function connect() {
@@ -7639,5 +7691,141 @@ function ensureConnected(): Promise<void> {
   return connecting;
 }
 
-await ensureConnected();
+/* ══════════════════════ 12. Focus: where the user is ═════════════════════ */
+
+// What the Workshop's focus chip shows (lib/focus.ts): the chart picked, else the cells picked,
+// else the sheet when there are several; nothing for a one-sheet workbook nobody has touched yet.
+// False (the last report stands) until the first snapshot is on screen, and in an export.
+function focusSpot(): FocusSpot | null | false {
+  if (!connectedOnce || isExport) return false;
+  const sheet = curSheet(), order = orderOf(activeSheetId);
+  if (!sheet || !order) return null;
+  const chart = selectedChartId ? sheet.charts?.find((item) => item.id === selectedChartId) : undefined;
+  if (chart) return chartFocus(activeSheetId, sheet.name, chart);
+  const cells = cellPicked ? cellsFocus({ id: activeSheetId, name: sheet.name, order, cell: focusCell, filled: filledCells, rowVisible: sheet.filter ? (r) => rowPassesFilter(r) : undefined }, [selRange(), ...extraRanges]) : null;
+  return cells ?? (model.sheetOrder.length > 1 ? { anchor: activeSheetId, label: sheet.name } : null);
+}
+function focusCell(r: number, c: number): { value: string; shown: string } | null {
+  const ref = rcToRef(r, c), cell = getCell(ref);
+  return cell?.value ? { value: cell.value, shown: displayValue(engine.computeRef(activeSheetId, ref), cell.fmt).text } : null;
+}
+function* filledCells(): Generator<RC> {
+  for (const ref in curCells()) {
+    const at = parseRef(ref);
+    if (at) yield at;
+  }
+}
+
+// A link back that arrived before the first snapshot, which opens on it (applySnapshot).
+let startAt: FocusTarget | null = null;
+
+// The host sending the user back to a spot. The anchor may be stale or made up (a pasted link, an
+// old chip), so it only ever selects what it names -- it never writes: an open edit is dropped
+// rather than saved, and a pivot sheet isn't rebuilt -- and answers false when that is gone.
+async function goTo(anchorText: string): Promise<boolean> {
+  const target = parseAnchor(anchorText);
+  if (!target || isExport) return false;
+  if (!connectedOnce) {
+    startAt = target;
+    await ensureConnected();
+    startAt = null;
+    if (!connectedOnce) return false;
+  }
+  return showTarget(target);
+}
+// Where a target is now, if it can be shown: null when it's gone, or when a range of it lies
+// wholly in rows a filter hides (the grid would move the selection off them, to cells the target
+// didn't name). A range whose first rows are hidden starts at its first row shown.
+function locate(target: FocusTarget): PlacedTarget | null {
+  const at = resolveTarget(target, model.sheets[target.sheetId], orderOf(target.sheetId));
+  if (!at?.areas) return at;
+  for (const area of at.areas) {
+    while (area.r1 <= area.r2 && !rowPassesFilter(area.r1, target.sheetId)) area.r1++;
+    if (area.r1 > area.r2) return null;
+  }
+  return at;
+}
+// Selects what a located target names, changing sheets without drawing: its chart, its cells (the
+// first range's top-left cell active), or just its sheet.
+function placeTarget(sheetId: string, at: PlacedTarget) {
+  if (sheetId !== activeSheetId) { activeSheetId = sheetId; anchor = { r: 0, c: 0 }; focus = { r: 0, c: 0 }; extraRanges = []; }
+  selectedChartId = at.chartId ?? null;
+  cellPicked = !!at.areas;
+  if (at.areas) {
+    const [first, ...rest] = at.areas;
+    anchor = { r: first.r2, c: first.c2 }; focus = { r: first.r1, c: first.c1 }; extraRanges = rest;
+  }
+}
+function showTarget(target: FocusTarget): boolean {
+  // Left alone, so nothing is saved, dropped or changed under the user: an edit (a cell or the
+  // formula bar being typed into, an IME composing), a drag under way (a selection, an edge, the
+  // fill handle, a chart, headers being moved), which writes to the sheet and selection on screen
+  // as the pointer moves, a menu or dialog open (a filter's unapplied choices), and any other field
+  // being typed into (a sheet's name), which saves what it holds once it loses focus. (Out of an
+  // edit, the cell editor holds the focus only to catch the keys that start one.)
+  if (editing || imeComposing || openPop || mouseSelecting || finishLineResize || fillDrag || chartDrag || headerMove || resizingFormulaRange || tabbar.querySelector(".tab-rename")) return false;
+  const typing = document.activeElement;
+  if (typing && typing !== cellEditor && typing.matches("input, textarea, select, [contenteditable]")) return false;
+  const at = locate(target);
+  if (!at) return false;
+  const from = activeSheetId;
+  placeTarget(target.sheetId, at);
+  if (activeSheetId !== from) { renderTabs(); renderGrid(); refreshToolbarState(); }
+  flushRender();
+  markSelectedChart();
+  updateSelectionUI();
+  if (at.chartId) Array.from(chartLayer.querySelectorAll<HTMLElement>(".chart-card")).find((card) => card.dataset.chartId === at.chartId)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  else if (at.areas) scrollActiveIntoView();
+  sendPresence();
+  focusReporter.report(true); // even unchanged: the host forgot the last report when it navigated
+  return true;
+}
+
+// Puts the grid on the page and wires it to the window: all that importing the module leaves
+// undone. Run once, by main(), once it knows whether this is an export.
+function mountPage() {
+  const root = document.documentElement;
+  root.classList.toggle("mac", isMac);
+  root.classList.toggle("document-export", isExport);
+  document.head.append(el("style", { text: STYLES }), el("style", { text: FIND_STYLES }), el("style", { text: LIVE_EDIT_STYLES }));
+  if (!isExport) { workarea.appendChild(findBar); agentLayer.appendChild(agentPen); gridScroll.appendChild(agentLayer); }
+  document.body.append(app, printWorkbook, formulaAssist, toastEl);
+  document.addEventListener("mousedown", closePopOnOutsidePress, true);
+  document.addEventListener("keydown", closePopOnEscape, true);
+  document.addEventListener("keydown", menuKeys);
+  document.addEventListener("keydown", appShortcuts, true);
+  window.addEventListener("resize", () => { updateToolFades(); closePop(true); });
+  // A press can end over the page around the frame, where its release is never seen here.
+  for (const type of ["mouseup", "pointerup", "pointercancel", "blur"]) window.addEventListener(type, endMouseSelecting);
+  window.addEventListener("blur", cancelFillDrag);
+  window.addEventListener("blur", finishFormulaRangeResize);
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => { if (curSheet() && windowStale()) scheduleWindow(); }).observe(gridScroll);
+  window.addEventListener("beforeprint", renderPrintWorkbook);
+  window.matchMedia("print").addEventListener("change", (event) => { if (event.matches) renderPrintWorkbook(); });
+  // Leaving or hiding the page saves at once rather than after the debounce.
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && ready && hasUnsavedEdits()) saves.flush(); });
+  window.addEventListener("pagehide", () => {
+    if (ready && hasUnsavedEdits()) saves.flush();
+    if (!isExport) gadget.leavePresence(clientId).catch(() => {});
+  });
+  if (!isExport) presence.startHeartbeat();
+}
+
+export default {
+  /**
+   * Starts the grid: `gadgetArg` is the RPC stub to this gadget's Durable Object, `hostArg` the
+   * Workshop page around it (absent in a preview), which hears where the user is and may send
+   * them back to a spot. Resolves once the first snapshot is on screen.
+   */
+  async main(gadgetArg: GadgetStub, hostArg?: GadgetHost): Promise<void> {
+    gadget = gadgetArg;
+    isExport = ["html", "pdf"].includes(globalThis.gadgetExportFormatId ?? "");
+    focusReporter = createFocusReporter(hostArg, focusSpot);
+    mountPage();
+    // Before connecting, so a link back opens the grid where it points (goTo).
+    await hostArg?.onNavigate(goTo);
+    if (!connectedOnce) await ensureConnected();
+    focusReporter.report();
+  },
+};
 
