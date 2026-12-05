@@ -7,6 +7,13 @@
   "compatibility_flags": [
     "allow_irrevocable_stub_storage"
   ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "invocation_logs": false
+    }
+  },
   "minify": true,
   "upload_source_maps": true,
   "build": {
