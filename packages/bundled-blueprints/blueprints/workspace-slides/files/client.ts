@@ -2183,6 +2183,35 @@ function slideBox(b: Block, node: HTMLElement | null = blockNode(b.id)): SlideBo
   }
   return { x: b.x ?? 0, y: b.y ?? 0, w: b.w ?? (node ? node.offsetWidth : 0), h: b.h ?? (node ? node.offsetHeight : 0), full: false };
 }
+// Follows a press on the stage to its end. A press let go of outside the frame sends no pointerup
+// here: the frame's blur ends it instead, or, once `capture(pointerId)` has the stage hold the
+// pointer (only for a drag: holding it from the press would take clicks from what was pressed), the
+// loss of that hold. `onEnd` runs once, told whether the press was released here.
+function followPress(onMove: (ev: PointerEvent) => void, onEnd: (released: boolean) => void): (pointerId: number) => void {
+  const wrap = stageRef.wrap;
+  let held: number | null = null;
+  const end = (ev: Event) => {
+    window.removeEventListener("pointermove", onMove);
+    for (const type of ["pointerup", "pointercancel", "blur"]) window.removeEventListener(type, end);
+    wrap?.removeEventListener("lostpointercapture", onLost);
+    if (held != null && wrap?.hasPointerCapture(held)) wrap.releasePointerCapture(held);
+    stagePress = false;
+    onEnd(ev.type === "pointerup");
+  };
+  // Only the stage's own hold on this pointer: on touch, what was pressed holds the pointer first,
+  // and losing it to the stage bubbles up here too.
+  const onLost = (ev: PointerEvent) => { if (ev.target === wrap && ev.pointerId === held) end(ev); };
+  window.addEventListener("pointermove", onMove);
+  // (The window's blur: not captured, so an element's blur, which doesn't bubble, isn't it.)
+  for (const type of ["pointerup", "pointercancel", "blur"]) window.addEventListener(type, end);
+  return (pointerId) => {
+    if (!wrap || held != null) return;
+    // (A pointer no longer down, or a browser without pointer capture, throws.)
+    try { wrap.setPointerCapture(pointerId); } catch { return; }
+    held = pointerId;
+    wrap.addEventListener("lostpointercapture", onLost);
+  };
+}
 // Press on a block: select it (Shift, ⌘/Ctrl or the Select tool add to or
 // remove from the selection), or drag it -- together with the rest of the
 // selection when it is part of one. Snapping uses the group's bounding box;
@@ -2215,6 +2244,7 @@ function beginBlockPress(e: PointerEvent, slide: Slide, block: Block): void {
     if (!dragged && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
       dragged = true;
       setDragging(true);
+      capture(e.pointerId);
     }
     if (!dragged) return;
     let ddx = Math.round(dx), ddy = Math.round(dy);
@@ -2242,11 +2272,9 @@ function beginBlockPress(e: PointerEvent, slide: Slide, block: Block): void {
     }
     if (members.length === 1) updateInspectorPositionFields(members[0].b);
   };
-  // (A cancelled press -- the browser took the touch -- ends a drag where it is, but is no click.)
-  const onUp = async (ev: PointerEvent) => {
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", onUp);
-    window.removeEventListener("pointercancel", onUp);
+  // (A press that ends unreleased -- the browser took the touch, the pointer left the frame -- ends
+  // a drag where it is, but is no click.)
+  const onEnd = async (released: boolean) => {
     clearSnapGuides();
     if (dragged) {
       setDragging(false);
@@ -2260,7 +2288,7 @@ function beginBlockPress(e: PointerEvent, slide: Slide, block: Block): void {
       else await api.updateBlocks(slide.id, patches);
       return;
     }
-    if (ev.type === "pointercancel") return;
+    if (!released) return;
     // A click.
     if (additive) {
       const next = new Set(selection);
@@ -2276,9 +2304,7 @@ function beginBlockPress(e: PointerEvent, slide: Slide, block: Block): void {
     render();
     renderInspector();
   };
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", onUp);
-  window.addEventListener("pointercancel", onUp);
+  const capture = followPress(onMove, onEnd);
 }
 // Drag on empty canvas (on or around the slide) to select every block the
 // box touches. Shift / ⌘ adds to the current selection; a plain click on
@@ -2305,6 +2331,7 @@ function startMarquee(e: PointerEvent): void {
       box = el("div", { class: "marquee" });
       wrap.appendChild(box);
       setDragging(true);
+      capture(e.pointerId);
     }
     const l = Math.min(e.clientX, ev.clientX), t = Math.min(e.clientY, ev.clientY);
     const r = Math.max(e.clientX, ev.clientX), btm = Math.max(e.clientY, ev.clientY);
@@ -2324,24 +2351,19 @@ function startMarquee(e: PointerEvent): void {
       it.node.style.outlineOffset = "2px";
     }
   };
-  const onUp = (ev: PointerEvent) => {
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", onUp);
-    window.removeEventListener("pointercancel", onUp);
+  const onEnd = (released: boolean) => {
     if (box) {
       box.remove();
       setDragging(false);
       setSelection(hits);
-    } else if (!additive && ev.type !== "pointercancel") {
+    } else if (!additive && released) {
       if (!selection.size) return;
       setSelection([]);
     } else return;
     render();
     renderInspector();
   };
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", onUp);
-  window.addEventListener("pointercancel", onUp);
+  const capture = followPress(onMove, onEnd);
 }
 // Snap targets from every block not being dragged (`exclude`: a Set of ids).
 function computeSnapTargets(slide: Slide, exclude: Set<string>): SnapTargets {
@@ -2500,9 +2522,6 @@ function addResizeHandle(wrap: HTMLElement, slide: Slide, block: Block, def: Com
       updateInspectorPositionFields(block);
     };
     const onUp = async () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
       setDragging(false);
       // A click on the handle without a drag changes nothing: no save, no undo step.
       if (!moved) return;
@@ -2512,9 +2531,7 @@ function addResizeHandle(wrap: HTMLElement, slide: Slide, block: Block, def: Com
       await api.updateBlock(slide.id, block.id, patch);
       renderWhenIdle();
     };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    followPress(onMove, onUp)(e.pointerId);
   });
   wrap.appendChild(handle);
 }
@@ -2553,10 +2570,8 @@ function renderArrowHandles(slide: Slide, block: Block): HTMLDivElement[] {
         block.props["y" + which] = ny;
         render();
       };
+      // (The stage holds the pointer, not the handle: render() replaces the handle as it moves.)
       const onUp = async () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
         setDragging(false);
         updateFloatBar();
         if (!moved) return;
@@ -2567,9 +2582,7 @@ function renderArrowHandles(slide: Slide, block: Block): HTMLDivElement[] {
           }
         });
       };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
+      followPress(onMove, onUp)(e.pointerId);
     });
     handles.push(h);
   }
@@ -3848,8 +3861,13 @@ function mountShell(): void {
   });
   // A press on the stage (a block, a handle, the canvas) is held until the pointer is released:
   // its release acts on what was pressed, so nothing may move the stage meanwhile (see reveal()).
+  // Released outside the frame, it sends no release here: the frame's blur stands in for it.
+  const released = () => { stagePress = false; };
   stageWrap.addEventListener("pointerdown", () => { stagePress = true; }, true);
-  for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, () => { stagePress = false; }, true);
+  for (const type of ["pointerup", "pointercancel", "mouseup"]) window.addEventListener(type, released, true);
+  // Not captured: an element's blur (no bubbling) is not the frame's.
+  window.addEventListener("blur", released);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) released(); });
   stageWrap.addEventListener("click", onViewClick);
 
   // Inspector

@@ -1712,6 +1712,79 @@ describe("focus", () => {
     expect(activeTab()).toBe("s2");
   });
 
+  it("lets go of a selecting drag released over the page around the frame", async () => {
+    const h = await loadClient(sheet("s1"), { A1: cell("x") });
+    for (const start of ['td.cell[data-ref="B2"]', 'th.colhead[data-col="1"]', 'th.rowhead[data-row="1"]']) {
+      document.querySelector(start)!.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+      expect(await h.host.navigate("s1!C5"), start).toBe(false);
+      // A press in the page around the frame: its release went there, its focus leaves here.
+      window.dispatchEvent(new Event("blur"));
+      expect(await h.host.navigate("s1!C5"), start).toBe(true);
+    }
+    // Or the pointer comes back with the button up.
+    td("B2")!.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+    td("C3")!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1 }));
+    expect(await h.host.navigate("s1!C5")).toBe(false);
+    td("C4")!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0 }));
+    expect(await h.host.navigate("s1!C5")).toBe(true);
+  });
+
+  it("lets go of a chart's drag the frame loses, without opening its settings", async () => {
+    const chart = { id: "chart_1", type: "line" as const, range: "A1:B3", title: "Revenue", xAxisTitle: "", yAxisTitle: "", legend: true, firstRowHeaders: true, firstColLabels: true, smooth: false, x: 600, y: 0, width: 520, height: 320 };
+    const h = await loadClient({ ...sheet("s1"), charts: [chart] }, {});
+    const pointer = (target: EventTarget, type: string, pointerId = 1) => target.dispatchEvent(new PointerEvent(type, { button: 0, bubbles: true, cancelable: true, pointerId }));
+    const head = () => document.querySelector<HTMLElement>(".chart-card-head")!, layer = () => document.querySelector(".chart-layer")!;
+    // Captured on the layer the cards are drawn in, which a redraw keeps.
+    for (const lose of [() => pointer(layer(), "lostpointercapture"), () => window.dispatchEvent(new Event("blur"))]) {
+      pointer(head(), "pointerdown");
+      expect(await h.host.navigate("s1!C5")).toBe(false);
+      // Not by a card losing its own capture as the layer takes it, nor by another pointer.
+      pointer(head(), "lostpointercapture");
+      pointer(layer(), "lostpointercapture", 2);
+      expect(await h.host.navigate("s1!C5")).toBe(false);
+      lose();
+      expect(document.querySelector(".pop.settings-pop")).toBeNull();
+      expect(await h.host.navigate("s1!C5")).toBe(true);
+    }
+    // Released here, a press that didn't move still opens them.
+    pointer(head(), "pointerdown"); pointer(window, "pointerup");
+    expect(document.querySelector(".pop.settings-pop")).not.toBeNull();
+  });
+
+  it("lets go of a resize or a fill the frame loses, filling nothing", async () => {
+    const h = await loadClient(sheet("s1"), { A1: cell("1"), A2: cell("2") });
+    const edge = (col: number) => document.querySelector(`.col-resize[data-col="${col}"]`)!.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, clientX: 100 }));
+    edge(1);
+    expect(await h.host.navigate("s1!C5")).toBe(false);
+    window.dispatchEvent(new Event("blur"));
+    expect(await h.host.navigate("s1!C5")).toBe(true);
+    // One whose release went unseen ends as the next begins, and leaves nothing following the mouse.
+    edge(1); edge(2); window.dispatchEvent(new MouseEvent("mouseup"));
+    expect(await h.host.navigate("s1!C5")).toBe(true);
+    await settle();
+    const widths = () => [...document.querySelectorAll("col")].map((col) => col.style.width);
+    const before = widths();
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 300 }));
+    expect(widths()).toEqual(before);
+    const elementFromPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => td("A5") });
+    try {
+      const handle = document.querySelector(".fill-handle")!, pointer = (target: EventTarget, type: string) => target.dispatchEvent(new MouseEvent(type, { button: 0, bubbles: true, cancelable: true }));
+      for (const lose of [() => pointer(handle, "lostpointercapture"), () => window.dispatchEvent(new Event("blur"))]) {
+        expect(await h.host.navigate("s1!A1:A2")).toBe(true);
+        pointer(handle, "pointerdown"); pointer(handle, "pointermove");
+        expect(await h.host.navigate("s1!C5")).toBe(false);
+        lose();
+        expect(await h.host.navigate("s1!C5")).toBe(true);
+      }
+      await settle();
+      expect(h.sent.flatMap((op) => op.cellOps ?? [])).toEqual([]);
+    } finally {
+      if (elementFromPoint) Object.defineProperty(document, "elementFromPoint", elementFromPoint);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
+
   it("refuses to move while a sheet is being renamed, so the half-typed name isn't saved", async () => {
     const s1 = sheet("s1"), s2 = data();
     const h = await loadClient(s1, {}, { ...twoSheets(s1, s2), cells: { s1: {}, s2: {} } });

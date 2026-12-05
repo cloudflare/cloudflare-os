@@ -3254,7 +3254,7 @@ function startChartDrag(chart: Chart, card: HTMLElement, event: PointerEvent) {
   const wasOpen = openPop?.pop.classList.contains("settings-pop") && selectedChartId === chart.id;
   if (openPop) closePop(true);
   selectChart(chart);
-  const startClientX = event.clientX, startClientY = event.clientY;
+  const startClientX = event.clientX, startClientY = event.clientY, pointer = event.pointerId;
   const startX = chart.x ?? 96, startY = chart.y ?? 44;
   const drag = chartDrag = { id: chart.id, x: startX, y: startY };
   const move = (moveEvent: PointerEvent) => {
@@ -3264,14 +3264,24 @@ function startChartDrag(chart: Chart, card: HTMLElement, event: PointerEvent) {
     const shown = chartLayer.querySelector<HTMLElement>(`.chart-card[data-chart-id="${CSS.escape(chart.id)}"]`) ?? card;
     shown.style.left = drag.x + "px"; shown.style.top = drag.y + "px";
   };
-  const up = () => {
+  // Ends however the pointer goes: released (a click without movement opens the settings), or
+  // lost to the page around the frame, where its release is never seen here.
+  const up = (ev: Event) => {
     window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
-    if (chartDrag === drag) chartDrag = null;
+    window.removeEventListener("blur", up); chartLayer.removeEventListener("lostpointercapture", onLost);
+    if (chartLayer.hasPointerCapture?.(pointer)) chartLayer.releasePointerCapture(pointer);
+    if (chartDrag !== drag) return;
+    chartDrag = null;
     const current = sheetCharts().find((c) => c.id === chart.id);
     if (drag.x !== startX || drag.y !== startY) { if (current) { current.x = drag.x; current.y = drag.y; queueStructure(); } renderCharts(); }
-    else if (!wasOpen) openChartMenu(chart.id);
+    else if (!wasOpen && ev.type === "pointerup") openChartMenu(chart.id);
   };
+  // On the layer, which outlives the card: a redraw replaces the card mid-drag. Only the layer's
+  // own capture of this pointer counts: taking it can make a card it holds lose an implicit one.
+  const onLost = (ev: PointerEvent) => { if (ev.target === chartLayer && ev.pointerId === pointer) up(ev); };
+  chartLayer.setPointerCapture?.(pointer);
   window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+  window.addEventListener("blur", up); chartLayer.addEventListener("lostpointercapture", onLost);
 }
 function chartClipboardSvg(chart: Chart): SVGSVGElement | null {
   const data = chartData(chart);
@@ -4353,7 +4363,10 @@ fillHandle.addEventListener("pointermove", (event) => {
   if (target) updateFillPreview(+(target.dataset.r as string), +(target.dataset.c as string));
 });
 fillHandle.addEventListener("pointerup", (event) => { if (fillDrag) applyFillDrag(); fillHandle.releasePointerCapture?.(event.pointerId); });
-fillHandle.addEventListener("pointercancel", () => { fillDrag = null; clearFillPreview(); positionActiveOverlays(); });
+// A drag the frame loses (to the page around it, or the browser) is dropped.
+const cancelFillDrag = () => { if (!fillDrag) return; fillDrag = null; clearFillPreview(); positionActiveOverlays(); };
+fillHandle.addEventListener("pointercancel", cancelFillDrag);
+fillHandle.addEventListener("lostpointercapture", cancelFillDrag);
 
 // ===========================================================================
 // Selection & navigation
@@ -4977,13 +4990,13 @@ formulaRangeHandle.addEventListener("pointermove", (event) => {
     updatePickedFormulaRange(formulaPick.r1, formulaPick.c1, Math.max(formulaPick.r1, row), Math.max(formulaPick.c1, column), false);
   }
 });
-const finishFormulaRangeResize = (event: PointerEvent) => {
+// Capture ends by itself on release; a drag the frame loses (lostpointercapture, blur) ends too.
+const finishFormulaRangeResize = () => {
   if (!resizingFormulaRange) return;
   resizingFormulaRange = false;
-  formulaRangeHandle.releasePointerCapture?.(event?.pointerId); renderFormulaPickHighlight();
+  renderFormulaPickHighlight();
 };
-formulaRangeHandle.addEventListener("pointerup", finishFormulaRangeResize);
-formulaRangeHandle.addEventListener("pointercancel", finishFormulaRangeResize);
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) formulaRangeHandle.addEventListener(type, finishFormulaRangeResize);
 
 /** The view to restore when coming back to the edited cell's sheet. */
 interface HomeView { anchor: RC; focus: RC; extraRanges: Area[]; scrollTop: number; scrollLeft: number }
@@ -5336,6 +5349,13 @@ cellEditor.addEventListener("keydown", (e) => {
 // ===========================================================================
 // What a drag across the grid is selecting: cells, whole columns or rows, or a formula reference.
 let mouseSelecting: false | "cell" | "col" | "row" | "formula" = false;
+// A press can end where this frame never hears of it (released over the page around it), so a
+// blur, or a move with the button up, ends it too.
+function endMouseSelecting() {
+  if (!mouseSelecting) return;
+  mouseSelecting = false;
+  sendPresence();
+}
 // A plain click ends an edit first. Returns true when the click should go no further: the edit
 // was still open on another sheet (its formula no longer starts with "="), so saving it went
 // back to its own cell, where the clicked position means nothing.
@@ -5383,7 +5403,10 @@ gridTable.addEventListener("mousedown", (e) => {
   if (pressedHead && plainPress) {
     const rows = pressedHead.classList.contains("rowhead"), index = rows ? Number(pressedHead.dataset.row) : Number(pressedHead.dataset.col);
     const r = selRange();
-    if (movableHeaderAxis() === (rows ? "row" : "col") && (rows ? index >= r.r1 && index <= r.r2 : index >= r.c1 && index <= r.c2) && beginHeaderMove(rows, index, e)) { e.preventDefault(); return; }
+    if (movableHeaderAxis() === (rows ? "row" : "col") && (rows ? index >= r.r1 && index <= r.r2 : index >= r.c1 && index <= r.c2) && beginHeaderMove(rows, index, e)) {
+      if (!editing) gridScroll.focus(); // so a press ending outside the frame blurs it (see cancelHeaderMove)
+      e.preventDefault(); return;
+    }
   }
   const colhead = target.closest<HTMLElement>("th.colhead");
   if (colhead) {
@@ -5395,7 +5418,7 @@ gridTable.addEventListener("mousedown", (e) => {
     anchor = { r: 0, c: startColumn };
     focus = { r: sh.rows - 1, c };
     pickCells(); updateSelectionUI(); sendPresence();
-    mouseSelecting = "col"; e.preventDefault(); return;
+    mouseSelecting = "col"; gridScroll.focus(); e.preventDefault(); return;
   }
   const rowhead = target.closest<HTMLElement>("th.rowhead");
   if (rowhead) {
@@ -5407,7 +5430,7 @@ gridTable.addEventListener("mousedown", (e) => {
     anchor = { r: startRow, c: 0 };
     focus = { r, c: sh.cols - 1 };
     pickCells(); updateSelectionUI(); sendPresence();
-    mouseSelecting = "row"; e.preventDefault(); return;
+    mouseSelecting = "row"; gridScroll.focus(); e.preventDefault(); return;
   }
   const td = target.closest<HTMLElement>("td.cell");
   if (td) {
@@ -5424,6 +5447,7 @@ gridTable.addEventListener("mousedown", (e) => {
 gridTable.addEventListener("mousemove", (e) => {
   const target = e.target as Element; // events on the table come from its cells and headers
   if (!mouseSelecting) return;
+  if (!(e.buttons & 1)) { endMouseSelecting(); return; }
   const td = target.closest<HTMLElement>("td.cell") || target.closest<HTMLElement>("th");
   let r, c;
   if (td && td.classList.contains("cell")) { r = Number(td.dataset.r); c = Number(td.dataset.c); }
@@ -5462,15 +5486,27 @@ gridTable.addEventListener("dblclick", (e) => {
 });
 
 // Dragging a header's edge resizes its column or row.
-// While an edge is dragged, its move handler writes to the sheet on screen (see showTarget).
-let resizingLines = false;
+// While an edge is dragged, its move handler writes to the sheet on screen (see showTarget); this
+// ends that drag.
+let finishLineResize: (() => void) | null = null;
+// Ends on release, or when the frame loses the press to the page around it; a drag still going
+// (its release never seen) ends as the next begins.
+function trackLineResize(move: (ev: MouseEvent) => void) {
+  finishLineResize?.();
+  if (!editing) gridScroll.focus();
+  const up = () => {
+    if (finishLineResize !== up) return;
+    finishLineResize = null;
+    window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); window.removeEventListener("blur", up);
+    // Done: text that flows into neighbours is measured again.
+    queueStructure(); renderGrid();
+  };
+  finishLineResize = up;
+  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); window.addEventListener("blur", up);
+}
 function startColResize(col: number, e: MouseEvent) {
-  resizingLines = true;
   const startX = e.clientX; const startW = colWidth(col);
-  const move = (ev: MouseEvent) => { const w = Math.max(30, startW + ev.clientX - startX); curSheet().colWidths[col] = Math.round(w); applyColWidth(col); };
-  // Done: text that flows into neighbours is measured again.
-  const up = () => { resizingLines = false; window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); queueStructure(); renderGrid(); };
-  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+  trackLineResize((ev) => { const w = Math.max(30, startW + ev.clientX - startX); curSheet().colWidths[col] = Math.round(w); applyColWidth(col); });
 }
 // Resizing in place, while dragging: the column, the layout and the spacers, without a redraw.
 function applyColWidth(col: number) {
@@ -5490,11 +5526,8 @@ function snapOverlays() {
   selRing.classList.remove("jump"); selRangeEl.classList.remove("jump");
 }
 function startRowResize(row: number, e: MouseEvent) {
-  resizingLines = true;
   const startY = e.clientY; const startH = rowHeight(row);
-  const move = (ev: MouseEvent) => { const h = Math.max(18, startH + ev.clientY - startY); curSheet().rowHeights[row] = Math.round(h); applyRowHeight(row); };
-  const up = () => { resizingLines = false; window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); queueStructure(); renderGrid(); };
-  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+  trackLineResize((ev) => { const h = Math.max(18, startH + ev.clientY - startY); curSheet().rowHeights[row] = Math.round(h); applyRowHeight(row); });
 }
 function applyRowHeight(row: number) {
   const L = geo(), tr = renderedRows.get(row);
@@ -7730,7 +7763,7 @@ function showTarget(target: FocusTarget): boolean {
   // as the pointer moves, a menu or dialog open (a filter's unapplied choices), and any other field
   // being typed into (a sheet's name), which saves what it holds once it loses focus. (Out of an
   // edit, the cell editor holds the focus only to catch the keys that start one.)
-  if (editing || imeComposing || openPop || mouseSelecting || resizingLines || fillDrag || chartDrag || headerMove || resizingFormulaRange || tabbar.querySelector(".tab-rename")) return false;
+  if (editing || imeComposing || openPop || mouseSelecting || finishLineResize || fillDrag || chartDrag || headerMove || resizingFormulaRange || tabbar.querySelector(".tab-rename")) return false;
   const typing = document.activeElement;
   if (typing && typing !== cellEditor && typing.matches("input, textarea, select, [contenteditable]")) return false;
   const at = locate(target);
@@ -7762,7 +7795,10 @@ function mountPage() {
   document.addEventListener("keydown", menuKeys);
   document.addEventListener("keydown", appShortcuts, true);
   window.addEventListener("resize", () => { updateToolFades(); closePop(true); });
-  window.addEventListener("mouseup", () => { if (mouseSelecting) { mouseSelecting = false; sendPresence(); } });
+  // A press can end over the page around the frame, where its release is never seen here.
+  for (const type of ["mouseup", "pointerup", "pointercancel", "blur"]) window.addEventListener(type, endMouseSelecting);
+  window.addEventListener("blur", cancelFillDrag);
+  window.addEventListener("blur", finishFormulaRangeResize);
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => { if (curSheet() && windowStale()) scheduleWindow(); }).observe(gridScroll);
   window.addEventListener("beforeprint", renderPrintWorkbook);
   window.matchMedia("print").addEventListener("change", (event) => { if (event.matches) renderPrintWorkbook(); });

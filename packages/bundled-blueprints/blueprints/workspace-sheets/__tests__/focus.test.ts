@@ -127,6 +127,17 @@ describe("cellsFocus", () => {
     expect(normalizeFocus(cellsFocus(sheetOf({ A1: ["   ", "   "], A2: ["\u200e", "\u200e"] }), [at(0, 0, 1, 0)]))?.context).toBeUndefined();
   });
 
+  it("keeps the spaces that tell one value from another, unless they would push the rest out", () => {
+    const sheet = sheetOf({ A1: ["SKU", "SKU"], B1: ['=" AX42"', " AX42"], C1: ["AX42", "AX42"] });
+    expect(normalizeFocus(cellsFocus(sheet, [at(0, 0, 0, 2)]))?.context).toBe("SKU\t AX42\tAX42");
+    const padded = " ".repeat(1000) + "42";
+    expect(normalizeFocus(cellsFocus(sheetOf({ A1: [padded, padded], A2: [padded, padded], A3: ["Total", "Total"] }), [at(0, 0, 2, 0)]))?.context).toBe("42\n42\nTotal");
+    // Spaces kept up to exactly the limit, as shown, then all trimmed.
+    const edge = (pad: number) => rangeContext(at(0, 0, 0, 1), (_, c) => (c ? "y" : " ".repeat(pad) + "x"), () => []);
+    expect(edge(1997)).toBe(" ".repeat(1997) + "x\ty");
+    expect(edge(1998)).toBe("x\ty");
+  });
+
   it("counts the further ranges of a multi-range selection", () => {
     expect(cellsFocus(sheetOf({}), [at(2, 2), at(0, 0), at(5, 0, 6, 1)])!.label).toBe("Sheet1 › C3 (+2 more)");
   });

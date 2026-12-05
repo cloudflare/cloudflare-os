@@ -645,6 +645,21 @@ describe("focus", () => {
       await broadcast({ s1 });
     });
 
+    it("reports the text typed once it is saved over a remote change that waited on it", async () => {
+      await navigate("s1");
+      await select("t1");
+      const field = onStage("t1").querySelector<HTMLElement>(".inline-edit")!;
+      type(field, "My draft");
+      await broadcast({ s1: s1With("t1", "text", "Remote words") });
+      expect(focused).toEqual({ anchor: "s1#t1", label: "Slide 1 › “old”", context: "old" });
+      field.blur();
+      await settle();
+      expect(gadget.updateBlock).toHaveBeenCalledWith("s1", "t1", { props: { text: "My draft" } });
+      expect(onStage("t1").textContent).toBe("My draft");
+      expect(focused).toEqual({ anchor: "s1#t1", label: "Slide 1 › “My draft”", context: "My draft" });
+      await broadcast({ s1 });
+    });
+
     it("holds the report while a fresh snapshot waits on text being typed, then catches up", async () => {
       await navigate("s1");
       await select("t1");
@@ -787,6 +802,52 @@ describe("focus", () => {
       expect(await navigate("s2#c1")).toBe(true);
       expect(focused?.anchor).toBe("s2#c1");
       expect(onStage("c1").style.outline).toContain("solid");
+    });
+
+    // Let go of outside the frame (in the Workshop), a press sends no release: the frame's blur ends it.
+    it("lets go of a press released outside the frame", async () => {
+      await navigate("s1");
+      onStage("t1").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 0, clientY: 0 }));
+      expect(await navigate("s2#c1")).toBe(false);
+      window.dispatchEvent(new Event("blur"));
+      expect(await navigate("s2#c1")).toBe(true);
+      expect(focused?.anchor).toBe("s2#c1");
+    });
+
+    // A drag holds the pointer on the stage: the frame's blur, or the stage losing the pointer, ends it.
+    it.each([
+      ["a block drag", "s1", () => onStage("i1")],
+      ["a box selection", "s1", () => document.querySelector(".stage-wrap")!],
+      ["a resize", "s1#i1", () => [...onStage("i1").children].find((n) => (n as HTMLElement).style.cursor === "nwse-resize")!],
+      ["an arrow end's drag", "s2#a1", () => onStage("a1").lastElementChild!],
+    ])("ends %s let go of outside the frame", async (_, at, target) => {
+      const wrap = document.querySelector<HTMLElement>(".stage-wrap")!;
+      const root = document.getElementById("root")!;
+      // (jsdom has no pointer capture.)
+      Object.assign(wrap, { setPointerCapture() {}, hasPointerCapture: () => true, releasePointerCapture() {} });
+      try {
+        for (const end of ["blur", "lostpointercapture"]) {
+          expect(await navigate(at)).toBe(true);
+          target().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 0, clientY: 0, pointerId: 1 }));
+          window.dispatchEvent(new MouseEvent("pointermove", { clientX: 40, clientY: 40 }));
+          expect(root.classList).toContain("dragging");
+          expect(await navigate("s2#c1")).toBe(false);
+          if (end === "blur") window.dispatchEvent(new Event("blur"));
+          else {
+            // The hold passing to the stage from what was pressed (as on touch), or another pointer's, is no loss.
+            wrap.querySelector("[data-block-id]")!.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1 }));
+            wrap.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 2 }));
+            expect(root.classList).toContain("dragging");
+            expect(await navigate("s2#c1")).toBe(false);
+            wrap.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1 }));
+          }
+          expect(root.classList).not.toContain("dragging");
+          expect(await navigate("s2#c1")).toBe(true);
+        }
+      } finally {
+        for (const method of ["setPointerCapture", "hasPointerCapture", "releasePointerCapture"]) delete (wrap as unknown as Record<string, unknown>)[method];
+        await broadcast({ s1, s2 });
+      }
     });
 
     it("leaves a slide being dragged in the slide list alone", async () => {

@@ -174,33 +174,42 @@ export function cellContext(value: string, shown: string): string {
 // only through its filled cells, so its cost follows what is in it rather than its size.
 const WALK_ROWS = 50, WALK_COLS = 25;
 const TSV_BREAKS = /[\t\r\n]+/g;
-/** What a cell shows as one TSV field: on one line, without the invisible and blank ends `normalizeFocus` would drop. */
-const cellText = (raw: string): string => seen(raw.replace(TSV_BREAKS, " ")).trim();
 
 /**
  * A range as text for the agent, up to about the length a focus context can have; "" when
- * nothing in it shows. A small range is read whole, as tab-separated rows of what its cells show
- * (blank cells kept, so columns line up). A big one, or a small one with rows `rowVisible` hides
- * (a filter's, off screen and left out), lists each cell that shows something as `B7: text`,
- * tab-separated within a row and a row per line, so where a value is stays known; a big one is
- * read through its filled cells only.
+ * nothing in it shows. Each cell is read on one line, without invisible marks. A small range is
+ * read whole, as tab-separated rows of what its cells show (blank cells kept, so columns line up;
+ * a cell's spaces kept, as they tell `" AX42"` from `"AX42"`, unless they would push the rest
+ * out). A big one, or a small one with rows `rowVisible` hides (a filter's, off screen and left
+ * out), lists each cell that shows something as `B7: text`, trimmed, tab-separated within a row
+ * and a row per line, so where a value is stays known; a big one is read through its filled
+ * cells only.
  */
 export function rangeContext(area: Area, shown: (r: number, c: number) => string, filled: () => Iterable<RC>, rowVisible?: (r: number) => boolean): string {
   if (area.r2 - area.r1 < WALK_ROWS && area.c2 - area.c1 < WALK_COLS) {
     const rows = Array.from({ length: area.r2 - area.r1 + 1 }, (_, i) => area.r1 + i);
     if (rowVisible && !rows.every(rowVisible)) return labelledContext(cellsIn(rows.filter(rowVisible), area), shown);
-    const lines: string[] = [];
-    let length = 0, any = false;
+    // Each cell trimmed, and as shown until that would run past the limit.
+    const trimmedRows: string[][] = [];
+    let rawRows: string[][] | null = [], length = 0, rawLength = -1, any = false;
     for (const r of rows) {
-      const cells: string[] = [];
-      for (let c = area.c1; c <= area.c2; c++) cells.push(cellText(shown(r, c)));
-      const line = cells.join("\t");
-      if (line.length > cells.length - 1) any = true;
-      lines.push(line);
-      length += line.length + 1;
+      const trimmedCells: string[] = [], rawCells: string[] = [];
+      for (let c = area.c1; c <= area.c2; c++) {
+        const clean = seen(shown(r, c).replace(TSV_BREAKS, " ")), trimmed = clean.trim();
+        if (trimmed) any = true;
+        trimmedCells.push(trimmed);
+        length += trimmed.length + 1;
+        if (!rawRows) continue;
+        const raw = trimmed ? clean : "";
+        rawLength += raw.length + 1; // with the tab or line break before it
+        if (rawLength > MAX_FOCUS_CONTEXT_LENGTH) rawRows = null;
+        else rawCells.push(raw);
+      }
+      trimmedRows.push(trimmedCells);
+      rawRows?.push(rawCells);
       if (length > MAX_FOCUS_CONTEXT_LENGTH) break;
     }
-    return any ? lines.join("\n") : "";
+    return any ? (rawRows ?? trimmedRows).map((cells) => cells.join("\t")).join("\n") : "";
   }
   const inside: RC[] = [];
   for (const at of filled()) {
@@ -219,7 +228,7 @@ function* cellsIn(rows: number[], area: Area): Generator<RC> {
 function labelledContext(cells: Iterable<RC>, shown: (r: number, c: number) => string): string {
   let context = "", row = -1;
   for (const { r, c } of cells) {
-    const text = cellText(shown(r, c));
+    const text = seen(shown(r, c).replace(TSV_BREAKS, " ")).trim();
     if (!text) continue;
     context += `${context ? (r === row ? "\t" : "\n") : ""}${rcToRef(r, c)}: ${text}`;
     row = r;
