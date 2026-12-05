@@ -294,9 +294,11 @@ export const AuditLog = ({ admin, userId, contentLevel, onDecided, filter, onFil
           </Button>
         ))}
       </div>
-      {outcome && (
-        <p role={outcome.failed ? 'alert' : 'status'} className={cn('px-5 text-base', outcome.failed ? 'text-kumo-danger' : 'text-kumo-subtle')}>{outcome.text}</p>
-      )}
+      {/* Mounted before any decision, so the first one's outcome is announced as it lands. */}
+      <p role="status" className={cn('px-5 text-base text-kumo-subtle', (!outcome || outcome.failed) && 'sr-only')}>
+        {outcome && !outcome.failed ? outcome.text : ''}
+      </p>
+      {outcome?.failed && <p role="alert" className="px-5 text-base text-kumo-danger">{outcome.text}</p>}
       {page === undefined && failed === undefined && <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading the audit log…</p>}
       {failed !== undefined && (
         <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-subtle">
