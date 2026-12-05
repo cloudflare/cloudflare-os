@@ -206,7 +206,7 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
           surface springs to another wording's width, the mascot moves only with its edge, and the
           wording is uncovered or covered by it.
         */}
-        <div ref={content} className={cn('connection-island-items absolute top-0 left-0 flex h-11 w-max items-center gap-2 ps-2.5 text-base font-medium', hasAction ? 'pe-2' : 'pe-5')}>
+        <div ref={content} className={cn('connection-island-items absolute top-0 left-0 flex h-11 w-max max-w-[calc(100vw-1rem)] items-center gap-2 ps-2.5 text-base font-medium', hasAction ? 'pe-2' : 'pe-5')}>
           {/* Its drawing has room around it: at 32px wide the cloud itself is some 25px tall. */}
           <Mascot emotion={emotion} color="island" onShake={knock} className="w-8 shrink-0" />
           {/* Each wording blurs in over the last, in the same place, which leaves out of the way. */}
@@ -217,21 +217,21 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
               animate={{ opacity: 1, filter: 'blur(0px)' }}
               exit={{ opacity: 0, filter: 'blur(3px)' }}
               transition={reduced ? INSTANT : { duration: 0.2 }}
-              className="whitespace-nowrap"
+              className="min-w-0 whitespace-nowrap"
             >
               {notified
                 ? (
-                    <span className="flex items-center">
+                    <span className="flex min-w-0 items-center">
                       {/* A long title gives way, so that what happened is always said. */}
-                      <span className="max-w-48 truncate">{notified.title || 'A chat'}</span>
-                      &nbsp;{notified.kind === 'finished' ? 'is done' : 'needs your approval'}
+                      <span className="min-w-0 max-w-48 truncate">{notified.title || 'A chat'}</span>
+                      <span className="shrink-0">&nbsp;{notified.kind === 'finished' ? 'is done' : 'needs your approval'}</span>
                     </span>
                   )
                 : expired
                   ? (
-                      <span className="flex items-center">
-                        <span className="max-w-36 truncate sm:max-w-48">{expired.name}</span>
-                        &nbsp;disconnected
+                      <span className="flex min-w-0 items-center">
+                        <span className="min-w-0 max-w-48 truncate">{expired.name}</span>
+                        <span className="shrink-0">&nbsp;disconnected</span>
                       </span>
                     )
                   : (
