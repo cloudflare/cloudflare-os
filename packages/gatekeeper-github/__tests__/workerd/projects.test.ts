@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GitHubProjectProps } from "../../src/github-project";
+import { verifyProjectObservers } from "../../src/github-project";
 import type { Outcome } from "./worker";
 import { GitHubApi } from "../../src/github-api";
 import { GitHubProjectConfiguratorUI } from "../../src/github-project-configurator";
@@ -95,6 +96,19 @@ async function setup() {
 }
 
 describe("whole-project connections", () => {
+  it.each(["unknown/OTHER", "repository/not-a-number", "project/P/unknown/OTHER"])(
+    "starts no access checks when a later subresource is invalid: %s", async invalid => {
+      const hasProjectAccess = vi.fn(async () => true);
+      const hasRepoAccess = vi.fn(async () => true);
+      const verifier = { hasProjectAccess, hasRepoAccess } as unknown as
+        Parameters<typeof verifyProjectObservers>[0][number]["verifier"];
+      await expect(verifyProjectObservers([{ id: "observer", verifier }],
+        ["project/P", "repository/17", invalid])).rejects.toThrow("Unknown GitHub project subresource");
+      expect(hasProjectAccess).not.toHaveBeenCalled();
+      expect(hasRepoAccess).not.toHaveBeenCalled();
+    },
+  );
+
   it("reads metadata and pins the project across restarts and URL reuse", async () => {
     const api = new FakeProjectApi();
     const g = await setup();

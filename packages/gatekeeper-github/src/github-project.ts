@@ -24,16 +24,23 @@ export function projectEntrySubresources(entries: GitHubProjectEntry[]): string[
 
 /** Verify every project and repository dependency reported by a project read. */
 export const verifyProjectObservers: VerifyObserverAccess = observerAccessVerifier<GitHubVerifierApi>({
-  hasCollectionAccess: async (verifier, ids) => Promise.all(ids.map(id => {
-    const parsed = parseSubresourceId(id);
-    const [resource] = parsed.fragments;
-    if (parsed.namespace || parsed.fragments.length !== 1) throw new Error("Unknown GitHub project subresource.");
-    if (resource.name === "project") return verifier.hasProjectAccess(resource.id);
-    if (resource.name !== "repository" || !/^[1-9]\d*$/.test(resource.id) || !Number.isSafeInteger(Number(resource.id))) {
-      throw new Error("Unknown GitHub project subresource.");
-    }
-    return verifier.hasRepoAccess(Number(resource.id));
-  })),
+  hasCollectionAccess: async (verifier, ids) => {
+    // Validate the whole batch before starting RPCs: a synchronous throw during map would leave
+    // earlier requests outside Promise.all, with no handler for their eventual rejection.
+    const resources = ids.map(id => {
+      const parsed = parseSubresourceId(id);
+      const [resource] = parsed.fragments;
+      if (parsed.namespace || parsed.fragments.length !== 1) throw new Error("Unknown GitHub project subresource.");
+      if (resource.name !== "project" && (resource.name !== "repository" ||
+          !/^[1-9]\d*$/.test(resource.id) || !Number.isSafeInteger(Number(resource.id)))) {
+        throw new Error("Unknown GitHub project subresource.");
+      }
+      return resource;
+    });
+    return Promise.all(resources.map(resource => resource.name === "project"
+      ? verifier.hasProjectAccess(resource.id)
+      : verifier.hasRepoAccess(Number(resource.id))));
+  },
 });
 
 /** A read-only, single-project binding. Repository disclosures are checked per observation. */
