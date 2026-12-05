@@ -21,7 +21,11 @@ const CONNECTION_ID = 7
  * What the frame did, as its session heard it: `calls` in order, `starts` each time its code
  * started, and `drawn`, the text it last read out of the stream a part is read as.
  */
-type Item = { calls: string[], starts: number, drawn?: string, folder?: true, parts?: string[], away?: true }
+type Item = {
+  calls: string[], starts: number, drawn?: string, folder?: true, parts?: string[], away?: true,
+  /** The chat each session was opened for. */
+  chats: (number | undefined)[],
+}
 
 /**
  * A connection's preview, of no vendor's: it draws the part of an item it reads through its
@@ -163,7 +167,8 @@ class ItemConnection extends RpcTarget {
     super()
   }
 
-  connectToGadget() {
+  connectToGadget(chatId?: number) {
+    this.item.chats.push(chatId)
     return this.item.folder ? new FolderSession(this.item) : new ItemSession(this.item)
   }
 
@@ -198,10 +203,14 @@ afterEach(() => {
  */
 const renderPane = (
   pending: ActionLogEntry[], item?: string,
-  { at = item, parts, refused, listed, away, closing, opening }: { at?: string, parts?: string[], refused?: true, listed?: Promise<void>, away?: true, closing?: true, opening?: boolean } = {},
+  { at = item, parts, refused, listed, away, closing, opening, chat = null }: {
+    at?: string, parts?: string[], refused?: true, listed?: Promise<void>, away?: true, closing?: true, opening?: boolean,
+    chat?: { id: number, forked: boolean } | null,
+  } = {},
 ) => {
   const doc: Item = {
     calls: [],
+    chats: [],
     starts: 0,
     parts,
     away,
@@ -247,6 +256,7 @@ const renderPane = (
       <ConnectionPreviewPane
         overseer={overseer}
         preview={{ gatekeeperId: CONNECTION_ID, item, title: 'Paul Pierce' }}
+        chat={chat}
         restricted={false}
         closing={closing}
         opening={opening}
@@ -291,18 +301,51 @@ it('reads the item through the connection session and redraws when an action is 
   emit(action(2))
   await expect.poll(() => doc.calls).toEqual([...read, ...read])
   expect(doc.starts).toBe(1)
-  // The card holds the oldest, and says it is one of several.
-  await expect.element(page.getByText('1 of 2 changes waiting')).toBeVisible()
+  // The card describes the oldest, and counts them all.
+  await expect.element(page.getByText('2 changes waiting')).toBeVisible()
 
   // The preview's own reads come back as observations on this connection, and must not redraw it.
   emit(action(3, { type: 'observation' } as Partial<ActionLogEntry>))
   await new Promise(done => setTimeout(done, 600))
   expect(doc.calls).toEqual([...read, ...read])
 
-  // Apply is the Workshop's, outside the frame, and takes the oldest change first.
-  await page.getByRole('button', { name: 'Apply' }).click()
-  await expect.poll(() => resolved).toEqual(['approve 1'])
+  // Apply is the Workshop's, outside the frame: approving the newest applies those before it.
+  await page.getByRole('button', { name: 'Apply all' }).click()
+  await expect.poll(() => resolved).toEqual(['approve 2'])
   expect(doc.calls).not.toContain('edit')
+})
+
+it('discards every waiting change, the newest first', async () => {
+  await page.viewport(1100, 800)
+  const { resolved } = renderPane([action(1), action(2)])
+
+  await page.getByRole('button', { name: 'Discard all' }).click()
+  await expect.poll(() => resolved).toEqual(['reject 2', 'reject 1'])
+})
+
+it('shows the open chat its own changes, on its branch once it is forked, and no other chat\'s', async () => {
+  await page.viewport(1100, 800)
+  const { doc, resolved } = renderPane(
+    [action(1), action(2, { chatId: 4 }), action(3, { chatId: 5 })], undefined, { chat: { id: 4, forked: true } })
+
+  await expect.poll(() => doc.chats).toEqual([4])
+  // What no chat made applies ahead of the chat's own; the other chat's waits for its own accept.
+  await expect.element(page.getByText('2 changes waiting')).toBeVisible()
+  await page.getByRole('button', { name: 'Apply all' }).click()
+  await expect.poll(() => resolved).toEqual(['approve 2'])
+})
+
+it('reads outside any chat beside a chat that is not forked', async () => {
+  const { doc } = renderPane([], undefined, { chat: { id: 4, forked: false } })
+  await expect.poll(() => doc.chats).toEqual([undefined])
+})
+
+it('leaves a resource yet to be saved to its chat until the chat has accepted it', async () => {
+  await page.viewport(1100, 800)
+  renderPane([action(1, { creation: true, chatId: 4 })], undefined, { chat: { id: 4, forked: true } })
+
+  await expect.element(page.getByText('Accept in the chat')).toBeVisible()
+  expect(page.getByRole('button', { name: 'Apply' }).elements()).toEqual([])
 })
 
 it('reads again after an Apply the connection refuses, which may have left the change stale', async () => {
@@ -317,7 +360,7 @@ it('reads again after an Apply the connection refuses, which may have left the c
   expect(doc.starts).toBe(1)
 })
 
-it('holds Apply and Discard until every waiting change is listed, since they act on the oldest', async () => {
+it('holds Apply and Discard until every waiting change is listed, since they take them all', async () => {
   await page.viewport(1100, 800)
   let list!: () => void
   const { emit } = renderPane([action(1)], undefined, { listed: new Promise(done => { list = done }) })
@@ -329,8 +372,8 @@ it('holds Apply and Discard until every waiting change is listed, since they act
   await expect.element(page.getByRole('button', { name: 'Discard' })).toBeDisabled()
 
   list()
-  await expect.element(page.getByText('1 of 2 changes waiting')).toBeVisible()
-  await expect.element(page.getByRole('button', { name: 'Apply' })).toBeEnabled()
+  await expect.element(page.getByText('2 changes waiting')).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Apply all' })).toBeEnabled()
 })
 
 it('names the waiting action in two lines, and shows everything it sends, which the frame may not draw, when asked', async () => {
@@ -411,7 +454,7 @@ it('opens anew on the resource a creation made, whose approval ends the session 
   expect(created).toEqual([{ gatekeeperId: CONNECTION_ID, title: 'Made', iconUrl: undefined }])
 })
 
-it('draws the item of a connection its frame is sent to, with only its changes on the card', async () => {
+it('draws the item of a connection its frame is sent to, and applies the connection\'s changes together', async () => {
   await page.viewport(1100, 800)
   const on = (id: string, n: number) => ({
     description: {
@@ -426,16 +469,17 @@ it('draws the item of a connection its frame is sent to, with only its changes o
   // gadget would: through the folder the item's name gives.
   await expect.poll(() => doc.calls).toContain('read p.0')
   expect(doc.calls.slice(0, 2)).toEqual(['openFolder nested', 'openItem file'])
-  await expect.element(page.getByText('1 change waiting')).toBeVisible()
+  // The card describes this item's change, and counts the other's: the connection applies both.
+  await expect.element(page.getByText('2 changes waiting on this connection')).toBeVisible()
   await expect.element(page.getByText('Change 2')).toBeVisible()
 
-  // A change to another item of the connection is not this pane's to redraw for or to apply.
+  // A change to another item of the connection is not this pane's to redraw for.
   const reads = doc.calls.length
   emit(action(3, on('other', 3)))
   await new Promise(done => setTimeout(done, 600))
   expect(doc.calls).toHaveLength(reads)
-  await page.getByRole('button', { name: 'Apply' }).click()
-  await expect.poll(() => resolved).toEqual(['approve 2'])
+  await page.getByRole('button', { name: 'Apply all' }).click()
+  await expect.poll(() => resolved).toEqual(['approve 3'])
 })
 
 it('reads an item again once a change to its connection is approved, which may have moved it out of reach', async () => {

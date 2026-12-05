@@ -694,6 +694,8 @@ export default function GadgetEditor() {
   // AiChatMetadata.proposedChangeWorkpieces): drives per-gadget draft previews below.
   const [selectedChatProposedWorkpieces, setSelectedChatProposedWorkpieces] =
     useState<readonly WorkpieceId[]>([])
+  // Whether the selected chat is forked, which puts a connection's preview on its branch.
+  const [selectedChatForked, setSelectedChatForked] = useState(false)
   const selectedChatId = urlChatId
   const chatListReady = chatCount !== null
   const singleInitialChat = chatCount === 1 && hasChatZero
@@ -1113,11 +1115,11 @@ export default function GadgetEditor() {
     if (connectionPreview?.gatekeeperId !== discarded) return
     if (showingActivity) closeWorkspacePane()
     setConnectionPreview(null)
-  })
+  }, workingChatId)
 
   // A preview that is closed while its connection has changes waiting can be opened again.
   const shownPreview = showingActivity && connectionPreview ? previewKey(connectionPreview) : undefined
-  const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview)
+  const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview, workingChatId)
   const closedPreviews = pendingPreviews.filter(preview => previewKey(preview) !== shownPreview)
   const previewFocus = usePreviewFocus(id)
 
@@ -1268,6 +1270,7 @@ export default function GadgetEditor() {
     setHasChatZero(false)
     setAnyChatProposedWorkpieces([])
     setSelectedChatProposedWorkpieces([])
+    setSelectedChatForked(false)
     setWorkspaceView(getStoredWorkspaceView(id))
     selectedWorkpieceIdRef.current = null
     setConnectionPreview(null)
@@ -2345,6 +2348,7 @@ export default function GadgetEditor() {
                   onAnyChatProposedChangesChange={setAnyChatProposedWorkpieces}
                   onChatsWithChangesChange={setChatsWithChanges}
                   onSelectedChatProposedChangesChange={setSelectedChatProposedWorkpieces}
+                  onSelectedChatForkedChange={setSelectedChatForked}
                   onOpenGadget={handleSelectWorkpiece}
                   onOpenWorkpieceCode={handleOpenWorkpieceCode}
                   workpieceOf={workpieceOf}
@@ -2519,6 +2523,7 @@ export default function GadgetEditor() {
                   key={`${previewKey(panePreview)} ${previewsCreated}`}
                   overseer={overseer.stub}
                   preview={panePreview}
+                  chat={workingChatId === null ? null : { id: workingChatId, forked: selectedChatForked }}
                   focus={previewFocus(panePreview)}
                   onCreated={created => {
                     setConnectionPreview(created)

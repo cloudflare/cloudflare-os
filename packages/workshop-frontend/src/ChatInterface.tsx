@@ -2472,6 +2472,9 @@ interface ChatInterfaceProps {
   // The gadgets that run on the selected chat's branch (empty when none is selected or none
   // does); see AiChatMetadata.branchGadgets, which include those it proposes changes to.
   onSelectedChatProposedChangesChange?: (workpieceIds: readonly WorkpieceId[]) => void;
+  // Whether the selected chat is forked, as the backend rules it: in Fork, or with anything to
+  // accept. What is opened for a forked chat runs on its branch.
+  onSelectedChatForkedChange?: (forked: boolean) => void;
   constrainChatWidth?: boolean;
   // Opens a workpiece the transcript offers (a created gadget's app, a created worktree's code).
   onOpenGadget: (workpieceId: WorkpieceId) => void;
@@ -2684,6 +2687,7 @@ function ChatInterface({
   onAnyChatProposedChangesChange,
   onChatsWithChangesChange,
   onSelectedChatProposedChangesChange,
+  onSelectedChatForkedChange,
   constrainChatWidth,
   onOpenGadget,
   onOpenWorkpieceCode,
@@ -3327,6 +3331,14 @@ function ChatInterface({
     onSelectedChatProposedChangesChangeRef.current?.(codeProposedWorkpieces ?? []);
     // oxlint-disable-next-line exhaustive-deps -- codeProposedWorkpieces is covered by its key.
   }, [codeProposedWorkpiecesKey, codeMetadataLoaded, codeChatId]);
+
+  const onSelectedChatForkedChangeRef = useRef(onSelectedChatForkedChange);
+  onSelectedChatForkedChangeRef.current = onSelectedChatForkedChange;
+  const codeChatForked = !!codeChatMetadata && (codeChatMetadata.mode === "fork" ||
+    (codeChatMetadata.pendingActions ?? 0) > 0 || chatHasProposedChanges(codeChatMetadata));
+  useEffect(() => {
+    onSelectedChatForkedChangeRef.current?.(codeChatForked);
+  }, [codeChatForked]);
 
   const currentRowBuffer =
     selectedChatId !== null ? (chatChangeRowsRef.current.get(selectedChatId) ?? null) : null;
