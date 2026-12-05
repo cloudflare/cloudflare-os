@@ -495,11 +495,10 @@ deployment admin (see [observers](observers.md)). Its `addObserver()` refuses an
 admission, before the connection has read anything too, so no one else is admitted to what reaches
 it, and nothing that relies on that admission (unread previews, a spawned agent's call back into a
 gadget) reaches them. They choose no account for it, and a refusal is final. The Share dialog
-lists it among what a recipient must pass, saying only deployment admins can be added:
+lists it among what a recipient must pass, saying only deployment admins can open what is shared:
 `listObserverRequirements()` names it with `vendorId: ADMIN_CONNECTION_ID`, which asks no account.
-A gadget bound to a spawner that binds it reaches it
-through the spawner's env (`#gadgetReach`), so only deployment admins are admitted to that gadget
-too. A blueprint leaves it out, a spawner's reference to it included: an installed workspace has
+A gadget bound to a spawner that binds it reaches it through the spawner's env (`#gadgetReach`), so
+only deployment admins are admitted to that gadget too. A blueprint leaves it out, a spawner's reference to it included: an installed workspace has
 no such connection until its owner adds one.
 
 **Turning it off.** A deployment admin turns the connection off for the whole deployment from the
