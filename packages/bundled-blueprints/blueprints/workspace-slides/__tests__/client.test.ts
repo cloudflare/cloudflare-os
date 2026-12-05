@@ -532,6 +532,9 @@ describe("focus", () => {
     await settle();
   };
   const without = (slide: Slide, id: string): Slide => ({ ...slide, blocks: slide.blocks.filter((b) => b.id !== id) });
+  // Slide 1 with one prop of one block changed.
+  const s1With = (id: string, prop: string, value: string): Slide =>
+    ({ ...s1, blocks: s1.blocks.map((b) => b.id === id ? { ...b, props: { ...b.props, [prop]: value } } : b) });
   // A broadcast after a missed one: the editor re-reads the deck, which the server now has as `slides`.
   const reread = async (slides: Slide[]) => {
     rev += 2;
@@ -619,6 +622,76 @@ describe("focus", () => {
       await broadcast({ s1: without(s1, "h1") });
       expect(focused).toEqual({ anchor: "s1", label: "Slide 1" });
       await broadcast({ s1 });
+    });
+
+    // The stage keeps what is being typed through a remote change: so does the report, until both catch up.
+    it("holds the report while a remote change waits on text being typed, then catches up", async () => {
+      await navigate("s1");
+      await select("t1");
+      const field = onStage("t1").querySelector<HTMLElement>(".inline-edit")!;
+      type(field, "My draft");
+      const before = reports.length;
+      await broadcast({ s1: s1With("t1", "text", "Remote words") });
+      expect(field.isConnected).toBe(true);
+      expect(JSON.stringify(reports.slice(before))).not.toContain("Remote words");
+      expect(focused).toEqual({ anchor: "s1#t1", label: "Slide 1 › “old”", context: "old" });
+      // Typed back to what it was, so leaving it saves nothing and the stage redraws.
+      field.textContent = "old";
+      field.blur();
+      await settle();
+      expect(gadget.updateBlock).not.toHaveBeenCalled();
+      expect(onStage("t1").textContent).toBe("Remote words");
+      expect(focused).toEqual({ anchor: "s1#t1", label: "Slide 1 › “Remote words”", context: "Remote words" });
+      await broadcast({ s1 });
+    });
+
+    it("holds the report while a fresh snapshot waits on text being typed, then catches up", async () => {
+      await navigate("s1");
+      await select("t1");
+      const field = onStage("t1").querySelector<HTMLElement>(".inline-edit")!;
+      type(field, "My draft");
+      const before = reports.length;
+      await reread([s1With("t1", "text", "Remote words"), s2]);
+      expect(gadget.getDeck).toHaveBeenCalled();
+      expect(field.isConnected).toBe(true);
+      expect(JSON.stringify(reports.slice(before))).not.toContain("Remote words");
+      field.textContent = "old";
+      field.blur();
+      await settle();
+      expect(onStage("t1").textContent).toBe("Remote words");
+      expect(focused).toEqual({ anchor: "s1#t1", label: "Slide 1 › “Remote words”", context: "Remote words" });
+      await broadcast({ s1 });
+    });
+
+    it("holds the report while a remote change waits on a drag, then catches up", async () => {
+      await navigate("s1");
+      await select("i1");
+      onStage("i1").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 0, clientY: 0 }));
+      window.dispatchEvent(new MouseEvent("pointermove", { clientX: 40, clientY: 0 }));
+      expect(document.getElementById("root")!.classList).toContain("dragging");
+      const before = reports.length;
+      await broadcast({ s1: s1With("i1", "alt", "Remote words") });
+      expect(JSON.stringify(reports.slice(before))).not.toContain("Remote words");
+      expect(focused?.label).toBe("Slide 1 › Image");
+      window.dispatchEvent(new MouseEvent("pointerup", { clientX: 40, clientY: 0 }));
+      await settle();
+      expect(focused).toEqual({ anchor: "s1#i1", label: "Slide 1 › “Remote words”", context: "Remote words" });
+      await broadcast({ s1 });
+    });
+
+    // A drag redraws the stage itself, catching it up: the report follows, off a block deleted meanwhile.
+    it("catches the report up when a drag's own redraw shows a remote change", async () => {
+      expect(await navigate("s2#a1")).toBe(true);
+      onStage("a1").lastElementChild!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 0, clientY: 0 }));
+      await broadcast({ s2: without(s2, "a1") });
+      expect(focused?.anchor).toBe("s2#a1");
+      window.dispatchEvent(new MouseEvent("pointermove", { clientX: 40, clientY: 0 }));
+      await settle();
+      expect(onStage("a1")).toBeNull();
+      expect(focused).toEqual({ anchor: "s2", label: "Slide 2 › “Results”" });
+      window.dispatchEvent(new MouseEvent("pointerup", { clientX: 40, clientY: 0 }));
+      await settle();
+      await broadcast({ s2 });
     });
 
     it("follows a link to a slide, a block, or several blocks, selecting them", async () => {

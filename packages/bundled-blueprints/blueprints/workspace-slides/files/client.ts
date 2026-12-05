@@ -2158,7 +2158,7 @@ function attachBlockInteractions(wrap: HTMLElement, slide: Slide, block: Block, 
 function setDragging(on: boolean): void {
   shellRef.root?.classList.toggle("dragging", on);
   if (on) { hideTip(); closePop(true); }
-  else if (stageStale) render();
+  else flushStaleStage();
 }
 // By exact id (a selector would read some ids as others: CSS takes U+0000 for U+FFFD).
 function blockNode(id: string): HTMLElement | null {
@@ -2614,6 +2614,7 @@ function renderSlideThumbnail(slide: Slide, width = THUMB_W): HTMLDivElement {
 }
 function render(): void {
   if (!stageRef.el) return;
+  const wasStale = stageStale;
   stageStale = false;
   stageRef.el.innerHTML = "";
   const slide = currentSlide();
@@ -2629,6 +2630,8 @@ function render(): void {
   }
   paintPick();
   updateFloatBar();
+  // The report held back while the stage lagged catches up (a report right after this cancels it).
+  if (wasStale) focusReporter.schedule(0);
 }
 function renderPrintDeck(): void {
   const printDeck = shellRef.printDeck;
@@ -3856,7 +3859,7 @@ function mountShell(): void {
     setTimeout(() => { if (inspectorStale && !isEditingField(inspectorBody)) renderInspector(); }, 0);
   });
   stage.addEventListener("focusout", () => {
-    setTimeout(() => { if (stageStale && !isEditingInline()) render(); }, 0);
+    setTimeout(flushStaleStage, 0);
   });
 
   const workspace = el("div", { class: "workspace" }, [rail, stageWrap, inspector]);
@@ -4009,10 +4012,16 @@ function isEditingInline(): boolean {
   const a = document.activeElement;
   return a instanceof HTMLElement && a.isContentEditable && !!stageRef.el?.contains(a);
 }
-// Redraws the stage now, or once the text being edited on it loses focus.
+// Redraws the stage now, or once the text being edited on it loses focus or the drag ends.
 function renderWhenIdle(): void {
-  if (isEditingInline()) stageStale = true;
-  else render();
+  if (isEditingInline() || shellRef.root?.classList.contains("dragging")) stageStale = true;
+  else { render(); focusReporter.report(); }
+}
+// The redraw renderWhenIdle (or a patch, or a snapshot) put off, and the report it held back.
+function flushStaleStage(): void {
+  if (!stageStale || isEditingInline() || shellRef.root?.classList.contains("dragging")) return;
+  render();
+  focusReporter.report();
 }
 
 /* ═════════════════════════ 9. Inspector & fields ═════════════════════════ */
@@ -6249,7 +6258,7 @@ function onDeckChanged(newDeck: Deck, patch: DeckPatch): void {
   // a drag: the stage and inspector catch up as soon as that ends. A change
   // that left the slide on stage untouched doesn't rebuild it at all.
   // (The deck logo is on every slide: a new one redraws the slide on stage.)
-  if (currentSlide() !== prevStageSlide || deck.logo !== prevDeck.logo) {
+  if (stageStale || currentSlide() !== prevStageSlide || deck.logo !== prevDeck.logo) {
     if (isEditingInline() || shellRef.root?.classList.contains("dragging")) stageStale = true;
     else render();
   }
@@ -6452,8 +6461,10 @@ function ensureConnected(): Promise<void> {
 // viewing, else the slide, with any text selected on it. A blur (the user
 // clicking into the chat to ask about it) leaves the report standing.
 let focusReporter: FocusReporter; // main() makes it, before anything can report
+// While the stage lags behind the deck (a redraw put off under typing or a drag), the report
+// on screen stands: it catches up when the stage does.
 function currentFocus(): FocusSpot | null | false {
-  if (!connectedOnce || isSlidesExport) return false;
+  if (!connectedOnce || isSlidesExport || stageStale) return false;
   const slide = currentSlide();
   if (!slide) return null;
   const selected = stageSelection();

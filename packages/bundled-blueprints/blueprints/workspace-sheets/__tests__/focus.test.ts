@@ -119,6 +119,14 @@ describe("cellsFocus", () => {
     expect(cellsFocus(sheet, [at(5, 5, 6, 6)])!.context).toBe("");
   });
 
+  it("reads past cells that show only blanks or invisible marks, keeping each row in place", () => {
+    const context = (a1: string) => normalizeFocus(cellsFocus(sheetOf({ A1: [a1, a1], A2: ["Total", "Total"] }), [at(0, 0, 1, 0)]))?.context;
+    expect(context(" ".repeat(2100))).toBe("\nTotal");
+    expect(context("\u200e".repeat(2100))).toBe("\nTotal");
+    expect(context(" ".repeat(2100) + "42")).toBe("42\nTotal");
+    expect(normalizeFocus(cellsFocus(sheetOf({ A1: ["   ", "   "], A2: ["\u200e", "\u200e"] }), [at(0, 0, 1, 0)]))?.context).toBeUndefined();
+  });
+
   it("counts the further ranges of a multi-range selection", () => {
     expect(cellsFocus(sheetOf({}), [at(2, 2), at(0, 0), at(5, 0, 6, 1)])!.label).toBe("Sheet1 › C3 (+2 more)");
   });

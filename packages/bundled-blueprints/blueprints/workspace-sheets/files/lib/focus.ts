@@ -174,6 +174,8 @@ export function cellContext(value: string, shown: string): string {
 // only through its filled cells, so its cost follows what is in it rather than its size.
 const WALK_ROWS = 50, WALK_COLS = 25;
 const TSV_BREAKS = /[\t\r\n]+/g;
+/** What a cell shows as one TSV field: on one line, without the invisible and blank ends `normalizeFocus` would drop. */
+const cellText = (raw: string): string => seen(raw.replace(TSV_BREAKS, " ")).trim();
 
 /**
  * A range as text for the agent, up to about the length a focus context can have; "" when
@@ -191,7 +193,7 @@ export function rangeContext(area: Area, shown: (r: number, c: number) => string
     let length = 0, any = false;
     for (const r of rows) {
       const cells: string[] = [];
-      for (let c = area.c1; c <= area.c2; c++) cells.push(shown(r, c).replace(TSV_BREAKS, " "));
+      for (let c = area.c1; c <= area.c2; c++) cells.push(cellText(shown(r, c)));
       const line = cells.join("\t");
       if (line.length > cells.length - 1) any = true;
       lines.push(line);
@@ -217,7 +219,7 @@ function* cellsIn(rows: number[], area: Area): Generator<RC> {
 function labelledContext(cells: Iterable<RC>, shown: (r: number, c: number) => string): string {
   let context = "", row = -1;
   for (const { r, c } of cells) {
-    const text = seen(shown(r, c).replace(TSV_BREAKS, " ")).trim();
+    const text = cellText(shown(r, c));
     if (!text) continue;
     context += `${context ? (r === row ? "\t" : "\n") : ""}${rcToRef(r, c)}: ${text}`;
     row = r;
