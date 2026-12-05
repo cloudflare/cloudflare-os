@@ -1894,3 +1894,150 @@ mode and otherwise behaves as now, in Auto.
 - Removing rule storage, `setAutoApprovedActionKind()` and the rules tab.
 - An API for a gadget to choose the mode of the agents it spawns.
 - A server copy of the new-chat default.
+
+# Part 3: Rules again, and the experimental UI
+
+Status: proposed. It follows the merge of main that brought the experimental frontend
+(`workshop-frontend-experimental`) and gatekeeper-supplied UIs.
+
+## Summary
+
+Part 2 made the user's per-kind auto-approval rules moot. Part 3 gives them their effect back, in
+a narrower role: **a rule decides only whether an action starts a fork.**
+
+- In a chat that is not forked, an action a rule covers applies as it is submitted and the chat
+  stays unforked.
+- In a chat that is already forked, rules are ignored. The action joins the branch like any
+  other, and is accepted with it.
+- **Auto and Review now differ in one thing.** In Auto, every action that could be given a rule
+  (`autoApprovable: true`) is treated as if it had one. In Review, only those the user gave one.
+- Fork is unchanged: the chat is always forked, so no rule ever applies there.
+
+The reason is spawned agents. Under part 2 they ran in Auto, which widened what they do
+unattended to every auto-approvable action. They now default to Review, where rules make them
+behave much as they did before branches.
+
+The experimental frontend was built on the per-action model, with "Always allow" on its action
+cards and a standing-approvals page. With rules in effect it needs little to work, and part 3
+changes only that.
+
+## Decisions
+
+Settled:
+
+- **Rules decide only whether to start a fork**, and are ignored in a forked chat.
+- **Auto treats every auto-approvable action as ruled; Review only those with a rule.**
+- **Spawned agents default to Review.** This reverses part 2's "A chat started by an agent
+  spawner runs in Auto".
+- **All of part 3 goes in this pull request**, as commits of their own.
+- **Rule configuration comes back by reverting the commits that removed it**, not by rebuilding
+  it. See "Bringing the configuration back".
+- **The experimental frontend starts every chat in Review** until it has a mode chooser.
+- **The experimental frontend's owner keeps the rest.** A mode chooser, anything for Fork, and a
+  grouped list of held changes are listed for them and not built here.
+
+Inferred from the above, to be confirmed before the kernel commit is written:
+
+- **Auto keeps its accept at the end of a turn.** A code change has no rule and still forks the
+  chat, so without it Auto would never merge code by itself. What changes in Auto is that an
+  auto-approvable action in an unforked chat now applies as submitted, where part 2 held it
+  until the turn ended.
+- **"Forked" is part 2's predicate, unchanged**: mode Fork, a pending action on the branch, or a
+  proposed code or binding change. So an agent that edits code and then acts has its actions
+  held, ruled or not. Before branches a ruled action applied regardless of proposed code.
+- **A creation forks the chat**, being a pending action on its branch, so actions after it wait
+  with it. A spawned agent that creates a document and then writes to it therefore stops for the
+  user, where the write is concerned, as it did before only for the creation.
+- **Staging still comes first.** An action does not apply ahead of one staging holds on its
+  connection: it forks the chat instead, as part 2's rule for awaited actions has it.
+- **Restricted data suspends rules**, as on main. Auto already reads as Review there.
+- **Attribution.** An action a rule applied is recorded as approved automatically on behalf of
+  the user who enabled the rule, as on main. One Auto applied with no rule stays on behalf of the
+  user whose message started the turn.
+
+## Kernel
+
+One question, asked when an action is submitted from a chat:
+
+> Does this action start a fork? Not if the chat is unforked, the action is `autoApprovable:
+> true`, staging holds nothing on its connection, the workspace holds no restricted data, and
+> either the chat's mode is Auto or a rule covers the action's kind on its connection.
+
+- An action that starts no fork applies at once, awaited or not. Part 2's separate rule for
+  awaited actions in Auto becomes a case of this one.
+- `#autoApprovable()` keeps its meaning for the end of a turn in Auto: every pending action on
+  the branch has the author's verdict. Rules play no part there, since a branch with anything on
+  it is forked.
+- `autoAcceptChatsOn()`, which applied what a newly enabled rule covered, stays deleted. Enabling
+  a rule changes nothing already pending: those actions are on a fork.
+- The API's doc comments that say rules "have no effect" are restored to say what they do.
+- `ChatMode`'s doc comment is rewritten around the one difference between Auto and Review.
+- The spawner creates its chats in Review.
+- **Migration.** Part 1's migration already puts every existing chat in Review, and stored rules
+  were never removed, so nothing new is needed.
+
+## Bringing the configuration back
+
+- `babef6ba3` ("UI: remove the auto-approval tab") removed only the tab and `useAutoApproval.ts`.
+  It is reverted whole.
+- "Always approve" on an action card and `AutoApproveConfirmDialog` were removed inside
+  `ad74a2358` and `8092d7ff4`, which did other things too. Those pieces are restored from main's
+  text, file by file, and fitted to the tray as it now is.
+- The control is offered where it can have an effect: on an action with `autoApprovable: true`,
+  outside restricted-data mode. Its wording says the rule covers later actions in chats with
+  nothing held, since it no longer applies what is pending.
+
+## Experimental frontend
+
+What it must do to build and to be right:
+
+- **Pass a mode.** `newChat()` is called in three places: a chat the user starts
+  (`startConversation.ts`), a saved code edit (`saveCode.ts`) and the snapshot fix prompt
+  (`ShareWorkspaceDialog.tsx`). Each passes Review. Fixtures and the mock overseer gain `mode`.
+- **Keep changes covers actions.** The "Keep changes?" card is offered on proposed code or
+  binding changes alone, yet Keep (`mergeChanges`) now applies the chat's pending actions and
+  Discard rejects them. It is offered when the chat has pending actions too, and says how many
+  Keep will apply.
+
+What already works and is left alone:
+
+- Action cards with Approve, Deny and "Always approve", and the gadget asks dock, call
+  `approveAction()`, `rejectAction()` and `setAutoApprovedActionKind()`, all of which remain.
+  Approve on one card now applies the chat's earlier actions on that connection first; the cards
+  are listed oldest first, so this shows only when they are approved out of order.
+- The standing-approvals page lists and toggles rules.
+- A gatekeeper's UI already passes its chat, so it follows a forked chat's branch.
+- Waiting counts take a chat that waits on proposed changes with no action to name; its row
+  falls back to the latest message.
+
+Left to its owner, and listed in the pull request's description:
+
+- A mode chooser, and the new-chat default.
+- Anything that shows a chat is forked, or is in Fork with nothing pending.
+- A grouped list of held changes in place of one card per action.
+- Words for a chat waiting on changes with no single action.
+- Staging: accepting or discarding everything held outside a chat at once.
+
+## Sequencing
+
+1. **Kernel and API:** the fork question at submit, rules read again, spawned chats in Review,
+   and the doc comments.
+2. **Classic UI:** the revert of `babef6ba3`, and the card control and dialog restored from main.
+3. **Experimental UI:** the mode at `newChat()`, the fixtures, and the Keep card.
+
+## Testing
+
+- Kernel: in Review, a ruled action in an unforked chat applies at once and leaves it unforked;
+  the same action after a code change, after an unruled action, or behind one staging holds, is
+  held; in Auto the same holds with no rule; in Fork nothing applies; restricted data holds
+  everything; a spawned chat is in Review and applies what its rules cover.
+- Classic UI: enabling a rule from a card and from the tab, and the control's absence where it
+  could do nothing.
+- Experimental UI: its build and type-check pass, and the Keep card appears for a chat with
+  pending actions and no code.
+
+## Out of scope
+
+- A mode chooser in the experimental frontend.
+- An API for a gadget to choose the mode of the agents it spawns.
+- Reviewing gatekeepers' `autoApprovable` verdicts, which stays its own pull request.
