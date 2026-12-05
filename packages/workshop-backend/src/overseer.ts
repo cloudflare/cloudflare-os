@@ -3632,11 +3632,8 @@ class OverseerImpl implements AgentHooks {
     let entry = isTreePath(only.path)
         ? this.gitCache.localPathEntryAtCommit(baseCommit, only.path) : undefined;
     if (entry === undefined || entry.kind === "dir") return new Map();
-    let blob = this.gitCache.openLocalBlob(entry.oid);
-    if (blob === undefined) {
-      throw new Error(`The blob ${entry.oid} is not in the workspace's git store.`);
-    }
-    let file: BytesRef = {oid: entry.oid, byteLength: blob.size};
+    // Not opened, so its size is unknown: an edit and the final read each read it from the commit.
+    let file: BytesRef = {oid: entry.oid, byteLength: NaN};
     pinnedBaseFiles.set(file, baseCommit);
     return new Map([[only.path, file]]);
   }
