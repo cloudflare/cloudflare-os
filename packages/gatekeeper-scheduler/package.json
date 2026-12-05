@@ -20,7 +20,7 @@
     "temporal-polyfill": "1.0.2"
   },
   "devDependencies": {
-    "@cloudflare/kumo": "^2.17.0",
+    "@cloudflare/kumo": "^2.19.0",
     "@cloudflare/vitest-plugin": "catalog:",
     "@gadgets/scripts": "workspace:*",
     "@phosphor-icons/react": "^2.1.10",
@@ -29,12 +29,12 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
-    "jsdom": "^26.1.0",
+    "jsdom": "^31.0.1",
     "miniflare": "catalog:",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5",
-    "terser": "^5.51.2",
+    "terser": "^5.51.4",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plugin-singlefile": "^2.3.4",

@@ -69,6 +69,7 @@ import {
   clickHookSwitch, deferred, entry, flushFrames, hookSwitch, makeOverseer, makeTestRoot,
 } from './action-test-harness'
 import ChatInterface from './ChatInterface'
+import type { PaneFocus } from './features/gadget-focus/paneFocus'
 import { INCOMPLETE_DESCRIPTION_COPY } from './components/IncompleteDescriptionNotice'
 import { RESTRICTED_APPROVAL_COPY } from './components/RestrictedApprovalNotice'
 import { linkActionLog } from './useActions'
@@ -120,6 +121,9 @@ function renderChat(
     onChatsWithChangesChange?: (chats: readonly ChatWithChanges[]) => void,
     onOpenWorkpieceCode?: (workpieceId: number) => void,
     workpieces?: WorkpieceSummary[],
+    paneFocus?: PaneFocus,
+    onNavigateToChat?: (chatId: number | null) => void,
+    connectionPreviews?: Parameters<typeof ChatInterface>[0]['connectionPreviews'],
   } = {},
 ) {
   return testRoot.render(
@@ -129,8 +133,9 @@ function renderChat(
       restricted={props.restricted}
       modeReadOnly={props.modeReadOnly}
       onChatsWithChangesChange={props.onChatsWithChangesChange}
+      connectionPreviews={props.connectionPreviews}
       selectedChatId={props.selectedChatId ?? null}
-      onNavigateToChat={() => {}}
+      onNavigateToChat={props.onNavigateToChat ?? (() => {})}
       pendingConsoleLogCount={0}
       consoleLogPreview=""
       consoleLogSeverity="info"
@@ -140,6 +145,7 @@ function renderChat(
       onOpenWorkpieceCode={props.onOpenWorkpieceCode ?? (() => {})}
       workpieceOf={(id) => props.workpieces?.find(workpiece => workpiece.id === id)}
       outputOfWorkpiece={() => undefined}
+      paneFocus={props.paneFocus}
     />,
   )
 }
@@ -601,6 +607,33 @@ describe("a resource the agent created", () => {
     await renderCreation(creation({ accepted }))
 
     expect(saveButton()?.disabled).toBe(false)
+  })
+
+  it('opens the preview of a connection\'s oldest request from its row, when one is offered', async () => {
+    // A folder connection: each request names the file it changes, and each file is a preview.
+    const file = (id: number) => entry(id, {
+      description: {
+        title: `Edit ${id}`, description: '', implementsRevert: false, autoApprovable: false,
+        location: { anchor: `file-${id}`, label: `File ${id}` },
+      },
+    })
+    const older = { gatekeeperId: 1, item: 'file-1', title: 'File 1' }
+    const newer = { gatekeeperId: 1, item: 'file-2', title: 'File 2' }
+    const onOpen = vi.fn<(preview: unknown) => void>()
+    const preview = () => [...document.querySelectorAll('button')].find(b => b.textContent === 'Preview')
+
+    const server = makeOverseer()
+    withChatApi(server)
+    // Only the newer file's preview is offered, and the row opens the older one or nothing.
+    await renderChat(server.overseer, { connectionPreviews: { offered: [newer], onOpen } })
+    await server.resolveSubscription()
+    await server.resolvePendingQuery({ entries: [file(1), file(2)] })
+    expect(document.body.textContent).toContain('2 requests')
+    expect(preview()).toBeUndefined()
+
+    await renderChat(server.overseer, { connectionPreviews: { offered: [newer, older], onOpen } })
+    await act(async () => preview()!.click())
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(older)
   })
 
   it('links to the resource once saved', async () => {
@@ -1199,5 +1232,39 @@ describe('live views', () => {
     const { streamed, stored } = await streamThenStore(`Earlier text. ${answer}`)
     expect(stored).not.toBeNull()
     expect(stored).not.toBe(streamed)
+  })
+})
+
+describe('focus chip', () => {
+  const budget: PaneFocus = { focus: { gadgetId: 3, gadgetTitle: 'Budget' }, offerId: 1, pendingChatId: undefined }
+  const chip = () => document.querySelector('[aria-label^="Don\'t send"]')
+
+  it("isn't offered again once a new chat's first message opens the chat", async () => {
+    const server = makeOverseer()
+    withChatApi(server, undefined, [openChat])
+    const newChat = vi.fn<(message: string, model: string | null, mode: string, options: { focus?: unknown }) => Promise<number>>(
+      async () => 1)
+    const sendChatMessage = vi.fn<(chatId: number, message: string, model: string | null, options: { focus?: unknown }) => Promise<void>>(
+      async () => {})
+    Object.assign(server.overseer as object, { newChat, sendChatMessage })
+    let navigatedTo: number | null | undefined
+    const show = (selectedChatId: number | undefined, paneFocus: PaneFocus) => renderChat(server.overseer, {
+      selectedChatId,
+      paneFocus,
+      onNavigateToChat: chatId => { navigatedTo = chatId },
+    })
+    await show(undefined, budget)
+    expect(chip()).not.toBeNull()
+
+    await sendFromComposer('Why is this so low?')
+    expect(newChat.mock.lastCall![3].focus).toEqual({ gadgetId: 3 })
+    expect(navigatedTo).toBe(1)
+    await show(1, budget)
+    expect(chip()).toBeNull()
+    await sendFromComposer('And last quarter?')
+    expect(sendChatMessage.mock.lastCall![3].focus).toBeUndefined()
+
+    await show(1, { ...budget, offerId: 2 })
+    expect(chip()).not.toBeNull()
   })
 })

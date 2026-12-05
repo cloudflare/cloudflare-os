@@ -279,7 +279,10 @@ describe("withholding content", () => {
     let fields = [{ label: "To", value: "x@example.com" }];
     let action = {
       id: 1, resourceTitle: "r", createdAt: new Date(0), state: "pending", type: "action",
-      description: { title: "Send", description: "body", fields },
+      description: {
+        title: "Send", description: "body", fields,
+        location: { anchor: "docs:folder/file", label: "Plan" },
+      },
       applyError: { message: "provider said: secret", retryable: false },
     } as unknown as ActionLogEntry;
     let observation = {
@@ -297,6 +300,8 @@ describe("withholding content", () => {
       expect(withheld.description.title).toBe(entry.description.title);
       expect(withheld.description.description).toBe("");
       expect(withheld.description).not.toHaveProperty("fields");
+      // The item an action changes is named by its fields, and is withheld with them.
+      expect(withheld.description).not.toHaveProperty("location");
       expect(entry).toEqual(before);
     }
     expect(withholdActionContent(action))
@@ -344,7 +349,7 @@ describe("withholding content", () => {
 function blueprintSummary(id: string): BlueprintGadgetSummary {
   return {
     id, title: "Kit", description: "A kit", version: 2, codeVersionDate: new Date(1700000000_000),
-    screenshotUrl: `/blueprint-screenshot/${id}?v=1`, dirty: true, unpublishedChanges: true,
+    screenshotUrl: `/blueprint-screenshot/${id}?v=1`, dirty: true, unpublishedChanges: {code: true}, gadgetId: 1,
   };
 }
 

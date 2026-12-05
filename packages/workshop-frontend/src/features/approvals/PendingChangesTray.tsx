@@ -52,6 +52,7 @@ export const PendingChangesTray = ({
   vendorIdByGatekeeper,
   vendorBranding,
   actions,
+  previewFor,
 }: {
   groups: readonly PendingChangeGroup[]
   code?: { changes: readonly PendingCodeChange[], onOpen: (workpieceId: WorkpieceId) => void }
@@ -60,6 +61,8 @@ export const PendingChangesTray = ({
   vendorIdByGatekeeper: ReadonlyMap<number, string>
   vendorBranding: ReadonlyMap<string, VendorBranding>
   actions: PendingChangeActions
+  /** What a group's row offers to draw beside the chat, for a group that has something to draw. */
+  previewFor?: (group: PendingChangeGroup) => { title: string, onOpen: () => void } | undefined
 }) => {
   const [openGroupId, setOpenGroupId] = useState<number | null>(null)
   const [expandedActionId, setExpandedActionId] = useState<number | null>(null)
@@ -165,6 +168,7 @@ export const PendingChangesTray = ({
               onToggle={() => setOpenGroupId(current =>
                 current === group.gatekeeperId ? null : group.gatekeeperId)}
               actions={actions}
+              preview={previewFor?.(group)}
             />
           )
         })}

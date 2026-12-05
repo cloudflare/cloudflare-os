@@ -77,14 +77,14 @@ describe("pendingByBranch", () => {
     });
     CALLERS.forEach(([caller], i) => before.actions.put(pendingAction(i + 1, caller)));
     let storage = makeOverseerStorage(raw);
-    storage.version.put(7);
+    storage.version.put(8);
     expect(idsOn(storage, "chat:3")).toEqual([]);
 
     migrateToBranchIndex({
       storage, ctx: {storage: raw}, logger: createWorkshopLogger("test.branch-index-migration"),
     } as OverseerMigrationHost);
 
-    expect(storage.version.get()).toBe(8);
+    expect(storage.version.get()).toBe(9);
     expect(idsOn(storage, "chat:3")).toEqual([1, 2]);
     expect(idsOn(storage, STAGING_KEY)).toEqual([3, 4, 6]);
   });
@@ -98,13 +98,13 @@ describe("the orphan rejection migration", () => {
     storage.actions.put(pendingAction(1, {from: "user", chatId: 3}));
     storage.actions.put({...pendingAction(2, {from: "user"}), gatekeeperId: 8} as ActionRecord);
     storage.actions.put({...pendingAction(3, {from: "user", chatId: 3}), gatekeeperId: 8} as ActionRecord);
-    storage.version.put(8);
+    storage.version.put(9);
 
     migrateToRejectedOrphans({
       storage, ctx: {storage: raw}, logger: createWorkshopLogger("test.orphan-rejection-migration"),
     } as OverseerMigrationHost);
 
-    expect(storage.version.get()).toBe(9);
+    expect(storage.version.get()).toBe(10);
     expect([1, 2, 3].map(id => storage.actions.get(id)?.state))
         .toEqual(["pending", "rejected", "rejected"]);
     expect(idsOn(storage, "chat:3")).toEqual([1]);
@@ -114,11 +114,11 @@ describe("the orphan rejection migration", () => {
 describe("the staging hold migration", () => {
   const migrate = (raw: ReturnType<typeof makeMockStorage>) => {
     let storage = makeOverseerStorage(raw);
-    storage.version.put(9);
+    storage.version.put(10);
     migrateToHeldStaging({
       storage, ctx: {storage: raw}, logger: createWorkshopLogger("test.staging-hold-migration"),
     } as OverseerMigrationHost);
-    expect(storage.version.get()).toBe(10);
+    expect(storage.version.get()).toBe(11);
     return storage;
   };
 

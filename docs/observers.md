@@ -382,8 +382,11 @@ Logic:
 
 4. **If there are uncovered bindings**, invoke `configureCb.configure(needs)` with one
    `ObserverBindingNeed` per uncovered binding. If `configureCb` is absent (e.g. a non-interactive
-   open), deny. Merge the returned `ObserverAccountChoice[]` into a working copy of the record's
-   `accountChoices`.
+   open), deny with `ACCESS_CONFIRMATION_ERROR_CODES.notAsked`; if `configure()` rejects, deny with
+   the rejection's access-confirmation code (`cancelled`, `notAsked`), or `disconnected` for one
+   without. Each denial names the workspace and, for a gadget grant, the gadget
+   (`createAccessConfirmationError`). Merge the returned `ObserverAccountChoice[]` into a working
+   copy of the record's `accountChoices`.
 
 5. **Re-verify all in-scope bindings** (covered + newly chosen). For each, resolve the chosen
    account's verifier via `clientUser.getVerifier(accountId, bindingVendorId)` and call
@@ -628,8 +631,10 @@ Implement the `ObserverConfigCallback` on the client. When the overseer calls `c
    directly; otherwise use the existing `connectAccount` flow. Then include the new account as the
    choice.
 4. Resolve `configure()` with one `ObserverAccountChoice` per binding, each carrying the account
-   chosen for it. If the user cancels / can't provide an account, reject (the overseer denies the open
-   and the UI shows an access-denied state).
+   chosen for it. If the user cancels / can't provide an account, reject with
+   `createAccessConfirmationError(ACCESS_CONFIRMATION_ERROR_CODES.cancelled)` (or `notAsked` when
+   the client chooses not to ask); the overseer denies the open with that code and the UI shows an
+   access-denied state.
 
 Messaging: "To open this Gadget, choose which of your «Vendor» accounts to use, so we can confirm
 you're allowed to see the data it uses."
@@ -849,7 +854,8 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
   - a thrown `addObserver` denies the open without publishing its choices, and keeps every
     registration, a first open's included.
   - concurrent admissions by one profile share its `observerId` and keep each other's choices.
-  - missing account → binding reported as a need to the callback; callback rejection denies open.
+  - missing account → binding reported as a need to the callback; callback rejection denies open
+    with its access-confirmation code (`disconnected` if it carried none).
 - **`authorizeObservation` exclusion:** observation naming a still-authorized observer throws;
   observation naming an observer who lost access proceeds and deletes that observer record (+
   `removeObserver`); unknown id is ignored.
@@ -940,7 +946,7 @@ its resource types.
 | **spotify** | Account / Playlist | **D**, kernel-checked (§10) | Every account and playlist read reports explicit `subresources: []`: personal, low-stakes, no corp-security concern. `verifyObserverAccess` allows every observer; `addObserver` stays a no-op. `getHistoricalSubresources` returns `[]`, since `addObserver` never restricted anyone. |
 | **homeassistant** | Instance / Area / Label / Device / Entity | **D**, kernel-checked (§10) | Every read reports explicit `subresources: []`: self-hosted personal, and the pasted long-lived token is all-or-nothing with no per-user/per-entity ACL oracle to check against. `verifyObserverAccess` allows every observer; `addObserver` stays a no-op. `getHistoricalSubresources` returns `[]`, since `addObserver` never restricted anyone. |
 | **github** | Repo / Issue / PR | **B**, kernel-checked (§10) | Issues/PRs inherit the repo ACL, so the repo is the atomic unit, and the policy is repository readability: no narrower permission some reads need (CI logs, Actions, checks) is checked, and passing doesn't mean GitHub shows every reader everything the binding's account read. Every read — each listing page, an empty result, a cache hit or a simulated one, CI, and every hook delivery — reports the repository by GitHub's numeric id as `repo/<repoId>`, the id the binding pinned on first use. Nothing is read until it is pinned, and requests are bound to it — REST addressed as `/repositories/<id>/...`, GraphQL checked against its `databaseId`, issue search and git fetches and pushes sent to the name the id has now, a search or fetch failed if it changed before GitHub answered — so a rename or transfer keeps the identity and a repository later created under an old name is never read in its place (a push, which GitHub has applied once it answers, is not checked again, so one racing both the rename and the reuse could land elsewhere). Caches filled while reads were addressed by name are discarded on upgrade. `verifyObserverAccess` allows every observer when the binding's owner finds the pinned repository public at `GET /repositories/<id>`: visibility is the repository's own, and every read uses the owner's token, so it has just worked; the answer is reused for up to 15 minutes, and an owner answer that says nothing (expired credentials, a rate limit, an outage) counts as not public. Otherwise it allows an observer whose own account GitHub answers for at `GET /repositories/<id>`, denying on 404 or a 403 that isn't a rate limit and failing on anything else; the observer's `UserAccount` reuses a grant for up to 15 minutes and a denial for up to 15 seconds, partitioned by its connection, so a reconnect asks afresh, and only while its credentials are live: a disconnected or confirmed-dead grant fails the check. `addObserver` still asks, on every open, uncached and with the observer's token alone, for reads made before they reported the repository: whether the observer can read the repository the binding's name names now, as releases that read by name asked, since what those read may have come from a repository that took the name, and the same check of the stored id once the binding has pinned one (it never pins, and without an id it has read nothing by it). |
-| **gitlab** | Project / Issue / MR | **B**, kernel-checked (§10) | Issues/MRs inherit the project ACL, so the project is the atomic unit, and the policy is effective membership of it (`members/all`, inherited and shared-group access included) at Reporter or above whatever its visibility, since a public project can hold confidential issues and internal notes. Every read — each listing page, an empty result, a cache hit or a simulated one — reports the project by GitLab's numeric id as `project/<projectId>`, the id the binding pinned on first use. CI data names the jobs it came from instead, since GitLab decides per job who may read it and the reading account cannot see why, and each job ID's check includes the membership: a job log reports `project/<projectId>/jobTrace/<jobId>` (a debug trace fills it with CI/CD variables only Developers see), and a test report `project/<projectId>/jobArtifacts/<jobId>` for each job whose reports it holds (`artifacts:access` restricts them per job), taken from the summary's `build_ids`, and for the whole report from the pipeline's jobs with a `junit` report listed after it is read, retried attempts and same-project child pipelines included, the read refused if a listing is cut short (the project alone when no job's reports are held). `project/<projectId>/role/<developer\|maintainer>` IDs earlier releases reported read as `project/<projectId>`. Nothing is read until the id is pinned, and requests are bound to it — REST addressed as `/projects/<id>/...`, git fetches and pushes sent to the path the id has (a push's read afresh, a fetch's from the project read cached for up to 30 seconds), a fetch failed if the path read afresh once GitLab answered differs from the one it was sent to — so a move keeps the identity and a project later created at an old path is never served in its place unless the path moves away and back between the path sent and that check. Caches filled while reads were addressed by path are discarded on upgrade. `verifyObserverAccess` allows an observer whose own membership of the project, by id, reaches Reporter, denying on no row, a lower one, an unaccepted invitation, an expired one, or a 404/403, and failing on anything else; for a job's log it then needs their token's `/trace` of that job not to be refused (403), and for its artifacts GraphQL's `readJobArtifacts`, while an erased or deleted job allows. The observer's `UserAccount` reuses a grant for up to 15 minutes and a denial for up to 15 seconds, per ID, partitioned by its connection, and only while its credentials are live. Bindings minted since every read reported its project carry `reportsSubresources: true` props, and their `addObserver` and `removeObserver` are no-ops. On older bindings `addObserver` still asks, on every open, uncached and with the observer's token alone, for reads made before they reported the project: Reporter on the project the binding's path names, which those reads followed (resolved at the project's root, following a moved project's redirect, as GitHub's name check does), and on the stored id once the binding has pinned one (it never pins, and without an id it has read nothing by it); the CI data they marked needs nothing more. Their history is not exported (`getHistoricalSubresources` is not implemented), so these checks remain. |
+| **gitlab** | Project / Issue / MR | **B**, kernel-checked (§10) | Issues/MRs inherit the project ACL, so the project is the atomic unit, and the policy is that the observer's own account can see the project (`GET /projects/<id>` 2xx, member or not, so a non-member of an internal or public project qualifies; 403/404 denies) and read each GitLab project feature (`*_access_level`) the workspace's reads drew data from: reads report `project/<projectId>/feature/<repository|issues|mergeRequests|builds>`, allowed on a 2xx from one row of `…/repository/branches`, `/merge_requests` or `/pipelines` with their token, or for issues on GraphQL's `issuesEnabled`, since the issue listing answers `200 []` to a user they are closed to. A disabled feature returns no data, so no read names it and it never blocks. Every read — each listing page, an empty result, a cache hit or a simulated one — reports the project by GitLab's numeric id (an empty listing page names no feature, since it discloses none of its data, so a feature turned off never blocks) as `project/<projectId>`, the id the binding pinned on first use, and beside it what GitLab guards item by item that the read returned, since no project-wide answer covers it: `project/<projectId>/issue/<iid>` for each confidential issue (an issue's discussion, on every page, when the issue is confidential), `project/<projectId>/issue/<iid>/note/<noteId>` or `.../mergeRequest/<iid>/note/<noteId>` for each internal note, a job log `project/<projectId>/jobTrace/<jobId>` (a debug trace fills it with CI/CD variables only Developers see), and a test report `project/<projectId>/jobArtifacts/<jobId>` for each job its summary, as GitLab shows the binding's account, names (`build_ids`; from 19.1.4 GitLab filters test reports by `artifacts:access`); failed tests are read per failing suite through GraphQL's `testSuite(buildIds:)` by exactly the jobs they name, so what was read and what is named cannot drift apart; a retried attempt an earlier release named is checked by the latest attempt of its name. `project/<projectId>/role/<developer\|maintainer>` IDs earlier releases reported read as `project/<projectId>`; `project/<projectId>` itself meant Reporter membership, then a check of all four feature listings, and now the project's visibility alone, which is also what legacy records of it (written when it covered all data) are checked as — an accepted loosening. Nothing is read until the id is pinned, and requests are bound to it — REST addressed as `/projects/<id>/...`, git fetches and pushes sent to the path the id has (a push's read afresh, a fetch's from the project read cached for up to 30 seconds), a fetch failed if the path read afresh once GitLab answered differs from the one it was sent to — so a move keeps the identity and a project later created at an old path is never served in its place unless the path moves away and back between the path sent and that check. Caches filled while reads were addressed by path, or before issues and notes carried their `confidential`/`internal` flags, are discarded on upgrade. `verifyObserverAccess` allows an observer who can see the project, by id, failing on any answer but 2xx, 403 or 404; a feature ID needs that and its listing; an item ID needs its project and its feature (job → builds, issue → issues, note → issues or mergeRequests), then its own probe with their token: a confidential issue or internal note must read 2xx (`GET …/issues/<iid>`, `…/notes/<noteId>`; GitLab answers 404 to a reader it hides it from, to one that is gone, and to every non-administrator for a banned user's hidden issue, so a 404 denies whatever the observer's role), a job's `/trace` must not be refused (403), a job's test reports need the observer's own `test_report_summary` of its pipeline to list the job, and an erased or deleted job, or its gone log or test report, allows: nothing is left to withhold. Accepted over-denial: a feature turned off after a read named it denies everyone, and a confidential issue or internal note deleted or hidden since it was read denies everyone. The observer's `UserAccount` reuses a grant for up to 15 minutes and a denial for up to 15 seconds, per ID, partitioned by its connection, and only while its credentials are live. Bindings minted since every read reported its project carry `reportsSubresources: true` props, and their `addObserver` and `removeObserver` are no-ops. On older bindings `addObserver` still asks, on every open, uncached and with the observer's token alone, for reads made before they reported the project: visibility of the project the binding's path names, which those reads followed (resolved at the project's root, following a moved project's redirect, as GitHub's name check does), and of the stored id once the binding has pinned one (it never pins, and without an id it has read nothing by it); the CI data they marked needs nothing more, and confidential issues or internal notes they returned are no longer checked beyond the project. Their history is not exported (`getHistoricalSubresources` is not implemented), so these checks remain. |
 | **google** | Google Doc | **B**, kernel-checked (§10) | Every read reports the bound document as `docs/document/<documentId>`, one ID for every tab, since Google shares a document as a whole (a document whose creation is pending reports nothing). `verifyObserverAccess` allows an observer only if the Docs API opens the document for their own account, answered by their `UserAccount` under the same reuse rules as Calendar's availability checks below. Only the API refusing without giving a reason (403) or not holding the document for the account (404) counts as no access; any other refusal, such as a missing scope, a disabled API or rejected credentials, fails the check, as it does for `addObserver`. `addObserver` still checks the observer's access to the bound document, for reads made before they reported it. |
 | **google** | Google Spreadsheet | **B**, kernel-checked (§10) | As the Google Doc row, reporting `sheets/spreadsheet/<spreadsheetId>` and asking the Sheets API. Spreadsheet sharing applies to the whole file: protected ranges restrict edits and hidden sheets restrict nothing, so every worksheet shares the one ID. |
 | **google** | Google Slides Presentation | **B**, kernel-checked (§10) | As the Google Doc row, reporting `slides/presentation/<presentationId>` and asking the Slides API. Presentation sharing applies to the whole file, so every slide shares the one ID. |
@@ -1049,7 +1055,10 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   attributes it (`observerContextOf`): the agent's chat, the calling gadget, the chat a slash
   command runs in, the gadget a firing hook wakes, or the workspace context for a hook naming no
   gadget or a user acting outside any chat (a session opened from the connection itself, a new
-  chat's first slash command). A gadget caller persisted without a `gadgetId` is refused. The
+  chat's first slash command). A gadget caller persisted without a `gadgetId` is refused. A
+  connection drawn as a gadget (`GatekeeperClient.connectToGadget()`) reads as a gadget whose ID
+  is the connection's own: no gadget has that ID, and `gadgetsReaching()` walks gadget records
+  only, so its reads are checked against "build" collaborators only. The
   sparse multi-key `actions.byObserverRequirement` index holds one key per subresource,
   `<connection>:<context><id>:<subresource>` (context `w` for workspace, `c` for chats, `g` for
   gadgets). Per connection, admission lists only the distinct keys of the contexts reached by what
@@ -1078,20 +1087,95 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   session (a client interface, a capability minted into one, or an admission in flight):
   for a gadget's read, "build" collaborators and those whose access includes a gadget that
   reaches it (`gadgetsReaching`); for a workspace read, anyone with access; for a chat's, "build"
-  collaborators. A collaborator who lost access or holds no session is skipped: the read still
-  records its requirements, which their next admission checks, so an offline collaborator's
-  expired or lapsed account cannot block reads. What can reach a skipped collaborator before then
-  is listed under Known limitations. For each observer left in the audience, the Workshop looks
-  up their verifier for their chosen account (`getVerifier()` refuses a disconnected or
-  wrong-vendor account even when there is nothing to check) and asks `verifyObserverAccess()`:
-  one call at a time, each for at most 10 observers and 10,000 IDs, stopping at the first call
-  that denies. A denial, missing method, failed call, or malformed answer fails closed for every
+  collaborators. A collaborator who lost access is skipped. One who holds no session never blocks
+  the read, so an offline collaborator's expired or lapsed account cannot refuse it; the read
+  still records its requirements, which their next admission checks, and which are checked before
+  a background read reaches them (below). For each observer in the audience, the Workshop looks up
+  their verifier for their chosen account (`getVerifier()` refuses a disconnected or wrong-vendor
+  account even when there is nothing to check) and asks `verifyObserverAccess()`: one call at a
+  time, each for at most 10 observers and 10,000 IDs, and any denial among them refuses the
+  read. A denial, missing method, failed call, or malformed answer fails closed for every
   observer in the call, with no permission cached between operations.
+- **Background reads.** One rule decides every handoff of chat state from the workspace to a
+  collaborator's User DO: chat state read through action R (chat heads, previews, notification
+  baselines and notifications) reaches them only if `mayReadChatState()` passes for R, with the
+  readers (`chatStateReaders()`) built in the same synchronous block as what they cover. The owner
+  receives everything. Two paths hand chat state over:
+  - *Initial seeding.* A shared open reads the notification baselines, which carry chat heads,
+    with its readers once the owner's profile is fetched, then checks the collaborator through
+    them. Not admitted, or if the check throws (logged), the listing is still recorded, without
+    them and owed to a later open, which seeds them without resetting the read horizons or
+    notification receipts of chats tracked meanwhile. Access is checked again right before the
+    handoff: none left, or the workspace deleted, sends nothing; "use" sends the listing without
+    them; the title, role and revisions are read then, but the baselines never again.
+  - *Unread fanout.* Each chat fanout batch, for heads, previews and notifications.
+
+  Hooks are handed over the same way: a hook's title and description are free text an agent may
+  have written from a protected read (see below). Other handoffs are ungated. Per-gadget
+  attention counts carry no agent-written text, so they go to "build" collaborators on their role
+  alone. A deletion notice carries no chat state, and a session command (marking a chat read or
+  unread, setting its notifications) is authorized by the caller's live session, which every read
+  checks. Title, role, outputs and removals need only current effective access, and outputs stay
+  outside observer admission.
+
+  `mayReadChatState()` admits a "build" collaborator only once every in-scope connection's chosen
+  account is verified against every requirement recorded through R, by its watermark:
+  `verifiedThroughActionId` on the choice itself (`ObserverAccountChoice`), the highest action id
+  checked against its account. A workspace admission stamps the latest action for every
+  connection in scope; any other admission keeps a choice's watermark only while its account is
+  unchanged. A missing watermark means no workspace admission has verified the choice, as for a
+  new account a gadget admission switches to or every choice the version-8 migration converted:
+  it is withheld like a denied one until a workspace open stamps it, and nothing is checked in
+  the background. A collaborator behind is
+  verified right before the handoff against what was recorded since: the subresources of later
+  observations through the connection, less any key whose earliest record is at or below the
+  watermark, read in pages of 500 actions until 10,000 keys, four pages, or the target
+  (`ObserverLedger.requirementsSince`); a call stopped short returns how far it read, and the
+  check persists that progress and calls again, up to 20 pages in all: past that it throws,
+  keeping its progress, and the handoff's retry resumes it, since batches with nothing to check
+  never await. One check per collaborator runs at a time,
+  through the latest action when it starts, and every handoff waiting on them shares it. Each
+  batch looks up the verifier (two-second limit; an account gone is a denial) and asks
+  `verifyObserverAccess()` (two-second limit), then, if the record still has the same observer
+  id, account and watermark, the choice was not denied meanwhile, and they are still "build",
+  advances the watermark to the batch's end; a record changed meanwhile ends the check
+  unrecorded, and the handoff judges the record as it now stands.
+
+  A denial, whichever handoff finds it, keeps the watermark and marks the choice `denied`. The
+  collaborator's User DO keeps the chat state it was handed, which was verified when sent, and
+  is told an open is required: the workspace listing's `chatAccess` part, read for each "build"
+  collaborator as it stands when sent, names each in-scope connection whose choice is denied,
+  missing (one added since they chose accounts) or without a watermark, and the User DO shows it as
+  `WorkspaceMetadata.chatAccessRequired` and marks the listing to seed, on the next admitted open,
+  the chats begun meanwhile. Every later handoff withholds, calling nothing, until a workspace
+  admission re-verifies the choice and clears the mark, or an admission replaces the account;
+  either write sends the part again, now empty. An admission refused by
+  a definitive denial (the account gone, or `addObserver()` or `verifyObserverAccess()` refusing
+  it; any `addObserver()` throw counts, since gatekeepers don't tell a refusal from an outage)
+  marks a choice with a watermark `denied` the same way, unless another admission published the
+  choice while the refused pass verified (the pass then runs again; see Races); a success that
+  landed earlier, as while the call waited on an account prompt, does not shield the refusal,
+  and a background check's progress does not stop it, since it verified only what was
+  recorded since, not what the admission was refused. An observation whose `excludeObservers`
+  names a collaborator it cannot reach de-registers them from that connection and marks their
+  choice for it `denied` the same way: the read records nothing for them to check, so a stale
+  registration grants nothing. Any other operational failure marks nothing. A hook's title and
+  description are free text an agent may have written from a protected read, so the hooks a
+  workspace lists for a collaborator (`subscribeToWorkspaceHooks()`) are handed over under the
+  same rule; one refused keeps the hooks they hold until their next admitted open, whose resync
+  replaces the whole set. A failure or timeout
+  of a background check records nothing and throws: the open owes the seeding to a later one, and
+  fanout keeps them as a failed recipient. A workspace with a legacy connection admits no
+  collaborator. Requirements at or below a watermark are not checked again, so a vendor-side
+  revocation of a resource already checked waits for the next open.
 - **Races.** After verifying, admission recomputes what it must verify and runs the pass again
   (at most three times) if a connection in its scope appeared or disappeared, or its requirements
   changed: one recorded meanwhile, one a gadget it newly reaches had recorded, or one dropped
   because a gadget is no longer reached (a failure may have been about it, so it is not reported
-  against the narrower scope); reads through connections outside its scope don't count. A re-run
+  against the narrower scope), or if the collaborator's account choices changed meanwhile other
+  than by a background check's progress (a background check denied one, or another admission of
+  theirs published one), which also drops every check made so far, so nothing is published or
+  denied over the change; reads through connections outside its scope don't count. A re-run
   calls every connection's `addObserver()` again, since what the gatekeeper tracks itself may
   have grown, but asks `verifyObserverAccess()` only about requirements no earlier pass checked;
   after a configuration prompt it checks them all again. Requirements that keep landing faster
@@ -1153,8 +1237,9 @@ collaborator's that the connection accepted in `addObserver`, so the mismatch ca
 remembered account could see but admits none against an account the connection refused.
 
 A reported subresource is checked at read time only against collaborators holding a live session
-(§10), and only the overseer's own leases count as one. Data a read derives can therefore reach a
-collaborator it skipped before their next admission checks it:
+(§10), and only the overseer's own leases count as one; background reads check it before they
+publish it. Data a read derives can therefore reach a collaborator it skipped before their next
+admission checks it:
 
 - **Escaped capabilities.** A capability a gadget method returns, or a client callback a gadget
   retains with `dup()`, keeps working after the collaborator disposes every counted stub. Reads
@@ -1163,8 +1248,5 @@ collaborator it skipped before their next admission checks it:
 - **Their own agent turn.** A fresh turn holds no lease for its initiator, so once they close the
   workspace, its later reads skip them while it keeps acting on their prompt. A resumed turn does
   hold one (see "Restarting when verification scope widens").
-- **Chat previews.** Unread fanout to an offline `build` collaborator gates on their existing
-  admission (`mayReadChatState`), not on requirements recorded since, so the latest message's
-  first line (at most 240 characters) can carry data their next admission would refuse.
 
 The remaining observer-side deferrals are ledgered in `plans/restricted-data-sharing.md`.

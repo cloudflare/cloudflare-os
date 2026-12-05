@@ -422,9 +422,7 @@ describe("SandboxedGatekeeperApp navigation", () => {
     expect(iframe.style.position).toBe("fixed");
     expect(iframe.style.top).toBe("calc(var(--app-top) + env(safe-area-inset-top))");
     expect(iframe.style.bottom).toBe("calc(var(--app-bottom) + env(safe-area-inset-bottom))");
-    expect(iframe.style.width).toBe(
-      "calc(100vw - (env(safe-area-inset-left) + env(safe-area-inset-right)))",
-    );
+    expect(iframe.style.width).toBe("calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right))");
     expect(iframe.style.height).toBe(
       "calc(100vh - var(--app-top) - var(--app-bottom) - env(safe-area-inset-top) - env(safe-area-inset-bottom))",
     );

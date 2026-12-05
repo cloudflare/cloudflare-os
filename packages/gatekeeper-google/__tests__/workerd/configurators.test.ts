@@ -1143,7 +1143,7 @@ describe("the Drive writes grant on a stored account", () => {
   it("is asked for again by every later consent once it was asked for, granted or not", async () => {
     // What a completed consent leaves when Drive's line was left unchecked.
     let declined = await storedAccount([FILE, DRIVE_WRITES_GRANT], resourceUrlPatternsToOAuthScopes([FILE]));
-    expect(await declined.account.getGrantedResourceUrlPatterns()).toEqual([FILE]);
+    expect(await declined.account.getGrantedResourceUrlPatterns()).not.toContain(DRIVE_WRITES_GRANT);
 
     // A widening for another resource asks for it too.
     let { url } = await declined.user.ensureResources([SHEETS]);
@@ -1157,6 +1157,14 @@ describe("the Drive writes grant on a stored account", () => {
     expect(await granted.account.getGrantedResourceUrlPatterns()).toContain(DRIVE_WRITES_GRANT);
     await granted.user.ensureResources([SHEETS]);
     expect(await requested(granted.account)).toContain(DRIVE_WRITES_GRANT);
+  });
+
+  it("lets the account create in a folder with no further consent", async () => {
+    let { user } = await storedAccount([GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, DRIVE_WRITES_GRANT]);
+    expect(await user.ensureResources([CREATED_FILES_GRANT])).toEqual({});
+
+    let readOnly = await storedAccount([GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern]);
+    expect((await readOnly.user.ensureResources([CREATED_FILES_GRANT])).url).toBeDefined();
   });
 
   it("is asked for by the next consent of a Drive account that never asked for it", async () => {
@@ -1354,6 +1362,32 @@ describe("BigQuery picker", () => {
     deadline.abort(new DOMException("Timed out", "TimeoutError"));
     expect(await node).toMatchObject({ id: "project:expired", runsQueries: false });
     refresh.resolve(token("fresh"));
+  });
+
+  it("asks for a query project once the dry run's deadline passes, even while its answer is being read", async () => {
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 10_000 ? deadline.signal : timeout(ms));
+    let answering = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = decodeURIComponent(new URL(String(input)).pathname.replace("/bigquery/v2", ""));
+      if (path === "/projects") return Response.json({ projects: [] });
+      if (path === "/projects/slow/datasets") return Response.json({ datasets: [] });
+      // The dry run's answer begins and then stalls. As a fetch's does, its body fails once the
+      // request's signal aborts.
+      const signal = init?.signal;
+      if (!signal) throw new Error("The dry run was sent with no signal.");
+      answering = true;
+      const body = new ReadableStream<Uint8Array>({
+        start: controller => signal.addEventListener("abort", () => controller.error(signal.reason), { once: true }),
+      });
+      return new Response(body, { headers: { "Content-Type": "application/json" } });
+    }));
+    const ui = new BigQueryConfiguratorUI(async () => token("t"));
+    const node = ui.getNode("project:slow");
+    await vi.waitFor(() => expect(answering).toBe(true));
+    deadline.abort(new DOMException("Timed out", "TimeoutError"));
+    expect(await node).toMatchObject({ id: "project:slow", runsQueries: false });
   });
 
   it("fails a lookup when the project list fails, rather than calling what it names unseen, so it can be asked again", async () => {

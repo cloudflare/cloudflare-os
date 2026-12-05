@@ -1,4 +1,4 @@
-import { Badge, Tooltip } from '@cloudflare/kumo'
+import { Badge, Button, Tooltip } from '@cloudflare/kumo'
 import { ArrowSquareOut, CaretRight } from '@phosphor-icons/react'
 import { GatekeeperIcon } from '../../components/GatekeeperIcon'
 import type { VendorBranding } from '../../useVendorBranding'
@@ -39,6 +39,7 @@ export const PendingChangeGroupRow = ({
   open,
   onToggle,
   actions,
+  preview,
 }: {
   group: PendingChangeGroup
   vendorId?: string
@@ -49,6 +50,11 @@ export const PendingChangeGroupRow = ({
   open: boolean
   onToggle: () => void
   actions: PendingChangeActions
+  /**
+   * What `onOpen` draws beside the chat, by its name: the connection's content, or one file of a
+   * connection that reaches several. Absent when there is nothing to draw.
+   */
+  preview?: { title: string, onOpen: () => void }
 }) => {
   // Nothing in this group is something the open chat asked for, so the row says so once rather
   // than every request inside it repeating the same sentence. This is also why the group sorts
@@ -56,15 +62,20 @@ export const PendingChangeGroupRow = ({
   const allElsewhere = isFromElsewhere(group)
   // Said on the row too, since its requests are hidden until it is opened.
   const flagged = group.entries.some(needsReview)
+  // The preview button does not shrink, so in a narrow pane the badges leave the row to it: there
+  // they had no room for more than their icons, and those ran under the button.
+  const badgeClass = `flex min-w-0 shrink items-center gap-1 text-[11.5px] leading-4 text-kumo-inactive ${preview ? '@max-xs:hidden' : ''}`
 
   return (
-    <div className="border-t border-kumo-line/70 first:border-t-0">
-      <div className="flex items-center gap-2.5 px-3.5 py-2">
+    <div className="@container border-t border-kumo-line/70 first:border-t-0">
+      <div className="relative flex items-center gap-2.5 px-3.5 py-2">
+        {/* The whole row opens the group, the caret after the preview button included: the
+            button's own box ends before them, so its click target is stretched over the row. */}
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
         >
           <GatekeeperIcon
             vendorId={vendorId}
@@ -85,18 +96,30 @@ export const PendingChangeGroupRow = ({
             // Gives way to the connection's name rather than taking its width: at the narrowest
             // pane these badges together left the title nothing, and the name is what tells the
             // user which service is waiting. Both badges are repeated inside the group.
-            <span className="flex min-w-0 shrink items-center gap-1 text-[11.5px] leading-4 text-kumo-inactive">
+            <span className={badgeClass}>
               <ArrowSquareOut size={11} className="flex-shrink-0" aria-hidden="true" />
               <span className="truncate">Asked elsewhere</span>
             </span>
           )}
-          <CaretRight
-            size={12}
-            weight="bold"
-            aria-hidden="true"
-            className={`ml-auto flex-shrink-0 text-kumo-inactive transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
-          />
         </button>
+        {preview && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={preview.onOpen}
+            aria-label={`Preview ${preview.title}`}
+            className="relative flex-shrink-0"
+          >
+            Preview
+          </Button>
+        )}
+        <CaretRight
+          size={12}
+          weight="bold"
+          aria-hidden="true"
+          // Turned, it would lie over the row's click target and take the click that closes the group.
+          className={`pointer-events-none flex-shrink-0 text-kumo-inactive transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
+        />
       </div>
 
       {open && (

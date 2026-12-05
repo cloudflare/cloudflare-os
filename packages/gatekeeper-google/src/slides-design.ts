@@ -10,17 +10,19 @@
  * Google fits it to, and text does not reflow.
  */
 
-import type { RestPageBackgroundFill, RestPageElement, RestSlide, RestThemePage } from "./slides-api";
+import { editorCost } from "./editor-cost";
+import type { RestPageBackgroundFill, RestPageElement, RestShapeProperties, RestSlide, RestThemePage } from "./slides-api";
 import {
   paragraphStyleChange, pointsDimension, reshaped, restBackgroundOf, restFillOf,
   restThemeColorsOf, shapePropertiesChange, textStyleChange, restyled, THEME_COLOR_TYPES,
   themeColorsOf,
 } from "./slides-format";
 import {
-  EMU_PER_POINT, localBox, matrixFor, matrixOf, placementOf, tableLinesOf, transformOf, type Placement,
+  EMU_PER_POINT, localBox, matrixFor, matrixOf, placementOf, tableEdgesOf, tableLinesOf,
+  transformOf, type Placement,
 } from "./slides-geometry";
 import type { SlideBounds } from "./slides-read-types";
-import type { Deck } from "./slides-simulation";
+import type { Deck, DeckDraft } from "./slides-simulation";
 import { editSlide, locate, textSlot, type Located, type TextSlot } from "./slides-target";
 import {
   ChangeConflict, changeRange, fixedRange, isGraphemeBoundary, paragraphAt, paragraphRange,
@@ -98,28 +100,41 @@ const PLACEMENT_TOLERANCE = 0.005;
 export function designDeck(
   deck: Deck, changes: readonly DesignChange[],
 ): { deck: Deck; steps: (DesignStep | null)[] } {
-  let edited = new Map<string, RestSlide>();
-  let editedThemes = new Map<string, RestThemePage>();
+  let draft: DeckDraft = {
+    ...deck, order: [...deck.order], slides: new Map(deck.slides), masters: new Map(deck.masters),
+    themePages: new Map(deck.themePages),
+  };
+  let own = new Set<string>();
+  let steps = designInPlace(draft, changes, own);
+  return { deck: own.size === 0 ? deck : draft, steps };
+}
+
+/**
+ * `designDeck` on a deck of the caller's own, changed in place: an edited page is written into
+ * `deck.slides` or `deck.themePages`, copied first unless `own` holds its ID, and `own` gains the
+ * ID of each page copied. Returns what each change did: null for one on a slide the deck does not
+ * hold. Throws `ChangeConflict` as `designDeck` does; the deck may then hold a part of the batch,
+ * and its caller drops it or puts it back.
+ */
+export function designInPlace(
+  deck: DeckDraft, changes: readonly DesignChange[], own: Set<string>,
+): (DesignStep | null)[] {
   let created = new Set<string>();
-  let steps = changes.map((change, i) => {
+  return changes.map((change, i) => {
     try {
       let { pageType, id } = pageOf(change);
-      let page: RestSlide | RestThemePage | undefined;
+      let page: RestSlide | RestThemePage;
       if (pageType === "SLIDE") {
         if (!deck.order.includes(id)) throw new ChangeConflict(`slide "${id}" no longer exists`);
-        page = edited.get(id);
-        if (!page) {
-          let held = deck.slides.get(id);
-          if (!held) return null;
-          edited.set(id, page = structuredClone(held));
-        }
+        let held = deck.slides.get(id);
+        if (!held) return null;
+        page = writable(deck.slides, id, held, own);
       } else {
-        let held = editedThemes.get(id) ?? deck.themePages.get(id);
+        let held = deck.themePages.get(id);
         if (held?.pageType !== pageType) {
           throw new ChangeConflict(`the presentation has no ${pageType.toLowerCase()} "${id}"`);
         }
-        page = editedThemes.get(id);
-        if (!page) editedThemes.set(id, page = structuredClone(held));
+        page = writable(deck.themePages, id, held, own);
       }
       let step = applyDesign(page, change, created);
       if (step.created) created.add(step.created);
@@ -129,15 +144,17 @@ export function designDeck(
       throw new ChangeConflict(`change ${i + 1} (${change.op}): ${error.message}`);
     }
   });
-  if (edited.size === 0 && editedThemes.size === 0) return { deck, steps };
-  return {
-    deck: {
-      ...deck,
-      slides: new Map([...deck.slides, ...edited]),
-      themePages: new Map([...deck.themePages, ...editedThemes]),
-    },
-    steps,
-  };
+}
+
+// The page `pages` holds under `id`, to write: `held` itself when `own` has its ID, else a copy of
+// it, which takes its place in `pages`, and its ID a place in `own`.
+function writable<Page>(pages: Map<string, Page>, id: string, held: Page, own: Set<string>): Page {
+  if (own.has(id)) return held;
+  editorCost.pageClones++;
+  let copy = structuredClone(held);
+  pages.set(id, copy);
+  own.add(id);
+  return copy;
 }
 
 // `page` is a layout or master only for the changes `pageOf()` puts on one, which set its page
@@ -346,23 +363,40 @@ function formatParagraphs(
       createParagraphBullets: { ...slot.location, textRange, bulletPreset: BULLET_PRESETS[change.bullets] },
     });
     // Its own ID, so replay never takes it for a list the paragraph left, whose items may remain.
-    next = bulleted(next, first, last, `${slot.location.objectId}.${crypto.randomUUID()}`);
+    next = bulleted(next, first, last, newListId(next, `${slot.location.objectId}.${first}`), change.bullets);
   }
   slot.write(restTextOf(next));
   return { requests, previous: text, text: projectedText(next.segments) };
 }
 
 /**
- * Makes paragraphs `first` to `last` items of a new list, as `createParagraphBullets` does: each is
- * nested by the tabs it starts with, which are removed.
+ * An ID for a list a change makes in `rich`, which no paragraph of it names: `stem` and the first
+ * number from the count of the lists it names that is free. Worked out from the text alone, so a
+ * fold that puts its deck back and applies the same changes again gives the same IDs.
  */
-function bulleted(rich: RichText, first: number, last: number, listId: string): RichText {
-  // Last to first, so removing a paragraph's tabs leaves the offsets of those before it in `text`.
+function newListId(rich: RichText, stem: string): string {
+  let named = new Set(rich.paragraphs.flatMap(({ bullet }) => bullet?.listId ?? []));
+  let n = named.size;
+  while (named.has(`${stem}.${n}`)) n++;
+  return `${stem}.${n}`;
+}
+
+/**
+ * Makes paragraphs `first` to `last` items of a new list, as `createParagraphBullets` does: each is
+ * nested by the tabs it starts with, which are removed. The list keeps its `preset`, which says
+ * how its items are marked wherever later edits leave them (slides-drawing.ts).
+ */
+function bulleted(
+  rich: RichText, first: number, last: number, listId: string, preset: keyof typeof BULLET_PRESETS,
+): RichText {
   let text = projectedText(rich.segments);
-  let next = rich;
+  let ranges = Array.from({ length: last - first + 1 }, (_, n) => paragraphRange(text, first + n));
+  let levels = ranges.map(([from, to]) => text.slice(from, to).match(/^\t*/)![0].length);
+  // Last to first, so removing a paragraph's tabs leaves the offsets of those before it in `text`.
+  let next: RichText = { ...rich, lists: { ...rich.lists, [listId]: { preset } } };
   for (let i = last; i >= first; i--) {
-    let [from, to] = paragraphRange(text, i);
-    let tabs = text.slice(from, to).match(/^\t*/)![0].length;
+    let [from] = ranges[i - first]!;
+    let tabs = levels[i - first]!;
     if (tabs > MAX_NESTING_LEVEL) {
       throw new ChangeConflict(
         `a paragraph starts with ${tabs} tabs; lists nest at most ${MAX_NESTING_LEVEL + 1} deep`);
@@ -392,12 +426,28 @@ function placed(bounds: SlideBounds): Pick<RestPageElement, "size" | "transform"
   };
 }
 
+/**
+ * The look Google gives a new shape that is not a text box, which has none: its theme's second
+ * light colour, outlined in its second dark one. Read back from scratch presentations of four
+ * themes.
+ */
+const NEW_SHAPE: RestShapeProperties = {
+  shapeBackgroundFill: { solidFill: { color: { themeColor: "LIGHT2" }, alpha: 1 } },
+  outline: {
+    outlineFill: { solidFill: { color: { themeColor: "DARK2" }, alpha: 1 } },
+    weight: { magnitude: 9525, unit: "EMU" }, dashStyle: "SOLID",
+  },
+};
+
 function createShape(
   slide: RestSlide, change: Extract<DesignChange, { op: "createShape" }>,
 ): DesignStep {
   let { slideId, id, shapeType, bounds, text, format, fill, outline } = change;
   requireNewElement(slide, id);
-  let element: RestPageElement = { objectId: id, ...placed(bounds), shape: { shapeType } };
+  let element: RestPageElement = {
+    objectId: id, ...placed(bounds),
+    shape: { shapeType, ...(shapeType === "TEXT_BOX" ? {} : { shapeProperties: structuredClone(NEW_SHAPE) }) },
+  };
   // Google adds an element in front of the slide's others.
   (slide.pageElements ??= []).push(element);
   let requests: unknown[] = [{
@@ -648,9 +698,21 @@ function reindexed(table: Table): void {
   }));
 }
 
-// Google redraws the edges around new or removed lines by rules it does not document, so a read
-// shows no borders until the change is applied.
-function unsetBorders(table: Table): void {
+// Google redraws the edges around new or removed lines by rules it does not document, so until the
+// change is applied a read shows no borders, and a drawing has as unknown each edge on or between
+// the `gone` lines from `at` and the `come` ones that take their place.
+function redrawBorders(table: Table, axis: Axis, at: number, gone: number, come: number): void {
+  let { across, down } = tableEdgesOf(table);
+  let splice = <Edge>(line: Edge[], ends: number, unknown: () => Edge) =>
+    line.toSpliced(at, gone + ends, ...Array.from({ length: come + ends }, unknown));
+  let line = (length: number) => () => Array.from({ length }, () => null);
+  let { columns = 0 } = table;
+  table.edges = axis === "row"
+    ? { across: splice(across, 1, line(columns)), down: splice(down, 0, line(columns + 1)) }
+    : {
+      across: across.map(edges => splice(edges, 0, () => null)),
+      down: down.map(edges => splice(edges, 1, () => null)),
+    };
   delete table.horizontalBorderRows;
   delete table.verticalBorderRows;
 }
@@ -669,7 +731,7 @@ function insertTableLines(
   if (merged) {
     throw new ChangeConflict(`the ${axis} beside them holds a merged cell, at ${cellName(merged)}`);
   }
-  unsetBorders(table);
+  redrawBorders(table, axis, at, 0, count);
   let reference = at < size ? at : size - 1;
   if (axis === "row") {
     let columns = table.columns ?? 0;
@@ -731,7 +793,7 @@ function deleteTableLines(
   if (count >= size) throw new ChangeConflict(`that is every ${axis}; delete the table instead`);
   let merged = mergedAcross(table, axis, at, at + count);
   if (merged) throw new ChangeConflict(`a merged cell, at ${cellName(merged)}, is in them`);
-  unsetBorders(table);
+  redrawBorders(table, axis, at, count, 0);
   let requests = Array.from({ length: count }, () => axis === "row"
     ? { deleteTableRow: { tableObjectId: elementId, cellLocation: { rowIndex: at, columnIndex: 0 } } }
     : { deleteTableColumn: { tableObjectId: elementId, cellLocation: { rowIndex: 0, columnIndex: at } } });

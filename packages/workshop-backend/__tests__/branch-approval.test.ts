@@ -126,7 +126,7 @@ async function upgradeWith(impl: Impl, arrange: () => Promise<unknown>) {
   holdStaging(impl);
   await arrange();
   impl.storage.containsRestrictedData.put(false);
-  impl.storage.version.put(9);
+  impl.storage.version.put(10);
   migrateToHeldStaging(impl);
 }
 

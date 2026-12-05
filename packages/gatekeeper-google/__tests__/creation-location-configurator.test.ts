@@ -48,6 +48,9 @@ async function open(pattern: string, held: boolean, purpose: "create" | "save" =
   const notices = () => nodes(spec.render(context())).filter(node => node.component === "Notice");
   return {
     ui, ensureResources, notices,
+    /** The notices and the picker's field, in the order they render. */
+    order: () => nodes(spec.render(context()))
+      .map(node => node.component).filter(component => component === "Notice" || component === "Field"),
     label: () => nodes(spec.render(context())).find(node => node.component === "Field")!.props.label,
     ready: () => spec.isReady({ values, acceptedResourceUrlPatterns: accepted }),
     location: () => parseResourceUrl(spec.resourceUrl({ values })),
@@ -109,6 +112,7 @@ describe("the creation location picker", () => {
     await without.list("folder:root");
     expect(without.ready()).toBe(false);
     expect(text(without.notices()[0])).toMatch(/only the specific Google Drive files you use with this app/);
+    expect(without.order()).toEqual(["Notice", "Field"]);
 
     const held = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, true);
     await held.list("folder:root");
@@ -162,6 +166,79 @@ describe("the creation location picker", () => {
 
     frame.choose("folder:root");
     expect(frame.notices()).toEqual([]);
+  });
+
+  // The shared-drives consent also asks for full `drive`, which covers creating in a folder, and the
+  // approver may browse another tab before giving it.
+  it("unlocks Approve when the Shared drives consent brings creation access after the last listing", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const frame = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, false);
+    frame.ui.listFolders.mockResolvedValueOnce({ nodes: [], needsGrant: "https://drive.google.com/drive/shared-drives" });
+    await frame.list("shared-drives");
+    await vi.waitFor(() => expect(frame.notices()).toHaveLength(2));
+    frame.ensureResources.mockResolvedValueOnce(false);
+    await frame.notices()[0].props.action.onClick();
+    await frame.list("folder:root");
+    expect(frame.ready()).toBe(false);
+
+    frame.ui.hasCreationAccess.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(frame.ready()).toBe(true);
+  });
+
+  // Browsing spends the frame's request budget, so it asks nothing more while the grant is missing.
+  it("asks for creation access once, not on every listing", async () => {
+    const frame = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, false);
+    for (let page = 0; page < 5; page++) await frame.list("folder:root");
+    expect(frame.ui.hasCreationAccess).toHaveBeenCalledTimes(1);
+  });
+
+  // Each poll spends the frame's request budget, which browsing shares.
+  it("runs one creation-access poll however often Allow access is clicked", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const frame = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, false);
+    frame.ui.listFolders.mockResolvedValueOnce({ nodes: [], needsGrant: "https://drive.google.com/drive/shared-drives" });
+    await frame.list("shared-drives");
+    await vi.waitFor(() => expect(frame.notices()).toHaveLength(2));
+    frame.ensureResources.mockResolvedValue(false);
+    for (const notice of [0, 0, 0, 1]) void frame.notices()[notice].props.action.onClick();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const before = frame.ui.hasCreationAccess.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(frame.ui.hasCreationAccess.mock.calls.length - before).toBe(1);
+  });
+
+  it("waits three minutes from the latest Allow access click, not the first", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const frame = await open(GOOGLE_DRIVE_FOLDER_RESOURCE.urlPattern, false);
+    await frame.list("folder:root");
+    frame.ensureResources.mockResolvedValue(false);
+    const first = frame.notices()[0].props.action.onClick();
+    await vi.advanceTimersByTimeAsync(179_000);
+    const second = frame.notices()[0].props.action.onClick();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(text(frame.notices()[0])).toBe("Allow access in Google's window.");
+
+    frame.ui.hasCreationAccess.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await Promise.all([first, second]);
+    expect(frame.ready()).toBe(true);
+  });
+
+  it("puts the access notice after the suggestion, where it is the one announced", async () => {
+    const frame = await open(GOOGLE_SHEETS_RESOURCE.urlPattern, false);
+    frame.ui.folderForUrl.mockResolvedValueOnce("folder:plans-1");
+    await frame.prefill("https://drive.google.com/drive/u/1/folders/plans-1");
+    await frame.list("folder:root");
+    expect(frame.notices().map(text)).toEqual([
+      expect.stringMatching(/^The agent suggested this folder/),
+      expect.stringMatching(/only the specific Google Drive files you use with this app/),
+    ]);
+    expect(frame.order()).toEqual(["Notice", "Notice", "Field"]);
   });
 
   it("stays on My Drive, unremarked, when the suggestion is My Drive", async () => {

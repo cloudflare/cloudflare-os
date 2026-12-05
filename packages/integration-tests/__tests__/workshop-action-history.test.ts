@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { RpcPromise, RpcStub } from "capnweb";
+import { uiModuleKey } from "@gadgets/workshop-shared/ui-page";
 import {
   actionChangeTime, type ActionHistoryFilter, type ActionLogEntry, type ActionsSubscriber,
   type AuthenticatedApi, type GatekeeperClient, type Overseer,
@@ -228,4 +229,31 @@ it("applies route to the account whose connection staged the write", async () =>
   await expect(actionState(aliceLabel)).resolves.toEqual({ pending: [], value: 21, applyCount: 1 });
   await expect(actionState(bobLabel)).resolves.toEqual({ pending: [], value: 22, applyCount: 1 });
   expect((await listAll(aliceSide.overseer, "pending")).entries).toEqual([]);
+});
+
+it("hands a client the UI code its connection's gatekeeper supplies, built from its modules", async () => {
+  const [owner] = nextUsernames("uiowner");
+  using publicApi = connect(harness.url);
+  using api = await signUp(publicApi, owner);
+  await api.provisionAmbientAccount(TEST_VENDOR_ID);
+  const account = await waitFor("the test account", async () =>
+    (await listConnectedAccounts(api)).find(a => a.vendorId === TEST_VENDOR_ID) ?? null);
+  using ws = await api.newWorkspace();
+  using gatekeeper = await ws.newGatekeeper(account.id, "https://gadgets-test.example/things/drawn");
+  if (!gatekeeper) throw new Error("Failed to create the test connection");
+
+  expect(await gatekeeper.describe()).toMatchObject({ hasGadgetUi: true });
+  // Built as a gadget's UI is: the import rewritten, and only what client.js reaches included.
+  expect(await gatekeeper.getUiBundle()).toEqual({ modules: [
+    { path: "client.js", code: `import { text } from "${uiModuleKey("ui/text.js")}";\n` +
+      `export default { main() { document.body.textContent = text; } };\n` },
+    { path: "ui/text.js", code: `export const text = "test UI";\n` },
+  ] });
+
+  // An action says where its change shows, for the client to send the connection's UI there.
+  using session = await gatekeeper.openSession() as RpcStub<TestSession>;
+  await session.writeValue(7, { location: "part" });
+  // No chat made it, so it applies at once, and is listed whether or not it has yet.
+  const { entries: [write] } = await ws.listActions({ filter: "action" });
+  expect(write.description).toMatchObject({ location: { anchor: "part", label: "Item part" } });
 });

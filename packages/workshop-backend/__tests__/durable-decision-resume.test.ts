@@ -156,6 +156,7 @@ function decisionClient(impl: Impl, profile = USER, overrides: object = {}) {
         getChatContext: async () => ({profile: USER, aiModel: MODEL}), recordSharedWorkspaceOpen: async () => {}})},
     nextChatSequencePeek: impl.nextChatSequencePeek.bind(impl),
     chatHead: impl.chatHead.bind(impl),
+    chatHeadUpdatedAt: impl.chatHeadUpdatedAt.bind(impl),
     chatParticipationDefault: impl.chatParticipationDefault.bind(impl),
     rememberDecisionInitiator: impl.rememberDecisionInitiator.bind(impl),
     resumeAgentAfterDecision: impl.resumeAgentAfterDecision.bind(impl),
@@ -824,8 +825,10 @@ describe("decision handoff using the existing execution row", () => {
       impl.cancelAgent(CHAT);
       expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeUndefined();
       expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
-      // The shared alarm may still cover unread fanout, independently of the cancelled agent.
+      // The shared alarm may still cover unread fanout and the owner's listing, independently of
+      // the cancelled agent.
       await impl.deliverDirtyChats();
+      await impl.deliverUserUpdates();
       expect(await impl.ctx.storage.getAlarm()).toBeNull();
       await expect(impl.runAlarmTasks()).resolves.toBeUndefined();
     });

@@ -17,6 +17,7 @@
 // `Adapter` type is the root interface implemented by the service binding.
 
 import type { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
+import type { GadgetFocus, UiModule } from "./gadget-ui.js";
 
 /**
  * A pagination cursor.
@@ -325,6 +326,12 @@ export type ResourceDescription = {
 
   /** Indicates that getSlashCommandProvider() is available. */
   hasSlashCommands?: true;
+
+  /**
+   * Indicates that the connection can be drawn as a whole: getGadgetUi() is available, and its
+   * code draws this resource from a session of it.
+   */
+  hasGadgetUi?: true;
 
   /**
    * Some resources implement the ability for the client to subscribe to events. The application
@@ -1323,6 +1330,29 @@ export interface Gatekeeper<Session> extends DurableObject {
   getSlashCommandProvider?(): Promise<SlashCommandProvider>;
 
   /**
+   * Returns client-side code that draws this connection for a person, as a gadget's UI draws a
+   * gadget: its modules as a gadget's file tree holds its UI, each as written. `client.js` is the
+   * entry, and the import rules of a gadget's UI apply. Its default export's `main()` starts it, as
+   * `UiBundle.modules` says: a `client.js` with no default export, a gadget's legacy form, is
+   * refused, and one whose default export has no `main()` never starts.
+   *
+   * The connection is drawn as a gadget: a session from `startSession()` stands where a gadget's
+   * server would, as `main()`'s first argument. The code therefore holds no more than a gadget
+   * bound to this resource would, and its reads and actions go through the approval queue like any
+   * other. The Workshop records those reads against the connection's own workpiece, not against
+   * any gadget that binds it.
+   *
+   * describe().hasGadgetUi says the code draws the resource as a whole. A gatekeeper whose actions
+   * say where their change shows (`ActionDescription.location`) returns code that draws the item
+   * there, and leaves `hasGadgetUi` unset when that is all its code draws.
+   *
+   * Returns code only. The Workshop calls this with no session, so nothing here is an observation.
+   * The code may therefore not depend on anything read from the provider: what the resource holds
+   * is read by the code, through its session.
+   */
+  getGadgetUi?(): Promise<UiModule[]>;
+
+  /**
    * Stream a self-contained Git pack containing the requested objects and related objects
    * selected by `options`. The stream contains raw PACK bytes, not Git protocol framing, and
    * must not require delta bases from an earlier fetch.
@@ -2036,6 +2066,27 @@ export type ActionDescription = {
    * rendered as Markdown, so a value needs no escaping to display as exactly itself.
    */
   fields?: ActionField[];
+
+  /**
+   * Where this action's change shows in the connection's UI (`Gatekeeper.getGadgetUi()`): the one
+   * item of the resource it changes, a file in a folder, as a focus of that UI. A host sends
+   * the UI to the anchor (`GadgetHost.onNavigate()`), and the UI draws the item through the
+   * connection's session, where it can show the change before it is approved. The label is the
+   * item's name, and a `context` goes unused: the description's other properties say what changes.
+   *
+   * It names the item and never a spot within it, and a host reads this much of its anchor,
+   * which is otherwise the gatekeeper's own. Actions with equal anchors change the same item.
+   * The anchor holds no space, and a focus the UI reports within the item is the item's anchor,
+   * a space, and the spot, which tells a host what item its user is at. Such a focus keeps to
+   * `MAX_FOCUS_ANCHOR_LENGTH` as any does, so an item's anchor leaves room for the spot.
+   *
+   * It is stored and sent with the description, to everyone who sees the workspace's action log
+   * and before any read of the item is authorized, so it holds nothing the description may not
+   * show them. Display only: it grants and checks nothing, the anchor the UI is sent is whatever
+   * a client gave, and it is unrelated to `ObservationDescription.subresources`. A gatekeeper
+   * leaves it out where it would not fit the limits of a `GadgetFocus`.
+   */
+  location?: GadgetFocus;
 
   /**
    * The gatekeeper's assertion that `description` and `fields` together reproduce, verbatim, every

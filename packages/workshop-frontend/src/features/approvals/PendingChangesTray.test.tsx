@@ -61,6 +61,7 @@ async function render(options: {
   groups: PendingChangeGroup[]
   restricted?: boolean
   actions?: Partial<PendingChangeActions>
+  previewFor?: (group: PendingChangeGroup) => { title: string, onOpen: () => void } | undefined
 }) {
   const calls: string[] = []
   const actions: PendingChangeActions = {
@@ -81,6 +82,7 @@ async function render(options: {
       vendorIdByGatekeeper={new Map()}
       vendorBranding={new Map()}
       actions={actions}
+      previewFor={options.previewFor}
     />,
   ))
   return { calls, container }
@@ -141,6 +143,31 @@ describe('PendingChangesTray', () => {
     expect([...document.querySelectorAll('p')]
       .filter(p => p.textContent?.trim() === 'Asked elsewhere in this workspace'))
       .toHaveLength(0)
+  })
+
+  it('offers a preview on the rows that have one, named for what it opens, beside the row\'s own button', async () => {
+    const opened: number[] = []
+    await render({
+      groups: [
+        group([request(1)], { title: 'Paul Pierce' }),
+        group([request(2, { gatekeeperId: 2 })], { title: 'Team calendar' }),
+      ],
+      // A folder's row opens one of its files.
+      previewFor: ({ gatekeeperId }) =>
+        gatekeeperId === 1 ? { title: 'Draft notes', onOpen: () => opened.push(gatekeeperId) } : undefined,
+    })
+
+    const previews = buttons().filter(b => b.textContent === 'Preview')
+    expect(previews.map(b => b.getAttribute('aria-label'))).toEqual(['Preview Draft notes'])
+    // A button inside the row's button would be invalid, and pressing it would toggle the group.
+    expect(previews[0].closest('[aria-expanded]')).toBeNull()
+
+    await click(previews[0])
+    expect(opened).toEqual([1])
+    expect(document.querySelector('[aria-expanded="true"]')).toBeNull()
+
+    await openGroup()
+    expect(document.querySelector('[aria-expanded="true"]')?.textContent).toContain('Paul Pierce')
   })
 
   it('warns when one connection is close to filling its queue', async () => {

@@ -29,7 +29,7 @@ import type { UserDurableObject } from "../user";
  * new workspace is born at (so it has nothing to migrate). The migrations themselves name
  * their versions literally, since each one's source and target are fixed for good.
  */
-export const OVERSEER_STORAGE_VERSION = 10;
+export const OVERSEER_STORAGE_VERSION = 11;
 
 /**
  * The most chat messages that migrateToBlueprintUpstreams() reads, over all of a workspace's
@@ -430,14 +430,81 @@ export function migrateToFrozenGadgetGrants(host: OverseerMigrationHost): void {
 }
 
 /**
- * Version 7 -> 8: backfill the actions `pendingByBranch` index, for the same reason as
+ * Version 7 -> 8: backfill the chatMeta byListing index, which Overseer.listChats() pages, and
+ * the users each chat asked for a decision, and convert the observers' account choices, without
+ * reading any chat's transcript, since the migration blocks the workspace's start:
+ * - chatMeta's byListing is rebuilt, as migrateToActionIndexes rebuilds the action indexes;
+ * - each live chat's `nextChatSequences.askedUsers` gets the recipient of every
+ *   permissionRequested notification it holds, so its working or waiting changes reach them;
+ * - each ObserverRecord.accountChoices entry, a bare account id before, becomes
+ *   `{accountId}`: a choice with no `verifiedThroughActionId`, withheld background reads until a
+ *   workspace admission verifies it (the caller tells each collaborator an open is required).
+ * - each live chat that may wait on a decision (a pending action or a permissionRequested
+ *   notification) is journaled in dirtyChats as a head change, since version 7 stored no
+ *   `waiting`: the Overseer records what it waits on at startup and sends it (see
+ *   OverseerImpl.#headStateChanged()), after a restart too.
+ * The backfills, the conversion and the stamp are one transaction, so a crash midway retries
+ * whole, and nothing can update a record before its index exists.
+ */
+export function migrateToChatIndexes(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 7) return;
+  let {storage} = host;
+  let candidates = new Set<number>();
+  host.ctx.storage.transactionSync(() => {
+    storage.chatMeta.byListing.rebuild();
+    let asked = new Map<number, Set<string>>();
+    for (let event of storage.chatNotifications.list()) {
+      if (event.kind !== "permissionRequested") continue;
+      let users = asked.get(event.chatId) ?? new Set();
+      asked.set(event.chatId, users.add(event.userId));
+    }
+    for (let record of storage.actions.byHistoryFilter.get("pending")) {
+      if (record.caller.from !== "hook" && record.caller.chatId !== undefined) {
+        candidates.add(record.caller.chatId);
+      }
+    }
+    for (let [chatId, users] of asked) {
+      candidates.add(chatId);
+      let counter = storage.nextChatSequences.get(chatId);
+      if (!counter || !storage.chatMeta.get(chatId)) continue;
+      storage.nextChatSequences.put({...counter,
+        askedUsers: [...new Set([...counter.askedUsers ?? [], ...users])]});
+    }
+    for (let record of Array.from(storage.observers.list())) {
+      // Bare account ids at runtime, whatever the type says.
+      let stored = record.accountChoices as unknown as V7AccountChoices;
+      storage.observers.put({...record, accountChoices: Object.fromEntries(
+          Object.entries(stored).map(([id, accountId]) => [id, {accountId}]))});
+    }
+    for (let chatId of candidates) {
+      if (!storage.chatMeta.get(chatId)) continue;
+      storage.dirtyChats.put({...storage.dirtyChats.get(chatId), chatId, headState: true});
+    }
+    // Tell each collaborator an open is required, durably with the conversion, so a restart before
+    // delivery still sends it (see OverseerImpl.#chatAccessRequired()).
+    let dirty = storage.listingDirty.get();
+    if ([...storage.observers.list({limit: 1})].length && !dirty.includes("chatAccess")) {
+      storage.listingDirty.put([...dirty, "chatAccess"]);
+    }
+    storage.version.put(8);
+  });
+  host.logger.info("backfilled the chat indexes", {
+    event: "storage.migration.chat-indexes.completed",
+  });
+}
+
+/** ObserverRecord.accountChoices as stored before version 8: a bare account id per gatekeeper. */
+type V7AccountChoices = {[gatekeeperId: number]: number};
+
+/**
+ * Version 8 -> 9: backfill the actions `pendingByBranch` index, for the same reason as
  * migrateToActionIndexes and in the same way.
  */
 export function migrateToBranchIndex(host: OverseerMigrationHost): void {
-  if (host.storage.version.get() !== 7) return;
+  if (host.storage.version.get() !== 8) return;
   host.ctx.storage.transactionSync(() => {
     host.storage.actions.pendingByBranch.rebuild();
-    host.storage.version.put(8);
+    host.storage.version.put(9);
   });
   host.logger.info("backfilled the pending-actions-by-branch index", {
     event: "storage.migration.branch-index.completed",
@@ -445,20 +512,20 @@ export function migrateToBranchIndex(host: OverseerMigrationHost): void {
 }
 
 /**
- * Version 8 -> 9: marks rejected the pending actions left on connections removed before removing
+ * Version 9 -> 10: marks rejected the pending actions left on connections removed before removing
  * one did so itself (see OverseerImpl.removeGatekeeper). Nothing can apply or reject them, since
  * their facet is gone, and accepting the chat or staging they are on would stop at them. Their
  * pending-push marks went with the removal.
  */
 export function migrateToRejectedOrphans(host: OverseerMigrationHost): void {
-  if (host.storage.version.get() !== 8) return;
+  if (host.storage.version.get() !== 9) return;
   host.ctx.storage.transactionSync(() => {
     // Materialized first: rejecting one changes the index.
     for (let record of Array.from(host.storage.actions.byHistoryFilter.get("pending"))) {
       if (record.type !== "action" || host.storage.gatekeepers.get(record.gatekeeperId)) continue;
       host.storage.actions.put({...record, state: "rejected", appliedAt: new Date()});
     }
-    host.storage.version.put(9);
+    host.storage.version.put(10);
   });
   host.logger.info("rejected the pending actions of removed connections", {
     event: "storage.migration.orphan-rejection.completed",
@@ -466,7 +533,7 @@ export function migrateToRejectedOrphans(host: OverseerMigrationHost): void {
 }
 
 /**
- * Version 9 -> 10: marks each staged action still pending ActionRecord.heldForReview. Before
+ * Version 10 -> 11: marks each staged action still pending ActionRecord.heldForReview. Before
  * staging applied actions at once, such an action was waiting for a user's review, so it is held
  * for one rather than applied, unreviewed, by the next apply on its connection.
  *
@@ -475,7 +542,7 @@ export function migrateToRejectedOrphans(host: OverseerMigrationHost): void {
  * by accepting them before the user chooses Auto.
  */
 export function migrateToHeldStaging(host: OverseerMigrationHost): void {
-  if (host.storage.version.get() !== 9) return;
+  if (host.storage.version.get() !== 10) return;
   host.ctx.storage.transactionSync(() => {
     for (let record of Array.from(host.storage.actions.pendingByBranch.get(STAGING_KEY))) {
       if (record.type === "action") host.storage.actions.put({...record, heldForReview: true});
@@ -483,7 +550,7 @@ export function migrateToHeldStaging(host: OverseerMigrationHost): void {
     for (let meta of Array.from(host.storage.chatMeta.list())) {
       host.storage.chatMeta.put({...meta, mode: "review"});
     }
-    host.storage.version.put(10);
+    host.storage.version.put(11);
   });
   host.logger.info("held the staged actions pending from before staging applied at once", {
     event: "storage.migration.staging-hold.completed",

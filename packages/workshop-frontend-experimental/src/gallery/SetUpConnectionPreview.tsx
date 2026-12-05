@@ -1,0 +1,226 @@
+import { useRef, useState } from 'react'
+import { AddConnectionDialog, type ConnectionChoice } from '@/blocks/AddConnectionDialog'
+import { Composer, type ComposerHandle } from '@/blocks/Composer'
+import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
+import { composerOffers } from '@/chat/composerOffers'
+import { SetUpAgentDialog } from '@/blocks/SetUpAgentDialog'
+import { SetUpConnectionDialog, type SetUpConnectionAccount } from '@/blocks/SetUpConnectionDialog'
+import { Button, Dialog } from '@gadgets/ui'
+import { Section } from './Section'
+
+const GITHUB = { name: 'GitHub', logoUrl: 'https://github.githubassets.com/favicons/favicon.svg' }
+const REASON = 'I need read access to the docs repository to find where the onboarding guide lives.'
+const MODELS = [{ id: 'opus', name: 'Claude Opus' }, { id: 'sonnet', name: 'Claude Sonnet' }]
+
+// Each way the dialog can be met: no account yet, an account whose sign-in ran out, one that has
+// not given access to repositories, and one that can choose which straight away.
+type Case = 'none' | 'expired' | 'grant' | 'ready' | 'create'
+const ACCOUNTS: Record<Case, SetUpConnectionAccount[]> = {
+  none: [],
+  expired: [{ id: 1, name: 'octocat', expired: true }],
+  grant: [{ id: 1, name: 'octocat' }],
+  ready: [{ id: 1, name: 'octocat' }, { id: 2, name: 'octocat-work' }],
+  create: [{ id: 1, name: 'ada@example.com' }],
+}
+
+// Stands in for the service's own form, which a gatekeeper draws in a frame of its own.
+const FakeForm = ({ onReady }: { onReady: (ready: boolean) => void }) => (
+  <label className="flex flex-col gap-1.5 rounded-(--surface-radius) bg-kumo-tint p-4 text-base/5">
+    <span className="text-sm text-kumo-subtle">The service’s own form, in a frame</span>
+    <select className="rounded-lg bg-kumo-base px-2 py-1.5 ring-1 ring-kumo-line" defaultValue="" onChange={(event) => onReady(event.target.value !== '')}>
+      <option value="" disabled>Choose a repository</option>
+      <option value="docs">acme/docs</option>
+      <option value="site">acme/site</option>
+    </select>
+  </label>
+)
+
+const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), 700))
+
+/** Setting up what an agent asked to be connected to, or to have created, and an agent it asked for. */
+export const SetUpConnectionPreview = () => {
+  const [open, setOpen] = useState<Case>()
+  const [agentOpen, setAgentOpen] = useState(false)
+  const [ready, setReady] = useState(false)
+  const [selected, setSelected] = useState(1)
+  const [said, setSaid] = useState('Choose one to open it.')
+  const shown = open ?? 'ready'
+
+  return (
+    <Section title="SetUpConnectionDialog, SetUpAgentDialog (what an agent asked to be connected to, set up from its card’s Set up: with no account yet, the way on to the service to connect one; with an account whose sign-in ran out, Sign in again; with one that has not given access to this kind of resource, Give access; and once it can, the service’s own form for which one, in a frame, filled in with what the agent knew, Connect waiting for a choice. Each step that opens a window of the service’s waits for it, saying so, and can open it again. Titled and labelled so, it creates what the agent asked for instead. An agent the chat asked for is named and given a model)">
+      <Button onClick={() => setOpen('none')}>No account yet</Button>
+      <Button onClick={() => setOpen('expired')}>Sign-in expired</Button>
+      <Button onClick={() => setOpen('grant')}>Needs access</Button>
+      <Button onClick={() => { setReady(false); setOpen('ready') }}>Choose which</Button>
+      <Button onClick={() => setOpen('create')}>Create a document</Button>
+      <Button onClick={() => setAgentOpen(true)}>Set up an agent</Button>
+      <p role="status" className="w-full text-sm text-kumo-subtle">{said}</p>
+      <SetUpConnectionDialog
+        open={open !== undefined}
+        onOpenChange={(next) => { if (!next) setOpen(undefined) }}
+        {...(shown === 'create' ? { name: 'Google Docs', title: 'Create Document: Weekly notes', accept: { label: 'Create', pending: 'Creating…' } } : GITHUB)}
+        resource={shown === 'create' ? undefined : 'GitHub repository'}
+        reason={REASON}
+        accounts={ACCOUNTS[shown]}
+        selectedAccountId={ACCOUNTS[shown].some(({ id }) => id === selected) ? selected : ACCOUNTS[shown][0]?.id}
+        onSelectAccount={setSelected}
+        onConnectAccount={() => later(true).then((went) => { setSaid('Would open GitHub to connect an account.'); return went })}
+        onReconnect={() => later(true).then((went) => { setSaid('Would open GitHub to sign in again.'); return went })}
+        onGrant={shown === 'grant' ? () => later(true).then((went) => { setSaid('Would open GitHub to give access to repositories.'); return went }) : undefined}
+        configurator={shown === 'create' ? undefined : <FakeForm onReady={setReady} />}
+        ready={shown === 'create' || ready}
+        onAccept={() => later(true).then((went) => { setSaid(shown === 'create' ? 'Created it, and approved the agent’s changes.' : 'Connected it, and handed it to the agent.'); setOpen(undefined); return went })}
+      />
+      <SetUpAgentDialog
+        open={agentOpen}
+        onOpenChange={setAgentOpen}
+        reason="I need an agent that writes a short joke each time the gadget’s button is pressed."
+        models={MODELS}
+        initialModel="sonnet"
+        onSetUp={(setup) => later(undefined).then(() => setSaid(`Set up ${setup.name}, thinking with ${setup.modelId}.`))}
+      />
+    </Section>
+  )
+}
+
+const CHOICES: ConnectionChoice[] = [
+  { key: 'repo', service: { name: 'GitHub', logoUrl: GITHUB.logoUrl }, title: 'Repository', description: 'Code, issues and pull requests', connected: true },
+  { key: 'sheet', service: { name: 'Google' }, title: 'Spreadsheet', description: 'A Google Sheets file', connected: true },
+  { key: 'doc', service: { name: 'Google' }, title: 'Document', description: 'A Google Docs file', connected: true },
+  { key: 'page', service: { name: 'Notion' }, title: 'Page', description: 'A page and what is under it', connected: false },
+  { key: 'team', service: { name: 'Linear' }, title: 'Team', description: 'A team’s issues and cycles', connected: false },
+]
+
+// The service a link pasted into the draft is of, told by its host, or none the preview knows.
+type LinkService = 'GitHub' | 'Notion' | 'Google'
+const linkService = (url: string): LinkService | undefined => {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return undefined
+  }
+  const { hostname, pathname } = parsed
+  if (hostname === 'github.com') return 'GitHub'
+  if (hostname === 'notion.so' || hostname.endsWith('.notion.so')) return 'Notion'
+  if (hostname === 'docs.google.com' && pathname.startsWith('/document/')) return 'Google'
+  return undefined
+}
+const LINK_KINDS: Record<LinkService, string> = { GitHub: 'Repository', Notion: 'Page', Google: 'Google Doc' }
+const LINK_TITLES: Record<LinkService, string> = { GitHub: 'cloudflare/gadgets', Notion: 'Q3 plan', Google: 'Q3 plan' }
+const linkConnection = (url: string, service: LinkService) => ({
+  key: `link:${url}`,
+  title: LINK_KINDS[service],
+  kind: LINK_KINDS[service],
+  service: { name: service, logoUrl: service === 'GitHub' ? GITHUB.logoUrl : undefined },
+})
+
+/** Adding a connection to a draft from the + menu, and one made from a link pasted into it. */
+export const AddConnectionPreview = () => {
+  const composer = useRef<ComposerHandle>(null)
+  const [choosing, setChoosing] = useState(false)
+  const [chosen, setChosen] = useState<ConnectionChoice>()
+  const [ready, setReady] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [said, setSaid] = useState('Open + and choose a service, or paste or type a Google Doc’s, GitHub’s or Notion’s link.')
+  // The services as the + menu offers them, each opening the dialog at its kinds, or at the form of its one.
+  const [within, setWithin] = useState<string>()
+  const [addActions] = useState(() => ({
+    offers: composerOffers({
+      formats: [],
+      templates: [],
+      stars: [],
+      services: [...new Set(CHOICES.map(({ service }) => service.name))].map((name) => {
+        const kinds = CHOICES.filter(({ service }) => service.name === name)
+        return { key: name, service: kinds[0]!.service, connected: kinds[0]!.connected, kinds }
+      }),
+      onStartWith: () => {},
+      onConnect: ({ service, kinds }) => {
+        setWithin(kinds.length > 1 ? service.name : undefined)
+        setChosen(kinds.length > 1 ? undefined : kinds[0])
+        setChoosing(true)
+      },
+    }),
+  }))
+  // The links found in the draft, each as far as it has come: a Google Doc's connects by itself,
+  // a GitHub one waits for the service to be connected, and a Notion one for an account to be chosen.
+  const [links, setLinks] = useState<{ url: string; service: LinkService; step: 'asked' | 'connecting' | 'made' | 'failed' }[]>([])
+  const step = (url: string, next: 'connecting' | 'made' | 'failed') => setLinks((current) => current.map((link) => (link.url === url ? { ...link, step: next } : link)))
+  const make = (url: string, service: LinkService) => {
+    step(url, 'connecting')
+    setTimeout(() => {
+      step(url, url.includes('missing') ? 'failed' : 'made')
+      if (!url.includes('missing')) composer.current?.addConnection({ ...linkConnection(url, service), title: LINK_TITLES[service] }, url)
+    }, 900)
+  }
+  const found = (urls: string[]) => {
+    const known = urls.flatMap((url) => {
+      const service = linkService(url)
+      return service && !links.some((link) => link.url === url) ? [{ url, service, step: 'asked' as const }] : []
+    })
+    setLinks((current) => [...current, ...known])
+    for (const { url, service } of known) if (service === 'Google') make(url, service)
+  }
+  const lines = links.map(({ url, service, step: at }): ComposerConnection => {
+    const line = linkConnection(url, service)
+    if (at === 'made') return { ...line, title: LINK_TITLES[service] }
+    if (at === 'connecting') return { ...line, pending: true }
+    if (at === 'failed') return { ...line, problem: 'Couldn’t connect it: Requested entity was not found.', ask: { label: 'Choose…', onAct: () => close(true) } }
+    if (service === 'GitHub') return { ...line, note: 'Connect GitHub to add it', ask: { label: 'Connect', onAct: () => make(url, service) } }
+    return { ...line, note: 'Which account?', ask: { label: 'Choose account', choices: [{ id: '1', label: 'ada@example.com' }, { id: '2', label: 'ada@work.example' }], onChoose: () => make(url, service) } }
+  })
+  // Each opening starts at the choice; closing leaves the page shown as it is, to close.
+  const close = (next: boolean) => {
+    setChoosing(next)
+    if (!next) return
+    setChosen(undefined)
+    setWithin(undefined)
+  }
+
+  return (
+    <Section title="AddConnectionDialog, then SetUpConnectionDialog with Back, and ComposerConnectionLines (the + menu’s services, found by typing, yours first, each opening at which of its kinds, or at the form of its one, with Back to the list, which the button opens at with every service’s, the one dialog going from page to page, its surface taking each one’s size; then it is a pill at the start of the draft, to go with the message, and is refused beside a skill; a link pasted, or typed and ended with a space, is a line over the draft while it waits on something: a Google Doc’s connects by itself, connecting, then a pill at the start of the draft, the link gone from the words, or says why not, with “missing” in it, offering the form; GitHub’s waits for Connect; Notion’s for which account; taking a line off leaves the link as it was written)">
+      <Button onClick={() => { setLoading(false); close(true) }}>Add a connection</Button>
+      <Button onClick={() => { setLoading(true); close(true) }}>While services are read</Button>
+      <div className="w-full">
+        <Composer
+          ref={composer}
+          onSend={(text, _files, command, connections) => {
+            setSaid(`Sent “${text}”${connections?.length ? ` with ${connections.map(({ title }) => title).join(' and ')}` : ''}${command ? ` using ${command.title}` : ''}.`)
+            return true
+          }}
+          addActions={addActions}
+          links={{ lines, onFound: found, onRemove: (key) => setLinks((current) => current.filter((link) => `link:${link.url}` !== key)), onSent: () => setLinks([]) }}
+          commands={[{ key: 'brief', name: 'meeting-brief', title: 'Meeting Brief', description: 'Before a meeting, gather who is coming.', kind: 'skill' }]}
+        />
+      </div>
+      <p role="status" className="w-full text-sm text-kumo-subtle">{said}</p>
+      <Dialog open={choosing} onOpenChange={close} wide={chosen !== undefined} page={chosen ? { key: chosen.key, depth: 1 } : { key: '', depth: 0 }}>
+        {!chosen ? (
+          <AddConnectionDialog open={choosing} onOpenChange={close} to="this chat" service={within} choices={loading ? undefined : CHOICES.filter(({ service }) => within === undefined || service.name === within)} onChoose={setChosen} />
+        ) : (
+          <SetUpConnectionDialog
+            open={choosing}
+            onOpenChange={close}
+            name={chosen.service.name}
+            logoUrl={chosen.service.logoUrl}
+            resource={chosen.title}
+            onBack={() => setChosen(undefined)}
+            accounts={chosen.connected ? [{ id: 1, name: chosen.service.name === 'GitHub' ? 'octocat' : 'ada@example.com' }] : []}
+            selectedAccountId={1}
+            onSelectAccount={() => {}}
+            onConnectAccount={() => later(true)}
+            onReconnect={() => later(true)}
+            configurator={<FakeForm onReady={setReady} />}
+            ready={ready}
+            onAccept={async () => {
+              await later(true)
+              composer.current?.addConnection({ key: `${chosen.key}-${Date.now()}`, title: chosen.key === 'repo' ? 'cloudflare/gadgets' : 'Q3 forecast', kind: chosen.title, service: chosen.service })
+              close(false)
+              return true
+            }}
+          />
+        )}
+      </Dialog>
+    </Section>
+  )
+}
