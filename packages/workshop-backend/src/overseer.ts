@@ -17144,6 +17144,12 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
     // Snapshot the spawner's accepted bindings as the chat's seed binding layer -- the spawned
     // agent sees only these, never the workspace default list. Entries whose targets no longer
     // exist are dropped.
+    //
+    // TODO: A spawn made by a gadget running on behalf of a chat with pending changes
+    // (`this.caller.chatId`) should see that chat's pending edges too, just as the gadget's own
+    // env does, rather than only the accepted ones. Then the agent that bound a resource into the
+    // spawner sees it take effect right away. Once fixed, drop the "spawned agents get it once the
+    // user accepts" note in #describeSpawnerBindings.
     let bindings: Record<string, WorkpieceId> = Object.create(null);
     for (let [name, {target}] of this.impl.visibleBindings({bindings: edges})) {
       if (this.impl.storage.gadgets.get(target)?.type === "gadget" ||
