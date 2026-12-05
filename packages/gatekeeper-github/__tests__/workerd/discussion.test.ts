@@ -41,6 +41,10 @@ class FakeGitHub {
   currentRepo = REPO;
   /** Optional custom GraphQL response handler for edge-case tests. */
   graphqlOverride?: (variables: Record<string, unknown>) => unknown | Promise<unknown>;
+  /** Number of `since`-parameterized `/pulls/7/comments` requests served. */
+  sinceCommentRequests = 0;
+  /** Optional gate held before answering `since`-parameterized `/pulls/7/comments` requests. */
+  sinceCommentGate?: Promise<void>;
   constructor() {
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
       this.#handle(new Request(input, init)));
@@ -123,6 +127,10 @@ class FakeGitHub {
     }
     if (path === `/pulls/${PULL}/comments`) {
       const since = url.searchParams.get("since");
+      if (since !== null) {
+        this.sinceCommentRequests++;
+        if (this.sinceCommentGate) await this.sinceCommentGate;
+      }
       const rows = this.comments.filter(comment =>
         since === null || Date.parse(comment.updated_at as string) >= Date.parse(since));
       return Response.json(firstPage ? rows : []);
@@ -641,5 +649,88 @@ describe("readDiffThreads", () => {
     github.setThreadResolved(501, true);
     expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
     expect(github.graphqlRequests).toBe(4);
+  });
+
+  it("coalesces multiple readers onto a single replacement scan after joining an uncovered in-flight scan", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "First thread");
+    const gk = await gatekeeper();
+
+    // Prime pullReviewComments at t=0 with only 501.
+    await gk.reviews();
+
+    // At t=25s, pullReviewComments is still fresh; start scan A (only knows 501) and hold it.
+    vi.setSystemTime(start + 25_000);
+    const scanAResponse = Promise.withResolvers<unknown>();
+    const scanBResponse = Promise.withResolvers<unknown>();
+    let graphqlCalls = 0;
+    github.graphqlOverride = () => {
+      graphqlCalls++;
+      if (graphqlCalls === 1) return scanAResponse.promise;
+      if (graphqlCalls === 2) return scanBResponse.promise;
+      throw new Error(`unexpected extra GraphQL scan #${graphqlCalls}`);
+    };
+
+    const scanA = gk.threads();
+    await vi.waitUntil(() => github.graphqlRequests === 1);
+
+    // At t=31s, pullReviewComments TTL expired so REST syncs new thread 502, while scan A
+    // (started at t=25s) is still within its 30s TTL. Hold REST sync until both B and C enter it,
+    // then release so both join scan A with [501, 502].
+    vi.setSystemTime(start + STALE);
+    github.addReview(11, "ada", "COMMENTED");
+    github.addComment(502, 11, "ada", "Second thread");
+    const syncGate = Promise.withResolvers<void>();
+    github.sinceCommentGate = syncGate.promise;
+    const readerB = gk.threads();
+    const readerC = gk.threads();
+    await vi.waitUntil(() => github.sinceCommentRequests === 2);
+    github.sinceCommentGate = undefined;
+    syncGate.resolve();
+    // Flush microtasks so both B and C finish REST sync and park on scan A's promise.
+    for (let i = 0; i < 10; i++) {
+      await Promise.resolve();
+    }
+
+    // Release scan A with only 501: B and C both wake up uncovered and must coalesce onto ONE
+    // replacement scan (call #2), never issuing a third GraphQL request.
+    scanAResponse.resolve({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{ isResolved: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+            },
+          },
+        },
+      },
+    });
+    await vi.waitUntil(() => github.graphqlRequests === 2);
+    scanBResponse.resolve({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                { isResolved: false, comments: { nodes: [{ fullDatabaseId: "501" }] } },
+                { isResolved: true, comments: { nodes: [{ fullDatabaseId: "502" }] } },
+              ],
+            },
+          },
+        },
+      },
+    });
+
+    expect((await scanA).map(t => [t.id, t.isResolved])).toEqual([["501", false]]);
+    expect((await readerB).map(t => [t.id, t.isResolved])).toEqual([["501", false], ["502", true]]);
+    expect((await readerC).map(t => [t.id, t.isResolved])).toEqual([["501", false], ["502", true]]);
+    expect(github.graphqlRequests).toBe(2);
   });
 });

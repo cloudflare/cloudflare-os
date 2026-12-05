@@ -4125,24 +4125,30 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     threads: readonly GitHubDiffThread[],
   ): Promise<Record<string, boolean>> {
     const key = this.#cacheKey("pull-thread-states", realId);
-    const cached = this.#loadCached<CachedPullThreadStates>(key, ENTITY_CACHE_TTL_MS);
-    if (cached !== undefined && isThreadSetCovered(cached, threads)) {
-      return cached.states;
-    }
-
-    const generation = this.#cacheGeneration();
-    const inFlight = this.#inFlightPullThreadScans.get(realId);
-    if (
-      inFlight !== undefined
-      && inFlight.generation === generation
-      && Date.now() - inFlight.startedAt < ENTITY_CACHE_TTL_MS
-    ) {
-      const joined = await inFlight.promise;
-      if (!joined.complete || isThreadSetCovered(joined, threads)) {
-        return joined.states;
+    let lastJoinedSeq = 0;
+    for (;;) {
+      const cached = this.#loadCached<CachedPullThreadStates>(key, ENTITY_CACHE_TTL_MS);
+      if (cached !== undefined && isThreadSetCovered(cached, threads)) {
+        return cached.states;
       }
-    }
 
+      const generation = this.#cacheGeneration();
+      const inFlight = this.#inFlightPullThreadScans.get(realId);
+      if (
+        inFlight !== undefined
+        && inFlight.seq > lastJoinedSeq
+        && inFlight.generation === generation
+        && Date.now() - inFlight.startedAt < ENTITY_CACHE_TTL_MS
+      ) {
+        lastJoinedSeq = inFlight.seq;
+        const joined = await inFlight.promise;
+        if (!joined.complete || isThreadSetCovered(joined, threads)) {
+          return joined.states;
+        }
+        continue;
+      }
+      break;
+    }
     const startGeneration = this.#cacheGeneration();
     const startedAt = Date.now();
     const seq = (this.#pullThreadScanSeq.get(realId) ?? 0) + 1;
