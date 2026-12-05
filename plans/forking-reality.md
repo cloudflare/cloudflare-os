@@ -1903,15 +1903,17 @@ Status: proposed. It follows the merge of main that brought the experimental fro
 ## Summary
 
 Part 2 made the user's per-kind auto-approval rules moot. Part 3 gives them their effect back, in
-a narrower role: **a rule decides only whether an action starts a fork.**
+Review mode only:
 
-- In a chat that is not forked, an action a rule covers applies as it is submitted and the chat
-  stays unforked.
-- In a chat that is already forked, rules are ignored. The action joins the branch like any
-  other, and is accepted with it.
-- **Auto and Review now differ in one thing.** In Auto, every action that could be given a rule
-  (`autoApprovable: true`) is treated as if it had one. In Review, only those the user gave one.
-- Fork is unchanged: the chat is always forked, so no rule ever applies there.
+- **Auto is exactly as part 2 left it.** At the end of a turn that finished normally the chat is
+  accepted automatically when every pending action is `autoApprovable: true`.
+- **Review does the same for what the user configured.** At the end of such a turn the chat's
+  pending actions are approved automatically when every one of them is covered by a rule. Anything
+  else is left for the user, as now.
+- Fork is unchanged: accepted by the user only.
+
+So the two modes differ in which actions count. In Auto, every action that could be given a rule
+is treated as if it had one. In Review, only those the user gave one.
 
 The reason is spawned agents. Under part 2 they ran in Auto, which widened what they do
 unattended to every auto-approvable action. They now default to Review, where rules make them
@@ -1925,8 +1927,9 @@ changes only that.
 
 Settled:
 
-- **Rules decide only whether to start a fork**, and are ignored in a forked chat.
-- **Auto treats every auto-approvable action as ruled; Review only those with a rule.**
+- **Auto does not change.**
+- **In Review, pending actions that are all covered by rules are approved at the end of the
+  turn**, as Auto approves those that are all auto-approvable.
 - **Spawned agents default to Review.** This reverses part 2's "A chat started by an agent
   spawner runs in Auto".
 - **All of part 3 goes in this pull request**, as commits of their own.
@@ -1938,40 +1941,41 @@ Settled:
 
 Inferred from the above, to be confirmed before the kernel commit is written:
 
-- **Auto keeps its accept at the end of a turn.** A code change has no rule and still forks the
-  chat, so without it Auto would never merge code by itself. What changes in Auto is that an
-  auto-approvable action in an unforked chat now applies as submitted, where part 2 held it
-  until the turn ended.
-- **"Forked" is part 2's predicate, unchanged**: mode Fork, a pending action on the branch, or a
-  proposed code or binding change. So an agent that edits code and then acts has its actions
-  held, ruled or not. Before branches a ruled action applied regardless of proposed code.
-- **A creation forks the chat**, being a pending action on its branch, so actions after it wait
-  with it. A spawned agent that creates a document and then writes to it therefore stops for the
-  user, where the write is concerned, as it did before only for the creation.
-- **Staging still comes first.** An action does not apply ahead of one staging holds on its
-  connection: it forks the chat instead, as part 2's rule for awaited actions has it.
+- **Rules do not accept code.** A Review chat that proposes a code or binding change is left for
+  the user whatever its actions are, since reviewing changes is what the mode is for and an
+  accept takes actions and code together. Before branches a ruled action applied regardless of
+  proposed code, so an agent that edits code and acts now has its actions wait with the code.
+- **An awaited action follows the same rule as in Auto**, with rules in place of the verdict
+  alone: in Review it applies as submitted when it, and every earlier pending action on its
+  connection, is covered by a rule, staging holds nothing on that connection, and the chat
+  proposes no code or binding change. Without this a spawned agent would stop at every awaited
+  action it used to pass.
+- **The rest of Auto's conditions carry over**: all or nothing, only after a turn that finished
+  normally, not after a denial, a creation does not count against it, and nothing staging holds
+  on the chat's connections is released.
+- **A rule covers an action only when its author marked it `autoApprovable: true`**, as on main.
 - **Restricted data suspends rules**, as on main. Auto already reads as Review there.
 - **Attribution.** An action a rule applied is recorded as approved automatically on behalf of
-  the user who enabled the rule, as on main. One Auto applied with no rule stays on behalf of the
-  user whose message started the turn.
+  the user who enabled the rule, as on main. One Auto applied stays on behalf of the user whose
+  message started the turn.
+- **Enabling a rule applies nothing already pending.** `autoAcceptChatsOn()`, which did that on
+  main, stays deleted; the next completed turn accepts what the rule then covers.
 
 ## Kernel
 
-One question, asked when an action is submitted from a chat:
+`#autoApprovable(record)` is the one check the end of a turn and an awaited action both ask. It
+gains Review's case:
 
-> Does this action start a fork? Not if the chat is unforked, the action is `autoApprovable:
-> true`, staging holds nothing on its connection, the workspace holds no restricted data, and
-> either the chat's mode is Auto or a rule covers the action's kind on its connection.
+> An action may be applied without a person when it is a chat's own, its author marked it
+> `autoApprovable: true`, and either the chat's mode is Auto, or its mode is Review, a rule covers
+> the action's kind on its connection, and the chat proposes no code or binding change.
 
-- An action that starts no fork applies at once, awaited or not. Part 2's separate rule for
-  awaited actions in Auto becomes a case of this one.
-- `#autoApprovable()` keeps its meaning for the end of a turn in Auto: every pending action on
-  the branch has the author's verdict. Rules play no part there, since a branch with anything on
-  it is forked.
-- `autoAcceptChatsOn()`, which applied what a newly enabled rule covered, stays deleted. Enabling
-  a rule changes nothing already pending: those actions are on a fork.
-- The API's doc comments that say rules "have no effect" are restored to say what they do.
-- `ChatMode`'s doc comment is rewritten around the one difference between Auto and Review.
+- `#autoAcceptable()` asks for Auto today before it looks at the branch. It asks for Auto or
+  Review instead and leaves the rest to the check above.
+- Nothing else in the accept changes: it is the same `acceptBranch()`, and in Review it has no
+  code to merge.
+- The API's doc comments that say rules "have no effect" are restored to say what they do, and
+  `ChatMode`'s says what Review now accepts by itself.
 - The spawner creates its chats in Review.
 - **Migration.** Part 1's migration already puts every existing chat in Review, and stored rules
   were never removed, so nothing new is needed.
@@ -1984,8 +1988,8 @@ One question, asked when an action is submitted from a chat:
   `ad74a2358` and `8092d7ff4`, which did other things too. Those pieces are restored from main's
   text, file by file, and fitted to the tray as it now is.
 - The control is offered where it can have an effect: on an action with `autoApprovable: true`,
-  outside restricted-data mode. Its wording says the rule covers later actions in chats with
-  nothing held, since it no longer applies what is pending.
+  outside restricted-data mode. Its wording says the rule takes effect when the agent next
+  finishes a turn, since enabling it no longer applies what is pending.
 
 ## Experimental frontend
 
@@ -2020,17 +2024,17 @@ Left to its owner, and listed in the pull request's description:
 
 ## Sequencing
 
-1. **Kernel and API:** the fork question at submit, rules read again, spawned chats in Review,
-   and the doc comments.
+1. **Kernel and API:** rules read again in Review, spawned chats in Review, and the doc comments.
 2. **Classic UI:** the revert of `babef6ba3`, and the card control and dialog restored from main.
 3. **Experimental UI:** the mode at `newChat()`, the fixtures, and the Keep card.
 
 ## Testing
 
-- Kernel: in Review, a ruled action in an unforked chat applies at once and leaves it unforked;
-  the same action after a code change, after an unruled action, or behind one staging holds, is
-  held; in Auto the same holds with no rule; in Fork nothing applies; restricted data holds
-  everything; a spawned chat is in Review and applies what its rules cover.
+- Kernel: in Review, a turn that ends with only ruled actions pending has them applied, and one
+  unruled action leaves them all; a proposed code change leaves them too; an awaited ruled action
+  applies as submitted, and waits behind an unruled one or one staging holds; Auto's existing
+  tests pass unchanged; Fork applies nothing; restricted data holds everything; a spawned chat is
+  in Review and applies what its rules cover.
 - Classic UI: enabling a rule from a card and from the tab, and the control's absence where it
   could do nothing.
 - Experimental UI: its build and type-check pass, and the Keep card appears for a chat with
