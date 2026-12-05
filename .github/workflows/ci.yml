@@ -79,8 +79,10 @@ jobs:
     runs-on: ubuntu-latest
     # Without an explicit cap a wedged test process (a spawned child that outlives its reap keeps
     # `node --test` alive forever) burns the 6-hour default instead of failing, on every run of the
-    # branch.
-    timeout-minutes: 20
+    # branch. Browser legs also install system dependencies: a slow Ubuntu mirror took 19 minutes
+    # in PR #47, leaving no time for tests. Give setup its own headroom while keeping the suites'
+    # existing 15-minute watchdogs unchanged.
+    timeout-minutes: ${{ matrix.chromium && 40 || 20 }}
     strategy:
       # Let every leg finish, so one run reports every failing package.
       fail-fast: false
