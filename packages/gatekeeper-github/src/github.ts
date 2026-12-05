@@ -1275,7 +1275,7 @@ function nextGraphqlRetryAt(retryAfterAt: number | undefined, now: number): numb
 function isGraphqlAvailabilityError(error: unknown): boolean {
   if (isConnectionExpired(error)) return false;
   if (error instanceof GitHubApiError) {
-    return error.confirmedRateLimited || error.status === 408 || error.status >= 500;
+    return error.rateLimit === "confirmed" || error.status === 408 || error.status >= 500;
   }
   if (error instanceof TypeError || error instanceof SyntaxError) return true;
   return (error instanceof Error || error instanceof DOMException)
@@ -1302,7 +1302,7 @@ function sanitizePullThreadError(error: unknown): unknown {
 
 function graphqlFailureLogFields(error: unknown): { status?: number; rateLimited?: boolean; errorName?: string } {
   if (error instanceof GitHubApiError) {
-    return { status: error.httpStatus, rateLimited: error.confirmedRateLimited };
+    return { status: error.httpStatus, rateLimited: error.rateLimit === "confirmed" };
   }
   return { errorName: error instanceof Error || error instanceof DOMException ? error.name : typeof error };
 }
@@ -2070,7 +2070,7 @@ type GitHubVerifierProps = {
  * says nothing about the account's access.
  */
 function deniesRepoAccess(error: unknown): boolean {
-  return error instanceof GitHubApiError && !error.rateLimited && (error.status === 404 || error.status === 403);
+  return error instanceof GitHubApiError && error.rateLimit === false && (error.status === 404 || error.status === 403);
 }
 
 /**
@@ -4368,7 +4368,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         return { states, complete: false };
       }
       if (!isGraphqlAvailabilityError(error)) throw sanitizePullThreadError(error);
-      if (error instanceof GitHubApiError && (error.confirmedRateLimited || error.quotaExhausted)) {
+      if (error instanceof GitHubApiError && (error.rateLimit === "confirmed" || error.quotaExhausted)) {
         this.#recordGraphqlRateLimit(error.retryAfterAt);
       }
       logger.warn("GitHub review threads GraphQL lookup unavailable; falling back to REST thread data", {
@@ -6324,7 +6324,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         try {
           return await this.#withApi(read);
         } catch (error) {
-          if (error instanceof GitHubApiError && [301, 403, 404].includes(error.status) && !error.rateLimited) return undefined;
+          if (error instanceof GitHubApiError && [301, 403, 404].includes(error.status) && error.rateLimit === false) return undefined;
           throw error;
         }
       };
@@ -6820,7 +6820,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   async #isGatedBranch(branch: string): Promise<boolean | undefined> {
     const { owner, repo } = this.ctx.props;
     const unlessRefused = <T>(read: Promise<T>, refused: T): Promise<T> => read.catch(error => {
-      if (error instanceof GitHubApiError && error.status === 403 && !error.rateLimited) return refused;
+      if (error instanceof GitHubApiError && error.status === 403 && error.rateLimit === false) return refused;
       throw error;
     });
     try {

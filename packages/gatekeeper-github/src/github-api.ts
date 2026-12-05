@@ -381,17 +381,14 @@ export class GitHubApiError extends Error {
   details?: unknown;
   isAuthError: boolean;
   /**
-   * Whether GitHub may have refused the request for a rate limit rather than for want of
-   * permission: conservative (treats any 429 or rate-limit-signaling 403 as limited) so callers
-   * that treat non-rate-limited 403 as a confirmed refusal fail closed.
+   * Whether GitHub refused the request for a rate limit:
+   * - `"confirmed"`: 429, HTTP 200 GraphQL rate limit, or a readable 403 with positive rate-limit
+   *   body evidence and no SAML/structured denial (safe to degrade to fallback or start a cooldown).
+   * - `"suspected"`: an ambiguous 403 carrying rate-limit headers without confirmed body evidence
+   *   (callers that treat non-rate-limited 403 as a refusal should fail closed instead).
+   * - `false`: no rate-limit signal.
    */
-  rateLimited: boolean;
-  /**
-   * Stricter than `rateLimited`: true only when the response is a confirmed rate limit (429,
-   * HTTP 200 GraphQL rate limit, or a readable 403 with valid rate-limit evidence and no explicit
-   * SAML/permission denial). Used by callers that degrade to a fallback on rate limits.
-   */
-  confirmedRateLimited: boolean;
+  rateLimit: "confirmed" | "suspected" | false;
   /** Whether GitHub reported a confirmed secondary rate limit (which can apply across REST and GraphQL). */
   secondaryRateLimited: boolean;
   /** Whether response headers reported zero remaining primary quota (`x-ratelimit-remaining: 0`). */
@@ -409,7 +406,7 @@ export class GitHubApiError extends Error {
     details?: unknown,
     headers?: Headers,
     options?: {
-      rateLimited?: boolean;
+      rateLimit?: "confirmed" | "suspected" | false;
       secondaryRateLimited?: boolean;
       outOfBoundRepository?: boolean;
       httpStatus?: number;
@@ -446,14 +443,15 @@ export class GitHubApiError extends Error {
     );
     this.secondaryRateLimited = secondary;
     this.quotaExhausted = remainingZero;
-    this.rateLimited = options?.rateLimited ?? (status === 429 || (status === 403 && (
+    const confirmed = status === 429 || confirmed403RateLimit;
+    const suspected = status === 403 && (
       remainingZero ||
       headers?.has("retry-after") === true ||
       /\bsecondary rate limit\b/i.test(message) ||
       rateLimitInBody
-    )));
-    this.confirmedRateLimited = options?.rateLimited ?? (status === 429 || confirmed403RateLimit);
-    if (this.confirmedRateLimited || this.quotaExhausted) {
+    );
+    this.rateLimit = options?.rateLimit ?? (confirmed ? "confirmed" : suspected ? "suspected" : false);
+    if (this.rateLimit === "confirmed" || this.quotaExhausted) {
       this.retryAfterAt = parseRetryAfterAt(headers);
     }
     if (this.secondaryRateLimited) {
@@ -1788,7 +1786,7 @@ export class GitHubApi {
         message,
         undefined,
         status === 502 ? headers : undefined,
-        { rateLimited, secondaryRateLimited, httpStatus },
+        { rateLimit: rateLimited ? "confirmed" : false, secondaryRateLimited, httpStatus },
       );
     }
     return { data: data.data, errors, headers, httpStatus };
@@ -1823,7 +1821,7 @@ export class GitHubApi {
           : `GitHub GraphQL repository query failed for ${owner}/${repo}.`,
         undefined,
         status === 502 ? result.headers : undefined,
-        { rateLimited, secondaryRateLimited, httpStatus: result.httpStatus },
+        { rateLimit: rateLimited ? "confirmed" : false, secondaryRateLimited, httpStatus: result.httpStatus },
       );
     }
     if (this.#repo !== undefined && found.databaseId !== this.#repo.id) {
@@ -1839,7 +1837,7 @@ export class GitHubApi {
           `GitHub GraphQL repository query failed for ${owner}/${repo}.`,
           undefined,
           result.headers,
-          { rateLimited, secondaryRateLimited, httpStatus: result.httpStatus },
+          { rateLimit: rateLimited ? "confirmed" : false, secondaryRateLimited, httpStatus: result.httpStatus },
         );
       }
       throw new GitHubApiError(
