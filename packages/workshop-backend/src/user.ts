@@ -2851,6 +2851,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     subscriber = subscriber.dup();  // keep stub after return
 
     let seenIds = new Set<number>();
+    const forget = (id: number) => {
+      if (seenIds.delete(id)) subscriber.remove(id);
+    };
     let vendorDescriptions = new Map<string, Promise<VendorDescription>>();
 
     // Snapshot the admin config once for this subscription. Changes take effect when the client
@@ -2876,7 +2879,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       }
       let credentialsValid = areCredentialsValid(record);
       if (filter?.expiredOnly && credentialsValid) {
-        if (seenIds.delete(record.id)) subscriber.remove(record.id);
+        forget(record.id);
         return;
       }
       if (filter && !(await checkGatekeeperVendorFilter(
@@ -2932,7 +2935,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       // so a recovery or deletion that occurred mid-flight isn't overwritten by stale state.
       let current = connectedAccounts.get(record.id);
       if (!current || (filter?.expiredOnly && areCredentialsValid(current))) {
-        if (seenIds.delete(record.id)) subscriber.remove(record.id);
+        forget(record.id);
         return;
       }
       credentialsValid = areCredentialsValid(current);
@@ -2950,7 +2953,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         await notifyAdd(newRecord);
       },
       remove(record: ConnectedAccountRecord): void {
-        if (seenIds.delete(record.id)) subscriber.remove(record.id);
+        forget(record.id);
       }
     }
 
