@@ -2213,16 +2213,16 @@ export function assertNoNul(path: string, change: FileChange): void {
   }
 }
 
+/** Whether `path` can name a tree entry: `/`-separated segments, none empty, `.` or `..`. */
+export function isTreePath(path: string): boolean {
+  return path.split("/").every(segment => segment !== "" && segment !== "." && segment !== "..");
+}
+
 // Splits and validates a file path, for reads and writes alike: no empty segments, no "." or
 // "..". (Writes also refuse the names git reserves; see #rebuildTree.)
 function splitTreePath(path: string): string[] {
-  let segments = path.split("/");
-  for (let segment of segments) {
-    if (segment === "" || segment === "." || segment === "..") {
-      throw new Error(`invalid file path: ${path}`);
-    }
-  }
-  return segments;
+  if (!isTreePath(path)) throw new Error(`invalid file path: ${path}`);
+  return path.split("/");
 }
 
 // A parsed-but-unwritten change set: new file contents or entries (or null = delete) at the

@@ -48,7 +48,8 @@ import {
 } from "./workspace-listing.js";
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import {
-  GitCacheImpl, WorkspaceGitCache, assertNoNul, commitIdentityForAuthor, type WholeTextReadOptions,
+  GitCacheImpl, WorkspaceGitCache, assertNoNul, commitIdentityForAuthor, isTreePath,
+  type WholeTextReadOptions,
 } from "./git-cache";
 import {
   blobByteStream, bytesStream, textByteStream, utf8ByteLength, type BlobReader,
@@ -1023,6 +1024,28 @@ type SessionHolder = {kind: CollaboratorRole, profileId: string};
 // no file there.
 type BaseTextReader =
     (commit: string, path: string) => string | undefined | Promise<string | undefined>;
+
+// The one file of one workpiece a narrowed fold of a chat's content is restricted to (see
+// OverseerImpl.buildChatContent).
+type ContentPath = {gadgetId: WorkpieceId, path: string};
+
+// `change` restricted to `only`'s file. A change touching the workpiece at other paths keeps an
+// empty entry list, so the fold still records the workpiece as present. Every file change names
+// one path and nothing else, so folding the restricted changes gives that file exactly.
+function narrowChange(change: CodeChange, only: ContentPath | undefined): CodeChange {
+  if (only === undefined) return change;
+  let entries = change[only.gadgetId];
+  return entries === undefined ? {}
+      : {[only.gadgetId]: entries.filter(([path]) => path === only.path)};
+}
+
+// `content` restricted to `only`'s file, as a narrowed fold gives it.
+function narrowContent(content: CodeContent, only: ContentPath): CodeContent {
+  let files = content.get(only.gadgetId);
+  if (files === undefined) return new Map();
+  let file = files.get(only.path);
+  return new Map([[only.gadgetId, new Map(file === undefined ? [] : [[only.path, file]])]]);
+}
 
 // What admitting collaborators to background chat-state reads depends on, read once per delivery
 // pass (see OverseerImpl.mayReadChatState): the sharing manager; the latest action id when what is
@@ -3531,8 +3554,9 @@ class OverseerImpl implements AgentHooks {
   // themselves (getCurrentChatContent).
   //
   // `readBase` is the reader seedWorktreeEditBases takes for the base texts of worktree edits.
-  async buildChatContent(chatId: number, through?: number, readBase?: BaseTextReader)
-      : Promise<CodeContent> {
+  // `only` folds that one file alone, reading no other file of a pin's base.
+  async buildChatContent(chatId: number, through?: number, readBase?: BaseTextReader,
+                         only?: ContentPath): Promise<CodeContent> {
     let messages = [...this.storage.chats.list(
         {prefix: chatKeyPrefix(chatId), start: this.#epochStart(chatId, through)})];
     if (through !== undefined) {
@@ -3557,6 +3581,7 @@ class OverseerImpl implements AgentHooks {
         // whose tree was the chat's content at the reset). Still honored so those epochs fold
         // as they were written; nothing writes the field anymore (see mergeChanges).
         for (let pin of msg.worktreePins ?? []) {
+          if (only !== undefined && pin.worktreeId !== only.gadgetId) continue;
           worktreeBases.set(pin.worktreeId, pin.baseCommit);
           content.set(pin.worktreeId, new Map());
         }
@@ -3569,6 +3594,7 @@ class OverseerImpl implements AgentHooks {
         worktreeBases.clear();
       }
       for (let pin of msg.pins ?? []) {
+        if (only !== undefined && pin.gadgetId !== only.gadgetId) continue;
         if (this.isWorktree(pin.gadgetId)) {
           // A worktree's base is a whole repository tree, so it is never materialized: the entry
           // starts empty and holds only touched paths, with edits' base texts seeded on demand
@@ -3576,15 +3602,25 @@ class OverseerImpl implements AgentHooks {
           worktreeBases.set(pin.gadgetId, pin.baseCommit);
           content.set(pin.gadgetId, new Map());
         } else {
-          content.set(pin.gadgetId, this.gitCache.readCommitFiles(pin.baseCommit));
+          content.set(pin.gadgetId, this.#pinBaseFiles(pin.baseCommit, only));
         }
       }
       if (msg.change !== undefined) {
-        content = await this.seedWorktreeEditBases(content, msg.change, worktreeBases, readBase);
-        content = applyCodeChange(content, msg.change);
+        let change = narrowChange(msg.change, only);
+        content = await this.seedWorktreeEditBases(content, change, worktreeBases, readBase);
+        content = applyCodeChange(content, change);
       }
     }
     return content;
+  }
+
+  // A gadget pin's base files: the commit's whole tree, or with `only` that one file, read only
+  // from stored objects like the whole tree.
+  #pinBaseFiles(baseCommit: string, only: ContentPath | undefined): Map<string, string> {
+    if (only === undefined) return this.gitCache.readCommitFiles(baseCommit);
+    let text = isTreePath(only.path)
+        ? this.gitCache.readLocalFileAtCommitIfExists(baseCommit, only.path) : undefined;
+    return new Map(text === undefined ? [] : [[only.path, text]]);
   }
 
   // The lazy half of worktree chat content: for each `edit` in `change` that targets a worktree
@@ -3717,30 +3753,33 @@ class OverseerImpl implements AgentHooks {
   // `readBase` reads the base texts of worktree edits (see seedWorktreeEditBases). The cache holds
   // the same content whichever reader filled it: a commit is immutable, so every reader that
   // reads a base returns the same text, and one that cannot throws before anything is cached.
-  async getCurrentChatContent(chatId: number, meta: AiChatMetadata, readBase?: BaseTextReader)
-      : Promise<CodeContent> {
+  // `only` gives that one file alone (see buildChatContent), from the cache or else a narrowed
+  // fold that leaves the cache as it is.
+  async getCurrentChatContent(chatId: number, meta: AiChatMetadata, readBase?: BaseTextReader,
+                              only?: ContentPath): Promise<CodeContent> {
     for (let attempt = 0; ; attempt++) {
       let codeBase = this.chatCodeBase(meta);
       let cached = this.#chatContentCache.get(chatId);
       if (cached !== undefined && cached.generation === codeBase.generation &&
           cached.revision === codeBase.revision) {
-        return cached.content;
+        return only === undefined ? cached.content : narrowContent(cached.content, only);
       }
 
       // The builds below await; the sequence token detects a message landing mid-build (e.g. a
       // materialization retiring rows out from under the row scan), and the re-reads pick up
       // rows appended meanwhile.
       let token = this.nextChatSequencePeek(chatId);
-      let content = await this.buildChatContent(chatId, undefined, readBase);
+      let content = await this.buildChatContent(chatId, undefined, readBase, only);
       // Pins established by live rows are not yet declared in any message; their bases enter
       // the content before the rows apply. (Rows before the establishing row never touch the
       // gadget, so establishing all of them up front is equivalent to establishing in order.)
       for (let pin of this.undeclaredMetaPins(chatId, meta)) {
+        if (only !== undefined && pin.gadgetId !== only.gadgetId) continue;
         if (this.isWorktree(pin.gadgetId)) {
           // Lazy, like buildChatContent's worktree pins.
           if (!content.has(pin.gadgetId)) content.set(pin.gadgetId, new Map());
         } else {
-          content.set(pin.gadgetId, this.gitCache.readCommitFiles(pin.baseCommit));
+          content.set(pin.gadgetId, this.#pinBaseFiles(pin.baseCommit, only));
         }
       }
 
@@ -3752,9 +3791,9 @@ class OverseerImpl implements AgentHooks {
       if (worktreeBases.size > 0) {
         let probe = content;
         for (let row of this.listLiveChatChanges(chatId, codeBase.generation)) {
-          probe = await this.#prefetchWorktreeSeeds(
-              probe, row.change, worktreeBases, seeds, readBase);
-          probe = applyCodeChange(probe, row.change);
+          let change = narrowChange(row.change, only);
+          probe = await this.#prefetchWorktreeSeeds(probe, change, worktreeBases, seeds, readBase);
+          probe = applyCodeChange(probe, change);
         }
       }
 
@@ -3774,20 +3813,23 @@ class OverseerImpl implements AgentHooks {
         continue;
       }
       for (let row of this.listLiveChatChanges(chatId, freshBase.generation)) {
-        let seeded = this.#applyPrefetchedWorktreeSeeds(content, row.change, worktreeBases, seeds);
+        let change = narrowChange(row.change, only);
+        let seeded = this.#applyPrefetchedWorktreeSeeds(content, change, worktreeBases, seeds);
         if (seeded === null) {
           missedSeed = true;  // a row landed during the prefetches; re-resolve
           break;
         }
-        content = applyCodeChange(seeded, row.change);
+        content = applyCodeChange(seeded, change);
       }
       if (missedSeed) {
         if (attempt >= 4) throw new Error("The chat is changing too quickly; please retry.");
         meta = freshMeta;
         continue;
       }
-      this.#chatContentCache.set(chatId,
-          {generation: freshBase.generation, revision: freshBase.revision, content});
+      if (only === undefined) {
+        this.#chatContentCache.set(chatId,
+            {generation: freshBase.generation, revision: freshBase.revision, content});
+      }
       return content;
     }
   }
@@ -16341,11 +16383,12 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
     return commitId;
   }
 
-  // The chat's current content, its worktree bases read only from stored objects.
-  #pendingContent(chatId: number): Promise<CodeContent> {
+  // The chat's current content, or with `only` that one file (see buildChatContent), its
+  // worktree bases read only from stored objects.
+  #pendingContent(chatId: number, only?: ContentPath): Promise<CodeContent> {
     let impl = this.#impl;
     return impl.getCurrentChatContent(chatId, impl.getChatMetaOrThrow(chatId),
-        (commit, path) => impl.gitCache.readLocalFileAtCommitIfExists(commit, path));
+        (commit, path) => impl.gitCache.readLocalFileAtCommitIfExists(commit, path), only);
   }
 
   // The owner's profile, from their account (describe() and listShareLinks()).
@@ -16586,7 +16629,7 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
     return this.#call("readPendingFile", {chatId, gadgetId, path},
         async (): Promise<AdminFileContent> => {
           let impl = this.#impl;
-          let files = (await this.#pendingContent(chatId)).get(gadgetId);
+          let files = (await this.#pendingContent(chatId, {gadgetId, path})).get(gadgetId);
           if (files === undefined || impl.storage.gadgets.get(gadgetId) === undefined) {
             throw new Error(`Chat ${chatId} holds no changes to workpiece ${gadgetId}.`);
           }
