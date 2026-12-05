@@ -21,7 +21,7 @@ import {
 } from "@gadgets/workshop-shared/api";
 import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
-  requireTextFiles, type FileContent, type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
+  requireTextFiles, type BytesRef, type FileContent, type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import { type AgentCatalog, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
@@ -1037,6 +1037,15 @@ function narrowChange(change: CodeChange, only: ContentPath | undefined): CodeCh
   let entries = change[only.gadgetId];
   return entries === undefined ? {}
       : {[only.gadgetId]: entries.filter(([path]) => path === only.path)};
+}
+
+// A gadget pin's base file in a narrowed fold, held as its blob until an edit needs its text (see
+// OverseerImpl.#pinBaseFiles), with the commit it is read from.
+const pinnedBaseFiles = new WeakMap<BytesRef, string>();
+
+// The commit of `file` when a narrowed fold holds it as a pin's base file, undefined otherwise.
+function pinnedBaseCommit(file: FileContent): string | undefined {
+  return typeof file === "string" ? undefined : pinnedBaseFiles.get(file);
 }
 
 // `content` restricted to `only`'s file, as a narrowed fold gives it.
@@ -3607,6 +3616,7 @@ class OverseerImpl implements AgentHooks {
       }
       if (msg.change !== undefined) {
         let change = narrowChange(msg.change, only);
+        content = this.#withEditedBaseText(content, change, only);
         content = await this.seedWorktreeEditBases(content, change, worktreeBases, readBase);
         content = applyCodeChange(content, change);
       }
@@ -3615,12 +3625,35 @@ class OverseerImpl implements AgentHooks {
   }
 
   // A gadget pin's base files: the commit's whole tree, or with `only` that one file, read only
-  // from stored objects like the whole tree.
-  #pinBaseFiles(baseCommit: string, only: ContentPath | undefined): Map<string, string> {
+  // from stored objects like the whole tree. The one file is held as its blob, unread, so a change
+  // that sets or removes it never reads it whole; #withEditedBaseText reads it for an edit.
+  #pinBaseFiles(baseCommit: string, only: ContentPath | undefined): Map<string, FileContent> {
     if (only === undefined) return this.gitCache.readCommitFiles(baseCommit);
-    let text = isTreePath(only.path)
-        ? this.gitCache.readLocalFileAtCommitIfExists(baseCommit, only.path) : undefined;
-    return new Map(text === undefined ? [] : [[only.path, text]]);
+    let entry = isTreePath(only.path)
+        ? this.gitCache.localPathEntryAtCommit(baseCommit, only.path) : undefined;
+    if (entry === undefined || entry.kind === "dir") return new Map();
+    let blob = this.gitCache.openLocalBlob(entry.oid);
+    if (blob === undefined) {
+      throw new Error(`The blob ${entry.oid} is not in the workspace's git store.`);
+    }
+    let file: BytesRef = {oid: entry.oid, byteLength: blob.size};
+    pinnedBaseFiles.set(file, baseCommit);
+    return new Map([[only.path, file]]);
+  }
+
+  // `content` with `only`'s pinned base file read as text when `change` edits it (see
+  // #pinBaseFiles).
+  #withEditedBaseText(content: CodeContent, change: CodeChange, only: ContentPath | undefined)
+      : CodeContent {
+    if (only === undefined) return content;
+    let files = content.get(only.gadgetId);
+    let file = files?.get(only.path);
+    let commit = file === undefined ? undefined : pinnedBaseCommit(file);
+    if (commit === undefined || !change[only.gadgetId]?.some(([, edit]) => "edit" in edit)) {
+      return content;
+    }
+    let text = this.gitCache.readLocalFileAtCommitIfExists(commit, only.path)!;
+    return new Map(content).set(only.gadgetId, new Map(files).set(only.path, text));
   }
 
   // The lazy half of worktree chat content: for each `edit` in `change` that targets a worktree
@@ -3788,7 +3821,8 @@ class OverseerImpl implements AgentHooks {
       // the awaits that needs an unprefetched base is caught in the tail and retried.
       let worktreeBases = this.worktreePinBases(meta);
       let seeds = new Map<string, FileContent | null>();
-      if (worktreeBases.size > 0) {
+      // A fold narrowed to a gadget prefetches nothing: its changes touch no worktree.
+      if (worktreeBases.size > 0 && (only === undefined || worktreeBases.has(only.gadgetId))) {
         let probe = content;
         for (let row of this.listLiveChatChanges(chatId, codeBase.generation)) {
           let change = narrowChange(row.change, only);
@@ -3814,7 +3848,8 @@ class OverseerImpl implements AgentHooks {
       }
       for (let row of this.listLiveChatChanges(chatId, freshBase.generation)) {
         let change = narrowChange(row.change, only);
-        let seeded = this.#applyPrefetchedWorktreeSeeds(content, change, worktreeBases, seeds);
+        let seeded = this.#applyPrefetchedWorktreeSeeds(
+            this.#withEditedBaseText(content, change, only), change, worktreeBases, seeds);
         if (seeded === null) {
           missedSeed = true;  // a row landed during the prefetches; re-resolve
           break;
@@ -16635,6 +16670,9 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
           }
           let file = files.get(path);
           if (file === undefined) return {kind: "absent"};
+          // A pin's base file the chat leaves as it was is read as that commit's file is.
+          let baseCommit = pinnedBaseCommit(file);
+          if (baseCommit !== undefined) return impl.gitCache.readLocalFileAtCommit(baseCommit, path);
           if (typeof file !== "string") {
             // Bytes are streamed from the stored blob, never read whole.
             return {
