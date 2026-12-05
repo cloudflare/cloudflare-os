@@ -641,14 +641,16 @@ describe("readDiffThreads", () => {
     ]);
     expect(github.graphqlRequests).toBe(3);
 
-    // HTTP 429 with huge Retry-After (2 hours) is clamped to the 15-minute maximum.
+    // Valid long server deadline (e.g. 45-minute hourly GraphQL primary reset) is preserved verbatim.
     const t4 = t3 + 181_000;
     vi.setSystemTime(t4);
-    github.graphqlOverride = () => new Response(JSON.stringify({ message: "Too Many Requests" }), {
-      status: 429,
+    const reset45mSec = Math.floor(t4 / 1000) + 45 * 60;
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
       headers: {
         "content-type": "application/json",
-        "retry-after": "7200",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(reset45mSec),
       },
     });
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
@@ -656,14 +658,38 @@ describe("readDiffThreads", () => {
     ]);
     expect(github.graphqlRequests).toBe(4);
 
-    vi.setSystemTime(t4 + 14 * 60_000);
+    // Still cooled down at +44m (must not retry early before the server's reset deadline).
+    vi.setSystemTime(t4 + 44 * 60_000);
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", undefined, true],
     ]);
     expect(github.graphqlRequests).toBe(4);
 
-    // Past 15m cap: HTTP 200 RATE_LIMITED (no headers -> 60s default).
-    const t5 = t4 + 15 * 60_000 + 1_000;
+    // Malformed millisecond-unit x-ratelimit-reset is ignored so a valid Retry-After (120s) wins.
+    const t4b = reset45mSec * 1000 + 1_000;
+    vi.setSystemTime(t4b);
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "retry-after": "120",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(t4b + 120_000),
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(5);
+
+    vi.setSystemTime(t4b + 60_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(5);
+
+    // Once past the 120s Retry-After: HTTP 200 RATE_LIMITED (no headers -> 60s default).
+    const t5 = t4b + 121_000;
     vi.setSystemTime(t5);
     github.graphqlOverride = () => ({
       data: null,
@@ -672,13 +698,13 @@ describe("readDiffThreads", () => {
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", undefined, true],
     ]);
-    expect(github.graphqlRequests).toBe(5);
+    expect(github.graphqlRequests).toBe(6);
 
     vi.setSystemTime(t5 + 30_000);
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", undefined, true],
     ]);
-    expect(github.graphqlRequests).toBe(5);
+    expect(github.graphqlRequests).toBe(6);
 
     // HTTP 403 with structured GraphQL secondary rate-limit error (no Retry-After, nonzero remaining)
     // degrades and triggers the 60s default cooldown.
@@ -696,13 +722,13 @@ describe("readDiffThreads", () => {
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", undefined, true],
     ]);
-    expect(github.graphqlRequests).toBe(6);
+    expect(github.graphqlRequests).toBe(7);
 
     vi.setSystemTime(t6 + 30_000);
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", undefined, true],
     ]);
-    expect(github.graphqlRequests).toBe(6);
+    expect(github.graphqlRequests).toBe(7);
 
     // Recovers once the 60s default cooldown elapses.
     vi.setSystemTime(t6 + 60_000);
@@ -710,7 +736,7 @@ describe("readDiffThreads", () => {
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", true, false],
     ]);
-    expect(github.graphqlRequests).toBe(7);
+    expect(github.graphqlRequests).toBe(8);
   });
 
   it("preserves valid GraphQL thread states on the last quota-consuming page without paging further", async () => {

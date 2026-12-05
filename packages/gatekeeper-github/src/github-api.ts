@@ -2051,13 +2051,16 @@ export function isGraphqlRateLimitError(errors: readonly GitHubGraphqlError[]): 
     || (typeof error?.message === "string" && /\b(?:api|secondary) rate limit\b/i.test(error.message)));
 }
 
+/** GitHub's primary rate-limit window is 1 hour; allow 5 minutes of clock skew before treating a reset as malformed (e.g. ms vs s). */
+const MAX_PRIMARY_RESET_WINDOW_MS = 65 * 60_000;
+
 /** Parses an RFC 9110 §10.2.3 `Retry-After` header (non-negative delta seconds or HTTP-date). */
 function parseRetryAfterHeader(headers: Headers | undefined, now = Date.now()): number | undefined {
   const retryAfter = headers?.get("retry-after")?.trim();
   if (!retryAfter) return undefined;
   if (/^\d+$/.test(retryAfter)) {
-    const seconds = Number(retryAfter);
-    return Number.isFinite(seconds) ? now + seconds * 1000 : undefined;
+    const deadline = now + Number(retryAfter) * 1000;
+    return Number.isSafeInteger(deadline) ? deadline : undefined;
   }
   if (IMF_FIXDATE_RE.test(retryAfter) || RFC850_DATE_RE.test(retryAfter) || ASCTIME_DATE_RE.test(retryAfter)) {
     const dateMs = Date.parse(retryAfter);
@@ -2076,9 +2079,8 @@ export function parseRetryAfterAt(headers: Headers | undefined, now = Date.now()
   if (headers.get("x-ratelimit-remaining")?.trim() === "0") {
     const reset = headers.get("x-ratelimit-reset")?.trim();
     if (reset && /^\d+$/.test(reset)) {
-      const epochSec = Number(reset);
-      if (Number.isFinite(epochSec)) {
-        const resetAt = epochSec * 1000;
+      const resetAt = Number(reset) * 1000;
+      if (Number.isSafeInteger(resetAt) && resetAt <= now + MAX_PRIMARY_RESET_WINDOW_MS) {
         deadline = deadline === undefined ? resetAt : Math.max(deadline, resetAt);
       }
     }

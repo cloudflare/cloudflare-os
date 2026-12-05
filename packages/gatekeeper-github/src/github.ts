@@ -1258,10 +1258,12 @@ function isThreadSetCovered(
 const GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY = "graphql:review-threads:retry-after";
 const GRAPHQL_RATE_LIMIT_DEFAULT_MS = 60_000;
 const GRAPHQL_RATE_LIMIT_MIN_MS = 1_000;
-const GRAPHQL_RATE_LIMIT_MAX_MS = 15 * 60_000;
+const GRAPHQL_RATE_LIMIT_MAX_MS = 24 * 60 * 60_000;
 
 function nextGraphqlRetryAt(retryAfterAt: number | undefined, now: number): number {
-  if (retryAfterAt === undefined) return now + GRAPHQL_RATE_LIMIT_DEFAULT_MS;
+  if (retryAfterAt === undefined || !Number.isFinite(retryAfterAt)) {
+    return now + GRAPHQL_RATE_LIMIT_DEFAULT_MS;
+  }
   return Math.min(Math.max(retryAfterAt, now + GRAPHQL_RATE_LIMIT_MIN_MS), now + GRAPHQL_RATE_LIMIT_MAX_MS);
 }
 
