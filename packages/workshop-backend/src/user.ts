@@ -2851,6 +2851,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     subscriber = subscriber.dup();  // keep stub after return
 
     let seenIds = new Set<number>();
+    const forget = (id: number) => {
+      if (seenIds.delete(id)) subscriber.remove(id);
+    };
     let vendorDescriptions = new Map<string, Promise<VendorDescription>>();
 
     // Snapshot the admin config once for this subscription. Changes take effect when the client
@@ -2873,6 +2876,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       }
       if (disabledGatekeeperSet.has(record.vendorId)) {
         return;  // Whole gatekeeper disabled by admin.
+      }
+      let credentialsValid = areCredentialsValid(record);
+      if (filter?.expiredOnly && credentialsValid) {
+        forget(record.id);
+        return;
       }
       if (filter && !(await checkGatekeeperVendorFilter(
           record.account, record.vendorId, filter))) {
@@ -2923,11 +2931,18 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
       }
 
-      let credentialsValid = areCredentialsValid(record);
+      // Re-read the record from synchronous DO storage after the async vendor/resource lookups
+      // so a recovery or deletion that occurred mid-flight isn't overwritten by stale state.
+      let current = connectedAccounts.get(record.id);
+      if (!current || (filter?.expiredOnly && areCredentialsValid(current))) {
+        forget(record.id);
+        return;
+      }
+      credentialsValid = areCredentialsValid(current);
 
       seenIds.add(record.id);
-      subscriber.add(record.id, record.description, vendorDescription,
-          supportedResources, credentialsValid, record.vendorId).catch(unsubscribe)
+      subscriber.add(record.id, current.description, vendorDescription,
+          supportedResources, credentialsValid, current.vendorId).catch(unsubscribe)
     }
 
     let dbSubscriber = {
@@ -2938,10 +2953,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         await notifyAdd(newRecord);
       },
       remove(record: ConnectedAccountRecord): void {
-        if (seenIds.has(record.id)) {
-          subscriber.remove(record.id);
-          seenIds.delete(record.id);
-        }
+        forget(record.id);
       }
     }
 
@@ -3167,8 +3179,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // the credentials are live either way, and a record still showing as expired over a failed
     // describe() would send the user back through a reconnect that changes nothing.
     try {
-      record.description = await record.account.describe();
-      this.storage.connectedAccounts.put(record);
+      let description = await record.account.describe();
+      let current = this.storage.connectedAccounts.get(accountId);
+      if (current && current.vendorId === record.vendorId) {
+        current.description = description;
+        this.storage.connectedAccounts.put(current);
+      }
     } catch (err) {
       logger.warn("failed to refresh the description of a restored account", {
         event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,

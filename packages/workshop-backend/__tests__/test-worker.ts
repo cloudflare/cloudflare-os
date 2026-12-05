@@ -106,6 +106,11 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
     accountCalls.set(this.ctx.props.name, calls);
   }
 
+  async getSupportedResources() {
+    this.#record("getSupportedResources");
+    return [];
+  }
+
   async describe(): Promise<AccountDescription> {
     this.#record("describe");
     const paused = pausedDescriptions.get(this.ctx.props.name);
