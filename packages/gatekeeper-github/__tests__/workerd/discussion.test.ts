@@ -42,6 +42,8 @@ class FakeGitHub {
   currentRepo = REPO;
   /** Optional custom GraphQL response handler for edge-case tests. */
   graphqlOverride?: (variables: Record<string, unknown>) => unknown | Promise<unknown>;
+  /** Optional custom response handler for repository-root metadata requests. */
+  repoRootOverride?: () => Response | Promise<Response>;
   /** Number of `since`-parameterized `/pulls/7/comments` requests served. */
   sinceCommentRequests = 0;
   /** Optional gate held before answering `since`-parameterized `/pulls/7/comments` requests. */
@@ -94,7 +96,8 @@ class FakeGitHub {
       this.graphqlRequests++;
       const { query, variables } = await request.json<{ query: string; variables: Record<string, unknown> }>();
       if (this.graphqlOverride) {
-        return Response.json(await this.graphqlOverride(variables));
+        const result = await this.graphqlOverride(variables);
+        return result instanceof Response ? result : Response.json(result);
       }
       return Response.json(this.#graphqlReviewThreads(query, variables));
     }
@@ -102,6 +105,7 @@ class FakeGitHub {
     const firstPage = (url.searchParams.get("page") ?? "1") === "1";
 
     if (path === "") {
+      if (this.repoRootOverride) return await this.repoRootOverride();
       return Response.json({
         id: 1, name: this.currentRepo, full_name: `${this.currentOwner}/${this.currentRepo}`,
         owner: { login: this.currentOwner }, html_url: `https://github.com/${this.currentOwner}/${this.currentRepo}`,
@@ -466,17 +470,153 @@ describe("readDiffThreads", () => {
     expect(github.graphqlRequests).toBe(2);
   });
 
-  it("throws when GraphQL fails to read reviewThreads", async () => {
+  it("falls back to REST threads without caching when GraphQL is unavailable or rate-limited", async () => {
     const github = new FakeGitHub();
     github.addReview(10, "ada", "COMMENTED");
     github.addComment(501, 10, "ada", "Thread one");
+    github.comments[0].position = null;
+    github.comments[0].original_position = 3;
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    // Primary GraphQL rate limit (HTTP 403 with x-ratelimit-remaining: 0).
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: { "content-type": "application/json", "x-ratelimit-remaining": "0" },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
+    // Timeout from AbortSignal.timeout / network error.
+    github.graphqlOverride = () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    };
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
+    // GraphQL partial/null reviewThreads error.
     github.graphqlOverride = () => ({
       data: { repository: { databaseId: 1, pullRequest: { reviewThreads: null } } },
       errors: [{ message: "Something went wrong", path: ["repository", "pullRequest", "reviewThreads"] }],
     });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
+    // GraphQL 200 with repository: null and an explicit INTERNAL resolver error.
+    github.graphqlOverride = () => ({
+      data: { repository: null },
+      errors: [{ type: "INTERNAL", message: "Something went wrong", path: ["repository"] }],
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
+    // GraphQL 200 with repository.databaseId: null and an explicit INTERNAL error degrades without trusting data.
+    github.graphqlOverride = () => ({
+      data: {
+        repository: {
+          databaseId: null,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{ isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+            },
+          },
+        },
+      },
+      errors: [{ type: "INTERNAL", message: "Something went wrong", path: ["repository", "databaseId"] }],
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
+    // Malformed JSON on a 502 error response keeps HTTP status 502 and degrades cleanly.
+    github.graphqlOverride = () => new Response("<html>Bad Gateway</html>", {
+      status: 502,
+      headers: { "content-type": "application/json" },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
+    // Transient 503 on the repository-name lookup before GraphQL degrades cleanly too.
+    github.graphqlOverride = undefined;
+    github.repoRootOverride = () => new Response("Service Unavailable", { status: 503 });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+
+    // None of those failures were cached, so the next read recovers once GraphQL responds.
+    github.repoRootOverride = undefined;
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", true, false],
+    ]);
+    expect(github.graphqlRequests).toBe(7);
+  });
+
+  it("still throws on credential, permission, and pinned-repository identity failures during GraphQL lookup", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
     const gk = await gatekeeper();
 
-    await expect(gk.threads()).rejects.toThrow(/review thread states/i);
+    // Pinned-repository identity mismatch must fail closed.
+    github.graphqlOverride = () => ({
+      data: { repository: { databaseId: 99, pullRequest: null } },
+    });
+    await expect(gk.threads()).rejects.toThrow(/out of the bound repository/i);
+
+    // Missing repository with no transient GraphQL error must fail closed.
+    github.graphqlOverride = () => ({
+      data: { repository: null },
+    });
+    await expect(gk.threads()).rejects.toThrow(/was not found/i);
+
+    // Partial reviewThreads: null with a FORBIDDEN GraphQL error must fail closed.
+    github.graphqlOverride = () => ({
+      data: { repository: { databaseId: 1, pullRequest: { reviewThreads: null } } },
+      errors: [{ type: "FORBIDDEN", message: "Resource not accessible", path: ["repository", "pullRequest", "reviewThreads"] }],
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+
+    // Partial reviewThreads.nodes: null with a FORBIDDEN GraphQL error must also fail closed.
+    github.graphqlOverride = () => ({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: null } },
+        },
+      },
+      errors: [{ type: "FORBIDDEN", message: "Resource not accessible", path: ["repository", "pullRequest", "reviewThreads", "nodes"] }],
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+
+    // No-data GraphQL response with FORBIDDEN listed after INTERNAL must still fail closed.
+    github.graphqlOverride = () => ({
+      data: null,
+      errors: [
+        { type: "INTERNAL", message: "Transient issue" },
+        { type: "FORBIDDEN", message: "Resource not accessible" },
+      ],
+    });
+    await expect(gk.threads()).rejects.toThrow(/Resource not accessible/i);
+
+    // Non-rate-limited 403 (even with malformed JSON error body) must fail closed.
+    github.graphqlOverride = () => new Response("{not-json", {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    });
+    await expect(gk.threads()).rejects.toThrow(/403/);
+
+    // Credential expiry (401, even with unreadable/malformed body) must still fail closed.
+    github.graphqlOverride = () => new Response("{not-json", {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    });
+    await expect(gk.threads()).rejects.toThrow(/credentials have expired/i);
   });
 
   it("keeps reading thread resolution after the repository is renamed and its old name is reused", async () => {

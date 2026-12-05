@@ -43,6 +43,7 @@ import {
   exchangeAuthCode,
   refreshGitHubGrant,
   revokeOAuthToken,
+  graphqlErrorStatus,
   isConnectionExpired,
   withAccountApi,
   type GitHubOAuthGrant,
@@ -1222,6 +1223,12 @@ type CachedPullThreadStates = {
   unmatchedThreadIds: string[];
 };
 
+type InFlightPullThreadScan = {
+  generation: number;
+  startedAt: number;
+  promise: Promise<{ states: Record<string, PullThreadState>; complete: boolean; unmatchedThreadIds: string[] }>;
+};
+
 /**
  * Matches a REST-grouped diff thread to its GraphQL state by root thread id first, then by any
  * surviving comment id (for threads whose original root comment was deleted).
@@ -1243,6 +1250,21 @@ function isThreadSetCovered(
 ): boolean {
   const unmatched = cached.unmatchedThreadIds.length > 0 ? new Set(cached.unmatchedThreadIds) : undefined;
   return threads.every(thread => findThreadState(cached.states, thread) !== undefined || unmatched?.has(thread.id));
+}
+
+/**
+ * True for transient GraphQL availability failures (rate limits, timeouts, 5xx, network errors,
+ * or GraphQL no-data errors other than NOT_FOUND/FORBIDDEN). Auth, permission, and pinned-repo
+ * identity failures return false so callers still see them.
+ */
+function isGraphqlAvailabilityError(error: unknown): boolean {
+  if (isConnectionExpired(error)) return false;
+  if (error instanceof GitHubApiError) {
+    return error.rateLimited || error.status === 408 || error.status >= 500;
+  }
+  if (error instanceof TypeError) return true;
+  return (error instanceof Error || error instanceof DOMException)
+    && (error.name === "TimeoutError" || error.name === "AbortError");
 }
 
 const PULL_REQUEST_ACTION_WORDS: Record<GitHubPullRequestEvent["action"], string> = {
@@ -2159,13 +2181,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   }
 
   #repoPin?: Promise<PinnedRepo>;
-  #pullThreadScanSeq = new Map<string, number>();
-  #inFlightPullThreadScans = new Map<string, {
-    generation: number;
-    seq: number;
-    startedAt: number;
-    promise: Promise<{ states: Record<string, PullThreadState>; complete: boolean; unmatchedThreadIds: string[] }>;
-  }>();
+  #inFlightPullThreadScans = new Map<string, InFlightPullThreadScan>();
 
   /**
    * The bound repository with its GitHub id, which every request addresses it by and every read
@@ -4133,7 +4149,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     threads: readonly GitHubDiffThread[],
   ): Promise<Record<string, PullThreadState>> {
     const key = this.#cacheKey("pull-thread-states", realId);
-    let lastJoinedSeq = 0;
+    let lastJoined: InFlightPullThreadScan | undefined;
     for (;;) {
       const cached = this.#loadCached<CachedPullThreadStates>(key, ENTITY_CACHE_TTL_MS);
       if (cached !== undefined && isThreadSetCovered(cached, threads)) {
@@ -4144,11 +4160,11 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       const inFlight = this.#inFlightPullThreadScans.get(realId);
       if (
         inFlight !== undefined
-        && inFlight.seq > lastJoinedSeq
+        && inFlight !== lastJoined
         && inFlight.generation === generation
         && Date.now() - inFlight.startedAt < ENTITY_CACHE_TTL_MS
       ) {
-        lastJoinedSeq = inFlight.seq;
+        lastJoined = inFlight;
         const joined = await inFlight.promise;
         if (!joined.complete || isThreadSetCovered(joined, threads)) {
           return joined.states;
@@ -4159,26 +4175,24 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     }
     const startGeneration = this.#cacheGeneration();
     const startedAt = Date.now();
-    const seq = (this.#pullThreadScanSeq.get(realId) ?? 0) + 1;
-    this.#pullThreadScanSeq.set(realId, seq);
-
-    const run = (async () => {
+    const promise = (async () => {
       const { states, complete } = await this.#fetchPullThreadStates(realId);
       const unmatchedThreadIds = complete
         ? threads.filter(thread => findThreadState(states, thread) === undefined).map(thread => thread.id)
         : [];
-      if (complete && this.#pullThreadScanSeq.get(realId) === seq) {
-        this.#storeCached<CachedPullThreadStates>(
-          key, { states, unmatchedThreadIds }, startGeneration, undefined, startedAt,
-        );
-      }
       return { states, complete, unmatchedThreadIds };
     })();
-
-    const entry = { generation: startGeneration, seq, startedAt, promise: run };
+    const entry: InFlightPullThreadScan = { generation: startGeneration, startedAt, promise };
     this.#inFlightPullThreadScans.set(realId, entry);
     try {
-      return (await run).states;
+      const result = await promise;
+      if (result.complete && this.#inFlightPullThreadScans.get(realId) === entry) {
+        this.#storeCached<CachedPullThreadStates>(
+          key, { states: result.states, unmatchedThreadIds: result.unmatchedThreadIds },
+          startGeneration, undefined, startedAt,
+        );
+      }
+      return result.states;
     } finally {
       if (this.#inFlightPullThreadScans.get(realId) === entry) {
         this.#inFlightPullThreadScans.delete(realId);
@@ -4189,63 +4203,74 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   async #fetchPullThreadStates(
     realId: string,
   ): Promise<{ states: Record<string, PullThreadState>; complete: boolean }> {
-    const { owner, repo } = await this.#currentRepoName();
     const states: Record<string, PullThreadState> = {};
     const seenCursors = new Set<string>();
     let after: string | null = null;
     let complete = true;
-    for (;;) {
-      const result: GitHubGraphqlResult<GqlPullReviewThreadsData> = await this.#readApi(api =>
-        api.queryRepository<GqlPullReviewThreadsData>(owner, repo, PULL_REVIEW_THREADS_QUERY, {
-          pull: Number(realId),
-          after,
-        }));
-      if (result.errors.length > 0) {
-        complete = false;
-        logger.warn("GitHub answered a review threads query with partial data", {
-          event: "pulls.review_threads.graphql.partial",
-          graphqlErrorCount: result.errors.length,
-        });
-      }
-      const reviewThreads = result.data.repository?.pullRequest?.reviewThreads ?? null;
-      if (reviewThreads === null) {
+    try {
+      const { owner, repo } = await this.#currentRepoName();
+      for (;;) {
+        const result = await this.#readApi(api =>
+          api.queryRepository<GqlPullReviewThreadsData>(owner, repo, PULL_REVIEW_THREADS_QUERY, {
+            pull: Number(realId),
+            after,
+          }));
         if (result.errors.length > 0) {
-          throw new Error("GitHub could not read this pull request's review thread states just now; read again shortly.");
-        }
-        return { states, complete: false };
-      }
-      if (reviewThreads.nodes === null) {
-        complete = false;
-      }
-      for (const node of reviewThreads.nodes ?? []) {
-        if (node === null) {
+          if (graphqlErrorStatus(result.errors) !== 502) {
+            throw new Error("GitHub denied access to this pull request's review threads.");
+          }
           complete = false;
-          continue;
+          logger.warn("GitHub answered a review threads query with partial data", {
+            event: "pulls.review_threads.graphql.partial",
+            graphqlErrorCount: result.errors.length,
+          });
         }
-        const commentNodes = node.comments.nodes;
-        if (commentNodes === null) {
+        const reviewThreads = result.data.repository?.pullRequest?.reviewThreads ?? null;
+        if (reviewThreads === null) {
+          return { states, complete: false };
+        }
+        if (reviewThreads.nodes === null) {
           complete = false;
-          continue;
         }
-        if (commentNodes.length === 0) {
-          continue;
+        for (const node of reviewThreads.nodes ?? []) {
+          if (node === null) {
+            complete = false;
+            continue;
+          }
+          const commentNodes = node.comments.nodes;
+          if (commentNodes === null) {
+            complete = false;
+            continue;
+          }
+          if (commentNodes.length === 0) {
+            continue;
+          }
+          const commentId = commentNodes[0]?.fullDatabaseId;
+          if (commentId === undefined || commentId === null) {
+            complete = false;
+            continue;
+          }
+          states[String(commentId)] = { isResolved: node.isResolved, isOutdated: node.isOutdated };
         }
-        const commentId = commentNodes[0]?.fullDatabaseId;
-        if (commentId === undefined || commentId === null) {
-          complete = false;
-          continue;
+        const { hasNextPage, endCursor } = reviewThreads.pageInfo;
+        if (!hasNextPage) {
+          return { states, complete };
         }
-        states[String(commentId)] = { isResolved: node.isResolved, isOutdated: node.isOutdated };
+        if (endCursor === null || seenCursors.has(endCursor)) {
+          return { states, complete: false };
+        }
+        seenCursors.add(endCursor);
+        after = endCursor;
       }
-      const { hasNextPage, endCursor } = reviewThreads.pageInfo;
-      if (!hasNextPage) {
-        return { states, complete };
-      }
-      if (endCursor === null || seenCursors.has(endCursor)) {
-        return { states, complete: false };
-      }
-      seenCursors.add(endCursor);
-      after = endCursor;
+    } catch (error) {
+      if (!isGraphqlAvailabilityError(error)) throw error;
+      logger.warn("GitHub review threads GraphQL lookup unavailable; falling back to REST thread data", {
+        event: "pulls.review_threads.graphql.failed",
+        ...(error instanceof GitHubApiError
+          ? { status: error.status, rateLimited: error.rateLimited }
+          : { errorName: error instanceof Error || error instanceof DOMException ? error.name : typeof error }),
+      });
+      return { states, complete: false };
     }
   }
 

@@ -571,7 +571,12 @@ async function request<T>(
   }
 
   if (!response.ok && !(options.okStatuses ?? []).includes(response.status)) {
-    const parsed = await parseBody(response);
+    let parsed: unknown;
+    try {
+      parsed = await parseBody(response);
+    } catch {
+      // Keep HTTP status and headers authoritative even if reading or parsing the error body fails.
+    }
     let message = `${response.status} ${response.statusText}`;
     if (typeof parsed === "string" && parsed.length > 0) {
       message = parsed;
@@ -1667,8 +1672,7 @@ export class GitHubApi {
       "POST", "/graphql", { body: { query, variables } });
     const errors = data.errors ?? [];
     if (data.data === undefined || data.data === null) {
-      const type = errors[0]?.type;
-      throw new GitHubApiError(type === "NOT_FOUND" ? 404 : type === "FORBIDDEN" ? 403 : 502,
+      throw new GitHubApiError(graphqlErrorStatus(errors),
         `GitHub GraphQL query failed: ${errors.map(error => error.message).join("; ") || "no data"}`, errors);
     }
     return { data: data.data, errors };
@@ -1687,8 +1691,22 @@ export class GitHubApi {
       ...variables, owner, name: repo, followRenames: this.#repo !== undefined,
     });
     const found = result.data.repository;
-    if (found === null) throw new GitHubApiError(404, `Repository ${owner}/${repo} was not found.`);
+    if (found === null) {
+      const status = result.errors.length > 0 ? graphqlErrorStatus(result.errors) : 404;
+      throw new GitHubApiError(
+        status,
+        status === 404 ? `Repository ${owner}/${repo} was not found.`
+          : status === 403 ? `Access to repository ${owner}/${repo} was denied.`
+          : `GitHub GraphQL repository query failed for ${owner}/${repo}.`,
+        result.errors.length > 0 ? result.errors : undefined,
+      );
+    }
     if (this.#repo !== undefined && found.databaseId !== this.#repo.id) {
+      if (found.databaseId === null && result.errors.length > 0 && graphqlErrorStatus(result.errors) === 502) {
+        throw new GitHubApiError(
+          502, `GitHub GraphQL repository query failed for ${owner}/${repo}.`, result.errors,
+        );
+      }
       throw new GitHubApiError(404, `GitHub moved ${owner}/${repo} out of the bound repository; it was not followed.`);
     }
     return result;
@@ -1871,6 +1889,18 @@ export class GitHubApi {
     }
     return response;
   }
+}
+
+/**
+ * Maps a GraphQL `errors` array to an HTTP status, giving explicit NOT_FOUND / permission denials
+ * precedence over transient errors anywhere in the array.
+ */
+export function graphqlErrorStatus(errors: readonly GitHubGraphqlError[]): number {
+  if (errors.some(error => error.type === "NOT_FOUND")) return 404;
+  if (errors.some(error => error.type === "FORBIDDEN" && !/\bsecondary rate limit\b/i.test(error.message))) {
+    return 403;
+  }
+  return 502;
 }
 
 /** Whether `error` is `withAccountApi`'s report of a confirmed expiry: the owner has to reconnect. */

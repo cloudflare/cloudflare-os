@@ -1010,7 +1010,7 @@ export type GitHubDiffThread = {
   id: string;
   target: GitHubDiffCommentTarget;
   isOutdated: boolean;
-  /** Whether the thread has been marked resolved on GitHub; omitted if GitHub did not report it. */
+  /** Whether the thread is resolved; omitted when unavailable from GitHub. */
   isResolved?: boolean;
   comments: GitHubDiffThreadComment[];
 }
