@@ -2,24 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ConnectedAccount } from './connectionList'
 import type { AccountsSnapshot } from './useConnections'
 
-export type ExpiredAccount = {
-  id: number
-  vendorId: string
-  vendorName: string
-  accountName?: string
-}
-
 export type ExpiredNotice = {
   kind: 'expired' | 'reconnected'
-  account: ExpiredAccount
+  account: ConnectedAccount
 }
-
-const toExpiredAccount = (a: ConnectedAccount): ExpiredAccount => ({
-  id: a.id,
-  vendorId: a.vendorId,
-  vendorName: a.vendor.displayName || a.vendorId,
-  accountName: a.description.displayName ?? a.description.uniqueName,
-})
 
 /**
  * Derives expired accounts and live expiry / recovery notices from `useConnections()`'s existing
@@ -27,8 +13,8 @@ const toExpiredAccount = (a: ConnectedAccount): ExpiredAccount => ({
  * quiet baseline (including when empty); transitions within the same generation surface as `notice`.
  */
 export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
-  const expired = useMemo<ExpiredAccount[]>(
-    () => (snapshot ? snapshot.accounts.filter((a) => !a.credentialsValid).map(toExpiredAccount) : []),
+  const expired = useMemo<ConnectedAccount[]>(
+    () => (snapshot ? snapshot.accounts.filter((a) => !a.credentialsValid) : []),
     [snapshot],
   )
 
@@ -56,7 +42,7 @@ export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
 
     const newlyRecovered = snapshot.accounts.find((a) => a.credentialsValid && prev.expiredIds.has(a.id))
     if (newlyRecovered) {
-      setNotice({ kind: 'reconnected', account: toExpiredAccount(newlyRecovered) })
+      setNotice({ kind: 'reconnected', account: newlyRecovered })
       return
     }
 

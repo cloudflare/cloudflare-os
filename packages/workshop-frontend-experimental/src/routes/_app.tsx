@@ -554,7 +554,7 @@ const AppFrame = () => {
       }))}
       connectionsPage={{
         current: connectionsPage !== undefined,
-        expired: expiredAccounts.map((a) => a.vendorName),
+        expired: expiredAccounts.map((a) => a.vendor.displayName || a.vendorId),
         onOpen: () => {
           leaveSidebar()
           void navigate({ to: '/connections' })
@@ -592,9 +592,11 @@ const AppFrame = () => {
       : expiredNotice?.kind === 'expired'
         ? {
             status: 'expired',
-            name: expiredNotice.account.accountName
-              ? `${expiredNotice.account.vendorName} (${expiredNotice.account.accountName})`
-              : expiredNotice.account.vendorName,
+            name: (() => {
+              const vendor = expiredNotice.account.vendor.displayName || expiredNotice.account.vendorId
+              const account = expiredNotice.account.description.displayName ?? expiredNotice.account.description.uniqueName
+              return account ? `${vendor} (${account})` : vendor
+            })(),
             onReconnect: () => {
               const id = expiredNotice.account.id
               dismissExpiredNotice()
@@ -603,7 +605,7 @@ const AppFrame = () => {
             },
           }
         : expiredNotice?.kind === 'reconnected'
-          ? { status: 'reconnected', name: expiredNotice.account.vendorName }
+          ? { status: 'reconnected', name: expiredNotice.account.vendor.displayName || expiredNotice.account.vendorId }
           : undefined
   const status = (
     <ConnectionIsland
