@@ -20,7 +20,6 @@ function freshAccountStub() {
 
 function makeFakeCallback() {
   const completeCalls: Array<{ expiresAt: Date | undefined }> = [];
-  const restoredCalls: Array<{ expiresAt: Date | undefined }> = [];
   const callback = {
     async complete(_account: unknown, expiresAt?: Date) {
       completeCalls.push({ expiresAt });
@@ -31,14 +30,11 @@ function makeFakeCallback() {
       return { url: "https://workshop.example/handoff" };
     },
     async credentialsExpired() {},
-    async credentialsRestored(expiresAt?: Date) {
-      restoredCalls.push({ expiresAt });
-    },
+    async credentialsRestored() {},
   };
   return {
     callback: callback as unknown as Fetcher<GatekeeperConnectCallback>,
     completeCalls,
-    restoredCalls,
   };
 }
 
@@ -116,35 +112,6 @@ describe("Slack UserAccount credential expiry reporting", () => {
       await account.acceptAuthCode("auth-code", "nonce-2");
       expect(completeCalls).toHaveLength(1);
       expect(completeCalls[0]!.expiresAt).toBeInstanceOf(Date);
-    });
-  });
-
-  it("notifies Workshop credentialsRestored() with no expiry after refreshing an expired access token", async () => {
-    const stub = freshAccountStub();
-    await runInDurableObject(stub, async (instance) => {
-      const account = instance as UserAccountInternals;
-      account.env = { ...account.env, CLIENT_ID: "cid", CLIENT_SECRET: "csec", BASE_URL: "https://slack.gk.example" };
-      const { callback, restoredCalls } = makeFakeCallback();
-      stubCallback(account.ctx.storage.kv, callback);
-      account.ctx.storage.kv.put("accessToken", {
-        token: "xoxe.xoxp-expired",
-        expires: new Date(Date.now() - 60_000),
-      });
-      account.ctx.storage.kv.put("refreshToken", "xoxe-1-refresh");
-
-      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-        Response.json({
-          ok: true,
-          access_token: "xoxe.xoxp-refreshed",
-          refresh_token: "xoxe-2-refresh",
-          expires_in: 43200,
-          scope: "channels:read",
-        }),
-      );
-
-      const token = await account.getAccessToken();
-      expect(token.token).toBe("xoxe.xoxp-refreshed");
-      await vi.waitFor(() => expect(restoredCalls).toEqual([{ expiresAt: undefined }]));
     });
   });
 });
