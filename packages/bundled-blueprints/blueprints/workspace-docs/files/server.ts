@@ -280,7 +280,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     let saves: StoredSave[] | undefined;
     if (typeof operation.senderId === "string" && Number.isSafeInteger(operation.seq)) {
       const others = (await this.store.loadSaves<StoredSave>()).filter((s) => s.senderId !== operation.senderId);
-      saves = [...others.slice(1 - MAX_LAST_SAVES), { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]) }];
+      saves = [...others.slice(1 - MAX_LAST_SAVES), { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]), ...(deletedIds.length ? { deletedIds } : {}) }];
     }
     await this.store.save(prev, doc, saves);
 
@@ -308,7 +308,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     this.subscribers.add(callback);
     const [doc, settings, saves] = await Promise.all([this.loadDocument(), this.getSettings(), this.store.loadSaves<StoredSave>()]);
     const mine = isRecord(client) ? saves.find((s) => s.senderId === client.clientId) : undefined;
-    return { ...doc, settings, lastSave: mine && { seq: mine.seq, versions: mine.versions } };
+    return { ...doc, settings, lastSave: mine && { seq: mine.seq, versions: mine.versions, ...(mine.deletedIds?.length ? { deletedIds: mine.deletedIds } : {}) } };
   }
 
   // No presence (see README). An editor page from before that, still open

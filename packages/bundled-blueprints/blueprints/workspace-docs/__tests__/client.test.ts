@@ -9,6 +9,8 @@ const HOSTILE = '<p id="addEventListener" name="createElement">Hi<img name="getE
 
 let subscriber: SubscriberCallbacks;
 const editor = () => document.querySelector<HTMLElement>(".editor")!;
+// The text `html` reads as.
+const plainText = (html: string) => Object.assign(document.createElement("template"), { innerHTML: html }).content.textContent;
 // The host: what the page was asked to return to (the editor opens at the first block), and
 // what it said when it got there.
 const host = {
@@ -1159,7 +1161,7 @@ describe("a reconnect to a diverged history", () => {
     subscriber.operation({ type: "operation", senderId: "someone", revision, title: "Doc", lastModified: 0, upserts: [upsert], deletedIds: [], order: [...new Set([...ids(), upsert.id])] });
   // The server: the other blocks as the page has them, and `changed` as the other build left it.
   // Done once the block reads `text`.
-  const reconnect = async (revision: number, changed: StoredBlock, text = changed.html.replace(/<[^>]*>/g, "")) => {
+  const reconnect = async (revision: number, changed: StoredBlock, text = plainText(changed.html)) => {
     vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
       subscriber = callbacks;
       const blocks = ids().map((id) => id === changed.id ? changed : { id, html: block(id).outerHTML, version: 50 });
@@ -1208,7 +1210,7 @@ describe("a reconnect to a diverged history", () => {
     send(420, { id: "dv3", html: "<p>preview</p>", version: 5 });
     const old = subscriber as SubscriberCallbacks & Disposable;
     await reconnect(419, { id: "dv3", html: "<p>mainline</p>", version: 4 });
-    old.operation({ type: "operation", senderId: "someone", revision: 420, title: "Doc", lastModified: 0, upserts: [{ id: "dv3", html: "<p>stale</p>", version: 6 }], deletedIds: [], order: ids() });
+    expect(() => old.operation({ type: "operation", senderId: "someone", revision: 420, title: "Doc", lastModified: 0, upserts: [{ id: "dv3", html: "<p>stale</p>", version: 6 }], deletedIds: [], order: ids() })).toThrow("superseded");
     expect(block("dv3").textContent).toBe("mainline");
     // Still connected: the next event is applied, not held for a reconnect.
     old[Symbol.dispose]();
@@ -1392,5 +1394,43 @@ describe("a reconnect to a diverged history", () => {
     subscriber.operation({ type: "operation", senderId, revision: 521, title: "Doc", lastModified: 0, upserts: [{ id: "dv15", html: '<p data-block-id="dv15">brief</p>', version: 1 }], deletedIds: [], order: [...ids(), "dv15"] });
     block("dv16").append(" again");
     expect((await save(523)).deletes).toEqual([]);
+  });
+
+  // Two blocks deleted, then undone while the deletion was saving; the reply is lost. The
+  // reconnect's snapshot says the server took one deletion: that block is saved again. The other
+  // deletion was rejected, and the block deleted since by someone else: it goes.
+  it("re-creates a block whose deletion was undone while its reply was lost", async () => {
+    send(530, { id: "dv17", html: "<p>seventeen</p>", version: 1 });
+    send(531, { id: "dv18", html: "<p>before</p>", version: 1 });
+    send(532, { id: "dv19", html: "<p>nineteen</p>", version: 1 });
+    const undone = [block("dv17"), block("dv19")];
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "conflict", revision: 533, conflicts: [{ id: "dv19", html: "<p>nineteen edited</p>", version: 2 }], order: op.order, deletedIds: ["dv17"] });
+    }));
+    for (const node of undone) node.remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    expect(sent.deletes).toEqual([{ id: "dv17", baseVersion: 1 }, { id: "dv19", baseVersion: 1 }]);
+    editor().append(...undone);
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      const blocks = ids().filter((id) => id !== "dv17" && id !== "dv19").map((id) => id === "dv18" ? { id, html: "<p>after</p>", version: 2 } : { id, html: block(id).outerHTML, version: 50 });
+      return { revision: 534, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false }, lastSave: { seq: sent.seq!, versions: [], deletedIds: ["dv17"] }, blocks };
+    });
+    (subscriber as SubscriberCallbacks & Disposable)[Symbol.dispose]();
+    await vi.waitFor(() => expect(block("dv18").textContent).toBe("after"));
+    expect(block("dv17").textContent).toBe("seventeen");
+    expect(block("dv19")).toBeNull();
+    // The retired save's late reply changes nothing; the save waiting on it then goes out.
+    reply();
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    const { upserts, deletes } = applyOperation.mock.calls[1]![0];
+    expect(upserts).toEqual([{ id: "dv17", html: '<p data-block-id="dv17">seventeen</p>', baseVersion: 0 }]);
+    expect(deletes).toEqual([]);
+    expect(block("dv19")).toBeNull();
   });
 });

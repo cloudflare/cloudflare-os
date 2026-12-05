@@ -74,13 +74,14 @@ export interface DocSettings {
 export type DocFont = "sans" | "serif" | "mono";
 
 /**
- * An editor's last applied save, as `subscribe` tells that editor: the `seq` it was sent with, and
- * the version each block it wrote took. An editor whose reply was lost learns from it, on
- * reconnect, which of its drafts the server holds.
+ * An editor's last applied save, as `subscribe` tells that editor: the `seq` it was sent with, the
+ * version each block it wrote took, and the blocks it deleted (left out when none). An editor whose
+ * reply was lost learns from it, on reconnect, which of its drafts the server holds.
  */
 export interface LastSave {
   seq: number;
   versions: [id: string, version: number][];
+  deletedIds?: string[];
 }
 
 /** What `subscribe` returns: the document as `getDocument` would, with the shared settings, and the subscriber's own last save. */

@@ -69,7 +69,7 @@ There is no agent API for filters, pivot tables, row heights or deleting charts;
 
 ## Focus (`<user-focus>`)
 
-When the user has picked something in the grid, the chat's `<user-focus>` names it. `label` reads `Sheet › B7` (a range `Sheet › A1:C9`, a multi-range selection `Sheet › A1:C9 (+2 more)`); `context` holds the cell's value (a formula with what it shows: `=SUM(B2:B9) → 1,200`), the cells of the range (for a multi-range selection, of its first range) as tab-separated rows (cut to about 2,000 characters; a whole column is read through its filled cells), or a chart's type, range and titles. A one-sheet workbook nobody has touched yet has no focus; with several sheets, the sheet on screen is the focus until a cell is picked.
+When the user has picked something in the grid, the chat's `<user-focus>` names it. `label` reads `Sheet › B7` (a range `Sheet › A1:C9`, a multi-range selection `Sheet › A1:C9 (+2 more)`); `context` holds the cell's value (a formula with what it shows: `=SUM(B2:B9) → 1,200`), the cells of the range (for a multi-range selection, of its first range) as tab-separated rows, or a chart's type, range and titles. A range too big to read whole (a whole column) is read through its filled cells, each value with where it is (`C61: 42`); rows a filter hides are left out, and the context is cut to about 2,000 characters. A one-sheet workbook nobody has touched yet has no focus; with several sheets, the sheet on screen is the focus until a cell is picked.
 
 `anchor` names rows and columns by line id (see Data model), so it stays on the same cells however lines are inserted, deleted or moved:
 

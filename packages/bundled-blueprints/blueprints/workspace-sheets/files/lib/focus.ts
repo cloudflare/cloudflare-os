@@ -176,38 +176,42 @@ const WALK_ROWS = 50, WALK_COLS = 25;
 const TSV_BREAKS = /[\t\r\n]+/g;
 
 /**
- * A range as tab-separated rows of what its cells show, up to the length a focus context can
- * have; "" when nothing in it shows. A small range is read whole; a big one row by filled row,
- * from its first filled column across at most WALK_COLS columns. Rows `rowVisible` hides (a
- * filter's) are left out, as they are off screen.
+ * A range as text for the agent, up to about the length a focus context can have; "" when
+ * nothing in it shows. A small range is read whole, as tab-separated rows of what its cells show
+ * (blank cells kept, so columns line up). A big one is read through its filled cells only, each
+ * that shows something as `B7: text`, tab-separated within a row and a row per line, so where a
+ * value is stays known. Rows `rowVisible` hides (a filter's) are left out, as they are off screen.
  */
 export function rangeContext(area: Area, shown: (r: number, c: number) => string, filled: () => Iterable<RC>, rowVisible?: (r: number) => boolean): string {
-  let rows: Iterable<number>, c1 = area.c1, c2 = area.c2;
   if (area.r2 - area.r1 < WALK_ROWS && area.c2 - area.c1 < WALK_COLS) {
-    const all = Array.from({ length: area.r2 - area.r1 + 1 }, (_, i) => area.r1 + i);
-    rows = rowVisible ? all.filter(rowVisible) : all;
-  } else {
-    const inside = new Set<number>();
-    c1 = Infinity; c2 = -Infinity;
-    for (const { r, c } of filled()) {
-      if (r < area.r1 || r > area.r2 || c < area.c1 || c > area.c2 || (rowVisible && !rowVisible(r))) continue;
-      inside.add(r); c1 = Math.min(c1, c); c2 = Math.max(c2, c);
+    const lines: string[] = [];
+    let length = 0, any = false;
+    for (let r = area.r1; r <= area.r2 && length <= MAX_FOCUS_CONTEXT_LENGTH; r++) {
+      if (rowVisible && !rowVisible(r)) continue;
+      const cells: string[] = [];
+      for (let c = area.c1; c <= area.c2; c++) cells.push(shown(r, c).replace(TSV_BREAKS, " "));
+      const line = cells.join("\t");
+      if (line.length > cells.length - 1) any = true;
+      lines.push(line);
+      length += line.length + 1;
     }
-    rows = Float64Array.from(inside).sort();
-    c2 = Math.min(c2, c1 + WALK_COLS - 1);
+    return any ? lines.join("\n") : "";
   }
-  const lines: string[] = [];
-  let length = 0, any = false;
-  for (const r of rows) {
-    const cells: string[] = [];
-    for (let c = c1; c <= c2; c++) cells.push(shown(r, c).replace(TSV_BREAKS, " "));
-    const line = cells.join("\t");
-    if (line.length > cells.length - 1) any = true;
-    lines.push(line);
-    length += line.length + 1;
-    if (length > MAX_FOCUS_CONTEXT_LENGTH) break;
+  const inside: RC[] = [];
+  for (const at of filled()) {
+    const { r, c } = at;
+    if (r >= area.r1 && r <= area.r2 && c >= area.c1 && c <= area.c2 && (!rowVisible || rowVisible(r))) inside.push(at);
   }
-  return any ? lines.join("\n") : "";
+  inside.sort((a, b) => a.r - b.r || a.c - b.c);
+  let context = "", row = -1;
+  for (const { r, c } of inside) {
+    const text = shown(r, c).replace(TSV_BREAKS, " ").trim();
+    if (!text) continue;
+    context += `${context ? (r === row ? "\t" : "\n") : ""}${rcToRef(r, c)}: ${text}`;
+    row = r;
+    if (context.length > MAX_FOCUS_CONTEXT_LENGTH) break;
+  }
+  return context;
 }
 
 /** A sheet as the focus reads it: its id, name and lines, and how its cells read. */

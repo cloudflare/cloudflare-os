@@ -258,6 +258,9 @@ describe("editor protocol", () => {
     expect(await lastSave({ clientId: "c2" })).toEqual({ seq: 1, versions: [["b", 2]] });
     expect(await lastSave({ clientId: "c3" })).toBeUndefined();
     expect(await lastSave()).toBeUndefined();
+    // The blocks a save deleted are told too.
+    await gadget.applyOperation({ senderId: "c2", seq: 2, deletes: [{ id: "c", baseVersion: 3 }], order: ["a", "b"] });
+    expect(await lastSave({ clientId: "c2" })).toEqual({ seq: 2, versions: [], deletedIds: ["c"] });
   });
 
   // No presence (README); an editor from before that keeps calling it and must not fail.

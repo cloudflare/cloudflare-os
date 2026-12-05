@@ -2,6 +2,7 @@
 // Anchors, labels and context for the Workshop's focus chip (lib/focus.ts), and how a selection
 // follows its cells by line id.
 import { describe, expect, it } from "vitest";
+import { normalizeFocus } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { type Area, type FocusSheet, cellsAnchor, cellsFocus, chartFocus, holdSelection, parseAnchor, placeSelection, rangeContext, resolveTarget } from "../files/lib/focus.ts";
 import { SheetOrder } from "../files/lib/lines.ts";
 import type { Chart } from "../files/lib/protocol.ts";
@@ -128,6 +129,17 @@ describe("cellsFocus", () => {
     expect(cellsFocus(sheet, [at(2, 0)])).toEqual({ anchor: "s1!r2c0", label: "Sheet1 › A3", context: undefined });
     expect(cellsFocus(sheet, [at(2, 0, 2, 1)])!.context).toBe("");
   });
+
+  it("says where each value of a big range is, as its label names the whole range", () => {
+    const context = (cells: Record<string, [string, string]>) => normalizeFocus(cellsFocus(sheetOf(cells), [at(0, 0, 99, 2)]))?.context;
+    expect(context({ C61: ["42", "42"] })).toBe("C61: 42");
+    expect(context({ A1: ["42", "42"] })).toBe("A1: 42");
+    expect(context({ A1: ["Item", "Item"], C1: ["Total", "Total"], A2: ["North", "North"], C2: ["6", "6"], B2: ["=\"\"", ""] })).toBe("A1: Item\tC1: Total\nA2: North\tC2: 6");
+    const blanks: Record<string, [string, string]> = { C100: ["Total", "Total"] };
+    for (let r = 1; r <= 99; r++) for (const col of "ABC") blanks[col + r] = ['=" "', " "];
+    expect(context(blanks)).toBe("C100: Total");
+    expect(context({ A1: ['=REPT(" ", 2048) & "42"', " ".repeat(2048) + "42"] })).toBe("A1: 42");
+  });
 });
 
 describe("rangeContext", () => {
@@ -136,7 +148,7 @@ describe("rangeContext", () => {
     const sheet = sheetOf(cells, 50000);
     let reads = 0;
     const context = rangeContext(at(0, 0, 49999, 0), (r, c) => { reads++; return sheet.cell(r, c)?.shown ?? ""; }, sheet.filled);
-    expect(context).toBe("a\nb\nc");
+    expect(context).toBe("A1: a\nA2: b\nA3: c");
     expect(reads).toBe(3);
   });
 
@@ -145,14 +157,25 @@ describe("rangeContext", () => {
     for (let r = 1; r <= 5000; r++) cells["A" + r] = ["value " + r, "value " + r];
     const sheet = sheetOf(cells, 50000);
     const context = rangeContext(at(0, 0, 49999, 25), (r, c) => sheet.cell(r, c)?.shown ?? "", sheet.filled);
-    expect(context.startsWith("value 1\nvalue 2\n")).toBe(true);
+    expect(context.startsWith("A1: value 1\nA2: value 2\n")).toBe(true);
     expect(context.length).toBeLessThan(2100);
   });
 
-  it("leaves the rows a filter hides out of a big range, and out of its columns", () => {
-    const sheet = sheetOf({ A1: ["a", "a"], A2: ["hidden", "hidden"], D2: ["wide", "wide"], A3: ["c", "c"] });
-    expect(rangeContext(at(0, 0, 99, 25), (r, c) => sheet.cell(r, c)?.shown ?? "", sheet.filled, (r) => r !== 1)).toBe("a\nc");
+  it("stops within a row as wide as the sheet, reading no further than it writes", () => {
+    let reads = 0;
+    const row = Array.from({ length: 10000 }, (_, c) => ({ r: 0, c }));
+    const context = rangeContext(at(0, 0, 0, 9999), () => { reads++; return "value"; }, () => row);
+    expect(context.startsWith("A1: value\tB1: value\t")).toBe(true);
+    expect(context).not.toContain("\n");
+    expect(context.length).toBeLessThan(2100);
+    expect(reads).toBeLessThan(300);
+  });
+
+  it("leaves the rows a filter hides out of a big range", () => {
+    const sheet = sheetOf({ A1: ["keep", "keep"], A2: ["hidden", "hidden"], D2: ["secret", "secret"], A3: ["also", "also"] });
+    expect(rangeContext(at(0, 0, 99, 25), (r, c) => sheet.cell(r, c)?.shown ?? "", sheet.filled, (r) => r !== 1)).toBe("A1: keep\nA3: also");
     expect(rangeContext(at(0, 0, 99, 25), (r, c) => sheet.cell(r, c)?.shown ?? "", sheet.filled, () => false)).toBe("");
+    expect(rangeContext(at(0, 0, 99, 25), () => "", sheet.filled)).toBe("");
   });
 });
 

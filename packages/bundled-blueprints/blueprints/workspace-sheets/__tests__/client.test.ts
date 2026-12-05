@@ -1567,7 +1567,7 @@ describe("focus", () => {
     const h = await loadClient(sheet("s1", 50000), { A1: cell("a"), A2: cell("b"), A40000: cell("z"), B1: cell("beside") });
     mousePress(document.querySelector('th.colhead[data-col="0"]'));
     await settle();
-    expect(h.host.last()).toEqual({ anchor: "s1!r0c0:r49999c0", label: "Sheet1 › A1:A50000", context: "a\nb\nz" });
+    expect(h.host.last()).toEqual({ anchor: "s1!r0c0:r49999c0", label: "Sheet1 › A1:A50000", context: "A1: a\nA2: b\nA40000: z" });
   });
 
   it("names a picked chart, hands over to cells clicked after it, and goes back to it", async () => {

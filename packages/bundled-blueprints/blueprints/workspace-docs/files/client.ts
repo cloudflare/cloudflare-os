@@ -6344,12 +6344,18 @@ function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConne
   heldWhileSaving.clear();
   // This page's save whose reply was lost, which the server applied: the blocks
   // it wrote rest on its drafts, so the drafts aren't merged in a second time,
-  // and its order is confirmed, so remoteOrder sees no unsent move in it.
+  // and its order is confirmed, so remoteOrder sees no unsent move in it. The
+  // blocks it deleted (not one whose deletion it had rejected, deleted later by
+  // someone else) are forgotten: one back on the page, undone meanwhile, is
+  // then new, and saved again, rather than deleted as the server's deletion.
+  const blocks = doc.blocks || [];
+  const serverIds = new Set(blocks.map((b) => b.id));
   if (unconfirmedSave && lastSave?.seq === saveSeq) {
     for (const [id, version] of lastSave.versions) {
       const html = unconfirmedSave.drafts.get(id);
       if (html !== undefined) acknowledge({ id, html, version });
     }
+    for (const id of lastSave.deletedIds ?? []) if (!serverIds.has(id)) acknowledged.delete(id);
     ackOrder = unconfirmedSave.order;
   }
   unconfirmedSave = null;
@@ -6364,15 +6370,13 @@ function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConne
   } else revision = Math.max(revision, doc.revision || 0);
   const activeId = editingBlockId();
   keepSelection(() => applyRemote(() => {
-    const serverIds = new Set<string>();
-    for (const block of doc.blocks || []) {
-      serverIds.add(block.id);
+    for (const block of blocks) {
       const known = acknowledged.get(block.id);
       if (known && known.version === block.version && known.html === block.html) continue;
       remoteUpsert(block, activeId, fromConnect);
     }
     for (const id of Array.from(acknowledged.keys())) if (!serverIds.has(id)) remoteDelete(id, activeId);
-    remoteOrder((doc.blocks || []).map((b: StoredBlock) => b.id), doc.revision || 0);
+    remoteOrder(blocks.map((b) => b.id), doc.revision || 0);
   }));
   afterRemoteChange();
   saveMergedDrafts();
@@ -6544,10 +6548,12 @@ function replayBuffered() {
 }
 // Each connection attempt subscribes afresh. The old subscription can still
 // deliver for a while, events of a history the server may since have rolled
-// back, and its dropped handle must not take the new connection down.
+// back, and its dropped handle must not take the new connection down. A
+// delivery to it fails, so the server drops it (as on a Retry, when the old
+// connection stays open).
 class Subscriber extends RpcTarget implements SubscriberCallbacks {
   operation(event: DocumentEvent) {
-    if (this !== activeSub) return;
+    if (this !== activeSub) throw new Error("superseded");
     if (!ready) { buffered.push(event); return; }
     handleOperation(event);
   }
