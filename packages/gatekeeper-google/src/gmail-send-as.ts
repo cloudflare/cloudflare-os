@@ -1,4 +1,4 @@
-import {emailRecipientToAddress, formatEmailAddress, parseAddressHeader, reachesMailbox} from "./google-api";
+import {emailRecipientToAddress, formatEmailAddress} from "./google-api";
 
 /** An address Gmail's compose menu offers to send from: the primary address or a verified alias. */
 export type GmailSendAs = {
@@ -22,30 +22,26 @@ export type GmailSender = {
   from: string;
   /** The Reply-To header Gmail's settings give the sending address, or empty. */
   replyTo: string[];
-  /** This mailbox's own addresses, which a calculated reply leaves out of its recipients. */
-  mailboxAddresses?: readonly string[];
+  /**
+   * Whether the address belongs to someone else (Gmail's "Treat as an alias" is off), such as a
+   * manager whose mail is delegated, so the approval says so.
+   */
+  delegated: boolean;
 };
 
-function senderFor(entry: GmailSendAs, sendAs: readonly GmailSendAs[]): GmailSender {
+function senderFor(entry: GmailSendAs): GmailSender {
   return {
     from: formatEmailAddress({address: entry.address, name: entry.displayName}),
     replyTo: entry.replyToAddress ? [entry.replyToAddress] : [],
-    mailboxAddresses: sendAs.filter(candidate => candidate.treatAsAlias).map(candidate => candidate.address),
+    delegated: !entry.treatAsAlias,
   };
 }
 
 /**
- * The sender of an outbound message. `requested` is the address the caller asked for, which must be
- * one of `sendAs`. Without one, `sentFrom` (the From of mail this mailbox sent) answers when it is a
- * Send mail as address; for received mail (no `sentFrom`), the first of `addressedTo` that is one of
- * the mailbox's own addresses
- * (Gmail's "Reply from the same address the message was sent to"; a delegated identity is never
- * inferred from where mail went), then Gmail's default address, then the primary.
+ * The sender of an outbound message: `requested`, which must be one of `sendAs`, else Gmail's
+ * default Send mail as address, else the primary.
  */
-export function chooseSender(
-    sendAs: readonly GmailSendAs[],
-    options: {requested?: string; sentFrom?: string; addressedTo?: readonly string[]} = {}): GmailSender {
-  const byAddress = new Map(sendAs.map(entry => [entry.address.toLowerCase(), entry]));
+export function chooseSender(sendAs: readonly GmailSendAs[], options: {requested?: string} = {}): GmailSender {
   if (options.requested !== undefined) {
     let address: string | undefined;
     try {
@@ -60,47 +56,20 @@ export function chooseSender(
     if (address === undefined) {
       throw new Error(`"from" must be a bare email address. ${USABLE_ADDRESSES}`);
     }
-    const entry = byAddress.get(address.toLowerCase());
+    const requested = address.toLowerCase();
+    const entry = sendAs.find(candidate => candidate.address.toLowerCase() === requested);
     if (!entry) {
       throw new Error(
         `The requested from is not an address this Gmail mailbox can send mail as. ${USABLE_ADDRESSES} ` +
         "Gmail adds an address once it is verified under Settings > Accounts > Send mail as.");
     }
-    return senderFor(entry, sendAs);
-  }
-  const sent = options.sentFrom !== undefined ? byAddress.get(options.sentFrom.toLowerCase()) : undefined;
-  if (sent) return senderFor(sent, sendAs);
-  const primary = sendAs.find(candidate => candidate.isPrimary);
-  // Mail this mailbox sent went to its recipients: none of them is where it was received.
-  for (const address of options.sentFrom !== undefined ? [] : options.addressedTo ?? []) {
-    // The primary is also reached by its Gmail variants; any other alias only exactly.
-    const entry = byAddress.get(address.toLowerCase()) ??
-      (primary && reachesMailbox(address, primary.address) ? primary : undefined);
-    if (entry?.treatAsAlias) return senderFor(entry, sendAs);
+    return senderFor(entry);
   }
   const entry = sendAs.find(candidate => candidate.isDefault) ??
     sendAs.find(candidate => candidate.isPrimary);
   if (!entry) throw new Error("Gmail reported no address this mailbox can send mail as.");
-  return senderFor(entry, sendAs);
+  return senderFor(entry);
 }
 
 // The addresses themselves are disclosed only by listSendAsAddresses(), which records the read.
 const USABLE_ADDRESSES = "Use one of the addresses listSendAsAddresses() returns.";
-
-/**
- * The addresses in a message's `names` headers, in that order, every instance of each. A header that
- * does not parse is skipped. To, Cc, Delivered-To is the order Gmail picks a reply's sender by.
- */
-export function headerAddresses(
-    headers: readonly {name: string; value: string}[] | undefined,
-    names: readonly string[] = ["to", "cc", "delivered-to"]): string[] {
-  return names.flatMap(name => (headers ?? [])
-    .filter(header => header.name.toLowerCase() === name)
-    .flatMap(header => {
-      try {
-        return parseAddressHeader(header.value).map(address => address.address);
-      } catch {
-        return [];
-      }
-    }));
-}

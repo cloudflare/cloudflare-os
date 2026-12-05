@@ -13,6 +13,9 @@ import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
 import type { GmailSendAs, GmailSender } from "./gmail-send-as";
 import { reportGoogleRequestFailure, safeProviderCode } from "./google-response";
 
+/** The From and Reply-To an outbound message is written with. */
+type MessageSender = Pick<GmailSender, "from" | "replyTo">;
+
 /**
  * Internal type for parsed message info with raw label IDs (not yet resolved
  * to GmailLabel objects). The stub layer resolves labels via the label map.
@@ -2006,44 +2009,6 @@ export function parseAddressHeader(value: string | undefined): EmailAddress[] {
 }
 
 /**
- * Whether `address` reaches the Gmail mailbox `mailbox`: Gmail delivers user+tag@domain to
- * user@domain, and ignores the dots in a gmail.com address. Only the mailbox's own address is
- * matched so; another domain's delivery rules are its own.
- */
-export function reachesMailbox(address: string, mailbox: string): boolean {
-  const canonical = (value: string) => {
-    const [local = "", domain = ""] = value.toLowerCase().split(/@(?=[^@]*$)/);
-    const untagged = local.replace(/\+.*$/, "");
-    return `${domain === "gmail.com" || domain === "googlemail.com"
-      ? untagged.replaceAll(".", "") : untagged}@${domain === "googlemail.com" ? "gmail.com" : domain}`;
-  };
-  return canonical(address) === canonical(mailbox);
-}
-
-/**
- * Whether a message is this mailbox's own Sent copy: labelled SENT and never delivered to `mailbox`.
- * Gmail also labels SENT the mail a teammate sends from an alias the two share, and that copy names
- * this mailbox in a Delivered-To, as received mail does; a Delivered-To naming another address is
- * an earlier hop, as an imported message can carry.
- */
-export function sentByMailbox(
-    labelIds: readonly string[] | undefined, headers: Iterable<{name: string; value: string}>,
-    mailbox: string): boolean {
-  if (!labelIds?.includes("SENT")) return false;
-  for (const {name, value} of headers) {
-    if (name.toLowerCase() !== "delivered-to") continue;
-    let addresses: EmailAddress[] = [];
-    try {
-      addresses = parseAddressHeader(value);
-    } catch {
-      continue;
-    }
-    if (addresses.some(address => reachesMailbox(address.address, mailbox))) return false;
-  }
-  return true;
-}
-
-/**
  * The entries of a users.settings.sendAs.list answer that Gmail's compose menu offers: the primary,
  * and aliases whose verification Gmail accepted. An entry Gmail returns malformed is left out, and
  * the primary is always present.
@@ -3196,7 +3161,7 @@ export class GmailApi {
    * used to generate it, for approval display.
    */
   buildSendRaw(
-      sender: GmailSender, to: string[], subject: string, body: string,
+      sender: MessageSender, to: string[], subject: string, body: string,
       options: GmailComposeOptions = {}, messageId = newGmailMessageId()): GmailOutboundMessage {
     const recipients = normalizeAggregateRecipients(to, options.cc, options.bcc);
     const message = this.buildOutbound({
@@ -3247,13 +3212,13 @@ export class GmailApi {
 
   /**
    * Build a raw reply to an existing message. `originalMessage` is the cached
-   * raw message being replied to (no extra fetch). Calculated recipients leave out this
-   * mailbox's own addresses, including each of `sender.mailboxAddresses`. Returns the encoded
+   * raw message being replied to (no extra fetch). When replyAll is true, this
+   * mailbox's own address is filtered out of the CC list. Returns the encoded
    * raw message along with the resolved recipients and subject so the caller
    * can describe exactly what will be sent in the approval prompt.
    */
   async buildReplyFromMetadata(
-      sender: GmailSender, originalMessage: GmailMessageFull, body: string, replyAll: boolean,
+      sender: MessageSender, originalMessage: GmailMessageFull, body: string, replyAll: boolean,
       options: GmailReplyOptions = {}, messageId = newGmailMessageId()): Promise<GmailOutboundMessage> {
     const headers = originalMessage.payload?.headers ?? [];
     const raw = base64UrlEncodeUtf8(
@@ -3268,7 +3233,7 @@ export class GmailApi {
   }
 
   async buildReplyRaw(
-      sender: GmailSender,
+      sender: MessageSender,
       originalMessage: GmailMessageRaw,
       body: string,
       replyAll: boolean,
@@ -3289,25 +3254,13 @@ export class GmailApi {
         if (address.address) ownAddresses.add(address.address.toLowerCase());
       }
     }
-    const sentBySelf = sentByMailbox(originalMessage.labelIds,
-      original.headers.map(header => ({name: header.originalKey, value: header.value})), this.selfEmail);
+    const sentBySelf = originalMessage.labelIds?.includes('SENT') === true;
     if (sentBySelf && originalFromAddr) ownAddresses.add(originalFromAddr.toLowerCase());
-    // The mailbox's Send mail as addresses leave only the incidental To and Cc recipients of
-    // incoming mail: a group that is one of them can set Reply-To to itself, and the recipients of
-    // mail this mailbox sent, such as that group, were chosen.
-    const aliasAddresses = new Set([
-      ...ownAddresses,
-      ...(sentBySelf ? [] : (sender.mailboxAddresses ?? []).map(address => address.toLowerCase())),
-    ]);
-    const without = (own: ReadonlySet<string>) => (values: EmailAddress[]) => values
-      .filter(value => value.address && !own.has(value.address.toLowerCase()))
+    const withoutSelf = (values: EmailAddress[]) => values
+      .filter(value => value.address && !ownAddresses.has(value.address.toLowerCase()))
       .map(formatEmailAddress);
-    // A group alias the mail was delivered through (a Delivered-To hop) still gets the replies its
-    // Reply-To asks for.
-    const aliases = new Set((sender.mailboxAddresses ?? []).map(address => address.toLowerCase()));
-    const withoutSelf = without(new Set([...ownAddresses].filter(own => own === self || !aliases.has(own))));
-    const originalTo = without(aliasAddresses)(postalAddressListToEmailAddresses(original.to));
-    const originalCc = without(aliasAddresses)(postalAddressListToEmailAddresses(original.cc));
+    const originalTo = withoutSelf(postalAddressListToEmailAddresses(original.to));
+    const originalCc = withoutSelf(postalAddressListToEmailAddresses(original.cc));
     // For an incoming message, Reply-To overrides From per normal email
     // semantics. For a message authored by this mailbox (e.g. from Sent), reply
     // to its original recipients rather than sending back to ourselves.
@@ -3327,7 +3280,7 @@ export class GmailApi {
       const candidates = sentBySelf ? originalCc : [...originalTo, ...originalCc];
       cc = candidates.filter(addr => {
         const lower = parseEmailRecipient(addr).address.toLowerCase();
-        if (aliasAddresses.has(lower) || seen.has(lower)) return false;
+        if (lower === self || seen.has(lower)) return false;
         seen.add(lower);
         return true;
       });
@@ -3378,7 +3331,7 @@ export class GmailApi {
    * `historical` reproduces the pre-upgrade forward, including its normalized source parts.
    */
   async buildForwardRaw(
-    sender: GmailSender,
+    sender: MessageSender,
     originalMessage: GmailMessageRaw,
     to: string[],
     body?: string,
@@ -3443,7 +3396,7 @@ export class GmailApi {
    * `historical` is as on `buildForwardRaw`.
    */
   async buildForwardFromBytes(
-      sender: GmailSender, sourceBytes: Uint8Array, to: string[], body?: string,
+      sender: MessageSender, sourceBytes: Uint8Array, to: string[], body?: string,
       options: GmailComposeOptions = {}, messageId = newGmailMessageId(), subjectOverride?: string,
       date?: string, historical = false):
       Promise<GmailOutboundMessage> {

@@ -387,7 +387,9 @@ export interface GmailScopedSession {
 
   /**
    * List the addresses this mailbox can send mail as: its primary address and each alias verified
-   * under Gmail's Settings > Accounts > "Send mail as". Any of them can be passed as `from`.
+   * under Gmail's Settings > Accounts > "Send mail as". Any of them can be passed as `from`. The
+   * list can include an address with Gmail's "Treat as an alias" off, which belongs to someone
+   * else, such as a manager whose mail is delegated; the approval for mail from it says so.
    */
   listSendAsAddresses(): Promise<GmailSendAsAddress[]>;
 
@@ -638,27 +640,18 @@ export interface GmailMessage {
    * the complete recipient set calculated from the source message. For received mail,
    * reply uses Reply-To when present and otherwise From. For mail sent by the
    * connected mailbox, it uses the first original To recipient. Calculated
-   * lists remove the connected mailbox, omit original BCC recipients, and remove duplicates.
-   * From received mail they also remove the mailbox's own "Send mail as" addresses among the To
-   * and Cc recipients; a Reply-To naming one (a group that asks for replies) stays, as does an
-   * address with Gmail's "Treat as an alias" unchecked, which belongs to someone else. For mail
-   * this mailbox sent, every original To and Cc recipient stays eligible, a group alias included:
-   * reply() answers the first eligible To and replyAll() keeps all of them. Pass explicit
-   * recipients to leave one out.
-   * It is sent from `options.from`; else, for mail this mailbox sent, from the address it
-   * went out from; else from the first of the mailbox's own addresses this message was sent
-   * to (To, then Cc, then Delivered-To); else from Gmail's default address. This follows Gmail's default
-   * "Reply from the same address the message was sent to"; a mailbox set to "Always reply
-   * from default address" should pass `from`.
-   * Returns an identifier that can be passed to {@link GmailScopedSession.getMessage}.
+   * lists remove the connected mailbox, omit original BCC recipients, and
+   * remove duplicates. It is sent from `options.from`, or else from Gmail's default
+   * "Send mail as" address. Returns an identifier that can be passed to
+   * {@link GmailScopedSession.getMessage}.
    */
   reply(body: string, options?: GmailReplyOptions): Promise<GmailMessageId>;
 
   /**
    * Reply to the sender plus the original To and CC recipients. Supplying any
-   * recipient option replaces that complete calculated set. The connected mailbox and
-   * duplicates are removed from calculated recipients, and its own "Send mail as" addresses
-   * are removed as {@link reply} describes. The sender is chosen as for {@link reply}. Returns an
+   * recipient option replaces that complete calculated set. The connected
+   * mailbox and duplicates are removed from calculated recipients. It is sent from
+   * `options.from`, or else from Gmail's default "Send mail as" address. Returns an
    * identifier that can be passed to {@link GmailScopedSession.getMessage}.
    */
   replyAll(body: string, options?: GmailReplyOptions): Promise<GmailMessageId>;
@@ -668,9 +661,9 @@ export interface GmailMessage {
    * header block and quoted source content. `body` is an optional plain-text
    * preface and `options.html`, when provided, is its HTML alternative. The
    * original attachments and inline parts are preserved; supplied files are appended.
-   * At least one To, CC, or BCC recipient is required. The sender is chosen as for
-   * {@link reply}. Returns an identifier that can be passed to
-   * {@link GmailScopedSession.getMessage}.
+   * At least one To, CC, or BCC recipient is required. It is sent from `options.from`, or
+   * else from Gmail's default "Send mail as" address. Returns an identifier that can be
+   * passed to {@link GmailScopedSession.getMessage}.
    */
   forward(
     to: EmailRecipient[],
@@ -678,10 +671,10 @@ export interface GmailMessage {
     options?: GmailComposeOptions,
   ): Promise<GmailMessageId>;
 
-  /** Create a draft reply to the sender, from the sender {@link reply} would choose. */
+  /** Create a draft reply to the sender, from the sender {@link reply} would use. */
   createReplyDraft(body: string, options?: GmailReplyOptions): Promise<GmailDraft>;
 
-  /** Create a draft reply to all calculated recipients, from the sender {@link reply} would choose. */
+  /** Create a draft reply to all calculated recipients, from the sender {@link reply} would use. */
   createReplyAllDraft(body: string, options?: GmailReplyOptions): Promise<GmailDraft>;
 
   /**
@@ -689,7 +682,7 @@ export interface GmailMessage {
    * header block and quoted source content. `body` is an optional plain-text
    * preface. Original attachments and inline parts are preserved and cannot be
    * removed from the draft; supplied files are appended and can be removed. The sender is
-   * chosen as for {@link reply}.
+   * chosen as for {@link forward}.
    */
   createForwardDraft(
     to: EmailRecipient[],

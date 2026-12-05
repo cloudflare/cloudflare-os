@@ -18,7 +18,7 @@ import {
   gmailAttachmentInputToOutbound, normalizeGmailAttachmentInput,
   normalizeContentId, normalizeEmailRecipients, normalizeMessageIdHeader, normalizeReferencesHeader,
   normalizeTextBody, parseGmailDraft, parseGmailDraftAttachments, parseLegacyGmailDraft,
-  parseGmailMessageMetadata, parseMimeMessage, GmailThreadMetadataRaw, sentByMailbox,
+  parseGmailMessageMetadata, parseMimeMessage, GmailThreadMetadataRaw,
   shouldIncludeSpamTrash, summarizeGmailThread,
 } from "./google-api";
 import type {
@@ -29,7 +29,7 @@ import type {
   GmailReplyOptions, GmailScopedSession, GmailSendAsAddress, GmailSession, GmailSystemLabel, GmailThread,
   GmailThreadEntry, GmailThreadInfo,
 } from "./types";
-import {chooseSender, headerAddresses, type GmailSender} from "./gmail-send-as";
+import {chooseSender, type GmailSendAs, type GmailSender} from "./gmail-send-as";
 import {
   combineGmailQueries, MAX_GMAIL_VISIBLE_THREAD_MESSAGES, validateGmailAddress, validateGmailBody,
   validateGmailBodyAlternatives, validateGmailLabelName, validateGmailQueryForGrouping,
@@ -1350,52 +1350,52 @@ function draftSender(from: string): EmailAddress {
   }
 }
 
-// The sender Gmail's Send mail as settings give new mail, read from Gmail afresh.
+// The sender Gmail's Send mail as settings give outbound mail, read from Gmail afresh.
 async function resolveSender(ctx: GmailContext, requested: string | undefined): Promise<GmailSender> {
   return chooseSender(await ctx.api.listSendAs(), {requested});
 }
 
-// The sender of a reply to or forward of `source`: `requested`, or else the Send mail as address
-// the source reached this mailbox at, as Gmail's default reply setting chooses.
-// Mail this mailbox sent is answered from the address it went out from; a copy delivered here is
-// answered as incoming mail (see sentByMailbox).
-async function sourceSender(
-    ctx: GmailContext, source: GmailMessageFull, requested: string | undefined): Promise<GmailSender> {
-  const headers = source.payload?.headers;
-  const sentFrom = sentByMailbox(source.labelIds, headers ?? [], ctx.selfEmail)
-    ? headerAddresses(headers, ["from"])[0] : undefined;
-  return chooseSender(await ctx.api.listSendAs(), {
-    requested, ...(sentFrom !== undefined ? {sentFrom} : {}), addressedTo: headerAddresses(headers),
-  });
+// The Send mail as entry a From names, read from Gmail afresh, or undefined when Gmail does not list
+// it. The primary needs no read.
+async function sendAsEntry(
+    api: GmailApi, from: string, mailbox: string): Promise<Pick<GmailSendAs, "treatAsAlias"> | undefined> {
+  const address = senderAddress(from)?.toLowerCase();
+  if (address === undefined) return undefined;
+  if (address === mailbox.toLowerCase()) return {treatAsAlias: true};
+  return (await api.listSendAs()).find(entry => entry.address.toLowerCase() === address);
 }
 
 // Gmail sends mail whose From it no longer offers from the primary address instead, quietly. That
-// is not what was approved, so a send refuses it first.
+// is not what was approved, so a send refuses it first. Answers whether the From is delegated.
 async function assertSenderUsable(
-    api: GmailApi, from: string, mailbox: string, remedy = ""): Promise<void> {
-  const address = senderAddress(from);
-  if (address?.toLowerCase() === mailbox.toLowerCase()) return;
-  if (address !== undefined &&
-      (await api.listSendAs()).some(entry => entry.address.toLowerCase() === address.toLowerCase())) {
-    return;
-  }
+    api: GmailApi, from: string, mailbox: string, remedy = ""): Promise<{delegated: boolean}> {
+  const entry = await sendAsEntry(api, from, mailbox);
+  if (entry) return {delegated: !entry.treatAsAlias};
   throw new Error(
     "Gmail no longer lists this message's From as an address this mailbox can send mail as, so it " +
     `was not sent. Check Gmail's Settings > Accounts > Send mail as.${remedy}`);
 }
 
+// Who the approval says a message is from: `mailbox` is the connected primary address, and
+// `delegated` marks a From that belongs to someone else (Gmail's "Treat as an alias" is off).
+type DescribedSender = {mailbox: string; delegated: boolean};
+
 // Every header the message is written with, its thread placement, and both bodies, exactly as
 // they will be sent. The identifiers are shown too: a reply's In-Reply-To and References name the
 // message it answers, and every recipient receives them.
-// `mailbox` is the connected primary address; mail from any other address says it is an alias,
-// naming the mailbox as a field, since prose is the gatekeeper's own words.
+// Mail from any address but the connected mailbox says whose it is, naming the mailbox as a field,
+// since prose is the gatekeeper's own words.
 function describeMessage(
-    mailbox: string, intro: string, message: DescribedMessage): ActionDescriptionBuilder {
+    sender: DescribedSender, intro: string, message: DescribedMessage): ActionDescriptionBuilder {
   const builder = buildDescription(intro).inline("From", message.from);
-  const sender = senderAddress(message.from);
-  if (sender !== undefined && sender.toLowerCase() !== mailbox.toLowerCase()) {
+  const address = senderAddress(message.from);
+  if (sender.delegated) {
+    builder.prose("Sent as another person's address that the connected mailbox may send mail for " +
+      "(Gmail's \"Treat as an alias\" is off).")
+      .inline("Connected mailbox", sender.mailbox);
+  } else if (address !== undefined && address.toLowerCase() !== sender.mailbox.toLowerCase()) {
     builder.prose("Sent from one of the connected mailbox's Send mail as addresses.")
-      .inline("Connected mailbox", mailbox);
+      .inline("Connected mailbox", sender.mailbox);
   }
   if (message.replyTo.length) builder.list("Reply-To", message.replyTo);
   if (message.to.length) builder.list("To", message.to);
@@ -1464,9 +1464,9 @@ async function describeOutboundAttachments(
 // Every field the message carries, exactly as it will be sent. `threadId` is the Gmail thread the
 // send is placed in, when it has one.
 async function describeOutboundMessage(
-    mailbox: string, intro: string, message: GmailOutboundMessage,
+    sender: DescribedSender, intro: string, message: GmailOutboundMessage,
     threadId?: string): Promise<ActionDescriptionBuilder> {
-  const builder = describeMessage(mailbox, intro, {
+  const builder = describeMessage(sender, intro, {
     from: message.from,
     replyTo: message.replyTo,
     to: message.to,
@@ -3076,8 +3076,8 @@ class GmailSessionImpl extends ApprovalQueueRpcTarget implements GmailSession {
     if (this.#ctx.restricted) {
       throw wholeMailboxOnlyError("send", REPLY_INSTEAD_OF_SEND);
     }
-    const message = this.#ctx.api.buildSendRaw(
-      await resolveSender(this.#ctx, options.from), to, subject, body, options);
+    const sender = await resolveSender(this.#ctx, options.from);
+    const message = this.#ctx.api.buildSendRaw(sender, to, subject, body, options);
     validateOutboundFields(message, message.subject, message.body, message.html);
     await submitSendAction(this.#ctx, {
       type: "send",
@@ -3086,7 +3086,8 @@ class GmailSessionImpl extends ApprovalQueueRpcTarget implements GmailSession {
       submittedAt: Date.now(),
     }, {
       title: sanitizeTitle(`Send email: ${message.subject}`),
-      ...(await describeOutboundMessage(this.#ctx.selfEmail, "Send a new email.", message)).finish(),
+      ...(await describeOutboundMessage(
+        {mailbox: this.#ctx.selfEmail, delegated: sender.delegated}, "Send a new email.", message)).finish(),
     }, options.attachments);
     return message.messageId;
   }
@@ -3115,10 +3116,10 @@ class GmailSessionImpl extends ApprovalQueueRpcTarget implements GmailSession {
     if (this.#ctx.restricted) {
       throw wholeMailboxOnlyError("createDraft", REPLY_DRAFT_INSTEAD_OF_DRAFT);
     }
+    const sender = await resolveSender(this.#ctx, input.from);
     const message = this.#ctx.api.buildSendRaw(
-      await resolveSender(this.#ctx, input.from),
-      input.to ?? [], input.subject ?? "", input.text ?? "", input);
-    return createDraftFromMessage(this.#ctx, message, {uploads: input.attachments});
+      sender, input.to ?? [], input.subject ?? "", input.text ?? "", input);
+    return createDraftFromMessage(this.#ctx, sender, message, {uploads: input.attachments});
   }
 
   async listLabels(): Promise<GmailLabel[]> {
@@ -3648,15 +3649,13 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
     return this.#cachedRaw;
   }
 
-  // The message to forward, and the sender its forward is from.
-  async #forwardSource(from: string | undefined): Promise<{source: GmailMessageRaw; sender: GmailSender}> {
+  async #forwardSource(): Promise<GmailMessageRaw> {
     const metadata = await this.#ctx.api.getMessageMetadata(this.#messageId);
     if ((metadata.sizeEstimate ?? 0) > MAX_GMAIL_FORWARD_SOURCE_BYTES) {
       throw new Error(
         `Cannot forward this message: it exceeds the ${MAX_GMAIL_FORWARD_SOURCE_BYTES}-byte safe limit.`);
     }
-    const sender = await sourceSender(this.#ctx, metadata, from);
-    return {source: await this.#raw(), sender};
+    return this.#raw();
   }
 
   async #info(): Promise<GmailMessageInfoRaw> {
@@ -3747,8 +3746,8 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
     validateGmailBody(body);
     if (options.html !== undefined) validateGmailBody(options.html);
     const source = await this.#ctx.api.getMessageMetadata(this.#messageId);
-    const message = await this.#ctx.api.buildReplyFromMetadata(
-      await sourceSender(this.#ctx, source, options.from), source, body, replyAll, options);
+    const sender = await resolveSender(this.#ctx, options.from);
+    const message = await this.#ctx.api.buildReplyFromMetadata(sender, source, body, replyAll, options);
     validateOutboundFields(message, message.subject, message.body, message.html);
     await submitSendAction(this.#ctx, {
       type: "send",
@@ -3759,7 +3758,7 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
       submittedAt: Date.now(),
     }, {
       title: sanitizeTitle(`${replyAll ? "Reply all" : "Reply"}: ${message.subject}`),
-      ...(await describeOutboundMessage(this.#ctx.selfEmail,
+      ...(await describeOutboundMessage({mailbox: this.#ctx.selfEmail, delegated: sender.delegated},
         replyAll ? "Send a reply to all calculated recipients." : "Send a reply.", message,
         this.#threadId))
         .inline("Source message", this.#messageId)
@@ -3779,7 +3778,8 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
 
   async forward(
       to: string[], body?: string, options: GmailComposeOptions = {}): Promise<string> {
-    const {source, sender} = await this.#forwardSource(options.from);
+    const source = await this.#forwardSource();
+    const sender = await resolveSender(this.#ctx, options.from);
     const message = await this.#ctx.api.buildForwardRaw(sender, source, to, body, options);
     validateForwardFields(message, body, options);
     const snapshot = await captureSourceAttachment(this.#ctx.store, source, message);
@@ -3794,7 +3794,7 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
         submittedAt: Date.now(),
       }, {
         title: sanitizeTitle(`Forward: ${message.subject}`),
-        ...(await describeOutboundMessage(this.#ctx.selfEmail,
+        ...(await describeOutboundMessage({mailbox: this.#ctx.selfEmail, delegated: sender.delegated},
           "Forward this message inline with its original body and attachments.", message))
           .inline("Source message", this.#messageId)
           .inline("Threading mode", "new forward message")
@@ -3811,10 +3811,10 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
       body: string, replyAll: boolean, options: GmailReplyOptions = {}): Promise<GmailDraft> {
     validateGmailBody(body);
     const source = await this.#ctx.api.getMessageMetadata(this.#messageId);
-    const message = await this.#ctx.api.buildReplyFromMetadata(
-      await sourceSender(this.#ctx, source, options.from), source, body, replyAll, options);
+    const sender = await resolveSender(this.#ctx, options.from);
+    const message = await this.#ctx.api.buildReplyFromMetadata(sender, source, body, replyAll, options);
     validateOutboundFields(message, message.subject, message.body, message.html);
-    return createDraftFromMessage(this.#ctx, message, {
+    return createDraftFromMessage(this.#ctx, sender, message, {
       source: {kind: "reply", messageId: this.#messageId},
       threadId: this.#threadId,
       uploads: options.attachments,
@@ -3831,11 +3831,12 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
 
   async createForwardDraft(
       to: string[], body?: string, options: GmailComposeOptions = {}): Promise<GmailDraft> {
-    const {source, sender} = await this.#forwardSource(options.from);
+    const source = await this.#forwardSource();
+    const sender = await resolveSender(this.#ctx, options.from);
     const message = await this.#ctx.api.buildForwardRaw(sender, source, to, body, options);
     validateForwardFields(message, body, options);
     const snapshot = await captureSourceAttachment(this.#ctx.store, source, message);
-    return createDraftFromMessage(this.#ctx, message, {
+    return createDraftFromMessage(this.#ctx, sender, message, {
       source: {kind: "forward", messageId: this.#messageId, format: "inline"},
       sourceSnapshot: snapshot,
       forwardInput: {body, options},
@@ -4395,10 +4396,10 @@ class GmailHookDeliveryImpl extends RpcTarget implements GmailHookDelivery {
 // Every field the draft will hold, exactly as it will be written. `message` is the inline
 // forward rebuilt from its source snapshot, whose headers and bodies replace the state's own.
 async function describeDraftAction(
-    mailbox: string, intro: string, state: GmailDraftState,
+    sender: DescribedSender, intro: string, state: GmailDraftState,
     message?: GmailOutboundMessage): Promise<ActionDescriptionBuilder> {
   const threading = message ?? state;
-  const builder = describeMessage(mailbox, intro, {
+  const builder = describeMessage(sender, intro, {
     from: message?.from ?? state.from,
     replyTo: message?.replyTo ?? state.replyTo,
     to: message?.to ?? state.to,
@@ -4443,7 +4444,7 @@ function describeDraftDeletion(state: GmailDraftState): RenderedDescription {
 }
 
 async function createDraftFromMessage(
-    ctx: GmailContext, message: GmailOutboundMessage, options: {
+    ctx: GmailContext, sender: GmailSender, message: GmailOutboundMessage, options: {
       source?: GmailDraftSource;
       threadId?: string;
       sourceSnapshot?: GmailSourceAttachment;
@@ -4497,7 +4498,7 @@ async function createDraftFromMessage(
       version: 0,
     };
     validateDraftState(state);
-    const described = (await describeDraftAction(ctx.selfEmail,
+    const described = (await describeDraftAction({mailbox: ctx.selfEmail, delegated: sender.delegated},
       source?.kind === "reply" ? "Create a threaded reply draft."
         : source?.kind === "forward" ? "Create an inline forward draft." : "Create a draft.",
       state, message)).finish();
@@ -4931,7 +4932,9 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       : replaceAttachments ? this.#ctx.api.buildOutbound(draftSpec(after,
         await materializeDraftAttachments(this.#ctx.store, after, loaded.provider)))
       : undefined;
-    const described = (await describeDraftAction(this.#ctx.selfEmail,
+    const delegated = sender?.delegated ??
+      (await sendAsEntry(this.#ctx.api, after.from, this.#ctx.selfEmail))?.treatAsAlias === false;
+    const described = (await describeDraftAction({mailbox: this.#ctx.selfEmail, delegated},
       "Replace this draft with the message below.", after, descriptionMessage))
       .inline("Draft ID", logicalId)
       .finish();
@@ -5018,14 +5021,14 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     // A send action always owns a fresh identity. Imported drafts can reuse a Message-ID from an
     // already-delivered message, which would make ambiguous-send reconciliation unsafe.
     // A draft's From may name an alias Gmail has stopped offering since it was saved.
-    await assertSenderUsable(this.#ctx.api, state.from, this.#ctx.selfEmail,
+    const {delegated} = await assertSenderUsable(this.#ctx.api, state.from, this.#ctx.selfEmail,
       " To send the draft from another address, update its from first.");
     const messageId = newGmailMessageId();
     const approved = {...state, rfcMessageId: messageId};
     const approvedMessage = sourceSnapshot
       ? await inlineForwardMessage(this.#ctx.api, this.#ctx.store, approved, sourceSnapshot)
       : undefined;
-    const described = (await describeDraftAction(this.#ctx.selfEmail,
+    const described = (await describeDraftAction({mailbox: this.#ctx.selfEmail, delegated},
       "Send this exact draft snapshot.", approved, approvedMessage))
       .inline("Draft ID", logicalId)
       .finish();
