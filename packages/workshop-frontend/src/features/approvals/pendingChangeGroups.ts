@@ -211,6 +211,22 @@ export function canApproveAlone(
 }
 
 /**
+ * The request whose approval retries `log`, which failed to apply, or undefined where its chat's
+ * accept does. Its own, where it can be approved alone. Otherwise the request after it that its
+ * chat's agent waits on (`awaitDecision`), if any: approving that applies what is ahead of it, and
+ * the chat cannot be accepted until it is decided.
+ */
+export function retryTarget(
+  log: ActionLogEntry,
+  pending: readonly ActionLogEntry[],
+): ActionLogEntry | undefined {
+  const chatId = branchChatId(log)
+  if (chatId === undefined || (log.type === 'action' && log.description.awaitDecision)) return log
+  return pending.find((other) => other.type === 'action' && other.id > log.id &&
+    other.description.awaitDecision === true && branchChatId(other) === chatId)
+}
+
+/**
  * Whether every request in `group` is known to have been asked for somewhere else.
  *
  * One request whose origin is merely unknown is enough to withhold the label: the group may yet

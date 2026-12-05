@@ -127,7 +127,7 @@ import { chatsWithChanges, type ChatWithChanges } from "./features/approvals/cha
 import { previewKey, previewOf, type ConnectionPreview } from "./features/connection-preview/connectionPreview";
 import {
   acceptThrough, canApproveAlone, chatBranchPending, chatRequestIds, pendingChangeEntries,
-  pendingChangeGroups, unsavedConnections, awaitsSave, branchChatId, needsReview,
+  pendingChangeGroups, unsavedConnections, awaitsSave, branchChatId, needsReview, retryTarget,
   OUTCOME_UNKNOWN_COPY,
   type PendingChange,
 } from "./features/approvals/pendingChangeGroups";
@@ -4826,13 +4826,14 @@ function ChatInterface({
     canApprove: (entry: PendingChange) => canApproveAlone(entry, unsavedResources),
     // A chat's other requests apply only with its accept, which resumes at the failed one.
     onRetry: (entry: PendingChange) => {
-      if (branchChatId(entry) === undefined || entry.description.awaitDecision) {
-        void resolveAction(entry, "approve");
+      const target = retryTarget(entry, trayPending);
+      if (target) {
+        void resolveAction(target, "approve");
       } else {
         acceptChangesRef.current();
       }
     },
-  }), [processingActions, resolveAction, unsavedResources, onViewActivity]);
+  }), [processingActions, resolveAction, unsavedResources, onViewActivity, trayPending]);
 
   // The queue belongs to the workspace, not to whichever conversation happens to be open, so it
   // docks above the new-chat composer as well as the in-chat one. Going back to the conversation

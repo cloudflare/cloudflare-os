@@ -9,6 +9,7 @@ import {
   needsReview,
   pendingChangeEntries,
   pendingChangeGroups,
+  retryTarget,
 } from './pendingChangeGroups'
 
 const AUTHOR = { type: 'agent' as const, id: 'model', name: 'Model' }
@@ -253,5 +254,28 @@ describe('needsReview', () => {
 
   it('does not hold for a creation, which is saved rather than reviewed', () => {
     expect(needsReview(entry({ id: 1, creation: true, description: verdict(false) }))).toBe(false)
+  })
+})
+
+describe('retryTarget', () => {
+  const awaited = (id: number, chatId?: number) =>
+    entry({ id, chatId, description: { title: 'Move', description: '', awaitDecision: true } })
+
+  it('is the request itself where it is approved alone', () => {
+    const staged = entry({ id: 1 })
+    expect(retryTarget(staged, [staged])).toBe(staged)
+    const waited = awaited(2, 7)
+    expect(retryTarget(waited, [waited])).toBe(waited)
+  })
+
+  it('is the request its chat\'s agent waits on, which applies what is ahead of it', () => {
+    const failed = entry({ id: 1, chatId: 7 })
+    const move = awaited(3, 7)
+    expect(retryTarget(failed, [awaited(2, 8), failed, move])).toBe(move)
+  })
+
+  it('is none where the chat\'s accept retries it', () => {
+    const failed = entry({ id: 2, chatId: 7 })
+    expect(retryTarget(failed, [awaited(1, 7), failed, entry({ id: 3, chatId: 7 })])).toBeUndefined()
   })
 })
