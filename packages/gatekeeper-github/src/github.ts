@@ -4234,10 +4234,11 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       Object.entries(this.ctx.storage.kv.get<StoredGraphqlCooldowns>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY) ?? {})
         .filter(([, cooldown]) => now - cooldown.retryAt < GRAPHQL_RATE_LIMIT_BACKOFF_MAX_MS));
     const previous = cooldowns[connectionGeneration];
-    // Only a limit after the last cooldown lapsed is a failed retry; replies to requests already in
-    // flight when it began join it without lengthening the backoff.
-    const lapsed = previous === undefined || previous.retryAt <= now;
-    const strikes = Number.isFinite(retryAfterAt) ? 0 : Math.max(1, (previous?.strikes ?? 0) + (lapsed ? 1 : 0));
+    const deadline = Number.isFinite(retryAfterAt);
+    // A reply to a request already in flight when a cooldown began joins it: only a server deadline
+    // may extend it. A limit after it lapsed is a failed retry, which lengthens the backoff.
+    if (!deadline && previous !== undefined && previous.retryAt > now) return;
+    const strikes = deadline ? 0 : (previous?.strikes ?? 0) + 1;
     const retryAt = Math.max(previous?.retryAt ?? 0, nextGraphqlRetryAt(retryAfterAt, strikes, now));
     cooldowns[connectionGeneration] = { retryAt, strikes };
     this.ctx.storage.kv.put(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY, cooldowns);
@@ -4396,12 +4397,8 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
             });
           }
         }
-        if (!rateLimitedPage) {
-          if (result.headers?.get("x-ratelimit-remaining")?.trim() === "0") {
-            this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers), connectionGeneration);
-          } else {
-            this.#endGraphqlStreak(connectionGeneration);
-          }
+        if (!rateLimitedPage && result.headers?.get("x-ratelimit-remaining")?.trim() === "0") {
+          this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers), connectionGeneration);
         }
         const reviewThreads = result.data.repository?.pullRequest?.reviewThreads ?? null;
         if (reviewThreads === null) {
@@ -4432,6 +4429,8 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         }
         const { hasNextPage, endCursor } = reviewThreads.pageInfo;
         if (!hasNextPage) {
+          // A scan that reached its last page ends the streak; one page answering doesn't.
+          this.#endGraphqlStreak(connectionGeneration);
           return { states, complete };
         }
         if (endCursor === null || seenCursors.has(endCursor) || this.#isGraphqlCooledDown(connectionGeneration)) {

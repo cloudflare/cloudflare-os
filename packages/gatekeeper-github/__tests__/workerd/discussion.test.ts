@@ -914,6 +914,39 @@ describe("readDiffThreads", () => {
     expect(github.graphqlRequests).toBe(5);
   });
 
+  it("keeps doubling the cooldown when a later page of a multi-page scan keeps being limited", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.addComment(502, 10, "ada", "Thread two");
+    github.setThreadResolved(501, true);
+    const firstPage = {
+      data: { repository: { databaseId: 1, pullRequest: { reviewThreads: {
+        pageInfo: { hasNextPage: true, endCursor: "1" },
+        nodes: [{ isResolved: true, isOutdated: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+      } } } },
+    };
+    const limited = { data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] };
+    github.graphqlOverride = variables => variables.after ? limited : firstPage;
+    const gk = await gatekeeper();
+    const read = async (at: number) => {
+      vi.setSystemTime(start + at);
+      return (await gk.threads()).map(t => [t.id, t.isResolved]);
+    };
+
+    // Each scan answers page 1 and is limited on page 2: waits of 60s, 120s, then 240s.
+    expect(await read(0)).toEqual([["501", true], ["502", undefined]]);
+    for (const [retry, wait] of [[60_000, 60_000], [180_000, 120_000], [420_000, 240_000]]) {
+      const before = github.graphqlRequests;
+      await read(retry - 1_000);
+      expect(github.graphqlRequests, `still cooling down ${wait / 1000}s`).toBe(before);
+      await read(retry);
+      expect(github.graphqlRequests, `retried after ${wait / 1000}s`).toBe(before + 2);
+    }
+  });
+
   it("preserves valid GraphQL thread states on the last quota-consuming page without paging further", async () => {
     const github = new FakeGitHub();
     const start = Date.now();
