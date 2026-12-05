@@ -1315,6 +1315,15 @@ function graphqlFailureLogFields(error: unknown): { status?: number; rateLimited
   return { errorName: cause instanceof Error || cause instanceof DOMException ? cause.name : typeof cause };
 }
 
+/**
+ * Whether `error` is a Durable Object call failing for now, as workerd flags it: the connection
+ * was lost (`retryable`) or the target was shedding load (`overloaded`).
+ */
+function isTransientDurableObjectError(error: unknown): boolean {
+  const flags = error as { retryable?: unknown; overloaded?: unknown };
+  return error instanceof Error && (flags.retryable === true || flags.overloaded === true);
+}
+
 const PULL_REQUEST_ACTION_WORDS: Record<GitHubPullRequestEvent["action"], string> = {
   opened: "opened",
   closed: "closed",
@@ -4235,7 +4244,18 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     if (warm !== undefined) return warm;
     // A scan and its cooldown belong to one connection. Nothing awaits from here until the scan
     // is published, so concurrent readers of one connection coalesce onto one scan.
-    const connectionGeneration = await this.#userAccount().getConnectionGeneration();
+    let connectionGeneration: string;
+    try {
+      connectionGeneration = await this.#userAccount().getConnectionGeneration();
+    } catch (error) {
+      // Only the enrichment needs the account here: briefly out of reach, it leaves the REST threads.
+      if (!isTransientDurableObjectError(error)) throw error;
+      logger.warn("GitHub account unreachable for review thread states; falling back to REST thread data", {
+        event: "pulls.review_threads.account_unavailable",
+        error,
+      });
+      return {};
+    }
     let lastJoined: InFlightPullThreadScan | undefined;
     for (;;) {
       const cached = coveredStates();
