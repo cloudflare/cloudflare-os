@@ -1,19 +1,32 @@
 // The editor's handling of HTML it did not write: blocks from the server (a collaborator's or an
-// agent's) reach the DOM only through the editor's scrubbing. client.ts is a gadget entry with
-// top-level effects, so it is loaded once against a fake `gadget` stub and driven through it.
+// agent's) reach the DOM only through the editor's scrubbing. client.ts is a gadget entry, so it
+// is started once, with main(), against a fake `gadget` stub and host, and driven through them.
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { GadgetFocus, GadgetHost } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import type { ApplyOperationResult, BlockUpsert, DocSettings, DocumentEvent, GadgetStub, Operation, StoredBlock, SubscribeSnapshot, SubscriberCallbacks } from "../files/lib/protocol.ts";
 
 const HOSTILE = '<p id="addEventListener" name="createElement">Hi<img name="getElementById" src="data:image/png;base64,AA" data-reencode="" onerror="alert(1)"><noscript>&lt;img src=x onerror=alert(1)&gt;</noscript><template><b>t</b></template></p>';
 
 let subscriber: SubscriberCallbacks;
 const editor = () => document.querySelector<HTMLElement>(".editor")!;
+// The host: what the page was asked to return to (the editor opens at the first block), and
+// what it said when it got there.
+const host = {
+  reportFocus: vi.fn((_focus: GadgetFocus | null) => {}),
+  onNavigate: vi.fn(async (navigate: (anchor: unknown) => boolean | Promise<boolean>) => {
+    navigateTo = navigate;
+    boot = { ...boot, restored: await navigate("block/b1") };
+  }),
+} satisfies GadgetHost;
+let navigateTo: (anchor: unknown) => boolean | Promise<boolean>;
+// How the boot went, noted before each test's mocks are cleared.
+let boot: { restored?: boolean; subscribed?: number; scrolls?: unknown[][]; reports?: unknown[][] } = {};
 
 beforeAll(async () => {
   Object.assign(globalThis, {
     matchMedia: (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }),
-    RpcTarget: class {},
   });
+  Element.prototype.scrollIntoView = vi.fn();
   const snapshot: SubscribeSnapshot = {
     revision: 1, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false },
     blocks: [{ id: "b1", html: HOSTILE, version: 1 }],
@@ -23,11 +36,26 @@ beforeAll(async () => {
     getSettings: vi.fn(async () => snapshot.settings),
     applyOperation: vi.fn(async () => ({ status: "applied" as const, revision: 2, conflicts: [] })),
   };
+  // Where the tests below reach it.
   Object.assign(globalThis, { gadget });
   // Not a literal specifier, so this Node-typed program does not type-check the entry under Node's
   // timer types; tsconfig.client.json checks it under the DOM's.
   const entry = "../files/client.ts";
-  await import(/* @vite-ignore */ entry);
+  const client = await import(/* @vite-ignore */ entry) as { default: { main(gadget: GadgetStub, host?: GadgetHost): Promise<void> } };
+  await client.default.main(gadget as GadgetStub, host);
+  boot = { ...boot, subscribed: vi.mocked(gadget.subscribe!).mock.calls.length, scrolls: [...vi.mocked(Element.prototype.scrollIntoView).mock.calls], reports: [...host.reportFocus.mock.calls] };
+});
+
+describe("starting", () => {
+  // The anchor is shown as the first snapshot lands, by the same connection the page then keeps.
+  it("opens at the spot the host returns to, connecting once", () => {
+    expect(boot).toEqual({
+      restored: true,
+      subscribed: 1,
+      scrolls: [[{ behavior: "auto", block: "center" }]],
+      reports: [[{ anchor: "block/b1", label: "“Hi”", context: "Hi" }]],
+    });
+  });
 });
 
 function expectScrubbed(block: Element | null) {
@@ -885,5 +913,224 @@ describe("editor keys, menus and undo", () => {
     move(0);
     move(1);
     expect(document.body.classList.contains("blk-sweeping")).toBe(false);
+  });
+});
+
+describe("focus", () => {
+  let revision = 300;
+  const ids = () => Array.from(editor().children, (n) => n.getAttribute("data-block-id")!);
+  const block = (id: string) => editor().querySelector<HTMLElement>(`[data-block-id="${id}"]`)!;
+  const canvas = () => document.querySelector<HTMLElement>("main.canvas")!;
+  // The user puts the caret there, or selects from there to the end, with a click in the editor.
+  const select = (node: Node, start: number, endNode = node, end = start) => {
+    if (editor().tabIndex < 0) editor().tabIndex = 0;
+    editor().focus();
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(endNode, end);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    for (const type of ["mousedown", "mouseup", "click"]) editor().dispatchEvent(new MouseEvent(type, { cancelable: true }));
+  };
+  const reported = (focus: GadgetFocus | null) => vi.waitFor(() => expect(host.reportFocus.mock.lastCall?.[0]).toEqual(focus));
+  // Past the reporter's quiet period (150ms): an absence -- of a report, of a save -- has no event to await.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+  beforeAll(() => {
+    Element.prototype.animate ??= () => ({ finished: Promise.resolve(), cancel() {} }) as unknown as Animation;
+    Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+    const blocks = [
+      ["fh", "<h2>Section</h2>"], ["fp1", "<p>Plain words</p>"], ["fp2", "<p>Second line</p>"],
+      ["ft", "<table><thead><tr><th>Name</th><th>Role</th></tr></thead><tbody><tr><td>Ada</td><td>Eng</td></tr></tbody></table>"],
+      ["fl", '<ul class="checklist"><li>Buy milk</li><li data-checked="true">Ship it</li></ul>'],
+      ["fi", '<p><img class="doc-image" src="data:image/png;base64,AA" alt="Chart" style="width: 320px;"></p>'], ["fh2", "<h3>Later</h3>"],
+    ];
+    subscriber.operation({ type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0, upserts: blocks.map(([id, html]) => ({ id: id!, html: html!, version: 1 })), deletedIds: [], order: [...ids(), ...blocks.map(([id]) => id!)] });
+  });
+
+  it("reports the caret's block under its heading, and the words selected in it", async () => {
+    const words = block("fp1").firstChild!;
+    select(words, 2);
+    await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+    select(words, 6, words, 11);
+    await reported({ anchor: "block/fp1", label: "Section › “words”", context: "words" });
+    select(block("fh").firstChild!, 3);
+    await reported({ anchor: "block/fh", label: "Section", context: "Section" });
+  });
+
+  it("reports a table cell and a to-do item by their position", async () => {
+    select(block("ft").querySelectorAll("td")[1]!.firstChild!, 1);
+    await reported({ anchor: "block/ft#r1c1", label: "Section › Table › row 2, column 2", context: "Eng" });
+    select(block("fl").children[1]!.firstChild!, 0);
+    await reported({ anchor: "block/fl#item1", label: "Section › “Ship it”", context: "[x] Ship it" });
+  });
+
+  it("reports a selection across blocks as their run, with the text selected", async () => {
+    select(block("fp1").firstChild!, 6, block("fp2").firstChild!, 6);
+    await reported({ anchor: "block/fp1..fp2", label: "Section › “words Second”", context: "words\nSecond" });
+  });
+
+  it("reports a picked image by its alt text, never its data", async () => {
+    block("fi").querySelector("img")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await reported({ anchor: "block/fi", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
+  });
+
+  it("reports selected blocks", async () => {
+    select(block("fp1").firstChild!, 0);
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true }));
+    await reported({ anchor: "block/fp1..fp2", label: "Section › 2 blocks", context: "Plain words\n\nSecond line" });
+  });
+
+  // The user clicks into the chat to ask about what they picked: the chip stays.
+  it("keeps the spot when the frame loses focus", async () => {
+    select(block("fp2").firstChild!, 3);
+    const spot = { anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" };
+    await reported(spot);
+    const calls = host.reportFocus.mock.calls.length;
+    editor().blur();
+    window.dispatchEvent(new Event("blur"));
+    await settle();
+    expect(host.reportFocus.mock.calls.length).toBe(calls);
+    expect(host.reportFocus.mock.lastCall?.[0]).toEqual(spot);
+  });
+
+  it("reports the heading being read once the caret's block is scrolled out of view", async () => {
+    const rects = [
+      vi.spyOn(canvas(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600)),
+      vi.spyOn(block("fp2"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, -400, 600, 20)),
+      vi.spyOn(block("fh"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, -450, 600, 30)),
+      vi.spyOn(block("fh2"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 700, 600, 30)),
+    ];
+    try {
+      canvas().dispatchEvent(new Event("scrollend"));
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fh", label: "Section" });
+      // Above the first heading there is nothing more specific than the document.
+      rects[2]!.mockReturnValue(new DOMRect(0, 100, 600, 30));
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported(null);
+    } finally {
+      for (const rect of rects) rect.mockRestore();
+    }
+  });
+
+  it("navigates to a cell, an item, a heading or a run without touching the document", async () => {
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    const { gadget } = globalThis as unknown as { gadget: GadgetStub };
+    const html = editor().innerHTML, saves = vi.mocked(gadget.applyOperation).mock.calls.length, active = document.activeElement;
+    const caret = getSelection()!.getRangeAt(0).cloneRange();
+    scroll.mockClear();
+    expect(await navigateTo("block/ft#r1c0")).toBe(true);
+    expect(scroll.mock.contexts).toEqual([block("ft").querySelector("td")]);
+    expect(scroll).toHaveBeenLastCalledWith({ behavior: "smooth", block: "center" });
+    expect(document.querySelector(".ag-layer .focus-flash")).not.toBeNull();
+    await reported({ anchor: "block/ft#r1c0", label: "Section › Table › row 2, column 1", context: "Ada" });
+    expect(await navigateTo("block/fl#item0")).toBe(true);
+    await reported({ anchor: "block/fl#item0", label: "Section › “Buy milk”", context: "[ ] Buy milk" });
+    expect(await navigateTo("block/fh2")).toBe(true);
+    expect(scroll).toHaveBeenLastCalledWith({ behavior: "smooth", block: "start" });
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    expect(await navigateTo("block/fp2..fp1")).toBe(true);
+    await reported({ anchor: "block/fp1..fp2", label: "Section › 2 blocks", context: "Plain words\nSecond line" });
+    // A cell or item no longer there leaves its table or list.
+    expect(await navigateTo("block/ft#r9c9")).toBe(true);
+    await reported({ anchor: "block/ft", label: "Section › “Name Role Ada Eng”", context: "Name\tRole\nAda\tEng" });
+    expect(await navigateTo("block/fl#item7")).toBe(true);
+    await reported({ anchor: "block/fl", label: "Section › “Buy milk Ship it”", context: "Buy milk\nShip it" });
+
+    await settle();
+    expect(editor().innerHTML).toBe(html);
+    expect(vi.mocked(gadget.applyOperation).mock.calls.length).toBe(saves);
+    expect(document.activeElement).toBe(active);
+    const range = getSelection()!.getRangeAt(0);
+    expect([range.startContainer, range.startOffset]).toEqual([caret.startContainer, caret.startOffset]);
+  });
+
+  it("refuses an anchor that names nothing on the page", async () => {
+    const calls = host.reportFocus.mock.calls.length;
+    for (const anchor of ["block/gone", "block/fp1..gone", 'block/"],*,[x', "block/", "block/fp1#r1", "block/fp1#item", "block/a b", "slide/fp1", "block/fp1..fp2..fh", "", 42, null, { toString: () => "block/fp1" }]) {
+      expect(await navigateTo(anchor)).toBe(false);
+    }
+    expect(host.reportFocus.mock.calls.length).toBe(calls);
+  });
+
+  // Every block is at the top in jsdom, so a navigation never scrolls: as with a spot already in
+  // view, only the user's own intent to scroll ends it.
+  it("leaves a spot navigated to once the user scrolls, clicks or edits elsewhere", async () => {
+    await navigateTo("block/fh2");
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    canvas().dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(host.reportFocus.mock.lastCall?.[0]).toEqual({ anchor: "block/fh2", label: "Later", context: "Later" });
+    canvas().dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
+    canvas().dispatchEvent(new Event("scroll"));
+    // The last heading is the one being read.
+    await reported({ anchor: "block/fh2", label: "Later" });
+
+    await navigateTo("block/fh2");
+    select(block("fp1").firstChild!, 1);
+    await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+
+    // Dictation or an IME edits the caret's block without a key or a click.
+    getSelection()!.collapse(block("fp2").firstChild!, 2);
+    await navigateTo("block/fh2");
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    editor().dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    await reported({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
+  });
+
+  it("leaves a spot navigated to once the user drags the scrollbar", async () => {
+    await navigateTo("block/fh2");
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    const width = vi.spyOn(canvas(), "clientWidth", "get").mockReturnValue(785);
+    try {
+      canvas().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 790, clientY: 10 }));
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fh2", label: "Later" });
+      window.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
+    } finally {
+      width.mockRestore();
+    }
+  });
+
+  // Workshop forgets its last report as it navigates: the spot comes back even when unchanged.
+  it("reports the spot navigated to even when it was the last report", async () => {
+    await navigateTo("block/fh2");
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    const count = host.reportFocus.mock.calls.length;
+    expect(await navigateTo("block/fh2")).toBe(true);
+    expect(host.reportFocus.mock.calls.length).toBe(count + 1);
+    expect(host.reportFocus.mock.lastCall?.[0]).toEqual({ anchor: "block/fh2", label: "Later", context: "Later" });
+  });
+
+  it("keeps a link being written where it is when the host navigates", async () => {
+    select(block("fp1").firstChild!, 0, block("fp1").firstChild!, 5);
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }));
+    const input = document.querySelector<HTMLInputElement>(".link-pop input")!;
+    expect(document.activeElement).toBe(input);
+    input.value = "https://draft.example";
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    expect(await navigateTo("block/fh2")).toBe(false);
+    expect(document.querySelector<HTMLInputElement>(".link-pop input")).toBe(input);
+    expect(input.value).toBe("https://draft.example");
+    expect(scroll).not.toHaveBeenCalled();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector(".link-pop")).toBeNull());
+  });
+
+  // A block dragged, an image resized or a sweep under way is not moved out from under the pointer.
+  it("refuses to navigate while a press on the page is under way", async () => {
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    block("fp1").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    expect(await navigateTo("block/fh2")).toBe(false);
+    expect(scroll).not.toHaveBeenCalled();
+    window.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
+    expect(await navigateTo("block/fh2")).toBe(true);
+    expect(scroll).toHaveBeenCalledTimes(1);
   });
 });

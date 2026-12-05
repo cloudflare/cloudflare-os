@@ -59,6 +59,7 @@ import {
 } from "./lib/blocks.ts";
 import { DOCX_CONTENT_TYPE, documentToDocx } from "./lib/docx.ts";
 import { expandImageRefs, htmlToMarkdown } from "./lib/markdown.ts";
+import { DocumentStore } from "./lib/storage.ts";
 
 const DEFAULT_TITLE = "Untitled document";
 const MAX_TITLE_LENGTH = 500;
@@ -76,6 +77,8 @@ type BlockDocument = Omit<StoredDocument, "lastModified"> & { lastModified: numb
 export class Gadget extends DurableObject<unknown, unknown> implements GadgetStub {
   mutations: MutationQueue;
   subscribers: SubscriberRegistry<SubscriberCallbacks>;
+  // The document itself, block by block (see lib/storage.ts).
+  store: DocumentStore;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -85,30 +88,32 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     this.mutations = new MutationQueue();
     // No presence: collaborators' edits sync live, but cursors and names are not shared.
     this.subscribers = new SubscriberRegistry();
+    this.store = new DocumentStore(ctx.storage);
     // A document an earlier Docs wrote is brought up to date before anything reads it.
     ctx.blockConcurrencyWhile(() => this.mutations.run(() => this.upgradeStoredLocked()));
   }
 
-  // Quiet and idempotent: what earlier editors stored is rewritten in the current
-  // shape (see upgradeStoredDocument) in one write, which replaces the old record
-  // only once it is complete; a document that needs nothing is not written. A
-  // document from before blocks is converted first (its legacy keys are kept). A
-  // failure leaves the document as it was, for the next start to try again.
+  // Quiet and idempotent: a document from before blocks is converted (its legacy
+  // keys are kept); then the blocks earlier editors stored that the current one
+  // can't show are rebuilt (see upgradeStoredDocument) in one write. A document
+  // that needs nothing is not written -- not even one stored whole
+  // (`document:v2`), which is stored block by block on its first save (see
+  // lib/storage.ts). A failure leaves the document as it was, for the next start
+  // to try again.
   async upgradeStoredLocked(): Promise<void> {
     try {
-      const stored = await this.ctx.storage.get<StoredDocument>("document:v2");
-      const doc = stored ?? await this.migrateLegacyLocked();
+      const doc = await this.store.load() ?? await this.migrateLegacyLocked();
       if (doc.lastModified === null) return;
-      const next = upgradeStoredDocument({ ...doc, lastModified: doc.lastModified });
-      if (!next) return;
-      await this.ctx.storage.put("document:v2", next);
+      const stored = { ...doc, lastModified: doc.lastModified };
+      const next = upgradeStoredDocument(stored);
+      if (next) await this.store.save(stored, next);
     } catch (error) {
       console.error("Docs: could not upgrade the stored document", error);
     }
   }
 
   async loadDocument(): Promise<DocumentSnapshot> {
-    const doc = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const doc = await this.store.load();
     if (doc) return doc;
 
     // Old documents are converted to blocks at startup. If that failed, the
@@ -136,29 +141,28 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   }
 
   async initializeBlocksLocked({ blocks, title, senderId }: DocumentInit): Promise<StoredDocument> {
-    let current = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const previous = await this.store.load();
     const cleanBlocks = sanitizeBlocks(blocks);
     const cleanTitle = cleanDocumentTitle(title);
 
-    if (current) {
+    if (previous) {
       // A newly opened client may win the initialization race by creating the
       // blank revision-1 shell before an agent seeds generated content. Treat
       // only that exact shell as replaceable; later empty documents may be an
       // intentional user edit and are never overwritten by initialization.
-      const isBlankBootstrap = current.revision === 1 &&
-        current.title === DEFAULT_TITLE && current.blocks.length === 0;
+      const isBlankBootstrap = previous.revision === 1 &&
+        previous.title === DEFAULT_TITLE && previous.blocks.length === 0;
       const hasSeedContent = cleanBlocks.length > 0 || cleanTitle !== DEFAULT_TITLE;
-      if (!isBlankBootstrap || !hasSeedContent) return current;
+      if (!isBlankBootstrap || !hasSeedContent) return previous;
     }
 
-    const now = Date.now();
-    current = {
-      revision: current ? current.revision + 1 : 1,
+    const current: StoredDocument = {
+      revision: previous ? previous.revision + 1 : 1,
       title: cleanTitle,
       blocks: cleanBlocks.map((block) => ({ id: block.id, html: block.html, version: 1 })),
-      lastModified: now,
+      lastModified: Date.now(),
     };
-    await this.ctx.storage.put("document:v2", current);
+    await this.store.save(previous, current);
     this.broadcast({
       type: "snapshot",
       senderId,
@@ -175,7 +179,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   }
 
   async setDocumentLocked({ blocks, title, senderId }: DocumentInit): Promise<StoredDocument> {
-    const previous = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const previous = await this.store.load();
     const previousById = new Map((previous?.blocks || []).map((block) => [block.id, block]));
     const cleanBlocks = sanitizeBlocks(blocks);
     const revision = (previous?.revision || 0) + 1;
@@ -189,7 +193,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       }),
       lastModified: Date.now(),
     };
-    await this.ctx.storage.put("document:v2", document);
+    await this.store.save(previous, document);
     this.broadcast({ type: "snapshot", senderId, document });
     return document;
   }
@@ -201,8 +205,9 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   }
 
   async applyOperationLocked(operation: Operation): Promise<ApplyOperationResult> {
-    let doc = await this.ctx.storage.get<StoredDocument>("document:v2");
-    if (!doc) throw new Error("Document must be initialized first.");
+    const prev = await this.store.load();
+    if (!prev) throw new Error("Document must be initialized first.");
+    let doc = prev;
 
     const outcome = applyVersioned<StoredBlock>(doc.blocks, {
       upserts: sanitizeBlocks(operation.upserts || []),
@@ -272,12 +277,12 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     };
     // The sender's save is noted (for the most recent editors), so one whose reply is lost learns
     // on reconnect which blocks it wrote, and at what version (see subscribe).
-    const entries: Record<string, unknown> = { "document:v2": doc };
+    let saves: StoredSave[] | undefined;
     if (typeof operation.senderId === "string" && Number.isSafeInteger(operation.seq)) {
-      const saves = (await this.ctx.storage.get<StoredSave[]>("lastSaves") ?? []).filter((s) => s.senderId !== operation.senderId);
-      entries.lastSaves = [...saves.slice(1 - MAX_LAST_SAVES), { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]) }];
+      const others = (await this.store.loadSaves<StoredSave>()).filter((s) => s.senderId !== operation.senderId);
+      saves = [...others.slice(1 - MAX_LAST_SAVES), { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]) }];
     }
-    await this.ctx.storage.put(entries);
+    await this.store.save(prev, doc, saves);
 
     const event: OperationEvent = {
       type: "operation",
@@ -301,8 +306,8 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   // presence here instead, and gets none.
   async subscribe(callback: SubscriberCallbacks, client: unknown = {}): Promise<SubscribeSnapshot> {
     this.subscribers.add(callback);
-    const [doc, settings, saves] = await Promise.all([this.loadDocument(), this.getSettings(), this.ctx.storage.get<StoredSave[]>("lastSaves")]);
-    const mine = isRecord(client) ? saves?.find((s) => s.senderId === client.clientId) : undefined;
+    const [doc, settings, saves] = await Promise.all([this.loadDocument(), this.getSettings(), this.store.loadSaves<StoredSave>()]);
+    const mine = isRecord(client) ? saves.find((s) => s.senderId === client.clientId) : undefined;
     return { ...doc, settings, lastSave: mine && { seq: mine.seq, versions: mine.versions } };
   }
 
@@ -464,7 +469,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
 
   // `locked`: already inside the mutation queue (editBlocks).
   async loadBlockDocument(locked = false): Promise<BlockDocument> {
-    const doc = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const doc = await this.store.load();
     if (doc) return doc;
     return locked ? this.migrateLegacyLocked() : this.mutations.run(() => this.migrateLegacyLocked());
   }
@@ -473,14 +478,14 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   // here when the block API reaches it before any editor has: one block per
   // top-level element, as the editor's own conversion makes them.
   async migrateLegacyLocked(): Promise<BlockDocument> {
-    const existing = await this.ctx.storage.get<StoredDocument>("document:v2");
+    const existing = await this.store.load();
     if (existing) return existing;
     const legacy = await this.loadDocument();
     const content = stripUnsafe(String((legacy.blocks === null && legacy.legacyContent) || "")).trim();
     const empty: BlockDocument = { revision: 0, title: legacy.title || DEFAULT_TITLE, blocks: [], lastModified: null };
     if (!content) return empty;
     const doc: StoredDocument = { ...empty, revision: 1, blocks: splitTopLevelHtml(content).map((html) => ({ id: newBlockId(), html, version: 1 })), lastModified: Date.now() };
-    await this.ctx.storage.put("document:v2", doc);
+    await this.store.save(null, doc);
     this.broadcast({ type: "snapshot", senderId: "agent", document: doc });
     return doc;
   }
@@ -509,7 +514,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
         order.join("\n") !== doc.blocks.map((b) => b.id).join("\n");
       if (!changed) return { status: "unchanged", revision: doc.revision, ids };
       const next: StoredDocument = { revision: doc.revision + 1, title: doc.title, blocks, lastModified: Date.now() };
-      await this.ctx.storage.put("document:v2", next);
+      await this.store.save(doc, next);
       if (doc.revision === 0) this.broadcast({ type: "snapshot", senderId: "agent", document: next });
       else this.broadcast({ type: "operation", senderId: "agent", revision: next.revision, title: next.title, upserts, deletedIds, order, lastModified: next.lastModified });
       return { status: "applied", revision: next.revision, ids };
@@ -559,8 +564,10 @@ function cleanSettings(value: unknown): DocSettings {
 }
 
 // The blocks of an incoming document or operation, as far as they can be
-// trusted: a non-empty id (at most 100 characters) seen once, and a
-// well-formed base version, with what the editor would scrub on display
+// trusted: a non-empty id (its first 100 UTF-16 units, exactly: a block saved
+// under an id that ends in half an emoji keeps that id, and storage keys and
+// anchors both hold it) seen once, and a well-formed base version, with what
+// the editor would scrub on display
 // removed from the HTML (so the exports, which read stored HTML, never see
 // it), and kept to one top-level block, as the editor holds it (loose text or
 // inline tags wrapped in a <p>): an editor shows only its first element, so

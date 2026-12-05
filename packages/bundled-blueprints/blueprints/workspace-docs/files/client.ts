@@ -34,19 +34,23 @@ import { MARK_TAGS, VOID_TAGS, mergeBlockHtml } from "./lib/merge.ts";
 import { codeFence } from "./lib/markdown.ts";
 import {
   type ElChild,
+  type FocusReporter,
+  type FocusSpot,
+  type GadgetHost,
   DEFAULT_IMAGE_LIMITS,
   altFromFileName,
+  createFocusReporter,
   el,
   imageFilesFrom,
   isImageFile,
   loadImage,
   readFileAsDataURL,
 } from "@gadgets/bundled-blueprints/libraries/ui/client";
+import { RpcTarget } from "capnweb";
+import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, resolveAnchor, type Anchor, type Target } from "./lib/focus.ts";
 
-// The bindings the Workshop's iframe bootstrap defines before this module runs: the RPC stub to
-// this gadget's Durable Object, and Cap'n Web's RpcTarget for the callbacks it is handed.
-declare const gadget: GadgetStub;
-declare const RpcTarget: new () => object;
+// The RPC stub to this gadget's Durable Object, which main() is handed.
+let gadget: GadgetStub;
 
 // The editor hands execCommand `null` where a command takes no value and a boolean for
 // styleWithCSS; the DOM converts both to a string. The lib's signature admits only the string.
@@ -69,7 +73,8 @@ function svg(paths: string, size = 18) {
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const isExport = ["html", "pdf"].includes((globalThis as { gadgetExportFormatId?: string }).gadgetExportFormatId ?? "");
+// Set by main(): the page is rendering an HTML or PDF export, and nothing else.
+let isExport = false;
 const clientId = Math.random().toString(36).slice(2);
 
 // Shortcut labels in each platform's own vocabulary and modifier order.
@@ -89,7 +94,6 @@ function keysEl(keys: string[], className: string) {
   });
   return box;
 }
-document.documentElement.classList.toggle("mac", isMac);
 
 const ICONS: Record<string, string> = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H12"/>',
@@ -680,7 +684,6 @@ html.document-export .editor img, html.document-export .editor pre, html.documen
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 `;
-document.head.appendChild(el("style", { text: CSS }));
 
 /* ═════════════════════════════ 3. Layout ═════════════════════════════════ */
 
@@ -706,10 +709,6 @@ const imageBadge = el("div", { class: "img-badge" });
 const imageHandle = el("div", { class: "img-handle", title: "Drag to resize" });
 const imageControls = el("div", { class: "image-controls" }, [imageBadge, imageHandle]);
 const imageInput = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", multiple: true, style: { display: "none" } });
-document.body.append(canvas, outline, imageControls, imageInput);
-
-try { document.execCommand("styleWithCSS", false, false); } catch {}
-try { document.execCommand("defaultParagraphSeparator", false, "p"); } catch {}
 
 /* ══════════════════════ 4. Selection & structure ════════════════════════ */
 
@@ -2366,10 +2365,13 @@ function selectImage(img: HTMLElement) {
     selectedImage?.classList.remove("image-selected");
     selectedImage = img;
     img.classList.add("image-selected");
+    navigated = null;
+    focusReporter?.schedule();
   }
   positionImageControls();
 }
 function hideImageControls() {
+  if (selectedImage) focusReporter?.schedule();
   selectedImage?.classList.remove("image-selected");
   selectedImage = null;
   imageControls.style.display = "none";
@@ -3147,7 +3149,7 @@ editor.addEventListener("focus", () => {
 // duplicate and delete whole; lists split and re-join around them, so every
 // unit keeps its own type wherever it lands (a to-do stays a to-do).
 
-document.head.appendChild(el("style", { text: `
+const BLOCK_CSS = `
 .bh { position: absolute; left: 0; top: 0; z-index: 5; display: flex; align-items: center; gap: 1px; opacity: 0; pointer-events: none; transition: opacity .14s var(--ease); }
 .bh.show { opacity: 1; pointer-events: auto; }
 .bh.compact .bh-plus { display: none; }
@@ -3197,7 +3199,7 @@ body.blk-dragging, body.blk-sweeping { -webkit-user-select: none; user-select: n
 .bt.on { background: var(--accent-soft); color: var(--accent); }
 .mi.danger:hover, .mi.danger:hover .mi-icon { color: var(--bad); }
 @media print { .bh, .blk-box, .blk-drop, .blk-ghost { display: none !important; } }
-` }));
+`;
 
 const plusBtn = el("button", { type: "button", class: "bh-btn bh-plus", tabindex: "-1", html: svg(ICONS.plus, 16) });
 const gripBtn = el("button", { type: "button", class: "bh-btn bh-grip", tabindex: "-1", html: svg(ICONS.grip, 16) });
@@ -3207,7 +3209,6 @@ const hintBox = el("div", { class: "blk-box hint", "aria-hidden": "true" });
 const dropLine = el("div", { class: "blk-drop", "aria-hidden": "true" });
 // Keyboard focus lives here while blocks are selected (the text caret is gone).
 const sink = el("div", { class: "blk-sink", tabindex: "-1", role: "region", "aria-label": "Selected blocks" }, "\u00a0");
-if (!isExport) page.append(selBox, hintBox, handles, dropLine, sink);
 attachTip(plusBtn, isMac ? "Add below · ⌥-click to add above" : "Add below · Alt-click to add above");
 attachTip(gripBtn, "Drag to move · Click for options");
 for (const b of [plusBtn, gripBtn]) b.addEventListener("mousedown", (e) => e.preventDefault());
@@ -3781,6 +3782,7 @@ function paintBlockSel() { placeBox(selBox, selectedUnits()); }
 function selectBlocks(anchor: Element | null | undefined, focus = anchor) {
   if (!anchor?.isConnected || !focus?.isConnected) return clearBlockSel();
   blockSel = { anchor, focus };
+  navigated = null;
   hintBox.classList.remove("show");
   if (document.activeElement !== sink) sink.focus({ preventScroll: true });
   const sel = window.getSelection()!;
@@ -3789,6 +3791,7 @@ function selectBlocks(anchor: Element | null | undefined, focus = anchor) {
   sink.setAttribute("aria-label", n === 1 ? "1 block selected" : `${n} blocks selected`);
   paintBlockSel();
   scheduleUi();
+  focusReporter?.schedule();
 }
 function clearBlockSel({ blur = false }: { blur?: boolean } = {}) {
   if (!blockSel) return;
@@ -3796,6 +3799,7 @@ function clearBlockSel({ blur = false }: { blur?: boolean } = {}) {
   selBox.classList.remove("show");
   if (blur && document.activeElement === sink) { sink.blur(); window.getSelection()?.removeAllRanges(); }
   scheduleUi();
+  focusReporter?.schedule();
 }
 editor.addEventListener("focus", () => { if (blockSel) clearBlockSel(); });
 document.addEventListener("mousedown", (e) => {
@@ -4359,7 +4363,7 @@ function endSweep() {
 // (focus ring, row/column pills, add bars, resize line) lives outside the
 // editor, so none of it can reach saved HTML.
 
-document.head.appendChild(el("style", { text: `
+const TABLE_CSS = `
 :root { --table-head: rgba(24,24,32,.034); }
 @media screen and (prefers-color-scheme: dark) { :root:not(.document-export) { --table-head: rgba(255,255,255,.045); } }
 .editor table {
@@ -4423,7 +4427,7 @@ html.document-export .editor tr { break-inside: avoid; }
      on later pages when a table splits. */
   .editor > table > thead { display: table-row-group; }
 }
-` }));
+`;
 
 // ── Model helpers ────────────────────────────────────────────────────────
 // The cell holding `node`, if it belongs to a top-level table.
@@ -4865,7 +4869,6 @@ const tblAddRow = el("button", { type: "button", class: "tbl-ui tbl-add tbl-add-
 const tblAddCol = el("button", { type: "button", class: "tbl-ui tbl-add tbl-add-col", html: svg(ICONS.plus, 13) });
 const tblResize = el("div", { class: "tbl-ui tbl-resize", "aria-hidden": "true" });
 const tblButtons = [tblColBtn, tblRowBtn, tblAddRow, tblAddCol];
-if (!isExport) page.append(tblTint, tblFocus, ...tblButtons, tblResize);
 attachTip(tblColBtn, "Column");
 attachTip(tblRowBtn, "Row");
 attachTip(tblAddRow, "Add row");
@@ -5181,7 +5184,7 @@ function rebuildOutline() {
   outline.replaceChildren(...outlineHeadings.map((h) => {
     const item = el("div", { class: "ol-item", "data-level": h.tagName[1], title: h.textContent.trim() }, [el("span", { class: "ol-label" }, h.textContent.trim()), el("span", { class: "ol-dash" })]);
     item.addEventListener("mousedown", (e) => e.preventDefault());
-    item.addEventListener("click", () => h.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "start" }));
+    item.addEventListener("click", () => navigate({ block: blockId(h)! }, true));
     return item;
   }));
   outline.classList.remove("hidden");
@@ -5238,6 +5241,7 @@ function changed({ typing = false }: { typing?: boolean } = {}) {
   scheduleTabTitle();
   scheduleOutline();
   scheduleSave();
+  focusReporter?.schedule();
 }
 
 document.addEventListener("selectionchange", () => {
@@ -5245,6 +5249,7 @@ document.addEventListener("selectionchange", () => {
   const range = getRange();
   if (!range) return;
   lastRange = range.cloneRange();
+  focusReporter?.schedule();
   if (slash) updateSlash();
   scheduleUi();
   if (pendingByBlock.size && settlePendingBlocks()) scheduleSave(20);
@@ -5254,12 +5259,119 @@ canvas.addEventListener("scroll", () => {
   if (selectedImage) positionImageControls();
   requestAnimationFrame(updateOutlineActive);
   hideTip();
+  // The user's own scroll leaves a spot navigated to, and a caret whose block it takes out of view.
+  if (!navScrolling) {
+    navigated = null;
+    const block = caretFocus && lastRange ? topBlockOf(lastRange.startContainer) : null;
+    const r = block?.getBoundingClientRect(), view = canvas.getBoundingClientRect();
+    if (r && (r.bottom < view.top || r.top > view.bottom)) caretFocus = false;
+  }
+  focusReporter?.schedule(250);
 }, { passive: true });
+canvas.addEventListener("scrollend", () => { navScrolling = false; });
+// The user's own scrolling is theirs at once, even mid-way through a navigation's scroll or after
+// one that had nothing to scroll.
+const userScrolls = () => { navScrolling = false; };
+canvas.addEventListener("wheel", userScrolls, { passive: true });
+canvas.addEventListener("touchstart", userScrolls, { passive: true });
+document.addEventListener("keydown", (e) => { if (/^(Page(Up|Down)|Arrow(Up|Down)|Home|End| )$/.test(e.key)) userScrolls(); });
+// A press on the canvas's scrollbar, beyond its client area.
+canvas.addEventListener("mousedown", (e) => { if (e.target === canvas && e.clientX >= canvas.getBoundingClientRect().left + canvas.clientWidth) userScrolls(); });
+// A press on the page -- a block drag, an image resize, a margin sweep, a click held down -- until
+// its release (which, outside the frame, never comes: the frame's blur stands in for it).
+let pressing = false;
+const released = () => { pressing = false; };
+for (const type of ["pointerdown", "mousedown"]) canvas.addEventListener(type, () => { pressing = true; }, true);
+for (const type of ["pointerup", "pointercancel", "mouseup"]) window.addEventListener(type, released, true);
+// Not captured: an element's blur (no bubbling) is not the frame's.
+window.addEventListener("blur", released);
 window.addEventListener("resize", () => {
   if (selectedImage) positionImageControls();
   scheduleOutline();
   scheduleUi();
 });
+
+// ── Focus ────────────────────────────────────────────────────────────────
+// What the Workshop's focus chip shows, and an agent is told "this" means: a spot navigated to,
+// the picked image, the selected blocks, the caret or selection while the user works there, or
+// else the heading being read (lib/focus.ts has the anchors and the wording). Leaving the frame --
+// to type about it in the chat -- changes none of it.
+const FOCUS_CSS = `
+.focus-flash { border-radius: 7px; background: color-mix(in srgb, var(--accent) 16%, transparent); animation: focus-flash 1.6s var(--ease) both; }
+@keyframes focus-flash { from { opacity: 0; } 15%, 55% { opacity: 1; } to { opacity: 0; } }
+`;
+let focusReporter: FocusReporter | null = null;
+// The caret is what the user works on: from a click, a key or an input in the editor until they
+// scroll its block out of view.
+let caretFocus = false;
+// The spot navigated to, until the user acts elsewhere; while its scroll runs, scrolling isn't theirs.
+let navigated: Anchor | null = null, navScrolling = false, navScrollTimer: number | null = null;
+
+function focusSpot(): FocusSpot | null | false {
+  if (!connectedOnce || isExport) return false;
+  const target = navigated && resolveAnchor(editor, navigated);
+  if (target) return describeTarget(target);
+  if (selectedImage && editor.contains(selectedImage)) return describeImage(editor, selectedImage);
+  const units = selectedUnits();
+  if (units.length) return describeUnits(editor, units, unitsPlain(units));
+  const range = caretFocus ? getRange() ?? (lastRange && topBlockOf(lastRange.startContainer) ? lastRange : null) : null;
+  if (range) return describeRange(editor, range);
+  const atBottom = canvas.scrollHeight > canvas.clientHeight && canvas.scrollTop + canvas.clientHeight >= canvas.scrollHeight - 2;
+  return headingInView(editor, bar.getBoundingClientRect().bottom + 40, atBottom);
+}
+function noteCaretFocus() {
+  caretFocus = true;
+  navigated = null;
+  focusReporter?.schedule();
+}
+// Dictation, an IME and the browser's replacements edit without a key in the editor.
+for (const type of ["mousedown", "keydown", "beforeinput", "input", "compositionstart"]) editor.addEventListener(type, noteCaretFocus, true);
+
+// Shows the spot `anchor` names -- scrolled to, briefly tinted on the overlay -- and reports it
+// (`force`d: even if it was the last report), without moving the caret or the keyboard focus or
+// touching the document. False when it is gone.
+function navigate(anchor: Anchor, smooth: boolean, force = false): boolean {
+  const target = resolveAnchor(editor, anchor);
+  if (!target) return false;
+  navigated = anchor;
+  caretFocus = false;
+  navScrolling = true;
+  clearTimeout(navScrollTimer);
+  navScrollTimer = setTimeout(() => { navScrolling = false; }, 1500);
+  const node = target.cell ?? target.item ?? target.block;
+  const heading = node === target.block && !target.end && /^H[1-3]$/.test(node.tagName);
+  node.scrollIntoView({ behavior: smooth && !reducedMotion.matches ? "smooth" : "auto", block: heading ? "start" : "center" });
+  flashTarget(target);
+  focusReporter?.report(force);
+  return true;
+}
+let flash: HTMLElement | null = null;
+function flashTarget({ block, end, cell, item }: Target) {
+  flash?.remove();
+  const part = cell ?? item;
+  const rect = () => {
+    if (part) { const r = part.getBoundingClientRect(); return new DOMRect(r.left - 2, r.top - 2, r.width + 4, r.height + 4); }
+    const r = washRect(block);
+    return end ? new DOMRect(r.left, r.top, r.width, end.getBoundingClientRect().bottom + 3 - r.top) : r;
+  };
+  const at = rect(), n = flash = placeOnLayer(el("div", { class: "focus-flash" }), at);
+  agentLayer.appendChild(n);
+  follow({ el: n, node: part ?? block, rect: at, rectFn: rect });
+  n.addEventListener("animationend", () => n.remove());
+}
+// The host's onNavigate. The anchor comes from outside (a pasted link, an old chip), so it only
+// ever chooses what to show. Before the first snapshot it waits for it: the spot is shown before
+// the page next paints. A press under way, a link being written, or any field of a popover, keeps
+// the page as it is.
+// The host forgets its last report as it navigates, so the spot is reported even if unchanged.
+async function goTo(anchor: unknown): Promise<boolean> {
+  const target = typeof anchor === "string" ? parseAnchor(anchor) : null;
+  if (!target) return false;
+  const cold = !connectedOnce;
+  if (cold) await ensureConnected();
+  if (pressing || openPop?.kind === "link-edit" || openPop?.pop.contains(document.activeElement)) return false;
+  return navigate(target, !cold, true);
+}
 
 // ── Live edits (block API) ───────────────────────────────────────────────
 // Changes made through the server's block API (senderId "agent") land with a
@@ -5272,7 +5384,7 @@ window.addEventListener("resize", () => {
 //   • a slim accent "pen" follows the latest change and fades when it stops.
 // Several blocks in one change cascade in document order. Everything is drawn
 // in an overlay outside the editor, so none of it can reach saved content.
-document.head.appendChild(el("style", { text: `
+const LIVE_CSS = `
 .ag-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 1; }
 .ag-layer > * { position: absolute; left: 0; top: 0; pointer-events: none; }
 .ag-mark { border-radius: 3px; background: color-mix(in srgb, var(--accent) 17%, transparent); }
@@ -5288,10 +5400,9 @@ document.head.appendChild(el("style", { text: `
 .ag-pen.show { opacity: .85; transition: opacity .12s var(--ease), transform .28s cubic-bezier(.2,.8,.2,1), height .28s cubic-bezier(.2,.8,.2,1); }
 .ag-pen.jump { transition: opacity .12s var(--ease); }
 @media print { .ag-layer { display: none !important; } }
-` }));
+`;
 const agentLayer = el("div", { class: "ag-layer", "aria-hidden": "true" });
 const agentPen = el("div", { class: "ag-pen" });
-if (!isExport) { agentLayer.appendChild(agentPen); page.appendChild(agentLayer); }
 let penTimer: number | null = null;
 const liveEffectsOn = () => ready && !isExport && document.visibilityState === "visible";
 
@@ -5694,7 +5805,6 @@ function endTrouble() {
 const pauseWrap = el("div", { class: "pause-wrap" });
 const pausePill = el("div", { class: "pause-pill", role: "status", "aria-live": "polite" });
 pauseWrap.appendChild(pausePill);
-if (!isExport) document.body.appendChild(pauseWrap);
 let pausedMode: "trouble" | "reload" | null = null, pausedCaret: SavedSelection | null = null;
 function pauseEditing(mode: "trouble" | "reload") {
   if (isExport || pausedMode === "reload" && mode !== "reload") return;
@@ -6111,6 +6221,7 @@ function afterRemoteChange() {
   scheduleUi();
   scheduleTabTitle();
   scheduleOutline();
+  focusReporter?.schedule();
 }
 // The newest change event applied. After a reconnect the old subscription
 // may still deliver for a while beside the new one: the same event twice, or
@@ -6354,9 +6465,6 @@ editor.addEventListener("focusout", () => {
     syncPlaceholder();
   }, 0);
 });
-// Leaving or hiding the page saves immediately rather than after the debounce.
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && ready && (saver.busy || isDirty())) void saver.flush(); });
-window.addEventListener("pagehide", () => { if (ready && (saver.busy || isDirty())) void saver.flush(); });
 
 // ── Subscription & connection ───────────────────────────────────────────────
 // Events that arrive before the initial (or reconnect) snapshot is applied are
@@ -6396,13 +6504,6 @@ class Subscriber extends RpcTarget implements SubscriberCallbacks {
   presence() {}
 }
 const subscriber = new Subscriber();
-
-if (isExport) {
-  document.documentElement.classList.add("document-export");
-  bar.remove();
-  outline.remove();
-  skeleton.remove();
-}
 
 let connectedOnce = false, connecting: Promise<void> | null = null;
 async function loadFromServer() {
@@ -6508,37 +6609,77 @@ function onWake() {
   if (!ready) wakeConnect();
   else { saver.retryNow(); void checkConnection(); }
 }
-window.addEventListener("online", () => { if (trouble) paintTrouble(); onWake(); });
-window.addEventListener("offline", () => { if (trouble) paintTrouble(); });
-window.addEventListener("pageshow", (e) => { if (e.persisted) onWake(); });
-let hiddenAt = 0;
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
-  // Back after a while (or with saves failing): make sure we're still connected.
-  if (!ready || saver.failing || Date.now() - hiddenAt > 30e3) onWake();
-});
-// Sleep detection: timers stop while the computer sleeps, so a long gap
-// between ticks means it just woke up.
-let lastTick = Date.now();
-if (!isExport) setInterval(() => {
-  const now = Date.now();
-  if (now - lastTick > 20e3 && document.visibilityState === "visible") onWake();
-  lastTick = now;
-}, 5e3);
 
-await ensureConnected();
-if (isExport) editor.removeAttribute("contenteditable");
-// Exports drop trailing empty paragraphs and headings, so blank lines at the
-// end of the document can't push anything onto an extra page. (Exports never
-// save, so hiding them doesn't touch the document.)
-if (isExport) {
-  for (let n: HTMLElement | null = editor.lastElementChild; n; n = n.previousElementSibling as HTMLElement | null) {
-    const blank = /^(P|H1|H2|H3|DIV)$/.test(n.tagName) && !n.textContent.replace(/[\u200B\s\u00a0]/g, "") && !n.querySelector("img, table, hr, input");
-    if (!blank) break;
-    n.style.display = "none";
-  }
+// The page's upkeep, for a live page only: leaving or hiding it saves at once rather than after
+// the debounce, and the moments a connection most likely died check it.
+function watchConnection() {
+  window.addEventListener("pagehide", () => { if (ready && (saver.busy || isDirty())) void saver.flush(); });
+  window.addEventListener("online", () => { if (trouble) paintTrouble(); onWake(); });
+  window.addEventListener("offline", () => { if (trouble) paintTrouble(); });
+  window.addEventListener("pageshow", (e) => { if (e.persisted) onWake(); });
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAt = Date.now();
+      if (ready && (saver.busy || isDirty())) void saver.flush();
+      return;
+    }
+    // Back after a while (or with saves failing): make sure we're still connected.
+    if (!ready || saver.failing || Date.now() - hiddenAt > 30e3) onWake();
+  });
+  // Sleep detection: timers stop while the computer sleeps, so a long gap
+  // between ticks means it just woke up.
+  let lastTick = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    if (now - lastTick > 20e3 && document.visibilityState === "visible") onWake();
+    lastTick = now;
+  }, 5e3);
 }
-// Exports are captured when this script finishes: let web fonts land first so
-// the PDF's text matches the screen (but never wait more than 1.5 s).
-if (isExport && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1500))]);
-refreshToolbar();
+
+function mount() {
+  document.documentElement.classList.toggle("mac", isMac);
+  document.head.append(...[CSS, BLOCK_CSS, TABLE_CSS, LIVE_CSS, FOCUS_CSS].map((text) => el("style", { text })));
+  document.body.append(canvas, outline, imageControls, imageInput);
+  try { document.execCommand("styleWithCSS", false, false); } catch {}
+  try { document.execCommand("defaultParagraphSeparator", false, "p"); } catch {}
+  if (isExport) {
+    document.documentElement.classList.add("document-export");
+    bar.remove();
+    outline.remove();
+    skeleton.remove();
+    return;
+  }
+  agentLayer.appendChild(agentPen);
+  page.append(selBox, hintBox, handles, dropLine, sink, tblTint, tblFocus, ...tblButtons, tblResize, agentLayer);
+  document.body.appendChild(pauseWrap);
+  watchConnection();
+}
+
+export default {
+  async main(gadgetArg: GadgetStub, host?: GadgetHost): Promise<void> {
+    gadget = gadgetArg;
+    isExport = ["html", "pdf"].includes((globalThis as { gadgetExportFormatId?: string }).gadgetExportFormatId ?? "");
+    focusReporter = createFocusReporter(host, focusSpot);
+    mount();
+    // A spot to return to is shown as the first snapshot lands (see goTo), which connects; without
+    // one, the page connects here and reports where the reader starts.
+    await host?.onNavigate(goTo);
+    if (!connectedOnce) await ensureConnected();
+    focusReporter.report();
+    refreshToolbar();
+    if (!isExport) return;
+    editor.removeAttribute("contenteditable");
+    // Exports drop trailing empty paragraphs and headings, so blank lines at the
+    // end of the document can't push anything onto an extra page. (Exports never
+    // save, so hiding them doesn't touch the document.)
+    for (let n: HTMLElement | null = editor.lastElementChild; n; n = n.previousElementSibling as HTMLElement | null) {
+      const blank = /^(P|H1|H2|H3|DIV)$/.test(n.tagName) && !n.textContent.replace(/[\u200B\s\u00a0]/g, "") && !n.querySelector("img, table, hr, input");
+      if (!blank) break;
+      n.style.display = "none";
+    }
+    // Exports are captured when main() settles: let web fonts land first so
+    // the PDF's text matches the screen (but never wait more than 1.5 s).
+    if (document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1500))]);
+  },
+};

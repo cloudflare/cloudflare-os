@@ -35,7 +35,7 @@ export interface BlockDeletion {
   baseVersion: number;
 }
 
-/** The document as stored under `document:v2`: ordered, versioned blocks under a global revision. */
+/** The document as the server stores it (see storage.ts): ordered, versioned blocks under a global revision. */
 export interface StoredDocument {
   revision: number;
   title: string;

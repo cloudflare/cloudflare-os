@@ -1,0 +1,179 @@
+// The anchors and descriptions of lib/focus.ts, over editor markup built here: what the focus chip
+// says, and which spot an anchor leads back to.
+import { describe, expect, it } from "vitest";
+import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, resolveAnchor, textOf } from "../files/lib/focus.ts";
+
+function editorWith(html: string) {
+  const editor = document.createElement("div");
+  editor.innerHTML = html;
+  return editor;
+}
+const at = (editor: Element, id: string) => Array.from(editor.children).find((n) => n.getAttribute("data-block-id") === id) as HTMLElement;
+
+describe("anchors", () => {
+  it("parses each form, 0-based, and nothing else", () => {
+    expect(parseAnchor("block/b_1")).toEqual({ block: "b_1" });
+    expect(parseAnchor("block/t#r2c0")).toEqual({ block: "t", cell: [2, 0] });
+    expect(parseAnchor("block/l#item3")).toEqual({ block: "l", item: 3 });
+    expect(parseAnchor("block/a..b")).toEqual({ block: "a", end: "b" });
+    for (const anchor of ["", "block/", "block/a b", "block/a.b", "block/a#r1", "block/a#rxc1", "block/a#item", "block/a..", "block/a..b..c", "slide/a", " block/a", "block/a\n"]) {
+      expect(parseAnchor(anchor)).toBeNull();
+    }
+  });
+
+  // The server takes any id of up to 100 characters.
+  it("round-trips every id the server accepts, dots, hashes, percents and spaces included", () => {
+    const ids = ["intro.v2", "a..b", "a#b", "50%", "with space", "..", "b_1", "é/ü"];
+    const editor = document.createElement("div");
+    for (const id of ids) editor.append(Object.assign(document.createElement("p"), { textContent: id }));
+    Array.from(editor.children).forEach((n, i) => n.setAttribute("data-block-id", ids[i]!));
+    const blocks = Array.from(editor.children) as HTMLElement[];
+    for (const block of blocks) {
+      const { anchor } = describeTarget({ block })!;
+      expect(anchor).toMatch(/^block\/[^#\s.]+$/);
+      expect(resolveAnchor(editor, parseAnchor(anchor)!)).toEqual({ block });
+    }
+    const run = describeTarget({ block: blocks[0]!, end: blocks[4]! })!.anchor;
+    expect(parseAnchor(run)).toEqual({ block: "intro.v2", end: "with space" });
+    expect(parseAnchor("block/a%23b#item2")).toEqual({ block: "a#b", item: 2 });
+    for (const malformed of ["block/%", "block/%E0%A4%A", "block/a..%ZZ"]) expect(parseAnchor(malformed)).toBeNull();
+  });
+
+  // Text is kept as written: an id costs about its own length of the host's 256 characters.
+  it("keeps a non-ASCII id as it is written", () => {
+    const id = "é".repeat(90);
+    const editor = editorWith(`<p data-block-id="${id}">x</p>`);
+    const { anchor } = describeTarget({ block: at(editor, id) })!;
+    expect(anchor).toBe(`block/${id}`);
+    expect(anchor).toHaveLength(96);
+    expect(resolveAnchor(editor, parseAnchor(anchor)!)).toEqual({ block: at(editor, id) });
+  });
+
+  it("names a run, cell or item too long for the host by its first block", () => {
+    const editor = editorWith(`<p data-block-id="${"a".repeat(100)}">x</p><p data-block-id="${".".repeat(100)}">y</p>`);
+    const [first, last] = Array.from(editor.children) as HTMLElement[];
+    expect(describeTarget({ block: first!, end: last! })).toMatchObject({ anchor: `block/${"a".repeat(100)}`, label: "2 blocks" });
+    expect(describeUnits(editor, [first!, last!], "x\n\ny")).toMatchObject({ anchor: `block/${"a".repeat(100)}` });
+    // 83 "%"s escape to 249 characters: the block's anchor fits, with a cell or item it would not.
+    const long = "%25".repeat(83);
+    const table = editorWith(`<table data-block-id="${"%".repeat(83)}"><tbody><tr><td>a</td></tr></tbody></table><ul data-block-id="${"%".repeat(83)}"><li>b</li></ul>`);
+    const [t, l] = Array.from(table.children) as HTMLElement[];
+    expect(describeTarget({ block: t!, cell: t!.querySelector("td")! })!.anchor).toBe(`block/${long}`);
+    expect(describeTarget({ block: l!, item: l!.querySelector("li")! })!.anchor).toBe(`block/${long}`);
+  });
+
+  // The server cuts an id at 100 characters, which can leave half an emoji; its anchor still leads
+  // back to it, through a link's query string too.
+  it("round-trips an id with a lone surrogate", () => {
+    const editor = editorWith('<h1>Title</h1><p>x</p>');
+    const [heading, broken] = Array.from(editor.children) as HTMLElement[];
+    broken!.setAttribute("data-block-id", "a\uD83D");
+    heading!.setAttribute("data-block-id", "h\uDE00");
+    const { anchor } = describeTarget({ block: broken! })!;
+    expect(anchor).toBe("block/a%uD83D");
+    const carried = new URLSearchParams(new URLSearchParams({ at: anchor }).toString()).get("at")!;
+    expect(resolveAnchor(editor, parseAnchor(carried)!)).toEqual({ block: broken });
+    expect(describeTarget({ block: heading!, end: broken! })).toMatchObject({ anchor: "block/h%uDE00..a%uD83D" });
+    expect(headingInView(editor, 0, true)).toMatchObject({ anchor: "block/h%uDE00" });
+  });
+
+  it("resolves to a block, cell, item or run on the page, falling back to the block", () => {
+    const editor = editorWith('<p data-block-id="p">x</p><table data-block-id="t"><tbody><tr><td>a</td><td>b</td></tr></tbody></table><ul data-block-id="l"><li>one</li><ul><li>nested</li></ul><li>two</li></ul>');
+    const [p, t, l] = Array.from(editor.children) as HTMLElement[];
+    expect(resolveAnchor(editor, { block: "t", cell: [0, 1] })).toEqual({ block: t, cell: t!.querySelectorAll("td")[1] });
+    expect(resolveAnchor(editor, { block: "t", cell: [5, 0] })).toEqual({ block: t });
+    // Counted as setChecked counts them: top-level items only.
+    expect(resolveAnchor(editor, { block: "l", item: 1 })).toEqual({ block: l, item: l!.lastElementChild });
+    expect(resolveAnchor(editor, { block: "p", item: 0 })).toEqual({ block: p });
+    expect(resolveAnchor(editor, { block: "l", end: "p" })).toEqual({ block: p, end: l });
+    expect(resolveAnchor(editor, { block: "p", end: "gone" })).toBeNull();
+    expect(resolveAnchor(editor, { block: "gone" })).toBeNull();
+    // A nested element with the id is not a block.
+    l!.firstElementChild!.setAttribute("data-block-id", "inner");
+    expect(resolveAnchor(editor, { block: "inner" })).toBeNull();
+  });
+});
+
+describe("descriptions", () => {
+  const editor = editorWith([
+    '<p data-block-id="intro">Intro\u200B text</p>',
+    '<h2 data-block-id="h">Plan<br>ahead</h2>',
+    '<pre data-block-id="c">a = 1\nb = 2</pre>',
+    '<ol data-block-id="n"><li></li><li>Second</li></ol>',
+    '<ul class="checklist" data-block-id="todo"><li></li></ul>',
+    '<hr data-block-id="hr">',
+    '<p data-block-id="img"><img src="data:image/png;base64,AAAA" alt="Revenue\u200B chart" width="240"></p>',
+  ].join(""));
+
+  it("names a block by its text under the heading before it, or by its kind", () => {
+    expect(describeTarget({ block: at(editor, "intro") })).toEqual({ anchor: "block/intro", label: "“Intro text”", context: "Intro text" });
+    expect(describeTarget({ block: at(editor, "h") })).toEqual({ anchor: "block/h", label: "Plan ahead", context: "Plan\nahead" });
+    expect(describeTarget({ block: at(editor, "c") })).toEqual({ anchor: "block/c", label: "Plan ahead › “a = 1 b = 2”", context: "a = 1\nb = 2" });
+    expect(describeTarget({ block: at(editor, "hr") })).toMatchObject({ anchor: "block/hr", label: "Plan ahead › Divider" });
+    expect(describeTarget({ block: at(editor, "img") })).toMatchObject({ label: "Plan ahead › Image" });
+  });
+
+  it("numbers an empty list item from one", () => {
+    expect(describeTarget({ block: at(editor, "n"), item: at(editor, "n").firstElementChild as HTMLLIElement })).toEqual({ anchor: "block/n#item0", label: "Plan ahead › List item 1", context: "" });
+    expect(describeTarget({ block: at(editor, "todo"), item: at(editor, "todo").firstElementChild as HTMLLIElement })).toEqual({ anchor: "block/todo#item0", label: "Plan ahead › To-do 1", context: "[ ] " });
+  });
+
+  it("describes an image by its alt text and width, never its data", () => {
+    expect(describeImage(editor, at(editor, "img").querySelector("img")!)).toEqual({ anchor: "block/img", label: "Plan ahead › Image: “Revenue chart”", context: "Image: Revenue chart (240px wide)" });
+  });
+
+  it("describes a run of selected blocks, or items of one list", () => {
+    const list = editorWith('<h1 data-block-id="t">Title</h1><ul data-block-id="l"><li>a</li><li>b</li></ul><p data-block-id="p">c</p>');
+    const [, l, p] = Array.from(list.children);
+    expect(describeUnits(list, [l!.children[0]!, l!.children[1]!], "- a\n- b")).toEqual({ anchor: "block/l", label: "Title › 2 items", context: "- a\n- b" });
+    expect(describeUnits(list, [l!.children[1]!], "- b")).toEqual({ anchor: "block/l#item1", label: "Title › “b”", context: "- b" });
+    expect(describeUnits(list, [l!.children[1]!, p!], "- b\n\nc")).toEqual({ anchor: "block/l..p", label: "Title › 2 blocks", context: "- b\n\nc" });
+  });
+
+  it("describes a selection with its line breaks, and a caret at the editor's own level", () => {
+    const range = document.createRange();
+    range.setStart(at(editor, "intro").firstChild!, 7);
+    range.setEnd(at(editor, "h").lastChild!, 2);
+    expect(describeRange(editor, range)).toEqual({ anchor: "block/intro..h", label: "“text Plan ah”", context: "text\nPlan\nah" });
+    range.setStart(editor, 2);
+    range.collapse(true);
+    expect(describeRange(editor, range)).toMatchObject({ anchor: "block/c" });
+  });
+
+  it("names the cell or item a selection is in, and the table or list one across several is in", () => {
+    const doc = editorWith('<h2 data-block-id="h">Plan</h2><table data-block-id="t"><tbody><tr><td>Ada</td><td>Eng</td></tr></tbody></table><ul data-block-id="l"><li>milk</li><li>eggs</li></ul>');
+    const [, t, l] = Array.from(doc.children) as HTMLElement[];
+    const [ada, eng] = Array.from(t!.querySelectorAll("td"), (td) => td.firstChild!);
+    const [milk, eggs] = Array.from(l!.querySelectorAll("li"), (li) => li.firstChild!);
+    const range = document.createRange();
+    const select = (from: Node, start: number, to: Node, end: number) => {
+      range.setStart(from, start);
+      range.setEnd(to, end);
+      return describeRange(doc, range);
+    };
+    expect(select(eng!, 0, eng!, 2)).toEqual({ anchor: "block/t#r0c1", label: "Plan › Table › row 1, column 2", context: "En" });
+    expect(select(eggs!, 1, eggs!, 3)).toEqual({ anchor: "block/l#item1", label: "Plan › “gg”", context: "gg" });
+    expect(select(ada!, 1, eng!, 2)).toEqual({ anchor: "block/t", label: "Plan › “da En”", context: "da\tEn" });
+    expect(select(milk!, 2, eggs!, 2)).toEqual({ anchor: "block/l", label: "Plan › “lk eg”", context: "lk\neg" });
+  });
+
+  it("reads table cells a tab apart and rows a line apart", () => {
+    const table = editorWith("<table><tbody><tr><td>a</td><td>b<br>c</td></tr><tr><td>d</td><td></td></tr></tbody></table>");
+    expect(textOf(table)).toBe("a\tb\nc\nd\t");
+  });
+});
+
+describe("the heading being read", () => {
+  const editor = editorWith('<p data-block-id="p">top</p><h1 data-block-id="a">A</h1><h2>no id</h2><h2 data-block-id="e"> </h2><h3 data-block-id="b">B</h3>');
+  const place = (id: string, top: number) => { at(editor, id).getBoundingClientRect = () => new DOMRect(0, top, 100, 20); };
+
+  it("is the last heading at or above the reading line, or none above the first", () => {
+    place("a", 10);
+    place("b", 300);
+    expect(headingInView(editor, 40, false)).toEqual({ anchor: "block/a", label: "A" });
+    expect(headingInView(editor, 400, false)).toEqual({ anchor: "block/b", label: "B" });
+    expect(headingInView(editor, 40, true)).toEqual({ anchor: "block/b", label: "B" });
+    place("a", 60);
+    expect(headingInView(editor, 40, false)).toBeNull();
+  });
+});
