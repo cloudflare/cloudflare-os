@@ -42,7 +42,12 @@ export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
 
     const newlyRecovered = snapshot.accounts.find((a) => a.credentialsValid && prev.expiredIds.has(a.id))
     if (newlyRecovered) {
-      setNotice({ kind: 'reconnected', account: newlyRecovered })
+      // Don't clobber an active expired notice for a different account.
+      setNotice((cur) =>
+        cur?.kind === 'expired' && cur.account.id !== newlyRecovered.id && nextIds.has(cur.account.id)
+          ? cur
+          : { kind: 'reconnected', account: newlyRecovered },
+      )
       return
     }
 

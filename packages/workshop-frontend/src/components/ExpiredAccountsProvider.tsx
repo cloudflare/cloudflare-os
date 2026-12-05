@@ -173,7 +173,7 @@ export function ExpiredGatekeepersButton() {
   if (expiredAccounts.length === 0) return null
 
   return (
-    <Tooltip content={<ExpiredGatekeepersTooltip accounts={expiredAccounts} />}>
+    <Tooltip content={<ExpiredGatekeepersTooltip accounts={expiredAccounts} />} asChild>
       <Link
         to="/gatekeepers"
         aria-label={expiredGatekeepersLabel(expiredAccounts)}
