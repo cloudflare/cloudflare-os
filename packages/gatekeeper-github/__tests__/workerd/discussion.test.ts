@@ -43,6 +43,8 @@ class FakeGitHub {
   currentRepo = REPO;
   /** Optional custom GraphQL response handler for edge-case tests. */
   graphqlOverride?: (variables: Record<string, unknown>) => unknown | Promise<unknown>;
+  /** Optional custom response for the viewer lookup (`GET /user`). */
+  userOverride?: () => Response;
   /** Optional custom response handler for repository-root metadata requests. */
   repoRootOverride?: (request: Request) => Response | Promise<Response>;
   /** Number of `since`-parameterized `/pulls/7/comments` requests served. */
@@ -113,7 +115,7 @@ class FakeGitHub {
         description: null, visibility: "public", private: false, default_branch: "main",
       });
     }
-    if (path === "/user") return Response.json(user("ada"));
+    if (path === "/user") return this.userOverride?.() ?? Response.json(user("ada"));
     if (path === `/pulls/${PULL}` || path === `/issues/${PULL}`) {
       const repository = { owner: { login: OWNER }, name: REPO, full_name: `${OWNER}/${REPO}` };
       return Response.json({
@@ -754,7 +756,7 @@ describe("readDiffThreads", () => {
     expect(github.graphqlRequests).toBe(7);
 
     // HTTP 403 with structured GraphQL secondary rate-limit error (no Retry-After, nonzero remaining)
-    // degrades and triggers the 60s default cooldown.
+    // degrades; as the second limit in a row with no deadline, it waits 120s.
     const t6 = t5 + 60_000;
     vi.setSystemTime(t6);
     github.graphqlOverride = () => new Response(JSON.stringify({
@@ -777,8 +779,8 @@ describe("readDiffThreads", () => {
     ]);
     expect(github.graphqlRequests).toBe(8);
 
-    // Recovers once the 60s default cooldown elapses.
-    vi.setSystemTime(t6 + 60_000);
+    // Recovers once the doubled cooldown elapses.
+    vi.setSystemTime(t6 + 120_000);
     github.graphqlOverride = undefined;
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", true, false],
@@ -862,6 +864,54 @@ describe("readDiffThreads", () => {
     vi.setSystemTime(start + STALE);
     expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
     expect(github.graphqlRequests).toBe(3);
+  });
+
+  it("returns REST threads under a shared secondary limit without looking up an unneeded viewer", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    // GitHub shares secondary limits between GraphQL and REST, so the viewer lookup is limited too.
+    github.graphqlOverride = github.userOverride = () => new Response(
+      JSON.stringify({ message: "You have exceeded a secondary rate limit." }),
+      { status: 403, headers: { "content-type": "application/json" } },
+    );
+    const gk = await gatekeeper();
+
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+  });
+
+  it("doubles the cooldown for consecutive limits without a deadline, and resets it once GitHub answers", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.setThreadResolved(501, true);
+    const limited = { data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] };
+    github.graphqlOverride = () => limited;
+    const gk = await gatekeeper();
+    const read = async (at: number) => {
+      vi.setSystemTime(start + at);
+      return (await gk.threads()).map(t => [t.id, t.isResolved]);
+    };
+
+    expect(await read(0)).toEqual([["501", undefined]]);
+    expect(await read(60_000)).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(2);
+    // The second limit in a row waits two minutes.
+    expect(await read(60_000 + 119_000)).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(2);
+
+    github.graphqlOverride = undefined;
+    expect(await read(60_000 + 120_000)).toEqual([["501", true]]);
+    expect(github.graphqlRequests).toBe(3);
+
+    // GitHub answered, so the next limit starts the backoff over at a minute.
+    github.graphqlOverride = () => limited;
+    expect(await read(180_000 + STALE)).toEqual([["501", undefined]]);
+    github.graphqlOverride = undefined;
+    expect(await read(180_000 + STALE + 60_000)).toEqual([["501", true]]);
+    expect(github.graphqlRequests).toBe(5);
   });
 
   it("preserves valid GraphQL thread states on the last quota-consuming page without paging further", async () => {

@@ -293,10 +293,11 @@ type StoredProvisionalResource = {
 };
 
 /**
- * GraphQL review-thread cooldown deadlines (epoch ms), keyed by the credential connection GitHub
- * limited: a reconnect may sign in as another GitHub user, whose quota is its own.
+ * GraphQL review-thread cooldowns, keyed by the credential connection GitHub limited (a reconnect
+ * may sign in as another GitHub user, whose quota is its own): when to retry (epoch ms), and how
+ * many limits in a row gave no deadline, which sets the backoff.
  */
-type StoredGraphqlCooldowns = Record<string, number>;
+type StoredGraphqlCooldowns = Record<string, { retryAt: number; strikes: number }>;
 
 type StoredActionState = "staged" | "pending" | "approved" | "rejected";
 
@@ -1266,29 +1267,35 @@ function isThreadSetCovered(
 
 const GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY = "graphql:review-threads:retry-after";
 const GRAPHQL_RATE_LIMIT_DEFAULT_MS = 60_000;
+const GRAPHQL_RATE_LIMIT_BACKOFF_MAX_MS = 60 * 60_000;
 const GRAPHQL_RATE_LIMIT_MIN_MS = 1_000;
 const GRAPHQL_RATE_LIMIT_MAX_MS = 24 * 60 * 60_000;
 
-function nextGraphqlRetryAt(retryAfterAt: number | undefined, now: number): number {
+/**
+ * When to retry after the `strikes`th consecutive limit: GitHub's deadline when it gave one, else
+ * a minute doubling with each limit, capped at an hour, as GitHub asks of repeated secondary limits.
+ */
+function nextGraphqlRetryAt(retryAfterAt: number | undefined, strikes: number, now: number): number {
   if (retryAfterAt === undefined || !Number.isFinite(retryAfterAt)) {
-    return now + GRAPHQL_RATE_LIMIT_DEFAULT_MS;
+    return now + Math.min(GRAPHQL_RATE_LIMIT_DEFAULT_MS * 2 ** (strikes - 1), GRAPHQL_RATE_LIMIT_BACKOFF_MAX_MS);
   }
   return Math.min(Math.max(retryAfterAt, now + GRAPHQL_RATE_LIMIT_MIN_MS), now + GRAPHQL_RATE_LIMIT_MAX_MS);
 }
 
 /**
  * True for transient GraphQL availability failures (confirmed rate limits, timeouts, 5xx,
- * transport/body-read errors from GitHub, or GraphQL no-data errors other than
- * NOT_FOUND/FORBIDDEN). Auth, permission, and pinned-repo identity failures return false so
- * callers still see them.
+ * transport/body-read errors from GitHub, GraphQL no-data errors other than NOT_FOUND/FORBIDDEN,
+ * or the account briefly out of reach). Auth, permission, and pinned-repo identity failures return
+ * false so callers still see them.
  */
 function isGraphqlAvailabilityError(error: unknown): boolean {
   if (isConnectionExpired(error)) return false;
   if (error instanceof GitHubApiError) {
     return error.rateLimit === "confirmed" || error.status === 408 || error.status >= 500;
   }
-  return error instanceof GitHubTransportError;
+  return error instanceof GitHubTransportError || isTransientDurableObjectError(error);
 }
+
 /** Keeps raw upstream GitHub error text out of uncaught exceptions thrown to gadgets/reports. */
 function sanitizePullThreadError(error: unknown): unknown {
   if (isConnectionExpired(error)) return error;
@@ -4126,7 +4133,8 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     }
 
     const threads = new Map<string, GitHubDiffThread>(base.map(thread => [thread.id, structuredClone(thread)]));
-    const viewer = await this.#getViewerActor();
+    // Only a pending review or reply needs the viewer: an unneeded lookup could fail a REST read.
+    let viewer: GitHubActor | undefined;
     for (const action of this.#pendingActionsForEntity("pull", logicalId)) {
       if (action.type !== "postReview" && action.type !== "replyToDiffComment") continue;
       const { owner, name: repo } = await this.#getRepoMetadata();
@@ -4140,7 +4148,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
             comments: [{
               id: comment.provisionalCommentId,
               reviewId: action.provisionalReviewId,
-              author: viewer,
+              author: viewer ??= await this.#getViewerActor(),
               bodyMarkdown: this.#rewriteKnownReferences(comment.bodyMarkdown, false),
               createdAt: new Date(action.submittedAt),
               url: `${pullUrl(owner, repo, logicalId)}#discussion-${comment.provisionalCommentId}`,
@@ -4154,7 +4162,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         if (thread) {
           thread.comments.push({
             id: action.provisionalCommentId,
-            author: viewer,
+            author: viewer ??= await this.#getViewerActor(),
             bodyMarkdown: this.#rewriteKnownReferences(action.bodyMarkdown, false),
             createdAt: new Date(action.submittedAt),
             url: `${pullUrl(owner, repo, logicalId)}#discussion-${action.provisionalCommentId}`,
@@ -4216,18 +4224,30 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   }
 
   #isGraphqlCooledDown(connectionGeneration: string, now = Date.now()): boolean {
-    const stored = this.ctx.storage.kv.get<StoredGraphqlCooldowns | number>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
-    // A bare number is a deadline from before cooldowns were per connection, whose it was unknown.
-    return typeof stored === "object" && (stored[connectionGeneration] ?? 0) > now;
+    const cooldowns = this.ctx.storage.kv.get<StoredGraphqlCooldowns>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
+    return (cooldowns?.[connectionGeneration]?.retryAt ?? 0) > now;
   }
 
   #recordGraphqlRateLimit(retryAfterAt: number | undefined, connectionGeneration: string, now = Date.now()): void {
-    const stored = this.ctx.storage.kv.get<StoredGraphqlCooldowns | number>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
-    const cooldowns: StoredGraphqlCooldowns = typeof stored === "object"
-      ? Object.fromEntries(Object.entries(stored).filter(([, deadline]) => deadline > now))
-      : {};
-    cooldowns[connectionGeneration] = Math.max(
-      cooldowns[connectionGeneration] ?? 0, nextGraphqlRetryAt(retryAfterAt, now));
+    // A streak an hour past its deadline has ended; keep the rest to count consecutive limits.
+    const cooldowns: StoredGraphqlCooldowns = Object.fromEntries(
+      Object.entries(this.ctx.storage.kv.get<StoredGraphqlCooldowns>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY) ?? {})
+        .filter(([, cooldown]) => now - cooldown.retryAt < GRAPHQL_RATE_LIMIT_BACKOFF_MAX_MS));
+    const previous = cooldowns[connectionGeneration];
+    // Only a limit after the last cooldown lapsed is a failed retry; replies to requests already in
+    // flight when it began join it without lengthening the backoff.
+    const lapsed = previous === undefined || previous.retryAt <= now;
+    const strikes = Number.isFinite(retryAfterAt) ? 0 : Math.max(1, (previous?.strikes ?? 0) + (lapsed ? 1 : 0));
+    const retryAt = Math.max(previous?.retryAt ?? 0, nextGraphqlRetryAt(retryAfterAt, strikes, now));
+    cooldowns[connectionGeneration] = { retryAt, strikes };
+    this.ctx.storage.kv.put(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY, cooldowns);
+  }
+
+  /** GitHub answered: a lapsed cooldown's streak is over. A live one stays, set by another scan. */
+  #endGraphqlStreak(connectionGeneration: string, now = Date.now()): void {
+    const cooldowns = this.ctx.storage.kv.get<StoredGraphqlCooldowns>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
+    if (cooldowns?.[connectionGeneration] === undefined || cooldowns[connectionGeneration].retryAt > now) return;
+    delete cooldowns[connectionGeneration];
     this.ctx.storage.kv.put(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY, cooldowns);
   }
 
@@ -4376,8 +4396,12 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
             });
           }
         }
-        if (!rateLimitedPage && result.headers?.get("x-ratelimit-remaining")?.trim() === "0") {
-          this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers), connectionGeneration);
+        if (!rateLimitedPage) {
+          if (result.headers?.get("x-ratelimit-remaining")?.trim() === "0") {
+            this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers), connectionGeneration);
+          } else {
+            this.#endGraphqlStreak(connectionGeneration);
+          }
         }
         const reviewThreads = result.data.repository?.pullRequest?.reviewThreads ?? null;
         if (reviewThreads === null) {
