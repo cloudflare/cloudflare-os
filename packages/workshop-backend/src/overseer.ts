@@ -48,8 +48,8 @@ import {
 } from "./workspace-listing.js";
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import {
-  GitCacheImpl, WorkspaceGitCache, assertNoNul, commitIdentityForAuthor, isTreePath,
-  type WholeTextReadOptions,
+  GitCacheImpl, WorkspaceGitCache, assertNoNul, assertWholeTextFits, commitIdentityForAuthor,
+  isTreePath, type WholeTextReadOptions,
 } from "./git-cache";
 import {
   blobByteStream, bytesStream, textByteStream, utf8ByteLength, type BlobReader,
@@ -3639,16 +3639,19 @@ class OverseerImpl implements AgentHooks {
   }
 
   // `content` with `only`'s pinned base file read as text when `change` edits it (see
-  // #pinBaseFiles).
+  // #pinBaseFiles), refused, as an edit is, when it is too large to hold as whole text.
   #withEditedBaseText(content: CodeContent, change: CodeChange, only: ContentPath | undefined)
       : CodeContent {
     if (only === undefined) return content;
     let files = content.get(only.gadgetId);
     let file = files?.get(only.path);
-    let commit = file === undefined ? undefined : pinnedBaseCommit(file);
+    if (file === undefined || typeof file === "string") return content;
+    let commit = pinnedBaseCommit(file);
     if (commit === undefined || !change[only.gadgetId]?.some(([, edit]) => "edit" in edit)) {
       return content;
     }
+    let blob = this.gitCache.openLocalBlob(file.oid);
+    if (blob !== undefined) assertWholeTextFits(blob, only.path);
     let text = this.gitCache.readLocalFileAtCommitIfExists(commit, only.path)!;
     return new Map(content).set(only.gadgetId, new Map(files).set(only.path, text));
   }
