@@ -208,13 +208,16 @@ async function renderModal(props: Partial<ComponentProps<typeof GatekeeperModal>
   document.body.appendChild(container)
   root = createRoot(container)
 
-  await act(async () => root!.render(<GatekeeperModal
-    open
-    onClose={() => {}}
-    getOverseer={() => { throw new Error('not called') }}
-    onCreated={() => Promise.resolve()}
-    {...props}
-  />))
+  await act(async () => root!.render(
+    <ServerConfigContext.Provider value={{ adminConnectionEnabled: true } as ServerConfig}>
+      <GatekeeperModal
+        open
+        onClose={() => {}}
+        getOverseer={() => { throw new Error('not called') }}
+        onCreated={() => Promise.resolve()}
+        {...props}
+      />
+    </ServerConfigContext.Provider>))
 }
 
 describe('GatekeeperModal configurator readiness', () => {
@@ -535,14 +538,18 @@ describe('GatekeeperModal admin connection', () => {
       expect(refresh).toHaveBeenCalledTimes(refreshes)
     })
 
-  it('is left out while the deployment has the admin connection turned off', async () => {
+  it.each([
+    { config: { adminConnectionEnabled: false }, why: 'turned off' },
+    { config: {}, why: 'from a backend without it' },
+    { config: null, why: 'not read yet' },
+  ])('is left out while the deployment\'s config is $why', async ({ config }) => {
     testState.isAdmin = true
     testState.authenticatedApi = authenticatedApi({})
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
     await act(async () => root!.render(
-      <ServerConfigContext.Provider value={{ adminConnectionEnabled: false } as ServerConfig}>
+      <ServerConfigContext.Provider value={config as ServerConfig | null}>
         <GatekeeperModal open ownsWorkspace onClose={() => {}} onCreated={() => Promise.resolve()}
           getOverseer={() => { throw new Error('not called') }} />
       </ServerConfigContext.Provider>))
