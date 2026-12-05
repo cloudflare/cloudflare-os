@@ -196,6 +196,25 @@ describe("descriptions", () => {
     const indented = editorWith('<table data-block-id="t">\n  <tbody>\n    <tr>\n      <td><br></td>\n      <td>Total</td>\n    </tr>\n    <tr>\n      <td>North</td>\n      <td> 6 </td>\n    </tr>\n  </tbody>\n</table>');
     expect(textOf(at(indented, "t"))).toBe("\tTotal\nNorth\t 6 ");
     expect(normalizeFocus(describeTarget({ block: at(indented, "t") }))?.context).toBe("\tTotal\nNorth\t 6");
+
+    // A selection cut from inside table structure has no row or table around its pieces, and its
+    // indentation is still not text.
+    const people = editorWith('<table data-block-id="t">\n  <tbody>\n    <tr>\n      <td>Ada</td>\n      <td>Engineer</td>\n    </tr>\n    <tr>\n      <td>Bob</td>\n      <td>PM</td>\n    </tr>\n  </tbody>\n</table>');
+    const [ada, engineer, , pm] = Array.from(people.querySelectorAll("td"), (td) => td.firstChild!);
+    const across = document.createRange();
+    across.setStart(ada!, 0);
+    across.setEnd(engineer!, 8);
+    expect(describeRange(people, across)).toMatchObject({ anchor: "block/t", context: "Ada\tEngineer" });
+    across.setEnd(pm!, 2);
+    expect(textOf(across.cloneContents())).toBe("Ada\tEngineer\nBob\tPM");
+    const blank = editorWith("<table><tbody><tr>\n  <td><br></td>\n  <td>Total</td>\n</tr></tbody></table>").querySelector("tr")!;
+    across.selectNodeContents(blank);
+    expect(textOf(across.cloneContents())).toBe("\tTotal");
+    // Spaces selected within a cell are the cell's own.
+    const spaced = editorWith("<table><tbody><tr><td>A  da</td></tr></tbody></table>").querySelector("td")!.firstChild!;
+    across.setStart(spaced, 1);
+    across.setEnd(spaced, 3);
+    expect(textOf(across.cloneContents())).toBe("  ");
   });
 });
 

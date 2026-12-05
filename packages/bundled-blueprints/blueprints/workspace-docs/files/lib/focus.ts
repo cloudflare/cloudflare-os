@@ -95,6 +95,11 @@ const LINE = /^(P|H[1-6]|LI|TR|PRE|BLOCKQUOTE|DIV|UL|OL|TABLE|HR|FIGURE)$/;
 const CELL_BREAKS = /[\t\r\n]+/g;
 // Elements whose own text is only the markup's indentation, never shown.
 const TABLE_STRUCT = /^(TABLE|THEAD|TBODY|TFOOT|TR)$/;
+// A selection's fragment holding these at its top was cut from inside table structure, so its own
+// text is indentation too.
+const TABLE_PART = /^(THEAD|TBODY|TFOOT|TR|TD|TH)$/;
+const isTableFragment = (n: Node) =>
+  n.nodeType === Node.DOCUMENT_FRAGMENT_NODE && Array.from((n as DocumentFragment).children).some((c) => TABLE_PART.test(c.tagName));
 const isCell = (n: Element | null) => n?.tagName === "TD" || n?.tagName === "TH";
 // A cell's text on one TSV line: an empty cell's placeholder `<br>` reads as nothing.
 const cellText = (cell: Element) => textOf(cell).replace(CELL_BREAKS, " ");
@@ -106,10 +111,11 @@ const cellText = (cell: Element) => textOf(cell).replace(CELL_BREAKS, " ");
  */
 export function textOf(node: Node): string {
   let out = "";
-  const walk = (n: Node) => {
+  // `inTable`: n's parent is table structure, whose whitespace is indentation.
+  const walk = (n: Node, inTable: boolean) => {
     if (n.nodeType === Node.TEXT_NODE) {
       const data = (n as Text).data;
-      if (data.trim() || !TABLE_STRUCT.test(n.parentElement?.tagName ?? "")) out += data;
+      if (data.trim() || !inTable) out += data;
       return;
     }
     if (n.nodeType !== Node.ELEMENT_NODE && n.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
@@ -126,10 +132,11 @@ export function textOf(node: Node): string {
       out += cellText(el) + (isCell(el.nextElementSibling) ? "\t" : "");
       return;
     }
-    for (const child of n.childNodes) walk(child);
+    const childrenInTable = TABLE_STRUCT.test(tag) || isTableFragment(n);
+    for (const child of n.childNodes) walk(child, childrenInTable);
     if (LINE.test(tag) && !out.endsWith("\n")) out += "\n";
   };
-  walk(node);
+  walk(node, false);
   return out.replace(/\u200B/g, "").replace(/\n+$/, "");
 }
 
