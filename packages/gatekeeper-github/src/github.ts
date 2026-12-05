@@ -1275,7 +1275,7 @@ function nextGraphqlRetryAt(retryAfterAt: number | undefined, now: number): numb
 function isGraphqlAvailabilityError(error: unknown): boolean {
   if (isConnectionExpired(error)) return false;
   if (error instanceof GitHubApiError) {
-    return error.rateLimited || error.status === 408 || error.status >= 500;
+    return error.confirmedRateLimited || error.status === 408 || error.status >= 500;
   }
   if (error instanceof TypeError || error instanceof SyntaxError) return true;
   return (error instanceof Error || error instanceof DOMException)
@@ -1302,7 +1302,7 @@ function sanitizePullThreadError(error: unknown): unknown {
 
 function graphqlFailureLogFields(error: unknown): { status?: number; rateLimited?: boolean; errorName?: string } {
   if (error instanceof GitHubApiError) {
-    return { status: error.httpStatus, rateLimited: error.rateLimited };
+    return { status: error.httpStatus, rateLimited: error.confirmedRateLimited };
   }
   return { errorName: error instanceof Error || error instanceof DOMException ? error.name : typeof error };
 }
@@ -2291,10 +2291,11 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
    * them. Asked of GitHub each time, with the last answer's ETag, so an unchanged repository
    * answers 304, which costs no rate limit.
    */
-  async #currentRepoName(): Promise<{ owner: string; repo: string }> {
+  async #currentRepoName(options?: { preserveErrorStatus?: true }): Promise<{ owner: string; repo: string }> {
     const { id } = await this.#pinnedRepo();
     return await this.#loadCachedWithEtag(this.#cacheKey("repo-name", String(id)), 0, async etag => {
-      const result = await this.#readApi(api => api.getRepoByIdConditional(id, { ifNoneMatch: etag }));
+      const result = await this.#readApi(api =>
+        api.getRepoByIdConditional(id, { ifNoneMatch: etag, preserveErrorStatus: options?.preserveErrorStatus }));
       return result.status === 304
         ? result
         : { ...result, data: { owner: result.data.owner.login, repo: result.data.name } };
@@ -4270,7 +4271,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     let owner: string;
     let repo: string;
     try {
-      ({ owner, repo } = await this.#currentRepoName());
+      ({ owner, repo } = await this.#currentRepoName({ preserveErrorStatus: true }));
     } catch (error) {
       if (!isGraphqlAvailabilityError(error)) throw sanitizePullThreadError(error);
       // REST primary quota is separate from GraphQL primary quota; only persist a GraphQL
@@ -4367,7 +4368,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         return { states, complete: false };
       }
       if (!isGraphqlAvailabilityError(error)) throw sanitizePullThreadError(error);
-      if (error instanceof GitHubApiError && (error.rateLimited || error.quotaExhausted)) {
+      if (error instanceof GitHubApiError && (error.confirmedRateLimited || error.quotaExhausted)) {
         this.#recordGraphqlRateLimit(error.retryAfterAt);
       }
       logger.warn("GitHub review threads GraphQL lookup unavailable; falling back to REST thread data", {

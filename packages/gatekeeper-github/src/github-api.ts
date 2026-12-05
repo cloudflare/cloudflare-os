@@ -381,12 +381,18 @@ export class GitHubApiError extends Error {
   details?: unknown;
   isAuthError: boolean;
   /**
-   * Whether GitHub refused the request for a rate limit, primary or secondary, rather than for want
-   * of permission: with a 429, or a 403 that its rate-limit headers mark as one (when not an
-   * explicit SAML/permission denial), or whose message says so, or an HTTP 200 GraphQL rate-limit error.
+   * Whether GitHub may have refused the request for a rate limit rather than for want of
+   * permission: conservative (treats any 429 or rate-limit-signaling 403 as limited) so callers
+   * that treat non-rate-limited 403 as a confirmed refusal fail closed.
    */
   rateLimited: boolean;
-  /** Whether GitHub reported a secondary rate limit (which can apply across REST and GraphQL). */
+  /**
+   * Stricter than `rateLimited`: true only when the response is a confirmed rate limit (429,
+   * HTTP 200 GraphQL rate limit, or a readable 403 with valid rate-limit evidence and no explicit
+   * SAML/permission denial). Used by callers that degrade to a fallback on rate limits.
+   */
+  confirmedRateLimited: boolean;
+  /** Whether GitHub reported a confirmed secondary rate limit (which can apply across REST and GraphQL). */
   secondaryRateLimited: boolean;
   /** Whether response headers reported zero remaining primary quota (`x-ratelimit-remaining: 0`). */
   quotaExhausted: boolean;
@@ -407,6 +413,7 @@ export class GitHubApiError extends Error {
       secondaryRateLimited?: boolean;
       outOfBoundRepository?: boolean;
       httpStatus?: number;
+      bodyUnreadable?: boolean;
     },
   ) {
     super(message);
@@ -416,32 +423,37 @@ export class GitHubApiError extends Error {
     this.details = details;
     this.isAuthError = status === 401;
     this.outOfBoundRepository = options?.outOfBoundRepository ?? false;
+    const bodyUnreadable = options?.bodyUnreadable ?? false;
     const retryAfterHeader = parseRetryAfterHeader(headers);
     const hasValidRetryAfter = retryAfterHeader !== undefined;
     const remainingZero = headers?.get("x-ratelimit-remaining")?.trim() === "0";
     const bodyErrors = details && typeof details === "object" && "errors" in details && Array.isArray(details.errors)
       ? details.errors as GitHubGraphqlError[]
       : undefined;
-    const explicit403Denial = status === 403 && isExplicit403Denial(message, headers, bodyErrors);
+    const hasSsoRequired = /\brequired\b/i.test(headers?.get("x-github-sso") ?? "");
+    const hasStructuredDenial = bodyErrors !== undefined && graphqlErrorStatus(bodyErrors) !== 502;
+    const secondaryInMessage = /\b(?:secondary rate limit|abuse detection)\b/i.test(message);
+    const rateLimitInMessage = /\b(?:api rate limit|secondary rate limit|rate limit exceeded|abuse detection)\b/i.test(message);
     const secondaryInBody = bodyErrors !== undefined && bodyErrors.some(error =>
       typeof error?.message === "string" && /\bsecondary rate limit\b/i.test(error.message));
     const rateLimitInBody = bodyErrors !== undefined && isGraphqlRateLimitError(bodyErrors);
+    const confirmed403RateLimit = status === 403 && !bodyUnreadable && !hasSsoRequired && !hasStructuredDenial
+      && (rateLimitInMessage || rateLimitInBody);
     const secondary = options?.secondaryRateLimited ?? (
-      !explicit403Denial && (status === 429 || status === 403) && !/\bapi rate limit\b/i.test(message) && (
-        /\bsecondary rate limit\b/i.test(message) ||
-        secondaryInBody ||
-        (hasValidRetryAfter && !remainingZero)
-      )
+      (status === 429 && !/\bapi rate limit\b/i.test(message) && (
+        secondaryInMessage || secondaryInBody || (hasValidRetryAfter && !remainingZero)
+      )) || (confirmed403RateLimit && (secondaryInMessage || secondaryInBody))
     );
     this.secondaryRateLimited = secondary;
     this.quotaExhausted = remainingZero;
-    this.rateLimited = options?.rateLimited ?? (status === 429 || (status === 403 && !explicit403Denial && (
+    this.rateLimited = options?.rateLimited ?? (status === 429 || (status === 403 && (
       remainingZero ||
-      hasValidRetryAfter ||
-      secondary ||
+      headers?.has("retry-after") === true ||
+      /\bsecondary rate limit\b/i.test(message) ||
       rateLimitInBody
     )));
-    if (this.rateLimited || this.quotaExhausted) {
+    this.confirmedRateLimited = options?.rateLimited ?? (status === 429 || confirmed403RateLimit);
+    if (this.confirmedRateLimited || this.quotaExhausted) {
       this.retryAfterAt = parseRetryAfterAt(headers);
     }
     if (this.secondaryRateLimited) {
@@ -471,6 +483,8 @@ type RequestOptions = {
   externalRedirect?: true;
   /** Synchronous guard invoked after credential retrieval, immediately before `fetch()`. */
   beforeFetch?: () => boolean;
+  /** Keep HTTP status and headers authoritative even if reading or parsing an error body fails. */
+  preserveErrorStatus?: true;
   basicAuth?: {
     username: string;
     password: string;
@@ -498,6 +512,8 @@ export type ConditionalRequestResult<T> =
 
 export type ConditionalRequestOptions = {
   ifNoneMatch?: string;
+  /** Keep HTTP status and headers authoritative even if reading or parsing an error body fails. */
+  preserveErrorStatus?: true;
 };
 
 const API_BASE_URL = "https://api.github.com";
@@ -646,10 +662,16 @@ async function request<T>(
 
   if (!response.ok && !(options.okStatuses ?? []).includes(response.status)) {
     let parsed: unknown;
-    try {
+    let bodyUnreadable = false;
+    if (options.preserveErrorStatus) {
+      try {
+        parsed = await parseBody(response);
+      } catch {
+        // Keep HTTP status and headers authoritative even if reading or parsing the error body fails.
+        bodyUnreadable = true;
+      }
+    } else {
       parsed = await parseBody(response);
-    } catch {
-      // Keep HTTP status and headers authoritative even if reading or parsing the error body fails.
     }
     let message = `${response.status} ${response.statusText}`;
     if (typeof parsed === "string" && parsed.length > 0) {
@@ -662,7 +684,7 @@ async function request<T>(
         message = bodyError;
       }
     }
-    throw new GitHubApiError(response.status, message, parsed, response.headers);
+    throw new GitHubApiError(response.status, message, parsed, response.headers, { bodyUnreadable });
   }
 
   const parsed = await parseBody(response);
@@ -782,6 +804,7 @@ export class GitHubApi {
         ...(accept ? { Accept: accept } : undefined),
       },
       okStatuses: [304],
+      preserveErrorStatus: options.preserveErrorStatus,
     });
     if (result.status === 304) {
       return {
@@ -1748,7 +1771,7 @@ export class GitHubApi {
     options?: { beforeFetch?: () => boolean },
   ): Promise<GitHubGraphqlResult<T>> {
     const { data, headers, status: httpStatus } = await this.#request<{ data?: T | null; errors?: GitHubGraphqlError[] }>(
-      "POST", "/graphql", { body: { query, variables }, beforeFetch: options?.beforeFetch });
+      "POST", "/graphql", { body: { query, variables }, beforeFetch: options?.beforeFetch, preserveErrorStatus: true });
     const errors = data.errors ?? [];
     if (data.data === undefined || data.data === null) {
       const status = graphqlErrorStatus(errors);
@@ -2024,21 +2047,6 @@ export function graphqlErrorStatus(errors: readonly GitHubGraphqlError[]): numbe
 const IMF_FIXDATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 const RFC850_DATE_RE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/;
 const ASCTIME_DATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/;
-
-/**
- * True when an HTTP 403 carries explicit permission, OAuth, SAML, or structured GraphQL denial
- * signals, which must take precedence over quota headers like `x-ratelimit-remaining: 0`.
- */
-function isExplicit403Denial(
-  message: string,
-  headers: Headers | undefined,
-  bodyErrors: readonly GitHubGraphqlError[] | undefined,
-): boolean {
-  if (/\brequired\b/i.test(headers?.get("x-github-sso") ?? "")) return true;
-  if (bodyErrors !== undefined && graphqlErrorStatus(bodyErrors) !== 502) return true;
-  if (/\brate limit\b/i.test(message)) return false;
-  return /\b(saml|oauth app access|not accessible|must have|permission|permissions|scope|scopes|access blocked|protected by organization)\b/i.test(message);
-}
 
 /**
  * Whether a GraphQL `errors` array represents a GitHub rate limit (HTTP 200 `RATE_LIMITED`

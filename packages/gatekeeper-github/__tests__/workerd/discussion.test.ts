@@ -688,8 +688,29 @@ describe("readDiffThreads", () => {
     ]);
     expect(github.graphqlRequests).toBe(5);
 
-    // Once past the 120s Retry-After: HTTP 200 RATE_LIMITED (no headers -> 60s default).
-    const t5 = t4b + 121_000;
+    // Oversized Retry-After (48h) is capped at the 24-hour persisted sanity ceiling.
+    const t4c = t4b + 121_000;
+    vi.setSystemTime(t4c);
+    github.graphqlOverride = () => new Response(JSON.stringify({ message: "Too Many Requests" }), {
+      status: 429,
+      headers: {
+        "content-type": "application/json",
+        "retry-after": String(48 * 3600),
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(6);
+
+    vi.setSystemTime(t4c + 24 * 60 * 60_000 - 60_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
+      ["501", undefined, true],
+    ]);
+    expect(github.graphqlRequests).toBe(6);
+
+    // Once the 24h cap expires: HTTP 200 RATE_LIMITED (no headers -> 60s default).
+    const t5 = t4c + 24 * 60 * 60_000;
     vi.setSystemTime(t5);
     github.graphqlOverride = () => ({
       data: null,
@@ -698,13 +719,13 @@ describe("readDiffThreads", () => {
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", undefined, true],
     ]);
-    expect(github.graphqlRequests).toBe(6);
+    expect(github.graphqlRequests).toBe(7);
 
     vi.setSystemTime(t5 + 30_000);
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", undefined, true],
     ]);
-    expect(github.graphqlRequests).toBe(6);
+    expect(github.graphqlRequests).toBe(7);
 
     // HTTP 403 with structured GraphQL secondary rate-limit error (no Retry-After, nonzero remaining)
     // degrades and triggers the 60s default cooldown.
@@ -722,13 +743,13 @@ describe("readDiffThreads", () => {
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", undefined, true],
     ]);
-    expect(github.graphqlRequests).toBe(7);
+    expect(github.graphqlRequests).toBe(8);
 
     vi.setSystemTime(t6 + 30_000);
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", undefined, true],
     ]);
-    expect(github.graphqlRequests).toBe(7);
+    expect(github.graphqlRequests).toBe(8);
 
     // Recovers once the 60s default cooldown elapses.
     vi.setSystemTime(t6 + 60_000);
@@ -736,7 +757,7 @@ describe("readDiffThreads", () => {
     expect((await gk.threads()).map(t => [t.id, t.isResolved, t.isOutdated])).toEqual([
       ["501", true, false],
     ]);
-    expect(github.graphqlRequests).toBe(8);
+    expect(github.graphqlRequests).toBe(9);
   });
 
   it("preserves valid GraphQL thread states on the last quota-consuming page without paging further", async () => {
@@ -1095,8 +1116,80 @@ describe("readDiffThreads", () => {
     });
     await expect(gk.threads()).rejects.toThrow(/denied access/i);
 
-    // Credential expiry (401, even with unreadable/malformed body) must still fail closed.
+    // Unreadable 403 body with x-ratelimit-remaining: 0 is ambiguous (could be a permission denial)
+    // so it must fail closed without persisting a cooldown.
+    const resetSec = Math.floor(Date.now() / 1000) + 120;
     github.graphqlOverride = () => new Response("{not-json", {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetSec),
+      },
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+
+    // Plain-text/HTML 403 with x-ratelimit-remaining: 0 and no rate-limit message must also fail
+    // closed without persisting a cooldown.
+    github.graphqlOverride = () => new Response("Forbidden", {
+      status: 403,
+      headers: {
+        "content-type": "text/plain",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetSec),
+      },
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+
+    // Credential expiry (401, even with unreadable/malformed body) must still fail closed and
+    // must still reach /graphql (proving the ambiguous 403 above did not persist a cooldown).
+    const callsBefore401 = github.graphqlRequests;
+    github.graphqlOverride = () => new Response("{not-json", {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    });
+    await expect(gk.threads()).rejects.toThrow(/credentials have expired/i);
+    expect(github.graphqlRequests).toBe(callsBefore401 + 1);
+  });
+
+  it("still throws on truncated 401, 403, and 404 responses during repository-name lookup", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    // Pin repo id 1 and populate caches, then advance past TTL so #currentRepoName() hits /repositories/1.
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    vi.setSystemTime(start + STALE);
+
+    github.repoRootOverride = () => new Response("{not-json", {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+      },
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+
+    github.repoRootOverride = () => new Response("Forbidden", {
+      status: 403,
+      headers: {
+        "content-type": "text/plain",
+        "x-ratelimit-remaining": "0",
+      },
+    });
+    await expect(gk.threads()).rejects.toThrow(/denied access/i);
+
+    github.repoRootOverride = () => new Response("{not-json", {
+      status: 404,
+      headers: { "content-type": "application/json" },
+    });
+    await expect(gk.threads()).rejects.toThrow(/was not found/i);
+
+    github.repoRootOverride = () => new Response("{not-json", {
       status: 401,
       headers: { "content-type": "application/json" },
     });
