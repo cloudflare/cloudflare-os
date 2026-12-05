@@ -21,13 +21,6 @@ const toExpiredAccount = (a: ConnectedAccount): ExpiredAccount => ({
   accountName: a.description.displayName ?? a.description.uniqueName,
 })
 
-export const formatExpiredAccountNames = (accounts: ExpiredAccount[]): string => {
-  const maxShown = 3
-  const names = accounts.slice(0, maxShown).map((a) => a.vendorName)
-  const extra = accounts.length - names.length
-  return extra > 0 ? `${names.join(', ')} +${extra} more` : names.join(', ')
-}
-
 /**
  * Derives expired accounts and live expiry / recovery notices from `useConnections()`'s existing
  * account snapshot (no second RPC subscription). Each new subscription `generation` establishes a

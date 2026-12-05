@@ -56,7 +56,7 @@ import { chatTitle } from '@/workspaces/chatList'
 import { chatsPaused, joinedWorkspaces, workspaceTitle } from '@/workspaces/workspaceList'
 import { ObserverAccessProvider, usePageAccessQuestion } from '@/connections/ObserverAccessProvider'
 import { sidebarConnections } from '@/connections/sidebarConnections'
-import { formatExpiredAccountNames, useExpiredAccounts } from '@/connections/useExpiredAccounts'
+import { useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
@@ -554,10 +554,7 @@ const AppFrame = () => {
       }))}
       connectionsPage={{
         current: connectionsPage !== undefined,
-        expired: expiredAccounts.length,
-        expiredTitle: expiredAccounts.length > 0
-          ? `${expiredAccounts.length === 1 ? '1 connection needs' : `${expiredAccounts.length} connections need`} reconnection: ${formatExpiredAccountNames(expiredAccounts)}`
-          : undefined,
+        expired: expiredAccounts.map((a) => a.vendorName),
         onOpen: () => {
           leaveSidebar()
           void navigate({ to: '/connections' })
