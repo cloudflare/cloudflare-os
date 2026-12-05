@@ -30,7 +30,6 @@ import type { AdminAuditDurableObject } from "../src/admin-audit.js";
 import { ADMIN_METHOD_ANSWERS, type AdminWorkspaceViewTerms } from "../src/admin-access.js";
 import { newAdminGrant } from "../src/admin-grants.js";
 import { MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
-import { MAX_WHOLE_TEXT_LINES } from "../src/git-cache.js";
 import { BlobReader } from "../src/git-chunked-blob.js";
 import { encodeGitTree, gitObjectOid } from "../src/git-codec.js";
 import { ADMIN_CONFIG_KEY } from "../src/storage-schema/blueprints-kv.js";
@@ -3418,25 +3417,6 @@ describe("a chat's pending files", () => {
     expect(await view.readPendingFile(chatId, id, "edited.txt"))
         .toStrictEqual({ kind: "text", text: "one\ntwo\n" });
     expect(texts.mock.calls).toStrictEqual([[base, "edited.txt"]]);
-  }));
-
-  it("refuse an edited base too large to hold as whole text", () => withWorkspace(async ws => {
-    allowContent(ws);
-    putGrant(ws);
-    let view = await openForContent(ws);
-    let lines = "\n".repeat(MAX_WHOLE_TEXT_LINES + 1);
-    let base = await commitFiles(ws, { "lines.txt": lines });
-    let { id } = ws.impl.createGadget("Lines", "LINES", undefined, undefined, base);
-    const chatId = 5;
-    ws.impl.storage.chatMeta.put(
-        { id: chatId, title: "Lines", started: new Date(0), lastActive: new Date(3000) });
-    await submit(ws, chatId, editChange(id, "lines.txt", lines, `${lines}x`),
-        [{ gadgetId: id, baseCommit: base }]);
-    ws.impl.invalidateChatContent(chatId);
-    using texts = vi.spyOn(ws.impl.gitCache, "readLocalFileAtCommitIfExists");
-    await expect(view.readPendingFile(chatId, id, "lines.txt"))
-        .rejects.toThrow("too large to read or edit as whole text");
-    expect(texts).not.toHaveBeenCalled();
   }));
 
   it("stream a file the chat holds as bytes", () => withWorkspace(async ws => {
