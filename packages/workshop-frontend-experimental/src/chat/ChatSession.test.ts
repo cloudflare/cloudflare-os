@@ -1255,6 +1255,15 @@ describe('ChatSession', () => {
       expect(ready(session).actionError).toMatch(/conflict/)
     })
 
+    it('says so when an action could not be carried out, without trying again', async () => {
+      const { fake, session } = await workingOn([changes(1, binding)])
+      fake.mergeChanges.mockResolvedValueOnce({ outcome: 'failed' })
+      await session.keepChanges()
+      expect(fake.updateChatFromMainline).not.toHaveBeenCalled()
+      expect(fake.mergeChanges).toHaveBeenCalledOnce()
+      expect(ready(session).actionError).toMatch(/could not be carried out/)
+    })
+
     it('discards all of them', async () => {
       const { fake, session } = await workingOn([changes(1, binding)])
       await session.discardChanges()

@@ -224,6 +224,8 @@ const THUMBNAIL_MOST_BYTES = 16 * 1024 * 1024
  * what was sent meanwhile, which a question asked at once would only flash by before.
  */
 const KEEP_GRACE = 1500
+/** What Keep says when a gatekeeper refused one of the chat's actions. */
+const KEEP_FAILED = 'An action could not be carried out, so keeping stopped there.'
 
 // After the workspace was lost, it is connected to again at once, then after these, doubling.
 const RETRY_DELAY = { first: 1000, most: 10_000 }
@@ -614,14 +616,17 @@ export class ChatSession {
   /**
    * Keeps the chat's changes, as asked (`keep`). When what has been accepted elsewhere has moved on
    * since, it is brought in first, and the changes are kept on top of it unless that left
-   * conflicts, which then wait with the rest.
+   * conflicts, which then wait with the rest. An action that could not be carried out is not
+   * tried again: nothing kept elsewhere is why.
    */
   keepChanges = () => this.#ask(async (overseer) => {
     const { outcome } = await overseer.mergeChanges(this.chatId)
     if (outcome === 'merged') return
+    if (outcome === 'failed') throw new Error(KEEP_FAILED)
     const { conflictPaths } = await overseer.updateChatFromMainline(this.chatId)
     if (conflictPaths.length) throw new Error('The latest accepted changes conflict with these. Look over the files, then keep them.')
     const retried = await overseer.mergeChanges(this.chatId)
+    if (retried.outcome === 'failed') throw new Error(KEEP_FAILED)
     if (retried.outcome !== 'merged') throw new Error('Someone else’s changes landed meanwhile. Try again.')
   })
 
