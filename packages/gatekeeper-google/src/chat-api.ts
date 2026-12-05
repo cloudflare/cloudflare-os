@@ -667,18 +667,18 @@ export class ChatApi {
   async #request<T>(
     operation: string,
     path: string,
-    init?: RequestInit & { idempotent?: boolean },
+    init?: RequestInit & { idempotent?: boolean; getAccessToken?: AccessTokenProvider },
   ): Promise<T> {
     const headers = new Headers(init?.headers);
     if (!headers.has("Accept")) headers.set("Accept", "application/json");
     if (init?.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
-    const { idempotent, ...rest } = init ?? {};
+    const { idempotent, getAccessToken, ...rest } = init ?? {};
     const response = await fetchWithAuthRetry(
       `${CHAT_API_BASE}${path}`,
       { ...rest, headers },
-      this.getAccessToken,
+      getAccessToken ?? this.getAccessToken,
       idempotent === undefined ? { operation } : { operation, idempotent },
     );
     if (!response.ok) await chatApiFailure(operation, response);
@@ -807,8 +807,12 @@ export class ChatApi {
    * `members`, returning its name. An existing direct message is returned rather than duplicated,
    * and `requestId` makes a retry return what the first attempt created. Google silently leaves
    * out of a group chat anyone who blocks the caller, so check its members before posting.
+   * `onToken` hears each access token the request is sent with, the last being the one Google
+   * answered.
    */
-  async setupConversation(members: readonly string[], requestId: string): Promise<string> {
+  async setupConversation(
+    members: readonly string[], requestId: string, onToken?: (token: string) => void,
+  ): Promise<string> {
     const space = members.length === 1
       ? { spaceType: "DIRECT_MESSAGE", singleUserBotDm: false }
       : { spaceType: "GROUP_CHAT" };
@@ -820,6 +824,11 @@ export class ChatApi {
         memberships: members.map(user => ({ member: { name: chatUserName(user), type: "HUMAN" } })),
       }),
       idempotent: true,
+      getAccessToken: async opts => {
+        const token = await this.getAccessToken(opts);
+        onToken?.(token);
+        return token;
+      },
     });
     if (!raw.name) throw new Error("Google Chat returned a space with no resource name.");
     return `spaces/${chatSpaceId(raw.name)}`;

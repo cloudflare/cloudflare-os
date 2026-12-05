@@ -61,6 +61,7 @@ import type { ChatMessageRaw } from "./chat-api";
 import type { ChatHookDelivery, ChatHookParams, ChatMessageHookTarget } from "./chat-hooks";
 import { chatHooksConfigured, type PushHooksEnv } from "./pubsub-push";
 import { getGoogleAccountProfile } from "./google-api";
+import { GOOGLE_CHAT_RESOURCE, type ChatStartGrant } from "./resources";
 import { AccessTokenCache } from "./auth-retry";
 import { CursorPager, CursorPagerOptions } from "./cursor";
 import { ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue } from "./shared-approval-queue";
@@ -355,6 +356,12 @@ type ChatContext = {
   queue: SharedApprovalQueue;
   store: ChatStore;
   self: ChatUser;
+  /**
+   * What the account's recorded consent lets this connection do to start a conversation. An account
+   * granted before the whole-account Chat resource gained its scopes, or that declined one on
+   * Google's consent screen, can't, until the user grants it again.
+   */
+  startGrant(): Promise<ChatStartGrant>;
   /** Set for a single-conversation binding: the only space any capability may reach. */
   readonly boundSpace?: string;
   /** Immutable thread boundary inherited by every capability descended from a thread. */
@@ -796,6 +803,14 @@ const WITHDRAWN_ATTEMPT = "but an earlier attempt may already have posted it in 
 
 const LEAVE_YOURSELF_OUT = "Leave yourself out: you are in every conversation you send to.";
 
+// The dialog requestConnection opens checks the account's grant itself and offers to allow access,
+// even where the Workshop's stored description still lists the resource as granted.
+const GRANT_TO_START = "Ask the user to grant the Google Chat Account access again: an agent can request it " +
+  `with requestConnection, vendorId "google" and resourceUrl "${GOOGLE_CHAT_RESOURCE.urlPattern}", whose ` +
+  "dialog asks the user to allow access. The dialog picks the first matching Google account, so a user " +
+  "with more than one must choose the account this connection uses there. Once they allow it, this " +
+  "connection can start conversations too. Messages in conversations that already exist still send.";
+
 const peopleNames = (people: ChatNewConversation["members"]) =>
   participantNames(people.map(person => person.name ?? person.email ?? person.id));
 
@@ -836,6 +851,16 @@ async function queueDirectMessage(
     : `No ${kind} exists with exactly ${users.join(", ")}.`,
     spaceSubresources([existing?.spaceName]));
   if (existing) return queueChatMessage(ctx, existing.spaceName, body, { recipients: existing.ids });
+  // Without it, Google refuses to create the conversation only once the message is approved. Only
+  // an email address is looked up in the directory.
+  const grant = await ctx.startGrant();
+  if (!grant.start) {
+    throw new Error(`This Google Chat connection isn't allowed to start new conversations. ${GRANT_TO_START}`);
+  }
+  if (!grant.byEmail && users.some(user => user.includes("@"))) {
+    throw new Error("This Google Chat connection isn't allowed to look people up by email address, which " +
+      `starting a conversation with one needs; a users/{id} ID still works. ${GRANT_TO_START}`);
+  }
 
   const members: ChatNewConversation["members"] = users
     .filter(user => !user.includes("@"))
@@ -897,6 +922,7 @@ async function queueDirectMessage(
  */
 async function openConversation(
   api: ChatApi, store: ChatStore, actionId: number, people: string, { members, requestId }: ChatNewConversation,
+  forgetStartScopes: (refusedToken: string) => Promise<boolean>,
 ): Promise<string> {
   const ids = members.map(member => member.id);
   const known = store.conversationWith(people);
@@ -913,8 +939,29 @@ async function openConversation(
   // group chat the lookup finds has exactly these people already.
   const found = ids.length > 1 ? await api.findGroupChat(ids) : null;
   if (found) return found.spaceName;
+  let token: string | undefined;
   const spaceName = await store.attemptWrite(actionId,
-    () => api.setupConversation(ids, store.setupRequestWith(people, requestId)));
+    () => api.setupConversation(ids, store.setupRequestWith(people, requestId), used => { token = used; }))
+    .catch(async (error: unknown) => {
+      if (!(error instanceof ChatApiError && error.status === 403)) throw error;
+      const scope = error.reasons.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT");
+      // requestConnection's dialog offers access only to an account whose recorded grant lacks it,
+      // which it may not yet, as when the user revoked the scope at Google.
+      // A reconnect since installed a new grant, perhaps the very consent this would ask for.
+      const reconnected = scope && token !== undefined && !await forgetStartScopes(token);
+      // The send stays pending, and a retry sets up the same conversation.
+      throw new Error(reconnected
+        ? `Google Chat refused to create this conversation (${error.message}), but this account's access ` +
+          "has changed since, perhaps because the user allowed access again. Approve this message again; " +
+          "if Google still refuses it, that attempt says what to do."
+        : scope
+        ? `Google Chat refused to create this conversation because this connection isn't allowed to start ` +
+          `conversations (${error.message}). ${GRANT_TO_START} Then approve this message again; deny it ` +
+          "only to drop it."
+        : `Google Chat refused to create this conversation (${error.message}), so nothing was posted. ` +
+          "A Google Workspace policy may stop this account starting conversations through apps. " +
+          "Deny this message to clear it.", { cause: error });
+    });
   // An empty conversation shows nobody anything, so a retry has nothing to look for until it posts.
   store.clearAttempt(actionId);
   // Google leaves out of a group chat anyone who blocks the caller, and a replayed setup returns the
@@ -1527,8 +1574,7 @@ export class GoogleChatGatekeeperImpl
   /** Conversation setups in flight by who they are with: two applied at once would make two group chats. */
   #settingUp = new SingleFlight();
   #tokens = new AccessTokenCache(async opts => {
-    const account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
+    const account = this.#account();
     let token = await account.getAccessToken(opts);
     // Every newly loaded token is checked before either Chat or People can use it, including a
     // refresh on a live session. A reconnect must never silently change this binding's authority.
@@ -1547,6 +1593,10 @@ export class GoogleChatGatekeeperImpl
 
   #api(): ChatApi {
     return new ChatApi(opts => this.#tokens.get(opts));
+  }
+
+  #account() {
+    return this.ctx.exports.UserAccount.get(this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
   }
 
   #boundSpaceName(): string | undefined {
@@ -1674,6 +1724,7 @@ export class GoogleChatGatekeeperImpl
       queue,
       store: new ChatStore(this.ctx.storage),
       self,
+      startGrant: async () => await this.#account().getChatStartGrant(),
       ...(boundSpace !== undefined ? { boundSpace } : {}),
       subscribe: (spaceName, threadName, hook, options) =>
         this.#subscribe(queue, self, spaceName, threadName, hook, options),
@@ -1743,7 +1794,8 @@ export class GoogleChatGatekeeperImpl
     if (conversation && pendingSpaceRequestId(spaceName) !== undefined) {
       const people = recipients.toSorted().join(",");
       const created = await this.#settingUp.run(people,
-        () => openConversation(api, store, actionId, people, conversation));
+        () => openConversation(api, store, actionId, people, conversation,
+          async refusedToken => await this.#account().forgetChatStartScopes(refusedToken)));
       store.setConversation(conversation.requestId, people, created);
       // A send that joined another's setup still carries any mark from its own earlier attempt.
       store.clearAttempt(actionId);

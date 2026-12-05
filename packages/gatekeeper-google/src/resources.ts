@@ -323,6 +323,12 @@ const SCOPE_DERIVED_INTENT_SCOPES: Partial<Record<string, readonly string[]>> = 
  * (not `chat.spaces`, which could also rename and reconfigure conversations) and
  * `directory.readonly`, to find people and to confirm they belong to the organization.
  */
+const CHAT_SPACES_CREATE_SCOPE = "https://www.googleapis.com/auth/chat.spaces.create";
+const DIRECTORY_READONLY_SCOPE = "https://www.googleapis.com/auth/directory.readonly";
+/** The scopes `spaces.setup` accepts, either of which starts a conversation. */
+export const CHAT_SPACE_CREATING_SCOPES: readonly string[] =
+  [CHAT_SPACES_CREATE_SCOPE, "https://www.googleapis.com/auth/chat.spaces"];
+
 const CHAT_SCOPES = [
   "https://www.googleapis.com/auth/chat.spaces.readonly",
   "https://www.googleapis.com/auth/chat.messages",
@@ -417,8 +423,8 @@ export const RESOURCE_SCOPES: {resource: SupportedResource, scopes: string[]}[] 
     scopes: [
       ...CHAT_SCOPES,
       "https://www.googleapis.com/auth/chat.users.readstate.readonly",
-      "https://www.googleapis.com/auth/chat.spaces.create",
-      "https://www.googleapis.com/auth/directory.readonly",
+      CHAT_SPACES_CREATE_SCOPE,
+      DIRECTORY_READONLY_SCOPE,
     ],
   },
   {
@@ -725,6 +731,32 @@ export function grantedResourceUrlPatterns(grant: RecordedResourceGrant): string
   if (grant.oauthScopes === undefined) return [...LEGACY_GRANTED_RESOURCE_URL_PATTERNS];
   return resourcesCoveredByScopes(
     [...recordedResourceUrlPatterns(grant), ...PRIVATE_GRANT_PATTERNS], grant.oauthScopes);
+}
+
+/** What an account's recorded consent lets a whole-account Chat connection do to start a conversation. */
+export type ChatStartGrant = {
+  /** Create one: `chat.spaces.create`, or the broader `chat.spaces`, which is all `spaces.setup` needs. */
+  start: boolean;
+  /** Look its people up by email address in the organization's directory: `directory.readonly`. */
+  byEmail: boolean;
+};
+
+/**
+ * What `grant` lets a whole-account Chat connection do to start a conversation. Only the scopes
+ * that does uses count: one missing just the unread search's `chat.users.readstate.readonly`
+ * still starts conversations.
+ */
+export function chatStartGrant(grant: RecordedResourceGrant): ChatStartGrant {
+  if (grant.oauthScopes === undefined) {
+    // An account from before scopes were recorded holds what its resources did then.
+    const held = grantedResourceUrlPatterns(grant).includes(GOOGLE_CHAT_RESOURCE.urlPattern);
+    return { start: held, byEmail: held };
+  }
+  const scopes = new Set(grant.oauthScopes);
+  return {
+    start: CHAT_SPACE_CREATING_SCOPES.some(scope => scopes.has(scope)),
+    byEmail: scopes.has(DIRECTORY_READONLY_SCOPE),
+  };
 }
 
 /** The query parameter of a Drive resource URL that carries the connection's access level. */
