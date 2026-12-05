@@ -1910,6 +1910,10 @@ Review mode only:
 - **Review does the same for what the user configured.** At the end of such a turn the chat's
   pending actions are approved automatically when every one of them is covered by a rule. Anything
   else is left for the user, as now.
+- **A worktree's changes count as configured in both modes; a gadget's only in Auto.** So a
+  Review chat that changed only worktrees, with pending actions that rules all cover or none, is
+  accepted at the end of the turn. One that proposes a gadget code or binding change waits for
+  the user, actions included.
 - Fork is unchanged: accepted by the user only.
 
 So the two modes differ in which actions count. In Auto, every action that could be given a rule
@@ -1939,17 +1943,21 @@ Settled:
 - **The experimental frontend's owner keeps the rest.** A mode chooser, anything for Fork, and a
   grouped list of held changes are listed for them and not built here.
 
-Inferred from the above, to be confirmed before the kernel commit is written:
-
-- **Rules do not accept code.** A Review chat that proposes a code or binding change is left for
-  the user whatever its actions are, since reviewing changes is what the mode is for and an
-  accept takes actions and code together. Before branches a ruled action applied regardless of
-  proposed code, so an agent that edits code and acts now has its actions wait with the code.
 - **An awaited action follows the same rule as in Auto**, with rules in place of the verdict
   alone: in Review it applies as submitted when it, and every earlier pending action on its
-  connection, is covered by a rule, staging holds nothing on that connection, and the chat
-  proposes no code or binding change. Without this a spawned agent would stop at every awaited
-  action it used to pass.
+  connection, is covered by a rule, and staging holds nothing on that connection. Without this a
+  spawned agent would stop at every awaited action it used to pass.
+- **Worktree changes are always auto-approvable and always configured.** A worktree is private to
+  its chat, and accepting its changes affects only what the diff view shows, which has confused
+  users. A spawned agent that edits one must not stop for review. They are accepted at the end
+  of a turn in Auto and in Review, unless pending actions hold the accept up. Taking worktrees
+  out of review altogether may follow, and is not done here.
+- **Gadget code and binding changes are auto-approvable but never configured.** Auto merges
+  them, as now. Review leaves a chat that proposes one whole for the user, since an accept takes
+  actions and code together.
+
+Inferred from the above:
+
 - **The rest of Auto's conditions carry over**: all or nothing, only after a turn that finished
   normally, not after a denial, a creation does not count against it, and nothing staging holds
   on the chat's connections is released.
@@ -1967,13 +1975,14 @@ Inferred from the above, to be confirmed before the kernel commit is written:
 gains Review's case:
 
 > An action may be applied without a person when it is a chat's own, its author marked it
-> `autoApprovable: true`, and either the chat's mode is Auto, or its mode is Review, a rule covers
-> the action's kind on its connection, and the chat proposes no code or binding change.
+> `autoApprovable: true`, and either the chat's mode is Auto, or its mode is Review and a rule
+> covers the action's kind on its connection.
 
-- `#autoAcceptable()` asks for Auto today before it looks at the branch. It asks for Auto or
-  Review instead and leaves the rest to the check above.
-- Nothing else in the accept changes: it is the same `acceptBranch()`, and in Review it has no
-  code to merge.
+- `#autoAcceptable()` asks for Auto today before it looks at the branch. It also takes a Review
+  chat, when none of the workpieces it proposes changes to is a gadget or a connection, and
+  leaves the actions to the check above.
+- Nothing else in the accept changes: it is the same `acceptBranch()`, and in Review the only
+  code it merges is a worktree's.
 - The API's doc comments that say rules "have no effect" are restored to say what they do, and
   `ChatMode`'s says what Review now accepts by itself.
 - The spawner creates its chats in Review.
@@ -2031,7 +2040,8 @@ Left to its owner, and listed in the pull request's description:
 ## Testing
 
 - Kernel: in Review, a turn that ends with only ruled actions pending has them applied, and one
-  unruled action leaves them all; a proposed code change leaves them too; an awaited ruled action
+  unruled action leaves them all; a proposed gadget code or binding change leaves them too, and
+  a worktree change is accepted with them, or alone; an awaited ruled action
   applies as submitted, and waits behind an unruled one or one staging holds; Auto's existing
   tests pass unchanged; Fork applies nothing; restricted data holds everything; a spawned chat is
   in Review and applies what its rules cover.
