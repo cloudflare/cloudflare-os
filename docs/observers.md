@@ -418,8 +418,9 @@ Logic:
      the access their own opens verified until they next re-open — the lazy-revocation residual
      described under "Known gaps" below.
    - A kernel-verified connection is handed the Workshop's verifier instead. Its refusal has no
-     account to repair, so it denies the open at once, with no re-prompt, and
-     `listObserverRequirements()` never lists it.
+     account to repair, so it denies the open at once, with no re-prompt, and `configure()` is
+     never asked about it. `listObserverRequirements()` still lists it, under
+     `ADMIN_CONNECTION_ID`, so the Share dialog can say who can open what is shared.
 
 6. **Publish the verified choices** only after every in-scope binding verified: they are merged
    into the record as it stands then, so concurrent admissions keep each other's choices. A record
