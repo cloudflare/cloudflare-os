@@ -36,8 +36,11 @@ class FakeGitHub {
   graphqlRequests = 0;
   /** Max review threads returned per GraphQL page (to test cursor pagination). */
   graphqlPageSize = 100;
+  /** Current owner/name of repository id 1 (changes when testing a rename). */
+  currentOwner = OWNER;
+  currentRepo = REPO;
   /** Optional custom GraphQL response handler for edge-case tests. */
-  graphqlOverride?: (variables: Record<string, unknown>) => unknown;
+  graphqlOverride?: (variables: Record<string, unknown>) => unknown | Promise<unknown>;
   constructor() {
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
       this.#handle(new Request(input, init)));
@@ -82,7 +85,7 @@ class FakeGitHub {
       this.graphqlRequests++;
       const { variables } = await request.json<{ query: string; variables: Record<string, unknown> }>();
       if (this.graphqlOverride) {
-        return Response.json(this.graphqlOverride(variables));
+        return Response.json(await this.graphqlOverride(variables));
       }
       return Response.json(this.#graphqlReviewThreads(variables));
     }
@@ -91,9 +94,9 @@ class FakeGitHub {
 
     if (path === "") {
       return Response.json({
-        id: 1, name: REPO, full_name: `${OWNER}/${REPO}`, owner: { login: OWNER },
-        html_url: `https://github.com/${OWNER}/${REPO}`, description: null, visibility: "public",
-        private: false, default_branch: "main",
+        id: 1, name: this.currentRepo, full_name: `${this.currentOwner}/${this.currentRepo}`,
+        owner: { login: this.currentOwner }, html_url: `https://github.com/${this.currentOwner}/${this.currentRepo}`,
+        description: null, visibility: "public", private: false, default_branch: "main",
       });
     }
     if (path === "/user") return Response.json(user("ada"));
@@ -144,17 +147,20 @@ class FakeGitHub {
     const slice = allNodes.slice(start, start + this.graphqlPageSize);
     const nextOffset = start + slice.length;
     const hasNextPage = nextOffset < allNodes.length;
+    const matchesPinned = variables.owner === this.currentOwner && variables.name === this.currentRepo;
     return {
       data: {
-        repository: {
-          databaseId: 1,
-          pullRequest: {
-            reviewThreads: {
-              pageInfo: { hasNextPage, endCursor: hasNextPage ? String(nextOffset) : null },
-              nodes: slice,
-            },
-          },
-        },
+        repository: matchesPinned
+          ? {
+              databaseId: 1,
+              pullRequest: {
+                reviewThreads: {
+                  pageInfo: { hasNextPage, endCursor: hasNextPage ? String(nextOffset) : null },
+                  nodes: slice,
+                },
+              },
+            }
+          : { databaseId: 99, pullRequest: null },
       },
     };
   }
@@ -450,5 +456,190 @@ describe("readDiffThreads", () => {
     const gk = await gatekeeper();
 
     await expect(gk.threads()).rejects.toThrow(/review thread states/i);
+  });
+
+  it("keeps reading thread resolution after the repository is renamed and its old name is reused", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Before rename");
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+
+    // First read pins repository id 1 under acme/widgets.
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+
+    // Repo id 1 is renamed to acme/widgets-renamed, while another repo (id 99) takes acme/widgets.
+    github.currentRepo = "widgets-renamed";
+    github.setThreadResolved(501, false);
+    vi.setSystemTime(start + STALE);
+
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", false]]);
+  });
+
+  it("does not cache a scan that stops before the last page or has unreadable comment lists", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.addComment(502, 10, "ada", "Thread two");
+    github.setThreadResolved(501, true);
+    github.setThreadResolved(502, true);
+
+    // Page 1 reports hasNextPage: true with a null cursor and no errors array.
+    github.graphqlOverride = () => ({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: true, endCursor: null },
+              nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+            },
+          },
+        },
+      },
+    });
+    const gk = await gatekeeper();
+
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", undefined],
+    ]);
+
+    // Repeated cursor stops early and must also stay uncached.
+    github.graphqlOverride = () => ({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: true, endCursor: "stuck" },
+              nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+            },
+          },
+        },
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", undefined],
+    ]);
+
+    // Unreadable comment list (comments.nodes: null) must not cache 502 as a known miss either.
+    github.graphqlOverride = () => ({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                { isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } },
+                { isResolved: true, comments: { nodes: null } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", undefined],
+    ]);
+
+    // Once GraphQL recovers, the next read within TTL fetches cleanly and populates both.
+    github.graphqlOverride = undefined;
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([
+      ["501", true],
+      ["502", true],
+    ]);
+  });
+
+  it("prevents an older slow scan from overwriting a newer scan and expires TTL from scan start", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    const gk = await gatekeeper();
+
+    // Hold scan A (started at t=0, returning isResolved: true) in flight.
+    const scanAResponse = Promise.withResolvers<unknown>();
+    let calls = 0;
+    github.graphqlOverride = () => {
+      calls++;
+      if (calls === 1) {
+        return scanAResponse.promise;
+      }
+      return {
+        data: {
+          repository: {
+            databaseId: 1,
+            pullRequest: {
+              reviewThreads: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [{ isResolved: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+              },
+            },
+          },
+        },
+      };
+    };
+
+    const scanA = gk.threads();
+    await vi.waitUntil(() => github.graphqlRequests === 1);
+
+    // Past TTL, scan B starts at t=31s and finishes with the reopened state (false).
+    vi.setSystemTime(start + STALE);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", false]]);
+
+    // Scan A finishes later with the old state (true), but must not overwrite scan B's cache.
+    scanAResponse.resolve({
+      data: {
+        repository: {
+          databaseId: 1,
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+            },
+          },
+        },
+      },
+    });
+    expect((await scanA).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+
+    vi.setSystemTime(start + STALE + 1_000);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", false]]);
+    expect(github.graphqlRequests).toBe(2);
+    // A slow scan that starts at t=100s and finishes at t=120s must expire by t=131s (from start, not completion).
+    const slowStart = start + 100_000;
+    vi.setSystemTime(slowStart);
+    github.graphqlOverride = async () => {
+      vi.setSystemTime(slowStart + 20_000);
+      return {
+        data: {
+          repository: {
+            databaseId: 1,
+            pullRequest: {
+              reviewThreads: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [{ isResolved: false, comments: { nodes: [{ fullDatabaseId: "501" }] } }],
+              },
+            },
+          },
+        },
+      };
+    };
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", false]]);
+    expect(github.graphqlRequests).toBe(3);
+
+    // At slowStart + 31s (only 11s after completion), TTL from scan start has expired.
+    vi.setSystemTime(slowStart + STALE);
+    github.graphqlOverride = undefined;
+    github.setThreadResolved(501, true);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    expect(github.graphqlRequests).toBe(4);
   });
 });

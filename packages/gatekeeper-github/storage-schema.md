@@ -187,10 +187,10 @@ Implemented TTL cache families:
   `GitHubIssueSummary` values, under the owner and name the repository had, read by its id, when
   searched (GitHub's search takes only a name)
 - `cache:repo-name:<repoId>` -> the repository's owner and name now, revalidated with its ETag on
-  every use: before each issue search and each git fetch or push, and again once GitHub answers a
-  search or fetch, unless the search's answer is a 304 or a cached page, which the name it was
-  cached under already scopes; a push, which GitHub has applied once it answers, is not checked
-  again
+  every use: before each issue search, review-thread GraphQL lookup, and git fetch or push, and
+  again once GitHub answers a search or fetch, unless the search's answer is a 304 or a cached
+  page, which the name it was cached under already scopes; a push, which GitHub has applied once it
+  answers, is not checked again, and GraphQL queries verify `repository.databaseId` per page
 - `cache:@repo-visibility:entry:<repoId>` (with `cache:@repo-visibility:generation`, a
   `KvTtlCache` named `repo-visibility`) -> whether the binding's owner found the pinned repository
   public (`visibility: "public"`, not `private`), reused by `verifyObserverAccess` for up to 15

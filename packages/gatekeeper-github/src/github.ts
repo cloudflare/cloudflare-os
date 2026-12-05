@@ -1230,6 +1230,14 @@ function findThreadResolution(
   return undefined;
 }
 
+function isThreadSetCovered(
+  cached: CachedPullThreadStates,
+  threads: readonly GitHubDiffThread[],
+): boolean {
+  const unmatched = cached.unmatchedThreadIds.length > 0 ? new Set(cached.unmatchedThreadIds) : undefined;
+  return threads.every(thread => findThreadResolution(cached.states, thread) !== undefined || unmatched?.has(thread.id));
+}
+
 const PULL_REQUEST_ACTION_WORDS: Record<GitHubPullRequestEvent["action"], string> = {
   opened: "opened",
   closed: "closed",
@@ -2144,6 +2152,13 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   }
 
   #repoPin?: Promise<PinnedRepo>;
+  #pullThreadScanSeq = new Map<string, number>();
+  #inFlightPullThreadScans = new Map<string, {
+    generation: number;
+    seq: number;
+    startedAt: number;
+    promise: Promise<{ states: Record<string, boolean>; complete: boolean; unmatchedThreadIds: string[] }>;
+  }>();
 
   /**
    * The bound repository with its GitHub id, which every request addresses it by and every read
@@ -2303,10 +2318,10 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
    * apply has moved the generation since: the read may have straddled it and seen the old state.
    * Best-effort: a value past Durable Object storage's 2 MB cap is left uncached, not an error.
    */
-  #storeCached<T>(key: string, value: T, generation: number, etag?: string): void {
+  #storeCached<T>(key: string, value: T, generation: number, etag?: string, fetchedAt = Date.now()): void {
     if (generation !== this.#cacheGeneration()) return;
     try {
-      this.ctx.storage.kv.put<Cached<T>>(key, { fetchedAt: Date.now(), value, etag, generation });
+      this.ctx.storage.kv.put<Cached<T>>(key, { fetchedAt, value, etag, generation });
     } catch (error) {
       logger.warn("failed to cache a GitHub read", { event: "cache.store.failed", error });
     }
@@ -4111,27 +4126,56 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   ): Promise<Record<string, boolean>> {
     const key = this.#cacheKey("pull-thread-states", realId);
     const cached = this.#loadCached<CachedPullThreadStates>(key, ENTITY_CACHE_TTL_MS);
-    if (cached !== undefined) {
-      const unmatched = cached.unmatchedThreadIds.length > 0 ? new Set(cached.unmatchedThreadIds) : undefined;
-      if (threads.every(thread => findThreadResolution(cached.states, thread) !== undefined || unmatched?.has(thread.id))) {
-        return cached.states;
+    if (cached !== undefined && isThreadSetCovered(cached, threads)) {
+      return cached.states;
+    }
+
+    const generation = this.#cacheGeneration();
+    const inFlight = this.#inFlightPullThreadScans.get(realId);
+    if (
+      inFlight !== undefined
+      && inFlight.generation === generation
+      && Date.now() - inFlight.startedAt < ENTITY_CACHE_TTL_MS
+    ) {
+      const joined = await inFlight.promise;
+      if (!joined.complete || isThreadSetCovered(joined, threads)) {
+        return joined.states;
       }
     }
-    const generation = this.#cacheGeneration();
-    const { states, complete } = await this.#fetchPullThreadResolutionStates(realId);
-    if (complete) {
-      const unmatchedThreadIds = threads
-        .filter(thread => findThreadResolution(states, thread) === undefined)
-        .map(thread => thread.id);
-      this.#storeCached<CachedPullThreadStates>(key, { states, unmatchedThreadIds }, generation);
+
+    const startGeneration = this.#cacheGeneration();
+    const startedAt = Date.now();
+    const seq = (this.#pullThreadScanSeq.get(realId) ?? 0) + 1;
+    this.#pullThreadScanSeq.set(realId, seq);
+
+    const run = (async () => {
+      const { states, complete } = await this.#fetchPullThreadResolutionStates(realId);
+      const unmatchedThreadIds = complete
+        ? threads.filter(thread => findThreadResolution(states, thread) === undefined).map(thread => thread.id)
+        : [];
+      if (complete && this.#pullThreadScanSeq.get(realId) === seq) {
+        this.#storeCached<CachedPullThreadStates>(
+          key, { states, unmatchedThreadIds }, startGeneration, undefined, startedAt,
+        );
+      }
+      return { states, complete, unmatchedThreadIds };
+    })();
+
+    const entry = { generation: startGeneration, seq, startedAt, promise: run };
+    this.#inFlightPullThreadScans.set(realId, entry);
+    try {
+      return (await run).states;
+    } finally {
+      if (this.#inFlightPullThreadScans.get(realId) === entry) {
+        this.#inFlightPullThreadScans.delete(realId);
+      }
     }
-    return states;
   }
 
   async #fetchPullThreadResolutionStates(
     realId: string,
   ): Promise<{ states: Record<string, boolean>; complete: boolean }> {
-    const { owner, repo } = this.ctx.props;
+    const { owner, repo } = await this.#currentRepoName();
     const states: Record<string, boolean> = {};
     const seenCursors = new Set<string>();
     let after: string | null = null;
@@ -4164,14 +4208,27 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
           complete = false;
           continue;
         }
-        const commentId = node.comments.nodes?.[0]?.fullDatabaseId;
-        if (commentId !== undefined && commentId !== null) {
-          states[String(commentId)] = node.isResolved;
+        const commentNodes = node.comments.nodes;
+        if (commentNodes === null) {
+          complete = false;
+          continue;
         }
+        if (commentNodes.length === 0) {
+          continue;
+        }
+        const commentId = commentNodes[0]?.fullDatabaseId;
+        if (commentId === undefined || commentId === null) {
+          complete = false;
+          continue;
+        }
+        states[String(commentId)] = node.isResolved;
       }
       const { hasNextPage, endCursor } = reviewThreads.pageInfo;
-      if (!hasNextPage || endCursor === null || seenCursors.has(endCursor)) {
+      if (!hasNextPage) {
         return { states, complete };
+      }
+      if (endCursor === null || seenCursors.has(endCursor)) {
+        return { states, complete: false };
       }
       seenCursors.add(endCursor);
       after = endCursor;
