@@ -94,6 +94,7 @@ type RawConversation = {
   context_team_id?: string;
   shared_team_ids?: string[];
   internal_team_ids?: string[];
+  connected_team_ids?: string[];
   name?: string;
   is_channel?: boolean;
   is_group?: boolean;
@@ -688,7 +689,12 @@ export class SlackApi {
       if (channel.shared_team_ids.includes(teamId)) return;
       // Enterprise DMs can be listed in this workspace while sharing metadata names another.
       // Unlike shared channels, a mismatch must fall through to workspace-scoped DM discovery.
-      if (!channel.is_im && !channel.is_mpim) throw new SlackApiError("access_denied", 200);
+      if (!channel.is_im && !channel.is_mpim) {
+        // A workspace outside an Enterprise org has no internal_team_ids. Slack Connect names it
+        // among the connected teams instead, where an Enterprise org appears by its enterprise ID.
+        if (channel.connected_team_ids?.includes(teamId)) return;
+        throw new SlackApiError("access_denied", 200);
+      }
     } else if (channel.team_id === teamId) return;
     // DMs and older channel responses can omit workspace metadata. Prove membership through a
     // workspace-scoped listing rather than treating an org token's visibility (or its requested

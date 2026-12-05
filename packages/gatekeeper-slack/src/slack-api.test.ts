@@ -403,6 +403,17 @@ describe("Slack org installations", () => {
     expect(requests.some(url => url.pathname.endsWith("conversations.list"))).toBe(false);
   });
 
+  it("reads a Slack Connect channel in a workspace outside an Enterprise org", async () => {
+    mockSlack(false);
+    // Captured shape: internal_team_ids is empty and shared_team_ids names only the external
+    // workspace, so connected_team_ids alone names the selected workspace.
+    channel = { id: "CONE", is_ext_shared: true, context_team_id: "TONE", internal_team_ids: [],
+      shared_team_ids: ["TEXTERNAL"], connected_team_ids: ["TEXTERNAL", "TONE"] };
+    await expect(api().listHistory("CONE", undefined, 1)).resolves.toMatchObject({ items: [{ text: "test" }] });
+    channel.connected_team_ids = ["TEXTERNAL", "TTWO"];
+    await expect(api().listHistory("CONE", undefined, 1)).rejects.toMatchObject({ code: "access_denied" });
+  });
+
   it("recognizes internal channel membership without a shared-team array", async () => {
     mockSlack(); channel = { id: "CONE", internal_team_ids: ["TONE"] };
     await expect(api().getConversationInfo("CONE")).resolves.toMatchObject({ id: "CONE" });
