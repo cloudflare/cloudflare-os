@@ -554,14 +554,18 @@ function observerBindingTitle(record: GatekeeperRecord): string {
   return record.resourceTitle || "Connection";
 }
 
+// Only for a record observerVendorId() names a vendor for. It throws first for a legacy record,
+// the only kind without a creation spec.
 function observerBindingNeed(record: GatekeeperRecord): ObserverBindingNeed {
+  let vendorId = observerVendorId(record)!;
+  let spec = record.creationSpec!;
   return {
     gatekeeperId: record.id,
-    vendorId: observerVendorId(record)!,
+    vendorId,
     resourceTitle: observerBindingTitle(record),
     resourceUrl: record.resourceUrl,
-    resourceTypeId: record.creationSpec?.type === "gatekeeper"
-      ? record.creationSpec.resourceTypeId : undefined,
+    resourceTypeId: spec.type === "gatekeeper" ? spec.resourceTypeId : undefined,
+    creationType: spec.type,
   };
 }
 
@@ -746,8 +750,10 @@ async function computeSessionAffinity(gadgetId: string, chatId: number): Promise
 
 // A workpiece as clients see it (see subscribeToWorkpieces()). `includeUpstream` says whether to
 // name the blueprint a gadget follows: its id is a share link to code the reader may have no other
-// way to read.
-function workpieceSummary(record: WorkpieceRecord, includeUpstream: boolean): WorkpieceSummary {
+// way to read. `includeRestarts` says whether to count its restarts: only a reader running the
+// gadget needs them, to reload its UI, and nobody else should see how often it changes.
+function workpieceSummary(record: WorkpieceRecord, includeUpstream: boolean,
+                          includeRestarts: boolean): WorkpieceSummary {
   if (record.type === "worktree") {
     return {
       id: record.id,
@@ -772,6 +778,9 @@ function workpieceSummary(record: WorkpieceRecord, includeUpstream: boolean): Wo
   }
   if (record.upstream && includeUpstream) {
     summary.upstream = record.upstream;
+  }
+  if (record.restartVersion !== undefined && includeRestarts) {
+    summary.restartVersion = record.restartVersion;
   }
   if (record.pending) {
     summary.chatId = record.pending.chatId;
@@ -2591,7 +2600,7 @@ class OverseerImpl implements AgentHooks {
         this.storage,
         (record, resolvedBy, autoApproved) =>
             this.applyPendingAction(record, resolvedBy, autoApproved),
-        id => this.#deciding.has(id));
+        id => this.decisionBlocked(id));
     this.cacheWarmer = new ChatCacheWarmer(ctx.id.toString(), (chatId, resent) =>
         this.#addRequestCost(
             chatId, resent.usage, resent.aiGatewayLogId, resent.aiGatewayLogRoute, false));
@@ -3071,8 +3080,11 @@ class OverseerImpl implements AgentHooks {
     }
     if (record.type !== "gadget") return undefined;  // worktrees have no binding edges
     return {id: record.id, bindings: record.bindings, save: reload => {
-      this.storage.gadgets.put(record);
-      if (reload) this.bumpVersion([record.id]);
+      if (reload) {
+        this.bumpVersion([record]);
+      } else {
+        this.storage.gadgets.put(record);
+      }
     }};
   }
 
@@ -3136,10 +3148,8 @@ class OverseerImpl implements AgentHooks {
     let reachesBefore = this.#gadgetReaches();
 
     gadget.bindings[name] = {target, ...(chatId !== undefined ? {pending: {chatId}} : {})};
-    this.storage.gadgets.put(gadget);
-
     // The gadget's env changed, so its code must reload.
-    this.bumpVersion([gadgetId]);
+    this.bumpVersion([gadget]);
 
     this.#restartIfGadgetScopesWidened(
         reachesBefore, "Gadget restarted because a connection was bound to a gadget.");
@@ -3169,8 +3179,7 @@ class OverseerImpl implements AgentHooks {
       throw new Error(`No such binding: ${name}`);
     }
     delete gadget.bindings[name];
-    this.storage.gadgets.put(gadget);
-    this.bumpVersion([gadgetId]);
+    this.bumpVersion([gadget]);
   }
 
   // Rename a binding edge atomically, preserving edge metadata and restarting the gadget once.
@@ -3191,8 +3200,7 @@ class OverseerImpl implements AgentHooks {
 
     delete gadget.bindings[oldName];
     gadget.bindings[newName] = edge;
-    this.storage.gadgets.put(gadget);
-    this.bumpVersion([gadgetId]);
+    this.bumpVersion([gadget]);
   }
 
   // Point the accepted binding edge `name` at `target` in one step, if it still points at
@@ -3213,8 +3221,7 @@ class OverseerImpl implements AgentHooks {
 
     let reachesBefore = this.#gadgetReaches();
     gadget.bindings[name] = {...edge, target};
-    this.storage.gadgets.put(gadget);
-    this.bumpVersion([gadgetId]);
+    this.bumpVersion([gadget]);
     this.#restartIfGadgetScopesWidened(
         reachesBefore, "Gadget restarted because a connection was bound to a gadget.");
   }
@@ -3270,6 +3277,81 @@ class OverseerImpl implements AgentHooks {
       }
     }
     this.#deleteBindingEdges(edge => edge.pending?.chatId === chatId);
+  }
+
+  async deleteChat(chatId: number): Promise<void> {
+    let startedAt = Date.now();
+    // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
+    // and provisional binding edges.
+    await this.removeChatWorkpieces(chatId);
+    this.storage.chatMeta.delete(chatId);
+    this.storage.chatContext.delete(chatId);
+    for (let event of Array.from(this.storage.chatNotifications.list({prefix: chatKeyPrefix(chatId)}))) {
+      this.storage.chatNotifications.deleteRecord(event);
+    }
+    // Buffer the checkpoints first: deleting invalidates the list cursor.
+    for (let checkpoint of Array.from(
+        this.storage.chatCompactions.list({prefix: chatKeyPrefix(chatId)}))) {
+      this.storage.chatCompactions.deleteRecord(checkpoint);
+    }
+
+    // The chat's change stream: rows (retired included), the straggler-bridge boundary, and the
+    // per-client dedupe records (which live exactly as long as the chat -- see submitCodeChange).
+    this.deleteAllChatChanges(chatId);
+    for (let record of Array.from(this.storage.chatChangeClients.list(
+        {prefix: chatKeyPrefix(chatId)}))) {
+      this.storage.chatChangeClients.deleteRecord(record);
+    }
+
+    // Any pre-conversion legacy drafts (see ChatDraftUpdateRecord).
+    for (let draft of Array.from(this.storage.chatDraftUpdates.list(
+        {prefix: chatKeyPrefix(chatId)}))) {
+      this.storage.chatDraftUpdates.deleteRecord(draft);
+    }
+
+    // Delete the chat's messages and the attachment content referenced by them. Attachment metadata
+    // is canonical in each message's ChatAttachmentRef, so no separate attachment index is needed.
+    this.ctx.storage.transactionSync(() => {
+      for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
+        if (msg.type === "message") {
+          for (let attachment of msg.attachments ?? []) {
+            let content = this.storage.chatAttachmentContent.get(attachment.id);
+            if (content?.state.type === "committed" && content.state.chatId === chatId) {
+              this.storage.chatAttachmentContent.delete(attachment.id);
+            }
+          }
+        }
+        this.storage.chats.deleteRecord(msg);
+      }
+    });
+
+    // Clean up agentCallbackArgs for this chat, and any calls to its agent not yet delivered.
+    for (let entry of this.storage.agentCallbackArgs.list(
+        {prefix: chatKeyPrefix(chatId)})) {
+      this.storage.agentCallbackArgs.deleteRecord(entry);
+    }
+    for (let entry of Array.from(this.storage.pendingAgentCalls.list(
+        {prefix: chatKeyPrefix(chatId)}))) {
+      this.storage.pendingAgentCalls.deleteRecord(entry);
+    }
+
+    // Clean up the chat's model-facing snapshots.
+    for (let entry of this.storage.chatModelData.list(
+        {prefix: chatKeyPrefix(chatId)})) {
+      this.storage.chatModelData.deleteRecord(entry);
+    }
+
+    // Defensively drop any resume record so a deleted chat is never resumed. (Aborting the agent
+    // below also clears this via the tracked promise's finally, but the chat may have no live
+    // agent in memory, e.g. after a restart before resumption ran.)
+    this.storage.activeAgents.delete(chatId);
+
+    // Clean up all in-memory live state for this chat.
+    this.destroyLiveChat(chatId);
+
+    this.logger.info("deleted chat", {
+      event: "chat.delete.completed", chatId, durationMs: Date.now() - startedAt,
+    });
   }
 
   // Disable (if needed) and delete a bound hook, updating its action-log record to match.
@@ -3333,15 +3415,17 @@ class OverseerImpl implements AgentHooks {
   // shared workspace (a worktree is its chat's for life). (A gadget's promotion then surfaces it
   // via the collection's update notification.) Those subscribers are not told which blueprint a
   // gadget follows either: its id is a share link to code they have no other way to read. Given
-  // `access`, gadgets it does not include are withheld too. Every record write re-delivers the
-  // summary, which is how a worktree's `pinBase` (advanced by an accept) and `headCommit` (an
-  // explicit commit, or its rollback) reach clients.
+  // `access`, gadgets it does not include are withheld too. A record write re-delivers its summary
+  // when that changed, which is how a worktree's `pinBase` (advanced by an accept) and
+  // `headCommit` (an explicit commit, or its rollback) reach clients. A gadget's restarts reach
+  // only subscribers that may run it (see workpieceSummary).
   subscribeToWorkpieces(subscriber: RpcStub<WorkpiecesSubscriber>,
                         includePending: boolean, access?: CollaboratorAccess): RpcStub<{}> {
     let gadgets = this.storage.gadgets;
     subscriber = subscriber.dup();  // keep stub after return
 
-    let toSummary = (record: WorkpieceRecord) => workpieceSummary(record, includePending);
+    let toSummary = (record: WorkpieceRecord) => workpieceSummary(record, includePending,
+        !access || accessIncludesLiveGadget(access, record.id));
 
     let disposed = false;
     let unsubscribe = () => {
@@ -3360,8 +3444,13 @@ class OverseerImpl implements AgentHooks {
       add(record: WorkpieceRecord) {
         if (published(record)) subscriber.entry(toSummary(record)).catch(unsubscribe);
       },
-      update(_oldRecord: WorkpieceRecord, newRecord: WorkpieceRecord) {
-        if (published(newRecord)) subscriber.entry(toSummary(newRecord)).catch(unsubscribe);
+      update(oldRecord: WorkpieceRecord, newRecord: WorkpieceRecord) {
+        if (!published(newRecord)) return;
+        let summary = toSummary(newRecord);
+        // Most writes change nothing a subscriber sees, as a restart for one that can't run it.
+        if (published(oldRecord) &&
+            JSON.stringify(toSummary(oldRecord)) === JSON.stringify(summary)) return;
+        subscriber.entry(summary).catch(unsubscribe);
       },
       remove(record: WorkpieceRecord) {
         if (published(record)) subscriber.removed(record.id).catch(unsubscribe);
@@ -5666,6 +5755,9 @@ class OverseerImpl implements AgentHooks {
       }
     }
 
+    // The gadgets this merge changes, to restart below: a moved head or a promoted edge.
+    let changed = new Set<WorkpieceId>();
+
     // Likewise promote provisional binding edges covered by this merge; this is also the moment
     // an edge becomes visible to mainline loads and the derived workspace default binding list.
     // (Reverted additions only survive on a reverted creation's record -- the revert deletes
@@ -5679,15 +5771,20 @@ class OverseerImpl implements AgentHooks {
           promoted = true;
         }
       }
-      if (promoted) holder.save();
+      if (promoted) {
+        holder.save();
+        changed.add(holder.id);
+      }
     }
 
     // Fast-forward each committed gadget's head.
     for (let {gadgetId, commitId} of commits) {
       let record = this.storage.gadgets.get(gadgetId)!;
       if (record.type !== "gadget") continue;  // unreachable: only gadgets are committed
+      if (record.commitId === commitId) continue;
       record.commitId = commitId;
       this.storage.gadgets.put(record);
+      changed.add(gadgetId);
     }
 
     // Each gadget the chat proposed merging a blueprint release into now follows that
@@ -5701,8 +5798,12 @@ class OverseerImpl implements AgentHooks {
     }
 
     // Bump the loader-cache counter so cached workers reload with the new heads (and promoted
-    // records) visible.
-    this.bumpVersion();
+    // records) visible, restarting only the gadgets that changed: an accept that moved no head,
+    // as of a worktree alone, restarts none.
+    this.bumpVersion([...changed].flatMap(id => {
+      let record = this.storage.gadgets.get(id);
+      return record?.type === "gadget" ? [record] : [];
+    }));
     let timestamp = this.getChatTimestamp();
 
     let mergeSequence = this.nextChatSequence(chatId);
@@ -6536,13 +6637,27 @@ class OverseerImpl implements AgentHooks {
   //
   // This method is synchronous, so no other request can run between the check and setting the
   // mark. Callers must call it before they contact the gatekeeper. Since it checks the action's
-  // state itself, it can come earlier than that, as in applyPendingAction.
+  // state itself, it can come earlier than that, as in applyPendingAction. It also refuses while
+  // the action's connection is being removed (see claimGatekeeperRemoval), whose outcome for the
+  // action is a rejection.
   claimDecision(id: number): Disposable {
-    if (this.storage.actions.get(id)?.state !== "pending" || this.#deciding.has(id)) {
+    let action = this.storage.actions.get(id);
+    if (action?.state !== "pending" || this.#deciding.has(id)) {
       throw new Error(`Action is not pending: ${id}`);
+    }
+    if (this.#removingGatekeepers.has(action.gatekeeperId)) {
+      throw new Error("This connection is being deleted.");
     }
     this.#deciding.add(id);
     return {[Symbol.dispose]: () => { this.#deciding.delete(id); }};
+  }
+
+  // Whether a decision on action `id` would be refused for now (see claimDecision): one is in
+  // flight, or its connection is being removed.
+  decisionBlocked(id: number): boolean {
+    let gatekeeperId = this.storage.actions.get(id)?.gatekeeperId;
+    return this.#deciding.has(id) ||
+        (gatekeeperId !== undefined && this.#removingGatekeepers.has(gatekeeperId));
   }
 
   // Apply a single pending action: invoke the gatekeeper, mark it approved, and persist (the put
@@ -6785,11 +6900,44 @@ class OverseerImpl implements AgentHooks {
         this, id, await this.getGatekeeperFacet(id), actorUserId, joinAs);
   }
 
+  #removingGatekeepers = new Set<WorkpieceId>();
+
+  // Claims the removal of gatekeeper `id` while it deletes chats first (see
+  // GatekeeperClient.remove()): a second removal must not drop the connection's admission checks
+  // while the first still awaits, and no decision on an action queued against it may start
+  // (see claimDecision). Refused, before anything changes, while a decision is already in flight.
+  claimGatekeeperRemoval(id: WorkpieceId): Disposable {
+    if (this.#removingGatekeepers.has(id)) {
+      throw new Error("This connection is already being deleted.");
+    }
+    this.#assertNoDecisionInFlight(id);
+    this.#removingGatekeepers.add(id);
+    return {[Symbol.dispose]: () => { this.#removingGatekeepers.delete(id); }};
+  }
+
+  #assertNoDecisionInFlight(gatekeeperId: WorkpieceId): void {
+    for (let action of this.storage.actions.pendingByGatekeeper.get(gatekeeperId)) {
+      if (this.#deciding.has(action.id)) {
+        throw new Error("A decision on one of this connection's requests is still in progress. " +
+            "Try again once it finishes.");
+      }
+    }
+  }
+
   // Destroy a gatekeeper (connection) workpiece. Any binding edges pointing at it are severed so
   // no gadget's or agent spawner's env retains a dangling entry. (This is distinct from merely
   // unbinding it from one gadget -- GadgetClient.unbind() -- which leaves the gatekeeper alive,
   // possibly orphaned.)
-  removeGatekeeper(id: number) {
+  //
+  // Given `resolvedBy`, the removal is that user's decision on every action still queued against
+  // the connection, which none can apply now: each is rejected (see recordActionRejection). It
+  // is refused before anything changes while a decision on one of them is in flight, which would
+  // otherwise record its own outcome after this one (see claimDecision). Without `resolvedBy`
+  // (nobody chose the removal, as for ambient reconciliation), the actions are left pending.
+  removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo) {
+    if (resolvedBy) this.#assertNoDecisionInFlight(id);
+    let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(id));
+
     // An agent spawner is proposed by the chats with edges pending on it.
     let affectedChats = this.#chatsProposing(id);
     for (let chatId of this.#deleteBindingEdges(edge => edge.target === id)) {
@@ -6797,10 +6945,11 @@ class OverseerImpl implements AgentHooks {
     }
 
     // Pushes still queued against this gatekeeper can never apply once it is gone; clean up
-    // their pending-push marks like a rejection would. (The action records themselves remain,
-    // as the audit log; onRemote/pullableFrom metadata also remains -- a wrong entry only makes
-    // a future pull fail with its "reconnect" error.)
-    for (let action of Array.from(this.storage.actions.pendingByGatekeeper.get(id))) {
+    // their pending-push marks like a rejection would. (The action records themselves remain as
+    // the audit log, rejected below when someone chose the removal; onRemote/pullableFrom
+    // metadata also remains -- a wrong entry only makes a future pull fail with its "reconnect"
+    // error.)
+    for (let action of queued) {
       if (action.type === "action" && action.description.pushedCommits?.length) {
         this.gitCache.clearPushMarks(action.id);
       }
@@ -6831,6 +6980,32 @@ class OverseerImpl implements AgentHooks {
     this.storage.gatekeepers.delete(id);
     this.sessionWatchers.end(`gatekeeper:${id}`);
     this.#rebroadcastChatMeta(affectedChats);
+
+    if (resolvedBy) {
+      for (let action of queued) {
+        if (action.type === "action") this.recordActionRejection(action, resolvedBy);
+      }
+    }
+  }
+
+  // Record `record`, a pending action, as rejected by `resolvedBy`, and resume the agent turn it
+  // may hold. Asks no gatekeeper: a caller whose connection still exists tells it first. A push's
+  // pending-push marks are removed in the same durable step as the state change (nothing was
+  // transmitted, so nothing became proven); a no-op for pushless actions, and for one whose marks
+  // went with its connection.
+  recordActionRejection(record: ActionRecord & {type: "action"},
+                        resolvedBy: AiChatAuthorInfo): void {
+    record.state = "rejected";
+    record.appliedAt = new Date();
+    record.resolvedBy = resolvedBy;
+    this.storage.transaction(() => {
+      this.gitCache.clearPushMarks(record.id);
+      this.storage.actions.put(record);
+    });
+    this.traceAgentActionApproval(record, "denied");
+    if (record.caller.from === "agent") {
+      this.resumeAgentAfterDecision(record.caller.chatId, record.id);
+    }
   }
 
   // Open the session behind a binding loopback.
@@ -8193,22 +8368,20 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Increment the code version and restart the affected gadgets so they reload. If
-  // `affectedGadgetIds` is omitted, conservatively restarts every gadget (e.g. for code commits,
-  // which are whole-doc updates that may span gadget roots); binding changes pass the one gadget
-  // they touched so that renaming a binding on gadget A doesn't restart gadget B.
-  bumpVersion(affectedGadgetIds?: WorkpieceId[]): number {
-    let codeVersion = this.storage.codeVersion.get() + 1;
-    this.storage.codeVersion.put(codeVersion);
-    let ids = affectedGadgetIds ?? [...this.storage.gadgets.list()]
-        .filter(record => record.type === "gadget")  // worktrees have no facet to restart
-        .map(gadget => gadget.id);
-    for (let id of ids) {
-      this.ctx.facets.abort(this.gadgetFacetName(id),
+  // Increment the code version and restart the given gadgets so they reload, advancing each one's
+  // own restartVersion (see GadgetSummary.restartVersion). Callers pass only the gadgets whose
+  // head or bindings changed -- binding changes the one gadget they touched, with its edges
+  // changed and not yet saved -- so that renaming a binding on gadget A doesn't restart gadget B.
+  bumpVersion(affected: GadgetRecord[]): void {
+    this.storage.codeVersion.put(this.storage.codeVersion.get() + 1);
+    for (let gadget of affected) {
+      // Per gadget: a client seeing one gadget mustn't learn how often others restart.
+      gadget.restartVersion = (gadget.restartVersion ?? 0) + 1;
+      this.storage.gadgets.put(gadget);
+      this.ctx.facets.abort(this.gadgetFacetName(gadget.id),
           new Error("Gadget restarted due to code update."));
     }
     this.bumpLastActive();
-    return codeVersion;
   }
 
   // Force every client to disconnect and re-authenticate, so that no session outlives a change to
@@ -14471,26 +14644,24 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     }
 
     if (action.action === "create") {
-      // Rejecting a creation removes its connection, as disconnecting would (clearing queued
-      // pushes' marks), and rejects every action queued against the simulated resource: none can
-      // apply now. Their gatekeeper-side state goes with the facet's storage, so no rejectAction()
-      // is called.
+      // Rejecting a creation removes its connection, as disconnecting would, which rejects every
+      // action queued against the simulated resource, this creation included -- refusing if a
+      // decision on any of them, this one's approval included, is in flight. Only one decided
+      // during the await is left to catch here.
+      let profile = await this.#getClientProfile();
+      if (this.impl.storage.actions.get(id)?.state !== "pending") {
+        throw new Error(`Action is not pending: ${id}`);
+      }
+      this.impl.removeGatekeeper(action.gatekeeperId, profile);
+      return;
+    }
+
+    if (!this.impl.storage.gatekeepers.get(action.gatekeeperId)) {
+      // Queued on a connection that was removed with no decision on its queue, as ambient
+      // reconciliation removes one: nothing is left to apply it or to tell.
       let profile = await this.#getClientProfile();
       using _decision = this.impl.claimDecision(id);
-      let queued = Array.from(
-          this.impl.storage.actions.pendingByGatekeeper.get(action.gatekeeperId));
-      this.impl.removeGatekeeper(action.gatekeeperId);
-      for (let record of queued) {
-        if (record.type !== "action") continue;
-        record.state = "rejected";
-        record.appliedAt = new Date();
-        record.resolvedBy = profile;
-        this.impl.storage.actions.put(record);
-        this.impl.traceAgentActionApproval(record, "denied");
-        if (record.caller.from === "agent") {
-          this.impl.resumeAgentAfterDecision(record.caller.chatId, record.id);
-        }
-      }
+      this.impl.recordActionRejection(action, profile);
       return;
     }
 
@@ -14502,20 +14673,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
     using _decision = this.impl.claimDecision(id);
     await gatekeeper.rejectAction(action.action);
-
-    action.state = "rejected";
-    action.appliedAt = new Date();
-    action.resolvedBy = profile;
-    // A rejected push's pending-push marks are removed in the same durable step as the state
-    // change (nothing was transmitted, so nothing became proven). No-op for pushless actions.
-    this.impl.storage.transaction(() => {
-      this.impl.gitCache.clearPushMarks(action.id);
-      this.impl.storage.actions.put(action);
-    });
-    this.impl.traceAgentActionApproval(action, "denied");
-    if (action.caller.from === "agent") {
-      this.impl.resumeAgentAfterDecision(action.caller.chatId, action.id);
-    }
+    this.impl.recordActionRejection(action, profile);
 
     // Deny leaves the turn ended, like denyConnectionRequest. The rejected record also prevents a
     // sibling approval from resuming this turn. Like an approval, though, clearing this manual gate
@@ -15065,78 +15223,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async deleteChat(chatId: number): Promise<void> {
-    let startedAt = Date.now();
-    // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
-    // and provisional binding edges.
-    await this.impl.removeChatWorkpieces(chatId);
-    this.impl.storage.chatMeta.delete(chatId);
-    this.impl.storage.chatContext.delete(chatId);
-    for (let event of Array.from(this.impl.storage.chatNotifications.list({prefix: chatKeyPrefix(chatId)}))) {
-      this.impl.storage.chatNotifications.deleteRecord(event);
-    }
-    // Buffer the checkpoints first: deleting invalidates the list cursor.
-    for (let checkpoint of Array.from(
-        this.impl.storage.chatCompactions.list({prefix: chatKeyPrefix(chatId)}))) {
-      this.impl.storage.chatCompactions.deleteRecord(checkpoint);
-    }
-
-    // The chat's change stream: rows (retired included), the straggler-bridge boundary, and the
-    // per-client dedupe records (which live exactly as long as the chat -- see submitCodeChange).
-    this.impl.deleteAllChatChanges(chatId);
-    for (let record of Array.from(this.impl.storage.chatChangeClients.list(
-        {prefix: chatKeyPrefix(chatId)}))) {
-      this.impl.storage.chatChangeClients.deleteRecord(record);
-    }
-
-    // Any pre-conversion legacy drafts (see ChatDraftUpdateRecord).
-    for (let draft of Array.from(this.impl.storage.chatDraftUpdates.list(
-        {prefix: chatKeyPrefix(chatId)}))) {
-      this.impl.storage.chatDraftUpdates.deleteRecord(draft);
-    }
-
-    // Delete the chat's messages and the attachment content referenced by them. Attachment metadata
-    // is canonical in each message's ChatAttachmentRef, so no separate attachment index is needed.
-    this.impl.ctx.storage.transactionSync(() => {
-      for (let msg of this.impl.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
-        if (msg.type === "message") {
-          for (let attachment of msg.attachments ?? []) {
-            let content = this.impl.storage.chatAttachmentContent.get(attachment.id);
-            if (content?.state.type === "committed" && content.state.chatId === chatId) {
-              this.impl.storage.chatAttachmentContent.delete(attachment.id);
-            }
-          }
-        }
-        this.impl.storage.chats.deleteRecord(msg);
-      }
-    });
-
-    // Clean up agentCallbackArgs for this chat, and any calls to its agent not yet delivered.
-    for (let entry of this.impl.storage.agentCallbackArgs.list(
-        {prefix: chatKeyPrefix(chatId)})) {
-      this.impl.storage.agentCallbackArgs.deleteRecord(entry);
-    }
-    for (let entry of Array.from(this.impl.storage.pendingAgentCalls.list(
-        {prefix: chatKeyPrefix(chatId)}))) {
-      this.impl.storage.pendingAgentCalls.deleteRecord(entry);
-    }
-
-    // Clean up the chat's model-facing snapshots.
-    for (let entry of this.impl.storage.chatModelData.list(
-        {prefix: chatKeyPrefix(chatId)})) {
-      this.impl.storage.chatModelData.deleteRecord(entry);
-    }
-
-    // Defensively drop any resume record so a deleted chat is never resumed. (Aborting the agent
-    // below also clears this via the tracked promise's finally, but the chat may have no live
-    // agent in memory, e.g. after a restart before resumption ran.)
-    this.impl.storage.activeAgents.delete(chatId);
-
-    // Clean up all in-memory live state for this chat.
-    this.impl.destroyLiveChat(chatId);
-
-    this.impl.logger.info("deleted chat", {
-      event: "chat.delete.completed", chatId, durationMs: Date.now() - startedAt,
-    });
+    await this.impl.deleteChat(chatId);
   }
 
   async stopAgent(chatId: number): Promise<void> {
@@ -15915,7 +16002,7 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         defaultGadgetId: impl.defaultGadgetId,
         owner,
         workpieces: [...impl.storage.gadgets.list()]
-            .map(record => workpieceSummary(record, false)),
+            .map(record => workpieceSummary(record, false, false)),
         collaborators,
         expiresAt: this.#terms.expiresAt,
       };
@@ -16681,7 +16768,8 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   // See GadgetClientImpl: `joinedAs` counts a collaborator's retained capability toward
   // #hasCollaboratorSession; omitted for the owner's and for internal construction. Sessions it
   // opens count too (see openGatekeeperSession). `actorUserId` (hex user DO ID of the client
-  // holding this capability) feeds analytics only.
+  // holding this capability) names who removes the connection, for analytics and as the
+  // rejecter of the actions still queued on it.
   #leaveSession?: () => void;
 
   constructor(private impl: OverseerImpl, private id: number,
@@ -16696,16 +16784,59 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
     this.#leaveSession?.();
   }
 
-  async remove(): Promise<void> {
+  async remove(deleteChats: number[]): Promise<void> {
+    let resolvedBy = await retryOnDoReset(() => this.impl.wrapUserDo(
+        this.impl.users.get(this.impl.users.idFromString(this.actorUserId))).whoami(),
+        this.impl.logger);
     let record = this.impl.storage.gatekeepers.get(this.id);
-    this.impl.removeGatekeeper(this.id);
+    // Already removed, as by an earlier call: nothing is left to do or record.
+    if (!record) return;
+    using _removal = this.impl.claimGatekeeperRemoval(this.id);
+    let chatIds = new Set(deleteChats);
+    let chatsChanged = "The chats using this connection changed. Review the updated list and try again.";
+    let current = this.impl.observerLedger.chatsUsing(this.id);
+    if (current.length !== chatIds.size || current.some(({id}) => !chatIds.has(id))) {
+      throw new Error(chatsChanged);
+    }
+
+    // Stop every confirmed chat's turn now, not as the loop below reaches its chat.
+    for (let chatId of chatIds) {
+      this.impl.storage.activeAgents.delete(chatId);
+      this.impl.destroyLiveChat(chatId);
+    }
+    let failed = 0;
+    for (let chatId of chatIds) {
+      try {
+        await this.impl.deleteChat(chatId);
+      } catch (error) {
+        failed++;
+        this.impl.logger.warn("failed to delete chat before removing connection", {
+          event: "connection.chat.delete.failed", gatekeeperId: this.id, chatId, error,
+        });
+      }
+    }
+    if (failed > 0) {
+      throw new Error(failed === 1
+          ? "Connection kept because one chat could not be deleted."
+          : `Connection kept because ${failed} chats could not be deleted.`);
+    }
+
+    // Admission still checks the connection while the deletions await. If another chat read
+    // through it meanwhile, ask for fresh confirmation. Nothing may yield from here to removal.
+    if (this.impl.observerLedger.chatsUsing(this.id).length > 0) throw new Error(chatsChanged);
+    this.impl.removeGatekeeper(this.id, resolvedBy);
     this.impl.recordGadgetAnalytics({
       event_name: "connection_removed",
       user_id: this.actorUserId,
       gatekeeper_id: this.id,
-      connection_type: connectionTypeFromCreationSpec(record?.creationSpec?.type),
-      vendor_id: record?.creationSpec?.type === "gatekeeper" ? record.creationSpec.vendorId : undefined,
+      connection_type: connectionTypeFromCreationSpec(record.creationSpec?.type),
+      vendor_id: record.creationSpec?.type === "gatekeeper" ? record.creationSpec.vendorId : undefined,
     });
+  }
+
+  async listChatsUsing(): Promise<Pick<AiChatMetadata, "id" | "title">[]> {
+    this.#getRecord();
+    return this.impl.observerLedger.chatsUsing(this.id);
   }
 
   async getId(): Promise<number> {

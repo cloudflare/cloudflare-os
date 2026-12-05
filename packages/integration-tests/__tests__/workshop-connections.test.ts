@@ -6,6 +6,7 @@ import type { TestSession } from "../fixtures/gatekeeper-test/src/test-gatekeepe
 import { loadAllChatHistory, openAgentSession } from "../src/agent-session.js";
 import {
   startTestGatekeeperHarness, TEST_VENDOR_ID, testActionState, testControl, type Harness,
+  hookServer,
 } from "../src/harness.js";
 import {
   SCRIPTED_MODEL_ID, scriptedModelRouter, type ChatCompletionStep, type RoutedScriptedModel,
@@ -263,29 +264,21 @@ it.concurrent("removing a connection cuts off its pending action, its bindings a
     });
     await waitForIdleChat(ws, pending.chatId);
 
-    expect(await actionState(label)).toEqual({
-      pending: [{ id: expect.any(Number), value: 7 }],
-      applyCount: 0,
-    });
-    await thing.remove();
+    const unapplied = { pending: [{ id: expect.any(Number), value: 7 }], applyCount: 0 };
+    expect(await actionState(label)).toEqual(unapplied);
+    await thing.remove([]);
 
     expect((await app.listBindings()).some(binding => binding.target === thingId)).toBe(false);
-    await expect(ws.approveAction(action.id)).rejects.toThrow(/removed from the workspace/);
-    expect((await ws.listActions({ filter: "pending" })).entries.map(entry => entry.id))
-        .toEqual([action.id]);
-    expect(await actionState(label)).toEqual({
-      pending: [{ id: expect.any(Number), value: 7 }],
-      applyCount: 0,
-    });
-
+    expect((await ws.listActions({ filter: "all" })).entries.find(entry => entry.id === action.id))
+        .toMatchObject({ type: "action", state: "rejected", resolvedBy: { type: "user", id: session.username } });
+    await expect(ws.approveAction(action.id)).rejects.toThrow(`Action is not pending: ${action.id}`);
+    // The session went down with its connection, so the write never reached the gatekeeper,
+    // rather than being staged there and refused afterwards.
     await expect(stale.writeValue(8)).rejects.toThrow(
         /^The execution context which hosts this callback is no longer running\.$/);
-    expect((await ws.listActions({ filter: "pending" })).entries.map(entry => entry.id))
-        .toEqual([action.id]);
-    expect(await actionState(label)).toEqual({
-      pending: [{ id: expect.any(Number), value: 7 }],
-      applyCount: 0,
-    });
+    expect((await ws.listActions({ filter: "pending" })).entries).toEqual([]);
+    // Removal rejects in Workshop without calling back into the deleted connection.
+    expect(await actionState(label)).toEqual(unapplied);
 
     const retry = await session.runTurn("Wire the requested connection into APP.");
     expect(retry.outcome).toEqual({ status: "completed" });
@@ -298,6 +291,136 @@ it.concurrent("removing a connection cuts off its pending action, its bindings a
   });
 
   expect(model.remainingSteps()).toBe(0);
+});
+
+it.concurrent("connection removal deletes only the confirmed chats with indexed reads", async () => {
+  const model = models.script([["doc-1", "doc-2"], [], ["later"], ["stale"], ["kept"]]
+      .flatMap((ids, i): ChatCompletionStep[] => [
+        { toolCall: { id: `read-${i}`, name: "executeCode", arguments: {
+          code: `export default async function(self, env) {
+            console.log(await env.TEST_THING.readValue(false, false, undefined, ${JSON.stringify(ids)}));
+          }`,
+        } } },
+        { text: "Done." },
+      ]));
+  await using session = await openSession(model, "connectioncascade");
+  const { id: accountId } = session.connectedAccount(TEST_VENDOR_ID);
+  using publicApi = connect(harness.url);
+  using api = await logIn(publicApi, session.username);
+  {
+    using ws = await api.newWorkspace();
+    const url = "https://gadgets-test.example/things/chat-cascade";
+    const ordinaryUrl = "https://gadgets-test.example/things/connection-only";
+    await testControl(harness, "report-subresources", { resourceUrl: url });
+    await testControl(harness, "report-subresources", { resourceUrl: ordinaryUrl });
+    using connection = await ws.newGatekeeper(accountId, url);
+    using ordinary = await ws.newGatekeeper(accountId, ordinaryUrl);
+    if (!connection || !ordinary) throw new Error("Failed to create the test connections");
+
+    using direct = await connection.openSession() as RpcStub<TestSession>;
+    expect(await direct.readValue(false, false, undefined, ["workspace-read"])).toBe(42);
+    const readInChat = async (title: string, gatekeeper = connection) => {
+      const previousRequests = model.requests.length;
+      const id = await ws.newChat("[0] Read the test value.", SCRIPTED_MODEL_ID, {capsules: [{
+        position: 0, length: 3, vendorId: TEST_VENDOR_ID,
+        gatekeeperId: await gatekeeper.getId(), description: await gatekeeper.describe(),
+      }]});
+      await waitFor("the read turn", async () => model.requests.length === previousRequests + 2 || null);
+      await waitForIdleChat(ws, id);
+      await ws.setChatTitle(id, title);
+      return id;
+    };
+
+    const first = await readInChat("First protected read");
+    const empty = await readInChat("Empty subresources");
+    expect(await connection.listChatsUsing()).toEqual([{ id: first, title: "First protected read" }]);
+
+    const later = await readInChat("Later protected read");
+    const stale = await readInChat("Deleted before confirmation");
+    await ws.deleteChat(stale);
+    const kept = await readInChat("Read on the connection-only removal", ordinary);
+
+    await expect(connection.remove([first])).rejects.toThrow("The chats using this connection changed");
+    expect(await connection.listChatsUsing()).toEqual([
+      { id: first, title: "First protected read" }, { id: later, title: "Later protected read" },
+    ]);
+    await connection.remove([first, later]);
+    expect(await ordinary.listChatsUsing()).toEqual([{ id: kept, title: "Read on the connection-only removal" }]);
+    // Removal without its chats is refused, so the chat that read keeps it protected.
+    await expect(ordinary.remove([])).rejects.toThrow("The chats using this connection changed");
+    expect(await ordinary.listChatsUsing()).toEqual([{ id: kept, title: "Read on the connection-only removal" }]);
+
+    expect((await ws.listChats()).map(chat => chat.id).toSorted()).toEqual([empty, kept].toSorted());
+    expect((await ws.getChatHistory(first)).messages).toEqual([]);
+    expect((await ws.listActions({ filter: "observation" })).entries)
+        .toContainEqual(expect.objectContaining({ type: "observation", chatId: first }));
+  }
+});
+
+it.concurrent("keeps a connection when chat cleanup fails or another chat reads during cleanup", async () => {
+  const key = "connection-cascade-hook";
+  const readCode = 'console.log(await env.TEST_THING.readValue(false, false, undefined, ["protected"]));';
+  const model = models.script([
+    { toolCalls: [
+      { id: "create", name: "createGadget", arguments: { title: "Draft", bindingName: "DRAFT" } },
+      { id: "write", name: "writeFile", arguments: {
+        workpiece: "DRAFT", filename: "server.js", content: hookServer("TEST_THING"),
+      } },
+    ] },
+    { toolCall: { id: "watch", name: "executeCode", arguments: {
+      code: `import { restore } from "cloudflare:workers";
+      export default async function(self, env) {
+        ${readCode}
+        await env.TEST_THING.watch(${JSON.stringify(key)}, await env.DRAFT.rpc[restore]({type: "value-hook"}));
+      }`,
+    } } },
+    { text: "Watching." },
+    { toolCall: { id: "read", name: "executeCode", arguments: {
+      code: `export default async function(self, env) { ${readCode} }`,
+    } } },
+    { text: "Done." },
+  ]);
+  await using session = await openSession(model, "connectioncleanuprace");
+  using publicApi = connect(harness.url);
+  using api = await logIn(publicApi, session.username);
+  using ws = await api.newWorkspace();
+  const resourceUrl = "https://gadgets-test.example/things/connection-cleanup-race";
+  await testControl(harness, "report-subresources", { resourceUrl });
+  using connection = await ws.newGatekeeper(session.connectedAccount(TEST_VENDOR_ID).id, resourceUrl);
+  if (!connection) throw new Error("Failed to create the test connection");
+  const capsule = {
+    position: 0, length: 3, vendorId: TEST_VENDOR_ID,
+    gatekeeperId: await connection.getId(), description: await connection.describe(),
+  };
+  const first = await ws.newChat("[0] Read the value and watch for updates.", SCRIPTED_MODEL_ID, {capsules: [capsule]});
+  const hook = await waitFor("the draft gadget's hook", async () =>
+    (await ws.listHooks()).find(hook => hook.description.title === `Test hook ${key}`) ?? null);
+  await waitForIdleChat(ws, first);
+  await ws.enableHook(hook.id);
+
+  await testControl(harness, "hook-disable-result", { key, result: "fail" });
+  await expect(connection.remove([first])).rejects.toThrow("Connection kept because one chat could not be deleted.");
+  expect(await connection.listChatsUsing()).toMatchObject([{ id: first }]);
+
+  await testControl(harness, "hook-disable-result", { key, result: "hold" });
+  const removal = connection.remove([first]).then(() => null, error => error);
+  let later: number;
+  try {
+    await waitFor("chat cleanup to reach the hook", async () =>
+      (await testControl<{ disableCount: number }>(harness, "hook-state", { key })).disableCount === 2 || null);
+    await expect(connection.remove([first])).rejects.toThrow("already being deleted");
+    later = await ws.newChat("[0] Read the value in a new chat.", SCRIPTED_MODEL_ID, {capsules: [capsule]});
+    await waitFor("the chat to record its requirement", async () =>
+      (await connection.listChatsUsing()).some(chat => chat.id === later) || null);
+    await waitForIdleChat(ws, later);
+  } finally {
+    await testControl(harness, "hook-disable-result", { key, result: "ok" });
+  }
+  expect(await removal).toMatchObject({ message: expect.stringContaining("The chats using this connection changed") });
+  expect((await ws.getChatHistory(first)).messages).toEqual([]);
+  expect(await connection.listChatsUsing()).toMatchObject([{ id: later }]);
+  await connection.remove([later]);
+  await expect(connection.listChatsUsing()).rejects.toThrow("No such gatekeeper");
 });
 
 it.concurrent("a connection's stubs to itself outlive its session and a restart, not its removal",
@@ -334,7 +457,7 @@ it.concurrent("a connection's stubs to itself outlive its session and a restart,
   expect(await streamGeneration(reopened)).not.toBe(generation);
   expect(await callSelfStub()).toEqual(reached);
   using connection = await reopened.getGatekeeperById(thingId);
-  await connection.remove();
+  await connection.remove([]);
   expect(await callSelfStub())
       .toEqual({ error: "This connection has been removed from the workspace." });
 });

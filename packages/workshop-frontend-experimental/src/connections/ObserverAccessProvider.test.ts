@@ -4,7 +4,7 @@ import type { AuthenticatedApi, ObserverBindingNeed, ObserverConfigCallback } fr
 import { viewedWorkspace, withObserverAccess } from './ObserverAccessProvider'
 
 type Given = RpcStub<ObserverConfigCallback> | undefined
-const NEEDS: ObserverBindingNeed[] = [{ gatekeeperId: 4, vendorId: 'google', resourceTitle: 'Plan' }]
+const NEEDS: ObserverBindingNeed[] = [{ gatekeeperId: 4, vendorId: 'google', resourceTitle: 'Plan', creationType: 'gatekeeper' }]
 
 class FakeGadget extends RpcTarget {
   title() {

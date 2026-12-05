@@ -1232,6 +1232,22 @@ export default function ShareModal({ open, onClose, overseer, metadata, target, 
               requirements={requirements ?? []}
               failed={requirementsFailed}
               vendorBranding={vendorBranding}
+              deletion={gadgetId === undefined ? {
+                overseer,
+                onDeleted: gatekeeperId => {
+                  const focused = document.activeElement
+                  flushSync(() => setRequirements(current =>
+                    current && current.filter(requirement => requirement.gatekeeperId !== gatekeeperId)))
+                  // The page closes with its last connection. Forget it was open, or a refresh
+                  // that lists a new connection would reopen it unasked.
+                  if (!resourcesButtonRef.current) setSubpage(current => current === 'resources' ? null : current)
+                  // Focus was on the deleted row, with no row left to take it, or on the page's
+                  // opener, which closed with it.
+                  if (focused instanceof HTMLElement && !focused.isConnected) {
+                    (backButtonRef.current ?? peopleInputRef.current)?.focus({ preventScroll: true })
+                  }
+                },
+              } : undefined}
             />
           </div>
         )}

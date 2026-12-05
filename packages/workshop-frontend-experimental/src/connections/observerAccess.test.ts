@@ -8,7 +8,7 @@ import { accessNames, accountChoices, accountWillDo, defaultChoices, missingAcce
 const DOCS: SupportedResource = { id: 'docs', urlPattern: 'https://docs.google.com/*', grantable: true } as SupportedResource
 const google = { id: 'google', description: { displayName: 'Google' }, supportedResources: [DOCS] } as unknown as GatekeeperVendorInfo
 const need = (gatekeeperId: number, more: Partial<ObserverBindingNeed> = {}): ObserverBindingNeed =>
-  ({ gatekeeperId, vendorId: 'google', resourceTitle: 'Plan', resourceUrl: 'https://docs.google.com/d/1', ...more })
+  ({ gatekeeperId, vendorId: 'google', resourceTitle: 'Plan', resourceUrl: 'https://docs.google.com/d/1', creationType: 'gatekeeper', ...more })
 const account = (id: number, more: Partial<ConnectedAccount> = {}): ConnectedAccount => ({
   id,
   vendorId: 'google',

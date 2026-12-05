@@ -5,6 +5,7 @@ import type {
   CollaboratorAccess,
   CollaboratorGrant,
   CollaboratorInfo,
+  ObserverBindingNeed,
   ShareLinkInfo,
   UserDirectoryRecord,
   WorkspaceMetadata,
@@ -82,7 +83,7 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       return meta
     }),
     listCollaborators: () => later(() => structuredClone(people)),
-    listObserverRequirements: () => later(() => [{ gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget' }, { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com' }]),
+    listObserverRequirements: () => later((): ObserverBindingNeed[] => [{ gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget', creationType: 'gatekeeper' }, { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com', creationType: 'gatekeeper' }]),
     addCollaborator: (username: string, grant: CollaboratorGrant) => later(() => {
       const found = DIRECTORY.find(({ id }) => id === username.trim().toLowerCase())
       if (!found) return null

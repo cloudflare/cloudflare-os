@@ -357,7 +357,7 @@ function seededBlueprint(ws: { gadgetId: number }): BlueprintGadgetSummary {
 // connection's creationSpec spells it.
 const REPO_REQUIREMENT: ObserverBindingNeed = {
   gatekeeperId: GATEKEEPER_ID, vendorId: "TestVendor", resourceTitle: "Repo",
-  resourceUrl: "https://example.com/repo", resourceTypeId: undefined,
+  resourceUrl: "https://example.com/repo", resourceTypeId: undefined, creationType: "gatekeeper",
 };
 const REPO_GADGET_REQUIREMENT = {
   ...REPO_REQUIREMENT,
@@ -365,7 +365,7 @@ const REPO_GADGET_REQUIREMENT = {
 };
 const LIBRARY_REQUIREMENT: ObserverBindingNeed = {
   gatekeeperId: AMBIENT_GATEKEEPER_ID, vendorId: "library", resourceTitle: "Library",
-  resourceUrl: undefined, resourceTypeId: undefined,
+  resourceUrl: undefined, resourceTypeId: undefined, creationType: "ambient",
 };
 
 // Writes `files` as a commit by COMMITTER.

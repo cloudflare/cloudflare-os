@@ -11,7 +11,8 @@ import { cdp, page, userEvent } from 'vitest/browser'
 import { TooltipProvider, Toasty } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import type {
-  AiChatAuthorInfo, AuthenticatedApi, CollaboratorInfo, ObserverBindingNeed, Overseer, ShareLinkInfo,
+  AiChatAuthorInfo, AiChatMetadata, AuthenticatedApi, CollaboratorInfo, ObserverBindingNeed, Overseer,
+  ShareLinkInfo,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import ShareModal, { type ShareTarget } from './ShareModal'
@@ -32,7 +33,12 @@ const BEA = {
 } satisfies CollaboratorInfo
 
 const CRM_REQUIREMENT: ObserverBindingNeed = {
-  gatekeeperId: 8, vendorId: 'salesforce', resourceTitle: 'Pipeline dashboard',
+  gatekeeperId: 8, vendorId: 'salesforce', resourceTitle: 'Pipeline dashboard', creationType: 'gatekeeper',
+}
+const AMBIENT_CRM_REQUIREMENT: ObserverBindingNeed = { ...CRM_REQUIREMENT, creationType: 'ambient' }
+
+const DOC_REQUIREMENT: ObserverBindingNeed = {
+  gatekeeperId: 7, vendorId: 'google', resourceTitle: 'Q3 planning', creationType: 'gatekeeper',
 }
 
 let root: Root | undefined
@@ -64,9 +70,19 @@ afterEach(async () => {
   }
 })
 
+type ChatUsing = Pick<AiChatMetadata, 'id' | 'title'>
+const chat = (id: number, title: string): ChatUsing => ({ id, title })
+
 const renderModal = (
   link = FROZEN_LINK, initiallyOpen = true, metadata = {}, requirements: ObserverBindingNeed[] = [],
-  target: ShareTarget = { kind: 'workspace' }, snapshot?: object,
+  {
+    target = { kind: 'workspace' }, snapshot, remove = async () => {}, listChatsUsing = async () => [],
+  }: {
+    target?: ShareTarget
+    snapshot?: object
+    remove?: (deleteChats?: number[]) => Promise<void>
+    listChatsUsing?: () => Promise<ChatUsing[]>
+  } = {},
 ) => {
   const overseer = {
     listCollaborators: async () => [BEA],
@@ -76,6 +92,11 @@ const renderModal = (
     getGadgetSnapshot: () => Object.assign(
       snapshot ? Promise.resolve(snapshot) : Promise.withResolvers<never>().promise,
       { [Symbol.dispose]: () => {} }),
+    getGatekeeperById: () => ({
+      listChatsUsing,
+      remove: (deleteChats: number[]) => remove(deleteChats),
+      [Symbol.dispose]() {},
+    }),
   } as unknown as RpcStub<Overseer>
   const Harness = () => {
     const [open, setOpen] = useState(initiallyOpen)
@@ -148,7 +169,7 @@ it('moves focus into the snapshot page and back to its card', async () => {
   const viewLink: ShareLinkInfo = {
     linkId: 'link-view', created: new Date(), createdBy: OWNER, role: 'use', gadgetId: 0, mode: 'view',
   }
-  renderModal(viewLink, true, {}, [], { kind: 'gadget', gadgetId: 0, title: 'Packing list' })
+  renderModal(viewLink, true, {}, [], { target: { kind: 'gadget', gadgetId: 0, title: 'Packing list' } })
   const card = page.getByRole('button', { name: /Viewers can see a snapshot/ })
   await expect.element(card).toBeVisible()
   ;(card.element() as HTMLElement).focus()
@@ -172,7 +193,7 @@ it('covers the window with the full-screen preview, keeps focus inside it, and p
   // A desktop window, where the dialog is centred by a translate that would confine the overlay.
   previousViewport = { width: window.innerWidth, height: window.innerHeight }
   await page.viewport(1280, 800)
-  renderModal(viewLink, true, {}, [], { kind: 'gadget', gadgetId: 0, title: 'Packing list' }, snapshot)
+  renderModal(viewLink, true, {}, [], { target: { kind: 'gadget', gadgetId: 0, title: 'Packing list' }, snapshot })
   await userEvent.click(page.getByRole('button', { name: /Viewers can see a snapshot/ }))
   await userEvent.click(page.getByRole('button', { name: 'Enter full screen' }))
   const overlay = page.getByRole('dialog', { name: 'Snapshot full screen' })
@@ -189,6 +210,173 @@ it('covers the window with the full-screen preview, keeps focus inside it, and p
   await expect.element(page.getByRole('button', { name: 'Ask agent to fix' })).toBeVisible()
   const dialogBox = page.getByRole('dialog', { name: 'Snapshot' }).element().getBoundingClientRect()
   expect(dialogBox.left + dialogBox.width / 2).toBe(640)
+})
+
+const confirmDialog = (title: string) => page.getByRole('dialog', { name: `Delete ${title}?` })
+const confirmButton = (title: string) => confirmDialog(title).getByRole('button', { name: 'Delete', exact: true })
+
+const openResources = async () => {
+  const pill = page.getByRole('button', { name: /Protected resources/ })
+  await expect.element(pill).toBeVisible()
+  ;(pill.element() as HTMLElement).focus()
+  await userEvent.keyboard('{Enter}')
+}
+const pressDelete = async (title: string) => {
+  const button = page.getByRole('button', { name: `Delete ${title} from workspace` })
+  await expect.element(button).toBeVisible()
+  ;(button.element() as HTMLElement).focus()
+  await userEvent.keyboard('{Enter}')
+  await expect.element(confirmButton(title)).toBeEnabled()
+}
+
+it('confirms a deletion in a dialog and hands focus on through the list', async () => {
+  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT, CRM_REQUIREMENT])
+  await openResources()
+  const deleteDoc = page.getByRole('button', { name: 'Delete Q3 planning from workspace' })
+
+  // Cancel returns focus to the row's control.
+  await pressDelete('Q3 planning')
+  await expect.element(confirmDialog('Q3 planning')).toHaveAccessibleDescription(/will become visible to everyone/)
+  await userEvent.click(confirmDialog('Q3 planning').getByRole('button', { name: 'Cancel' }))
+  await expect.element(confirmDialog('Q3 planning')).not.toBeInTheDocument()
+  await expect.element(deleteDoc).toHaveFocus()
+
+  // Deleting hands focus to the next row, and deleting the last row to the people field.
+  await pressDelete('Q3 planning')
+  await userEvent.click(confirmButton('Q3 planning'))
+  await expect.element(deleteDoc).not.toBeInTheDocument()
+  await expect.element(page.getByRole('button', { name: 'Delete Pipeline dashboard from workspace' })).toHaveFocus()
+  await pressDelete('Pipeline dashboard')
+  await userEvent.click(confirmButton('Pipeline dashboard'))
+  await expect.element(page.getByRole('searchbox')).toHaveFocus()
+})
+
+it('requires confirmation again after the list of chats changes', async () => {
+  let chats = [chat(10, 'Quarterly review')]
+  let refused = false
+  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
+    listChatsUsing: async () => chats,
+    remove: async (deleteChats = []) => {
+      if (deleteChats.length !== chats.length) {
+        refused = true
+        throw new Error('The chats using this connection changed.')
+      }
+    },
+  })
+  await openResources()
+  await pressDelete('Q3 planning')
+  await expect.element(confirmDialog('Q3 planning').getByRole('list', { name: /also delete these chats/ }))
+    .toHaveTextContent('Quarterly review')
+  chats = [...chats, chat(11, 'New research')]
+  await userEvent.click(confirmButton('Q3 planning'))
+  await expect.element(page.getByText('The chats using this connection changed.')).toBeVisible()
+  await expect.element(confirmDialog('Q3 planning').getByText('New research')).toBeVisible()
+  expect(refused).toBe(true)
+  await userEvent.click(confirmButton('Q3 planning'))
+  await expect.element(page.getByText('Connection and listed chats deleted.')).toBeVisible()
+})
+
+it('keeps the connection and refreshes the confirmation when a chat deletion fails', async () => {
+  let chats = [chat(10, 'Quarterly review'), chat(11, 'New research')]
+  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
+    listChatsUsing: async () => chats,
+    remove: async () => {
+      chats = chats.slice(1)
+      throw new Error('Connection kept because one chat could not be deleted.')
+    },
+  })
+  await openResources()
+  await pressDelete('Q3 planning')
+  await userEvent.click(confirmButton('Q3 planning'))
+  await expect.element(page.getByText('Connection kept because one chat could not be deleted.')).toBeVisible()
+  await expect.element(confirmDialog('Q3 planning').getByText('New research')).toBeVisible()
+  await expect.element(confirmDialog('Q3 planning').getByText('Quarterly review')).not.toBeInTheDocument()
+  await expect.element(confirmButton('Q3 planning')).toBeEnabled()
+})
+
+it('waits for the chat list before deleting, and keeps both actions in view of a long one', async () => {
+  previousViewport = { width: window.innerWidth, height: window.innerHeight }
+  await page.viewport(320, 640)
+  const reply = Promise.withResolvers<ChatUsing[]>()
+  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], { listChatsUsing: () => reply.promise })
+  await openResources()
+  ;(page.getByRole('button', { name: 'Delete Q3 planning from workspace' }).element() as HTMLElement).focus()
+  await userEvent.keyboard('{Enter}')
+  const cancel = confirmDialog('Q3 planning').getByRole('button', { name: 'Cancel' })
+  const confirm = confirmButton('Q3 planning')
+  await expect.element(confirm).toBeDisabled()
+  await expect.element(cancel).toBeEnabled()
+
+  reply.resolve(Array.from({ length: 80 }, (_, id) => chat(id, `Planning chat ${id}`)))
+  await expect.element(confirm).toBeEnabled()
+  await expect.poll(() => isOnTop(confirm.element()) && isOnTop(cancel.element())).toBe(true)
+
+  const last = page.getByText('Planning chat 79', { exact: true })
+  const scrollList = last.element().closest('ul')!
+  expect(isOnTop(last.element())).toBe(false)
+  scrollList.scrollTop = scrollList.scrollHeight
+  await expect.poll(() => isOnTop(last.element())).toBe(true)
+  expect(isOnTop(confirm.element()) && isOnTop(cancel.element())).toBe(true)
+})
+
+it('holds the confirmation open while a deletion is in flight', async () => {
+  const removal = Promise.withResolvers<void>()
+  let removals = 0
+  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT, CRM_REQUIREMENT], { remove: () => {
+    removals++
+    return removal.promise
+  } })
+  await openResources()
+  await pressDelete('Q3 planning')
+  await userEvent.click(confirmButton('Q3 planning'))
+  await expect.element(confirmDialog('Q3 planning').getByRole('button', { name: 'Deleting...' })).toBeDisabled()
+  await userEvent.keyboard('{Escape}')
+  await expect.element(confirmDialog('Q3 planning')).toBeVisible()
+  removal.resolve()
+
+  await expect.element(page.getByText('Connection deleted.')).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Delete Pipeline dashboard from workspace' })).toHaveFocus()
+  expect(removals).toBe(1)
+})
+
+it('stays on the sharing view when a refresh lists a connection after the last was deleted', async () => {
+  const requirements = [CRM_REQUIREMENT]
+  renderModal(FROZEN_LINK, true, {}, requirements)
+  const pill = page.getByRole('button', { name: /Protected resources/ })
+  await openResources()
+  await pressDelete('Pipeline dashboard')
+  await userEvent.click(confirmButton('Pipeline dashboard'))
+  const people = page.getByRole('searchbox')
+  await expect.element(people).toHaveFocus()
+  await userEvent.keyboard('be')
+
+  // Another view of the workspace adds a connection, which the next focus refresh lists.
+  requirements.splice(0, 1, DOC_REQUIREMENT)
+  window.dispatchEvent(new Event('focus'))
+
+  await expect.element(pill).toBeVisible()
+  await expect.element(people).toBeVisible()
+  await expect.element(people).toHaveFocus()
+  await expect.element(people).toHaveValue('be')
+})
+
+it.each(['click', 'touch'] as const)('shows why an ambient connection can’t be deleted on %s', async (method) => {
+  renderModal(FROZEN_LINK, true, {}, [AMBIENT_CRM_REQUIREMENT])
+  const pill = page.getByRole('button', { name: /Protected resources/ })
+  await expect.element(pill).toBeVisible()
+  await userEvent.click(pill)
+  const ambient = page.getByRole('button', { name: 'Pipeline dashboard can’t be deleted' })
+  await expect.element(ambient).toBeVisible()
+  await userEvent.hover(page.getByRole('heading', { name: 'Protected resources' }))
+  const activate = (element: Element) => method === 'touch' ? touch(element) : userEvent.click(element)
+
+  await activate(ambient.element())
+  const status = page.getByText('Always included')
+  await expect.element(status).toBeVisible()
+  await expect.poll(() => isOnTop(status.element())).toBe(true)
+  await expect.element(ambient).toHaveAccessibleDescription('Always included')
+  await activate(ambient.element())
+  await expect.element(status).not.toBeInTheDocument()
 })
 
 const isOnTop = (element: Element) => {
