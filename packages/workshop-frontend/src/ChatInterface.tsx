@@ -90,7 +90,6 @@ import {
   SlashCommandRequest,
   ChatCodeBase,
   ChatMessageOptions,
-  MessageFocus,
   WorkpieceId,
   BlueprintMerge,
   BlueprintOutput,
@@ -1198,7 +1197,7 @@ function FormatMention({ format }: { format: MessageFormatRef }) {
 // What a sent message told the agent the user was focused on, under its bubble.
 function MessageFocusChip({ focus, onOpenFocus }: {
   focus: TitledFocus;
-  onOpenFocus: (focus: MessageFocus) => void;
+  onOpenFocus: (focus: TitledFocus) => void;
 }) {
   return (
     <div className="mt-1 flex max-w-[min(680px,78%)] justify-end">
@@ -2475,8 +2474,10 @@ interface ChatInterfaceProps {
   onOpenGadget: (workpieceId: WorkpieceId) => void;
   // What the workspace pane is showing, which the composers offer to send as the message's focus.
   paneFocus?: PaneFocus;
+  // The last focus offer either pane has made, shown or not, which a message sent turns down too.
+  latestFocusOffer?: number;
   // Opens a sent message's focus: its gadget and, if it has one, the spot within it.
-  onOpenFocus: (focus: MessageFocus) => void;
+  onOpenFocus: (focus: TitledFocus) => void;
 
   // The output format a workpiece was built as, so a created-app card can name and draw it as the
   // Document (or whatever) it is rather than a generic app.
@@ -2682,12 +2683,15 @@ function ChatInterface({
   onOpenGadget,
   outputOfWorkpiece,
   paneFocus,
+  latestFocusOffer,
   onOpenFocus,
 }: ChatInterfaceProps) {
   // The focus offer a sent message already had, with its chip or without. Kept here rather than in
   // a composer, because a new chat's first message opens the chat, whose composer is another one.
+  // An earlier offer is spent with it: closing a preview shows the gadget's again.
   const [usedFocusOffer, setUsedFocusOffer] = useState<number | null>(null);
-  const unusedPaneFocus = paneFocus?.offerId === usedFocusOffer ? undefined : paneFocus;
+  const unusedPaneFocus = paneFocus && usedFocusOffer !== null && paneFocus.offerId <= usedFocusOffer
+    ? undefined : paneFocus;
   // Offers only count up, and sends in two chats can finish out of order.
   const onFocusOfferUsed = (offerId: number) =>
     setUsedFocusOffer((used) => used !== null && used > offerId ? used : offerId);
@@ -5872,6 +5876,7 @@ function ChatInterface({
             onSend={handleNewChatSend}
             focusOffer={focusForChat(unusedPaneFocus, null)}
             onFocusOfferUsed={onFocusOfferUsed}
+            latestFocusOffer={latestFocusOffer}
             isAgentActive={false}
             models={availableModels}
             selectedModel={selectedModel === null ? null : { id: selectedModel }}
@@ -6970,6 +6975,7 @@ function ChatInterface({
                     onSend={handleSend}
                     focusOffer={focusForChat(unusedPaneFocus, selectedChatId)}
                     onFocusOfferUsed={onFocusOfferUsed}
+                    latestFocusOffer={latestFocusOffer}
                     isAgentActive={isAgentActive}
                     models={availableModels}
                     selectedModel={selectedModel === null ? null : {
