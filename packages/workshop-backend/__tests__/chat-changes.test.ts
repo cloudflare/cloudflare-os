@@ -1797,6 +1797,236 @@ describe("chat content reconstruction", () => {
   }));
 });
 
+// A fold narrowed to one file must give exactly what the whole fold holds there: the same text,
+// bytes or absence, and the workpiece's presence. Each scenario seeds chat 1's log and change
+// stream directly, so it can hold what no current producer writes.
+describe("narrowed chat content", () => {
+  const BYTES = { oid: "ab".repeat(20), byteLength: 3 };
+  const readBase = (impl: any) => (commit: string, path: string) =>
+      impl.gitCache.readLocalFileAtCommitIfExists(commit, path);
+
+  function putMessage(impl: any, fields: Record<string, unknown>): number {
+    let sequence = impl.nextChatSequence(1);
+    impl.storage.chats.put(
+        { chatId: 1, sequence, timestamp: impl.getChatTimestamp(), author: AGENT, ...fields });
+    return sequence;
+  }
+
+  // The chat's live pins (every pin of the epoch, declared or not), with no rows yet.
+  function setPins(impl: any, pins: { gadgetId: number, baseCommit: string }[]): void {
+    let meta = impl.storage.chatMeta.get(1)!;
+    meta.codeBase = {
+      ...impl.chatCodeBase(meta),
+      pins: pins.map(pin => ({ ...pin, mergedCommit: pin.baseCommit })),
+    };
+    impl.storage.chatMeta.put(meta);
+  }
+
+  function putLiveRow(impl: any, change: CodeChange): void {
+    let meta = impl.storage.chatMeta.get(1)!;
+    let codeBase = impl.chatCodeBase(meta);
+    let revision = codeBase.revision + 1;
+    impl.storage.chatChanges.put({
+      chatId: 1, generation: codeBase.generation, revision, timestamp: new Date(), author: USER,
+      change,
+    });
+    impl.storage.chatMeta.put({ ...meta, codeBase: { ...codeBase, revision } });
+  }
+
+  function addWorktree(impl: any, id: number, baseCommit: string): void {
+    impl.storage.gadgets.put({
+      type: "worktree", id, title: "Repo", created: new Date(0), chatId: 1,
+      baseCommit, headCommit: baseCommit, pinBase: baseCommit,
+    });
+  }
+
+  // Compares the narrowed fold with the whole one at every file the whole content holds, at an
+  // absent path of each workpiece it holds, at `extra`, and at a workpiece it does not hold.
+  // Returns the whole content, as plain objects.
+  async function expectNarrowedFoldsAgree(impl: any, extra: [number, string][] = [])
+      : Promise<Record<number, Record<string, unknown>>> {
+    let meta = impl.storage.chatMeta.get(1)!;
+    impl.invalidateChatContent(1);
+    let whole: CodeContent = await impl.getCurrentChatContent(1, meta, readBase(impl));
+    let cases: [number, string][] = [...whole].flatMap(([gadgetId, files]) =>
+        [...files.keys(), "absent.txt"].map(path => [gadgetId, path] as [number, string]));
+    cases.push(...extra, [99, "a.txt"]);
+    for (let [gadgetId, path] of cases) {
+      impl.invalidateChatContent(1);
+      let narrowed: CodeContent = await impl.getCurrentChatContent(
+          1, meta, readBase(impl), { gadgetId, path });
+      let files = whole.get(gadgetId);
+      let at = `gadget ${gadgetId} ${path}`;
+      expect([...narrowed.keys()], at).toEqual(files === undefined ? [] : [gadgetId]);
+      expect([...narrowed.get(gadgetId)?.keys() ?? []], at)
+          .toEqual(files?.has(path) ? [path] : []);
+      // A pin's base file the chat leaves as it was stays its unread blob.
+      let file = narrowed.get(gadgetId)?.get(path);
+      if (typeof file === "object" && typeof files?.get(path) === "string") {
+        let blob = impl.gitCache.openLocalBlob(file.oid)!;
+        file = new TextDecoder().decode(blob.read(0, blob.size));
+      }
+      expect(file, at).toEqual(files?.get(path));
+    }
+    return Object.fromEntries(
+        [...whole].map(([gadgetId, files]) => [gadgetId, Object.fromEntries(files)]));
+  }
+
+  // Gadget pins in the log and in live rows only, a gadget the chat created with bytes in it,
+  // and live rows on top.
+  async function seedGadgets(impl: any): Promise<void> {
+    let c1 = await commitFiles(impl, { "a.txt": "one\n", "b.txt": "kept\n", "dir/c.txt": "deep\n" });
+    let c2 = await commitFiles(impl, { "x.txt": "x\n" });
+    addGadget(impl, 1, "APP", c1);
+    addGadget(impl, 2, "OTHER", c2);
+    addChat(impl, 1);
+    putMessage(impl, {
+      type: "changes", pins: [{ gadgetId: 1, baseCommit: c1 }],
+      change: {
+        ...editChange(1, { "a.txt": "one\n" }, { "a.txt": "one\nedited\n" }),
+        3: [["blob.bin", { setBytes: BYTES }], ["new.js", { set: "new\n" }]],
+      },
+    });
+    setPins(impl, [{ gadgetId: 1, baseCommit: c1 }, { gadgetId: 2, baseCommit: c2 }]);
+    putLiveRow(impl, { 1: [["b.txt", { set: "live\n" }]] });
+    putLiveRow(impl, editChange(2, { "x.txt": "x\n" }, { "x.txt": "x\nmore\n" }));
+  }
+
+  it("agrees for gadget pins, an undeclared pin, bytes and live rows",
+      () => withImpl(async impl => {
+    await seedGadgets(impl);
+    expect(await expectNarrowedFoldsAgree(impl, [[1, "dir"], [1, "dir//c.txt"], [1, "../a.txt"]]))
+        .toEqual({
+      1: { "a.txt": "one\nedited\n", "b.txt": "live\n", "dir/c.txt": "deep\n" },
+      2: { "x.txt": "x\nmore\n" },
+      3: { "blob.bin": BYTES, "new.js": "new\n" },
+    });
+  }));
+
+  it("agrees for a worktree's lazy base, an edit after a remove, and live rows",
+      () => withImpl(async impl => {
+    let base = await commitFiles(
+        impl, { "w.txt": "base\n", "live.txt": "live\n", "untouched.txt": "u\n" });
+    addChat(impl, 1);
+    addWorktree(impl, 10, base);
+    putMessage(impl, {
+      type: "changes", pins: [{ gadgetId: 10, baseCommit: base }],
+      change: editChange(10, { "w.txt": "base\n" }, { "w.txt": "base\nedit\n" }),
+    });
+    putMessage(impl, { type: "changes", change: { 10: [["w.txt", { remove: true }]] } });
+    // Edits the base text again: the earlier remove left no file, so the base is re-seeded.
+    putMessage(impl, {
+      type: "changes", change: editChange(10, { "w.txt": "base\n" }, { "w.txt": "base\nagain\n" }),
+    });
+    setPins(impl, [{ gadgetId: 10, baseCommit: base }]);
+    putLiveRow(impl, editChange(10, { "live.txt": "live\n" }, { "live.txt": "live\nedited\n" }));
+    expect(await expectNarrowedFoldsAgree(impl, [[10, "untouched.txt"]])).toEqual({
+      10: { "w.txt": "base\nagain\n", "live.txt": "live\nedited\n" },
+    });
+  }));
+
+  it("agrees for a gadget's base edited in a live row beside a worktree",
+      () => withImpl(async impl => {
+    let c1 = await commitFiles(impl, { "a.txt": "one\n", "b.txt": "kept\n" });
+    let base = await commitFiles(impl, { "w.txt": "base\n" });
+    addGadget(impl, 1, "APP", c1);
+    addChat(impl, 1);
+    addWorktree(impl, 10, base);
+    putMessage(impl, {
+      type: "changes",
+      pins: [{ gadgetId: 1, baseCommit: c1 }, { gadgetId: 10, baseCommit: base }],
+      change: editChange(10, { "w.txt": "base\n" }, { "w.txt": "base\nedit\n" }),
+    });
+    setPins(impl, [{ gadgetId: 1, baseCommit: c1 }, { gadgetId: 10, baseCommit: base }]);
+    putLiveRow(impl, editChange(1, { "a.txt": "one\n" }, { "a.txt": "one\nlive\n" }));
+    expect(await expectNarrowedFoldsAgree(impl)).toEqual({
+      1: { "a.txt": "one\nlive\n", "b.txt": "kept\n" },
+      10: { "w.txt": "base\nedit\n" },
+    });
+  }));
+
+  it("agrees across a conversion boundary and a reverted message", () => withImpl(async impl => {
+    let c1 = await commitFiles(impl, { "a.txt": "one\n", "b.txt": "kept\n" });
+    addGadget(impl, 1, "APP", c1);
+    addChat(impl, 1);
+    putMessage(impl, {
+      type: "changes", pins: [{ gadgetId: 1, baseCommit: c1 }],
+      change: { 1: [["a.txt", { set: "legacy\n" }]], 4: [["gone.js", { set: "gone\n" }]] },
+    });
+    putMessage(impl, {
+      type: "changes", conversionBoundary: true, pins: [{ gadgetId: 1, baseCommit: c1 }],
+      change: { 1: [["b.txt", { set: "converted\n" }]], 2: [["mine.js", { set: "mine\n" }]] },
+    });
+    let reverted = putMessage(impl, {
+      type: "changes",
+      change: { 1: [["a.txt", { set: "reverted\n" }]], 5: [["r.js", { set: "r\n" }]] },
+    });
+    putMessage(impl, { type: "revert", revertFrom: reverted });
+    setPins(impl, [{ gadgetId: 1, baseCommit: c1 }]);
+    expect(await expectNarrowedFoldsAgree(impl, [[4, "gone.js"], [5, "r.js"]])).toEqual({
+      1: { "a.txt": "one\n", "b.txt": "converted\n" },
+      2: { "mine.js": "mine\n" },
+    });
+  }));
+
+  it("agrees across an epoch-boundary merge", () => withImpl(async impl => {
+    let c1 = await commitFiles(impl, { "a.txt": "one\n", "b.txt": "kept\n" });
+    let merged = await commitFiles(impl, { "a.txt": "merged\n", "b.txt": "kept\n" }, [c1]);
+    let base = await commitFiles(impl, { "w.txt": "base\n" });
+    addGadget(impl, 1, "APP", merged);
+    addChat(impl, 1);
+    addWorktree(impl, 10, base);
+    let through = putMessage(impl, {
+      type: "changes", pins: [{ gadgetId: 1, baseCommit: c1 }],
+      change: { 1: [["a.txt", { set: "merged\n" }]], 6: [["z.js", { set: "z\n" }]] },
+    });
+    // A boundary that re-pinned a worktree, as merges once recorded.
+    putMessage(impl, {
+      type: "merge", mergeThrough: through, commits: [], epochBoundary: true,
+      worktreePins: [{ worktreeId: 10, baseCommit: base }],
+    });
+    putMessage(impl, {
+      type: "changes", pins: [{ gadgetId: 1, baseCommit: merged }],
+      change: {
+        ...editChange(1, { "a.txt": "merged\n" }, { "a.txt": "merged\nafter\n" }),
+        ...editChange(10, { "w.txt": "base\n" }, { "w.txt": "base\nafter\n" }),
+      },
+    });
+    expect(await expectNarrowedFoldsAgree(impl, [[6, "z.js"]])).toEqual({
+      1: { "a.txt": "merged\nafter\n", "b.txt": "kept\n" },
+      10: { "w.txt": "base\nafter\n" },
+    });
+  }));
+
+  it("reads no whole tree and leaves the cache to whole folds", () => withImpl(async impl => {
+    await seedGadgets(impl);
+    let meta = impl.storage.chatMeta.get(1)!;
+    let only = { gadgetId: 1, path: "b.txt" };
+    using reads = vi.spyOn(impl.gitCache, "readCommitFiles");
+    using texts = vi.spyOn(impl.gitCache, "readLocalFileAtCommitIfExists");
+    let narrowed: CodeContent = await impl.getCurrentChatContent(1, meta, readBase(impl), only);
+    expect(narrowed).toEqual(new Map([[1, new Map([["b.txt", "live\n"]])]]));
+    expect(reads).not.toHaveBeenCalled();
+    // The live row sets b.txt, so its base is never read; only a.txt's edit reads its base.
+    expect(texts).not.toHaveBeenCalled();
+    await impl.getCurrentChatContent(1, meta, readBase(impl), { gadgetId: 1, path: "a.txt" });
+    expect(texts.mock.calls.map(([, path]) => path)).toEqual(["a.txt"]);
+    texts.mockClear();
+
+    // The narrowed fold was not cached: a whole read folds everything.
+    let whole: CodeContent = await impl.getCurrentChatContent(1, meta, readBase(impl));
+    expect([...whole.get(1)!.keys()].toSorted()).toEqual(["a.txt", "b.txt", "dir/c.txt"]);
+    expect(reads).toHaveBeenCalled();
+
+    // A current cached fold serves a narrowed read without folding.
+    reads.mockClear();
+    using builds = vi.spyOn(impl, "buildChatContent");
+    expect(await impl.getCurrentChatContent(1, meta, readBase(impl), only)).toEqual(narrowed);
+    expect(builds).not.toHaveBeenCalled();
+    expect(reads).not.toHaveBeenCalled();
+  }));
+});
+
 describe("proposed-changes derivation", () => {
   // proposedChangeWorkpieceIds derives per-workpiece proposed-ness from the chat's pins and the
   // registry's pending records/edges -- there is no cached flag to drift. Worktree-side coverage
