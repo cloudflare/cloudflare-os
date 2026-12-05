@@ -257,3 +257,29 @@ it("hands a client the UI code its connection's gatekeeper supplies, built from 
   const { entries: [write] } = await ws.listActions({ filter: "action" });
   expect(write.description).toMatchObject({ location: { anchor: "part", label: "Item part" } });
 });
+
+it("puts a connection's UI on the branch of a forked chat it is opened for", async () => {
+  const [owner] = nextUsernames("uibranch");
+  using publicApi = connect(harness.url);
+  using api = await signUp(publicApi, owner);
+  await api.provisionAmbientAccount(TEST_VENDOR_ID);
+  const account = await waitFor("the test account", async () =>
+    (await listConnectedAccounts(api)).find(a => a.vendorId === TEST_VENDOR_ID) ?? null);
+  using ws = await api.newWorkspace();
+  using gatekeeper = await ws.newGatekeeper(account.id, "https://gadgets-test.example/things/branched");
+  if (!gatekeeper) throw new Error("Failed to create the test connection");
+  const pending = async () => (await ws.listActions({ filter: "pending" })).entries;
+
+  // A chat with nothing to accept is not forked: what its UI submits applies at once.
+  const review = await ws.newChat("Review", null, "review");
+  using direct = await gatekeeper.connectToGadget(review) as RpcStub<TestSession>;
+  await direct.writeValue(1);
+  await waitFor("the write to apply", async () => (await pending()).length === 0 || null);
+
+  // A chat in Fork is: the write waits on its branch, with the chat's other changes.
+  const fork = await ws.newChat("Fork", null, "fork");
+  using branched = await gatekeeper.connectToGadget(fork) as RpcStub<TestSession>;
+  await branched.writeValue(2);
+  expect(await pending()).toMatchObject([{ type: "action", chatId: fork }]);
+  expect((await ws.getChatMetadata(fork))?.pendingActions).toBe(1);
+});

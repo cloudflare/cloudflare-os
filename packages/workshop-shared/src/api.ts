@@ -8499,8 +8499,10 @@ export interface WorkpieceClient extends RpcTarget {
    *
    * For a gatekeeper, this is a session to the connection, which stands where a gadget's server
    * would. Its UI code is handed that session, and draws an item an action names when its host
-   * sends it there (see `ActionDescription.location`). `chatId` changes nothing yet: a connection's
-   * pending actions are one queue, which a session opened for any chat reads. What the session
+   * sends it there (see `ActionDescription.location`). Opened for a forked chat, it reads that
+   * chat's pending actions and its own actions join them, as with a gadget the chat runs on its
+   * branch (see `AiChatMetadata.branchGadgets`); otherwise it is a session outside any chat, whose
+   * actions apply as they are submitted (see `acceptStagedActions()`). What the session
    * reads is recorded against the connection's own workpiece ID, as a gadget's reads are against
    * the gadget's. No gadget has that ID, so those reads are checked against "build" collaborators
    * only.

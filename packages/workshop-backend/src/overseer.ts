@@ -17775,11 +17775,15 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
 
   // The session stands where a gadget's server would, so it reads as a gadget whose ID is the
   // connection's own. Workpiece IDs come from one counter, so that names no real gadget, and its
-  // reads reach "build" collaborators only (see OverseerImpl.gadgetsReaching). A connection's
-  // pending actions are one queue, so the session is the same whichever chat it is opened for.
-  async connectToGadget(_chatId?: number): Promise<RpcStub<Session>> {
+  // reads reach "build" collaborators only (see OverseerImpl.gadgetsReaching). Opened for a
+  // forked chat, it is on the chat's branch, as every gadget opened for that chat is (see
+  // OverseerImpl.branchGadgetIds); otherwise it is outside any chat.
+  async connectToGadget(chatId?: number): Promise<RpcStub<Session>> {
+    let meta = chatId === undefined ? undefined : this.impl.storage.chatMeta.get(chatId);
+    let forked = meta !== undefined && this.impl.isForked(meta.id, meta);
     return this.impl.openGatekeeperSession(this.id, this.facet,
-        {from: "gadget", gadgetId: this.id}, undefined, this.joinedAs);
+        {from: "gadget", gadgetId: this.id, ...(forked ? {chatId} : {})}, undefined,
+        this.joinedAs);
   }
 
   async getCreationSpec(): Promise<GatekeeperCreationSpec> {
