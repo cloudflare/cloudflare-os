@@ -15,7 +15,8 @@ import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import {
-  ACCESS_CONFIRMATION_ERROR_CODES, createAccessConfirmationError, getAccessConfirmationErrorCode,
+  ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_CONNECTION_ID, createAccessConfirmationError,
+  getAccessConfirmationErrorCode,
   type CollaboratorAccess, type CollaboratorGrant,
 } from "@gadgets/workshop-shared/api";
 import type {
@@ -2037,9 +2038,26 @@ describe("a connection verified with the Workshop's own verifier", () => {
     expect(callsTo(calls, "addObserver").toSorted()).toEqual([CONN, vendor]);
     expect(impl.storage.observers.get("carol").accountChoices)
         .toMatchObject({ [CONN]: { accountId: null }, [vendor]: { accountId: 30 } });
-    // Neither the share dialog's nor an admin's listing asks the recipient anything for it.
-    expect(impl.listObserverRequirements("workspace").map((need: { gatekeeperId: number }) =>
-        need.gatekeeperId)).toEqual([vendor]);
+    // The share dialog's listing names it under ADMIN_CONNECTION_ID, asking no account for it.
+    expect(impl.listObserverRequirements("workspace")).toEqual([
+      { gatekeeperId: CONN, vendorId: ADMIN_CONNECTION_ID, resourceTitle: "Deployment admin",
+        resourceUrl: undefined, resourceTypeId: undefined },
+      expect.objectContaining({ gatekeeperId: vendor, vendorId: "vendor" }),
+    ]);
+  }));
+
+  it("lists the admin connection for a gadget reaching it, with the route that does", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedKernelConnection(impl);
+    seedGadget(impl, GADGET + 1, { ADMIN: CONN });
+    seedGadget(impl, GADGET, { HELPER: GADGET + 1 });
+
+    expect(impl.listObserverRequirements({ gadgetId: GADGET })).toEqual([{
+      gatekeeperId: CONN, vendorId: ADMIN_CONNECTION_ID, resourceTitle: "Deployment admin",
+      resourceUrl: undefined, resourceTypeId: undefined,
+      paths: [[{ type: "gadget", id: GADGET + 1, title: "G" }]],
+    }]);
   }));
 
   it("refuses at once, with no prompt and no account named, when it denies", () =>

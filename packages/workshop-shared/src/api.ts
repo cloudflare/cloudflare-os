@@ -643,14 +643,17 @@ export type ObserverBindingFailure = {
 /**
  * Describes one connection a non-owner must verify using one of their own accounts. Passed to
  * ObserverConfigCallback.configure() when the opening user needs to choose an account; its result
- * echoes `gatekeeperId` in an ObserverAccountChoice.
+ * echoes `gatekeeperId` in an ObserverAccountChoice. An entry whose `vendorId` is
+ * ADMIN_CONNECTION_ID asks no account: only deployment admins can be added while the workspace
+ * holds the admin connection. It appears in listObserverRequirements(), never in configure().
  */
 export type ObserverBindingNeed = {
   /** The overseer-assigned gatekeeper id (a workpiece id). */
   gatekeeperId: WorkpieceId;
   /**
-   * The vendor the user must have a connected account for (e.g. "google"). The frontend filters
-   * the user's connected accounts by this to find candidates.
+   * The vendor the user must have a connected account for (e.g. "google"), or ADMIN_CONNECTION_ID
+   * for the admin connection. The frontend filters the user's connected accounts by this to find
+   * candidates.
    */
   vendorId: string;
   /** Human-readable resource title, for display in the configuration modal. */
@@ -4944,6 +4947,8 @@ export type AgentSpawnerInfo = {
  * The id under which a deployment turns the admin connection (see Overseer.newAdminGatekeeper())
  * off, as it disables a vendor: AdminApi.setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled") (see
  * ServerConfig.adminConnectionEnabled). Like AGENT_SPAWNER_CONNECTION_ID, no vendor can have it.
+ * It also names the admin connection where a vendor id is expected, as in ObserverBindingNeed and
+ * ChatAccessRequirement.
  */
 export const ADMIN_CONNECTION_ID = "deployment-admin";
 

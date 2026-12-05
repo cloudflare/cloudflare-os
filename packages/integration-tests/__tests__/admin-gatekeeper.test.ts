@@ -202,8 +202,9 @@ it("lets only deployment admins open a workspace that holds it, each as themselv
   const [described] = await auditRecords(admin, { workspace: triage.id, method: "describe" });
   expect(described).toMatchObject({ admin: OWNER, via: "gatekeeper" });
 
-  // An admin inspecting the workspace sees the connection, made by the owner, and asks a
-  // recipient for no account for it; Grace's admission chose none.
+  // An admin inspecting the workspace sees the connection, made by the owner, and lists it among
+  // what a recipient must pass, under ADMIN_CONNECTION_ID, with no account; Grace's admission
+  // chose none.
   using view = await admin.inspectWorkspace(triage.id, "Checking the admin connection");
   expect((await view.listGatekeepers()).find(gk => gk.id === connection.id)).toMatchObject({
     resourceTitle: "Deployment admin", creationSpec: { type: "admin" },
@@ -211,7 +212,10 @@ it("lets only deployment admins open a workspace that holds it, each as themselv
   });
   expect((await view.listGatekeepers()).find(gk => gk.id === connection.id)?.vendorId)
       .toBeUndefined();
-  expect(await view.listObserverRequirements("workspace")).toEqual([]);
+  expect(await view.listObserverRequirements("workspace")).toEqual([{
+    gatekeeperId: connection.id, vendorId: ADMIN_CONNECTION_ID, resourceTitle: "Deployment admin",
+    resourceUrl: "http://deployment-admin.local/",
+  }]);
   const observers = await view.listObservers();
   expect(observers.find(observer => observer.profile.id === GRACE)?.accountChoices).toEqual([]);
 });

@@ -557,11 +557,13 @@ function observerBindingTitle(record: GatekeeperRecord): string {
   return record.resourceTitle || "Connection";
 }
 
-// The need for a connection whose collaborators choose an account of its vendor.
+// The need for a connection whose collaborators choose an account of its vendor, or, for the
+// connection whose verifier the Workshop mints, the need ADMIN_CONNECTION_ID names.
 function observerBindingNeed(record: GatekeeperRecord): ObserverBindingNeed {
   return {
     gatekeeperId: record.id,
-    vendorId: connectionVendorId(record)!,
+    vendorId: observerVerifierSource(record) === "kernel"
+      ? ADMIN_CONNECTION_ID : connectionVendorId(record)!,
     resourceTitle: observerBindingTitle(record),
     resourceUrl: record.resourceUrl,
     resourceTypeId: record.creationSpec?.type === "gatekeeper"
@@ -12102,11 +12104,7 @@ class OverseerImpl implements AgentHooks {
   }
 
   listObserverRequirements(grant: CollaboratorGrant): ObserverBindingNeed[] {
-    // A connection whose verifier the Workshop mints asks no account of the recipient.
-    let asksAccount = (gk: GatekeeperRecord) => observerVerifierSource(gk) !== "kernel";
-    if (grant === "workspace") {
-      return this.#inScopeGatekeepers(grant).filter(asksAccount).map(observerBindingNeed);
-    }
+    if (grant === "workspace") return this.#inScopeGatekeepers(grant).map(observerBindingNeed);
     let {gadgetId} = grant;
     if (!this.isShareableGadget(gadgetId)) throw new Error(`No such gadget: ${gadgetId}`);
     if (grant.mode === "view") return [];
@@ -12182,7 +12180,7 @@ class OverseerImpl implements AgentHooks {
       }
     }
 
-    return gatekeepers.filter(asksAccount).map(
+    return gatekeepers.map(
         gk => ({...observerBindingNeed(gk), paths: [...paths.get(gk.id)!.values()]}));
   }
 
