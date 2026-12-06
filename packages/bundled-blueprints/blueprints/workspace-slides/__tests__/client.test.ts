@@ -635,6 +635,21 @@ describe("focus", () => {
       await broadcast({ s1 });
     });
 
+    it("shows a number or flag in Format as the stage does, and saves nothing when tabbed through", async () => {
+      await broadcast({ s2: withProps(s2, "c1", { eyebrow: true, body: 0 }) });
+      expect(await navigate("s2#c1")).toBe(true);
+      key("Enter");
+      await settle();
+      const rows = [...document.querySelectorAll(".insp-scroll .frow")];
+      const eyebrow = rows.find((r) => r.querySelector("label")?.textContent === "Eyebrow")!.querySelector("input")!;
+      const body = rows.find((r) => r.querySelector("label")?.textContent === "Body")!.querySelector("textarea")!;
+      expect([eyebrow.value, body.value]).toEqual(["true", "0"]);
+      for (const field of [eyebrow, body]) { field.focus(); field.blur(); }
+      await settle();
+      expect(gadget.updateBlock).not.toHaveBeenCalled();
+      await broadcast({ s2 });
+    });
+
     // The stage keeps what is being typed through a remote change: so does the report, until both catch up.
     it("holds the report while a remote change waits on text being typed, then catches up", async () => {
       await navigate("s1");

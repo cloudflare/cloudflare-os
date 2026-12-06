@@ -221,6 +221,14 @@ describe("chartFocus", () => {
     });
     expect(chartFocus("s1", "Sheet1", chart()).label).toBe("Sheet1 › Chart (A1:B4)");
   });
+
+  it("leaves out a pie's axis titles, kept from when it was another type", () => {
+    const axes = { xAxisTitle: "Month", yAxisTitle: "USD" };
+    expect(chartFocus("s1", "Sheet1", chart({ ...axes, type: "pie" })).context).toBe("Chart (pie): A1:B4");
+    for (const type of ["line", "area", "stackedBar"] as const) {
+      expect(chartFocus("s1", "Sheet1", chart({ ...axes, type })).context).toBe(`Chart (${type}): A1:B4\nHorizontal axis: Month\nVertical axis: USD`);
+    }
+  });
 });
 
 describe("holdSelection / placeSelection", () => {

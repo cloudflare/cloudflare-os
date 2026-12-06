@@ -5403,8 +5403,8 @@ function flashTarget({ block, end, cell, item, image }: Target) {
 }
 // The host's onNavigate. The anchor comes from outside (a pasted link, an old chip), so it only
 // ever chooses what to show. Before the first snapshot it waits for it: the spot is shown before
-// the page next paints. A press under way, a link being written, or any field of a popover, keeps
-// the page as it is.
+// the page next paints. A press under way, a word being composed (IME), a link being written, or
+// any field of a popover, keeps the page as it is.
 // The host forgets its last report as it navigates, so the spot is reported even if unchanged.
 async function goTo(anchor: unknown): Promise<boolean> {
   const target = typeof anchor === "string" ? parseAnchor(anchor) : null;
@@ -5414,7 +5414,7 @@ async function goTo(anchor: unknown): Promise<boolean> {
   // A native drag (an image or selected text) ends the press as it starts, yet still holds the
   // pointer (see nativeDragGuard).
   const dragging = nativeDragGuard && dragFromEditor();
-  if (pressing || resizingImage || dragging || openPop?.kind === "link-edit" || openPop?.pop.contains(document.activeElement)) return false;
+  if (composing || pressing || resizingImage || dragging || openPop?.kind === "link-edit" || openPop?.pop.contains(document.activeElement)) return false;
   return navigate(target, !cold, true);
 }
 
@@ -6191,7 +6191,9 @@ const activeBlockId = () => blockId(topBlockOf(window.getSelection()?.anchorNode
 const editingBlockId = () => document.activeElement === editor ? activeBlockId() : null;
 
 // Remote blocks only reorder relative to each other; blocks this client has
-// created but not yet saved stay exactly where they are (with the caret).
+// created but not yet saved stay exactly where they are (with the caret). A
+// block under an IME composition isn't moved either (moved, the browser would
+// drop the composition with no compositionend): the others go around it.
 function applyOrder(order: string[] | undefined) {
   const byId = new Map(Array.from(editor.children, (n) => [blockId(n), n]));
   const known: HTMLElement[] = [], knownSet = new Set<Element>();
@@ -6201,8 +6203,17 @@ function applyOrder(order: string[] | undefined) {
   }
   const inDom = Array.from(editor.children).filter((n) => knownSet.has(n));
   if (inDom.length === known.length && inDom.every((n, i) => n === known[i])) return;
-  let prev: HTMLElement | null = null;
-  for (const node of known) {
+  const composingId = composing && editingBlockId();
+  const at = composingId ? known.findIndex((n) => blockId(n) === composingId) : -1;
+  let next = known[at];
+  for (const node of known.slice(0, Math.max(at, 0)).reverse()) {
+    let ref = next!.previousElementSibling;
+    while (ref && ref !== node && !knownSet.has(ref)) ref = ref.previousElementSibling;
+    if (ref !== node) editor.insertBefore(node, next!);
+    next = node;
+  }
+  let prev: HTMLElement | null = known[at] ?? null;
+  for (const node of known.slice(at + 1)) {
     let ref: Element | null = prev ? prev.nextElementSibling : editor.firstElementChild;
     while (ref && ref !== node && !knownSet.has(ref)) ref = ref.nextElementSibling;
     if (ref !== node) editor.insertBefore(node, ref);
@@ -6315,18 +6326,29 @@ function staleEvent(rev: number | undefined) {
 // flight may already include it. Blocks the move didn't include can't wait:
 // they go where the server has them now, so a later move here, or a failed
 // save, doesn't send them to the end. They join the order the move left,
-// unless the page has moved again since.
+// unless the page has moved again since. Each goes after the block before it in
+// the server's order, placed by applyOrder, which never moves the block an IME
+// is composing in.
 function remoteOrder(order: string[], rev: number) {
   const moved = savingOrder ?? unsentMove();
   confirmOrder(order, rev);
   if (!moved) return applyOrder(order);
   if (savingOrder) orderHeld = true;
-  const unmoved = !!savingOrder && sameRelativeOrder(pageOrder(), savingOrder);
-  const kept = new Set(moved);
+  const page = pageOrder(), onPage = new Set(page), kept = new Set(moved);
+  const unmoved = !!savingOrder && sameRelativeOrder(page, savingOrder);
+  // The server's other blocks, by the block of the move they follow (null: none, the start).
+  // Everything else -- the move's blocks, and blocks not saved yet -- stays as the page has it.
+  const after = new Map<string | null, string[]>(), placed = new Set<string>();
+  let lead: string | null = null;
   for (const id of ackOrder) {
-    const node = kept.has(id) ? null : findBlock(id);
-    if (node) insertByServerOrder(node);
+    if (!onPage.has(id)) continue;
+    if (kept.has(id)) { lead = id; continue; }
+    placed.add(id);
+    const run = after.get(lead);
+    if (run) run.push(id);
+    else after.set(lead, [id]);
   }
+  applyOrder([...after.get(null) ?? [], ...page.filter((id) => !placed.has(id)).flatMap((id) => [id, ...after.get(id) ?? []])]);
   if (unmoved) savingOrder = pageOrder();
 }
 // The server's blocks in the order a move of this page's not yet sent has them, if any.

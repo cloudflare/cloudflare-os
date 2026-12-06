@@ -4806,12 +4806,14 @@ function renderField(f: FieldDef, v: PropValue | null | undefined, cb: FieldChan
   }
 }
 function textField(label: string, value: PropValue, cb: (value: string) => unknown): HTMLDivElement {
+  // As the stage writes it out (a number or flag too), so leaving it untouched saves nothing.
+  const initial = propText(value);
   const input = el("input", {
     type: "text",
-    value,
+    value: initial,
     class: "field-input",
     onblur: (e) => {
-      if (e.target instanceof HTMLInputElement && e.target.value !== value) cb(e.target.value);
+      if (e.target instanceof HTMLInputElement && e.target.value !== initial) cb(e.target.value);
     },
     onkeydown: (e) => {
       e.stopPropagation();
@@ -4821,14 +4823,15 @@ function textField(label: string, value: PropValue, cb: (value: string) => unkno
   return fieldRow(label, input);
 }
 function multilineField(label: string, value: PropValue, cb: (value: string) => unknown): HTMLDivElement {
+  const initial = propText(value);
   const ta = el("textarea", {
     class: "field-input field-textarea",
     onblur: (e) => {
-      if (e.target instanceof HTMLTextAreaElement && e.target.value !== value) cb(e.target.value);
+      if (e.target instanceof HTMLTextAreaElement && e.target.value !== initial) cb(e.target.value);
     },
     onkeydown: (e) => e.stopPropagation()
   });
-  ta.value = String(value);
+  ta.value = initial;
   return fieldRow(label, ta, { stacked: true });
 }
 function numberField(label: string, value: PropValue, cb: (value: number) => unknown, opts: { min?: number; max?: number; step?: number } = {}, attrs: { dataKey?: string } = {}): HTMLDivElement {

@@ -1586,6 +1586,29 @@ describe("focus", () => {
     expect(await h.host.navigate("s1#chart:chart_2")).toBe(false);
   });
 
+  it("names a chart by the title just typed into its settings, before the save is answered", async () => {
+    const chart = { id: "chart_1", type: "line" as const, range: "A1:B3", title: "Revenue", xAxisTitle: "", yAxisTitle: "", legend: true, firstRowHeaders: true, firstColLabels: true, smooth: false, x: 600, y: 0, width: 520, height: 320 };
+    const h = await loadClient({ ...sheet("s1"), charts: [chart] }, {});
+    const reply = deferred<OperationResult>();
+    h.gadget.applyOperation.mockImplementation(() => reply.promise);
+    try {
+      document.querySelector<HTMLElement>(".chart-card-menu")!.click();
+      await settle();
+      expect(h.host.last()?.label).toBe("Sheet1 › Chart: “Revenue”");
+      const title = [...document.querySelectorAll(".settings-pop .chart-field")].find((field) => field.querySelector("span")?.textContent === "Title")!.querySelector("input")!;
+      title.value = "Updated totals";
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      expect(h.gadget.applyOperation).toHaveBeenCalled();
+      expect(h.host.last()).toEqual({ anchor: "s1#chart:chart_1", label: "Sheet1 › Chart: “Updated totals”", context: "Chart (line): A1:B3\nTitle: Updated totals" });
+    } finally {
+      // An open pop would go on taking Escape from the tests after this one (its listeners outlive it).
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      reply.resolve({ status: "applied", revision: 2, conflicts: [] });
+      await settle();
+    }
+  });
+
   it("keeps the anchor on its cell through someone else's inserts and moves, with the label where it is now", async () => {
     const meta = sheet("s1");
     const h = await loadClient(meta, { B7: cell("x") });
@@ -1749,6 +1772,7 @@ describe("focus", () => {
     // Released here, a press that didn't move still opens them.
     pointer(head(), "pointerdown"); pointer(window, "pointerup");
     expect(document.querySelector(".pop.settings-pop")).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
 
   it("lets go of a resize or a fill the frame loses, filling nothing", async () => {

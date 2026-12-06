@@ -279,8 +279,11 @@ export function cellsFocus(sheet: FocusSheet, ranges: Area[]): FocusSpot | null 
 export function chartFocus(sheetId: string, sheetName: string, chart: Chart): FocusSpot {
   const context = [`Chart (${chart.type}): ${chart.range || "no data range"}`];
   if (chart.title) context.push(`Title: ${chart.title}`);
-  if (chart.xAxisTitle) context.push(`Horizontal axis: ${chart.xAxisTitle}`);
-  if (chart.yAxisTitle) context.push(`Vertical axis: ${chart.yAxisTitle}`);
+  // A pie has no axes, though it keeps the titles it had as another type.
+  if (chart.type !== "pie") {
+    if (chart.xAxisTitle) context.push(`Horizontal axis: ${chart.xAxisTitle}`);
+    if (chart.yAxisTitle) context.push(`Vertical axis: ${chart.yAxisTitle}`);
+  }
   const name = chart.title ? `Chart: ${quote(chart.title)}` : chart.range ? `Chart (${chart.range})` : "Chart";
   const anchor = `${sheetId}#chart:${escapeAnchorId(chart.id)}`;
   return { anchor: anchor.length <= MAX_FOCUS_ANCHOR_LENGTH ? anchor : sheetId, label: joinLabel(sheetName, name), context: context.join("\n") };

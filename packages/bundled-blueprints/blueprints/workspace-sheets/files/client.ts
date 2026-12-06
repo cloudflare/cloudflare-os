@@ -3008,6 +3008,7 @@ function updateChart<K extends keyof Chart>(chartId: string, key: K, value: Char
   const chart = sheetCharts().find((item) => item.id === chartId); if (!chart) return;
   if (chart[key] === value) return;
   chart[key] = value; queueStructure(); renderCharts();
+  if (selectedChartId === chartId) focusReporter.schedule(); // its focus names it by what was just edited
 }
 function chartTextField(label: string, key: "range" | "title" | "xAxisTitle" | "yAxisTitle", chart: Chart, placeholder = ""): HTMLLabelElement {
   const input = el("input", { type: "text", value: chart[key] || "", placeholder, spellcheck: key === "range" ? "false" : null });

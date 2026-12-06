@@ -688,6 +688,49 @@ describe("sync through deletions and moves", () => {
     expect(saved.indexOf("q2")).toBeLessThan(saved.indexOf("q1"));
     expect(saved.indexOf("q4")).toBeLessThan(saved.indexOf("q3"));
   });
+
+  // A block that came in during a move's save, which the move doesn't hold, then moved by its
+  // writer while an IME composes in it: the others go around it, since moved, the browser would
+  // drop the composition. A block not saved yet keeps its place among them.
+  it("keeps a block being composed in where it is while a move's save is in flight", async () => {
+    send(["k1", "k2", "k3", "k4"].map((id) => ({ id, html: `<p>${id}</p>`, version: 1 })));
+    const reply = Promise.withResolvers<void>();
+    let sent = false;
+    serve(async (op) => {
+      if (sent) return;
+      sent = true;
+      await reply.promise;
+      return { status: "applied", revision: ++revision, conflicts: [], upserts: [], deletedIds: [], order: op.order };
+    });
+    block("k3").before(block("k4"));
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(sent).toBe(true));
+    block("k1").before(block("k2"));
+    const others = ids().filter((id) => !id.startsWith("k"));
+    send([{ id: "kn", html: "<p>new</p>", version: 1 }], [...others, "k1", "kn", "k2", "k3", "k4"]);
+    expect(ids().slice(-5)).toEqual(["k2", "k1", "kn", "k4", "k3"]);
+    if (editor().tabIndex < 0) editor().tabIndex = 0;
+    editor().focus();
+    getSelection()!.collapse(block("kn").firstChild!, 1);
+    const composed = block("kn");
+    const unsaved = Object.assign(document.createElement("p"), { textContent: "mine" });
+    unsaved.dataset.blockId = "ku";
+    block("k4").before(unsaved);
+    const removed = new MutationObserver(() => {});
+    removed.observe(editor(), { childList: true });
+    editor().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    try {
+      send([], [...others, "k1", "k2", "k3", "kn", "k4"]);
+      expect(ids().slice(-6)).toEqual(["k2", "k1", "ku", "k4", "k3", "kn"]);
+      expect(removed.takeRecords().flatMap((r) => [...r.removedNodes])).not.toContain(composed);
+    } finally {
+      removed.disconnect();
+      editor().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      editor().blur();
+      unsaved.remove();
+      reply.resolve();
+    }
+  });
 });
 
 describe("editor keys, menus and undo", () => {
@@ -1149,6 +1192,51 @@ describe("focus", () => {
     expect(scroll).not.toHaveBeenCalled();
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(document.querySelector(".link-pop")).toBeNull());
+  });
+
+  // A word being composed (an IME's candidates showing) stays where it is typed.
+  it("refuses to navigate while a word is being composed", async () => {
+    select(block("fp2").firstChild!, 3);
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    host.reportFocus.mockClear();
+    editor().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    try {
+      expect(await navigateTo("block/fh2")).toBe(false);
+      await settle();
+      expect(scroll).not.toHaveBeenCalled();
+      expect(host.reportFocus.mock.calls.map(([focus]) => focus?.anchor)).not.toContain("block/fh2");
+    } finally {
+      editor().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    }
+    expect(await navigateTo("block/fh2")).toBe(true);
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+  });
+
+  // A collaborator's move of the block being composed in moves the others around it: moved, the
+  // browser would drop the composition with no compositionend.
+  it("keeps a block being composed in where it is through a remote move", async () => {
+    const original = ids();
+    const moved = original.filter((id) => id !== "fp2");
+    moved.splice(moved.indexOf("fp1"), 0, "fp2");
+    const order = (order: string[]) => subscriber.operation({ type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0, upserts: [], deletedIds: [], order });
+    select(block("fp2").firstChild!, 3);
+    const composed = block("fp2");
+    const inserted = vi.spyOn(editor(), "insertBefore");
+    editor().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    try {
+      order(moved);
+      expect(ids()).toEqual(moved);
+      expect(inserted).toHaveBeenCalled();
+      expect(inserted.mock.calls.map(([node]) => node)).not.toContain(composed);
+      expect(block("fp2")).toBe(composed);
+    } finally {
+      inserted.mockRestore();
+      editor().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      order(original);
+    }
+    expect(ids()).toEqual(original);
+    expect(await navigateTo("block/fh2")).toBe(true);
   });
 
   // A block dragged, an image resized or a sweep under way is not moved out from under the pointer.
