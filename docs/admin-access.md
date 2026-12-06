@@ -319,6 +319,15 @@ content reads are refused (`contentNotRequested`) and every other method answers
 - **A value that is neither is rejected** with a `TypeError` before the open runs, by
   `AdminApiImpl`'s RPC validation.
 
+**A view can be opened for a feedback report** (`AdminWorkspaceInspectOptions.forFeedbackReport`):
+it then reads content only under a grant given from the workspace's side, the workspace's or its
+owner's account-wide one, never under one the admins approved, and its description lists none of
+theirs. It opens for any report about the workspace, whoever filed it: the report need not carry
+the grant, and a read does not show that its reporter chose to share content with it. The
+workspace asks the report store first whether the report is about it
+(`FeedbackReportsDurableObject.checkReportWorkspace()`), and refuses any other id as `notFound`,
+before the open is recorded: a refused open read only the report store.
+
 What a view was opened for is fixed for its life and is on every record it makes (`requested`).
 An investigation therefore starts on a metadata view and moves to content deliberately, in a
 second `inspectWorkspace()` call with a reason of its own, and the log shows when it did.
@@ -876,8 +885,9 @@ workspace about 100 ms after it answers, and an operation can throw partway.
 
 ## Through an agent
 
-A workspace owner who is a deployment admin can give its agents and gadgets this API's reads, and
-a write that waits for a person, through the admin connection, a gatekeeper built into the Workshop
+A workspace owner who is a deployment admin can give its agents and gadgets this API's reads, a
+write that waits for a person, writes to feedback reports and a watcher of them, through the admin
+connection, a gatekeeper built into the Workshop
 (`admin-gatekeeper.ts`, connection "Deployment admin"). They add it from the connection picker or
 the composer, and an agent spawner may bind it, so the agents it spawns hold it as any other
 connection in their env. `Overseer.newAdminGatekeeper()` is the one place it is added, and refuses
@@ -885,15 +895,16 @@ anyone but such an owner: a collaborator cannot add it, an admin or not, since i
 owner.
 
 **What it serves.** A session is an `AdminBinding` (in `api.ts`, an interface extending a `Pick` of
-`AdminApi`): the nine reads `getSettings()`, `listUsers()`, `listWorkspaces()`,
+`AdminApi`): the thirteen reads `getSettings()`, `listUsers()`, `listWorkspaces()`,
 `inspectWorkspace()`, `inspectUser()`, `listAdminAudit()`, `getAdminAuditStats()`,
-`listContentAccessRequests()` and `getContentAccessRequest()`, every method of the two views the
-inspections open, and the queued call below. The agent's declarations are generated from that
-type (`packages/api-schema`). Each read is wrapped by hand: it requires the owner to be a
-deployment admin now, makes the call on an `AdminApiImpl` acting as the owner and labelled
-`via: "gatekeeper"`, records an observation with its own title and description, its arguments as
-fields, and asks again before it answers. No setter, no other write, no content request and no
-decision on one is wrapped, so none is reachable. The view's
+`listContentAccessRequests()`, `getContentAccessRequest()`, `whoami()`, `listFeedbackReports()`,
+`getFeedbackReport()` and `readFeedbackReportImage()`, every method of the two views the inspections
+open, the five queued calls below and `watchFeedbackReports()`. The agent's declarations are
+generated from that type (`packages/api-schema`). Each read is wrapped by hand: it requires the
+owner to be a deployment admin now, makes the call on an `AdminApiImpl` acting as the owner and
+labelled `via: "gatekeeper"`, records an observation with its own title and description, its
+arguments as fields, and asks again before it answers. No setter, no other write, no content
+request and no decision on one is wrapped, so none is reachable. The view's
 [content reads](#the-five-content-reads) are among them, and answer only under a live grant, as
 for any admin.
 
@@ -912,6 +923,25 @@ API makes before it writes anything (`TERMINAL_REFUSALS`) fails the action for g
 owner leaves it pending; anything else is an outcome nobody knows, never run again. The facet
 applies through `applyActions()` (the kit's `applyList`), which reports a failure for good and an
 unknown outcome as not retryable, so that the approver can only reject them.
+**Feedback reports.** `addFeedbackReportEntry()`, `setFeedbackReportStatus()`,
+`claimFeedbackReport()` and `releaseFeedbackReport()` are queued the same way, checked first as the
+Admin API checks them, as four kinds: a reply to the reporter (`feedback-report-reply`) is never
+approved by a rule, since it reaches someone who is no admin; a note and a claim or release, which
+stay among the admins, may be, and so may a status, though the reporter reads a change of the status
+they see and a closed report takes no reply or image from them. A chat in Auto mode applies those
+three at once, with no rule, in a workspace that holds no restricted data. While the deployment
+takes no feedback reports each is refused `FEEDBACK_REPORTS_OFF` before anything is queued. The
+claim takes no report over. What they write carries `via: "gatekeeper"` and the agent's workspace
+(`agent`, for admins alone) and is bounded apart from what people write (see
+[feedback reports](feedback-reports.md#through-the-admin-connection)).
+
+**Watching.** `watchFeedbackReports(watcher)` binds a persistent stub as a hook, disabled until a
+person enables it, with an `AdminReportHookController` of its own. The feedback report store then
+queues an event for it (ids and labels only) with each report filed and each write to one, and
+delivers it from its alarm through the controller, which calls nothing while the owner is no
+admin, the connection is off or feedback reports are, and otherwise once the firing has observed the event as
+restricted data. An event whose report retention has deleted since is finished undelivered. The Workshop fires the connection's hooks under `ADMIN_CONNECTION_ID`
+(`connectionOrAdminVendorId()`), so turning the connection off stops them.
 
 The write's record carries `via: "gatekeeper"`, the agent's workspace (`agent`) and the agent's
 reason, which the person who approved the card read.
