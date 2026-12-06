@@ -4015,8 +4015,8 @@ export interface AdminApi {
 /**
  * This deployment's Admin API as the admin connection serves it to a workspace's agents and
  * gadgets (Overseer.newAdminGatekeeper()): its reads, made as the deployment admin who owns the
- * workspace, and two calls that ask for a change, writeWorkspace() and requestContentAccess(),
- * which wait for a person.
+ * workspace, and the calls that ask for a change (writeWorkspace(), requestContentAccess() and
+ * the writes to an issue report), which wait as actions until they are approved.
  * - A read runs at once and is recorded in this workspace's activity. Opening a view, of a
  *   workspace or of a user's account, and each call on one are also recorded in the deployment's
  *   audit log, as made through the admin connection; a listing, a setting and the audit log itself
@@ -4037,7 +4037,8 @@ export interface AdminApi {
 export interface AdminBinding extends Pick<AdminApi,
     "getSettings" | "listUsers" | "listWorkspaces" | "inspectWorkspace" | "inspectUser" |
     "listAdminAudit" | "getAdminAuditStats" | "listContentAccessRequests" |
-    "getContentAccessRequest"> {
+    "getContentAccessRequest" | "whoami" | "listIssueReports" | "getIssueReport" |
+    "readIssueReportImage"> {
   /**
    * Ask for a write to a workspace, as AdminApi.writeWorkspace() describes it. Nothing is written
    * when this is called: the write waits in this workspace as an action, never approved
@@ -4072,6 +4073,57 @@ export interface AdminBinding extends Pick<AdminApi,
    * as AdminApi.requestContentAccess() refuses one, and is then not made.
    */
   requestContentAccess(workspaceId: string, reason: string): Promise<void>;
+
+  /**
+   * Ask to write in an issue report's thread, as AdminApi.addIssueReportEntry() describes it: a
+   * reply the reporter reads ("public") or a note for admins alone ("admins"). Nothing is written
+   * when this is called: the entry waits in this workspace as an action, and is written as the
+   * workspace's owner once a person approves it. A reply reaches someone outside the deployment's
+   * admins and is never approved automatically. A note can be, by a rule, and is applied at once
+   * when asked from a chat in Auto mode, with no rule, but either only while this workspace holds
+   * no restricted data: once anything was read or received through this connection (a report, a
+   * watcher's event), nothing here is approved without a person. The entry then says it came
+   * through the admin connection (IssueReportEntry.via "gatekeeper"), which its reporter
+   * reads too, and names this workspace (`agent`) to admins. Resolves once the action is queued,
+   * before it is decided; to follow it, read getIssueReport().
+   *
+   * The text must be non-blank and at most 2,000 characters (MAX_ISSUE_REPORT_TEXT_LENGTH) once
+   * trimmed: shorten a longer draft before asking. Throws TypeError, asking nothing, for a text
+   * outside that or a visibility that is not one. Approved, the entry can still be refused, and
+   * is then not written: `notFound` (ISSUE_REPORT_ERROR_CODES) for a report that is gone, and
+   * `threadFull` once 200 entries of its visibility (MAX_ISSUE_REPORT_THREAD_ENTRIES) were written
+   * through admin connections.
+   */
+  addIssueReportEntry(reportId: string, text: string, visibility: IssueReportEntry["visibility"])
+      : Promise<void>;
+
+  /**
+   * Ask to set an issue report's status, as AdminApi.setIssueReportStatus() describes it, waiting
+   * in this workspace as an action until it is approved as a note is (see addIssueReportEntry()):
+   * by a person, by a rule, or at once from a chat in Auto mode. A closed report takes no reply or
+   * image from its reporter. Resolves once the action is queued. Throws TypeError, asking
+   * nothing, for a status that is not one.
+   */
+  setIssueReportStatus(reportId: string, status: IssueReportStatus): Promise<void>;
+
+  /**
+   * Ask to claim an issue report for the workspace's owner, as AdminApi.claimIssueReport()
+   * describes it, waiting in this workspace as an action until it is approved as a note is (see
+   * addIssueReportEntry()).
+   * It takes no report over: approved while another admin holds the report, it changes nothing
+   * and still finishes, so that it holds back no later action; compare getIssueReport()'s
+   * assignee with whoami() to learn whether the claim took. Resolves once the action is queued.
+   */
+  claimIssueReport(reportId: string): Promise<void>;
+
+  /**
+   * Ask to release an issue report the workspace's owner holds, as AdminApi.releaseIssueReport()
+   * describes it, waiting in this workspace as an action until it is approved as a note is (see
+   * addIssueReportEntry()).
+   * Approved while another admin holds the report, it changes nothing, as claimIssueReport()
+   * says. Resolves once the action is queued.
+   */
+  releaseIssueReport(reportId: string): Promise<void>;
 }
 
 /** A workspace as AdminWorkspaceView.describe() presents it. */
