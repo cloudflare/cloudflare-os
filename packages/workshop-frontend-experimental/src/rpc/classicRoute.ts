@@ -8,6 +8,7 @@ const PAGES: Record<string, string> = {
   '/library': '/outputs',
   '/library/templates': '/blueprints',
   '/connections': '/gatekeepers',
+  '/feedback': '/feedback',
   '/signup': '/signup',
 }
 
@@ -58,6 +59,10 @@ export const classicRoute = (pathname: string, search: string): string => {
   const path = pathname.replace(/\/+$/, '') || '/'
   // Read as the router reads it, which takes `?open=12` and `?open=%2212%22` alike.
   const query: Record<string, unknown> = defaultParseSearch(search)
+  // The report open on Feedback, which the old page keeps in its address too.
+  if (path === '/feedback' && (typeof query.report === 'string' || typeof query.report === 'number') && String(query.report) !== '') {
+    return `/feedback?report=${encodeURIComponent(String(query.report))}`
+  }
   if (PAGES[path]) return PAGES[path]
   if (path === '/settings') {
     // Its AI models page, which is a part of the settings here.

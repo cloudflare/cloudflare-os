@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { feedbackReportContext, reportAppVersion, reportOffers } from './reportContext'
+import { aboutText, feedbackReportContext, reportAccessOf, reportAppVersion, reportOffers } from './reportContext'
 
 describe('feedbackReportContext', () => {
   it('sends the ids it holds and the version, and keeps what the reporter is to the workspace', () => {
@@ -61,5 +61,13 @@ describe('reportOffers', () => {
 
   it.each([{}, inWorkspace('owner'), inWorkspace('edit'), inWorkspace('view')])('offers nothing where the deployment lets no content be read (%j)', (context) => {
     expect(reportOffers(context, false)).toStrictEqual({ workspace: 'none', account: false })
+  })
+})
+
+describe('aboutText', () => {
+  it('names the workspace, then what was open in it, and nothing outside one', () => {
+    expect(aboutText({ workspace: { id: 'ws-1', access: 'owner', title: 'Plans' }, chatId: 3, gadgetId: 7 })).toBe('Plans, its open chat, its gadget')
+    expect(aboutText({ workspace: { id: 'ws-1', access: 'view' } })).toBe('A workspace')
+    expect(aboutText({})).toBeUndefined()
   })
 })

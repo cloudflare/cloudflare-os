@@ -50,7 +50,8 @@ src/
   notifications/ What is unread (`UnreadSummary`), the notices of the viewer's tasks
                 (`TaskNotices`), and this browser's notifications (`browserPush.ts`)
   feedbackReports/ Reports a user files for the deployment's admins: the one Report feedback dialog
-                (`FeedbackReportsProvider`, `useReportFeedback`) and what filing one sends
+                (`FeedbackReportsProvider`, `useReportFeedback`), what filing one sends, the count of
+                those with an unseen reply, and Feedback (`MyFeedbackPane`)
 
   files/        What a file is, from its name and type; plain functions any layer may use
   prefs/        What is kept between visits: on this device (layout), and what follows the user
@@ -2339,14 +2340,26 @@ chats (`/mock/*`) are laid out the same way on a narrow screen.
 
 ## Feedback reports
 
-Report feedback is in the user's own menu, filed from where they are (the workspace open, its chat,
-and the gadget beside it or on its own page), in a workspace's more menu on the Workspaces page,
-and in a workspace's Settings tab. Each asks `FeedbackReportsProvider` for the one dialog
-(`ReportFeedbackDialog`), as a menu's content goes when it closes. The report is filed first and
-stays filed; its images and the grant follow (`fileFeedbackReport`, plain and tested), and what
-failed is said beside the confirmation. A grant is offered only where the deployment lets content be
-read, and a workspace's only to its owner (`reportOffers`). Images are captured from the tab
-(`captureTab`), picked, pasted or dropped, and one over the bound is re-encoded (`reportImage`).
+Report feedback is on the Feedback page, filed from where the user's own menu that opened it was
+(the workspace open, its chat, and the gadget beside it or on its own page), in a workspace's more
+menu on the Workspaces page, and in a workspace's Settings tab. Each asks `FeedbackReportsProvider`
+for the one dialog (`ReportFeedbackDialog`), as a menu's content goes when it closes. The report is
+filed first and stays filed; its images and the grant follow (`fileFeedbackReport`, plain and
+tested), and what failed is said beside the confirmation. A grant is offered only where the
+deployment lets content be read, and a workspace's only to its owner (`reportOffers`). Images are
+captured from the tab (`captureTab`), picked, pasted or dropped, and one over the bound is
+re-encoded (`reportImage`).
+
+Feedback (`/feedback`, as the old app has it, `?report=` the one open) is in the user's own menu
+after the settings, which says how many reports hold a reply not yet seen, as a dot on the menu's
+button does; the provider reads that count on each connection, each minute the page is in sight,
+on coming back to the window, and after filing or opening a report (`useFeedbackReportCount`). The
+page (`useMyFeedback`, ported) lists the reports a page at a time beside the open one, one at a time
+on a narrow screen: its public thread (`FeedbackThread`, which the admins' part shares), where they
+reply, and the grant given with it (`FeedbackGrant`), which `changeGrant` (plain and tested) renews,
+ends or gives again. A workspace's grant is one for every report that shows it, so ending it from
+one ends it on all; Renew and End read the workspace's grant first and change nothing unless it is
+the one shown, and Renew of one that has ended sends its end again.
 
 ## Icons
 

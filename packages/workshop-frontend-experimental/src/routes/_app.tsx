@@ -68,7 +68,7 @@ import { sidebarConnections } from '@/connections/sidebarConnections'
 import { useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
-import { useReportFeedback } from '@/feedbackReports/FeedbackReportsContext'
+import { useFeedbackReportCount } from '@/feedbackReports/FeedbackReportsContext'
 import { FeedbackReportsProvider } from '@/feedbackReports/FeedbackReportsProvider'
 import { reportAccessOf } from '@/feedbackReports/reportContext'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
@@ -167,7 +167,7 @@ const AppFrame = () => {
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
   const { expired: expiredAccounts, notice: expiredNotice, dismissNotice: dismissExpiredNotice } = useExpiredAccounts(accountsSnapshot)
   const gatekeeperApps = useGatekeeperApps()
-  const reportFeedback = useReportFeedback()
+  const feedbackCount = useFeedbackReportCount()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
   const workspacePage = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
@@ -186,6 +186,7 @@ const AppFrame = () => {
   const gatekeeperAppPage = useMatch({ from: '/_app/apps/$appId', shouldThrow: false })
   const connectionsPage = useMatch({ from: '/_app/connections', shouldThrow: false })
   const settingsPage = useMatch({ from: '/_app/settings', shouldThrow: false })
+  const feedbackPage = useMatch({ from: '/_app/feedback', shouldThrow: false })
   const inSettings = settingsPage !== undefined
   const itemPage = appPage ?? libraryItemPage
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
@@ -475,7 +476,7 @@ const AppFrame = () => {
   const reportGadget = reportOutput?.kind === 'output' && reportOutput.output.type === 'worktree' ? undefined : reportOutputRef?.workpieceId
   // A chat or a gadget is named only with its workspace: one Home left out takes them with it.
   const reportContext = reportWorkspaceId === undefined ? {} : {
-    workspace: { id: reportWorkspaceId, owned: reportWorkspace !== undefined && reportWorkspace.owner === undefined },
+    workspace: { id: reportWorkspaceId, access: reportAccessOf(reportWorkspace), title: reportWorkspace?.title },
     ...(reportChatId !== undefined && { chatId: reportChatId }),
     ...(reportGadget !== undefined && { gadgetId: reportGadget }),
   }
@@ -650,9 +651,14 @@ const AppFrame = () => {
         },
       }}
       settingsPage={{ current: inSettings, onOpen: openSettingsPage }}
-      onReportFeedback={() => {
-        leaveSidebar()
-        reportFeedback(reportContext)
+      feedbackPage={{
+        current: feedbackPage !== undefined,
+        unseen: feedbackCount.count,
+        onOpen: () => {
+          leaveSidebar()
+          // The page's Report feedback files from where the menu was opened.
+          void navigate({ to: '/feedback', state: { reportFrom: reportContext } })
+        },
       }}
       onSignOut={signOut}
       // Only where this page was served for the cookie the old UI's menu sets: where this app is all
@@ -782,7 +788,7 @@ const AppFrame = () => {
           // On the pages the sidebar goes to. Those further in have their way up already, such as
           // a chat's workspace crumb, or an item's own back button.
           // The settings' list of parts is one of them; a part has its way back to the list.
-          button: [homePage, workspacePage, libraryPage, workspacesPage, automationsPage, gatekeeperAppPage, connectionsPage, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
+          button: [homePage, workspacePage, libraryPage, workspacesPage, automationsPage, gatekeeperAppPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
         }}
         status={status}
         aside={pageItem ? undefined : asideElement}

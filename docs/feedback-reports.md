@@ -557,8 +557,8 @@ not in the audit log either; the report's copy of it is where admins see it.
     the list again, so that the admin returns to the list the server gives for those filters.
 
 The reworked frontend (`packages/workshop-frontend-experimental`, see its `AGENTS.md`) has Report
-feedback too, with the same dialog, in the user's own menu, a workspace's more menu on the
-Workspaces page and a workspace's Settings tab.
+feedback too, with the same dialog, on the Feedback page, a workspace's more menu on the Workspaces
+page and a workspace's Settings tab, and Feedback at the same address, in the user's own menu.
 
 ## Error codes
 

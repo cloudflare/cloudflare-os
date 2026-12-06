@@ -38,6 +38,8 @@ describe('legacyTarget', () => {
     expect(legacyTarget('/workspace/abc', { chat: 'x' })).toBeUndefined()
     expect(legacyTarget('/workspace/abc/chat/4', { chat: 4 })).toBeUndefined()
     expect(legacyTarget('/library', {})).toBeUndefined()
+    // Feedback is where the old UI has it, which the reports' notifications link to.
+    expect(legacyTarget('/feedback', { report: 'r-1' })).toBeUndefined()
     expect(legacyTarget('/', {})).toBeUndefined()
     // A prompt link, whose words home's own search keeps (`promptFromSearch`).
     expect(legacyTarget('/', { prompt: 'Create a daily brief.' })).toBeUndefined()

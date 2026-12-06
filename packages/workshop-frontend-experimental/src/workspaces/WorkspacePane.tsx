@@ -294,7 +294,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
               title={title ?? ''}
               onMarkRead={markRead}
               ids={devMode ? [{ title: 'Workspace ID', value: workspaceId }] : undefined}
-              onReportFeedback={() => reportFeedback({ workspace: { id: workspaceId, owned: removal === 'delete' } })}
+              onReportFeedback={() => reportFeedback({ workspace: { id: workspaceId, owned: removal === 'delete', title } })}
               removal={removal && {
                 kind: removal,
                 others: standing ? everyone.length - 1 : undefined,

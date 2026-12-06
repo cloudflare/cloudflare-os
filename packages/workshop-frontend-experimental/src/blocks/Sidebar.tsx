@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import {
-  AppWindowIcon, ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
+  AppWindowIcon, ArrowLeftRightIcon, LibrariesIcon, FlashIcon, Folder02Icon, LifebuoyIcon, Logout05Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -87,8 +87,12 @@ export type SidebarProps = {
    * the settings show.
    */
   settingsPage?: { current: boolean; onOpen: () => void }
-  /** Opens Report feedback, filed from where the user is: the user's own menu has it after the settings. */
-  onReportFeedback?: () => void
+  /**
+   * Feedback, the page of the user's feedback reports and where they file one, which the user's own menu
+   * has after the settings, and how many of them hold a reply they have not seen (`unseen`), which
+   * marks the menu's button.
+   */
+  feedbackPage?: { current: boolean; onOpen: () => void; unseen?: number }
   /** Signs the user out: the user's own menu has it after the settings, when given. */
   onSignOut?: () => void
   /**
@@ -210,7 +214,7 @@ export const Sidebar = ({
   apps = [],
   connectionsPage,
   settingsPage,
-  onReportFeedback,
+  feedbackPage,
   onSignOut,
   onUseClassicDesign,
   onSearch,
@@ -275,19 +279,29 @@ export const Sidebar = ({
     />
   ))
   const search = <Button icon={Search01Icon} aria-label="Search" onClick={onSearch} />
+  const unseen = feedbackPage?.unseen ?? 0
   const account = (
     <DropdownMenu
-      icon={<Avatar name={user.name} src={user.avatarUrl} />}
-      aria-label={`Account, ${user.name}`}
+      icon={(
+        <span className="relative flex">
+          <Avatar name={user.name} src={user.avatarUrl} />
+          {unseen > 0 && <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-kumo-brand ring-2 ring-kumo-canvas" />}
+        </span>
+      )}
+      aria-label={unseen > 0 ? `Account, ${user.name}, ${unseen} feedback ${unseen === 1 ? 'report' : 'reports'} with a new reply` : `Account, ${user.name}`}
       keepTrigger
       side="top"
       align="start"
-      triggerClassName={settingsPage?.current ? 'bg-kumo-tint' : undefined}
+      triggerClassName={settingsPage?.current || feedbackPage?.current ? 'bg-kumo-tint' : undefined}
       // About the sidebar's own width (248px, from 208), rather than as wide as two short words.
       popupClassName="w-56 max-w-(--available-width)"
     >
       <DropdownMenu.Item icon={Settings01Icon} onSelect={settingsPage?.onOpen}>Settings</DropdownMenu.Item>
-      {onReportFeedback && <DropdownMenu.Item icon={Bug01Icon} onSelect={onReportFeedback}>Report feedback</DropdownMenu.Item>}
+      {feedbackPage && (
+        <DropdownMenu.Item icon={LifebuoyIcon} onSelect={feedbackPage.onOpen} description={unseen > 0 ? `${unseen} with a new reply` : undefined}>
+          Feedback
+        </DropdownMenu.Item>
+      )}
       {onUseClassicDesign && <DropdownMenu.Item icon={ArrowLeftRightIcon} onSelect={onUseClassicDesign}>Use the classic design</DropdownMenu.Item>}
       {onSignOut && <DropdownMenu.Item icon={Logout05Icon} onSelect={onSignOut}>Sign out</DropdownMenu.Item>}
     </DropdownMenu>

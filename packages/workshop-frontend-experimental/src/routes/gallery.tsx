@@ -48,7 +48,7 @@ import { GadgetPagePreview } from '@/gallery/GadgetPagePreview'
 import { GadgetSettingsPreview } from '@/gallery/GadgetSettingsPreview'
 import { ConnectionsPreview } from '@/gallery/ConnectionsPreview'
 import { HeaderPreview } from '@/gallery/HeaderPreview'
-import { ReportFeedbackPreview } from '@/gallery/FeedbackReportsPreview'
+import { MyFeedbackPreview, ReportFeedbackPreview } from '@/gallery/FeedbackReportsPreview'
 import { LibraryListPreview } from '@/gallery/LibraryListPreview'
 import { LibraryMenuPreview } from '@/gallery/LibraryMenuPreview'
 import { LibraryPagePreview } from '@/gallery/LibraryPagePreview'
@@ -553,7 +553,7 @@ const SidebarPage = () => {
                     connectionsPage={{ current: sidebarPage === 'connections', onOpen: () => setSidebarPage('connections') }}
                     // The user's own menu has the settings, reporting feedback and signing out.
                     settingsPage={{ current: sidebarPage === 'settings', onOpen: () => setSidebarPage('settings') }}
-                    onReportFeedback={() => {}}
+                    feedbackPage={{ current: sidebarPage === 'feedback', onOpen: () => setSidebarPage('feedback'), unseen: 2 }}
                     onSignOut={() => {}}
                     collapsed={collapsed}
                     layout={layout}
@@ -807,6 +807,7 @@ const PAGES: GalleryPage[] = [
   { id: 'sign-in', group: 'App', name: 'Sign in', Page: SignInPreview },
   { id: 'onboarding', group: 'App', name: 'Onboarding', Page: OnboardingPreview },
   { id: 'report-feedback', group: 'App', name: 'Report feedback', Page: ReportFeedbackPreview },
+  { id: 'my-feedback', group: 'App', name: 'Feedback', Page: MyFeedbackPreview },
   { id: 'whole-pages', group: 'App', name: 'Whole pages', Page: WholePagesPage },
 ]
 

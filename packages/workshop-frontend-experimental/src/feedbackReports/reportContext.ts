@@ -26,15 +26,32 @@ export const reportAccessOf = (workspace: Pick<WorkspaceMetadata, 'owner' | 'rol
  */
 export type ReportFeedbackContext = {
   /**
-   * The workspace it was offered in. Absent outside one. `owned` decides only what the dialog
-   * offers: the server decides who may give a grant.
+   * The workspace it was offered in. Absent outside one. `access` decides only what the dialog
+   * says of its content and which grant is asked for: the server decides who may give one.
+   * `title` is what the dialog shows the report is about; neither is sent.
    */
-  workspace?: { id: string; owned: boolean }
+  workspace?: { id: string; access: ReportWorkspaceAccess; title?: string }
   /** The chat that is open. */
   chatId?: number
   /** The gadget that is open. */
   gadgetId?: WorkpieceId
 }
+
+declare module '@tanstack/react-router' {
+  interface HistoryState {
+    /** Where the user was when they opened Feedback from their own menu: what a report filed from
+     * that page is about. */
+    reportFrom?: ReportFeedbackContext
+  }
+}
+
+/** What a report is filed about, as the dialog names it: the workspace, then what was open in it. */
+export const aboutText = ({ workspace, chatId, gadgetId }: ReportFeedbackContext): string | undefined =>
+  workspace && [
+    workspace.title || 'A workspace',
+    chatId !== undefined && 'its open chat',
+    gadgetId !== undefined && 'its gadget',
+  ].filter(Boolean).join(', ')
 
 /**
  * Where the reporter was, as a report is filed with it: the ids the context holds and the version

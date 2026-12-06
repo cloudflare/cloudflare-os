@@ -134,7 +134,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
         // On or off from here: one muted here stays so until it is turned back on.
         onMutedChange: (muted: boolean) => attempt(muted ? 'mute the workspace' : 'unmute the workspace', () => setMuted(workspace.id, muted ? 'indefinite' : false)),
       },
-      onReportFeedback: () => reportFeedback({ workspace: { id: workspace.id, owned: removalOf(workspace) === 'delete' } }),
+      onReportFeedback: () => reportFeedback({ workspace: { id: workspace.id, owned: removalOf(workspace) === 'delete', title: workspaceTitle(workspace) } }),
     },
     href: workspaceHref?.(workspace.id),
     unread: unread && unreadIds.has(workspace.id) ? { onMarkRead: () => markRead('the workspace', () => unread.markWorkspaceRead(workspace.id)) } : undefined,
