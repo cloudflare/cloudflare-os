@@ -242,6 +242,8 @@ async function gatekeeper() {
         accessToken: "test-token", refreshToken: "ghr_1", expiresAt: Date.now() + 30_000, scopes: [],
       });
     }),
+    /** A token read outside any review-thread scan, such as another tool's. */
+    accessToken: () => runInDurableObject(env.USER_ACCOUNT.get(accountId), instance => instance.getAccessToken()),
     reconnect: (token: string) => runInDurableObject(env.USER_ACCOUNT.get(accountId), async (instance, state) => {
       const stageId = stageCredentials(state.storage.kv, { accessToken: token, scopes: ["repo"] }, Date.now());
       await instance.commitReconnect(stageId);
@@ -1102,22 +1104,60 @@ describe("readDiffThreads", () => {
     expect(github.graphqlRequests).toBe(4);
   });
 
-  it("returns the loaded REST threads while GitHub's token endpoint can't refresh an expiring token", async () => {
+  it.each([
+    ["a 503", () => new Response("unavailable", { status: 503 })],
+    ["a dropped connection", (): Response => { throw new Error("Network connection lost."); }],
+  ])("returns the loaded REST threads, and pauses optional refreshes, when GitHub's token endpoint fails with %s", async (_case, fail) => {
     const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
     github.addReview(10, "ada", "COMMENTED");
     github.addComment(501, 10, "ada", "Thread one");
     github.setThreadResolved(501, true);
     const gk = await gatekeeper();
     // Loads the REST comments (and viewer) without enriching them.
     await gk.reviews();
+    await gk.expireSoon();
+    let refreshes = 0;
+    github.tokenResponse = () => (refreshes++, fail());
 
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect([refreshes, github.graphqlRequests]).toEqual([1, 0]);
+
+    // Once the endpoint is back, the next refresh (here the REST sync's) brings enrichment back.
+    vi.setSystemTime(start + 60_000);
+    github.tokenResponse = () => (refreshes++, Response.json({
+      access_token: "gho_2", refresh_token: "ghr_2", expires_in: 8 * 3600, scope: "repo", token_type: "bearer",
+    }));
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
+    expect([refreshes, github.graphqlRequests]).toEqual([2, 1]);
+  });
+
+  it("asks to reconnect when GitHub refuses an expiring token's refresh during enrichment", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    const gk = await gatekeeper();
+    await gk.reviews();
+    await gk.expireSoon();
+    github.tokenResponse = () => Response.json({ error: "bad_refresh_token" });
+
+    await expect(gk.threads()).rejects.toThrow(/reconnect the account/);
+  });
+
+  it("asks to reconnect once another read finds the grant dead while optional refreshes are paused", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    const gk = await gatekeeper();
+    await gk.reviews();
     await gk.expireSoon();
     github.tokenResponse = () => new Response("unavailable", { status: 503 });
-    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
-    expect(github.graphqlRequests).toBe(0);
+    expect((await gk.threads()).map(t => t.id)).toEqual(["501"]);
 
-    // GitHub's grant answer is still fatal.
     github.tokenResponse = () => Response.json({ error: "bad_refresh_token" });
+    await expect(gk.accessToken()).rejects.toThrow(/reconnect the account/);
     await expect(gk.threads()).rejects.toThrow(/reconnect the account/);
   });
 

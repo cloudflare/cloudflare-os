@@ -745,13 +745,15 @@ export function refreshGitHubGrant(
 }
 
 /**
- * Whether a token refresh failed only because GitHub's token endpoint was briefly unavailable
- * (5xx, 429, unreachable or timed out), not because the grant is dead or the app misconfigured.
+ * Whether a token refresh failed only because GitHub's token endpoint was briefly unavailable: a
+ * 5xx or 429 answer, or no answer at all. A transport failure takes whatever shape the runtime gives
+ * it (workerd throws a plain `Error` for a dropped connection), so any failure other than a dead
+ * grant or the endpoint's 4xx refusal counts.
  */
 export function isTransientRefreshFailure(error: unknown): boolean {
   return error instanceof OAuthResponseError
     ? error.httpStatus >= 500 || error.httpStatus === 429
-    : error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
+    : !isCredentialsExpired(error);
 }
 
 /**

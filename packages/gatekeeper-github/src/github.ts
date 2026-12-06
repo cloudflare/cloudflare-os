@@ -1271,6 +1271,8 @@ const GRAPHQL_RATE_LIMIT_DEFAULT_MS = 60_000;
 const GRAPHQL_RATE_LIMIT_BACKOFF_MAX_MS = 60 * 60_000;
 const GRAPHQL_RATE_LIMIT_MIN_MS = 1_000;
 const GRAPHQL_RATE_LIMIT_MAX_MS = 24 * 60 * 60_000;
+/** How long optional work waits to retry a token refresh that failed transiently. */
+const OPTIONAL_REFRESH_PAUSE_MS = 60_000;
 
 /**
  * When to retry after the `strikes`th consecutive limit: GitHub's deadline when it gave one, else
@@ -1700,9 +1702,19 @@ export class UserAccount extends DurableObject<Env> {
       if (!CLIENT_ID || !CLIENT_SECRET) throw new Error("GitHub OAuth is not configured.");
       return await refreshGitHubGrant(CLIENT_ID, CLIENT_SECRET, CREDENTIALS_EXPIRED_MESSAGE)(grant);
     },
-    notify: () => notifyCredentialsExpiredOnce(this.ctx.storage.kv,
-      this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback"), VENDOR_ID),
+    notify: () => {
+      // A dead grant must reach optional callers too, not hide behind a pause.
+      this.#optionalRefreshPause = undefined;
+      return notifyCredentialsExpiredOnce(this.ctx.storage.kv,
+        this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback"), VENDOR_ID);
+    },
   };
+
+  /**
+   * Until when (epoch ms) optional requests for a connection skip the token refresh that last failed
+   * transiently for them. In memory: a restart costs at most one more attempt.
+   */
+  #optionalRefreshPause?: { connectionGeneration: string; until: number };
 
   // This account's answers about its own access to repositories, keyed by subresource. Partitioned
   // by the connection, which every connect and reconnect replaces, so an answer never outlives one
@@ -1831,19 +1843,26 @@ export class UserAccount extends DurableObject<Env> {
    * @returns The current access token, refreshing an expiring grant shortly before it expires, or
    * null when `connectionGeneration` is no longer the current connection, or when it is given and
    * the refresh failed transiently: optional work skips a brief token-endpoint outage rather than
-   * fail the read it decorates.
+   * fail the read it decorates, and waits a minute (GitHub's secondary-limit default) before asking
+   * the endpoint again.
    * @throws `CredentialsExpiredError` when the account is disconnected or its grant is dead, after
    * notifying the Workshop of a death.
    */
   async getAccessToken(connectionGeneration?: string): Promise<string | null> {
-    // Checked first too, so a caller acting for a replaced connection never refreshes its successor.
-    if (connectionGeneration !== undefined && this.#creds.connectionGeneration() !== connectionGeneration) return null;
+    if (connectionGeneration !== undefined) {
+      // Checked first too, so a caller acting for a replaced connection never refreshes its successor.
+      if (this.#creds.connectionGeneration() !== connectionGeneration) return null;
+      const pause = this.#optionalRefreshPause;
+      if (pause?.connectionGeneration === connectionGeneration && Date.now() < pause.until) return null;
+    }
     try {
       const { creds, generation } = await this.#creds.snapshot(this.#recovery.refresh, this.#recovery);
+      this.#optionalRefreshPause = undefined;
       return connectionGeneration === undefined || generation === connectionGeneration ? creds.accessToken : null;
     } catch (error) {
-      if (connectionGeneration !== undefined && isTransientRefreshFailure(error)) return null;
-      throw error;
+      if (connectionGeneration === undefined || !isTransientRefreshFailure(error)) throw error;
+      this.#optionalRefreshPause = { connectionGeneration, until: Date.now() + OPTIONAL_REFRESH_PAUSE_MS };
+      return null;
     }
   }
 
