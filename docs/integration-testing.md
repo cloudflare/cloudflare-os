@@ -101,7 +101,11 @@ agent is refused, who the observer check lets open a workspace that holds it, a 
 holding it through its spawner, and what demoting the owner or a collaborator does.
 `__tests__/admin-gatekeeper-actions.test.ts` covers its two actions: a write and a content request
 each wait for a person and are made once approved, and the request then needs an admin who is no
-member of the workspace it came from. Nothing of the connection or of the Admin API is faked.
+member of the workspace it came from. `__tests__/admin-gatekeeper-reports.test.ts` covers its issue
+report writes, a reply that waits for a person and a note, a status and a claim a rule may approve,
+each labelled with the agent's workspace; and a gadget's watcher, called once a person enables it
+with each report filed and each write to one. Nothing of the connection or of the Admin API is
+faked.
 
 `__tests__/admin-gatekeeper-harness.ts` holds what the suite uses. The connection is added with
 `newAdminGatekeeper()`, as the picker adds it. Its scripted model (`turnModels()`) finds a turn's

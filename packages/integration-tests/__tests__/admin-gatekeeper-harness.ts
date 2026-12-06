@@ -392,6 +392,10 @@ export async function collaboratorIds(ws: RpcStub<Overseer>): Promise<string[]> 
 export const TAGS = {
   workspaceWriteRequest: "workspace-write-request",
   contentAccessRequest: "content-access-request",
+  issueReportReply: "issue-report-reply",
+  issueReportNote: "issue-report-note",
+  issueReportStatus: "issue-report-status",
+  issueReportAssignment: "issue-report-assignment",
 } as const;
 
 /** An action of the workspace's log. */
