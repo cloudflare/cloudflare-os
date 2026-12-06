@@ -1,19 +1,34 @@
 // The editor's handling of HTML it did not write: blocks from the server (a collaborator's or an
-// agent's) reach the DOM only through the editor's scrubbing. client.ts is a gadget entry with
-// top-level effects, so it is loaded once against a fake `gadget` stub and driven through it.
+// agent's) reach the DOM only through the editor's scrubbing. client.ts is a gadget entry, so it
+// is started once, with main(), against a fake `gadget` stub and host, and driven through them.
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { GadgetFocus, GadgetHost } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import type { ApplyOperationResult, BlockUpsert, DocSettings, DocumentEvent, GadgetStub, Operation, StoredBlock, SubscribeSnapshot, SubscriberCallbacks } from "../files/lib/protocol.ts";
 
 const HOSTILE = '<p id="addEventListener" name="createElement">Hi<img name="getElementById" src="data:image/png;base64,AA" data-reencode="" onerror="alert(1)"><noscript>&lt;img src=x onerror=alert(1)&gt;</noscript><template><b>t</b></template></p>';
 
 let subscriber: SubscriberCallbacks;
 const editor = () => document.querySelector<HTMLElement>(".editor")!;
+// The text `html` reads as.
+const plainText = (html: string) => Object.assign(document.createElement("template"), { innerHTML: html }).content.textContent;
+// The host: what the page was asked to return to (the editor opens at the first block), and
+// what it said when it got there.
+const host = {
+  reportFocus: vi.fn((_focus: GadgetFocus | null) => {}),
+  onNavigate: vi.fn(async (navigate: (anchor: unknown) => boolean | Promise<boolean>) => {
+    navigateTo = navigate;
+    boot = { ...boot, restored: await navigate("block/b1") };
+  }),
+} satisfies GadgetHost;
+let navigateTo: (anchor: unknown) => boolean | Promise<boolean>;
+// How the boot went, noted before each test's mocks are cleared.
+let boot: { restored?: boolean; subscribed?: number; scrolls?: unknown[][]; reports?: unknown[][] } = {};
 
 beforeAll(async () => {
   Object.assign(globalThis, {
     matchMedia: (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }),
-    RpcTarget: class {},
   });
+  Element.prototype.scrollIntoView = vi.fn();
   const snapshot: SubscribeSnapshot = {
     revision: 1, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false },
     blocks: [{ id: "b1", html: HOSTILE, version: 1 }],
@@ -23,11 +38,26 @@ beforeAll(async () => {
     getSettings: vi.fn(async () => snapshot.settings),
     applyOperation: vi.fn(async () => ({ status: "applied" as const, revision: 2, conflicts: [] })),
   };
+  // Where the tests below reach it.
   Object.assign(globalThis, { gadget });
   // Not a literal specifier, so this Node-typed program does not type-check the entry under Node's
   // timer types; tsconfig.client.json checks it under the DOM's.
   const entry = "../files/client.ts";
-  await import(/* @vite-ignore */ entry);
+  const client = await import(/* @vite-ignore */ entry) as { default: { main(gadget: GadgetStub, host?: GadgetHost): Promise<void> } };
+  await client.default.main(gadget as GadgetStub, host);
+  boot = { ...boot, subscribed: vi.mocked(gadget.subscribe!).mock.calls.length, scrolls: [...vi.mocked(Element.prototype.scrollIntoView).mock.calls], reports: [...host.reportFocus.mock.calls] };
+});
+
+describe("starting", () => {
+  // The anchor is shown as the first snapshot lands, by the same connection the page then keeps.
+  it("opens at the spot the host returns to, connecting once", () => {
+    expect(boot).toEqual({
+      restored: true,
+      subscribed: 1,
+      scrolls: [[{ behavior: "auto", block: "center" }]],
+      reports: [[{ anchor: "block/b1", label: "“Hi”", context: "Hi" }]],
+    });
+  });
 });
 
 function expectScrubbed(block: Element | null) {
@@ -885,5 +915,654 @@ describe("editor keys, menus and undo", () => {
     move(0);
     move(1);
     expect(document.body.classList.contains("blk-sweeping")).toBe(false);
+  });
+});
+
+describe("focus", () => {
+  let revision = 300;
+  const ids = () => Array.from(editor().children, (n) => n.getAttribute("data-block-id")!);
+  const block = (id: string) => editor().querySelector<HTMLElement>(`[data-block-id="${id}"]`)!;
+  const canvas = () => document.querySelector<HTMLElement>("main.canvas")!;
+  // The user puts the caret there, or selects from there to the end, with a click in the editor.
+  const select = (node: Node, start: number, endNode = node, end = start) => {
+    if (editor().tabIndex < 0) editor().tabIndex = 0;
+    editor().focus();
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(endNode, end);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    for (const type of ["mousedown", "mouseup", "click"]) editor().dispatchEvent(new MouseEvent(type, { cancelable: true }));
+  };
+  const reported = (focus: GadgetFocus | null) => vi.waitFor(() => expect(host.reportFocus.mock.lastCall?.[0]).toEqual(focus));
+  // Past the reporter's quiet period (150ms): an absence -- of a report, of a save -- has no event to await.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+  beforeAll(() => {
+    Element.prototype.animate ??= () => ({ finished: Promise.resolve(), cancel() {} }) as unknown as Animation;
+    Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+    const blocks = [
+      ["fh", "<h2>Section</h2>"], ["fp1", "<p>Plain words</p>"], ["fp2", "<p>Second line</p>"],
+      ["ft", "<table><thead><tr><th>Name</th><th>Role</th></tr></thead><tbody><tr><td>Ada</td><td>Eng</td></tr></tbody></table>"],
+      ["fl", '<ul class="checklist"><li>Buy milk</li><li data-checked="true">Ship it</li></ul>'],
+      ["fi", '<p><img class="doc-image" src="data:image/png;base64,AA" alt="Chart" style="width: 320px;"></p>'],
+      ["fi2", '<p>From <img class="doc-image" src="data:image/png;base64,AA" alt="Before" style="width: 80px;"> to <img class="doc-image" src="data:image/png;base64,AA" alt="After" style="width: 120px;"></p>'],
+      ["fh2", "<h3>Later</h3>"],
+    ];
+    subscriber.operation({ type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0, upserts: blocks.map(([id, html]) => ({ id: id!, html: html!, version: 1 })), deletedIds: [], order: [...ids(), ...blocks.map(([id]) => id!)] });
+  });
+
+  it("reports the caret's block under its heading, and the words selected in it", async () => {
+    const words = block("fp1").firstChild!;
+    select(words, 2);
+    await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+    select(words, 6, words, 11);
+    await reported({ anchor: "block/fp1", label: "Section › “words”", context: "words" });
+    select(block("fh").firstChild!, 3);
+    await reported({ anchor: "block/fh", label: "Section", context: "Section" });
+  });
+
+  it("reports a table cell and a to-do item by their position", async () => {
+    select(block("ft").querySelectorAll("td")[1]!.firstChild!, 1);
+    await reported({ anchor: "block/ft#r1c1", label: "Section › Table › row 2, column 2", context: "Eng" });
+    select(block("fl").children[1]!.firstChild!, 0);
+    await reported({ anchor: "block/fl#item1", label: "Section › “Ship it”", context: "[x] Ship it" });
+  });
+
+  it("reports a selection across blocks as their run, with the text selected", async () => {
+    select(block("fp1").firstChild!, 6, block("fp2").firstChild!, 6);
+    await reported({ anchor: "block/fp1..fp2", label: "Section › “words Second”", context: "words\nSecond" });
+  });
+
+  it("reports a picked image by its alt text, never its data", async () => {
+    block("fi").querySelector("img")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
+  });
+
+  // Each image of a paragraph is a spot of its own: its anchor leads back to it, and it is reported
+  // again as it was picked.
+  it("reports which image of a paragraph was picked, and navigates back to it", async () => {
+    const after = block("fi2").querySelectorAll("img")[1]!;
+    after.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const spot = { anchor: "block/fi2#img1", label: "Section › Image: “After”", context: "Image: After (120px wide)" };
+    await reported(spot);
+    select(block("fp1").firstChild!, 0);
+    await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    const measured = vi.spyOn(after, "getBoundingClientRect");
+    try {
+      expect(await navigateTo(spot.anchor)).toBe(true);
+      expect(scroll.mock.contexts).toEqual([after]);
+      // The flash is drawn around the image itself.
+      expect(measured).toHaveBeenCalled();
+      expect(document.querySelector(".ag-layer .focus-flash")).not.toBeNull();
+      await reported(spot);
+    } finally { measured.mockRestore(); }
+    expect(await navigateTo("block/fi#img0")).toBe(true);
+    await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
+  });
+
+  it("reports selected blocks", async () => {
+    select(block("fp1").firstChild!, 0);
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true }));
+    await reported({ anchor: "block/fp1..fp2", label: "Section › 2 blocks", context: "Plain words\n\nSecond line" });
+  });
+
+  // The user clicks into the chat to ask about what they picked: the chip stays.
+  it("keeps the spot when the frame loses focus", async () => {
+    select(block("fp2").firstChild!, 3);
+    const spot = { anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" };
+    await reported(spot);
+    const calls = host.reportFocus.mock.calls.length;
+    editor().blur();
+    window.dispatchEvent(new Event("blur"));
+    await settle();
+    expect(host.reportFocus.mock.calls.length).toBe(calls);
+    expect(host.reportFocus.mock.lastCall?.[0]).toEqual(spot);
+  });
+
+  it("reports the heading being read once the caret's block is scrolled out of view", async () => {
+    const rects = [
+      vi.spyOn(canvas(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600)),
+      vi.spyOn(block("fp2"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, -400, 600, 20)),
+      vi.spyOn(block("fh"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, -450, 600, 30)),
+      vi.spyOn(block("fh2"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 700, 600, 30)),
+    ];
+    try {
+      canvas().dispatchEvent(new Event("scrollend"));
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fh", label: "Section" });
+      // Above the first heading there is nothing more specific than the document.
+      rects[2]!.mockReturnValue(new DOMRect(0, 100, 600, 30));
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported(null);
+    } finally {
+      for (const rect of rects) rect.mockRestore();
+    }
+  });
+
+  it("navigates to a cell, an item, a heading or a run without touching the document", async () => {
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    const { gadget } = globalThis as unknown as { gadget: GadgetStub };
+    const html = editor().innerHTML, saves = vi.mocked(gadget.applyOperation).mock.calls.length, active = document.activeElement;
+    const caret = getSelection()!.getRangeAt(0).cloneRange();
+    scroll.mockClear();
+    expect(await navigateTo("block/ft#r1c0")).toBe(true);
+    expect(scroll.mock.contexts).toEqual([block("ft").querySelector("td")]);
+    expect(scroll).toHaveBeenLastCalledWith({ behavior: "smooth", block: "center" });
+    expect(document.querySelector(".ag-layer .focus-flash")).not.toBeNull();
+    await reported({ anchor: "block/ft#r1c0", label: "Section › Table › row 2, column 1", context: "Ada" });
+    expect(await navigateTo("block/fl#item0")).toBe(true);
+    await reported({ anchor: "block/fl#item0", label: "Section › “Buy milk”", context: "[ ] Buy milk" });
+    expect(await navigateTo("block/fh2")).toBe(true);
+    expect(scroll).toHaveBeenLastCalledWith({ behavior: "smooth", block: "start" });
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    expect(await navigateTo("block/fp2..fp1")).toBe(true);
+    await reported({ anchor: "block/fp1..fp2", label: "Section › 2 blocks", context: "Plain words\nSecond line" });
+    // A cell or item no longer there leaves its table or list.
+    expect(await navigateTo("block/ft#r9c9")).toBe(true);
+    await reported({ anchor: "block/ft", label: "Section › “Name Role Ada Eng”", context: "Name\tRole\nAda\tEng" });
+    expect(await navigateTo("block/fl#item7")).toBe(true);
+    await reported({ anchor: "block/fl", label: "Section › “Buy milk Ship it”", context: "Buy milk\nShip it" });
+
+    await settle();
+    expect(editor().innerHTML).toBe(html);
+    expect(vi.mocked(gadget.applyOperation).mock.calls.length).toBe(saves);
+    expect(document.activeElement).toBe(active);
+    const range = getSelection()!.getRangeAt(0);
+    expect([range.startContainer, range.startOffset]).toEqual([caret.startContainer, caret.startOffset]);
+  });
+
+  it("refuses an anchor that names nothing on the page", async () => {
+    const calls = host.reportFocus.mock.calls.length;
+    for (const anchor of ["block/gone", "block/fp1..gone", 'block/"],*,[x', "block/", "block/fp1#r1", "block/fp1#item", "block/a b", "slide/fp1", "block/fp1..fp2..fh", "", 42, null, { toString: () => "block/fp1" }]) {
+      expect(await navigateTo(anchor)).toBe(false);
+    }
+    expect(host.reportFocus.mock.calls.length).toBe(calls);
+  });
+
+  // Every block is at the top in jsdom, so a navigation never scrolls: as with a spot already in
+  // view, only the user's own intent to scroll ends it.
+  it("leaves a spot navigated to once the user scrolls, clicks or edits elsewhere", async () => {
+    await navigateTo("block/fh2");
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    canvas().dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(host.reportFocus.mock.lastCall?.[0]).toEqual({ anchor: "block/fh2", label: "Later", context: "Later" });
+    canvas().dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
+    canvas().dispatchEvent(new Event("scroll"));
+    // The last heading is the one being read.
+    await reported({ anchor: "block/fh2", label: "Later" });
+
+    await navigateTo("block/fh2");
+    select(block("fp1").firstChild!, 1);
+    await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+
+    // Dictation or an IME edits the caret's block without a key or a click.
+    getSelection()!.collapse(block("fp2").firstChild!, 2);
+    await navigateTo("block/fh2");
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    editor().dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    await reported({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
+  });
+
+  it("leaves a spot navigated to once the user drags the scrollbar", async () => {
+    await navigateTo("block/fh2");
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    const width = vi.spyOn(canvas(), "clientWidth", "get").mockReturnValue(785);
+    try {
+      canvas().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 790, clientY: 10 }));
+      canvas().dispatchEvent(new Event("scroll"));
+      await reported({ anchor: "block/fh2", label: "Later" });
+      window.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
+    } finally {
+      width.mockRestore();
+    }
+  });
+
+  // Workshop forgets its last report as it navigates: the spot comes back even when unchanged.
+  it("reports the spot navigated to even when it was the last report", async () => {
+    await navigateTo("block/fh2");
+    await reported({ anchor: "block/fh2", label: "Later", context: "Later" });
+    const count = host.reportFocus.mock.calls.length;
+    expect(await navigateTo("block/fh2")).toBe(true);
+    expect(host.reportFocus.mock.calls.length).toBe(count + 1);
+    expect(host.reportFocus.mock.lastCall?.[0]).toEqual({ anchor: "block/fh2", label: "Later", context: "Later" });
+  });
+
+  it("keeps a link being written where it is when the host navigates", async () => {
+    select(block("fp1").firstChild!, 0, block("fp1").firstChild!, 5);
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }));
+    const input = document.querySelector<HTMLInputElement>(".link-pop input")!;
+    expect(document.activeElement).toBe(input);
+    input.value = "https://draft.example";
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    expect(await navigateTo("block/fh2")).toBe(false);
+    expect(document.querySelector<HTMLInputElement>(".link-pop input")).toBe(input);
+    expect(input.value).toBe("https://draft.example");
+    expect(scroll).not.toHaveBeenCalled();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector(".link-pop")).toBeNull());
+  });
+
+  // A block dragged, an image resized or a sweep under way is not moved out from under the pointer.
+  it("refuses to navigate while a press on the page is under way", async () => {
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    block("fp1").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    expect(await navigateTo("block/fh2")).toBe(false);
+    expect(scroll).not.toHaveBeenCalled();
+    window.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
+    expect(await navigateTo("block/fh2")).toBe(true);
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  // The resize handle sits outside the page, so its press is not one on the page.
+  it("refuses to navigate while an image is being resized", async () => {
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    block("fi").querySelector("img")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    scroll.mockClear();
+    document.querySelector(".img-handle")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+    expect(await navigateTo("block/fh2")).toBe(false);
+    expect(scroll).not.toHaveBeenCalled();
+    window.dispatchEvent(new MouseEvent("pointerup", { button: 0 }));
+    expect(await navigateTo("block/fh2")).toBe(true);
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  // A native drag ends the press as it starts (Chromium sends pointercancel after dragstart), yet
+  // the pointer still holds what is dragged until it is dropped or the drag ends.
+  describe("refuses to navigate while dragging", () => {
+    // Returns false when the page claimed the event (as it does a drop it inserts).
+    const fire = (target: EventTarget, type: string, text = "", types = ["text/plain"]) => target.dispatchEvent(Object.assign(
+      new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }),
+      { dataTransfer: { types, items: [], files: [], getData: (kind: string) => kind === "text/plain" ? text : "", setData() {} } },
+    ));
+    const startDrag = (target: Node) => {
+      for (const type of ["pointerdown", "dragstart", "pointercancel"]) fire(target, type);
+    };
+
+    it("an image, until the drag ends", async () => {
+      const img = block("fi").querySelector("img")!;
+      startDrag(img);
+      expect(await navigateTo("block/fh2")).toBe(false);
+      fire(img, "dragend");
+      expect(await navigateTo("block/fh2")).toBe(true);
+    });
+
+    it("text, until it is dropped or its drag ends, though its node has left the page", async () => {
+      const words = block("fp1").firstChild!;
+      startDrag(words);
+      expect(await navigateTo("block/fh2")).toBe(false);
+      fire(block("fp1"), "drop");
+      expect(await navigateTo("block/fh2")).toBe(true);
+
+      startDrag(words);
+      expect(await navigateTo("block/fh2")).toBe(false);
+      // A collaborator's change takes the dragged text off the page.
+      const parent = words.parentNode!;
+      words.remove();
+      try {
+        fire(words, "dragend");
+        expect(await navigateTo("block/fh2")).toBe(true);
+      } finally { parent.appendChild(words); }
+    });
+
+    // A confirmed drag (a drag or dragover came) lasts across the frame's blur: Firefox blurs the
+    // frame as the drag crosses to another tab, and the drag can come back.
+    it("a confirmed drag, across the frame's blur and however long it takes", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const words = block("fp1").firstChild!;
+        startDrag(words);
+        fire(words, "drag");
+        window.dispatchEvent(new Event("blur"));
+        vi.advanceTimersByTime(1000);
+        expect(await navigateTo("block/fh2")).toBe(false);
+        fire(block("fp1"), "drop");
+        expect(await navigateTo("block/fh2")).toBe(true);
+
+        const img = block("fi").querySelector("img")!;
+        startDrag(img);
+        fire(block("fp2"), "dragover", "", ["application/x-doc-image-move", "text/plain"]);
+        window.dispatchEvent(new Event("blur"));
+        vi.advanceTimersByTime(1000);
+        expect(await navigateTo("block/fh2")).toBe(false);
+        fire(img, "dragend");
+        expect(await navigateTo("block/fh2")).toBe(true);
+      } finally {
+        vi.runOnlyPendingTimers();
+        vi.useRealTimers();
+      }
+    });
+
+    // A dragstart that nothing confirms (Chrome for Android can send it alone, and no dragend)
+    // ends in a moment by itself, or at the next click.
+    it("not once a drag nothing confirmed has had its moment, or a click came", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        startDrag(block("fi").querySelector("img")!);
+        expect(await navigateTo("block/fh2")).toBe(false);
+        vi.advanceTimersByTime(500);
+        expect(await navigateTo("block/fh2")).toBe(true);
+        // Something dragged in from outside, passing over, is not that drag.
+        fire(block("fp2"), "dragover", "elsewhere");
+        expect(await navigateTo("block/fh2")).toBe(true);
+
+        // A drag that moves after its moment (ChromeOS can start one before the pointer moves
+        // again) guards once more, and its drop is still this page's own: the browser moves it.
+        const words = block("fp1").firstChild!;
+        startDrag(words);
+        vi.advanceTimersByTime(600);
+        expect(await navigateTo("block/fh2")).toBe(true);
+        fire(block("fp2"), "dragover", "elsewhere");
+        expect(await navigateTo("block/fh2")).toBe(true);
+        fire(words, "drag");
+        expect(await navigateTo("block/fh2")).toBe(false);
+        expect(fire(block("fp2"), "drop", "words")).toBe(true);
+        expect(block("fp2").textContent).toBe("Second line");
+        expect(await navigateTo("block/fh2")).toBe(true);
+
+        startDrag(block("fp1").firstChild!);
+        expect(await navigateTo("block/fh2")).toBe(false);
+        fire(block("fp2"), "pointerdown");
+        fire(block("fp2"), "pointerup");
+        expect(await navigateTo("block/fh2")).toBe(true);
+      } finally {
+        vi.runOnlyPendingTimers();
+        vi.useRealTimers();
+      }
+    });
+  });
+});
+
+// A blueprint's preview and its mainline build share storage, each taking a block on from the
+// same version its own way. Reconnected to a server rolled back to the other's history, the page
+// takes the server's block and revision, whatever versions it had seen.
+describe("a reconnect to a diverged history", () => {
+  const gadget = () => (globalThis as unknown as { gadget: GadgetStub }).gadget;
+  const ids = () => Array.from(editor().children, (n) => n.getAttribute("data-block-id")!);
+  const block = (id: string) => editor().querySelector<HTMLElement>(`[data-block-id="${id}"]`)!;
+  const send = (revision: number, upsert: StoredBlock) =>
+    subscriber.operation({ type: "operation", senderId: "someone", revision, title: "Doc", lastModified: 0, upserts: [upsert], deletedIds: [], order: [...new Set([...ids(), upsert.id])] });
+  // The server: the other blocks as the page has them, and `changed` as the other build left it.
+  // Done once the block reads `text`.
+  const reconnect = async (revision: number, changed: StoredBlock, text = plainText(changed.html)) => {
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      const blocks = ids().map((id) => id === changed.id ? changed : { id, html: block(id).outerHTML, version: 50 });
+      return { revision, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false }, blocks };
+    });
+    (subscriber as SubscriberCallbacks & Disposable)[Symbol.dispose]();
+    await vi.waitFor(() => expect(block(changed.id).textContent).toBe(text));
+  };
+  // Saves now, the server taking the drafts as sent, and returns what was sent once the reply has
+  // landed (a macrotask later: the page takes it a few promise turns after the server answers).
+  const save = async (revision: number) => {
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    applyOperation.mockImplementationOnce(async (op) => ({
+      status: "applied", revision, conflicts: [], order: op.order,
+      upserts: (op.upserts ?? []).map((b) => ({ id: b.id, html: b.html, version: b.baseVersion + 1 })),
+    }));
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return applyOperation.mock.calls[0]![0];
+  };
+
+  beforeAll(() => {
+    getSelection()!.removeAllRanges();
+    editor().blur();
+  });
+
+  it("takes the server's block at the version this page saved, and edits go on from it", async () => {
+    send(400, { id: "dv1", html: "<p>base</p>", version: 3 });
+    block("dv1").textContent = "preview";
+    expect((await save(401)).upserts).toContainEqual({ id: "dv1", html: '<p data-block-id="dv1">preview</p>', baseVersion: 3 });
+    await reconnect(401, { id: "dv1", html: "<p>mainline</p>", version: 4 });
+    block("dv1").append(" too");
+    expect((await save(402)).upserts).toContainEqual({ id: "dv1", html: '<p data-block-id="dv1">mainline too</p>', baseVersion: 4 });
+  });
+
+  it("takes the server's older block and revision, and the live edits after them", async () => {
+    send(410, { id: "dv2", html: "<p>preview</p>", version: 5 });
+    await reconnect(409, { id: "dv2", html: "<p>mainline</p>", version: 4 });
+    send(410, { id: "dv2", html: "<p>mainline next</p>", version: 5 });
+    expect(block("dv2").textContent).toBe("mainline next");
+  });
+
+  it("ignores the old subscription's events and dropped handle once reconnected", async () => {
+    send(420, { id: "dv3", html: "<p>preview</p>", version: 5 });
+    const old = subscriber as SubscriberCallbacks & Disposable;
+    await reconnect(419, { id: "dv3", html: "<p>mainline</p>", version: 4 });
+    expect(() => old.operation({ type: "operation", senderId: "someone", revision: 420, title: "Doc", lastModified: 0, upserts: [{ id: "dv3", html: "<p>stale</p>", version: 6 }], deletedIds: [], order: ids() })).toThrow("superseded");
+    expect(block("dv3").textContent).toBe("mainline");
+    // Still connected: the next event is applied, not held for a reconnect.
+    old[Symbol.dispose]();
+    send(420, { id: "dv3", html: "<p>mainline next</p>", version: 5 });
+    expect(block("dv3").textContent).toBe("mainline next");
+  });
+
+  // The save's reply comes only after the reconnect: the snapshot, which doesn't name it, has
+  // settled the block, and the late reply confirms nothing.
+  it("merges the snapshot over a save still in flight, and the save's late reply changes nothing", async () => {
+    send(430, { id: "dv4", html: "<p>alpha</p>", version: 5 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      reply = () => resolve({ status: "applied", revision: 431, conflicts: [], order: op.order, upserts: [{ id: "dv4", html: '<p data-block-id="dv4">alpha beta</p>', version: 6 }] });
+    }));
+    block("dv4").append(" beta");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    await reconnect(429, { id: "dv4", html: "<p>gamma alpha</p>", version: 4 }, "gamma alpha beta");
+    reply();
+    // The merged draft is saved on the snapshot's version.
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    expect(applyOperation.mock.calls[1]![0].upserts).toContainEqual({ id: "dv4", html: '<p data-block-id="dv4">gamma alpha beta</p>', baseVersion: 4 });
+  });
+
+  // A deletion retired by the reconnect lands on the server after the snapshot was taken, so the
+  // snapshot still has the block; the server's echo of it on the new subscription confirms it, or
+  // the page would send it again and again.
+  it("confirms its own save echoed on the new subscription after the snapshot", async () => {
+    send(440, { id: "dv5", html: "<p>gone</p>", version: 1 });
+    send(441, { id: "dv6", html: "<p>six</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "applied", revision: 443, conflicts: [], order: op.order, deletedIds: ["dv5"] });
+    }));
+    block("dv5").remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      const blocks = ids().map((id) => id === "dv6" ? { id, html: "<p>six later</p>", version: 2 } : { id, html: block(id).outerHTML, version: 50 });
+      return { revision: 442, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false }, blocks: [...blocks, { id: "dv5", html: "<p>gone</p>", version: 1 }] };
+    });
+    (subscriber as SubscriberCallbacks & Disposable)[Symbol.dispose]();
+    await vi.waitFor(() => expect(block("dv6").textContent).toBe("six later"));
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 443, title: "Doc", lastModified: 0, upserts: [], deletedIds: ["dv5"], order: ids() });
+    reply();
+    // The next save carries only the next edit.
+    block("dv6").append(" more");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    expect(applyOperation.mock.calls[1]![0].deletes).toEqual([]);
+    expect(block("dv5")).toBeNull();
+  });
+
+  // The same, but the page's next try at the deletion reaches the server before the echo comes:
+  // the server, no longer having the block, skips it, and its reply says no more.
+  it("forgets a block whose deletion the server skipped, as already deleted", async () => {
+    send(460, { id: "dv8", html: "<p>gone</p>", version: 1 });
+    send(461, { id: "dv9", html: "<p>nine</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "applied", revision: 463, conflicts: [], order: op.order, deletedIds: ["dv8"] });
+    }));
+    applyOperation.mockImplementationOnce(async (op) => ({ status: "unchanged", revision: 463, conflicts: [], order: op.order }));
+    block("dv8").remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      const blocks = ids().map((id) => id === "dv9" ? { id, html: "<p>nine later</p>", version: 2 } : { id, html: block(id).outerHTML, version: 50 });
+      return { revision: 462, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false }, blocks: [...blocks, { id: "dv8", html: "<p>gone</p>", version: 1 }] };
+    });
+    (subscriber as SubscriberCallbacks & Disposable)[Symbol.dispose]();
+    await vi.waitFor(() => expect(block("dv9").textContent).toBe("nine later"));
+    reply();
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    expect(applyOperation.mock.calls[1]![0].deletes).toEqual([{ id: "dv8", baseVersion: 1 }]);
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 463, title: "Doc", lastModified: 0, upserts: [], deletedIds: ["dv8"], order: ids() });
+    block("dv9").append(" more");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(3));
+    expect(applyOperation.mock.calls[2]![0].deletes).toEqual([]);
+  });
+
+  // A save's reply confirmed the block after this page's earlier save deleted it; that earlier
+  // save's echo, coming last, must not forget it again.
+  it("keeps a block a later save confirmed over an earlier save's echo deleting it", async () => {
+    send(470, { id: "dv10", html: "<p>ten</p>", version: 1 });
+    block("dv10").append(" again");
+    const { senderId } = await save(472);
+    subscriber.operation({ type: "operation", senderId, revision: 471, title: "Doc", lastModified: 0, upserts: [], deletedIds: ["dv10"], order: ids().filter((id) => id !== "dv10") });
+    block("dv10").append(" more");
+    expect((await save(473)).upserts).toContainEqual({ id: "dv10", html: '<p data-block-id="dv10">ten again more</p>', baseVersion: 2 });
+  });
+
+  // A block inserted and undone while its save was retired: the snapshot predates the insertion,
+  // so the page looks saved until the save's echo confirms the block, which is then deleted.
+  it("deletes a block its own echo confirms after the page undid it", async () => {
+    send(489, { id: "dv12", html: "<p>twelve</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "applied", revision: 491, conflicts: [], order: op.order, upserts: [{ id: "dv11", html: "<p>new</p>", version: 491 }] });
+    }));
+    const inserted = Object.assign(document.createElement("p"), { textContent: "new" });
+    inserted.dataset.blockId = "dv11";
+    editor().append(inserted);
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    inserted.remove();
+    await reconnect(490, { id: "dv12", html: "<p>twelve later</p>", version: 2 });
+    reply();
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 491, title: "Doc", lastModified: 0, upserts: [{ id: "dv11", html: "<p>new</p>", version: 491 }], deletedIds: [], order: [...ids(), "dv11"] });
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    expect(applyOperation.mock.calls[1]![0].deletes).toEqual([{ id: "dv11", baseVersion: 491 }]);
+  });
+
+  // A save's reply can confirm a version before its broadcast arrives, so a live snapshot from
+  // the same history may still hold an older one.
+  it("keeps a block's newer version over an older one in a live snapshot", () => {
+    send(500, { id: "dv7", html: "<p>five</p>", version: 5 });
+    const blocks = ids().map((id) => id === "dv7" ? { id, html: "<p>four</p>", version: 4 } : { id, html: block(id).outerHTML, version: 50 });
+    subscriber.operation({ type: "snapshot", senderId: "someone", document: { revision: 501, title: "Doc", lastModified: 0, blocks } });
+    expect(block("dv7").textContent).toBe("five");
+  });
+
+  // As above, but a later save of another block has its reply in before the echo: the echo is
+  // older than the page's revision, and still the only word on the undone block.
+  it("deletes a block its own echo confirms after a later save's reply", async () => {
+    send(510, { id: "dv14", html: "<p>fourteen</p>", version: 1 });
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "applied", revision: 512, conflicts: [], order: op.order, upserts: [{ id: "dv13", html: "<p>new</p>", version: 512 }] });
+    }));
+    const inserted = Object.assign(document.createElement("p"), { textContent: "new" });
+    inserted.dataset.blockId = "dv13";
+    editor().append(inserted);
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    inserted.remove();
+    await reconnect(511, { id: "dv14", html: "<p>fourteen later</p>", version: 2 });
+    reply();
+    applyOperation.mockImplementationOnce(async (op) => ({
+      status: "applied", revision: 513, conflicts: [], order: op.order,
+      upserts: (op.upserts ?? []).map((b) => ({ id: b.id, html: b.html, version: b.baseVersion + 1 })),
+    }));
+    block("dv14").append(" edited");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    // A macrotask, for the reply to land before the echo.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    subscriber.operation({ type: "operation", senderId: sent.senderId, revision: 512, title: "Doc", lastModified: 0, upserts: [{ id: "dv13", html: "<p>new</p>", version: 512 }], deletedIds: [], order: [...ids(), "dv13"] });
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(3));
+    expect(applyOperation.mock.calls[2]![0].deletes).toEqual([{ id: "dv13", baseVersion: 512 }]);
+  });
+
+  // A block inserted and deleted, both replies in, then the insertion's echo: it must not bring
+  // the block back for the page to delete again.
+  it("keeps a block deleted over the echo of the save that inserted it", async () => {
+    send(520, { id: "dv16", html: "<p>sixteen</p>", version: 1 });
+    const inserted = Object.assign(document.createElement("p"), { textContent: "brief" });
+    inserted.dataset.blockId = "dv15";
+    editor().append(inserted);
+    const { senderId } = await save(521);
+    inserted.remove();
+    expect((await save(522)).deletes).toEqual([{ id: "dv15", baseVersion: 1 }]);
+    subscriber.operation({ type: "operation", senderId, revision: 521, title: "Doc", lastModified: 0, upserts: [{ id: "dv15", html: '<p data-block-id="dv15">brief</p>', version: 1 }], deletedIds: [], order: [...ids(), "dv15"] });
+    block("dv16").append(" again");
+    expect((await save(523)).deletes).toEqual([]);
+  });
+
+  // Two blocks deleted, then undone while the deletion was saving; the reply is lost. The
+  // reconnect's snapshot says the server took one deletion: that block is saved again. The other
+  // deletion was rejected, and the block deleted since by someone else: it goes.
+  it("re-creates a block whose deletion was undone while its reply was lost", async () => {
+    send(530, { id: "dv17", html: "<p>seventeen</p>", version: 1 });
+    send(531, { id: "dv18", html: "<p>before</p>", version: 1 });
+    send(532, { id: "dv19", html: "<p>nineteen</p>", version: 1 });
+    const undone = [block("dv17"), block("dv19")];
+    const applyOperation = vi.mocked(gadget().applyOperation);
+    applyOperation.mockClear();
+    let reply!: () => void, sent!: Operation;
+    applyOperation.mockImplementationOnce((op) => new Promise((resolve) => {
+      sent = op;
+      reply = () => resolve({ status: "conflict", revision: 533, conflicts: [{ id: "dv19", html: "<p>nineteen edited</p>", version: 2 }], order: op.order, deletedIds: ["dv17"] });
+    }));
+    for (const node of undone) node.remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(reply).toBeDefined());
+    expect(sent.deletes).toEqual([{ id: "dv17", baseVersion: 1 }, { id: "dv19", baseVersion: 1 }]);
+    editor().append(...undone);
+    vi.mocked(gadget().subscribe).mockImplementationOnce(async (callbacks) => {
+      subscriber = callbacks;
+      const blocks = ids().filter((id) => id !== "dv17" && id !== "dv19").map((id) => id === "dv18" ? { id, html: "<p>after</p>", version: 2 } : { id, html: block(id).outerHTML, version: 50 });
+      return { revision: 534, title: "Doc", lastModified: 0, settings: { font: "sans", wide: false }, lastSave: { seq: sent.seq!, versions: [], deletedIds: ["dv17"] }, blocks };
+    });
+    (subscriber as SubscriberCallbacks & Disposable)[Symbol.dispose]();
+    await vi.waitFor(() => expect(block("dv18").textContent).toBe("after"));
+    expect(block("dv17").textContent).toBe("seventeen");
+    expect(block("dv19")).toBeNull();
+    // The retired save's late reply changes nothing; the save waiting on it then goes out.
+    reply();
+    await vi.waitFor(() => expect(applyOperation).toHaveBeenCalledTimes(2));
+    const { upserts, deletes } = applyOperation.mock.calls[1]![0];
+    expect(upserts).toEqual([{ id: "dv17", html: '<p data-block-id="dv17">seventeen</p>', baseVersion: 0 }]);
+    expect(deletes).toEqual([]);
+    expect(block("dv19")).toBeNull();
   });
 });

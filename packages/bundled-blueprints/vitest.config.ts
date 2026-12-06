@@ -14,7 +14,9 @@ const here = dirname(fileURLToPath(import.meta.url));
  *   import is this package referring to itself by name, which Vite resolves through the `exports`
  *   in package.json with no alias; `cloudflare:workers` is aliased to a stub of its base classes,
  *   so a module that declares a Durable Object can be imported at all -- the blueprints the build
- *   produces are still installed and inspected inside workerd by the Workshop backend's suite.
+ *   produces are still installed and inspected inside workerd by the Workshop backend's suite --
+ *   and `capnweb`, which a client gets from the iframe's import map, to a stub of `RpcTarget` and
+ *   `RpcStub`.
  * - `build`: the build itself (`__tests__/**`), whose TypeScript bundling drives esbuild's native
  *   binary. Node code, run under node.
  */
@@ -35,6 +37,10 @@ export default defineConfig({
             {
               find: "cloudflare:workers",
               replacement: resolve(here, "__tests__/stubs/cloudflare-workers.ts"),
+            },
+            {
+              find: "capnweb",
+              replacement: resolve(here, "__tests__/stubs/capnweb.ts"),
             },
           ],
         },
