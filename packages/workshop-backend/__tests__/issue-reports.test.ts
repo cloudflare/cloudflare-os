@@ -133,6 +133,7 @@ describe("the store while ISSUE_REPORTS is off", () => {
         ["claim", () => reports.claim(GRACE, "cli", report.id)],
         ["release", () => reports.release(GRACE, "cli", report.id)],
         ["setLinks", () => reports.setLinks(report.id, [])],
+        ["checkReportWorkspace", () => reports.checkReportWorkspace(ADA.id, report.id, "w1")],
       ];
       for (let [name, call] of calls) {
         expect(await refusal(call), name).toBe(ISSUE_REPORT_ERROR_CODES.off);

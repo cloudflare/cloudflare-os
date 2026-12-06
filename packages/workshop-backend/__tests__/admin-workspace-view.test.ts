@@ -15,18 +15,19 @@ import { runInDurableObject } from "cloudflare:test";
 import { RpcTarget } from "capnweb";
 import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS, ADMIN_WORKSPACE_METHODS,
-  DEFAULT_ADMIN_COMMIT_LOG_DEPTH, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_COMMIT_LOG_DEPTH,
-  getAdminAccessErrorCode,
+  DEFAULT_ADMIN_COMMIT_LOG_DEPTH, ISSUE_REPORT_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH,
+  MAX_ADMIN_COMMIT_LOG_DEPTH, getAdminAccessErrorCode, getIssueReportErrorCode,
   type AdminAccessGrant, type AdminAccessRecord, type AdminAutoApproval,
   type AdminChatState, type AdminFileContent,
   type AdminObserver, type AdminPendingChange, type AdminWorkspaceAccess,
   type AdminWorkspaceMethod, type AdminWorkspaceView, type AiChatAuthorInfo,
   type BlueprintGadgetSummary, type ChatAttachmentInfo, type ChatGadgetPin,
-  type ObserverBindingNeed, type Overseer, type ShareLinkInfo,
+  type IssueReportContext, type ObserverBindingNeed, type Overseer, type ShareLinkInfo,
 } from "@gadgets/workshop-shared/api";
 import { diffFiles, type CodeChange, type CodeContent } from "@gadgets/workshop-shared/code-change";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import type { AdminAuditDurableObject } from "../src/admin-audit.js";
+import type { IssueReportsDurableObject } from "../src/issue-reports.js";
 import { ADMIN_METHOD_ANSWERS, type AdminWorkspaceViewTerms } from "../src/admin-access.js";
 import { newAdminGrant } from "../src/admin-grants.js";
 import { MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
@@ -43,6 +44,7 @@ declare module "cloudflare:workers" {
   interface ProvidedEnv {
     TEST_OVERSEER: DurableObjectNamespace<OverseerDurableObject>;
     TEST_ADMIN_AUDIT: DurableObjectNamespace<AdminAuditDurableObject>;
+    TEST_ISSUE_REPORTS: DurableObjectNamespace<IssueReportsDurableObject>;
   }
 }
 
@@ -3564,5 +3566,123 @@ describe("a view method of each kind, with no grant", () => {
           ["listFiles", "metadata", undefined], ["listChats", "metadata", undefined],
           ["getChat", "metadata", ADMIN_ACCESS_ERROR_CODES.grantRequired],
         ]);
+  }));
+});
+
+// A fresh issue report store of the real class, which the workspace reaches in place of the
+// deployment's. Returns what files a report in it: the owner's about this workspace, unless told
+// who files it and what it names.
+function reportStore(ws: Workspace) {
+  let stub = env.TEST_ISSUE_REPORTS.getByName(crypto.randomUUID());
+  ws.impl.issueReports = { getByName: () => stub };
+  return async (reporter: Pick<AiChatAuthorInfo, "id" | "name"> = OWNER,
+                context: IssueReportContext = { workspaceId: ws.id }) =>
+      (await stub.submit(reporter, { text: "The chart is blank.", priority: "high", context },
+          reporter.id === ws.impl.ownerProfileId)).id;
+}
+
+// The issue report code a call is refused with, or what else it threw.
+async function reportRefusal(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+  } catch (err) {
+    return getIssueReportErrorCode(err) ?? (err instanceof TypeError ? "TypeError" : String(err));
+  }
+  throw new Error("Expected a refusal.");
+}
+
+describe("a view opened for an issue report", () => {
+  it("reads content under the owner's grant, recorded with its id and not the report's",
+      () => withWorkspace(async ws => {
+    allowContent(ws);
+    let reportId = await reportStore(ws)();
+    let grant = putGrant(ws, { reportId });
+    let view = await openForContent(ws, { forIssueReport: reportId });
+
+    await view.getChat(CHAT_ID);
+    let records = await deploymentRecords(ws);
+    expect(records.map(r => [r.method, r.exposed, r.grantId])).toStrictEqual([
+      ["inspectWorkspace", "metadata", undefined],
+      ["getChat", "content", grant.id],
+    ]);
+    for (let record of records) expect(JSON.stringify(record)).not.toContain(reportId);
+    expect((await view.describe()).grants).toStrictEqual([grant]);
+  }));
+
+  it("reads nothing under a grant the admins approved, and lists none of theirs",
+      () => withWorkspace(async ws => {
+    allowContent(ws);
+    let reportId = await reportStore(ws)();
+    let approved = putApprovalGrant(ws);
+    let view = await openForContent(ws, { forIssueReport: reportId });
+
+    expect(await codeOf(view.getChat(CHAT_ID))).toBe(ADMIN_ACCESS_ERROR_CODES.grantRequired);
+    expect((await deploymentRecords(ws)).at(-1)).not.toHaveProperty("grantId");
+    let description = await view.describe();
+    expect(description.grants).toStrictEqual([]);
+    expect(JSON.stringify(description)).not.toContain(approved.id);
+
+    // A view opened for no report reads under it, and lists it.
+    let whole = await openForContent(ws);
+    await whole.getChat(CHAT_ID);
+    expect((await deploymentRecords(ws)).at(-1)).toMatchObject({ grantId: approved.id });
+    expect((await whole.describe()).grants).toStrictEqual([approved]);
+  }));
+
+  it("reads under the owner's grant when the admins' is newer, and under the account-wide one",
+      () => withWorkspace(async ws => {
+    allowContent(ws);
+    let reportId = await reportStore(ws)();
+    let grant = putGrant(ws, { grantedAt: new Date(Date.now() - 600_000) });
+    putApprovalGrant(ws);
+    let view = await openForContent(ws, { forIssueReport: reportId });
+    await view.getChat(CHAT_ID);
+    expect((await deploymentRecords(ws)).at(-1)).toMatchObject({ grantId: grant.id });
+
+    dropGrants(ws);
+    putApprovalGrant(ws);
+    let account = accountGrant();
+    ws.account.answer = () => account;
+    await view.getChat(CHAT_ID);
+    expect((await deploymentRecords(ws)).at(-1)).toMatchObject({ grantId: account.id });
+    expect(ws.account.asked).toStrictEqual([OWNER_USER_ID]);
+  }));
+
+  it("is opened only for a report the workspace's owner filed about it, and a refused open " +
+      "records nothing", () => withWorkspace(async ws => {
+    allowContent(ws);
+    let file = reportStore(ws);
+    let cases = {
+      "no report": crypto.randomUUID(),
+      "a collaborator's report about this workspace": await file(BOB),
+      "the owner's report about another workspace":
+          await file(OWNER, { workspaceId: env.TEST_OVERSEER.newUniqueId().toString() }),
+      "the owner's report about no workspace": await file(OWNER, {}),
+    };
+    putGrant(ws);
+    for (let [name, forIssueReport] of Object.entries(cases)) {
+      for (let access of ["metadata", "content"] as const) {
+        expect(await reportRefusal(open(ws, { access, forIssueReport })), name)
+            .toBe(ISSUE_REPORT_ERROR_CODES.notFound);
+      }
+    }
+    expect(await deploymentRecords(ws)).toStrictEqual([]);
+
+    // The owner's own report about it opens one, recorded as any open is.
+    await open(ws, { forIssueReport: await file() });
+    expect((await deploymentRecords(ws)).map(r => r.method)).toStrictEqual(["inspectWorkspace"]);
+  }));
+
+  it("refuses a caller who may not open a view before it looks for the report, so the refusal " +
+      "says nothing of one", () => withWorkspace(async ws => {
+    allowContent(ws);
+    let file = reportStore(ws);
+    for (let forIssueReport of [await file(), crypto.randomUUID()]) {
+      expect(await codeOf(open(ws, { forIssueReport }, "owner@example.test")))
+          .toBe(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+      expect(await codeOf(open(ws, { forIssueReport, expiresAt: new Date(Date.now() - 1000) })))
+          .toBe(ADMIN_ACCESS_ERROR_CODES.viewExpired);
+    }
+    expect(await deploymentRecords(ws)).toStrictEqual([]);
   }));
 });

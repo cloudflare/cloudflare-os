@@ -110,6 +110,23 @@ const AGENT_WORKSPACE = env.TEST_OVERSEER.newUniqueId().toString();
 const named = (calls: Call[]) => calls.map(call => `${call.target}.${call.method}`);
 
 describe("AdminApiImpl.inspectWorkspace", () => {
+  it("refuses a view for an issue report while ISSUE_REPORTS is off, before touching anything",
+      async () => {
+    const { mint, calls } = deployment({ vars: { ISSUE_REPORTS: "off" } });
+    const refusal = await rejection(
+        mint().inspectWorkspace(workspaceId(), REASON, { forIssueReport: "r-1" }));
+    expect(getIssueReportErrorCode(refusal)).toBe(ISSUE_REPORT_ERROR_CODES.off);
+    expect(calls).toEqual([]);
+  });
+
+  it("passes a view's report on to the workspace, which decides what it may read", async () => {
+    const view = { describe: async () => "the minted view" };
+    const { mint, callsTo } = deployment({ handlers: { overseer: { openForAdmin: () => view } } });
+    await mint(ADMIN, "api").inspectWorkspace(workspaceId(), REASON, { forIssueReport: "r-1" });
+    const [opened] = callsTo("overseer", "openForAdmin");
+    expect((opened!.args[3] as AdminWorkspaceViewTerms).forIssueReport).toBe("r-1");
+  });
+
   it("rejects a bad reason or lifetime before touching anything", async () => {
     const { mint, calls } = deployment();
     const api = mint();
