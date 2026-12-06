@@ -98,6 +98,17 @@ describe("a request", () => {
     }]);
   });
 
+  it("made through the admin connection names its agent, on its record and on its denial",
+      async () => {
+    const made = await request(
+        { via: "gatekeeper", agent: { workspaceId: "agent-workspace" } });
+    await harness.inDo(admin => admin.denyContentAccess(made.id, actor(OTHER_ADMIN)));
+    expect(grantRecords().map(record => [record.method, record.agent])).toStrictEqual([
+      ["requestContentAccess", { workspaceId: "agent-workspace" }],
+      ["denyContentAccess", { workspaceId: "agent-workspace" }],
+    ]);
+  });
+
   it("is not stored when its record cannot be written", async () => {
     harness.audit.fail = true;
     const made = pendingRequest();

@@ -77,7 +77,8 @@ function deployment(options: {
   } } as unknown as ExecutionContext;
   const deploymentEnv = { ADMINS: [ADMIN], ...options.vars } as unknown as Cloudflare.Env;
   const mint = (adminUserId = ADMIN, via: AdminVia = "cli") => {
-    const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId, via);
+    const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId,
+        via === "gatekeeper" ? { via, workspaceId: AGENT_WORKSPACE } : { via });
     calls.length = 0;
     return api;
   };
@@ -96,6 +97,9 @@ async function rejection(call: Promise<unknown>): Promise<unknown> {
 }
 
 const workspaceId = () => env.TEST_OVERSEER.newUniqueId().toString();
+
+/** The workspace whose admin connection a "gatekeeper" capability's calls come through. */
+const AGENT_WORKSPACE = "agent-workspace";
 
 /** `calls` as "target.method", in order. */
 const named = (calls: Call[]) => calls.map(call => `${call.target}.${call.method}`);
@@ -740,6 +744,15 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(later.sessionId).not.toBe(first.sessionId);
   });
 
+  it("names the agent of a write made through the admin connection", async () => {
+    const { mint, callsTo } = deployment({ vars: ON });
+    await mint(ADMIN, "gatekeeper").writeWorkspace(workspaceId(), "restartWorkspace", {}, REASON);
+    expect(callsTo("overseer", "applyAdminWrite")[0].args).toStrictEqual([{
+      action: "restartWorkspace", args: {}, reason: REASON, admin: ADMIN,
+      sessionId: expect.any(String), via: "gatekeeper", agent: { workspaceId: AGENT_WORKSPACE },
+    }]);
+  });
+
   it.each<[string, () => unknown, boolean]>([
     ["drops a workspace found missing from the directory",
       () => createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound), true],
@@ -911,6 +924,18 @@ describe("AdminApiImpl content access requests", () => {
     expect(stored.expiresAt.getTime() - stored.requestedAt.getTime())
         .toBe(ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS * 1000);
     expect(ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS).toBe(24 * 60 * 60);
+    expect(request).toStrictEqual(stored);
+  });
+
+  it("names the agent of a request made through the admin connection, keeping its reason",
+      async () => {
+    const { mint, callsTo } = deployment({
+      ...CONTENT, handlers: { directory: { workspaceListing: () => LISTING } },
+    });
+    const request = await mint(ADMIN, "gatekeeper").requestContentAccess(workspaceId(), REASON);
+    const [stored] = callsTo("admin", "requestContentAccess")[0].args as [AdminContentRequest];
+    expect(stored).toMatchObject(
+        { via: "gatekeeper", agent: { workspaceId: AGENT_WORKSPACE }, reason: REASON });
     expect(request).toStrictEqual(stored);
   });
 

@@ -19,7 +19,7 @@ import {
   MAX_ADMIN_AUDIT_STATS_DAYS, MAX_ADMIN_AUDIT_VALUE_LENGTH, MAX_ADMIN_COMMIT_LOG_DEPTH,
   MAX_ADMIN_VIEW_LIFETIME_SECONDS, createAdminAccessError,
   isAdminWorkspaceAccess,
-  type ActionLogEntry, type AdminAccessRecord, type AdminChatState, type AdminFileContent,
+  type ActionLogEntry, type AdminAccessRecord, type AdminAgentOrigin, type AdminChatState, type AdminFileContent,
   type AdminContentRequest, type AdminGrantRecord, type AdminSettingChange,
   type AdminSettingRecord, type AdminVia, type AdminViewAccess,
   type AdminWorkspaceAccess, type AdminWorkspaceMethod, type AiChatAuthorInfo,
@@ -156,13 +156,24 @@ export type AdminSettingActor = Pick<AdminSettingRecord, "admin" | "sessionId" |
  * AdminGrantRecord says. */
 export type AdminGrantActor = Pick<AdminGrantRecord, "admin" | "sessionId" | "via">;
 
+/** Where an AdminApiImpl's calls come from: a client of the API, as its User-Agent labels it, or
+ * the admin connection of the workspace `workspaceId`, whose agents make them. */
+export type AdminCaller = { via: "api" | "cli" } | { via: "gatekeeper"; workspaceId: string };
+
+/** The `agent` a write or a content access request made by `caller` records: the workspace of the
+ * admin connection it came through, and nothing for a client of the API. */
+export function adminAgentOf(caller: AdminCaller): { agent?: AdminAgentOrigin } {
+  return caller.via === "gatekeeper" ? { agent: { workspaceId: caller.workspaceId } } : {};
+}
+
 /** What OverseerDurableObject.grantAdminContent() is given: a claimed content access request, and
  * the admin who approved it, through which session, for the AdminGrantRecord the workspace
  * appends. `workspaceOwner` is the owner the request named: the workspace refuses
  * (`workspaceChanged`) a call naming another owner than its own, since a deleted workspace's id
  * can be initialised again for someone else. */
 export type AdminContentGrantCall = AdminGrantActor &
-    Pick<AdminContentRequest, "reason" | "requestedBy" | "workspaceOwner"> & { requestId: string };
+    Pick<AdminContentRequest, "reason" | "requestedBy" | "workspaceOwner" | "agent"> &
+    { requestId: string };
 
 /** What an admin view is minted with (see OverseerDurableObject.openForAdmin() and
  * UserDurableObject.openForAdmin()), fixed for the view's life. */

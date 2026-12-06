@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, ADMIN_LIST_MAX_LIMIT, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminContentRequest, AdminContentRequestQuery, AdminFormat, AdminFormatPatch, AdminGrantMethod, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_PENDING_CONTENT_REQUESTS, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, createAdminGrantError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, AdminAgentOrigin, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, ADMIN_LIST_MAX_LIMIT, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminContentRequest, AdminContentRequestQuery, AdminFormat, AdminFormatPatch, AdminGrantMethod, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_PENDING_CONTENT_REQUESTS, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, createAdminGrantError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -20,7 +20,7 @@ import { UserDurableObject } from './user.js';
 import type { UserDirectoryDurableObject } from './user-directory.js';
 import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
-import { type AdminGrantActor, type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, auditOwnerId, cutAdminAuditText, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, validateAdminAccessReason, redactAdminAuditArgs } from './admin-access.js';
+import { type AdminCaller, type AdminGrantActor, adminAgentOf, type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, auditOwnerId, cutAdminAuditText, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, validateAdminAccessReason, redactAdminAuditArgs } from './admin-access.js';
 import { isDeploymentAdmin, sameDeploymentAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
@@ -675,10 +675,10 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // cannot be appended, which refuses the step.
   async #recordContentRequest(request: AdminContentRequest, method: AdminGrantMethod,
                               actor: AdminGrantActor): Promise<void> {
-    let { id, workspaceId, workspaceOwner, workspaceTitle, reason, requestedBy } = request;
+    let { id, workspaceId, workspaceOwner, workspaceTitle, reason, requestedBy, agent } = request;
     await this.audits.getByName("").append({
       kind: "grant", at: new Date(), ...actor, workspaceId, workspaceOwner, workspaceTitle, reason,
-      method, requestId: id, requestedBy,
+      method, requestId: id, requestedBy, ...agent && { agent },
     }, adminAccessPolicy(await this.committedAdminConfig(), this.env).retentionDays);
   }
 
@@ -1551,20 +1551,25 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   private audits: DurableObjectNamespace<AdminAuditDurableObject>;
   private overseers: DurableObjectNamespace<OverseerDurableObject>;
   private users: DurableObjectNamespace<UserDurableObject>;
+  private via: AdminVia;
+  #agent: { agent?: AdminAgentOrigin };
   #sessionId = crypto.randomUUID();
 
   /**
-   * `adminUserId` is the requesting admin's canonical id and `via` the label derived from their
-   * client's User-Agent (AdminVia). The capability's audit `sessionId` is minted here, so there is
+   * `adminUserId` is the requesting admin's canonical id and `caller` where their calls come from:
+   * a client, by the label derived from its User-Agent, or the admin connection (AdminCaller). The capability's audit `sessionId` is minted here, so there is
    * one per AuthenticatedApi.getAdminApi() call. Reaches the AdminSettings, UserDirectory,
    * AdminAudit, Overseer and User namespaces through `ctx.exports`, and reads ADMINS and the admin
-   * access bounds from `env`. `ctx` is kept for its waitUntil(), under which an approved content
+   * access bounds from `env`. A write or a content access request made through the admin
+   * connection also names its agent (AdminAgentOrigin). `ctx` is kept for its waitUntil(), under which an approved content
    * access request is granted and settled even if its client hangs up (see
    * approveContentAccess()).
    */
   constructor(private ctx: Pick<ExecutionContext, "exports" | "waitUntil">, private env: Cloudflare.Env,
-              private adminUserId: string, private via: AdminVia) {
+              private adminUserId: string, caller: AdminCaller) {
     super();
+    this.via = caller.via;
+    this.#agent = adminAgentOf(caller);
     this.admin = ctx.exports.AdminSettings.getByName("");
     this.directories = ctx.exports.UserDirectoryDurableObject;
     this.audits = ctx.exports.AdminAuditDurableObject;
@@ -1972,6 +1977,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     try {
       await this.overseers.get(id).applyAdminWrite({
         action, args, reason, admin: this.adminUserId, sessionId: this.#sessionId, via: this.via,
+        ...this.#agent,
       });
     } catch (error) {
       await this.#dropIfMissing(id, error);
@@ -2023,7 +2029,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       id: crypto.randomUUID(), workspaceId: id.toString(),
       workspaceTitle: cutAdminAuditText(listing.title, MAX_ADMIN_AUDIT_ARG_LENGTH),
       workspaceOwner: auditOwnerId(listing.ownerId), reason, requestedBy: this.adminUserId,
-      via: this.via, requestedAt,
+      via: this.via, ...this.#agent, requestedAt,
       expiresAt: new Date(requestedAt.getTime() + ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS * 1000),
       state: "pending",
     };
@@ -2065,7 +2071,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     try {
       result = await this.overseers.get(workspace).grantAdminContent({
         requestId: request.id, requestedBy: request.requestedBy, reason: request.reason,
-        workspaceOwner: request.workspaceOwner, ...this.#grantActor(),
+        workspaceOwner: request.workspaceOwner, ...request.agent && { agent: request.agent },
+        ...this.#grantActor(),
       });
     } catch (error) {
       await this.#dropIfMissing(workspace, error);

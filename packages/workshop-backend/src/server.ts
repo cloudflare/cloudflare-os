@@ -770,7 +770,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     let adminUserId = this.#userId.name!;
     // @ts-expect-error Cap'n Web RPC stubs and native RPC targets are compatible but the type
     //     system doesn't know this.
-    return new AdminApiImpl(this.ctx, this.env, adminUserId, this.via);
+    return new AdminApiImpl(this.ctx, this.env, adminUserId, {via: this.via});
   }
 }
 

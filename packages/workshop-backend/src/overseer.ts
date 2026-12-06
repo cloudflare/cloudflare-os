@@ -13507,7 +13507,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *   - a workspace never initialised or since deleted (`workspaceNotFound`), before anything else
    *     and again once its owner has been read;
    *   - a malformed call (TypeError): a blank or over-long reason, a `via` that is not an
-   *     AdminVia, or arguments that are not the action's;
+   *     AdminVia, an `agent` given with any `via` but "gatekeeper" or missing with it, or
+   *     arguments that are not the action's;
    *   - an admin who is no longer a deployment admin (`notAdmin`), and writes turned off
    *     (`writesOff`), both read from this workspace's own environment.
    *
@@ -13529,6 +13530,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     let reason = validateAdminAccessReason(call.reason);
     if (call.via !== "api" && call.via !== "cli" && call.via !== "gatekeeper") {
       throw new TypeError("An admin write's via must be \"api\", \"cli\" or \"gatekeeper\".");
+    }
+    if ((call.via === "gatekeeper") !== (typeof call.agent?.workspaceId === "string")) {
+      throw new TypeError("An admin write names its agent exactly when it is made through the " +
+          "admin connection.");
     }
     let args = adminWriteArgs(call.action, call.args);
 
@@ -13561,6 +13566,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       method: call.action,
       args: redactAdminAuditArgs(args),
       reason,
+      ...call.agent && {agent: {workspaceId: call.agent.workspaceId}},
     };
     try {
       // No retention, as for a view's call (see adminViewCall()).
@@ -13665,6 +13671,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       method: "approveContentAccess",
       requestId: call.requestId,
       requestedBy: call.requestedBy,
+      ...call.agent && {agent: {workspaceId: call.agent.workspaceId}},
       grantId,
       ...replaced && {replacedGrantId: replaced.id},
     };
