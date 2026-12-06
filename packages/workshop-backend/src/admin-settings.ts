@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, AdminAgentOrigin, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, ADMIN_LIST_MAX_LIMIT, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminContentRequest, AdminContentRequestQuery, AdminFormat, AdminFormatPatch, AdminGrantMethod, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_PENDING_CONTENT_REQUESTS, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, createAdminGrantError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, ADMIN_LIST_MAX_LIMIT, AdminAgentOrigin, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminContentRequest, AdminContentRequestQuery, AdminFormat, AdminFormatPatch, AdminGrantMethod, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_PENDING_AGENT_CONTENT_REQUESTS, MAX_PENDING_CONTENT_REQUESTS, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, createAdminGrantError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -8,7 +8,7 @@ import { isDoResetError, retryOnDoReset } from "./do-retry.js";
 import { sanitizeBlueprintOutput } from './blueprint-archive.js';
 import { ADMIN_CONFIG_KEY, FEATURED_BLUEPRINTS_KEY, isReservedBlueprintKey, parseBlueprintKvRecord, readBlueprintKvRecord, serializeFeaturedBlueprints } from './storage-schema/blueprints-kv.js';
 import { MAX_AGENT_HINT, MAX_ALLOWED_MODELS, adminConfigSeed, assertPermutation, changesModelSettings, defaultOutputFormatId, diffAdminConfig, effectiveAdminConfig, isAllowedModelName, isUpdateCheckInterval, isUpdateHours, listPromotedFormats, parseRestrictedWebFetchHosts, reorderFormats, sanitizeAddedModel, sanitizeModelSettings, sanitizeOutputOverrides, serializeAdminConfig, isResourceDisabled, unresolvedResourceRestrictions, adminConnectionEnabled } from './admin-config.js';
-import { makeAdminSettingsStorage, type AdminConfig, type AdminSettingsStorage, type FormatCuration } from './storage-schema/admin-settings-storage.js';
+import { makeAdminSettingsStorage, type AdminConfig, type AdminSettingsStorage, type FormatCuration, type StoredContentRequest } from './storage-schema/admin-settings-storage.js';
 import { getModelTokenLimits } from './agent-compaction.js';
 import { AUTO_ROUTER_PROVIDER_NAMES, AiGatewayConfig, GatewayModels, assertGatewayProvider, gatewayModelConfig, gatewayRunConfig, getAiGatewayConfig, isCatalogModel } from './ai-gateway.js';
 import { AgentTurnError, completeText } from './ai-invoke.js';
@@ -20,7 +20,7 @@ import { UserDurableObject } from './user.js';
 import type { UserDirectoryDurableObject } from './user-directory.js';
 import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
-import { type AdminCaller, type AdminGrantActor, adminAgentOf, type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, auditOwnerId, cutAdminAuditText, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, validateAdminAccessReason, redactAdminAuditArgs } from './admin-access.js';
+import { type AdminCaller, type AdminGrantActor, adminAgentOf, isRequestInsider, type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, auditOwnerId, cutAdminAuditText, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, validateAdminAccessReason, redactAdminAuditArgs } from './admin-access.js';
 import { isDeploymentAdmin, sameDeploymentAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
@@ -106,6 +106,12 @@ const CONTENT_REQUEST_SETTLE_MS = 15 * 60 * 1000;
 // What such a request fails with.
 const GRANT_ANSWER_LOST =
     "The workspace's answer never arrived, so whether it gave the grant is unknown.";
+
+// A stored request as the Admin API returns it: who may not approve it stays in storage.
+function withoutInsiders({ insiders: _insiders, ...request }: StoredContentRequest)
+    : AdminContentRequest {
+  return request;
+}
 
 /**
  * Deployment-wide admin settings singleton.
@@ -665,7 +671,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
 
   // The request stored under `id`. Ids are crypto.randomUUID()s, so a string of any other length
   // names none, and is never used as a storage key.
-  #storedContentRequest(id: string): AdminContentRequest {
+  #storedContentRequest(id: string): StoredContentRequest {
     let request = id.length === 36 ? this.storage.contentAccessRequests.get(id) : undefined;
     if (!request) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotFound);
     return request;
@@ -697,9 +703,10 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // fails an approved one whose workspace never gave its grant within CONTENT_REQUEST_SETTLE_MS
   // (the session that carried the approval was lost; the request is never approved again), and
   // forgets any other a day after it was resolved.
-  #sweepContentRequest(request: AdminContentRequest, now: number): AdminContentRequest | undefined {
+  #sweepContentRequest(request: StoredContentRequest, now: number)
+      : StoredContentRequest | undefined {
     let resolvedAt = request.resolvedAt?.getTime() ?? 0;
-    let swept: AdminContentRequest | undefined = request;
+    let swept: StoredContentRequest | undefined = request;
     if (request.state === "pending") {
       let overdue = request.expiresAt.getTime() <= now;
       if (overdue || !isDeploymentAdmin(this.env, request.requestedBy)) {
@@ -721,10 +728,13 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     return swept;
   }
 
-  /** Records the request, then stores it (state "pending"). Refused, recording nothing,
-   * `requestPending` while the workspace has a pending request and `tooManyRequests` while
-   * MAX_PENDING_CONTENT_REQUESTS are pending. */
-  requestContentAccess(request: AdminContentRequest, actor: AdminGrantActor): Promise<void> {
+  /** Records the request, then stores it (state "pending") with `insiders`, the members of the
+   * workspace an agent's request came from (see StoredContentRequest). Refused, recording
+   * nothing, `requestPending` while the workspace has a pending request and `tooManyRequests`
+   * while MAX_PENDING_CONTENT_REQUESTS are pending, or for an agent's request while
+   * MAX_PENDING_AGENT_CONTENT_REQUESTS of agents' are. */
+  requestContentAccess(request: AdminContentRequest, actor: AdminGrantActor,
+                       insiders?: string[]): Promise<void> {
     return this.#serializeContentRequests(async () => {
       requireAdmin(this.env, actor.admin);
       this.#sweepContentRequests();
@@ -733,11 +743,12 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       if (pending.some(stored => stored.workspaceId === request.workspaceId)) {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestPending);
       }
-      if (pending.length >= MAX_PENDING_CONTENT_REQUESTS) {
+      if (pending.length >= MAX_PENDING_CONTENT_REQUESTS || request.agent &&
+          pending.filter(stored => stored.agent).length >= MAX_PENDING_AGENT_CONTENT_REQUESTS) {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.tooManyRequests);
       }
       await this.#recordContentRequest(request, "requestContentAccess", actor);
-      this.storage.contentAccessRequests.put(request);
+      this.storage.contentAccessRequests.put({ ...request, ...insiders && { insiders } });
     });
   }
 
@@ -746,7 +757,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   listContentAccessRequests(query: AdminContentRequestQuery = {}): Promise<AdminContentRequest[]> {
     return this.#serializeContentRequests(async () => {
       let now = Date.now();
-      let requests: AdminContentRequest[];
+      let requests: StoredContentRequest[];
       if (query.ids === undefined) {
         this.#sweepContentRequests();
         requests = [...this.storage.contentAccessRequests.list()];
@@ -763,7 +774,8 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       return requests
           .filter(request => !query.pending || request.state === "pending")
           .toSorted((a, b) =>
-              Number(b.state === "pending") - Number(a.state === "pending") || at(a) - at(b));
+              Number(b.state === "pending") - Number(a.state === "pending") || at(a) - at(b))
+          .map(withoutInsiders);
     });
   }
 
@@ -773,15 +785,16 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     return this.#serializeContentRequests(async () => {
       let swept = this.#sweepContentRequest(this.#storedContentRequest(id), Date.now());
       if (!swept) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotFound);
-      return swept;
+      return withoutInsiders(swept);
     });
   }
 
   /**
    * Claims the pending request `id` for `actor`'s approval: "pending" becomes "approved", once.
    * Refused `requestNotPending` for a request that has left "pending", an overdue one included,
-   * `secondAdminRequired` for its requester (see sameDeploymentAdmin()), which leaves it pending,
-   * and `contentOff` while the level in force is below "content". Not recorded: the workspace
+   * `secondAdminRequired` for its requester (see sameDeploymentAdmin()) and `requestInsider` for a
+   * member of the workspace an agent's request came from (see isRequestInsider()), each of which
+   * leaves it pending, and `contentOff` while the level in force is below "content". Not recorded: the workspace
    * records the approval before it stores the grant. Returns the request.
    */
   claimContentAccess(id: string, actor: AdminGrantActor): Promise<AdminContentRequest> {
@@ -795,6 +808,9 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       if (sameDeploymentAdmin(actor.admin, request.requestedBy)) {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
       }
+      if (isRequestInsider(request.insiders, actor.admin)) {
+        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestInsider);
+      }
       if (adminAccessPolicy(await this.committedAdminConfig(), this.env).access !== "content") {
         throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
       }
@@ -804,10 +820,10 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       if (request.state !== "pending" || Date.now() >= request.expiresAt.getTime()) {
         throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
       }
-      let approved: AdminContentRequest =
+      let approved: StoredContentRequest =
           { ...request, state: "approved", resolvedBy: actor.admin, resolvedAt: new Date() };
       this.storage.contentAccessRequests.put(approved);
-      return approved;
+      return withoutInsiders(approved);
     });
   }
 
@@ -822,18 +838,20 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       let lost = request.state === "failed" && request.error === GRANT_ANSWER_LOST;
       if (lost && "grantId" in result) {
         let { error: _lost, ...claimed } = request;
-        let confirmed: AdminContentRequest =
+        let confirmed: StoredContentRequest =
             { ...claimed, state: "approved", grantId: result.grantId };
         this.storage.contentAccessRequests.put(confirmed);
-        return confirmed;
+        return withoutInsiders(confirmed);
       }
-      if (request.state !== "approved" || request.grantId !== undefined) return request;
-      let settled: AdminContentRequest = "grantId" in result
+      if (request.state !== "approved" || request.grantId !== undefined) {
+        return withoutInsiders(request);
+      }
+      let settled: StoredContentRequest = "grantId" in result
           ? { ...request, grantId: result.grantId }
           : { ...request, state: "failed",
               error: cutAdminAuditText(result.error, MAX_ADMIN_AUDIT_ARG_LENGTH) };
       this.storage.contentAccessRequests.put(settled);
-      return settled;
+      return withoutInsiders(settled);
     });
   }
 
@@ -2033,8 +2051,17 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       expiresAt: new Date(requestedAt.getTime() + ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS * 1000),
       state: "pending",
     };
-    await this.admin.requestContentAccess(request, this.#grantActor());
+    await this.admin.requestContentAccess(request, this.#grantActor(), await this.#insiders());
     return request;
+  }
+
+  // The members of the workspace whose admin connection makes this capability's calls, none of
+  // whom may approve a request it makes; undefined for a client of the API.
+  async #insiders(): Promise<string[] | undefined> {
+    let workspaceId = this.#agent.agent?.workspaceId;
+    if (workspaceId === undefined) return undefined;
+    return await this.overseers.get(this.overseers.idFromString(workspaceId))
+        .adminRequestInsiders();
   }
 
   async listContentAccessRequests(query: AdminContentRequestQuery = {})

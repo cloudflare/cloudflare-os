@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES,
-  MAX_PENDING_CONTENT_REQUESTS, getAdminAccessErrorCode, getAdminGrantErrorCode,
+  MAX_PENDING_AGENT_CONTENT_REQUESTS, MAX_PENDING_CONTENT_REQUESTS, getAdminAccessErrorCode, getAdminGrantErrorCode,
   type AdminContentRequest, type AdminContentRequestQuery, type AdminGrantRecord,
 } from "@gadgets/workshop-shared/api";
 import type { AdminGrantActor } from "../src/admin-access.js";
@@ -142,6 +142,22 @@ describe("a request", () => {
     expect(grantRecords()).toStrictEqual([]);
   });
 
+  it("from an agent is refused once MAX_PENDING_AGENT_CONTENT_REQUESTS of agents' are pending",
+      async () => {
+    const AGENT = { via: "gatekeeper" as const, agent: { workspaceId: "agent-workspace" } };
+    await harness.inDo(admin => {
+      for (let i = 0; i < MAX_PENDING_AGENT_CONTENT_REQUESTS; i++) {
+        harness.storageOf(admin).contentAccessRequests.put(
+            pendingRequest({ workspaceId: i.toString(16).padStart(64, "0"), ...AGENT }));
+      }
+    });
+    expect(await codeOf(harness.inDo(admin =>
+        admin.requestContentAccess(pendingRequest(AGENT), actor(ADMIN)))))
+        .toBe(ADMIN_GRANT_ERROR_CODES.tooManyRequests);
+    // An admin's own request is still taken.
+    await request();
+  });
+
   it("is refused to a requester no longer an admin in the object's own environment", async () => {
     expect(await codeOf(harness.inDo(admin =>
         admin.requestContentAccess(pendingRequest(), actor(ADMIN)), { ADMINS: [OTHER_ADMIN] })))
@@ -172,6 +188,29 @@ describe("the claim of an approval", () => {
         { ADMINS: [ADMIN, OTHER_ADMIN, requester] })))
         .toBe(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
     expect((await stored(made.id))?.state).toBe("pending");
+  });
+
+  it("refuses a member of the workspace an agent's request came from, and keeps who they are",
+      async () => {
+    const made = pendingRequest({ via: "gatekeeper", agent: { workspaceId: "agent-workspace" } });
+    await harness.inDo(admin => admin.requestContentAccess(
+        made, actor(ADMIN), [ADMIN, "Other-Admin@Example.test"]));
+    expect(await codeOf(harness.inDo(admin =>
+        admin.claimContentAccess(made.id, actor(OTHER_ADMIN)))))
+        .toBe(ADMIN_GRANT_ERROR_CODES.requestInsider);
+    expect((await stored(made.id))?.state).toBe("pending");
+
+    // Never returned, and kept on the claim of an admin outside it.
+    const third = "third@example.test";
+    for (let listed of await harness.inDo(admin => admin.listContentAccessRequests())) {
+      expect(listed).not.toHaveProperty("insiders");
+    }
+    expect(await harness.inDo(admin => admin.getContentAccessRequest(made.id)))
+        .toStrictEqual(made);
+    const claimed = await harness.inDo(admin => admin.claimContentAccess(made.id, actor(third)),
+        { ADMINS: [ADMIN, OTHER_ADMIN, third] });
+    expect(claimed).not.toHaveProperty("insiders");
+    expect((await stored(made.id))?.insiders).toStrictEqual([ADMIN, "Other-Admin@Example.test"]);
   });
 
   it("refuses below level content, leaving the request pending", async () => {

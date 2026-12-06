@@ -27,7 +27,7 @@ import {
   type CommitInfo, type GatekeeperCreationSpec, type NamedUser, type WorkpieceSummary,
 } from "@gadgets/workshop-shared/api";
 import type { AdminConfig } from "./storage-schema/admin-settings-storage.js";
-import { isDeploymentAdmin } from "./auth/config.js";
+import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config.js";
 import { createWorkshopLogger } from "./observability";
 import { canonicalJson } from "./canonical-json.js";
 
@@ -155,6 +155,14 @@ export type AdminSettingActor = Pick<AdminSettingRecord, "admin" | "sessionId" |
 /** Who takes a step of a request to read a workspace's content without its owner, as its
  * AdminGrantRecord says. */
 export type AdminGrantActor = Pick<AdminGrantRecord, "admin" | "sessionId" | "via">;
+
+/** Whether `admin` is one of the members `insiders` lists (StoredContentRequest.insiders), who may
+ * not approve the request: an admin who works in the workspace an agent's request came from could
+ * have had the agent ask for what they then approve. Names match as sameDeploymentAdmin() matches
+ * them. False for a request no agent made. */
+export function isRequestInsider(insiders: readonly string[] | undefined, admin: string): boolean {
+  return (insiders ?? []).some(member => sameDeploymentAdmin(member, admin));
+}
 
 /** Where an AdminApiImpl's calls come from: a client of the API, as its User-Agent labels it, or
  * the admin connection of the workspace `workspaceId`, whose agents make them. */

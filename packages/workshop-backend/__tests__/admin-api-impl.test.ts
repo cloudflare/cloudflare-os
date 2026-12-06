@@ -99,7 +99,7 @@ async function rejection(call: Promise<unknown>): Promise<unknown> {
 const workspaceId = () => env.TEST_OVERSEER.newUniqueId().toString();
 
 /** The workspace whose admin connection a "gatekeeper" capability's calls come through. */
-const AGENT_WORKSPACE = "agent-workspace";
+const AGENT_WORKSPACE = env.TEST_OVERSEER.newUniqueId().toString();
 
 /** `calls` as "target.method", in order. */
 const named = (calls: Call[]) => calls.map(call => `${call.target}.${call.method}`);
@@ -930,13 +930,20 @@ describe("AdminApiImpl content access requests", () => {
   it("names the agent of a request made through the admin connection, keeping its reason",
       async () => {
     const { mint, callsTo } = deployment({
-      ...CONTENT, handlers: { directory: { workspaceListing: () => LISTING } },
+      ...CONTENT, handlers: {
+        directory: { workspaceListing: () => LISTING },
+        overseer: { adminRequestInsiders: () => [ADMIN, "carol@example.test"] },
+      },
     });
     const request = await mint(ADMIN, "gatekeeper").requestContentAccess(workspaceId(), REASON);
-    const [stored] = callsTo("admin", "requestContentAccess")[0].args as [AdminContentRequest];
+    const [stored, , insiders] = callsTo("admin", "requestContentAccess")[0].args as
+        [AdminContentRequest, unknown, string[]];
     expect(stored).toMatchObject(
         { via: "gatekeeper", agent: { workspaceId: AGENT_WORKSPACE }, reason: REASON });
     expect(request).toStrictEqual(stored);
+    // The agent's workspace is asked for its members, which the store keeps.
+    expect(callsTo("overseers", "get").map(call => call.args)).toEqual([[AGENT_WORKSPACE]]);
+    expect(insiders).toStrictEqual([ADMIN, "carol@example.test"]);
   });
 
   it("is not a write: it asks nothing of ADMIN_WORKSPACE_WRITES", async () => {

@@ -13495,6 +13495,22 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
+   * The canonical ids of this workspace's members, its owner and its collaborators, for a content
+   * access request its admin connection makes (AdminApiImpl.requestContentAccess()): none of them
+   * may approve it. Reachable only over the Workshop's Durable Object binding. Refuses a workspace
+   * never initialised or since deleted (`workspaceNotFound`).
+   */
+  async adminRequestInsiders(): Promise<string[]> {
+    let impl = this.impl;
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    let owner = await impl.getOwnerProfileId();
+    let collaborators = [...impl.storage.collaborators.list()].map(({profile}) => profile.id);
+    return [...new Set([owner, ...collaborators])];
+  }
+
+  /**
    * Run an admin write (AdminApiImpl.writeWorkspace()). Reachable only over the Workshop's Durable
    * Object binding, never through a capability a user holds. Reads its environment only through
    * the OverseerImpl.

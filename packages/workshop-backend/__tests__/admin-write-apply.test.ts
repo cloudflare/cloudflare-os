@@ -586,6 +586,21 @@ function accountCalls(ws: Workspace): string[] {
   return calls;
 }
 
+describe("adminRequestInsiders", () => {
+  it("lists the owner and each collaborator once", () => withWorkspace(async ws => {
+    for (let profile of [BOB, OWNER]) {
+      ws.impl.storage.collaborators.put({ profile, addedBy: [] });
+    }
+    expect((await ws.instance.adminRequestInsiders()).toSorted())
+        .toStrictEqual([BOB.id, OWNER.id].toSorted());
+  }));
+
+  it("refuses a workspace never initialised", () => withWorkspace(async ws => {
+    expect(await codeOf(ws.instance.adminRequestInsiders()))
+        .toBe(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+  }, { seed: false }));
+});
+
 describe("grantAdminContent", () => {
   it("stores a grant from the approver for the request, and resolves its id",
       () => withContentWorkspace(async ws => {

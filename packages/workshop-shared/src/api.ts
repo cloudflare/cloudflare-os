@@ -949,6 +949,7 @@ export const ADMIN_GRANT_ERROR_CODES = {
   workspaceUnlisted: "ADMIN_GRANT_WORKSPACE_UNLISTED",
   workspaceChanged: "ADMIN_GRANT_WORKSPACE_CHANGED",
   secondAdminRequired: "ADMIN_GRANT_SECOND_ADMIN_REQUIRED",
+  requestInsider: "ADMIN_GRANT_REQUEST_INSIDER",
 } as const;
 
 /** An expected refusal code from ADMIN_GRANT_ERROR_CODES. */
@@ -974,6 +975,9 @@ const adminGrantErrors = codedErrorFamily<AdminGrantErrorCode>({
       "Request it again.",
   [ADMIN_GRANT_ERROR_CODES.secondAdminRequired]:
       "This request must be approved by an admin other than the one who made it.",
+  [ADMIN_GRANT_ERROR_CODES.requestInsider]:
+      "This request came from an agent of a workspace you are a member of. An admin who is not " +
+      "one of its members must approve it.",
 });
 
 /** Creates an expected grant refusal with a machine-readable code. */
@@ -2769,6 +2773,10 @@ export const ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS = 24 * 60 * 60;
  * deployment. A workspace has at most one pending. */
 export const MAX_PENDING_CONTENT_REQUESTS = 1000;
 
+/** The most of those pending requests that may have come from agents, through the admin
+ * connection (AdminContentRequest.agent), so that agents cannot fill what admins may ask. */
+export const MAX_PENDING_AGENT_CONTENT_REQUESTS = 100;
+
 /**
  * Where a request to read a workspace's content stands:
  *   - "pending":  waiting for an admin other than its requester to approve it, or for any admin to
@@ -3372,7 +3380,8 @@ export interface AdminApi {
    * Refused `contentOff` while the level in force is below "content", `workspaceNotFound` for a
    * malformed id, and (ADMIN_GRANT_ERROR_CODES) `workspaceUnlisted` for a workspace the directory
    * does not list (see listWorkspaces()), `requestPending` while a request for the same workspace
-   * is pending, and `tooManyRequests` while MAX_PENDING_CONTENT_REQUESTS are pending.
+   * is pending, and `tooManyRequests` while MAX_PENDING_CONTENT_REQUESTS are pending, or, for a
+   * request through the admin connection, MAX_PENDING_AGENT_CONTENT_REQUESTS of agents'.
    */
   requestContentAccess(workspaceId: string, reason: string): Promise<AdminContentRequest>;
 
@@ -3391,14 +3400,16 @@ export interface AdminApi {
    * it asks for: source "admins", for ADMIN_GRANT_LIFETIME_SECONDS. It replaces the live grant of
    * that source there, if any, which the approval's record names (AdminGrantRecord.replacedGrantId)
    * and which ends as ended by the caller. Refused (ADMIN_GRANT_ERROR_CODES)
-   * `secondAdminRequired` for the request's own requester, which leaves it pending,
-   * `requestNotFound` and `requestNotPending`, and `contentOff` below "content". Once claimed,
-   * the request is "approved" and leaves "pending" for good. The workspace then checks again that
-   * the requester and the caller are admins and not one admin, the level, and that it still has
-   * the owner the request named (`workspaceChanged`), records the approval (an AdminGrantRecord
-   * naming the grant) and only then stores the grant. Resolves the request as it then stands:
-   * "approved" with its `grantId`, or "failed" with the workspace's refusal. Nothing is entered in
-   * the workspace's action log.
+   * `secondAdminRequired` for the request's own requester and `requestInsider` for a member of
+   * the workspace an agent's request came from (AdminContentRequest.agent), each of which leaves
+   * it pending, `requestNotFound` and `requestNotPending`, and `contentOff` below "content". The
+   * members are the owner and collaborators that workspace had when the request was made. Once
+   * claimed, the request is "approved" and leaves "pending" for good. The workspace then checks
+   * again that the requester and the caller are admins and not one admin, the level, and that it
+   * still has the owner the request named (`workspaceChanged`), records the approval (an
+   * AdminGrantRecord naming the grant) and only then stores the grant. Resolves the request as it
+   * then stands: "approved" with its `grantId`, or "failed" with the workspace's refusal. Nothing
+   * is entered in the workspace's action log.
    */
   approveContentAccess(requestId: string): Promise<AdminContentRequest>;
 
