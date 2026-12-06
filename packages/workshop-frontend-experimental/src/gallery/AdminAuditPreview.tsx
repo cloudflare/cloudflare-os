@@ -37,6 +37,11 @@ const requestRecord = ({ id, workspaceId, workspaceTitle, workspaceOwner, reason
 
 const RECORDS: AdminAuditRecord[] = [
   ...REQUESTS.map(requestRecord),
+  // A write an agent asked for through the admin connection, which a person approved.
+  {
+    kind: 'write', at: at(1.5), admin: 'ada', sessionId: 's6', via: 'gatekeeper', workspaceId: 'ws-roadmap', workspaceOwner: 'margaret',
+    workspaceTitle: 'Roadmap', method: 'stopAgent', args: { chatId: 4 }, reason: 'Its agent loops on one tool call', agent: { workspaceId: 'ws-triage' },
+  },
   {
     kind: 'workspace', at: at(2), admin: 'grace', sessionId: 's2', via: 'cli', workspaceId: 'ws-quarterly', workspaceOwner: 'linus',
     workspaceTitle: 'Quarterly report', method: 'getChat', args: { chatId: 3 }, reason: 'Their agent stopped answering',
