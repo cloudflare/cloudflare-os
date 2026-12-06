@@ -37,7 +37,7 @@ import { clampView, isFit, panTo, stepScale, wheelPixels, wheelZoomFactor, zoomA
 import { parseSvgMarkup, scopeSvgIds, svgArtworkSize } from "./lib/svg.ts";
 import { SLIDE_LAYOUTS, type SlideTemplate } from "./lib/layouts.ts";
 import { LOGO_IMAGE_TYPES, LOGO_POSITIONS, deckLogoBox, isEmptyLogoSlot, logoAlt, logoBlockBox, logoShowsOn, newLogoBlockBox } from "./lib/logo.ts";
-import { BULLET_LIST_MAX_ITEMS, type SlideTarget, listItems, parseAnchor, slideFocus } from "./lib/focus.ts";
+import { BULLET_LIST_MAX_ITEMS, type SlideTarget, listItems, parseAnchor, propText, slideFocus } from "./lib/focus.ts";
 import { RpcTarget } from "capnweb";
 import { type FocusReporter, type FocusSpot, type GadgetHost, createFocusReporter } from "@gadgets/bundled-blueprints/libraries/ui/client";
 
@@ -740,7 +740,7 @@ var COMPONENTS: Record<string, ComponentDef> = {
           overflow: "hidden"
         }
       });
-      if (props.eyebrow || ctx.editing) {
+      if (propText(props.eyebrow) || ctx.editing) {
         wrap.appendChild(ctx.inlineText(el("div", {
           style: {
             color: "#FF6633",
@@ -816,7 +816,7 @@ var COMPONENTS: Record<string, ComponentDef> = {
           lineHeight: "1.3"
         }
       }), "title", null, "Box title"));
-      if (props.body || ctx.editing) {
+      if (propText(props.body) || ctx.editing) {
         wrap.appendChild(ctx.inlineText(el("div", {
           style: {
             marginTop: "6px",
@@ -1015,7 +1015,7 @@ var COMPONENTS: Record<string, ComponentDef> = {
       if (props.src) {
         wrap.appendChild(el("img", {
           src: props.src,
-          alt: props.alt || "",
+          alt: propText(props.alt || ""),
           draggable: "false",
           style: {
             width: "100%",

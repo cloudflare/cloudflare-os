@@ -73,7 +73,9 @@ const BLOCK_NOUNS: Readonly<Record<string, string>> = {
 const blockNoun = (type: string): string => (Object.hasOwn(BLOCK_NOUNS, type) ? BLOCK_NOUNS[type]! : "Block");
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
-const lines = (...parts: unknown[]): string => parts.map(str).filter((s) => s.trim()).join("\n");
+/** A prop as the stage writes it out (`String(raw)`): a number or boolean too, never an object. */
+export const propText = (v: unknown): string => (typeof v === "number" || typeof v === "boolean" ? String(v) : str(v));
+const lines = (...parts: unknown[]): string => parts.map(propText).filter((s) => s.trim()).join("\n");
 
 /** How many items a `bulletList` block shows; the rest are kept but hidden. */
 export const BULLET_LIST_MAX_ITEMS = 6;
@@ -90,19 +92,22 @@ export function blockText({ type, props }: Block): string {
     case "text":
     case "sectionLabel":
     case "tonePill":
-      return str(props.text);
+      return propText(props.text);
     case "bulletList":
-      return listItems(str(props.text), BULLET_LIST_MAX_ITEMS).join("\n");
+      return listItems(propText(props.text), BULLET_LIST_MAX_ITEMS).join("\n");
     case "card":
       return lines(props.eyebrow, props.title, props.body);
     case "box":
       return lines(props.title, props.body);
+    // Shown only when set (`0` or `false` shows nothing).
     case "arrow":
-      return str(props.label);
-    case "logo":
-      return str(props.src ? props.alt : props.text);
+      return propText(props.label || "");
     case "image":
-      return str(props.alt);
+      // (With no picture, the stage shows "No image", not its alt.)
+      return props.src ? propText(props.alt || "") : "";
+    case "logo":
+      // A logo image's alt is only ever a string (logoAlt); its wordmark is written out like text.
+      return props.src ? str(props.alt) : propText(props.text);
     default:
       return "";
   }
@@ -127,7 +132,7 @@ export function blockSummary(block: Block): string {
 
 /** The slide's title: the text of its first `title` block, or "". */
 export function slideTitle(slide: Slide): string {
-  return str(slide.blocks.find((b) => b.type === "title")?.props.text).trim();
+  return propText(slide.blocks.find((b) => b.type === "title")?.props.text).trim();
 }
 
 /** A block as one line of a multi-block context: its kind and words, or its summary. */

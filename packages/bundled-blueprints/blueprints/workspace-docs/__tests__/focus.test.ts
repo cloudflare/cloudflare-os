@@ -16,8 +16,9 @@ describe("anchors", () => {
     expect(parseAnchor("block/b_1")).toEqual({ block: "b_1" });
     expect(parseAnchor("block/t#r2c0")).toEqual({ block: "t", cell: [2, 0] });
     expect(parseAnchor("block/l#item3")).toEqual({ block: "l", item: 3 });
+    expect(parseAnchor("block/p#img1")).toEqual({ block: "p", image: 1 });
     expect(parseAnchor("block/a..b")).toEqual({ block: "a", end: "b" });
-    for (const anchor of ["", "block/", "block/a b", "block/a.b", "block/a#r1", "block/a#rxc1", "block/a#item", "block/a..", "block/a..b..c", "slide/a", " block/a", "block/a\n"]) {
+    for (const anchor of ["", "block/", "block/a b", "block/a.b", "block/a#r1", "block/a#rxc1", "block/a#item", "block/a#img", "block/a#img1#img2", "block/a..", "block/a..b..c", "slide/a", " block/a", "block/a\n"]) {
       expect(parseAnchor(anchor)).toBeNull();
     }
   });
@@ -50,17 +51,18 @@ describe("anchors", () => {
     expect(resolveAnchor(editor, parseAnchor(anchor)!)).toEqual({ block: at(editor, id) });
   });
 
-  it("names a run, cell or item too long for the host by its first block", () => {
+  it("names a run, cell, item or image too long for the host by its first block", () => {
     const editor = editorWith(`<p data-block-id="${"a".repeat(100)}">x</p><p data-block-id="${".".repeat(100)}">y</p>`);
     const [first, last] = Array.from(editor.children) as HTMLElement[];
     expect(describeTarget({ block: first!, end: last! })).toMatchObject({ anchor: `block/${"a".repeat(100)}`, label: "2 blocks" });
     expect(describeUnits(editor, [first!, last!], "x\n\ny")).toMatchObject({ anchor: `block/${"a".repeat(100)}` });
-    // 83 "%"s escape to 249 characters: the block's anchor fits, with a cell or item it would not.
+    // 83 "%"s escape to 249 characters: the block's anchor fits, with a cell, item or image it would not.
     const long = "%25".repeat(83);
-    const table = editorWith(`<table data-block-id="${"%".repeat(83)}"><tbody><tr><td>a</td></tr></tbody></table><ul data-block-id="${"%".repeat(83)}"><li>b</li></ul>`);
-    const [t, l] = Array.from(table.children) as HTMLElement[];
+    const table = editorWith(`<table data-block-id="${"%".repeat(83)}"><tbody><tr><td>a</td></tr></tbody></table><ul data-block-id="${"%".repeat(83)}"><li>b</li></ul><p data-block-id="${"%".repeat(83)}"><img alt="c"></p>`);
+    const [t, l, p] = Array.from(table.children) as HTMLElement[];
     expect(describeTarget({ block: t!, cell: t!.querySelector("td")! })!.anchor).toBe(`block/${long}`);
     expect(describeTarget({ block: l!, item: l!.querySelector("li")! })!.anchor).toBe(`block/${long}`);
+    expect(describeImage(table, p!.querySelector("img")!)).toMatchObject({ anchor: `block/${long}`, context: "Image: c" });
   });
 
   // The server cuts an id at 100 characters, which can leave half an emoji; its anchor still leads
@@ -78,11 +80,15 @@ describe("anchors", () => {
     expect(headingInView(editor, 0, true)).toMatchObject({ anchor: "block/h%uDE00" });
   });
 
-  it("resolves to a block, cell, item or run on the page, falling back to the block", () => {
-    const editor = editorWith('<p data-block-id="p">x</p><table data-block-id="t"><tbody><tr><td>a</td><td>b</td></tr></tbody></table><ul data-block-id="l"><li>one</li><ul><li>nested</li></ul><li>two</li></ul>');
+  it("resolves to a block, cell, item, image or run on the page, falling back to the block", () => {
+    const editor = editorWith('<p data-block-id="p">x<img alt="one"><b><img alt="two"></b></p><table data-block-id="t"><tbody><tr><td>a</td><td>b</td></tr></tbody></table><ul data-block-id="l"><li>one</li><ul><li>nested</li></ul><li>two</li></ul>');
     const [p, t, l] = Array.from(editor.children) as HTMLElement[];
     expect(resolveAnchor(editor, { block: "t", cell: [0, 1] })).toEqual({ block: t, cell: t!.querySelectorAll("td")[1] });
     expect(resolveAnchor(editor, { block: "t", cell: [5, 0] })).toEqual({ block: t });
+    // Images are counted in document order, nested or not.
+    expect(resolveAnchor(editor, parseAnchor("block/p#img1")!)).toEqual({ block: p, image: p!.querySelectorAll("img")[1] });
+    expect(resolveAnchor(editor, { block: "p", image: 2 })).toEqual({ block: p });
+    expect(resolveAnchor(editor, { block: "t", image: 0 })).toEqual({ block: t });
     // Counted as setChecked counts them: top-level items only.
     expect(resolveAnchor(editor, { block: "l", item: 1 })).toEqual({ block: l, item: l!.lastElementChild });
     expect(resolveAnchor(editor, { block: "p", item: 0 })).toEqual({ block: p });
@@ -120,7 +126,22 @@ describe("descriptions", () => {
   });
 
   it("describes an image by its alt text and width, never its data", () => {
-    expect(describeImage(editor, at(editor, "img").querySelector("img")!)).toEqual({ anchor: "block/img", label: "Plan ahead › Image: “Revenue chart”", context: "Image: Revenue chart (240px wide)" });
+    expect(describeImage(editor, at(editor, "img").querySelector("img")!)).toEqual({ anchor: "block/img#img0", label: "Plan ahead › Image: “Revenue chart”", context: "Image: Revenue chart (240px wide)" });
+  });
+
+  // Each image of a paragraph is a spot of its own, which its anchor leads back to.
+  it("names each image of a block by its place, alt text and width", () => {
+    const two = editorWith('<h2 data-block-id="h">Figures</h2><p data-block-id="p">See <img alt="Before" style="width: 50%;"> and <img src="data:image/png;base64,AAAA" alt="After" width="120"></p>');
+    const [before, after] = Array.from(at(two, "p").querySelectorAll("img"));
+    expect(describeImage(two, before!)).toEqual({ anchor: "block/p#img0", label: "Figures › Image: “Before”", context: "Image: Before (50% wide)" });
+    const spot = describeImage(two, after!)!;
+    expect(spot).toEqual({ anchor: "block/p#img1", label: "Figures › Image: “After”", context: "Image: After (120px wide)" });
+    expect(describeTarget(resolveAnchor(two, parseAnchor(spot.anchor)!)!)).toEqual(spot);
+    // An image in a heading is under the heading before it.
+    const marked = editorWith('<h1 data-block-id="h1">Intro</h1><h2 data-block-id="h2">Part <img alt="Mark"></h2>');
+    const mark = describeImage(marked, at(marked, "h2").querySelector("img")!)!;
+    expect(mark).toEqual({ anchor: "block/h2#img0", label: "Intro › Image: “Mark”", context: "Image: Mark" });
+    expect(describeTarget(resolveAnchor(marked, parseAnchor(mark.anchor)!)!)).toEqual(mark);
   });
 
   it("describes a run of selected blocks, or items of one list", () => {

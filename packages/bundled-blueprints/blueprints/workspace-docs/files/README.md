@@ -82,12 +82,13 @@ Every write runs in the Durable Object's mutation queue. One that changes the do
 
 The editor tells the Workshop where the user is, and the Workshop can send them back there. Anchors name blocks by the `id` that `listBlocks` / `getBlocks` / `updateBlock` / `setChecked` use, escaped where it must be (`%`, `.`, `#`, whitespace and invisible characters as `%XX`, a lone surrogate as `%uXXXX`; other text, accents and emoji included, as written); positions are 0-based, while labels count from 1:
 
-- `block/<id>` — a block: the caret's paragraph, heading or code block, a picked image's block, a selected block, or the heading being read while scrolling.
+- `block/<id>` — a block: the caret's paragraph, heading or code block, a selected block, or the heading being read while scrolling.
 - `block/<id>#r<row>c<col>` — a table cell (rows count the header row).
 - `block/<id>#item<n>` — a top-level item of a list or to-do list, as `setChecked({ id, item: n })` counts it.
+- `block/<id>#img<n>` — a picked image, the block's images counted in document order.
 - `block/<start>..<end>` — a run of blocks: a selection across blocks, or several selected blocks.
 
-The label names the spot under its heading (`Plan › “Ship it”`, `Plan › Table › row 2, column 1`); the context is the selected text, or the spot's text (a to-do item with `[x] ` / `[ ] `; an image by its alt text and width, never its data). Navigating to an anchor only scrolls to and highlights the spot; a cell or item no longer there leads to its block, and a block no longer there leads nowhere.
+The label names the spot under its heading (`Plan › “Ship it”`, `Plan › Table › row 2, column 1`); the context is the selected text, or the spot's text (a to-do item with `[x] ` / `[ ] `; an image by its alt text and width, never its data). Navigating to an anchor only scrolls to and highlights the spot; a cell, item or image no longer there leads to its block, and a block no longer there leads nowhere.
 
 ## Export formats
 

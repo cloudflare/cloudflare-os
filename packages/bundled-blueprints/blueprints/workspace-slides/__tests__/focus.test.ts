@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { normalizeFocus } from "@gadgets/bundled-blueprints/libraries/ui/client";
-import { blockSummary, blockText, formatAnchor, parseAnchor, slideFocus } from "../files/lib/focus.ts";
+import { blockSummary, blockText, formatAnchor, parseAnchor, slideFocus, slideTitle } from "../files/lib/focus.ts";
 import type { Block, Slide } from "../files/lib/protocol.ts";
 
 const block = (id: string, type: string, props: Block["props"] = {}, size: Partial<Block> = {}): Block => ({ id, type, x: 0, y: 0, props, ...size });
+// A block whose props are as loose as JSON gets.
+const looseBlock = (type: string, props: Record<string, unknown>) => block("x", type, props as Block["props"]);
 const slide = (id: string, blocks: Block[]): Slide => ({ id, background: {}, blocks });
 const title = block("h1", "title", { text: "Revenue  by\nquarter" });
 const body = block("t1", "text", { text: "Up 12% on last year" });
@@ -88,6 +90,29 @@ describe("block text", () => {
 
   it("never takes a noun from the object prototype", () => {
     expect(spot([block("x", "constructor")])).toEqual({ anchor: "s3#x", label: "Slide 3 › Block", context: "Block" });
+  });
+
+  // The deck is JSON an agent writes: a text may come in as a number or flag, which the stage writes out.
+  it("reads a number or boolean as the stage writes it out, and never an object", () => {
+    expect(blockText(looseBlock("text", { text: 42 }))).toBe("42");
+    expect(blockText(looseBlock("text", { text: 0 }))).toBe("0");
+    expect(blockText(looseBlock("title", { text: false }))).toBe("false");
+    expect(blockText(looseBlock("bulletList", { text: 7 }))).toBe("7");
+    expect(blockText(looseBlock("card", { eyebrow: 2026, title: true, body: 0 }))).toBe("2026\ntrue\n0");
+    expect(blockText(looseBlock("box", { title: 1, body: false }))).toBe("1\nfalse");
+    expect(blockText(looseBlock("logo", { text: 42 }))).toBe("42");
+    expect(blockText(looseBlock("text", { text: {} }))).toBe("");
+    expect(slideTitle(slide("s", [looseBlock("title", { text: 2026 })]))).toBe("2026");
+  });
+
+  it("reads an arrow's label and an image's alt only when shown, and a logo image's alt only as text", () => {
+    expect(blockText(looseBlock("arrow", { label: 1 }))).toBe("1");
+    expect(blockText(looseBlock("arrow", { label: false }))).toBe("");
+    expect(blockText(looseBlock("image", { src: "asset:abc", alt: true }))).toBe("true");
+    expect(blockText(looseBlock("image", { src: "asset:abc", alt: 42 }))).toBe("42");
+    expect(blockText(looseBlock("image", { src: "asset:abc", alt: 0 }))).toBe("");
+    expect(blockText(looseBlock("image", { src: "", alt: 42 }))).toBe("");
+    expect(blockText(looseBlock("logo", { src: "asset:abc", alt: 42 }))).toBe("");
   });
 
   it.each([

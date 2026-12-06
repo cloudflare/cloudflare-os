@@ -946,7 +946,9 @@ describe("focus", () => {
       ["fh", "<h2>Section</h2>"], ["fp1", "<p>Plain words</p>"], ["fp2", "<p>Second line</p>"],
       ["ft", "<table><thead><tr><th>Name</th><th>Role</th></tr></thead><tbody><tr><td>Ada</td><td>Eng</td></tr></tbody></table>"],
       ["fl", '<ul class="checklist"><li>Buy milk</li><li data-checked="true">Ship it</li></ul>'],
-      ["fi", '<p><img class="doc-image" src="data:image/png;base64,AA" alt="Chart" style="width: 320px;"></p>'], ["fh2", "<h3>Later</h3>"],
+      ["fi", '<p><img class="doc-image" src="data:image/png;base64,AA" alt="Chart" style="width: 320px;"></p>'],
+      ["fi2", '<p>From <img class="doc-image" src="data:image/png;base64,AA" alt="Before" style="width: 80px;"> to <img class="doc-image" src="data:image/png;base64,AA" alt="After" style="width: 120px;"></p>'],
+      ["fh2", "<h3>Later</h3>"],
     ];
     subscriber.operation({ type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0, upserts: blocks.map(([id, html]) => ({ id: id!, html: html!, version: 1 })), deletedIds: [], order: [...ids(), ...blocks.map(([id]) => id!)] });
   });
@@ -975,7 +977,32 @@ describe("focus", () => {
 
   it("reports a picked image by its alt text, never its data", async () => {
     block("fi").querySelector("img")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await reported({ anchor: "block/fi", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
+    await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
+  });
+
+  // Each image of a paragraph is a spot of its own: its anchor leads back to it, and it is reported
+  // again as it was picked.
+  it("reports which image of a paragraph was picked, and navigates back to it", async () => {
+    const after = block("fi2").querySelectorAll("img")[1]!;
+    after.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const spot = { anchor: "block/fi2#img1", label: "Section › Image: “After”", context: "Image: After (120px wide)" };
+    await reported(spot);
+    select(block("fp1").firstChild!, 0);
+    await reported({ anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" });
+
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    const measured = vi.spyOn(after, "getBoundingClientRect");
+    try {
+      expect(await navigateTo(spot.anchor)).toBe(true);
+      expect(scroll.mock.contexts).toEqual([after]);
+      // The flash is drawn around the image itself.
+      expect(measured).toHaveBeenCalled();
+      expect(document.querySelector(".ag-layer .focus-flash")).not.toBeNull();
+      await reported(spot);
+    } finally { measured.mockRestore(); }
+    expect(await navigateTo("block/fi#img0")).toBe(true);
+    await reported({ anchor: "block/fi#img0", label: "Section › Image: “Chart”", context: "Image: Chart (320px wide)" });
   });
 
   it("reports selected blocks", async () => {

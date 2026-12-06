@@ -5380,7 +5380,7 @@ function navigate(anchor: Anchor, smooth: boolean, force = false): boolean {
   navScrolling = true;
   clearTimeout(navScrollTimer);
   navScrollTimer = setTimeout(() => { navScrolling = false; }, 1500);
-  const node = target.cell ?? target.item ?? target.block;
+  const node = target.cell ?? target.item ?? target.image ?? target.block;
   const heading = node === target.block && !target.end && /^H[1-3]$/.test(node.tagName);
   node.scrollIntoView({ behavior: smooth && !reducedMotion.matches ? "smooth" : "auto", block: heading ? "start" : "center" });
   flashTarget(target);
@@ -5388,9 +5388,9 @@ function navigate(anchor: Anchor, smooth: boolean, force = false): boolean {
   return true;
 }
 let flash: HTMLElement | null = null;
-function flashTarget({ block, end, cell, item }: Target) {
+function flashTarget({ block, end, cell, item, image }: Target) {
   flash?.remove();
-  const part = cell ?? item;
+  const part = cell ?? item ?? image;
   const rect = () => {
     if (part) { const r = part.getBoundingClientRect(); return new DOMRect(r.left - 2, r.top - 2, r.width + 4, r.height + 4); }
     const r = washRect(block);

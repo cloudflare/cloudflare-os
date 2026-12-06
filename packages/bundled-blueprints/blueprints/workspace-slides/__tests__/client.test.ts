@@ -114,6 +114,9 @@ function type(field: HTMLElement, text: string) {
 }
 const calls = (...mocks: Array<ReturnType<typeof vi.fn>>) =>
   mocks.flatMap((m) => m.mock.calls.map((args, i) => ({ order: m.mock.invocationCallOrder[i], args }))).toSorted((a, b) => a.order - b.order).map((c) => c.args);
+// The slide with props of one block changed.
+const withProps = (slide: Slide, id: string, props: Record<string, string | number | boolean>): Slide =>
+  ({ ...slide, blocks: slide.blocks.map((b) => b.id === id ? { ...b, props: { ...b.props, ...props } } : b) });
 
 describe("in-place edits are saved before a command acts on the block", () => {
   it("Duplicate copies the text being typed", async () => {
@@ -532,9 +535,6 @@ describe("focus", () => {
     await settle();
   };
   const without = (slide: Slide, id: string): Slide => ({ ...slide, blocks: slide.blocks.filter((b) => b.id !== id) });
-  // Slide 1 with one prop of one block changed.
-  const s1With = (id: string, prop: string, value: string): Slide =>
-    ({ ...s1, blocks: s1.blocks.map((b) => b.id === id ? { ...b, props: { ...b.props, [prop]: value } } : b) });
   // A broadcast after a missed one: the editor re-reads the deck, which the server now has as `slides`.
   const reread = async (slides: Slide[]) => {
     rev += 2;
@@ -624,6 +624,17 @@ describe("focus", () => {
       await broadcast({ s1 });
     });
 
+    it("reports a number as the stage shows it: a block's words, the slide's title", async () => {
+      await broadcast({ s1: withProps(s1, "t1", { text: 42 }) });
+      await select("t1");
+      expect(onStage("t1").textContent).toBe("42");
+      expect(focused).toEqual({ anchor: "s1#t1", label: "Slide 1 › “42”", context: "42" });
+      await broadcast({ s1: withProps(s1, "h1", { text: 2026 }) });
+      expect(await navigate("s1")).toBe(true);
+      expect(focused).toEqual({ anchor: "s1", label: "Slide 1 › “2026”" });
+      await broadcast({ s1 });
+    });
+
     // The stage keeps what is being typed through a remote change: so does the report, until both catch up.
     it("holds the report while a remote change waits on text being typed, then catches up", async () => {
       await navigate("s1");
@@ -631,7 +642,7 @@ describe("focus", () => {
       const field = onStage("t1").querySelector<HTMLElement>(".inline-edit")!;
       type(field, "My draft");
       const before = reports.length;
-      await broadcast({ s1: s1With("t1", "text", "Remote words") });
+      await broadcast({ s1: withProps(s1, "t1", { text: "Remote words" }) });
       expect(field.isConnected).toBe(true);
       expect(JSON.stringify(reports.slice(before))).not.toContain("Remote words");
       expect(focused).toEqual({ anchor: "s1#t1", label: "Slide 1 › “old”", context: "old" });
@@ -650,7 +661,7 @@ describe("focus", () => {
       await select("t1");
       const field = onStage("t1").querySelector<HTMLElement>(".inline-edit")!;
       type(field, "My draft");
-      await broadcast({ s1: s1With("t1", "text", "Remote words") });
+      await broadcast({ s1: withProps(s1, "t1", { text: "Remote words" }) });
       expect(focused).toEqual({ anchor: "s1#t1", label: "Slide 1 › “old”", context: "old" });
       field.blur();
       await settle();
@@ -666,7 +677,7 @@ describe("focus", () => {
       const field = onStage("t1").querySelector<HTMLElement>(".inline-edit")!;
       type(field, "My draft");
       const before = reports.length;
-      await reread([s1With("t1", "text", "Remote words"), s2]);
+      await reread([withProps(s1, "t1", { text: "Remote words" }), s2]);
       expect(gadget.getDeck).toHaveBeenCalled();
       expect(field.isConnected).toBe(true);
       expect(JSON.stringify(reports.slice(before))).not.toContain("Remote words");
@@ -685,7 +696,7 @@ describe("focus", () => {
       window.dispatchEvent(new MouseEvent("pointermove", { clientX: 40, clientY: 0 }));
       expect(document.getElementById("root")!.classList).toContain("dragging");
       const before = reports.length;
-      await broadcast({ s1: s1With("i1", "alt", "Remote words") });
+      await broadcast({ s1: withProps(s1, "i1", { alt: "Remote words" }) });
       expect(JSON.stringify(reports.slice(before))).not.toContain("Remote words");
       expect(focused?.label).toBe("Slide 1 › Image");
       window.dispatchEvent(new MouseEvent("pointerup", { clientX: 40, clientY: 0 }));
@@ -974,6 +985,20 @@ describe("focus", () => {
       click(onStage("a1").querySelector(".pick-hit")!);
       expect(onStage("a1").classList.contains("focus-pick")).toBe(true);
       expect(focused).toEqual({ anchor: "s2#a1", label: "Slide 2 › “next”", context: "next" });
+    });
+
+    it("shows and reports a card's eyebrow of 0, and an image's alt only with its picture", async () => {
+      await broadcast({ s1: withProps(s1, "i1", { alt: true }), s2: withProps(s2, "c1", { eyebrow: 0 }) });
+      expect(await navigate("s2#c1")).toBe(true);
+      expect(onStage("c1").textContent).toBe("0RevenueUp 12%");
+      expect(focused).toEqual({ anchor: "s2#c1", label: "Slide 2 › “0 Revenue Up 12%”", context: "0\nRevenue\nUp 12%" });
+      expect(await navigate("s1#i1")).toBe(true);
+      expect(onStage("i1").querySelector("img")!.getAttribute("alt")).toBe("true");
+      expect(focused).toEqual({ anchor: "s1#i1", label: "Slide 1 › “true”", context: "true" });
+      await broadcast({ s1: withProps(s1, "i1", { src: "", alt: 42 }) });
+      expect(onStage("i1").textContent).toBe("No image");
+      expect(focused).toEqual({ anchor: "s1#i1", label: "Slide 1 › Image", context: "Image (200×100)" });
+      await broadcast({ s1, s2 });
     });
 
     it("picks the block a dragged text selection is in, with the words selected", async () => {

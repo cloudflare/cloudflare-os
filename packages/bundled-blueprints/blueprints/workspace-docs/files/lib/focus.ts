@@ -5,31 +5,34 @@
 //   block/<id>                 a top-level block (`<id>` is its data-block-id, as the block API names it)
 //   block/<id>#r<row>c<col>    a cell of a table block, 0-based
 //   block/<id>#item<n>         a top-level item of a list block, 0-based as setChecked counts them
+//   block/<id>#img<n>          an image in a block, 0-based in document order
 //   block/<start>..<end>       the blocks from <start> through <end>
 //
 // An id is escaped as the shared escapeAnchorId writes it (`%`, `.`, `#`, whitespace and invisible
 // characters as %XX, a lone surrogate as %uXXXX, the rest as it is), so any id the server accepts
-// leads back to its block, at about its own length. A run, cell or item whose anchor would be too
-// long for the host is named by its block.
+// leads back to its block, at about its own length. A run, cell, item or image whose anchor would
+// be too long for the host is named by its block.
 import { MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, escapeAnchorId, fitLabel, joinLabel, quote, unescapeAnchorId, type FocusSpot } from "@gadgets/bundled-blueprints/libraries/ui/client";
 
-/** A parsed anchor: the block, and the end of a run, a cell (row, column) or a list item in it. */
+/** A parsed anchor: the block, and the end of a run, a cell (row, column), a list item or an image in it. */
 export interface Anchor {
   block: string;
   end?: string;
   cell?: [row: number, col: number];
   item?: number;
+  image?: number;
 }
 
-/** A spot on the page: a top-level block, and the last block of a run, or a cell or item in it. */
+/** A spot on the page: a top-level block, and the last block of a run, or a cell, item or image in it. */
 export interface Target {
   block: HTMLElement;
   end?: HTMLElement;
   cell?: HTMLTableCellElement;
   item?: HTMLLIElement;
+  image?: HTMLElement;
 }
 
-const ANCHOR = /^block\/([^#\s.]+)(?:\.\.([^#\s.]+)|#r(\d+)c(\d+)|#item(\d+))?$/;
+const ANCHOR = /^block\/([^#\s.]+)(?:\.\.([^#\s.]+)|#r(\d+)c(\d+)|#item(\d+)|#img(\d+))?$/;
 // An id as an anchor writes it, or null for an empty one.
 const encodeId = (id: string) => escapeAnchorId(id, ".#") || null;
 // The id an escaped one stands for, or "" for a malformed escape.
@@ -39,20 +42,22 @@ const decodeId = (raw: string) => unescapeAnchorId(raw) ?? "";
 export function parseAnchor(anchor: string): Anchor | null {
   const m = ANCHOR.exec(anchor);
   if (!m) return null;
-  const [, rawBlock, rawEnd, row, col, item] = m;
+  const [, rawBlock, rawEnd, row, col, item, image] = m;
   const block = decodeId(rawBlock!), end = rawEnd && decodeId(rawEnd);
   if (!block || end === "") return null;
   if (end) return { block, end };
   if (row) return { block, cell: [Number(row), Number(col)] };
   if (item) return { block, item: Number(item) };
+  if (image) return { block, image: Number(image) };
   return { block };
 }
 
 const idOf = (node: Element) => node.getAttribute("data-block-id") ?? "";
 const isHeading = (node: Element) => /^H[1-3]$/.test(node.tagName);
 const itemsOf = (list: Element) => Array.from(list.children).filter((n): n is HTMLLIElement => n.tagName === "LI");
-// The anchor of `block`: of the run from it through `end`, or with `suffix` (a cell or an item),
-// when that fits the host's limit, else of the block alone; null when its id can't be written.
+const imagesOf = (block: Element) => Array.from(block.querySelectorAll<HTMLElement>("img"));
+// The anchor of `block`: of the run from it through `end`, or with `suffix` (a cell, an item or an
+// image), when that fits the host's limit, else of the block alone; null when its id can't be written.
 function anchorOf(block: Element, end?: Element, suffix = ""): string | null {
   const id = encodeId(idOf(block));
   if (!id) return null;
@@ -65,10 +70,10 @@ const headingLabel = (heading: Element) => textOf(heading).replace(/\s+/g, " ").
 
 /**
  * The spot `anchor` names on the page, or null when its block -- or, for a run, its last block -- is
- * gone. A cell or item that is gone leaves the block it was in. Blocks are matched by attribute
- * value, never through a selector built from the anchor.
+ * gone. A cell, item or image that is gone leaves the block it was in. Blocks are matched by
+ * attribute value, never through a selector built from the anchor.
  */
-export function resolveAnchor(editor: Element, { block: id, end: endId, cell, item }: Anchor): Target | null {
+export function resolveAnchor(editor: Element, { block: id, end: endId, cell, item, image }: Anchor): Target | null {
   const byId = (wanted: string) => Array.from(editor.children).find((n): n is HTMLElement => idOf(n) === wanted) ?? null;
   const block = byId(id);
   if (!block) return null;
@@ -85,6 +90,10 @@ export function resolveAnchor(editor: Element, { block: id, end: endId, cell, it
   if (item !== undefined && /^(UL|OL)$/.test(block.tagName)) {
     const found = itemsOf(block)[item];
     if (found) return { block, item: found };
+  }
+  if (image !== undefined) {
+    const found = imagesOf(block)[image];
+    if (found) return { block, image: found };
   }
   return { block };
 }
@@ -180,7 +189,7 @@ function runText(from: Element, to: Element): { text: string; count: number } {
  * `target` as a focus spot. `selected` is the text the user selected there, which is then what the
  * context holds and the label quotes; with none, the context is what the spot holds.
  */
-export function describeTarget({ block, end, cell, item }: Target, selected = ""): FocusSpot | null {
+export function describeTarget({ block, end, cell, item, image }: Target, selected = ""): FocusSpot | null {
   const anchor = anchorOf(block);
   if (!anchor) return null;
   const heading = isHeading(block) ? "" : headingBefore(block);
@@ -200,6 +209,18 @@ export function describeTarget({ block, end, cell, item }: Target, selected = ""
       anchor: anchorOf(block, undefined, `#item${index}`)!,
       label: joinLabel(heading, quote(selected || text) || `${todo ? "To-do" : "List item"} ${index + 1}`),
       context: selected || mark + text,
+    };
+  }
+  // An image is named by its alt text and described by its width, never its data; under the
+  // heading before its block, even when that block is a heading itself.
+  if (image) {
+    const index = imagesOf(block).indexOf(image);
+    const alt = (image.getAttribute("alt") ?? "").replace(/\u200B/g, "").trim();
+    const width = image.style.width || image.getAttribute("width");
+    return {
+      anchor: anchorOf(block, undefined, index >= 0 ? `#img${index}` : "")!,
+      label: joinLabel(headingBefore(block), alt ? `Image: ${quote(alt)}` : "Image"),
+      context: `Image${alt ? `: ${alt}` : ""}${width ? ` (${/^\d+$/.test(width) ? width + "px" : width} wide)` : ""}`,
     };
   }
   const text = textOf(block);
@@ -239,17 +260,10 @@ export function describeRange(editor: Element, range: Range): FocusSpot | null {
   return describeTarget(from.cell === to.cell && from.item === to.item ? from : { block: start }, selected);
 }
 
-/** A selected image as a focus spot: its block, named by its alt text, described without its data. */
+/** A selected image as a focus spot (see describeTarget). */
 export function describeImage(editor: Element, image: HTMLElement): FocusSpot | null {
-  const block = topBlock(editor, image), anchor = block && anchorOf(block);
-  if (!anchor) return null;
-  const alt = (image.getAttribute("alt") ?? "").replace(/\u200B/g, "").trim();
-  const width = image.style.width || image.getAttribute("width");
-  return {
-    anchor,
-    label: joinLabel(headingBefore(block!), alt ? `Image: ${quote(alt)}` : "Image"),
-    context: `Image${alt ? `: ${alt}` : ""}${width ? ` (${/^\d+$/.test(width) ? width + "px" : width} wide)` : ""}`,
-  };
+  const block = topBlock(editor, image);
+  return block && describeTarget({ block, image });
 }
 
 /**
