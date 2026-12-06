@@ -32,6 +32,8 @@ export type WorkspaceRowProps = {
   chatsPaused?: boolean
   /** How the viewer may take it out of their list, from its more menu. */
   removal?: WorkspaceMoreMenuProps['removal']
+  /** Opens Report issue, filed from it, from its more menu. */
+  onReportIssue?: () => void
   onSelect: () => void
 }
 
@@ -42,7 +44,7 @@ export type WorkspaceRowProps = {
  * screen the line has room for less: the time and more are left out, which the workspace's own
  * page has.
  */
-export const WorkspaceRow = ({ workspaceLabel, workspaceLook, title, time, members, memberCount, starred, onStarredChange, href, unread, chatsPaused, removal, onSelect }: WorkspaceRowProps) => (
+export const WorkspaceRow = ({ workspaceLabel, workspaceLook, title, time, members, memberCount, starred, onStarredChange, href, unread, chatsPaused, removal, onReportIssue, onSelect }: WorkspaceRowProps) => (
   <div className="group relative flex items-center rounded-2xl pr-1.5 hover:bg-kumo-contrast/5 has-focus-visible:bg-kumo-contrast/5 has-data-popup-open:bg-kumo-contrast/5">
     <LinkButton
       href={href}
@@ -61,7 +63,7 @@ export const WorkspaceRow = ({ workspaceLabel, workspaceLook, title, time, membe
       <span className="contents max-md:hidden">
         <RowAction>
           <span className="relative flex">
-            <WorkspaceMoreMenu title={title} href={href} onMarkRead={unread?.onMarkRead} removal={removal} triggerClassName={LIST_ACTION} />
+            <WorkspaceMoreMenu title={title} href={href} onMarkRead={unread?.onMarkRead} removal={removal} onReportIssue={onReportIssue} triggerClassName={LIST_ACTION} />
           </span>
         </RowAction>
       </span>

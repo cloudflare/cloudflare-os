@@ -18,6 +18,7 @@ import { useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
 import { useWorkspaceRemoval } from './useWorkspaceRemoval'
 import { removalOf } from './workspaceRemoval'
+import { useReportIssue } from '@/issueReports/IssueReportsContext'
 import { chatsPaused, joinedWorkspaces, workspaceList, workspaceTitle } from './workspaceList'
 
 export type WorkspacesPaneProps = {
@@ -87,6 +88,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
   const reorderStarred = list.narrowed ? undefined : (order: string[]) => {
     if (!connection?.blocked()) keepStarredOrder(preferences, order)
   }
+  const reportIssue = useReportIssue()
   // What a row and a card are both given.
   const propsOf = (workspace: WorkspaceMetadataWithTimestamps) => ({
     workspaceLabel: workspaceLabel(workspace.title),
@@ -101,6 +103,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
       kind: removalOf(workspace),
       onSelect: () => removing.ask({ id: workspace.id, title: workspace.title, removal: removalOf(workspace) }),
     },
+    onReportIssue: () => reportIssue({ workspace: { id: workspace.id, owned: removalOf(workspace) === 'delete' } }),
     onSelect: () => onOpenWorkspace(workspace.id),
   })
 

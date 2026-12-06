@@ -43,6 +43,7 @@ import { GadgetPagePreview } from '@/gallery/GadgetPagePreview'
 import { GadgetSettingsPreview } from '@/gallery/GadgetSettingsPreview'
 import { ConnectionsPreview } from '@/gallery/ConnectionsPreview'
 import { HeaderPreview } from '@/gallery/HeaderPreview'
+import { ReportIssuePreview } from '@/gallery/IssueReportsPreview'
 import { LibraryListPreview } from '@/gallery/LibraryListPreview'
 import { LibraryMenuPreview } from '@/gallery/LibraryMenuPreview'
 import { LibraryPagePreview } from '@/gallery/LibraryPagePreview'
@@ -509,8 +510,9 @@ const SidebarPage = () => {
                   // Made up: one with an icon of its own, and one with none, which has a window's.
                   apps={PREVIEW_APPS.map((app) => ({ ...app, current: sidebarPage === `app:${app.id}`, onOpen: () => setSidebarPage(`app:${app.id}`) }))}
                   connectionsPage={{ current: sidebarPage === 'connections', onOpen: () => setSidebarPage('connections') }}
-                  // The user's own menu has the settings and signing out.
+                  // The user's own menu has the settings, reporting an issue and signing out.
                   settingsPage={{ current: sidebarPage === 'settings', onOpen: () => setSidebarPage('settings') }}
+                  onReportIssue={() => {}}
                   onSignOut={() => {}}
                   collapsed={collapsed}
                   layout={layout}
@@ -761,6 +763,7 @@ const PAGES: GalleryPage[] = [
   { id: 'search', group: 'App', name: 'Search', Page: SearchPreview },
   { id: 'sign-in', group: 'App', name: 'Sign in', Page: SignInPreview },
   { id: 'onboarding', group: 'App', name: 'Onboarding', Page: OnboardingPreview },
+  { id: 'report-issue', group: 'App', name: 'Report issue', Page: ReportIssuePreview },
   { id: 'whole-pages', group: 'App', name: 'Whole pages', Page: WholePagesPage },
 ]
 

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import {
-  AppWindowIcon, ArrowLeftRightIcon, DashboardCircleIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
+  AppWindowIcon, ArrowLeftRightIcon, Bug01Icon, DashboardCircleIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -84,6 +84,8 @@ export type SidebarProps = {
    * the settings show.
    */
   settingsPage?: { current: boolean; onOpen: () => void }
+  /** Opens Report issue, filed from where the user is: the user's own menu has it after the settings. */
+  onReportIssue?: () => void
   /** Signs the user out: the user's own menu has it after the settings, when given. */
   onSignOut?: () => void
   /**
@@ -203,6 +205,7 @@ export const Sidebar = ({
   apps = [],
   connectionsPage,
   settingsPage,
+  onReportIssue,
   onSignOut,
   onUseClassicDesign,
   onSearch,
@@ -279,6 +282,7 @@ export const Sidebar = ({
       popupClassName="w-56 max-w-(--available-width)"
     >
       <DropdownMenu.Item icon={Settings01Icon} onSelect={settingsPage?.onOpen}>Settings</DropdownMenu.Item>
+      {onReportIssue && <DropdownMenu.Item icon={Bug01Icon} onSelect={onReportIssue}>Report issue</DropdownMenu.Item>}
       {onUseClassicDesign && <DropdownMenu.Item icon={ArrowLeftRightIcon} onSelect={onUseClassicDesign}>Use the classic design</DropdownMenu.Item>}
       {onSignOut && <DropdownMenu.Item icon={Logout05Icon} onSelect={onSignOut}>Sign out</DropdownMenu.Item>}
     </DropdownMenu>

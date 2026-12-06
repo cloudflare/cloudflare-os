@@ -18,6 +18,8 @@ export type WorkspaceOptionsTabProps = {
   removal?: { kind: WorkspaceRemoval; others?: number; onConfirm: () => Promise<void> }
   /** Its IDs, to copy, in developer mode. */
   ids?: readonly DeveloperId[]
+  /** Opens Report issue, filed from the workspace. */
+  onReportIssue?: () => void
 }
 
 const ROW: Record<WorkspaceRemoval, { title: string; description: string; label: string }> = {
@@ -35,10 +37,10 @@ const ROW: Record<WorkspaceRemoval, { title: string; description: string; label:
 
 /**
  * What the viewer can do about a workspace, as a tab of its page: marking everything in it read,
- * while anything is unread, and deleting it, as its owner, or removing it from their list, as
+ * while anything is unread, reporting an issue with it to the admins, and deleting it, as its owner, or removing it from their list, as
  * someone it was shared with, which asks first.
  */
-export const WorkspaceOptionsTab = ({ title, onMarkRead, removal, ids = [] }: WorkspaceOptionsTabProps) => {
+export const WorkspaceOptionsTab = ({ title, onMarkRead, removal, ids = [], onReportIssue }: WorkspaceOptionsTabProps) => {
   const connection = useConnectionNotice()
   // Why the last change was not made.
   const [problem, setProblem] = useState<string>()
@@ -58,6 +60,11 @@ export const WorkspaceOptionsTab = ({ title, onMarkRead, removal, ids = [] }: Wo
             ? <Button onClick={() => attempt('mark the workspace read', onMarkRead)}>Mark all as read</Button>
             : <span className="inline-flex h-(--control-size) items-center px-(--control-pad) text-(length:--control-text) font-medium text-kumo-subtle">All read</span>}
         </SettingRow>
+        {onReportIssue && (
+          <SettingRow title="Report issue" description="Tell this deployment’s admins what went wrong here. They answer in Issues.">
+            <Button onClick={onReportIssue}>Report issue</Button>
+          </SettingRow>
+        )}
         {removal && (
           <SettingRow title={ROW[removal.kind].title} description={ROW[removal.kind].description}>
             <ConfirmMenu

@@ -530,6 +530,10 @@ log either; the report's copy of it is where admins see it.
     status, or who holds it: a claim under "Nobody", a release under "Me"), loads the list
     again, so that the admin returns to the list the server gives for those filters.
 
+The reworked frontend (`packages/workshop-frontend-experimental`, see its `AGENTS.md`) has Report
+issue too, with the same dialog, in the user's own menu, a workspace's more menu on the Workspaces
+page and a workspace's Settings tab.
+
 ## Error codes
 
 Expected refusals carry a code from `ISSUE_REPORT_ERROR_CODES` (read with

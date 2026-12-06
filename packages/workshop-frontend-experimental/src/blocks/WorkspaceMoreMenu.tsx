@@ -1,5 +1,5 @@
 import {
-  Delete02Icon, Link04Icon, LinkSquare02Icon, MailOpen01Icon, MoreHorizontalIcon, ViewOffSlashIcon,
+  Bug01Icon, Delete02Icon, Link04Icon, LinkSquare02Icon, MailOpen01Icon, MoreHorizontalIcon, ViewOffSlashIcon,
 } from '@/components/icons'
 import { type ButtonProps, DropdownMenu } from '@gadgets/ui'
 
@@ -18,6 +18,8 @@ export type WorkspaceMoreMenuProps = {
   onMarkRead?: () => void
   /** How the viewer may take it out of their list, and the way to ask, which asks first. */
   removal?: { kind: WorkspaceRemoval; onSelect: () => void }
+  /** Opens Report issue, filed from the workspace. */
+  onReportIssue?: () => void
   /** The trigger Button's variant: ghost over a list, as its star is. */
   triggerVariant?: ButtonProps['variant']
   /** Styles the button the menu opens from. */
@@ -31,10 +33,10 @@ const copyLink = (href: string) => {
 
 /**
  * What else can be done with a workspace: mark it read, while there is anything to; from its
- * address, open it in another tab and copy its link; then, after a line, delete it or remove it
- * from the list, whichever is the viewer's.
+ * address, open it in another tab and copy its link; report an issue with it; then, after a line,
+ * delete it or remove it from the list, whichever is the viewer's.
  */
-export const WorkspaceMoreMenu = ({ title, href, onMarkRead, removal, triggerVariant = 'ghost', triggerClassName }: WorkspaceMoreMenuProps) => (
+export const WorkspaceMoreMenu = ({ title, href, onMarkRead, removal, onReportIssue, triggerVariant = 'ghost', triggerClassName }: WorkspaceMoreMenuProps) => (
   <DropdownMenu icon={MoreHorizontalIcon} aria-label={`More for ${title}`} triggerVariant={triggerVariant} triggerClassName={triggerClassName} align="end">
     {onMarkRead && <DropdownMenu.Item icon={MailOpen01Icon} onSelect={onMarkRead}>Mark as read</DropdownMenu.Item>}
     {onMarkRead && (href || removal) && <DropdownMenu.Separator />}
@@ -44,7 +46,8 @@ export const WorkspaceMoreMenu = ({ title, href, onMarkRead, removal, triggerVar
         <DropdownMenu.Item icon={Link04Icon} onSelect={() => copyLink(href)}>Copy link</DropdownMenu.Item>
       </>
     )}
-    {href && removal && <DropdownMenu.Separator />}
+    {onReportIssue && <DropdownMenu.Item icon={Bug01Icon} onSelect={onReportIssue}>Report issue</DropdownMenu.Item>}
+    {(href || onReportIssue) && removal && <DropdownMenu.Separator />}
     {removal?.kind === 'delete' && <DropdownMenu.Item icon={Delete02Icon} danger onSelect={removal.onSelect}>Delete workspace…</DropdownMenu.Item>}
     {removal?.kind === 'dismiss' && <DropdownMenu.Item icon={ViewOffSlashIcon} onSelect={removal.onSelect}>Remove from my list…</DropdownMenu.Item>}
   </DropdownMenu>

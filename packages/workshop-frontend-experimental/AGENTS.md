@@ -48,6 +48,8 @@ src/
                 and what can be done to it
   notifications/ What is unread (`UnreadSummary`), the notices of the viewer's tasks
                 (`TaskNotices`), and this browser's notifications (`browserPush.ts`)
+  issueReports/ Reports a user files for the deployment's admins: the one Report issue dialog
+                (`IssueReportsProvider`, `useReportIssue`) and what filing one sends
 
   files/        What a file is, from its name and type; plain functions any layer may use
   prefs/        What is kept between visits: on this device (layout), and what follows the user
@@ -1907,6 +1909,17 @@ back what was last shown beside it, which would cover the chat. `SidePane` (`nar
 big as it gets: it does not expand or go full screen, and the step down is that back button. It
 fills the window, so the bar squares off its surface's corners as in full screen. The scripted
 chats (`/mock/*`) are laid out the same way on a narrow screen.
+
+## Issue reports
+
+Report issue is in the user's own menu, filed from where they are (the workspace open, its chat,
+and the gadget beside it or on its own page), in a workspace's more menu on the Workspaces page,
+and in a workspace's Settings tab. Each asks `IssueReportsProvider` for the one dialog
+(`ReportIssueDialog`), as a menu's content goes when it closes. The report is filed first and stays
+filed; its images and the grant follow (`fileIssueReport`, plain and tested), and what failed is
+said beside the confirmation. A grant is offered only where the deployment lets content be read,
+and a workspace's only to its owner (`reportOffers`). Images are captured from the tab
+(`captureTab`), picked, pasted or dropped, and one over the bound is re-encoded (`reportImage`).
 
 ## Icons
 

@@ -39,6 +39,7 @@ import { attentionCount, attentionOf } from './activity/overview'
 import { useWorkspaceActivity } from './activity/useWorkspaceActivity'
 import { WorkspaceHistory } from './activity/WorkspaceHistory'
 import { removalOf } from './workspaceRemoval'
+import { useReportIssue } from '@/issueReports/IssueReportsContext'
 import { useWorkspaceSummaries } from './WorkspaceSummariesContext'
 import { useWorkspaceChats } from './useWorkspaceChats'
 
@@ -143,6 +144,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   // Whether the viewer owns it, from its own metadata once read and the list's until then.
   const metadata = shared?.metadata ?? workspace
   const removal = metadata && removalOf(metadata)
+  const reportIssue = useReportIssue()
   const removeWorkspace = useRemoveWorkspace()
 
   const agents = useWorkspaceAgents(workspaceId)
@@ -287,6 +289,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
               title={title ?? ''}
               onMarkRead={markRead}
               ids={devMode ? [{ title: 'Workspace ID', value: workspaceId }] : undefined}
+              onReportIssue={() => reportIssue({ workspace: { id: workspaceId, owned: removal === 'delete' } })}
               removal={removal && {
                 kind: removal,
                 others: standing ? everyone.length - 1 : undefined,

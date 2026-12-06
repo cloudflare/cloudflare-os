@@ -59,6 +59,8 @@ import { sidebarConnections } from '@/connections/sidebarConnections'
 import { useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
+import { useReportIssue } from '@/issueReports/IssueReportsContext'
+import { IssueReportsProvider } from '@/issueReports/IssueReportsProvider'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
 import { AppSearch, type SearchContext } from './-AppSearch'
 
@@ -83,7 +85,9 @@ export const Route = createFileRoute('/_app')({
                           <ChatSessionsProvider>
                             <OutputsFeedProvider>
                               <GatekeeperAppsProvider>
-                                <AppFrame />
+                                <IssueReportsProvider>
+                                  <AppFrame />
+                                </IssueReportsProvider>
                               </GatekeeperAppsProvider>
                             </OutputsFeedProvider>
                           </ChatSessionsProvider>
@@ -146,6 +150,7 @@ const AppFrame = () => {
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
   const { expired: expiredAccounts, notice: expiredNotice, dismissNotice: dismissExpiredNotice } = useExpiredAccounts(accountsSnapshot)
   const gatekeeperApps = useGatekeeperApps()
+  const reportIssue = useReportIssue()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
   const workspacePage = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
@@ -408,6 +413,36 @@ const AppFrame = () => {
     ? joined.slice(0, FALLBACK_WORKSPACES).map(sidebarWorkspaceOf)
     : []
   const selectedChatId = chatPage ? recentChatKey(chatPage.params.workspaceId, chatPage.params.chatId) : undefined
+  // Where a report filed from the user's own menu is from: the workspace that is open, the chat in
+  // it, and the gadget shown beside it or on its own page.
+  // A chat's and an app's settings are pages beside theirs: a report from one is from that chat or app.
+  const chatSettingsPage = useMatch({ from: '/_app/workspace/$workspaceId/chat/$chatId_/settings', shouldThrow: false })
+  const appSettingsPage = useMatch({ from: '/_app/app/$itemId_/settings', shouldThrow: false })
+  const settingsItem = appSettingsPage && parseItemPageId(appSettingsPage.params.itemId)
+  // Home's workspace as Home takes it (routes/_app/index.tsx): one not listed among those a chat can
+  // start in is none, once the list is read, so that a report from there names no workspace the
+  // page does not show.
+  const homeIn = newChatIn !== undefined && (workspacesState.status === 'loading' ||
+    (workspacesState.status === 'ready' && workspacesState.workspaces.some(({ id, role }) => id === newChatIn && role !== 'use')))
+    ? newChatIn : undefined
+  const reportWorkspaceId = pathWorkspaceId ?? homeIn ?? pageItem?.workspaceId ?? settingsItem?.workspaceId
+  const reportWorkspace = reportWorkspaceId === undefined ? undefined
+    : workspacesState.status === 'ready' ? workspacesState.workspaces.find(({ id }) => id === reportWorkspaceId) : undefined
+  // A file on its own page is read through the chat it came in, which the report keeps.
+  const reportChatId = chatPage?.params.chatId ?? chatSettingsPage?.params.chatId
+    ?? (pageItem?.ref.kind === 'file' ? pageChatId : undefined)
+  const reportOutputRef = named?.kind === 'output' ? named
+    : pageItem?.ref.kind === 'output' ? pageItem.ref
+      : settingsItem?.ref.kind === 'output' ? settingsItem.ref : undefined
+  // A worktree is no gadget a report can name: the report keeps its chat and workspace instead.
+  const reportOutput = reportOutputRef && known.find((item) => item.key === formatAsideRef(reportOutputRef))
+  const reportGadget = reportOutput?.kind === 'output' && reportOutput.output.type === 'worktree' ? undefined : reportOutputRef?.workpieceId
+  // A chat or a gadget is named only with its workspace: one Home left out takes them with it.
+  const reportContext = reportWorkspaceId === undefined ? {} : {
+    workspace: { id: reportWorkspaceId, owned: reportWorkspace !== undefined && reportWorkspace.owner === undefined },
+    ...(reportChatId !== undefined && { chatId: reportChatId }),
+    ...(reportGadget !== undefined && { gadgetId: reportGadget }),
+  }
   // Each puts the sidebar away on a narrow screen, even where it goes to the page it is over.
   const openWorkspace = (id: string) => {
     leaveSidebar()
@@ -561,6 +596,10 @@ const AppFrame = () => {
         },
       }}
       settingsPage={{ current: inSettings, onOpen: openSettingsPage }}
+      onReportIssue={() => {
+        leaveSidebar()
+        reportIssue(reportContext)
+      }}
       onSignOut={signOut}
       // Only where this page was served for the cookie the old UI's menu sets: where this app is all
       // a host serves (the dev server), clearing it would only reload this app.
