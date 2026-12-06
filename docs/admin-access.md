@@ -318,6 +318,13 @@ content reads are refused (`contentNotRequested`) and every other method answers
 - **A value that is neither is rejected** with a `TypeError` before the open runs, by
   `AdminApiImpl`'s RPC validation.
 
+**A view can be opened for an issue report** (`AdminWorkspaceInspectOptions.forIssueReport`): it
+then reads content only under a grant the workspace's owner gave, the workspace's or their
+account-wide one, never under one the admins approved, and its description lists none of theirs.
+The workspace asks the report store first whether its own owner filed that report about it
+(`IssueReportsDurableObject.checkReportWorkspace()`) and refuses any other id as `notFound`,
+before the open is recorded: a refused open read nothing.
+
 What a view was opened for is fixed for its life and is on every record it makes (`requested`).
 An investigation therefore starts on a metadata view and moves to content deliberately, in a
 second `inspectWorkspace()` call with a reason of its own, and the log shows when it did.
@@ -875,18 +882,20 @@ workspace about 100 ms after it answers, and an operation can throw partway.
 
 ## Through an agent
 
-A workspace owner who is a deployment admin can give its agents and gadgets this API's reads, and
-a write and a content request that wait for a person, through the admin connection, a gatekeeper built into the Workshop (`admin-gatekeeper.ts`,
+A workspace owner who is a deployment admin can give its agents and gadgets this API's reads, a
+write and a content request that wait for a person, writes to issue reports and a watcher of them,
+through the admin connection, a gatekeeper built into the Workshop (`admin-gatekeeper.ts`,
 connection "Deployment admin"). They add it from the connection picker or the composer, and an
 agent spawner may bind it, so the agents it spawns hold it as any other connection in their env.
 `Overseer.newAdminGatekeeper()` is the one place it is added, and refuses anyone but such an owner:
 a collaborator cannot add it, an admin or not, since it reads as the owner.
 
 **What it serves.** A session is an `AdminBinding` (in `api.ts`, an interface extending a `Pick` of
-`AdminApi`): the nine reads `getSettings()`, `listUsers()`, `listWorkspaces()`,
+`AdminApi`): the thirteen reads `getSettings()`, `listUsers()`, `listWorkspaces()`,
 `inspectWorkspace()`, `inspectUser()`, `listAdminAudit()`, `getAdminAuditStats()`,
-`listContentAccessRequests()` and `getContentAccessRequest()`, every method of the two views the
-inspections open, and the two queued calls below. The agent's declarations are generated from
+`listContentAccessRequests()`, `getContentAccessRequest()`, `whoami()`, `listIssueReports()`,
+`getIssueReport()` and `readIssueReportImage()`, every method of the two views the inspections
+open, the six queued calls below and `watchIssueReports()`. The agent's declarations are generated from
 that type (`packages/api-schema`). Each read is wrapped by hand: it requires the owner to be a
 deployment admin now, makes the call on an `AdminApiImpl` acting as the owner and labelled
 `via: "gatekeeper"`, records an observation with its own title and description, its arguments as
@@ -908,6 +917,25 @@ the connection (`AdminCaller` `{via: "gatekeeper", workspaceId}`), once the owne
 and the connection still on, else the action stays pending, and makes the one call. A refusal the
 Admin API makes before it writes or files anything (`TERMINAL_REFUSALS`) fails the action for
 good; a demoted owner leaves it pending; anything else is an outcome nobody knows, never run again.
+**Issue reports.** `addIssueReportEntry()`, `setIssueReportStatus()`, `claimIssueReport()` and
+`releaseIssueReport()` are queued the same way, checked first as the Admin API checks them, as
+four kinds: a reply to the reporter (`issue-report-reply`) is never approved by a rule, since it
+reaches someone who is no admin; a note and a claim or release, which stay among the admins, may
+be, and so may a status, though the reporter reads a change of the status they see and a closed
+report takes no reply or image from them. A chat in Auto mode applies those three at once, with
+no rule, in a workspace that holds no restricted data. While the deployment takes no issue reports each is
+refused `ISSUE_REPORTS_OFF` before anything is queued. The claim takes no report over. What they write
+carries `via: "gatekeeper"` and the agent's workspace (`agent`, for admins alone) and is bounded
+apart from what people write (see [issue reports](issue-reports.md#through-the-admin-connection)).
+
+**Watching.** `watchIssueReports(watcher)` binds a persistent stub as a hook, disabled until a
+person enables it, with an `AdminReportHookController` of its own. The issue report store then
+queues an event for it (ids and labels only) with each report filed and each write to one, and
+delivers it from its alarm through the controller, which calls nothing while the owner is no
+admin, the connection is off or issue reports are, and otherwise once the firing has observed the event as
+restricted data. An event whose report retention has deleted since is finished undelivered. The Workshop fires the connection's hooks under `ADMIN_CONNECTION_ID`
+(`connectionOrAdminVendorId()`), so turning the connection off stops them.
+
 The write's record and the request's carry `via: "gatekeeper"`, the agent's workspace (`agent`)
 and the agent's reason, which the person who approved the card read. The request's denial and
 approval are a person's, made in the Audit tab or through the API: their records carry that

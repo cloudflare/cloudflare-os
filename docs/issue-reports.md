@@ -38,7 +38,11 @@ an error once per isolate and never with the value.
   there. A grant renewed or ended without one still tells the store, which updates the copy its
   reports show, so that they show the grant's true end once the switch is back on; it links and
   stores nothing new. `ServerConfig.issueReports` is absent and `getSettings()` leaves out
-  `issueReportRetentionDays`.
+  `issueReportRetentionDays`. The admin connection's report reads reach the store through
+  `AdminApiImpl` and are refused the same way; its four report writes are refused before a card
+  is queued, and one queued while it was on fails for good once approved (`ISSUE_REPORTS_OFF` is
+  among `TERMINAL_REFUSALS`). `watchIssueReports()` binds nothing, a watcher bound earlier is not
+  enabled, one enabled earlier is delivered nothing, and a view opened `forIssueReport` is refused.
 - **What keeps running** is the store, with its migration, and its daily run, which goes on
   deleting reports and their images as their retention runs out. Turning the switch off deletes
   nothing, and turning it on again shows the reports still kept.
@@ -507,6 +511,45 @@ What is recorded there:
 
 An owner's grant, given with a report or not, is the owner's own record and is not in the audit
 log either; the report's copy of it is where admins see it.
+
+## Through the admin connection
+
+A workspace's agents and gadgets reach the reports through the admin connection, as its owner, a
+deployment admin (see [admin access](admin-access.md#through-an-agent)): the same reads as the
+Admin API, and four writes queued as actions, which are made only once approved.
+
+- **A reply to the reporter waits for a person**: no rule approves it. A note and a claim or
+  release can be approved by a rule, since they stay among the admins, and so can a change of
+  status, which reaches the reporter: they read a change of the status they see, and a rule that
+  closes a report leaves its reporter unable to reply or add an image. A chat in Auto mode applies
+  any of these three at once, with no rule. Any of them is approved without a person only in a
+  workspace that holds no restricted data: once it has read a report or received
+  a watcher's event through the connection, nothing there is approved without a person, so
+  unattended triage waits for one too.
+- **What it writes says so.** An entry, a change of status and a claim made through the
+  connection carry `via: "gatekeeper"`, which the reporter reads too, and the workspace that holds
+  the connection (`agent`), which only admins read.
+- **It is bounded apart from people.** Its public entries, its admins-only ones, its changes of
+  status and its changes of assignee are four more kinds, each bounded by
+  `MAX_ISSUE_REPORT_THREAD_ENTRIES`, so an agent fills no part of a thread people write in, and a
+  person can still close a report it filled.
+- **It takes no report over.** A claim, or a release, approved while another admin holds the
+  report changes nothing and still finishes, so that it holds back no later action; compare
+  `getIssueReport()`'s assignee with `whoami()` to learn whether a claim took.
+
+**Watching.** `AdminBinding.watchIssueReports(watcher)` asks for an event with each report filed
+(`"reported"`, with its priority) and each write to one after (`"changed"`, with what it was and
+the status it set, if any): ids and labels only, never a report's text, its images or who wrote.
+The store keeps each enabled watcher in the kit's `HookRegistry` on its own storage, queues the
+event in the same step as the write, so nothing of the delivery can refuse or delay a write, and
+delivers from its alarm, which runs the retention sweep too. A delivery that fails is retried, so
+an event can arrive twice, under the same `eventId`, and events arrive in no set order. Each
+delivery is recorded in the watching workspace and marks it as holding restricted data. What the
+reporter attaches after filing (an image, a grant linked to the report) is told too, as `"image"`
+and `"grant"`, so a watcher learns of the evidence that follows a filing. A grant is told only when
+the report did not show it already, and once a day per report at most. An event that comes due
+while the watcher's owner is no deployment admin, the connection is off or issue reports are is
+finished with no firing.
 
 ## The Workshop
 
