@@ -212,9 +212,9 @@ export function canApproveAlone(
 
 /**
  * The request whose approval retries `log`, which failed to apply, or undefined where its chat's
- * accept does. Its own, where it can be approved alone. Otherwise the request after it that its
- * chat's agent waits on (`awaitDecision`), if any: approving that applies what is ahead of it, and
- * the chat cannot be accepted until it is decided.
+ * accept does. Its own, where it can be approved alone. Otherwise the request after it on its
+ * connection that its chat's agent waits on (`awaitDecision`), if any: approving that applies what
+ * is ahead of it there, and the chat cannot be accepted until it is decided.
  */
 export function retryTarget(
   log: ActionLogEntry,
@@ -223,6 +223,7 @@ export function retryTarget(
   const chatId = branchChatId(log)
   if (chatId === undefined || (log.type === 'action' && log.description.awaitDecision)) return log
   return pending.find((other) => other.type === 'action' && other.id > log.id &&
+    other.gatekeeperId === log.gatekeeperId &&
     other.description.awaitDecision === true && branchChatId(other) === chatId)
 }
 

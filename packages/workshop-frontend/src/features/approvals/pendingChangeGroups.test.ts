@@ -274,6 +274,14 @@ describe('retryTarget', () => {
     expect(retryTarget(failed, [awaited(2, 8), failed, move])).toBe(move)
   })
 
+  it('is never a request on another connection, whose approval would not retry it', () => {
+    const failed = entry({ id: 1, chatId: 7 })
+    const elsewhere = { ...awaited(2, 7), gatekeeperId: 2 } as ActionLogEntry
+    expect(retryTarget(failed, [failed, elsewhere])).toBeUndefined()
+    const move = awaited(3, 7)
+    expect(retryTarget(failed, [failed, elsewhere, move])).toBe(move)
+  })
+
   it('is none where the chat\'s accept retries it', () => {
     const failed = entry({ id: 2, chatId: 7 })
     expect(retryTarget(failed, [awaited(1, 7), failed, entry({ id: 3, chatId: 7 })])).toBeUndefined()

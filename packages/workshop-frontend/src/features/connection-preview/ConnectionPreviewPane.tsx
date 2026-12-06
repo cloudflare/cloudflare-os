@@ -8,7 +8,7 @@ import { IncompleteDescriptionNotice, isDescriptionIncomplete } from '../../comp
 import GadgetUI, { type GadgetUIFocus, type GadgetUiSource } from '../../GadgetUI'
 import { useActions } from '../../useActions'
 import { useResolveAction } from '../../useResolveAction'
-import { canApproveAlone, chatBranchPending, unsavedConnections } from '../approvals/pendingChangeGroups'
+import { branchChatId, canApproveAlone, chatBranchPending, unsavedConnections } from '../approvals/pendingChangeGroups'
 import { ChangeFields, ChangeProse } from './ChangeDetail'
 import { itemOf, previewOf, type ConnectionPreview } from './connectionPreview'
 import { useNewActionEntries } from './useNewActionEntries'
@@ -135,10 +135,12 @@ export const ConnectionPreviewPane = (
   const [processing, setProcessing] = useState<Set<number>>(() => new Set())
   const { resolveAction, creationAccountModal } = useResolveAction(overseer, setProcessing)
   const busy = changes.some(entry => processing.has(entry.id))
-  // Approving the newest applies those before it first; each is discarded alone, the newest
+  // Approving the chat's newest applies those before it first, what no chat made among them;
+  // approving one no chat made would leave the chat's waiting. Each is discarded alone, the newest
   // first, so none is discarded from under one built on it. A change the connection refuses
   // enters no log, though the refusal may leave it stale: the frame reads again either way.
-  const apply = () => void resolveAction(creation ?? changes.at(-1)!, 'approve').then(refresh)
+  const newest = changes.findLast(entry => branchChatId(entry) !== undefined) ?? changes.at(-1)!
+  const apply = () => void resolveAction(creation ?? newest, 'approve').then(refresh)
   const discard = async () => {
     for (const entry of creation ? [creation] : changes.toReversed()) await resolveAction(entry, 'deny')
     refresh()
