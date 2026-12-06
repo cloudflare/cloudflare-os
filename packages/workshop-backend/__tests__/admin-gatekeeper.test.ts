@@ -258,6 +258,18 @@ describe("a session's reads", () => {
     expect(views[0]!.calls).toEqual([]);
   }));
 
+  it("cancel the image stream a refused read opened", () =>
+      withSession(async ({session, queue, api}) => {
+    let cancelled: unknown[] = [];
+    Object.defineProperty(api, "readFeedbackReportImage", {
+      value: async () => new ReadableStream({ cancel: reason => { cancelled.push(reason); } }),
+    });
+    queue.refuse = true;
+    expect((await rejection(session.readFeedbackReportImage("report-1", "image-1"))).message)
+        .toBe(REFUSED);
+    expect(cancelled).toHaveLength(1);
+  }));
+
   it("observe nothing when the Admin API refuses: a refused call read nothing", () =>
       withSession(async ({session, queue, failures}) => {
     failures.set("listWorkspaces", new Error("The directory is unavailable."));
@@ -442,9 +454,19 @@ describe("the facet", () => {
     expect(types).not.toMatch(/^export interface AdminApi \{$/m);
   }));
 
-  it("has no action a rule may approve and keeps no observer state", () =>
-      withFacet(async (facet, impl) => {
-    expect(await facet.getAutoApprovableActions()).toEqual([]);
+  it("lets a rule approve only the report writes that stay among admins, and keeps no observer " +
+      "state", () => withFacet(async (facet, impl) => {
+    expect((await facet.getAutoApprovableActions()).map((kind: {tag: string}) => kind.tag)
+        .toSorted()).toEqual(["feedback-report-assignment", "feedback-report-note", "feedback-report-status"]);
+    // None while the deployment takes no feedback reports, which refuses all three before asking.
+    let vars = env as unknown as Record<string, unknown>;
+    let before = vars.FEEDBACK_REPORTS;
+    vars.FEEDBACK_REPORTS = "off";
+    try {
+      expect(await facet.getAutoApprovableActions()).toEqual([]);
+    } finally {
+      vars.FEEDBACK_REPORTS = before;
+    }
     expect(await facet.getHistoricalSubresources()).toEqual([]);
     // Registration keeps nothing, but refuses an observer who is no deployment admin.
     let verifier = (userId: string) => impl.ctx.exports.KernelObserverVerifier({props: {userId}});

@@ -2,10 +2,10 @@
 // workspace whose owner is a deployment admin (Overseer.newAdminGatekeeper(), the one place it is
 // added). Its sessions are AdminReads: each wraps one AdminApiImpl acting as the owner, labelled
 // "gatekeeper" in the audit log, and implements the reads of AdminBinding and of the two views,
-// each observed as restricted data under its own description. AdminBinding's write is queued as
-// an action (admin-gatekeeper-actions.ts), made on such an AdminApiImpl only once a person
-// approves it. Nothing else of the Admin API is reachable: the setters, the other writes, content
-// requests and the decisions on them are never wrapped.
+// each observed as restricted data under its own description. AdminBinding's write, and its
+// writes to a feedback report, are queued as actions (admin-gatekeeper-actions.ts), made on such an
+// AdminApiImpl only once they are approved. Nothing else of the Admin API is reachable: the
+// setters, the other writes, content requests and the decisions on them are never wrapped.
 //
 // Collaborators are verified as themselves (observerVerifierSource() is "kernel"): the ledger
 // hands verifyObserverAccess() a KernelObserverVerifier for each, and only a deployment admin may
@@ -18,7 +18,8 @@ import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
 import { ActionJournal, type TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
-  ADMIN_ACCESS_ERROR_CODES, createAdminAccessError,
+  ADMIN_ACCESS_ERROR_CODES, FEEDBACK_REPORT_ERROR_CODES, createAdminAccessError,
+  createFeedbackReportError,
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
   type AdminChatState, type AdminContentRequest, type AdminContentRequestQuery, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
@@ -31,13 +32,15 @@ import {
   type AiChatMetadata, type BlueprintGadgetSummary, type ChatAttachmentInfo,
   type CollaboratorGrant,
   type AdminWriteAction, type AdminWriteArgs, type CommitInfo, type ObserverBindingNeed,
-  type ShareLinkInfo, type TreeNode, type WorkpieceId,
+  type ShareLinkInfo, type TreeNode, type WorkpieceId, FEEDBACK_REPORT_STATUSES,
+  type AdminFeedbackReport, type AdminFeedbackReportPage, type AdminFeedbackReportQuery,
+  type FeedbackReportEntry, type FeedbackReportStatus, type NamedUser,
 } from "@gadgets/workshop-shared/api";
 import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  adminViewLifetimeMs, adminWorkspaceWritesEnabled, validateAdminAccessReason,
+  adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, validateAdminAccessReason,
 } from "./admin-access.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
 import {
@@ -46,6 +49,7 @@ import {
 import { AdminApiImpl } from "./admin-settings.js";
 import { adminWriteArgs } from "./admin-writes.js";
 import { isDeploymentAdmin } from "./auth/config.js";
+import { writtenText } from "./feedback-reports.js";
 import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
 import type { KernelObserverVerifier } from "./observer-ledger.js";
 
@@ -69,8 +73,14 @@ async function requireConnectionOn(env: Cloudflare.Env): Promise<void> {
   if (!adminConnectionEnabled(await readAdminConfig(env))) throw new Error(ADMIN_CONNECTION_OFF);
 }
 
-/** The Admin API's reads, which a session wraps: AdminBinding less its queued call. */
-export type AdminReadApi = Omit<AdminBinding, "writeWorkspace">;
+// Refuses `off` while the deployment takes no feedback reports.
+function requireFeedbackReportsOn(env: Cloudflare.Env): void {
+  if (!feedbackReportsEnabled(env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+}
+
+/** The Admin API's reads, which a session wraps: AdminBinding less its queued calls. */
+export type AdminReadApi = Omit<AdminBinding, "writeWorkspace" | "addFeedbackReportEntry" |
+    "setFeedbackReportStatus" | "claimFeedbackReport" | "releaseFeedbackReport">;
 
 /**
  * The admin connection's facet. Not @validateRpc(), as the other built-in facets are not: only the
@@ -110,9 +120,10 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     return ADMIN_BINDING_TYPES;
   }
 
-  /** None: the connection's action may not be approved by a rule. */
+  /** The kinds a rule may approve: a note, a status and an assignment of a feedback report, and
+   * none while the deployment takes no feedback reports, which refuses all three before asking. */
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return this.#actions.autoApprovableKinds();
+    return feedbackReportsEnabled(this.env) ? this.#actions.autoApprovableKinds() : [];
   }
 
   /**
@@ -178,14 +189,14 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
   }
 
   revertAction(_action: number): Promise<void> {
-    throw new Error("A write made through the admin connection can't be undone.");
+    throw new Error("An action made through the admin connection can't be undone.");
   }
 }
 
 /**
  * The session AdminGatekeeper.startSession() opens: AdminBinding's reads, each made on `api` (an
  * Admin API acting as `userId`) while ADMINS in `env` names `userId`, and observed through
- * `queue`, which the session owns and releases when it is disposed; and its queued call,
+ * `queue`, which the session owns and releases when it is disposed; and its queued calls,
  * submitted through `queue` to `actions`. `workspaceId` names the workspace holding the connection,
  * in the reason the audit log records for each view, and is the one workspace no write may name.
  */
@@ -259,8 +270,10 @@ class ObservedReads {
         throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired);
       }
     } catch (error) {
-      // A view, or the stubs an RPC result holds.
-      (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
+      // A stream is cancelled, so that its sender stops; a view, or the stubs an RPC result
+      // holds, is disposed.
+      if (result instanceof ReadableStream) await result.cancel().catch(() => {});
+      else (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
       throw error;
     }
     return result;
@@ -273,6 +286,17 @@ class ObservedReads {
   async submit<K extends keyof AdminActions>(actions: BoundAdminActions, kind: K,
                                              payload: AdminActions[K]): Promise<void> {
     await this.#requireAllowed();
+    await actions.submit(this.#queue, kind, payload);
+  }
+
+  /**
+   * Queues a write to a feedback report as submit() does, once feedback reports are on as well
+   * (refused `off` otherwise), so that no card is made for a write the Admin API would refuse.
+   */
+  async submitReportWrite<K extends Exclude<keyof AdminActions, "workspaceWriteRequest">>(
+      actions: BoundAdminActions, kind: K, payload: AdminActions[K]): Promise<void> {
+    await this.#requireAllowed();
+    requireFeedbackReportsOn(this.#env);
     await actions.submit(this.#queue, kind, payload);
   }
 
@@ -296,6 +320,17 @@ const WORKSPACE_ID = /^[0-9a-f]{64}$/i;
 function requireWorkspaceId(workspaceId: string): void {
   if (!WORKSPACE_ID.test(workspaceId)) {
     throw new TypeError("A workspace is named by its id, as listWorkspaces() gives it.");
+  }
+}
+
+// A feedback report's id as the store mints one (crypto.randomUUID()), lowercase, as the store
+// looks it up. Checked before anything is queued, for the same reason, and so that what the journal
+// keeps stays small.
+const REPORT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function requireReportId(reportId: string): void {
+  if (!REPORT_ID.test(reportId)) {
+    throw new TypeError("A feedback report is named by its id, as listFeedbackReports() gives it.");
   }
 }
 
@@ -407,6 +442,62 @@ class AdminReads extends RpcTarget implements AdminBinding {
     }
     await this.#reads.submit(this.#actions, "workspaceWriteRequest",
         {workspaceId, action, args, reason});
+  }
+
+  whoami(): Promise<NamedUser> {
+    return this.#reads.read({title: "Read who feedback reports name",
+        intro: "Read the admin this connection writes to feedback reports as."},
+        () => this.#api.whoami());
+  }
+
+  listFeedbackReports(options?: AdminFeedbackReportQuery): Promise<AdminFeedbackReportPage> {
+    return this.#reads.read({title: "List feedback reports",
+        intro: "List this deployment's feedback reports.", args: {Options: options}},
+        () => this.#api.listFeedbackReports(options));
+  }
+
+  getFeedbackReport(reportId: string)
+      : Promise<AdminFeedbackReport & {entries: FeedbackReportEntry[]}> {
+    return this.#reads.read({title: "Read a feedback report",
+        intro: "Read a feedback report with its whole thread, admins-only entries included.",
+        args: {Report: reportId}}, () => this.#api.getFeedbackReport(reportId));
+  }
+
+  readFeedbackReportImage(reportId: string, imageId: string): Promise<ReadableStream<Uint8Array>> {
+    return this.#reads.read({title: "Read a feedback report's image",
+        intro: "Read the bytes of an image of a feedback report.",
+        args: {Report: reportId, Image: imageId}},
+        () => this.#api.readFeedbackReportImage(reportId, imageId));
+  }
+
+  // Each checked as the Admin API checks it, so that what is approved is a write it takes.
+  async addFeedbackReportEntry(reportId: string, text: string,
+                            visibility: FeedbackReportEntry["visibility"]): Promise<void> {
+    requireReportId(reportId);
+    text = writtenText(text);
+    if (visibility !== "public" && visibility !== "admins") {
+      throw new TypeError("Invalid visibility.");
+    }
+    await this.#reads.submitReportWrite(this.#actions,
+        visibility === "public" ? "feedbackReportReply" : "feedbackReportNote", {reportId, text});
+  }
+
+  async setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void> {
+    requireReportId(reportId);
+    if (!FEEDBACK_REPORT_STATUSES.includes(status)) throw new TypeError("Invalid status.");
+    await this.#reads.submitReportWrite(this.#actions, "feedbackReportStatus", {reportId, status});
+  }
+
+  async claimFeedbackReport(reportId: string): Promise<void> {
+    requireReportId(reportId);
+    await this.#reads.submitReportWrite(this.#actions, "feedbackReportAssignment",
+        {reportId, assignment: "claim"});
+  }
+
+  async releaseFeedbackReport(reportId: string): Promise<void> {
+    requireReportId(reportId);
+    await this.#reads.submitReportWrite(this.#actions, "feedbackReportAssignment",
+        {reportId, assignment: "release"});
   }
 
   [Symbol.dispose](): void {
