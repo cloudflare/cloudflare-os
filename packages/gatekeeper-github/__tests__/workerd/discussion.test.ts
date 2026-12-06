@@ -936,6 +936,28 @@ describe("readDiffThreads", () => {
     expect((await gk.threads()).map(t => t.comments.map(c => c.bodyMarkdown))).toEqual([["Thread one"]]);
   });
 
+  it("leaves a reply queued during the scan for the next read rather than look up its context after it", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    const gk = await gatekeeper();
+    const held = Promise.withResolvers<void>();
+    // From the GraphQL call on, GitHub limits the REST repository and viewer reads too.
+    github.graphqlOverride = async () => {
+      await held.promise;
+      github.repoRootOverride = github.userOverride = secondaryLimit;
+      return secondaryLimit();
+    };
+    const read = gk.threads();
+    await vi.waitUntil(() => github.graphqlRequests === 1);
+    await gk.reply("501", "On it");
+    held.resolve();
+    expect((await read).map(t => t.comments.map(c => c.bodyMarkdown))).toEqual([["Thread one"]]);
+
+    github.repoRootOverride = github.userOverride = undefined;
+    expect((await gk.threads()).map(t => t.comments.map(c => c.bodyMarkdown))).toEqual([["Thread one", "On it"]]);
+  });
+
   it("doubles the cooldown for consecutive limits without a deadline, and resets it once GitHub answers", async () => {
     const github = new FakeGitHub();
     const start = Date.now();

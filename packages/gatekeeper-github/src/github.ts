@@ -4160,17 +4160,19 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       ? (action.review.diffComments?.length ?? 0) > 0
       : action.type === "replyToDiffComment" && base.some(thread =>
         thread.id === action.commentId || thread.comments.some(comment => comment.id === action.commentId));
-    const lookups = async () => ({ repo: await this.#getRepoMetadata(), viewer: await this.#getViewerActor() });
     // Their REST reads run before the optional thread-state scan, whose GraphQL call can trip a
     // secondary limit GitHub shares with them and so fail the read.
-    const overlay = this.#pendingActionsForEntity("pull", logicalId).some(renders) ? await lookups() : undefined;
+    const overlay = this.#pendingActionsForEntity("pull", logicalId).some(renders)
+      ? { repo: await this.#getRepoMetadata(), viewer: await this.#getViewerActor() }
+      : undefined;
     if (realId) await this.#applyPullThreadStates(realId, base);
-    // Rechecked after the scan, so a draft approved or discarded meanwhile doesn't render.
-    const pending = this.#pendingActionsForEntity("pull", logicalId).filter(renders);
 
     const threads = new Map<string, GitHubDiffThread>(base.map(thread => [thread.id, structuredClone(thread)]));
-    if (pending.length > 0) {
-      const { repo: { owner, name: repo }, viewer } = overlay ?? await lookups();
+    if (overlay) {
+      // Rechecked after the scan, so a draft approved or discarded meanwhile doesn't render. One
+      // queued meanwhile waits for the next read rather than send REST reads after the scan.
+      const pending = this.#pendingActionsForEntity("pull", logicalId).filter(renders);
+      const { repo: { owner, name: repo }, viewer } = overlay;
       for (const action of pending) {
         if (action.type === "postReview") {
           for (const comment of action.review.diffComments ?? []) {
