@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react'
 import {
-  Delete02Icon, Folder02Icon, Link04Icon, LinkSquare02Icon, MailOpen01Icon, MoreHorizontalIcon, Notification01Icon,
+  Bug01Icon, Delete02Icon, Folder02Icon, Link04Icon, LinkSquare02Icon, MailOpen01Icon, MoreHorizontalIcon, Notification01Icon,
   NotificationOff01Icon, PenIcon, PlusSignIcon, Settings02Icon, UserAdd01Icon, ViewOffSlashIcon,
 } from '@/components/icons'
 import { type ButtonProps, DropdownMenu } from '@gadgets/ui'
@@ -24,6 +24,8 @@ export type WorkspaceMoreActions = {
   onOpenSettings?: () => void
   /** Whether its notifications are muted for the viewer, and the way to mute or unmute them. */
   mute?: { muted: boolean; onMutedChange: (muted: boolean) => void }
+  /** Opens Report feedback, filed from it. */
+  onReportFeedback?: () => void
 }
 
 export type WorkspaceMoreMenuProps = Omit<WorkspaceMoreActions, 'onRename'> & {
@@ -73,11 +75,11 @@ export const hasWorkspaceMoreItems = (props: WorkspaceMoreItemsProps) => Object.
  * What else can be done with a workspace, as an output's more menu has it (`LibraryMoreItems`):
  * open it, here or from its address in another tab, copy its link, and pin it to the sidebar or
  * unpin it; then, for whoever may, start a chat in it, rename it, invite people to it and go to
- * its settings; then mark it read, while there is anything to, and mute or unmute it; and after a
- * line, delete it or remove it from the list, whichever is the viewer's. In a `DropdownMenu` or a
- * `ContextMenu`.
+ * its settings; then mark it read, while there is anything to, and mute or unmute it; then report
+ * feedback about it; and after a line, delete it or remove it from the list, whichever is the
+ * viewer's. In a `DropdownMenu` or a `ContextMenu`.
  */
-export const WorkspaceMoreItems = ({ href, onOpen, onRename, sidebar, onNewChat, onInvite, onOpenSettings, onMarkRead, mute, removal }: WorkspaceMoreItemsProps) => grouped([
+export const WorkspaceMoreItems = ({ href, onOpen, onRename, sidebar, onNewChat, onInvite, onOpenSettings, onMarkRead, mute, onReportFeedback, removal }: WorkspaceMoreItemsProps) => grouped([
   [
     onOpen && <DropdownMenu.Item key="open" icon={Folder02Icon} onSelect={onOpen}>Open</DropdownMenu.Item>,
     href && <DropdownMenu.Item key="tab" icon={LinkSquare02Icon} onSelect={() => window.open(href, '_blank', 'noopener')}>Open in new tab</DropdownMenu.Item>,
@@ -98,6 +100,7 @@ export const WorkspaceMoreItems = ({ href, onOpen, onRename, sidebar, onNewChat,
       </DropdownMenu.Item>
     ),
   ],
+  [onReportFeedback && <DropdownMenu.Item key="report" icon={Bug01Icon} onSelect={onReportFeedback}>Report feedback</DropdownMenu.Item>],
   [
     removal?.kind === 'delete' && <DropdownMenu.Item key="delete" icon={Delete02Icon} danger onSelect={removal.onSelect}>Delete workspace…</DropdownMenu.Item>,
     removal?.kind === 'dismiss' && <DropdownMenu.Item key="dismiss" icon={ViewOffSlashIcon} onSelect={removal.onSelect}>Remove from my list…</DropdownMenu.Item>,
