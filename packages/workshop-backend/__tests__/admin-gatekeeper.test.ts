@@ -13,6 +13,7 @@ import {
 } from "@gadgets/workshop-shared/api";
 import type { ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { auditReason, openAdminSession } from "../src/admin-gatekeeper.js";
+import type { BoundAdminActions } from "../src/admin-gatekeeper-actions.js";
 import ADMIN_BINDING_TYPES from "../src/generated/admin-binding.txt";
 import type { OverseerDurableObject } from "../src/overseer.js";
 // Load the whole backend (the pool's `main`) up front, so its slow load does not count against the
@@ -177,8 +178,10 @@ function withSession<T>(body: (world: {
   }
   let queue = new Queue();
   let deployment = {ADMINS: [ADMIN], BLUEPRINTS};
+  // The reads submit nothing: the queued calls are admin-gatekeeper-actions.test.ts's.
   let session = openAdminSession(new RpcStub(queue) as never,
-      deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding);
+      deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding,
+      {} as BoundAdminActions);
   return body({
     session: new RpcStub(session) as unknown as Callable, queue, api, views, deployment, failures,
     answers,
@@ -446,7 +449,8 @@ describe("the facet", () => {
     expect(await facet.describe()).toEqual({
       url: "http://deployment-admin.local/",
       title: "Deployment admin",
-      snippet: "This deployment's Admin API, read-only, as the workspace's owner.",
+      snippet: "This deployment's Admin API as the workspace's owner: its reads, and the writes " +
+          "and content requests a person approves.",
       suggestedBindingName: "ADMIN",
       tsType: "AdminBinding",
     });
@@ -460,7 +464,8 @@ describe("the facet", () => {
     expect(types).not.toMatch(/^export interface AdminApi \{$/m);
   }));
 
-  it("has no action and keeps no observer state", () => withFacet(async (facet, impl) => {
+  it("has no action a rule may approve and keeps no observer state", () =>
+      withFacet(async (facet, impl) => {
     expect(await facet.getAutoApprovableActions()).toEqual([]);
     expect(await facet.getHistoricalSubresources()).toEqual([]);
     // Registration keeps nothing, but refuses an observer who is no deployment admin.
@@ -469,9 +474,6 @@ describe("the facet", () => {
     expect((await rejection(facet.addObserver("c", verifier("carol@example.test")))).message)
         .toBe("Only a deployment admin can see what this connection reads.");
     await expect(facet.removeObserver("o")).resolves.toBeUndefined();
-    for (let refusal of [facet.applyAction(7), facet.rejectAction(7), facet.revertAction(7)]) {
-      expect((await rejection(refusal)).message).toBe("This gatekeeper implements no actions.");
-    }
   }));
 
   it("allows the observers the Workshop's verifiers name as deployment admins", () =>

@@ -1,9 +1,11 @@
-// The built-in admin connection: this deployment's Admin API, read-only, for the agents and gadgets
-// of a workspace whose owner is a deployment admin (Overseer.newAdminGatekeeper(), the one place
-// it is added). Its sessions are AdminReads: each wraps one AdminApiImpl acting as the owner,
-// labelled "gatekeeper" in the audit log, and implements the reads of AdminBinding and of the two
-// views, each observed as restricted data under its own description. Nothing else of the Admin API
-// is reachable: the setters and writes are never wrapped.
+// The built-in admin connection: this deployment's Admin API for the agents and gadgets of a
+// workspace whose owner is a deployment admin (Overseer.newAdminGatekeeper(), the one place it is
+// added). Its sessions are AdminReads: each wraps one AdminApiImpl acting as the owner, labelled
+// "gatekeeper" in the audit log, and implements the reads of AdminBinding and of the two views,
+// each observed as restricted data under its own description. AdminBinding's write and content
+// request are queued as actions (admin-gatekeeper-actions.ts), made on such an AdminApiImpl only
+// once a person approves them. Nothing else of the Admin API is reachable: the setters, the other
+// writes and the decisions on content requests are never wrapped.
 //
 // Collaborators are verified as themselves (observerVerifierSource() is "kernel"): the ledger
 // hands verifyObserverAccess() a KernelObserverVerifier for each, and only a deployment admin may
@@ -13,12 +15,13 @@ import { DurableObject, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { RpcTarget, type RpcStub } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
+import { ActionJournal, type TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
   ADMIN_ACCESS_ERROR_CODES, createAdminAccessError,
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
-  type AdminChatState, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
+  type AdminChatState, type AdminContentRequest, type AdminContentRequestQuery, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
   type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
   type AdminUserConnectedAccount, type AdminUserDescription, type AdminUserDiagnostics,
   type AdminUserModels, type AdminUserPage, type AdminUserQuery, type AdminUserSessions,
@@ -26,14 +29,19 @@ import {
   type AdminWorkspaceDiagnostics, type AdminWorkspaceInspectOptions, type AdminWorkspacePage,
   type AdminWorkspaceQuery, type AdminWorkspaceView, type AiChatHistoryPage, type AiChatMetadata, type BlueprintGadgetSummary, type ChatAttachmentInfo,
   type CollaboratorGrant,
-  type CommitInfo, type ObserverBindingNeed, type ShareLinkInfo, type TreeNode, type WorkpieceId,
+  type AdminWriteAction, type AdminWriteArgs, type CommitInfo, type ObserverBindingNeed,
+  type ShareLinkInfo, type TreeNode, type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import { adminViewLifetimeMs, validateAdminAccessReason } from "./admin-access.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
+import {
+  ADMIN_ACTIONS, type ActionAdminApi, type AdminActions, type BoundAdminActions,
+} from "./admin-gatekeeper-actions.js";
 import { AdminApiImpl } from "./admin-settings.js";
+import { adminWriteArgs } from "./admin-writes.js";
 import { isDeploymentAdmin } from "./auth/config.js";
 import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
 import type { KernelObserverVerifier } from "./observer-ledger.js";
@@ -58,17 +66,37 @@ async function requireConnectionOn(env: Cloudflare.Env): Promise<void> {
   if (!adminConnectionEnabled(await readAdminConfig(env))) throw new Error(ADMIN_CONNECTION_OFF);
 }
 
+/** The Admin API's reads, which a session wraps: AdminBinding less its two queued calls. */
+export type AdminReadApi = Omit<AdminBinding, "writeWorkspace" | "requestContentAccess">;
+
 /**
  * The admin connection's facet. Not @validateRpc(), as the other built-in facets are not: only the
- * Overseer calls it, and the sessions it opens validate every call an agent makes.
+ * Overseer calls it, and the sessions it opens validate every call an agent makes. Its storage
+ * holds the journal of the actions its sessions queue.
  */
 export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeeperProps>
     implements Gatekeeper<AdminBinding> {
+  readonly #journal = new ActionJournal<TaggedAction<AdminActions>>(
+      this.ctx.storage.kv, {namespace: "admin"});
+  readonly #actions = ADMIN_ACTIONS.bind(this.#journal, {openAdminApi: () => this.#openAdminApi()});
+
+  // The Admin API an approved action is made on: as the owner, through this connection, while
+  // the owner is a deployment admin and the deployment has the connection on.
+  async #openAdminApi(): Promise<ActionAdminApi> {
+    let {userId, workspaceId} = this.ctx.props;
+    if (!isDeploymentAdmin(this.env, userId)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+    await requireConnectionOn(this.env);
+    return new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId});
+  }
+
   async describe(): Promise<ResourceDescription> {
     return {
       url: "http://deployment-admin.local/",
       title: TITLE,
-      snippet: "This deployment's Admin API, read-only, as the workspace's owner.",
+      snippet: "This deployment's Admin API as the workspace's owner: its reads, and the writes " +
+          "and content requests a person approves.",
       suggestedBindingName: "ADMIN",
       tsType: "AdminBinding",
     };
@@ -79,8 +107,9 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     return ADMIN_BINDING_TYPES;
   }
 
+  /** None: neither of the connection's actions may be approved by a rule. */
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return [];
+    return this.#actions.autoApprovableKinds();
   }
 
   /**
@@ -91,7 +120,8 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     await requireConnectionOn(this.env);
     let {userId, workspaceId} = this.ctx.props;
     return openAdminSession(queue.dup(), this.env, userId, workspaceId,
-        new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId}));
+        new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId}),
+        this.#actions);
   }
 
   /**
@@ -135,27 +165,32 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
   /** There is no observer state to remove. */
   async removeObserver(_id: string): Promise<void> {}
 
-  applyAction(_action: number): Promise<void> {
-    throw new Error("This gatekeeper implements no actions.");
+  /** Makes an approved action's one call (see ADMIN_ACTIONS). */
+  async applyAction(action: number): Promise<void> {
+    await this.#actions.apply(action);
   }
-  rejectAction(_action: number): Promise<void> {
-    throw new Error("This gatekeeper implements no actions.");
+
+  async rejectAction(action: number): Promise<void> {
+    await this.#actions.reject(action);
   }
+
   revertAction(_action: number): Promise<void> {
-    throw new Error("This gatekeeper implements no actions.");
+    throw new Error("A write or a content request made through the admin connection can't be " +
+        "undone.");
   }
 }
 
 /**
  * The session AdminGatekeeper.startSession() opens: AdminBinding's reads, each made on `api` (an
  * Admin API acting as `userId`) while ADMINS in `env` names `userId`, and observed through
- * `queue`, which the session owns and releases when it is disposed. `workspaceId` names the
- * workspace holding the connection in the reason the audit log records for each view.
+ * `queue`, which the session owns and releases when it is disposed; and its two queued calls,
+ * submitted through `queue` to `actions`. `workspaceId` names the workspace holding the connection,
+ * in the reason the audit log records for each view, and is the one workspace no write may name.
  */
 export function openAdminSession(queue: NativeRpcStub<ApprovalQueue>, env: Cloudflare.Env,
-                                 userId: string, workspaceId: string, api: AdminBinding)
-    : AdminBinding {
-  return new AdminReads(new ObservedReads(queue, env, userId), api, auditReason(workspaceId));
+                                 userId: string, workspaceId: string, api: AdminReadApi,
+                                 actions: BoundAdminActions): AdminBinding {
+  return new AdminReads(new ObservedReads(queue, env, userId), api, workspaceId, actions);
 }
 
 /**
@@ -228,6 +263,16 @@ class ObservedReads {
     return result;
   }
 
+  /**
+   * Queues an action of `kind` through this session's queue, once the owner is a deployment admin
+   * and the connection on. Nothing is read, so nothing is observed.
+   */
+  async submit<K extends keyof AdminActions>(actions: BoundAdminActions, kind: K,
+                                             payload: AdminActions[K]): Promise<void> {
+    await this.#requireAllowed();
+    await actions.submit(this.#queue, kind, payload);
+  }
+
   async #requireAllowed(): Promise<void> {
     if (!isDeploymentAdmin(this.#env, this.#userId)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
@@ -259,14 +304,19 @@ function release(result: unknown): void {
 @validateRpc()
 class AdminReads extends RpcTarget implements AdminBinding {
   #reads: ObservedReads;
-  #api: AdminBinding;
+  #api: AdminReadApi;
+  #workspaceId: string;
   #auditReason: string;
+  #actions: BoundAdminActions;
 
-  constructor(reads: ObservedReads, api: AdminBinding, auditReason: string) {
+  constructor(reads: ObservedReads, api: AdminReadApi, workspaceId: string,
+              actions: BoundAdminActions) {
     super();
     this.#reads = reads;
     this.#api = api;
-    this.#auditReason = auditReason;
+    this.#workspaceId = workspaceId;
+    this.#auditReason = auditReason(workspaceId);
+    this.#actions = actions;
   }
 
   getSettings(): Promise<AdminSettingsView> {
@@ -323,6 +373,35 @@ class AdminReads extends RpcTarget implements AdminBinding {
     return this.#reads.read({title: "Read admin audit statistics",
         intro: "Count recent entries of this deployment's admin audit log.",
         args: {Options: options}}, () => this.#api.getAdminAuditStats(options));
+  }
+
+  listContentAccessRequests(query?: AdminContentRequestQuery): Promise<AdminContentRequest[]> {
+    return this.#reads.read({title: "List content access requests",
+        intro: "List the deployment's requests to read a workspace's content without its owner.",
+        args: {Query: query}}, () => this.#api.listContentAccessRequests(query));
+  }
+
+  getContentAccessRequest(requestId: string): Promise<AdminContentRequest> {
+    return this.#reads.read({title: "Read a content access request",
+        intro: "Read one request to read a workspace's content without its owner.",
+        args: {Request: requestId}}, () => this.#api.getContentAccessRequest(requestId));
+  }
+
+  // Checked as the Admin API checks them, so that what a person approves is a write it takes.
+  async writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
+                       reason: string): Promise<void> {
+    reason = validateAdminAccessReason(reason);
+    args = adminWriteArgs(action, args);
+    if (workspaceId.toLowerCase() === this.#workspaceId.toLowerCase()) {
+      throw new TypeError("The admin connection cannot write to the workspace that holds it.");
+    }
+    await this.#reads.submit(this.#actions, "workspaceWriteRequest",
+        {workspaceId, action, args, reason});
+  }
+
+  async requestContentAccess(workspaceId: string, reason: string): Promise<void> {
+    reason = validateAdminAccessReason(reason);
+    await this.#reads.submit(this.#actions, "contentAccessRequest", {workspaceId, reason});
   }
 
   [Symbol.dispose](): void {
