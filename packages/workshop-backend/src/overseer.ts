@@ -32,7 +32,8 @@ import { keyString } from "@gadgets/typed-storage";
 import type { ListOptions } from "@gadgets/typed-storage";
 import {
   actionBranch, actionLastChangedKey, branchOf, chatChangeClientKey, chatKey, chatKeyPrefix,
-  chatListingSpawnerKey, connectionVendorId, makeOverseerStorage, observerVerifierSource,
+  chatListingSpawnerKey, connectionOrAdminVendorId, connectionVendorId, makeOverseerStorage,
+  observerVerifierSource,
   STAGING_KEY,
   type ActionRecord, type ActiveAgentRecord, type ApplyError, type AgentSpawnerBindingProps,
   type AutoApproveTagRecord,
@@ -603,8 +604,7 @@ function observerBindingTitle(record: GatekeeperRecord): string {
 function observerBindingNeed(record: GatekeeperRecord): ObserverBindingNeed {
   return {
     gatekeeperId: record.id,
-    vendorId: observerVerifierSource(record) === "kernel"
-      ? ADMIN_CONNECTION_ID : connectionVendorId(record)!,
+    vendorId: connectionOrAdminVendorId(record)!,
     resourceTitle: observerBindingTitle(record),
     resourceUrl: record.resourceUrl,
     resourceTypeId: record.creationSpec.type === "gatekeeper"
@@ -15364,8 +15364,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }> {
     let record = requireLiveHook(this.impl, hookId);
 
-    let vendorId = record.vendorId ??
-        gatekeeperVendorId(this.impl.storage.gatekeepers.get(record.gatekeeperId));
+    // The admin connection, which has no vendor, fires under ADMIN_CONNECTION_ID: the id the
+    // deployment turns it off by.
+    let vendorId = record.vendorId ?? connectionOrAdminVendorId(
+        this.impl.storage.gatekeepers.get(record.gatekeeperId))?.toLowerCase();
     if (!vendorId) throw new Error("Hook vendor is unavailable.");
 
     let config = await readAdminConfig(this.env);

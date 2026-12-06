@@ -4108,6 +4108,74 @@ export interface AdminBinding extends Pick<AdminApi,
    * report, it changes nothing, as claimFeedbackReport() says. Resolves once the action is queued.
    */
   releaseFeedbackReport(reportId: string): Promise<void>;
+
+  /**
+   * Ask to be told of the deployment's feedback reports as they change, through `watcher`, which
+   * must be a persistent stub (made with `ctx.restore()`): it is called for each report filed
+   * from now on and each write to a report after it was filed (see FeedbackReportEvent), as far as
+   * delivery allows. The grants linked to one report are told once a day at most, and an event
+   * the watcher has not taken after eight tries is dropped, so code that must not miss a change
+   * catches up through listFeedbackReports() or getFeedbackReport(). Nothing is watched when this
+   * is called: the hook waits in this workspace until a person enables it. An event carries ids and
+   * labels only, never a report's text, its images or who wrote; read the report through this
+   * binding to learn more. Each delivery is recorded in this workspace's activity and marks it as
+   * holding restricted data, as a read does, and none is made while the workspace's owner is no
+   * deployment admin or the connection is turned off. Events arrive in no set order, and one can
+   * arrive twice: compare FeedbackReportEvent.eventId. They include the writes this workspace's own
+   * agents and gadgets made, so code that writes to a report on each event must not answer its own
+   * change. Refused `off` (FEEDBACK_REPORT_ERROR_CODES) while the deployment does not take feedback
+   * reports, as the binding's other report methods are (but whoami(), which answers either way, so
+   * its answer says nothing of whether reports can be read), and a watcher bound earlier cannot be
+   * enabled then.
+   */
+  watchFeedbackReports(watcher: RpcStub<FeedbackReportWatcher>): Promise<void>;
+}
+
+/** What a FeedbackReportEvent of kind "changed" says a write to a report was: a reply ("reply": the
+ * reporter's, or an admin's public entry), an admins-only note ("note"), a change of status
+ * ("status"), a claim or a release ("assignment"), its links replaced ("links"), its priority
+ * set or cleared ("priority"), or what its reporter attached after filing it: an image ("image")
+ * or a grant linked to it ("grant"). */
+export const FEEDBACK_REPORT_CHANGES = [
+  "reply", "note", "status", "assignment", "links", "priority", "image", "grant",
+] as const;
+
+/** One of FEEDBACK_REPORT_CHANGES. */
+export type FeedbackReportChange = typeof FEEDBACK_REPORT_CHANGES[number];
+
+/** An event of the deployment's feedback reports, as a watcher receives it
+ * (AdminBinding.watchFeedbackReports()): ids and labels only. */
+export type FeedbackReportEvent = {
+  /** Random: the same on each delivery of this event, so a watcher can tell one it received
+   * twice. */
+  eventId: string;
+  /** The report it is about (AdminFeedbackReport.id). */
+  reportId: string;
+  /** When the report was filed, or the write made. */
+  at: Date;
+} & ({
+  /** A report was filed. */
+  kind: "reported";
+} | {
+  /** A report was written to after it was filed. */
+  kind: "changed";
+  /** What the write was. */
+  change: FeedbackReportChange;
+  /** The thread entry the write added (FeedbackReportEntry.id), for a reply, a note, a status and
+   * an assignment: how a watcher tells its own entry from another's without the event naming who
+   * wrote. */
+  entryId?: string;
+  /** The status the write set, when it set one: a change of status, or the reporter's reply
+   * that moved the report to "withAdmin". As admins name it. It may no longer be the report's
+   * by the time the event arrives. */
+  status?: FeedbackReportStatus;
+});
+
+/** What AdminBinding.watchFeedbackReports() calls: an RpcTarget a gadget implements. */
+export interface FeedbackReportWatcher {
+  /** Called with each event, once it is recorded in the watching workspace's activity. A throw,
+   * or no answer within a time, has the event delivered again later. */
+  feedbackReportEvent(event: FeedbackReportEvent): void | Promise<void>;
 }
 
 /** A workspace as AdminWorkspaceView.describe() presents it. */

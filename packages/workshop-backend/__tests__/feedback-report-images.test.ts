@@ -1284,6 +1284,26 @@ describe("reading a feedback report's image", () => {
   });
 });
 
+describe("a watcher of the deployment's feedback reports", () => {
+  it("is told of an image once it is stored, and of none an upload failed to store", async () => {
+    // The delivery alarm the upload sets is then never due, so it cannot take the queued event
+    // before it is read.
+    fakeClock();
+    let reports = newStore();
+    let report = await reports.file();
+    await reports.run(store => store.registerWatcher("w1", { userId: "watcher@example.test" },
+        { delivery: {}, initiator: {} } as never));
+    await add(reports, ADA, report.id, imageBytes(300));
+    let changes = () => reports.run((_store, state) =>
+        [...state.storage.kv.list<{ message: { change?: string } }>({ prefix: "msg:w1:" })]
+            .map(([, row]) => row.message.change));
+    expect(await changes()).toStrictEqual(["image"]);
+    let over = streamOf(imageBytes(301));
+    await refusal(() => reports.uploadLocal(ADA, report.id, over.stream, 300));
+    expect(await changes()).toStrictEqual(["image"]);
+  });
+});
+
 describe("deleting a report with its images", () => {
   it("deletes the objects, the rows and the thread of a report past the retention", async () => {
     let clock = fakeClock();
@@ -1342,8 +1362,14 @@ describe("deleting a report with its images", () => {
     expect(await orphans(reports, withImages.id, without.id)).toStrictEqual([]);
     expect(await alarmAt(reports)).toBe(Date.now() + HOUR_MS);
 
-    // With the bucket back the rest goes, the objects before their rows.
+    // An alarm brought forward within the hour (a watcher's delivery) retries nothing.
     down = false;
+    await reports.run(store => store.alarm());
+    expect(rowsAtDelete).toStrictEqual([2]);
+    expect(await alarmAt(reports)).toBe(Date.now() + HOUR_MS);
+
+    // With the bucket back the rest goes once the hour is up, the objects before their rows.
+    clock.advance(HOUR_MS);
     await reports.run(store => store.alarm());
     expect(rowsAtDelete).toStrictEqual([2, 2]);
     expect(await reports.count("reports")).toBe(0);
@@ -1456,7 +1482,7 @@ describe("deleting a report with its images", () => {
 
   it("sweeps uploads that never finished a minute apart while more are left than one run takes",
       async () => {
-    fakeClock();
+    let clock = fakeClock();
     let reports = newStore();
     let started = Date.now() - 11 * MINUTE_MS;
     for (let i = 0; i < 101; i++) {
@@ -1467,6 +1493,7 @@ describe("deleting a report with its images", () => {
     await reports.run(store => store.alarm());
     expect(await reports.pending()).toBe(1);
     expect(await alarmAt(reports)).toBe(Date.now() + MINUTE_MS);
+    clock.advance(MINUTE_MS);
     await reports.run(store => store.alarm());
     expect(await reports.pending()).toBe(0);
     expect(await alarmAt(reports)).toBe(Date.now() + DAY_MS);
@@ -1560,6 +1587,7 @@ describe("deleting a report with its images", () => {
     expect(await objects()).toStrictEqual(keys);
 
     down = false;
+    clock.advance(HOUR_MS);
     await reports.run(store => store.alarm());
     expect(await reports.count("reports")).toBe(0);
     expect(await reports.count("images")).toBe(0);
@@ -1645,6 +1673,7 @@ describe("deleting a report with its images", () => {
     expect(await orphans(reports, report.id)).toStrictEqual([]);
     expect(await alarmAt(reports)).toBe(Date.now() + MINUTE_MS);
 
+    clock.advance(MINUTE_MS);
     await reports.run(store => store.alarm());
     expect(await reports.count("reports")).toBe(0);
     expect(await reports.count("images")).toBe(0);

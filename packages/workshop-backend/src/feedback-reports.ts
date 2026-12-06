@@ -12,11 +12,15 @@ import {
   type FeedbackReport,
   type FeedbackReportAssignee, type FeedbackReportAssignment, type FeedbackReportAuthor,
   type FeedbackReportContext, type FeedbackReportEntry, type FeedbackReportGrant,
-  type FeedbackReportImage, type FeedbackReportInput, type FeedbackReportPriority,
-  type FeedbackReportStatus, type NamedUser, type OwnFeedbackReport, type OwnFeedbackReportPage,
+  type FeedbackReportChange, type FeedbackReportEvent, type FeedbackReportImage,
+  type FeedbackReportInput, type FeedbackReportPriority, type FeedbackReportStatus,
+  type FeedbackReportWatcher, type NamedUser, type OwnFeedbackReport, type OwnFeedbackReportPage,
 } from "@gadgets/workshop-shared/api";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, type RpcTarget } from "cloudflare:workers";
+import { HookRegistry, type HookCapabilities } from "@gadgets/gatekeeper-kit/hook-registry";
 import { adminAccessPolicy, adminListLimit, auditOwnerId, feedbackReportsEnabled, namedUser } from "./admin-access.js";
+import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
+import { isDeploymentAdmin } from "./auth/config.js";
 import { imageMimeTypeOf } from "./chat-attachment-validation.js";
 import { createWorkshopLogger } from "./observability";
 
@@ -66,6 +70,14 @@ const THREAD_KINDS = {
   status: "via IS NOT NULL AND text = '' AND status IS NOT NULL",
   assignment: "assignment IS NOT NULL",
 } as const;
+
+/** What the store keeps of a watcher (AdminBinding.watchFeedbackReports()) once it is enabled: the
+ * Workshop's initiator and the admin connection's controller, which delivers to it. */
+export type ReportWatcherCapabilities =
+    HookCapabilities<RpcTarget & FeedbackReportWatcher, FeedbackReportEvent>;
+
+/** What a watcher is enabled with: the deployment admin whose admin connection bound it. */
+export type ReportWatcherRegistration = { userId: string };
 
 // How an admin's write to a report reached the store: its `via` and, for one made through the
 // admin connection, the workspace that holds it (`agent`), which admins alone read. The write
@@ -122,6 +134,15 @@ type EntryRow = {
   status: string | null;
   assignment: string | null;
 };
+
+// How long an alarm waits for the watchers' deliveries once its sweep is done.
+const WATCHER_RUN_MS = 30_000;
+// Where the store keeps when the next sweep is due (ms since the epoch), so that an alarm brought
+// forward for a watcher's delivery sweeps no sooner. Absent: the next alarm sweeps.
+const SWEEP_AT_KEY = "sweepAt";
+
+// Omit over each branch of a union.
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 // What a grant is linked to a report by (see FeedbackReportsDurableObject.checkGrantLink()).
 type GrantLink = { scope: AdminAccessGrant["scope"]; workspaceId?: string; grantId?: string };
@@ -355,6 +376,24 @@ function fewerBytesThanDeclared(): TypeError {
  * read.
  */
 export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> {
+  // The enabled watchers (AdminBinding.watchFeedbackReports()), and each one's queue of events, in
+  // `ctx.storage.kv`. Holds ids and labels only.
+  // An event that comes due while a watcher's owner is no deployment admin, the connection is off
+  // or the deployment takes no feedback reports is finished without a firing: the Workshop would
+  // refuse one, and the event is not kept for later. So is one whose report retention has since
+  // deleted, which nobody can open any more.
+  readonly #watchers = new HookRegistry<RpcTarget & FeedbackReportWatcher, FeedbackReportEvent,
+      ReportWatcherRegistration>(this.ctx.storage.kv, () => {
+    logger.warn("dropped a feedback report event after repeated delivery failures", {
+      event: "feedback.reports.watcher.dropped",
+    });
+  }, async ({ userId }, _capabilities, event) =>
+      feedbackReportsEnabled(this.env) && isDeploymentAdmin(this.env, userId) &&
+      adminConnectionEnabled(await readAdminConfig(this.env)) &&
+      // After the lookup, which retention, run by the same alarm, can outlast.
+      this.ctx.storage.sql.exec("SELECT 1 FROM reports WHERE id = ?", event.reportId)
+          .toArray().length > 0);
+
   // Refused `off` while the deployment takes no feedback reports: every report method asks, so a
   // session whose Worker still runs with the switch on cannot reach the store either. The alarm
   // does not, and goes on deleting what retention has made due.
@@ -485,6 +524,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', '[]', ?, 0, 0)`,
       id, now, user.id, user.name, text, workspaceId ?? null,
       ownsWorkspace && workspaceId !== undefined ? 1 : 0, JSON.stringify(context), now);
+    this.#notify({ kind: "reported", reportId: id, at: new Date(now) });
     if (await this.ctx.storage.getAlarm() === null) {
       await this.ctx.storage.setAlarm(now + DAY_MS);
     }
@@ -637,6 +677,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         throw uploadTookTooLong();
       }
       stored = { id: row.id, type, byteLength };
+      this.#notify({ kind: "changed", reportId, change: "image", at: new Date() });
       return stored;
     } catch (error) {
       failure = error;
@@ -730,6 +771,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     let reopens = report.status === "answered" || report.status === "waitingOnReporter";
     let entry = this.#addEntry(report.seq, user, "public", null, body,
         reopens ? "withAdmin" : undefined);
+    this.#changed(reportId, "reply", entry, reopens ? "withAdmin" : undefined);
     return entryOf(entry, "reporter");
   }
 
@@ -811,7 +853,7 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
           expiresAt, endedAt, grant.id, owner);
       return;
     }
-    this.ctx.storage.transactionSync(() => {
+    let linked = this.ctx.storage.transactionSync(() => {
       let report = this.#linkableReport(auditOwnerId(reporterId), reportId,
           { scope: grant.scope, workspaceId: grant.workspaceId, grantId: grant.id });
       // A row under this id that another owner's grant made is not this grant's.
@@ -826,7 +868,16 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         grant.id, owner, grant.scope, grant.workspaceId ?? null, expiresAt, endedAt);
       sql.exec("UPDATE reports SET grant_id = ? WHERE seq = ?", grant.id, report.seq);
       if (report.grant_id !== null) this.#deleteUnnamedGrants([report.grant_id]);
+      return report.grant_id !== grant.id;
     });
+    // Only a grant the report did not show already is news. It is queued under the report's id, so
+    // a watcher is told of the grants of one report once while the delivery queue remembers it (a
+    // day): an owner who gives and ends grants in a loop adds no row per grant. The event itself
+    // has an id of its own, so one told after that is a new event, not a retry.
+    if (linked) {
+      this.#notify({ kind: "changed", reportId, change: "grant", at: new Date() },
+          `grant-${reportId}`);
+    }
   }
 
   // The report `reportId` when the rule of checkGrantLink() lets `reporter` (as auditOwnerId()
@@ -949,7 +1000,9 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     if (written >= MAX_FEEDBACK_REPORT_THREAD_ENTRIES) {
       throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.threadFull);
     }
-    return entryOf(this.#addEntry(seq, author, visibility, caller, body), "admins");
+    let entry = this.#addEntry(seq, author, visibility, caller, body);
+    this.#changed(reportId, visibility === "public" ? "reply" : "note", entry);
+    return entryOf(entry, "admins");
   }
 
   /**
@@ -977,7 +1030,8 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     let reads = feedbackReportStatusForReporter;
     let visibility: FeedbackReportEntry["visibility"] =
         reads(report.status as FeedbackReportStatus) === reads(status) ? "admins" : "public";
-    this.#addEntry(report.seq, author, visibility, caller, "", status);
+    this.#changed(reportId, "status",
+        this.#addEntry(report.seq, author, visibility, caller, "", status), status);
   }
 
   /**
@@ -1028,13 +1082,14 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
 
   // Enters a change of assignee in a report's thread, bounded for the admin connection as its
   // changes of status are (see setStatus()).
-  #assign(report: { seq: number }, author: NamedUser, caller: ReportCaller,
+  #assign(report: { seq: number; id: string }, author: NamedUser, caller: ReportCaller,
       assignment: FeedbackReportAssignment): void {
     if (caller.via === "gatekeeper" &&
         this.#threadCount(report.seq, "assignment", true) >= MAX_FEEDBACK_REPORT_THREAD_ENTRIES) {
       throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.threadFull);
     }
-    this.#addEntry(report.seq, author, "admins", caller, "", undefined, assignment);
+    this.#changed(report.id, "assignment",
+        this.#addEntry(report.seq, author, "admins", caller, "", undefined, assignment));
   }
 
   /** Replaces a report's links with `links` as reportLinks() keeps them. Throws (TypeError) for
@@ -1043,8 +1098,11 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     this.#requireOn();
     let kept = JSON.stringify(reportLinks(links));
     let changed = this.ctx.storage.sql.exec(
-        "UPDATE reports SET links = ? WHERE id = ? RETURNING seq", kept, reportId).toArray();
-    if (changed.length === 0) throw notFound();
+        "UPDATE reports SET links = ? WHERE id = ? AND links <> ? RETURNING seq",
+        kept, reportId, kept).toArray();
+    // No row: the report has these links already, or there is no such report.
+    if (changed.length === 0) return void this.#reportSeq(reportId);
+    this.#notify({ kind: "changed", reportId, change: "links", at: new Date() });
   }
 
   /** Sets a report's priority, or clears it with null. Enters nothing in its thread. Throws
@@ -1055,8 +1113,55 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
       throw new TypeError("Invalid priority.");
     }
     let changed = this.ctx.storage.sql.exec(
-        "UPDATE reports SET priority = ? WHERE id = ? RETURNING seq", priority, reportId).toArray();
-    if (changed.length === 0) throw notFound();
+        "UPDATE reports SET priority = ? WHERE id = ? AND priority IS NOT ? RETURNING seq",
+        priority, reportId, priority).toArray();
+    // No row: the report has this priority already, or there is no such report.
+    if (changed.length === 0) return void this.#reportSeq(reportId);
+    this.#notify({ kind: "changed", reportId, change: "priority", at: new Date() });
+  }
+
+  // --- Watchers ---
+
+  /** Enables watcher `key`, or replaces what it was enabled with: both of its records are stored,
+   * or neither. Called by the admin connection's controller, never on a client's word. Refused
+   * `off` while the deployment takes no feedback reports; unregisterWatcher() is not. */
+  registerWatcher(key: string, registration: ReportWatcherRegistration,
+      capabilities: ReportWatcherCapabilities): void {
+    this.#requireOn();
+    this.ctx.storage.transactionSync(() => this.#watchers.set(key, registration, capabilities));
+  }
+
+  /** Disables watcher `key`, and ends its queued deliveries. */
+  unregisterWatcher(key: string): void {
+    this.#watchers.remove(key);
+  }
+
+  // Tells the watchers of a write `entry` made: see #notify().
+  #changed(reportId: string, change: FeedbackReportChange, entry: EntryRow,
+      status?: FeedbackReportStatus): void {
+    this.#notify({ kind: "changed", reportId, change, entryId: entry.id, at: new Date(entry.at),
+        ...(status !== undefined && { status }) });
+  }
+
+  // Queues `event` for every enabled watcher, with an eventId of its own, in the delivery queue
+  // under `queueId` when the caller coalesces events under one (an event queued while one under it
+  // is remembered is dropped), in the same synchronous step as the write it tells of. The alarm,
+  // which delivers it, is brought forward only when the queue's next delivery came sooner: a
+  // dropped event adds no work, and wakes nothing. Nothing of the delivery can refuse or delay
+  // the write. With no watcher it does nothing.
+  #notify(event: DistributiveOmit<FeedbackReportEvent, "eventId">, queueId?: string): void {
+    let watchers = this.#watchers.entries();
+    if (watchers.length === 0) return;
+    let now = Date.now();
+    let eventId = crypto.randomUUID();
+    let dueBefore = this.#watchers.nextDue();
+    for (let [key] of watchers) {
+      this.#watchers.enqueue(key, queueId ?? eventId, { ...event, eventId } as FeedbackReportEvent, now);
+    }
+    let due = this.#watchers.nextDue();
+    if (due !== undefined && (dueBefore === undefined || due < dueBefore)) {
+      void this.ctx.storage.setAlarm(Math.max(due, now));
+    }
   }
 
   // --- Images ---
@@ -1181,9 +1286,14 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
    * upload in flight is left for a later run: the upload finishes or is swept within
    * PENDING_IMAGE_SECONDS, and none begins on a due report.
    *
+   * Beside the sweep it delivers the watchers' events that are due
+   * (AdminBinding.watchFeedbackReports()), never holding the sweep back: a write brings the alarm
+   * forward to deliver its event, and a delivery that has not settled within WATCHER_RUN_MS of the
+   * sweep's end is joined by the next alarm.
+   *
    * Sets the next alarm itself: an hour ahead after a failure, else a minute ahead while a
-   * report is still due, else a day ahead while anything remains. Never throws: the platform
-   * gives up on an alarm that keeps throwing.
+   * report is still due, else a day ahead while anything remains, and no later than a watcher's
+   * next delivery. Never throws: the platform gives up on an alarm that keeps throwing.
    */
   async alarm(): Promise<void> {
     let sql = this.ctx.storage.sql;
@@ -1203,6 +1313,28 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
       logger.error("failed to set the feedback reports' fallback alarm", {
         event: "feedback-reports.alarm.failed", error,
       });
+    }
+    // The watchers' deliveries run beside the sweep, which never waits on a watcher's code; they
+    // are waited for below no longer than WATCHER_RUN_MS, and a run that outlasts it is joined by
+    // the next alarm's.
+    let delivered = this.#watchers.run(Date.now()).catch((error: unknown) => {
+      logger.error("failed to deliver feedback report events", {
+        event: "feedback.reports.watcher.failed", error,
+      });
+    });
+    // A sweep waits for the time the last one set (SWEEP_AT_KEY), however many of the watchers'
+    // deliveries bring the alarm forward meanwhile: those wakeups deliver and sweep nothing.
+    let sweepAt = this.ctx.storage.kv.get<number>(SWEEP_AT_KEY);
+    if (sweepAt !== undefined && sweepAt > Date.now()) {
+      await this.#settleDeliveries(delivered);
+      try {
+        await this.ctx.storage.setAlarm(Math.min(sweepAt, this.#watchers.nextDue() ?? Infinity));
+      } catch (error) {
+        logger.error("failed to set the feedback reports' next alarm", {
+          event: "feedback-reports.alarm.failed", error,
+        });
+      }
+      return;
     }
     try {
       let dueBefore = await this.#dueBefore();
@@ -1292,16 +1424,24 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         event: "feedback-reports.prune.failed", error,
       });
     }
+    await this.#settleDeliveries(delivered);
     try {
       // An empty store needs no alarm: submit() sets one with the next report.
       let kept = sql.exec(
         "SELECT 1 FROM reports UNION ALL SELECT 1 FROM images WHERE state = 'pending' LIMIT 1")
           .toArray();
-      if (kept.length > 0) {
-        await this.ctx.storage.setAlarm(
-            Date.now() + (failed ? HOUR_MS : bareDueLeft ? MINUTE_MS : bucketFailed ? HOUR_MS
-                : dueLeft || staleLeft ? MINUTE_MS : DAY_MS));
+      let delivery = this.#watchers.nextDue();
+      if (kept.length > 0 || delivery !== undefined) {
+        let pass = kept.length > 0
+            ? Date.now() + (failed ? HOUR_MS : bareDueLeft ? MINUTE_MS : bucketFailed ? HOUR_MS
+                : dueLeft || staleLeft ? MINUTE_MS : DAY_MS)
+            : Infinity;
+        // Kept for the alarms a watcher's delivery brings forward, which must not sweep sooner.
+        if (kept.length > 0) this.ctx.storage.kv.put(SWEEP_AT_KEY, pass);
+        else this.ctx.storage.kv.delete(SWEEP_AT_KEY);
+        await this.ctx.storage.setAlarm(Math.min(pass, delivery ?? Infinity));
       } else {
+        this.ctx.storage.kv.delete(SWEEP_AT_KEY);
         await this.ctx.storage.deleteAlarm();
       }
     } catch (error) {
@@ -1309,6 +1449,15 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         event: "feedback-reports.alarm.failed", error,
       });
     }
+  }
+
+  // Waits for an alarm's deliveries no longer than WATCHER_RUN_MS: a run that outlasts it is
+  // joined by the next alarm's.
+  async #settleDeliveries(delivered: Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([delivered,
+        new Promise<void>(resolve => { timer = setTimeout(resolve, WATCHER_RUN_MS); })]);
+    clearTimeout(timer);
   }
 
   // Deletes the reports `seqs` number, with their entries and each grant row no report names

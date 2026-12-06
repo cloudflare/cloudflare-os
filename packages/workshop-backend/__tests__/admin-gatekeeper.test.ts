@@ -9,10 +9,11 @@ import { env, RpcStub, RpcTarget } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
-  ADMIN_ACCESS_ERROR_CODES, createAdminAccessError, type AdminBinding,
+  ADMIN_ACCESS_ERROR_CODES, FEEDBACK_REPORT_ERROR_CODES, createAdminAccessError,
+  getFeedbackReportErrorCode, type AdminBinding,
 } from "@gadgets/workshop-shared/api";
 import type { ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
-import { auditReason, openAdminSession } from "../src/admin-gatekeeper.js";
+import { AdminReportHookController, auditReason, openAdminSession } from "../src/admin-gatekeeper.js";
 import type { BoundAdminActions } from "../src/admin-gatekeeper-actions.js";
 import ADMIN_BINDING_TYPES from "../src/generated/admin-binding.txt";
 import type { OverseerDurableObject } from "../src/overseer.js";
@@ -177,7 +178,8 @@ function withSession<T>(body: (world: {
   // The reads submit nothing: the queued calls are admin-gatekeeper-actions.test.ts's.
   let session = openAdminSession(new RpcStub(queue) as never,
       deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding,
-      {} as BoundAdminActions);
+      {} as BoundAdminActions,
+      () => { throw new Error("No watcher is bound here."); });
   return body({
     session: new RpcStub(session) as unknown as Callable, queue, api, views, deployment, failures,
   });
@@ -443,6 +445,7 @@ describe("the facet", () => {
           "a person approves.",
       suggestedBindingName: "ADMIN",
       tsType: "AdminBinding",
+      hookTsType: "FeedbackReportWatcher",
     });
     expect([...impl.storage.gatekeepers.list()][0]).toMatchObject(
         {resourceTitle: "Deployment admin", creationSpec: {type: "admin"}});
@@ -627,5 +630,142 @@ describe("background reads of a workspace holding the admin connection", () => {
 
     impl.env = {...impl.env, ADMINS: []};
     expect(await mayRead()).toBe(false);
+  }));
+});
+
+describe("a watcher of the deployment's feedback reports", () => {
+  /** A queue that records what is bound through it. */
+  class BindingQueue extends Queue {
+    bound: {description: unknown}[] = [];
+    async bindHook(_controller: unknown, _hook: unknown, description: unknown): Promise<void> {
+      this.bound.push({description});
+    }
+  }
+  class Watcher extends RpcTarget {
+    events: unknown[] = [];
+    async feedbackReportEvent(event: unknown): Promise<void> {
+      this.events.push(event);
+    }
+  }
+  const EVENT = {kind: "changed", eventId: "e-1", reportId: "r-1", change: "status",
+    status: "answered", at: new Date("2026-10-12T10:00:00Z")} as const;
+
+  it("is bound through the session's queue, reading and observing nothing, and only by an " +
+      "admin's connection that is on", () => withFacet(async facet => {
+    let queue = new BindingQueue();
+    using session = await facet.startSession(new RpcStub(queue));
+    await session.watchFeedbackReports(new RpcStub(new Watcher()));
+    expect(queue.bound).toEqual([{description: expect.objectContaining(
+        {title: "Watch this deployment's feedback reports"})}]);
+    expect(queue.observations).toEqual([]);
+
+    adminConfig = OFF;
+    expect((await rejection(session.watchFeedbackReports(new RpcStub(new Watcher())))).message)
+        .toBe(CONNECTION_OFF);
+    expect(queue.bound).toHaveLength(1);
+  }));
+
+  it("is refused while the deployment takes no feedback reports, binding nothing",
+      () => withFacet(async facet => {
+    // The facet runs with the Worker's own environment, as BLUEPRINTS above does.
+    let vars = env as unknown as Record<string, unknown>;
+    let before = vars.FEEDBACK_REPORTS;
+    vars.FEEDBACK_REPORTS = "off";
+    try {
+      let queue = new BindingQueue();
+      using session = await facet.startSession(new RpcStub(queue));
+      let refusal = await rejection(session.watchFeedbackReports(new RpcStub(new Watcher())));
+      expect(getFeedbackReportErrorCode(refusal)).toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+      expect(queue.bound).toEqual([]);
+    } finally {
+      vars.FEEDBACK_REPORTS = before;
+    }
+  }));
+
+  it("is enabled only as it is bound: refused while feedback reports or the connection are off, or " +
+      "for an owner who is no admin, registering nothing", () => withFacet(async (_facet, impl) => {
+    let enable = (userId: string) => impl.ctx.exports.AdminReportHookController(
+        {props: {key: "k", userId}}).enable(new RpcStub(new RpcTarget()) as never, {workspaceId: WORKSPACE});
+    adminConfig = OFF;
+    expect((await rejection(enable(ADMIN))).message).toBe(CONNECTION_OFF);
+    adminConfig = {};
+    expect((await rejection(enable("carol@example.test"))).message).toBe(NOT_ADMIN);
+    let vars = env as unknown as Record<string, unknown>;
+    let before = vars.FEEDBACK_REPORTS;
+    vars.FEEDBACK_REPORTS = "off";
+    try {
+      expect(getFeedbackReportErrorCode(await rejection(enable(ADMIN)))).toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+    } finally {
+      vars.FEEDBACK_REPORTS = before;
+    }
+  }));
+
+  it("delivers an event once it is observed as restricted data, and nothing for an owner who " +
+      "is no admin, a connection turned off, feedback reports turned off or a refused observation", () =>
+      withFacet(async (_facet, impl) => {
+    let deliver = async (userId: string, queue: Queue, watcher: Watcher) => {
+      let controller = impl.ctx.exports.AdminReportHookController({props: {key: "k", userId}});
+      await controller.deliver(new RpcStub(watcher), new RpcStub(queue), EVENT);
+    };
+    let queue = new Queue();
+    let watcher = new Watcher();
+    await deliver(ADMIN, queue, watcher);
+    expect(watcher.events).toEqual([EVENT]);
+    expect(queue.observations).toEqual([expect.objectContaining({
+      title: "Receive a feedback report event", subresources: [GLOBAL_SUBRESOURCE_ID],
+      containsRestrictedData: true,
+    })]);
+
+    let others = new Watcher();
+    await deliver("carol@example.test", new Queue(), others);
+    adminConfig = OFF;
+    await deliver(ADMIN, new Queue(), others);
+    adminConfig = {};
+    let vars = env as unknown as Record<string, unknown>;
+    let before = vars.FEEDBACK_REPORTS;
+    vars.FEEDBACK_REPORTS = "off";
+    try {
+      await deliver(ADMIN, new Queue(), others);
+    } finally {
+      vars.FEEDBACK_REPORTS = before;
+    }
+    let refusing = new Queue();
+    refusing.refuse = true;
+    expect((await rejection(deliver(ADMIN, refusing, others))).message).toBe(REFUSED);
+    // Turned off while the event was observed: asked again before the watcher is called.
+    let turning = new Queue();
+    turning.whileObserving = () => { adminConfig = OFF; };
+    await deliver(ADMIN, turning, others);
+    expect(turning.observations).toHaveLength(1);
+    expect(others.events).toEqual([]);
+  }));
+
+  it("fails a delivery whose authorization has not settled in time, and calls nothing once it " +
+      "does", () => withFacet(async (_facet, impl) => {
+    let authorized = Promise.withResolvers<void>();
+    class Stalling extends Queue {
+      async authorizeObservation(description: ObservationDescription): Promise<void> {
+        this.observations.push(description);
+        await authorized.promise;
+      }
+    }
+    let queue = new Stalling();
+    let watcher = new Watcher();
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+    try {
+      // Made here rather than through its loopback, so that the faked timer is this context's.
+      let controller = new AdminReportHookController(
+          {props: {key: "k", userId: ADMIN}} as never, impl.env);
+      let delivered = rejection(controller.deliver(new RpcStub(watcher), new RpcStub(queue), EVENT));
+      await vi.waitFor(() => expect(queue.observations).toHaveLength(1));
+      vi.advanceTimersByTime(10_000);
+      expect((await delivered).message).toBe("The feedback report event was not delivered in time.");
+    } finally {
+      vi.useRealTimers();
+    }
+    // Settled late: what a missing check would call would arrive within this.
+    authorized.resolve();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(watcher.events).toEqual([]);
   }));
 });
