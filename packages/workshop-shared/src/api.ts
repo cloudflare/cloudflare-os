@@ -4017,7 +4017,8 @@ export interface AdminApi {
 /**
  * This deployment's Admin API as the admin connection serves it to a workspace's agents and
  * gadgets (Overseer.newAdminGatekeeper()): its reads, made as the deployment admin who owns the
- * workspace, and a call that asks for a change, writeWorkspace(), which waits for a person.
+ * workspace, and the calls that ask for a change (writeWorkspace() and the writes to a feedback
+ * report), which wait as actions until they are approved.
  * - A read runs at once and is recorded in this workspace's activity. Opening a view, of a
  *   workspace or of a user's account, and each call on one are also recorded in the deployment's
  *   audit log, as made through the admin connection; a listing, a setting and the audit log itself
@@ -4038,7 +4039,8 @@ export interface AdminApi {
 export interface AdminBinding extends Pick<AdminApi,
     "getSettings" | "listUsers" | "listWorkspaces" | "inspectWorkspace" | "inspectUser" |
     "listAdminAudit" | "getAdminAuditStats" | "listContentAccessRequests" |
-    "getContentAccessRequest"> {
+    "getContentAccessRequest" | "whoami" | "listFeedbackReports" | "getFeedbackReport" |
+    "readFeedbackReportImage"> {
   /**
    * Ask for a write to a workspace, as AdminApi.writeWorkspace() describes it. Nothing is written
    * when this is called: the write waits in this workspace as an action, never approved
@@ -4056,6 +4058,56 @@ export interface AdminBinding extends Pick<AdminApi,
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                  reason: string): Promise<void>;
+
+  /**
+   * Ask to write in a feedback report's thread, as AdminApi.addFeedbackReportEntry() describes it:
+   * a reply the reporter reads ("public") or a note for admins alone ("admins"). Nothing is written
+   * when this is called: the entry waits in this workspace as an action, and is written as the
+   * workspace's owner once a person approves it. A reply reaches someone outside the deployment's
+   * admins and is never approved automatically. A note can be, by a rule, and is applied at once
+   * when asked from a chat in Auto mode, with no rule, but either only while this workspace holds
+   * no restricted data: once anything was read or received through this connection (a report, a
+   * watcher's event), nothing here is approved without a person. The entry then says it came
+   * through the admin connection (FeedbackReportEntry.via "gatekeeper"), which its reporter reads
+   * too, and names this workspace (`agent`) to admins. Resolves once the action is queued, before
+   * it is decided; to follow it, read getFeedbackReport().
+   *
+   * The text must be non-blank and at most 2,000 characters (MAX_FEEDBACK_REPORT_TEXT_LENGTH) once
+   * trimmed: shorten a longer draft before asking. Throws TypeError, asking nothing, for a text
+   * outside that or a visibility that is not one. Approved, the entry can still be refused, and
+   * is then not written: `notFound` (FEEDBACK_REPORT_ERROR_CODES) for a report that is gone, and
+   * `threadFull` once 200 entries of its visibility (MAX_FEEDBACK_REPORT_THREAD_ENTRIES) were
+   * written through admin connections.
+   */
+  addFeedbackReportEntry(reportId: string, text: string, visibility: FeedbackReportEntry["visibility"])
+      : Promise<void>;
+
+  /**
+   * Ask to set a feedback report's status, as AdminApi.setFeedbackReportStatus() describes it,
+   * waiting in this workspace as an action until it is approved as a note is (see
+   * addFeedbackReportEntry()): by a person, by a rule, or at once from a chat in Auto mode. A
+   * closed report takes no reply or image from its reporter. Resolves once the action is queued.
+   * Throws TypeError, asking nothing, for a status that is not one.
+   */
+  setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void>;
+
+  /**
+   * Ask to claim a feedback report for the workspace's owner, as AdminApi.claimFeedbackReport()
+   * describes it, waiting in this workspace as an action until it is approved as a note is (see
+   * addFeedbackReportEntry()).
+   * It takes no report over: approved while another admin holds the report, it changes nothing
+   * and still finishes, so that it holds back no later action; compare getFeedbackReport()'s
+   * assignee with whoami() to learn whether the claim took. Resolves once the action is queued.
+   */
+  claimFeedbackReport(reportId: string): Promise<void>;
+
+  /**
+   * Ask to release a feedback report the workspace's owner holds, as
+   * AdminApi.releaseFeedbackReport() describes it, waiting in this workspace as an action until it
+   * is approved as a note is (see addFeedbackReportEntry()). Approved while another admin holds the
+   * report, it changes nothing, as claimFeedbackReport() says. Resolves once the action is queued.
+   */
+  releaseFeedbackReport(reportId: string): Promise<void>;
 }
 
 /** A workspace as AdminWorkspaceView.describe() presents it. */
