@@ -7702,7 +7702,11 @@ function focusSpot(): FocusSpot | null | false {
   const sheet = curSheet(), order = orderOf(activeSheetId);
   if (!sheet || !order) return null;
   const chart = selectedChartId ? sheet.charts?.find((item) => item.id === selectedChartId) : undefined;
-  if (chart) return chartFocus(activeSheetId, sheet.name, chart);
+  if (chart) {
+    // Drawn as a card asking for a data range, or (a pie without a positive value) blank.
+    const data = chartData(chart);
+    return chartFocus(activeSheetId, sheet.name, chart, !!data && (chart.type !== "pie" || data.series[0].values.some((value) => value != null && value > 0)));
+  }
   const cells = cellPicked ? cellsFocus({ id: activeSheetId, name: sheet.name, order, cell: focusCell, filled: filledCells, rowVisible: sheet.filter ? (r) => rowPassesFilter(r) : undefined }, [selRange(), ...extraRanges]) : null;
   return cells ?? (model.sheetOrder.length > 1 ? { anchor: activeSheetId, label: sheet.name } : null);
 }
@@ -7747,15 +7751,15 @@ function locate(target: FocusTarget): PlacedTarget | null {
   return at;
 }
 // Selects what a located target names, changing sheets without drawing: its chart, its cells (the
-// first range's top-left cell active), or just its sheet.
+// first range's top-left cell active), or just its sheet. Without cells, the selection goes back
+// to A1 even on the sheet on screen, as it does arriving from another.
 function placeTarget(sheetId: string, at: PlacedTarget) {
-  if (sheetId !== activeSheetId) { activeSheetId = sheetId; anchor = { r: 0, c: 0 }; focus = { r: 0, c: 0 }; extraRanges = []; }
+  activeSheetId = sheetId;
   selectedChartId = at.chartId ?? null;
   cellPicked = !!at.areas;
-  if (at.areas) {
-    const [first, ...rest] = at.areas;
-    anchor = { r: first.r2, c: first.c2 }; focus = { r: first.r1, c: first.c1 }; extraRanges = rest;
-  }
+  const [first, ...rest] = at.areas ?? [{ r1: 0, c1: 0, r2: 0, c2: 0 }];
+  anchor = { r: first.r2, c: first.c2 }; focus = { r: first.r1, c: first.c1 }; extraRanges = rest;
+  tabRun = null;
 }
 function showTarget(target: FocusTarget): boolean {
   // Left alone, so nothing is saved, dropped or changed under the user: an edit (a cell or the
@@ -7776,7 +7780,7 @@ function showTarget(target: FocusTarget): boolean {
   markSelectedChart();
   updateSelectionUI();
   if (at.chartId) Array.from(chartLayer.querySelectorAll<HTMLElement>(".chart-card")).find((card) => card.dataset.chartId === at.chartId)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  else if (at.areas) scrollActiveIntoView();
+  else scrollActiveIntoView();
   sendPresence();
   focusReporter.report(true); // even unchanged: the host forgot the last report when it navigated
   return true;

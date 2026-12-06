@@ -229,6 +229,12 @@ describe("chartFocus", () => {
       expect(chartFocus("s1", "Sheet1", chart({ ...axes, type })).context).toBe(`Chart (${type}): A1:B4\nHorizontal axis: Month\nVertical axis: USD`);
     }
   });
+
+  it("says a chart plots nothing, with no axes, when nothing is drawn", () => {
+    const axes = { xAxisTitle: "Month", yAxisTitle: "USD" };
+    expect(chartFocus("s1", "Sheet1", chart({ ...axes, title: "Revenue" }), false).context).toBe("Chart (line): A1:B4\nTitle: Revenue\nNo data plotted");
+    expect(chartFocus("s1", "Sheet1", chart({ ...axes, range: "" }), false).context).toBe("Chart (line): no data range\nNo data plotted");
+  });
 });
 
 describe("holdSelection / placeSelection", () => {

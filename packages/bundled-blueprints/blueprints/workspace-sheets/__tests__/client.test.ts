@@ -1588,7 +1588,7 @@ describe("focus", () => {
 
   it("names a chart by the title just typed into its settings, before the save is answered", async () => {
     const chart = { id: "chart_1", type: "line" as const, range: "A1:B3", title: "Revenue", xAxisTitle: "", yAxisTitle: "", legend: true, firstRowHeaders: true, firstColLabels: true, smooth: false, x: 600, y: 0, width: 520, height: 320 };
-    const h = await loadClient({ ...sheet("s1"), charts: [chart] }, {});
+    const h = await loadClient({ ...sheet("s1"), charts: [chart] }, { A1: cell("k"), B1: cell("v"), A2: cell("a"), B2: cell("1") });
     const reply = deferred<OperationResult>();
     h.gadget.applyOperation.mockImplementation(() => reply.promise);
     try {
@@ -1607,6 +1607,25 @@ describe("focus", () => {
       reply.resolve({ status: "applied", revision: 2, conflicts: [] });
       await settle();
     }
+  });
+
+  it("says a chart plots nothing, and leaves out the axes it doesn't draw, until its range holds something to plot", async () => {
+    const base = { type: "line" as const, title: "Revenue", xAxisTitle: "Month", yAxisTitle: "USD", legend: true, firstRowHeaders: true, firstColLabels: true, smooth: false, x: 600, y: 0, width: 520, height: 320 };
+    const meta: SheetMeta = { ...sheet("s1"), charts: [
+      { ...base, id: "blank", range: "" },
+      { ...base, id: "words", range: "A1:B3" },
+      { ...base, id: "pie", type: "pie", range: "C1:C3" },
+    ] };
+    const h = await loadClient(meta, { A1: cell("k"), B1: cell("v"), A2: cell("a"), B2: cell("text"), A3: cell("b"), C1: cell("share"), C2: cell("0"), C3: cell("-2") });
+    const context = async (id: string) => { expect(await h.host.navigate(`s1#chart:${id}`)).toBe(true); return h.host.last()?.context; };
+    expect(await context("blank")).toBe("Chart (line): no data range\nTitle: Revenue\nNo data plotted");
+    expect(await context("words")).toBe("Chart (line): A1:B3\nTitle: Revenue\nNo data plotted");
+    expect(await context("pie")).toBe("Chart (pie): C1:C3\nTitle: Revenue\nNo data plotted");
+    // A number in its range plots it.
+    expect(await h.host.navigate("s1#chart:words")).toBe(true);
+    h.callbacks.operation(remoteEvent(meta, 2, { upserts: [{ sheetId: "s1", ref: "B2", cell: cell("5", 2) }] }));
+    await settle();
+    expect(h.host.last()?.context).toBe("Chart (line): A1:B3\nTitle: Revenue\nHorizontal axis: Month\nVertical axis: USD");
   });
 
   it("keeps the anchor on its cell through someone else's inserts and moves, with the label where it is now", async () => {
@@ -1657,6 +1676,29 @@ describe("focus", () => {
     expect(await h.host.navigate("s1!r9c0")).toBe(true);
     expect(activeTab()).toBe("s1");
     expect(h.host.last()).toEqual({ anchor: "s1!r9c0", label: "Sheet1 › A10" });
+  });
+
+  it("drops the selection for a link back to the sheet on screen, as for one from another sheet", async () => {
+    const s1 = sheet("s1"), s2 = data();
+    const h = await loadClient(s1, {}, { ...twoSheets(s1, s2), cells: { s1: {}, s2: {} } });
+    expect(await h.host.navigate("s1!B2:D5,r7c0")).toBe(true);
+    expect(nameBox()).toBe("2 ranges");
+    expect(await h.host.navigate("s1")).toBe(true);
+    expect(nameBox()).toBe("A1");
+    expect([...document.querySelectorAll<HTMLElement>("td.cell[aria-selected]")].map((cell) => cell.dataset.ref)).toEqual(["A1"]);
+    expect(h.host.last()).toEqual({ anchor: "s1", label: "Sheet1" });
+    // Scrolled far from A1, the grid goes back to it.
+    Object.assign(gridEl(), { scrollTop: 4000, scrollLeft: 3000 });
+    expect(await h.host.navigate("s1")).toBe(true);
+    expect([gridEl().scrollTop, gridEl().scrollLeft]).toEqual([0, 0]);
+    // A Tab run ends there too: Enter after an edit goes down from A1, not back to the run's start.
+    expect(await h.host.navigate("s1!B1")).toBe(true);
+    press(gridEl(), { key: "Tab", shiftKey: true });
+    expect(nameBox()).toBe("A1");
+    expect(await h.host.navigate("s1!B2")).toBe(true);
+    expect(await h.host.navigate("s1")).toBe(true);
+    typeIntoActiveCell("x");
+    expect(nameBox()).toBe("A2");
   });
 
   it("refuses an anchor that is malformed or leads nowhere, changing nothing", async () => {

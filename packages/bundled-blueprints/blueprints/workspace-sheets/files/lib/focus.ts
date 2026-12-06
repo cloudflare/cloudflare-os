@@ -273,14 +273,17 @@ export function cellsFocus(sheet: FocusSheet, ranges: Area[]): FocusSpot | null 
 }
 
 /**
- * The focus on a chart: its title (or range) after the sheet's name, and what it plots as context.
- * Its anchor is the sheet's when the chart's id, escaped, makes too long a one.
+ * The focus on a chart: its title (or range) after the sheet's name, and what it plots as context,
+ * or that it plots nothing (`plotted` false: no range, or nothing in it to draw). Its anchor is the
+ * sheet's when the chart's id, escaped, makes too long a one.
  */
-export function chartFocus(sheetId: string, sheetName: string, chart: Chart): FocusSpot {
+export function chartFocus(sheetId: string, sheetName: string, chart: Chart, plotted = true): FocusSpot {
   const context = [`Chart (${chart.type}): ${chart.range || "no data range"}`];
   if (chart.title) context.push(`Title: ${chart.title}`);
-  // A pie has no axes, though it keeps the titles it had as another type.
-  if (chart.type !== "pie") {
+  // Nothing plotted, the card asks for a data range: no axes are drawn. A pie has none either,
+  // though it keeps the titles it had as another type.
+  if (!plotted) context.push("No data plotted");
+  else if (chart.type !== "pie") {
     if (chart.xAxisTitle) context.push(`Horizontal axis: ${chart.xAxisTitle}`);
     if (chart.yAxisTitle) context.push(`Vertical axis: ${chart.yAxisTitle}`);
   }
