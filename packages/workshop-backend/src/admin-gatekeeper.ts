@@ -297,6 +297,17 @@ function release(result: unknown): void {
   (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
 }
 
+// A workspace's id as the Admin API gives one (AdminWorkspaceSummary.id): 64 hex digits. Checked
+// before anything is queued, so that a card a person is asked to approve names a workspace the
+// Admin API could reach; the Admin API parses it again when the action is made.
+const WORKSPACE_ID = /^[0-9a-f]{64}$/i;
+
+function requireWorkspaceId(workspaceId: string): void {
+  if (!WORKSPACE_ID.test(workspaceId)) {
+    throw new TypeError("A workspace is named by its id, as listWorkspaces() gives it.");
+  }
+}
+
 /**
  * A session of the admin connection (see openAdminSession()). State lives in real private fields:
  * RPC exposes an RpcTarget's properties.
@@ -390,6 +401,7 @@ class AdminReads extends RpcTarget implements AdminBinding {
   // Checked as the Admin API checks them, so that what a person approves is a write it takes.
   async writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                        reason: string): Promise<void> {
+    requireWorkspaceId(workspaceId);
     reason = validateAdminAccessReason(reason);
     args = adminWriteArgs(action, args);
     if (workspaceId.toLowerCase() === this.#workspaceId.toLowerCase()) {
@@ -400,6 +412,7 @@ class AdminReads extends RpcTarget implements AdminBinding {
   }
 
   async requestContentAccess(workspaceId: string, reason: string): Promise<void> {
+    requireWorkspaceId(workspaceId);
     reason = validateAdminAccessReason(reason);
     await this.#reads.submit(this.#actions, "contentAccessRequest", {workspaceId, reason});
   }

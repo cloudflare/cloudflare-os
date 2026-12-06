@@ -307,6 +307,8 @@ describe("through the facet", () => {
       session.writeWorkspace(workspaceId, "restartWorkspace", {}, REASON),
       session.writeWorkspace(workspaceId.toUpperCase(), "restartWorkspace", {}, REASON),
       session.requestContentAccess(TARGET, "x".repeat(501)),
+      session.writeWorkspace("Roadmap", "restartWorkspace", {}, REASON),
+      session.requestContentAccess(`${TARGET}0`, REASON),
     ]) {
       expect(await rejection(refused)).toBeInstanceOf(TypeError);
     }

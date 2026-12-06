@@ -3465,8 +3465,8 @@ export interface AdminBinding extends Pick<AdminApi,
    * the action is queued, before it is decided; to follow the write, read
    * listAdminAudit({ kind: "write" }).
    *
-   * Throws TypeError, asking nothing, for a reason or arguments AdminApi.writeWorkspace() refuses,
-   * and for this workspace itself: a write to it would end the turn that asked for it. Approved,
+   * Throws TypeError, asking nothing, for a workspace id not in the form listWorkspaces() gives,
+   * a reason or arguments AdminApi.writeWorkspace() refuses, and for this workspace itself: a write to it would end the turn that asked for it. Approved,
    * the write can still be refused as AdminApi.writeWorkspace() refuses one, and is then not made.
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
@@ -3482,7 +3482,8 @@ export interface AdminBinding extends Pick<AdminApi,
    * admin reads. Resolves once the action is queued, before it is decided; to follow the request,
    * read listContentAccessRequests(), where its `agent` names this workspace.
    *
-   * Throws TypeError, asking nothing, for a reason AdminApi.requestContentAccess() refuses.
+   * Throws TypeError, asking nothing, for a workspace id not in the form listWorkspaces() gives
+   * and a reason AdminApi.requestContentAccess() refuses.
    * Approved, the request can still be refused as AdminApi.requestContentAccess() refuses one, and
    * is then not made.
    */

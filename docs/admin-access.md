@@ -887,7 +887,8 @@ request is wrapped, so none is reachable.
 and resolve to nothing: each queues an action on the connection's facet
 (`admin-gatekeeper-actions.ts`, the kit's `defineActions` over an `ActionJournal` in the facet's
 storage) and reads nothing, so it marks nothing restricted. Before anything is queued the session
-checks the arguments as the Admin API would (`adminWriteArgs()`, `validateAdminAccessReason()`),
+checks the workspace id's form and the arguments as the Admin API would (`adminWriteArgs()`,
+`validateAdminAccessReason()`),
 refuses a write to the connection's own workspace, and requires the owner to be an admin and the
 connection on. Neither kind may be approved by a rule (`autoApprovable: false`: write-gatekeeper
 rules 4 and 7); each awaits its decision, so the agent's turn pauses on its card, and is claimed
