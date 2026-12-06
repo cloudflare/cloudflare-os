@@ -8,10 +8,13 @@ import {
   MAX_ISSUE_REPORT_LINK_LENGTH, MAX_ISSUE_REPORT_REPLIES_PER_DAY, MAX_ISSUE_REPORT_TEXT_LENGTH,
   MAX_ISSUE_REPORT_THREAD_ENTRIES, getIssueReportErrorCode,
   type AdminVia, type AiChatAuthorInfo, type IssueReportEntry, type IssueReportErrorCode,
-  type IssueReportGrant, type IssueReportInput, type PublicApi,
+  type IssueReportEvent, type IssueReportGrant, type IssueReportInput, type PublicApi,
 } from "@gadgets/workshop-shared/api";
 import type { AdminAuditDurableObject } from "../src/admin-audit.js";
-import { IssueReportsDurableObject } from "../src/issue-reports.js";
+import {
+  IssueReportsDurableObject, type ReportWatcherCapabilities,
+} from "../src/issue-reports.js";
+import { HookRegistry } from "@gadgets/gatekeeper-kit/hook-registry";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import server from "../src/server.js";
 import type { UserDurableObject } from "../src/user.js";
@@ -134,14 +137,17 @@ describe("the store while ISSUE_REPORTS is off", () => {
         ["release", () => reports.release(GRACE, "cli", report.id)],
         ["setLinks", () => reports.setLinks(report.id, [])],
         ["checkReportWorkspace", () => reports.checkReportWorkspace(ADA.id, report.id, "w1")],
+        ["registerWatcher", () => reports.registerWatcher("w1", { userId: GRACE.id },
+            { delivery: {}, initiator: {} } as unknown as ReportWatcherCapabilities)],
       ];
       for (let [name, call] of calls) {
         expect(await refusal(call), name).toBe(ISSUE_REPORT_ERROR_CODES.off);
       }
       // A refused upload's stream is cancelled, as any refused upload's is.
       await vi.waitFor(() => expect(cancelled).toBe(true));
-      // Ending a grant goes on reaching the copies reports keep.
+      // Ending a grant goes on reaching the copies reports keep, and a watcher can be disabled.
       reports.noteGrant(ADA.id, { ...grant, endedAt: new Date() });
+      reports.unregisterWatcher("w1");
       (reports as unknown as { env: Cloudflare.Env }).env = env;
     });
     expect(await count("reports")).toBe(1);
@@ -2171,5 +2177,189 @@ describe("writes made through the admin connection", () => {
     expect(await refusal(() => run(reports =>
       reports.claim(GRACE, "gatekeeper", report.id, HEDY.id, AGENT)))).toBe("TypeError");
     expect((await run(reports => reports.get(report.id))).assignee).toMatchObject({ id: HEDY.id });
+  });
+});
+
+describe("the watchers of the deployment's issue reports", () => {
+  // The events queued for watcher `key`, oldest first, as the store's kv holds them.
+  let queued = (state: DurableObjectState, key: string) =>
+      [...state.storage.kv.list<{ message: IssueReportEvent }>({ prefix: `msg:${key}:` })]
+          .map(([, row]) => row.message).toSorted((a, b) => a.at.getTime() - b.at.getTime());
+  // Stand-ins for the stubs a watcher is enabled with: nothing here delivers.
+  let capabilities = { delivery: {}, initiator: {} } as unknown as ReportWatcherCapabilities;
+
+  it("queue one event for each report filed and each write to one, ids and labels only",
+      async () => {
+    let clock = fakeClock();
+    let { run } = store();
+    await run(reports => reports.registerWatcher("w1", { userId: GRACE.id }, capabilities));
+    let report = await run(reports => reports.submit(ADA, input({ priority: "high" }), false));
+    let tick = () => clock.advance(1000);
+    await run(async reports => {
+      tick(); reports.addEntry(GRACE, "api", report.id, "Which browser?", "public");
+      tick(); reports.reply(ADA, report.id, "Chrome.");
+      tick(); reports.addEntry(GRACE, "api", report.id, "Quota bug.", "admins");
+      tick(); reports.setStatus(GRACE, "api", report.id, "investigating");
+      tick(); reports.claim(GRACE, "api", report.id);
+      tick(); reports.setLinks(report.id, ["https://example.com/issue/1"]);
+      tick(); reports.setLinks(report.id, ["https://example.com/issue/1"]);
+    });
+
+    let events = await run((_reports, state) => queued(state, "w1"));
+    // Each change but the links names the thread entry it added.
+    let entries = (await run(reports => reports.get(report.id))).entries.map(entry => entry.id);
+    expect(events.flatMap(event => event.kind === "changed" && event.entryId ? [event.entryId] : []))
+        .toStrictEqual(entries);
+    expect(events.map(({ eventId: _id, at: _at, ...event }) =>
+        "entryId" in event ? (({ entryId: _entry, ...rest }) => rest)(event) : event)).toStrictEqual([
+      { kind: "reported", reportId: report.id, priority: "high" },
+      { kind: "changed", reportId: report.id, change: "reply" },
+      { kind: "changed", reportId: report.id, change: "reply" },
+      { kind: "changed", reportId: report.id, change: "note" },
+      { kind: "changed", reportId: report.id, change: "status", status: "investigating" },
+      { kind: "changed", reportId: report.id, change: "assignment" },
+      { kind: "changed", reportId: report.id, change: "links" },
+    ]);
+    expect(new Set(events.map(event => event.eventId)).size).toBe(events.length);
+    // Ids are random, so the reporter is looked for as a whole value.
+    expect(JSON.stringify(events)).not.toMatch(/browser|Chrome|Quota|example\.com|"ada"/i);
+    // Brought forward to the first event, which delivers them all; those after, due no sooner,
+    // leave it where it is.
+    expect(await run((_reports, state) => state.storage.getAlarm())).toBe(events[0]!.at.getTime());
+  });
+
+  it("tell of a grant linked to a report after it was filed", async () => {
+    let { run } = store();
+    await run(reports => reports.registerWatcher("w1", { userId: GRACE.id }, capabilities));
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    await run(reports => reports.noteGrant(ADA.id,
+        { id: "grant-1", scope: "account", expiresAt: new Date(Date.now() + HOUR_MS) }, report.id));
+    // The same grant again, renewed, is no news; another grant within the day is coalesced, and
+    // wakes nothing: the alarm, set aside here, is left so.
+    await run((_reports, state) => state.storage.deleteAlarm());
+    await run(reports => reports.noteGrant(ADA.id,
+        { id: "grant-1", scope: "account", expiresAt: new Date(Date.now() + 2 * HOUR_MS) }, report.id));
+    await run(reports => reports.noteGrant(ADA.id, { id: "grant-1", scope: "account",
+      expiresAt: new Date(Date.now() + 2 * HOUR_MS), endedAt: new Date() }));
+    await run(reports => reports.noteGrant(ADA.id,
+        { id: "grant-2", scope: "account", expiresAt: new Date(Date.now() + HOUR_MS) }, report.id));
+    expect(await run((_reports, state) => state.storage.getAlarm())).toBeNull();
+    let events = await run((_reports, state) => queued(state, "w1"));
+    expect(events.map(event => event.kind === "changed" ? event.change : event.kind))
+        .toStrictEqual(["reported", "grant"]);
+    // Queued under the report's id; delivered under an id of its own.
+    expect(events[1]!.eventId).not.toBe(`grant-${report.id}`);
+    expect(await run((_reports, state) =>
+        state.storage.kv.get(`msg:w1:grant-${report.id}`) !== undefined)).toBe(true);
+  });
+
+  it("finish an event with no firing while its watcher's owner is no deployment admin",
+      async () => {
+    let { run } = store();
+    // GRACE is no deployment admin of the pool's, so the screen finishes the event unfired.
+    await run(reports => reports.registerWatcher("w1", { userId: GRACE.id }, capabilities));
+    await run(reports => reports.submit(ADA, input(), false));
+    let due = () => run((_reports, state) => [...state.storage.kv.list({ prefix: "queue:due:" })]);
+    expect(await due()).toHaveLength(1);
+    await run(reports => reports.alarm());
+    expect(await due()).toStrictEqual([]);
+  });
+
+  it("finish an event with no firing once the deployment takes no issue reports", async () => {
+    let vars = env as unknown as Record<string, unknown>;
+    let before = vars.ISSUE_REPORTS;
+    let { run } = store();
+    // The pool's deployment admin, with the admin connection on (no stored admin config).
+    await run(reports => reports.registerWatcher("w1",
+        { userId: "deployment-admin@example.test" }, capabilities));
+    await run(reports => reports.submit(ADA, input(), false));
+    vars.ISSUE_REPORTS = "off";
+    try {
+      await run(reports => reports.alarm());
+      let rows = await run((_reports, state) =>
+          [...state.storage.kv.list<{ message?: IssueReportEvent }>({ prefix: "msg:w1:" })]
+              .map(([, row]) => row));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.message).toBeUndefined();
+    } finally {
+      vars.ISSUE_REPORTS = before;
+    }
+  });
+
+  it.each(["before", "during"] as const)(
+      "finish an event with no firing once retention has deleted its report, %s the settings lookup",
+      async when => {
+    // The pool's deployment admin, with the admin connection on (no stored admin config).
+    let vars = env as unknown as Record<string, unknown>;
+    let blueprints = vars.BLUEPRINTS;
+    // As the retention sweep leaves it: the report and its thread deleted, its event still queued.
+    let sweep = (state: DurableObjectState, id: string) => {
+      state.storage.sql.exec("DELETE FROM entries WHERE report_seq = (SELECT seq FROM reports WHERE id = ?)", id);
+      state.storage.sql.exec("DELETE FROM reports WHERE id = ?", id);
+    };
+    let duringLookup: (() => void) | undefined;
+    vars.BLUEPRINTS = { get: async () => { duringLookup?.(); duringLookup = undefined; return null; } };
+    try {
+      let { run } = store();
+      await run(reports => reports.registerWatcher("w1",
+          { userId: "deployment-admin@example.test" }, capabilities));
+      let gone = await run(reports => reports.submit(ADA, input(), false));
+      let kept = await run(reports => reports.submit(BEN, input(), false));
+      await run((_reports, state) => {
+        if (when === "before") sweep(state, gone.id);
+        else duringLookup = () => sweep(state, gone.id);
+      });
+      await run(reports => reports.alarm());
+      // The live report's event was fired, and, with nothing here to deliver it, waits to be
+      // tried again; the deleted report's was finished unfired.
+      let rows = await run((_reports, state) =>
+          [...state.storage.kv.list<{ message?: IssueReportEvent; attempts?: number }>({ prefix: "msg:w1:" })]
+              .map(([, row]) => row));
+      expect(rows.flatMap(row => row.message ? [[row.message.reportId, row.attempts]] : []))
+          .toStrictEqual([[kept.id, 1]]);
+      expect(rows.filter(row => row.message === undefined)).toHaveLength(1);
+    } finally {
+      vars.BLUEPRINTS = blueprints;
+    }
+  });
+
+  it("never hold the retention sweep back behind a delivery that has not settled", async () => {
+    let clock = fakeClock();
+    let { run } = store();
+    await run(reports => reports.submit(ADA, input(), false));
+    clock.advance(91 * DAY_MS);
+    let release!: () => void;
+    let held = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(HookRegistry.prototype, "run").mockReturnValue(held);
+    await run(async (reports, state) => {
+      let alarm = reports.alarm();
+      // The due report goes while the delivery is still under way.
+      await vi.waitFor(() => expect(state.storage.sql.exec(
+          "SELECT COUNT(*) AS n FROM reports").one().n).toBe(0));
+      release();
+      await alarm;
+    });
+  });
+
+  it("queue nothing while no watcher is enabled, and nothing more for one disabled", async () => {
+    let { run } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    await run(reports => reports.setStatus(GRACE, "api", report.id, "answered"));
+    expect(await run((_reports, state) => [...state.storage.kv.list({ prefix: "msg:" })]))
+        .toStrictEqual([]);
+
+    await run(reports => reports.registerWatcher("w1", { userId: GRACE.id }, capabilities));
+    await run(reports => reports.registerWatcher("w2", { userId: GRACE.id }, capabilities));
+    await run(reports => reports.setStatus(GRACE, "api", report.id, "closed"));
+    let [one] = await run((_reports, state) => queued(state, "w1"));
+    let [two] = await run((_reports, state) => queued(state, "w2"));
+    // One event, delivered to each watcher under the same id.
+    expect(one.eventId).toBe(two.eventId);
+
+    await run(reports => reports.unregisterWatcher("w1"));
+    await run(reports => reports.setStatus(GRACE, "api", report.id, "new"));
+    expect(await run((_reports, state) => queued(state, "w2"))).toHaveLength(2);
+    expect(await run((_reports, state) =>
+        [...state.storage.kv.list({ prefix: "reg:" })].map(([key]) => key))).toStrictEqual(["reg:w2"]);
   });
 });

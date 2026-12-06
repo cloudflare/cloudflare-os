@@ -94,7 +94,7 @@ export { FetchLoopback };
 export { KernelObserverVerifier } from "./observer-ledger";
 
 // Re-export the built-in admin connection's facet.
-export { AdminGatekeeper } from "./admin-gatekeeper";
+export { AdminGatekeeper, AdminReportHookController } from "./admin-gatekeeper";
 
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
 type Env = Cloudflare.Env & {
