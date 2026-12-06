@@ -742,6 +742,20 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
   }
 
   /**
+   * Throws `notFound` unless report `reportId` names workspace `workspaceId`, whoever filed it.
+   * What an admin's view of that workspace opened for the report is decided by
+   * (AdminWorkspaceInspectOptions.forFeedbackReport). Reads only. Called by the workspace, with
+   * its own id, never on a client's word. Refused `off` while the deployment takes no feedback
+   * reports.
+   */
+  checkReportWorkspace(reportId: string, workspaceId: string): void {
+    this.#requireOn();
+    let [report] = this.ctx.storage.sql.exec(
+      "SELECT 1 FROM reports WHERE id = ? AND workspace_id = ?", reportId, workspaceId).toArray();
+    if (report === undefined) throw notFound();
+  }
+
+  /**
    * Stores what the workspace or account that holds a grant says of it, after it stored the grant
    * or its change. Called by the workspace or the account, never on a client's word.
    *

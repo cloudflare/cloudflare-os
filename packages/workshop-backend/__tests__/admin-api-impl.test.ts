@@ -110,6 +110,23 @@ const AGENT_WORKSPACE = "agent-workspace";
 const named = (calls: Call[]) => calls.map(call => `${call.target}.${call.method}`);
 
 describe("AdminApiImpl.inspectWorkspace", () => {
+  it("refuses a view for a feedback report while FEEDBACK_REPORTS is off, before touching anything",
+      async () => {
+    const { mint, calls } = deployment({ vars: { FEEDBACK_REPORTS: "off" } });
+    const refusal = await rejection(
+        mint().inspectWorkspace(workspaceId(), REASON, { forFeedbackReport: "r-1" }));
+    expect(getFeedbackReportErrorCode(refusal)).toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+    expect(calls).toEqual([]);
+  });
+
+  it("passes a view's report on to the workspace, which decides what it may read", async () => {
+    const view = { describe: async () => "the minted view" };
+    const { mint, callsTo } = deployment({ handlers: { overseer: { openForAdmin: () => view } } });
+    await mint(ADMIN, "api").inspectWorkspace(workspaceId(), REASON, { forFeedbackReport: "r-1" });
+    const [opened] = callsTo("overseer", "openForAdmin");
+    expect((opened!.args[3] as AdminWorkspaceViewTerms).forFeedbackReport).toBe("r-1");
+  });
+
   it("rejects a bad reason or lifetime before touching anything", async () => {
     const { mint, calls } = deployment();
     const api = mint();

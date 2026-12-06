@@ -227,6 +227,9 @@ export type AdminWorkspaceViewTerms = AdminViewTerms & {
   /** What the view was opened for (AdminWorkspaceInspectOptions.access): recorded on every
    * record the view makes, and the most any of its calls returns. */
   access: AdminViewAccess;
+  /** The view reads content, and lists grants, only under its owner's grants
+   * (AdminWorkspaceInspectOptions.forFeedbackReport). */
+  forFeedbackReport?: string;
 };
 
 // --- Validation ---

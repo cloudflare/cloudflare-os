@@ -2424,6 +2424,20 @@ export type AdminWorkspaceInspectOptions = {
    * needs the deployment's level in force to be "content" (refused `contentOff` otherwise) and
    * needs no grant yet: each call checks for one. */
   access?: AdminViewAccess;
+  /**
+   * Open the view for feedback report `forFeedbackReport`: it reads content only under a grant
+   * given from the workspace's side, the workspace's one or its owner's account-wide one, and
+   * never under one the admins approved for themselves (AdminAccessGrant.source "admins"), which
+   * its description does not list either. It opens for any report about this workspace, whoever
+   * filed it: the report need not carry the grant, and a read does not show that its reporter
+   * chose to share content with it. For any other id (a report that names another workspace or
+   * none, or no report) the open is refused as a report that does not exist
+   * (FEEDBACK_REPORT_ERROR_CODES.notFound), with no view and no record, since only the report
+   * store was read, and refused `off` while the deployment does not take feedback reports (see
+   * ServerConfig.feedbackReports). It narrows and never widens: every other check of the open and
+   * of a content call is unchanged.
+   */
+  forFeedbackReport?: string;
 };
 
 /** The workspace calls the audit log records: the open (AdminApi.inspectWorkspace()) and each

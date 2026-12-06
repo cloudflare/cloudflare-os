@@ -134,6 +134,7 @@ describe("the store while FEEDBACK_REPORTS is off", () => {
         ["release", () => reports.release(GRACE, "cli", report.id)],
         ["setLinks", () => reports.setLinks(report.id, [])],
         ["setPriority", () => reports.setPriority(report.id, "high")],
+        ["checkReportWorkspace", () => reports.checkReportWorkspace(ADA.id, report.id, "w1")],
       ];
       for (let [name, call] of calls) {
         expect(await refusal(call), name).toBe(FEEDBACK_REPORT_ERROR_CODES.off);
