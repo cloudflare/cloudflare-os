@@ -88,3 +88,50 @@ it('keeps the draft, and says why, when the report is refused', async () => {
   await vi.waitFor(() => expect(dialog().textContent).toContain('Couldn’t file your report: Too many reports today.'))
   expect(dialog().querySelector('textarea')!.value).toBe('The chart is blank.')
 })
+
+it('gives Send report focus back when the report is refused, as it is disabled while sent', async () => {
+  const refusal = Promise.withResolvers<never>()
+  await render({ onSubmit: () => refusal.promise })
+  await act(async () => type('The chart is blank.'))
+  buttonNamed('Send report')!.focus()
+  await act(async () => buttonNamed('Send report')!.click())
+  expect(buttonNamed('Sending…')!.disabled).toBe(true)
+
+  await act(async () => refusal.reject(new Error('Too many reports today.')))
+
+  await vi.waitFor(() => expect(document.activeElement).toBe(buttonNamed('Send report')))
+})
+
+it('says what the report is about, and nothing where it names no workspace', async () => {
+  const about = () => [...dialog().querySelectorAll('p')].find((p) => p.textContent?.startsWith('About:'))?.textContent
+  await render({ about: 'Plans, its open chat' })
+  expect(about()).toBe('About: Plans, its open chat')
+  await render({ about: undefined })
+  expect(about()).toBeUndefined()
+})
+
+it('links to Issues, and names it as plain text where there is nowhere to go', async () => {
+  const description = () => document.getElementById(dialog().getAttribute('aria-describedby')!)!
+  const onOpenMyIssues = vi.fn<() => void>()
+  await render({ onOpenMyIssues, myIssuesHref: '/issues' })
+  expect(description().textContent).toBe('Tell this deployment’s admins what went wrong. They answer in Issues.')
+  const link = description().querySelector('a')!
+  expect(link.getAttribute('href')).toBe('/issues')
+  await act(async () => link.click())
+  expect(onOpenMyIssues).toHaveBeenCalledOnce()
+
+  await render({ onOpenMyIssues: undefined })
+  expect(description().textContent).toBe('Tell this deployment’s admins what went wrong. They answer in Issues.')
+  expect(description().querySelector('a')).toBeNull()
+})
+
+it('names Issues without a link while the report is sent, so that what went with it is seen', async () => {
+  let filed!: (result: { failures: string[] }) => void
+  await render({ onSubmit: () => new Promise((resolve) => { filed = resolve }), myIssuesHref: '/issues' })
+  const issuesLink = () => dialog().querySelector('a[href="/issues"]')
+  expect(issuesLink()).not.toBeNull()
+  await act(async () => type('The export button does nothing'))
+  await act(async () => buttonNamed('Send report')!.click())
+  expect(issuesLink()).toBeNull()
+  await act(async () => filed({ failures: [] }))
+})

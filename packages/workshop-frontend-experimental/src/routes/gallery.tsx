@@ -43,7 +43,7 @@ import { GadgetPagePreview } from '@/gallery/GadgetPagePreview'
 import { GadgetSettingsPreview } from '@/gallery/GadgetSettingsPreview'
 import { ConnectionsPreview } from '@/gallery/ConnectionsPreview'
 import { HeaderPreview } from '@/gallery/HeaderPreview'
-import { ReportIssuePreview } from '@/gallery/IssueReportsPreview'
+import { MyIssuesPreview, ReportIssuePreview } from '@/gallery/IssueReportsPreview'
 import { LibraryListPreview } from '@/gallery/LibraryListPreview'
 import { LibraryMenuPreview } from '@/gallery/LibraryMenuPreview'
 import { LibraryPagePreview } from '@/gallery/LibraryPagePreview'
@@ -512,7 +512,7 @@ const SidebarPage = () => {
                   connectionsPage={{ current: sidebarPage === 'connections', onOpen: () => setSidebarPage('connections') }}
                   // The user's own menu has the settings, reporting an issue and signing out.
                   settingsPage={{ current: sidebarPage === 'settings', onOpen: () => setSidebarPage('settings') }}
-                  onReportIssue={() => {}}
+                  issuesPage={{ current: sidebarPage === 'issues', onOpen: () => setSidebarPage('issues'), unseen: 2 }}
                   onSignOut={() => {}}
                   collapsed={collapsed}
                   layout={layout}
@@ -764,6 +764,7 @@ const PAGES: GalleryPage[] = [
   { id: 'sign-in', group: 'App', name: 'Sign in', Page: SignInPreview },
   { id: 'onboarding', group: 'App', name: 'Onboarding', Page: OnboardingPreview },
   { id: 'report-issue', group: 'App', name: 'Report issue', Page: ReportIssuePreview },
+  { id: 'my-issues', group: 'App', name: 'Issues', Page: MyIssuesPreview },
   { id: 'whole-pages', group: 'App', name: 'Whole pages', Page: WholePagesPage },
 ]
 

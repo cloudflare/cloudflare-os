@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Camera01Icon, Cancel01Icon, CheckmarkCircle02Icon, ImageAdd01Icon } from '@/components/icons'
 import {
@@ -52,10 +52,12 @@ export type ReportIssueDialogProps = {
    * down), which leaves the draft as it was too.
    */
   onSubmit: (draft: ReportDraft) => Promise<{ failures: string[] } | undefined>
-  /** Goes to Issues, where the report is followed, from the confirmation. */
+  /** Goes to Issues, where the report is followed. Absent on that page. */
   onOpenMyIssues?: () => void
   /** Issues' address, so that it can be opened in another tab. */
   myIssuesHref?: string
+  /** What the report is about, where it names a workspace (see aboutText()). */
+  about?: string
 }
 
 type Phase =
@@ -69,7 +71,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 // Whether what is dragged over the dialog holds files, which it takes as images.
 const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files')
 
-const Header = ({ title, description, busy }: { title: string; description: string; busy: boolean }) => (
+const Header = ({ title, description, busy }: { title: string; description: ReactNode; busy: boolean }) => (
   <header className="flex items-start gap-3 p-6 pb-5">
     <div className="flex min-w-0 flex-1 flex-col gap-1 leading-snug">
       <Dialog.Title className="text-lg font-medium wrap-anywhere text-kumo-default">{title}</Dialog.Title>
@@ -80,7 +82,7 @@ const Header = ({ title, description, busy }: { title: string; description: stri
 )
 
 // What the dialog holds while it is open: whoever opens it mounts it anew for each report.
-const ReportIssueContent = ({ offers, onSubmit, onOpenMyIssues, myIssuesHref, onClose, hiddenForCapture }: Omit<ReportIssueDialogProps, 'open' | 'onOpenChange'> & {
+const ReportIssueContent = ({ offers, onSubmit, onOpenMyIssues, myIssuesHref, about, onClose, hiddenForCapture }: Omit<ReportIssueDialogProps, 'open' | 'onOpenChange'> & {
   onClose: () => void
   /** True while the dialog is out of sight for a capture, which no key press may close. */
   hiddenForCapture: { current: boolean }
@@ -189,6 +191,16 @@ const ReportIssueContent = ({ offers, onSubmit, onOpenMyIssues, myIssuesHref, on
     }
   }
 
+  // Send report is disabled while the report is sent, which leaves focus on nothing: a refused
+  // report hands it back to Send, beside the problem, unless it was taken elsewhere meanwhile.
+  const sendButton = useRef<HTMLButtonElement>(null)
+  const refused = useRef(false)
+  useEffect(() => {
+    if (!refused.current || phase.step !== 'draft') return
+    refused.current = false
+    if (document.activeElement === null || document.activeElement === document.body) sendButton.current?.focus()
+  }, [phase])
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!drafting || trimmed === '' || over || images.adding || capturing) return
@@ -199,6 +211,7 @@ const ReportIssueContent = ({ offers, onSubmit, onOpenMyIssues, myIssuesHref, on
       const sent = await onSubmit({ text: trimmed, priority, images: images.images.map(({ name, blob }) => ({ name, blob })), access })
       setPhase(sent ? { step: 'filed', failures: sent.failures } : { step: 'draft' })
     } catch (error) {
+      refused.current = true
       setPhase({ step: 'draft', problem: `Couldn’t file your report: ${messageOf(error)}` })
     }
   }
@@ -262,8 +275,19 @@ const ReportIssueContent = ({ offers, onSubmit, onOpenMyIssues, myIssuesHref, on
       }}
     >
       <form noValidate onSubmit={submit} className="flex min-h-0 flex-col">
-        <Header title="Report issue" description="Tell this deployment’s admins what went wrong. They answer in Issues." busy={busy} />
+        <Header title="Report issue" busy={busy} description={(
+          <>
+            Tell this deployment’s admins what went wrong. They answer in{' '}
+            {/* Not while it is sent: what goes with the report is said here once it is filed. */}
+            {onOpenMyIssues && !busy
+              ? <LinkButton href={myIssuesHref} onClick={() => { onClose(); onOpenMyIssues() }} className="font-medium text-kumo-default underline underline-offset-2">Issues</LinkButton>
+              : 'Issues'}.
+          </>
+        )} />
         <div className="flex min-h-0 flex-col gap-5 overflow-y-auto px-6 pb-1">
+          {about !== undefined && (
+            <p className="truncate text-sm text-kumo-subtle">About: <span className="text-kumo-default">{about}</span></p>
+          )}
           <div className="flex flex-col gap-1.5">
             <TextField label="What went wrong?" autoFocus rows={4} disabled={busy} value={text} onValueChange={setText} invalid={over} />
             {trimmed.length >= COUNTER_FROM && (
@@ -355,7 +379,7 @@ const ReportIssueContent = ({ offers, onSubmit, onOpenMyIssues, myIssuesHref, on
           <div className="flex justify-end gap-2">
             <Dialog.Close render={(props) => <Button {...props} type="button" disabled={busy}>Cancel</Button>} />
             {/* Held while an image is prepared: the report would be sent without it. */}
-            <Button type="submit" variant="primary" disabled={busy || trimmed === '' || over || images.adding || capturing}>
+            <Button ref={sendButton} type="submit" variant="primary" disabled={busy || trimmed === '' || over || images.adding || capturing}>
               {busy ? 'Sending…' : 'Send report'}
             </Button>
           </div>

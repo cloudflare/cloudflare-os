@@ -39,6 +39,8 @@ describe('classicRoute', () => {
     )
     expect(classicRoute('/connections', '?open=github')).toBe('/gatekeepers')
     expect(classicRoute('/workspaces', '')).toBe('/workspaces')
+    expect(classicRoute('/issues', '?report=r-1')).toBe('/issues?report=r-1')
+    expect(classicRoute('/issues', '')).toBe('/issues')
     expect(classicRoute('/settings', '?section=preferences')).toBe('/profile')
     expect(classicRoute('/settings', '?section=admin-services')).toBe('/admin?tab=gatekeepers')
   })

@@ -103,7 +103,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace 
       kind: removalOf(workspace),
       onSelect: () => removing.ask({ id: workspace.id, title: workspace.title, removal: removalOf(workspace) }),
     },
-    onReportIssue: () => reportIssue({ workspace: { id: workspace.id, owned: removalOf(workspace) === 'delete' } }),
+    onReportIssue: () => reportIssue({ workspace: { id: workspace.id, owned: removalOf(workspace) === 'delete', title: workspaceTitle(workspace) } }),
     onSelect: () => onOpenWorkspace(workspace.id),
   })
 

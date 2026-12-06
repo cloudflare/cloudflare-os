@@ -7,6 +7,7 @@ const PAGES: Record<string, string> = {
   '/library': '/outputs',
   '/library/templates': '/blueprints',
   '/connections': '/gatekeepers',
+  '/issues': '/issues',
   '/signup': '/signup',
 }
 
@@ -44,6 +45,10 @@ export const classicRoute = (pathname: string, search: string): string => {
   const path = pathname.replace(/\/+$/, '') || '/'
   // Read as the router reads it, which takes `?open=12` and `?open=%2212%22` alike.
   const query: Record<string, unknown> = defaultParseSearch(search)
+  // The report open on Issues, which the old page keeps in its address too.
+  if (path === '/issues' && (typeof query.report === 'string' || typeof query.report === 'number') && String(query.report) !== '') {
+    return `/issues?report=${encodeURIComponent(String(query.report))}`
+  }
   if (PAGES[path]) return PAGES[path]
   if (path === '/settings') {
     const tab = typeof query.section === 'string' ? ADMIN_TABS[query.section] : undefined
