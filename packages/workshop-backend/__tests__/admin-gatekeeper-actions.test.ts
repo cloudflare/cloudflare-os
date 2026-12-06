@@ -1,6 +1,6 @@
-// The admin connection's two actions (admin-gatekeeper-actions.ts): the action set over a journal
-// and a recording host, what each card says, that no rule may approve them, and what applying one
-// does and fails as; then the facet, made by a real Overseer as newAdminGatekeeper() makes it,
+// The admin connection's actions (admin-gatekeeper-actions.ts): the action set over a journal and
+// a recording host, what each card says, which a rule may approve, and what applying one does and
+// fails as; then the facet, made by a real Overseer as newAdminGatekeeper() makes it,
 // queuing them through its sessions and applying them on the real AdminApiImpl.
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +10,8 @@ import {
   ActionApplyError, ActionJournal, ActionOutcomeUnknownError, type TaggedAction,
 } from "@gadgets/gatekeeper-kit/actions";
 import {
-  ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ERROR_CODES, createAdminAccessError, createAdminGrantError,
+  ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ERROR_CODES, ISSUE_REPORT_ERROR_CODES,
+  createAdminAccessError, createAdminGrantError, createIssueReportError, getIssueReportErrorCode,
 } from "@gadgets/workshop-shared/api";
 import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
 import {
@@ -118,8 +119,8 @@ function withActions(body: (world: {
       host.calls.push({name, args, state: journal.get(applying)?.state});
       if (host.failWith !== undefined) throw host.failWith;
     };
-    let api = {writeWorkspace: call("writeWorkspace"),
-               requestContentAccess: call("requestContentAccess")} as unknown as ActionAdminApi;
+    let api = Object.fromEntries(ACTION_METHODS.map(name => [name, call(name)])) as unknown as
+        ActionAdminApi;
     let bound = ADMIN_ACTIONS.bind(journal, {
       openAdminApi: async () => {
         if (host.refuseOpen) throw host.refuseOpen;
@@ -144,6 +145,14 @@ function withActions(body: (world: {
 
 const WRITE = {workspaceId: TARGET, action: "stopAgent", args: {chatId: 3}, reason: REASON} as const;
 const REQUEST = {workspaceId: TARGET, reason: REASON};
+const REPORT = "8b1f6c3e-2a4d-4e7b-9c1a-5f0e3d2b7a61";
+const REPLY = "Which browser are you using?";
+
+/** The Admin API's methods the actions call. */
+const ACTION_METHODS = [
+  "writeWorkspace", "requestContentAccess", "addIssueReportEntry", "setIssueReportStatus",
+  "claimIssueReport", "releaseIssueReport",
+] as const;
 
 describe("the action set", () => {
   it("describes a write and a content request, each awaiting its decision, never by a rule",
@@ -175,7 +184,62 @@ describe("the action set", () => {
         ],
       }),
     ]);
-    expect(bound.autoApprovableKinds()).toEqual([]);
+    expect(bound.autoApprovableKinds().map(kind => kind.tag).toSorted()).toEqual(
+        ["issue-report-assignment", "issue-report-note", "issue-report-status"]);
+  }));
+
+  it("describes a report's writes from its id and their text, the reply never by a rule",
+      () => withActions(async ({submit, submitted}) => {
+    await submit("issueReportReply", {reportId: REPORT, text: REPLY});
+    await submit("issueReportNote", {reportId: REPORT, text: "Likely the quota bug."});
+    await submit("issueReportStatus", {reportId: REPORT, status: "answered"});
+    await submit("issueReportAssignment", {reportId: REPORT, assignment: "claim"});
+    await submit("issueReportAssignment", {reportId: REPORT, assignment: "release"});
+
+    expect(submitted.map(({description: {title, autoApprovable, awaitDecision, fields}}) =>
+        ({title, autoApprovable, awaitDecision, fields}))).toEqual([
+      {title: `Reply to issue report ${REPORT}`, autoApprovable: false, awaitDecision: true,
+       fields: [{label: "Report", kind: "inline", value: REPORT},
+                {label: "Text", kind: "text", value: REPLY}]},
+      {title: `Add a note to issue report ${REPORT}`, autoApprovable: true, awaitDecision: true,
+       fields: [{label: "Report", kind: "inline", value: REPORT},
+                {label: "Text", kind: "text", value: "Likely the quota bug."}]},
+      {title: `Set issue report ${REPORT} to answered`, autoApprovable: true, awaitDecision: true,
+       fields: [{label: "Report", kind: "inline", value: REPORT},
+                {label: "Status", kind: "inline", value: "answered"}]},
+      {title: `Claim issue report ${REPORT}`, autoApprovable: true, awaitDecision: true,
+       fields: [{label: "Report", kind: "inline", value: REPORT}]},
+      {title: `Release issue report ${REPORT}`, autoApprovable: true, awaitDecision: true,
+       fields: [{label: "Report", kind: "inline", value: REPORT}]},
+    ]);
+  }));
+
+  it("says on a card that closes a report that its reporter can then add nothing", () =>
+      withActions(async ({submit, submitted}) => {
+    await submit("issueReportStatus", {reportId: REPORT, status: "closed"});
+    await submit("issueReportStatus", {reportId: REPORT, status: "answered"});
+    let [closing, answering] = submitted.map(({description}) => description.description);
+    expect(closing).toContain("A closed report takes no more replies or images from its reporter.");
+    expect(answering).not.toContain("closed report");
+  }));
+
+  it("makes each report write's one call, claimed first", () =>
+      withActions(async ({submit, apply, host}) => {
+    for (let id of [
+      await submit("issueReportReply", {reportId: REPORT, text: REPLY}),
+      await submit("issueReportNote", {reportId: REPORT, text: "A note."}),
+      await submit("issueReportStatus", {reportId: REPORT, status: "closed"}),
+      await submit("issueReportAssignment", {reportId: REPORT, assignment: "claim"}),
+      await submit("issueReportAssignment", {reportId: REPORT, assignment: "release"}),
+    ]) await apply(id);
+
+    expect(host.calls).toEqual([
+      {name: "addIssueReportEntry", args: [REPORT, REPLY, "public"], state: "claimed"},
+      {name: "addIssueReportEntry", args: [REPORT, "A note.", "admins"], state: "claimed"},
+      {name: "setIssueReportStatus", args: [REPORT, "closed"], state: "claimed"},
+      {name: "claimIssueReport", args: [REPORT], state: "claimed"},
+      {name: "releaseIssueReport", args: [REPORT], state: "claimed"},
+    ]);
   }));
 
   it("makes an approved action's one call, claimed first, and never again", () =>
@@ -221,14 +285,17 @@ describe("the action set", () => {
       ADMIN_ACCESS_ERROR_CODES.writesOff, ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,
       ADMIN_ACCESS_ERROR_CODES.contentOff, ADMIN_GRANT_ERROR_CODES.workspaceUnlisted,
       ADMIN_GRANT_ERROR_CODES.requestPending, ADMIN_GRANT_ERROR_CODES.tooManyRequests,
+      ISSUE_REPORT_ERROR_CODES.off, ISSUE_REPORT_ERROR_CODES.notFound,
+      ISSUE_REPORT_ERROR_CODES.threadFull, ISSUE_REPORT_ERROR_CODES.assigned,
     ].toSorted());
   });
 
   it.each([...TERMINAL_REFUSALS])("fails an action for good on the refusal %s", code =>
       withActions(async ({submit, apply, state, host}) => {
     let id = await submit("workspaceWriteRequest", WRITE);
-    host.failWith = code.startsWith("ADMIN_GRANT_")
-        ? createAdminGrantError(code as never) : createAdminAccessError(code as never);
+    host.failWith = code.startsWith("ADMIN_GRANT_") ? createAdminGrantError(code as never)
+        : code.startsWith("ISSUE_REPORT_") ? createIssueReportError(code as never)
+        : createAdminAccessError(code as never);
     let error = await rejection(apply(id));
     expect(error).toBeInstanceOf(ActionApplyError);
     expect(error.message).toBe(`${(host.failWith as Error).message} This action will not run ` +
@@ -286,10 +353,10 @@ async function withFacet(fn: (facet: any, workspaceId: string) => Promise<void>)
   });
 }
 
-/** Spies on the Admin API's two methods the actions call, recording the `via` each was made with. */
+/** Spies on the Admin API's methods the actions call, recording the `via` each was made with. */
 function spyOnAdminApi() {
   let calls: {name: string, via: unknown, args: unknown[]}[] = [];
-  for (let name of ["writeWorkspace", "requestContentAccess"] as const) {
+  for (let name of ACTION_METHODS) {
     vi.spyOn(AdminApiImpl.prototype, name).mockImplementation(async function (
         this: AdminApiImpl, ...args: unknown[]) {
       calls.push({name, via: (this as unknown as {via: unknown}).via, args});
@@ -396,7 +463,7 @@ describe("through the facet", () => {
       {name: "requestContentAccess", via: "gatekeeper", args: [TARGET, REASON]},
     ]);
     expect((await rejection(facet.revertAction(write))).message)
-        .toBe("A write or a content request made through the admin connection can't be undone.");
+        .toBe("An action made through the admin connection can't be undone.");
   }));
 
   it("leaves an approved action pending while the owner is no admin or the connection is off",
@@ -429,5 +496,106 @@ describe("through the facet", () => {
     await facet.rejectAction(id);
     await rejection(facet.applyAction(id));
     expect(calls).toEqual([]);
+  }));
+});
+
+it("finishes a claim another admin's hold makes moot, so that it holds back no later action",
+    () => withActions(async ({submit, apply, state, host}) => {
+  let id = await submit("issueReportAssignment", {reportId: REPORT, assignment: "claim"});
+  host.failWith = createIssueReportError(ISSUE_REPORT_ERROR_CODES.assigned);
+  await apply(id);
+  expect(state(id)).toBeUndefined();
+  expect(host.calls).toHaveLength(1);
+
+  // Any other refusal of it still fails it.
+  let other = await submit("issueReportAssignment", {reportId: REPORT, assignment: "release"});
+  host.failWith = createIssueReportError(ISSUE_REPORT_ERROR_CODES.notFound);
+  expect(await rejection(apply(other))).toBeInstanceOf(ActionApplyError);
+}));
+
+it("tells the approver of a report write whose outcome is unknown to read the report's thread",
+    () => withActions(async ({submit, apply, host}) => {
+  let id = await submit("issueReportReply", {reportId: REPORT, text: REPLY});
+  host.failWith = new Error("The connection was lost.");
+  let error = await rejection(apply(id));
+  expect(error).toBeInstanceOf(ActionOutcomeUnknownError);
+  expect(error.message).toContain("Read the issue report's thread");
+}));
+
+describe("an issue report through the facet", () => {
+  it("queues a report's writes, checked first, reading nothing, and applies them as the owner",
+      () => withFacet(async facet => {
+    let calls = spyOnAdminApi();
+    let queue = new Queue();
+    using session = await facet.startSession(new RpcStub(queue));
+    for (let refused of [
+      session.addIssueReportEntry(REPORT, "   ", "public"),
+      session.addIssueReportEntry(REPORT, "x".repeat(2001), "admins"),
+      session.addIssueReportEntry(REPORT, REPLY, "everyone"),
+      session.setIssueReportStatus(REPORT, "done"),
+      // A report is named by its id as the store mints it.
+      session.setIssueReportStatus("", "answered"),
+      session.claimIssueReport("report-1"),
+      session.releaseIssueReport("x".repeat(10_000)),
+      session.addIssueReportEntry(`${REPORT}/..`, REPLY, "admins"),
+      // Lowercase, as the store looks it up: another spelling would be refused only once approved.
+      session.setIssueReportStatus(REPORT.toUpperCase(), "answered"),
+    ]) {
+      expect(await rejection(refused)).toBeInstanceOf(TypeError);
+    }
+    await session.addIssueReportEntry(REPORT, `  ${REPLY}  `, "public");
+    await session.setIssueReportStatus(REPORT, "answered");
+    await session.claimIssueReport(REPORT);
+    expect(queue.submitted.map(({description}) => description.title)).toEqual([
+      `Reply to issue report ${REPORT}`, `Set issue report ${REPORT} to answered`,
+      `Claim issue report ${REPORT}`,
+    ]);
+    expect(queue.observations).toBe(0);
+    expect(calls).toEqual([]);
+
+    for (let {id} of queue.submitted) await facet.applyAction(id);
+    expect(calls).toEqual([
+      {name: "addIssueReportEntry", via: "gatekeeper", args: [REPORT, REPLY, "public"]},
+      {name: "setIssueReportStatus", via: "gatekeeper", args: [REPORT, "answered"]},
+      {name: "claimIssueReport", via: "gatekeeper", args: [REPORT]},
+    ]);
+  }));
+
+  it("refuses each report write `off` while the deployment takes no issue reports, queuing " +
+      "nothing", () => withFacet(async facet => {
+    // The facet runs with the Worker's own environment.
+    let vars = env as unknown as Record<string, unknown>;
+    let before = vars.ISSUE_REPORTS;
+    vars.ISSUE_REPORTS = "off";
+    try {
+      let calls = spyOnAdminApi();
+      let queue = new Queue();
+      using session = await facet.startSession(new RpcStub(queue));
+      for (let refused of [
+        session.addIssueReportEntry(REPORT, REPLY, "public"),
+        session.addIssueReportEntry(REPORT, REPLY, "admins"),
+        session.setIssueReportStatus(REPORT, "answered"),
+        session.claimIssueReport(REPORT),
+        session.releaseIssueReport(REPORT),
+      ]) {
+        expect(getIssueReportErrorCode(await rejection(refused))).toBe(ISSUE_REPORT_ERROR_CODES.off);
+      }
+      expect(queue.submitted).toEqual([]);
+      expect(calls).toEqual([]);
+    } finally {
+      vars.ISSUE_REPORTS = before;
+    }
+  }));
+
+  it("observes each report read as restricted data before it answers", () =>
+      withFacet(async facet => {
+    let report = {id: REPORT, entries: []};
+    vi.spyOn(AdminApiImpl.prototype, "getIssueReport").mockResolvedValue(report as never);
+    vi.spyOn(AdminApiImpl.prototype, "whoami").mockResolvedValue({id: ADMIN, name: "Ada"});
+    let queue = new Queue();
+    using session = await facet.startSession(new RpcStub(queue));
+    expect(await session.getIssueReport(REPORT)).toEqual(report);
+    expect(await session.whoami()).toEqual({id: ADMIN, name: "Ada"});
+    expect(queue.observations).toBe(2);
   }));
 });

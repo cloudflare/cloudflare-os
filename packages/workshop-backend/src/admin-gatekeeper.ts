@@ -3,9 +3,10 @@
 // added). Its sessions are AdminReads: each wraps one AdminApiImpl acting as the owner, labelled
 // "gatekeeper" in the audit log, and implements the reads of AdminBinding and of the two views,
 // each observed as restricted data under its own description. AdminBinding's write and content
-// request are queued as actions (admin-gatekeeper-actions.ts), made on such an AdminApiImpl only
-// once a person approves them. Nothing else of the Admin API is reachable: the setters, the other
-// writes and the decisions on content requests are never wrapped.
+// request, and its writes to an issue report, are queued as actions (admin-gatekeeper-actions.ts),
+// made on such an AdminApiImpl only once they are approved. Nothing else of the Admin API is
+// reachable: the setters, the other writes and the decisions on content requests are never
+// wrapped.
 //
 // Collaborators are verified as themselves (observerVerifierSource() is "kernel"): the ledger
 // hands verifyObserverAccess() a KernelObserverVerifier for each, and only a deployment admin may
@@ -18,7 +19,8 @@ import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
 import { ActionJournal, type TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
-  ADMIN_ACCESS_ERROR_CODES, createAdminAccessError,
+  ADMIN_ACCESS_ERROR_CODES, ISSUE_REPORT_ERROR_CODES, createAdminAccessError,
+  createIssueReportError,
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
   type AdminChatState, type AdminContentRequest, type AdminContentRequestQuery, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
@@ -31,13 +33,15 @@ import {
   type AiChatMetadata, type BlueprintGadgetSummary, type ChatAttachmentInfo,
   type CollaboratorGrant,
   type AdminWriteAction, type AdminWriteArgs, type CommitInfo, type ObserverBindingNeed,
-  type ShareLinkInfo, type TreeNode, type WorkpieceId,
+  type ShareLinkInfo, type TreeNode, type WorkpieceId, ISSUE_REPORT_STATUSES,
+  type AdminIssueReport, type AdminIssueReportPage, type AdminIssueReportQuery,
+  type IssueReportEntry, type IssueReportStatus, type NamedUser,
 } from "@gadgets/workshop-shared/api";
 import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  adminViewLifetimeMs, adminWorkspaceWritesEnabled, validateAdminAccessReason,
+  adminViewLifetimeMs, adminWorkspaceWritesEnabled, issueReportsEnabled, validateAdminAccessReason,
 } from "./admin-access.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
 import {
@@ -46,6 +50,7 @@ import {
 import { AdminApiImpl, type AdminSettings, requireContentAccessOn } from "./admin-settings.js";
 import { adminWriteArgs } from "./admin-writes.js";
 import { isDeploymentAdmin } from "./auth/config.js";
+import { writtenText } from "./issue-reports.js";
 import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
 import type { KernelObserverVerifier } from "./observer-ledger.js";
 
@@ -69,8 +74,14 @@ async function requireConnectionOn(env: Cloudflare.Env): Promise<void> {
   if (!adminConnectionEnabled(await readAdminConfig(env))) throw new Error(ADMIN_CONNECTION_OFF);
 }
 
-/** The Admin API's reads, which a session wraps: AdminBinding less its two queued calls. */
-export type AdminReadApi = Omit<AdminBinding, "writeWorkspace" | "requestContentAccess">;
+// Refuses `off` while the deployment takes no issue reports.
+function requireIssueReportsOn(env: Cloudflare.Env): void {
+  if (!issueReportsEnabled(env)) throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.off);
+}
+
+/** The Admin API's reads, which a session wraps: AdminBinding less its queued calls. */
+export type AdminReadApi = Omit<AdminBinding, "writeWorkspace" | "requestContentAccess" |
+    "addIssueReportEntry" | "setIssueReportStatus" | "claimIssueReport" | "releaseIssueReport">;
 
 /**
  * The admin connection's facet. Not @validateRpc(), as the other built-in facets are not: only the
@@ -110,9 +121,10 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     return ADMIN_BINDING_TYPES;
   }
 
-  /** None: neither of the connection's actions may be approved by a rule. */
+  /** The kinds a rule may approve: a note, a status and an assignment of an issue report, and
+   * none while the deployment takes no issue reports, which refuses all three before asking. */
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return this.#actions.autoApprovableKinds();
+    return issueReportsEnabled(this.env) ? this.#actions.autoApprovableKinds() : [];
   }
 
   /**
@@ -178,8 +190,7 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
   }
 
   revertAction(_action: number): Promise<void> {
-    throw new Error("A write or a content request made through the admin connection can't be " +
-        "undone.");
+    throw new Error("An action made through the admin connection can't be undone.");
   }
 }
 
@@ -264,8 +275,10 @@ class ObservedReads {
         throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired);
       }
     } catch (error) {
-      // A view, or the stubs an RPC result holds.
-      (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
+      // A stream is cancelled, so that its sender stops; a view, or the stubs an RPC result
+      // holds, is disposed.
+      if (result instanceof ReadableStream) await result.cancel().catch(() => {});
+      else (result as Partial<Disposable> | null | undefined)?.[Symbol.dispose]?.();
       throw error;
     }
     return result;
@@ -278,6 +291,18 @@ class ObservedReads {
   async submit<K extends keyof AdminActions>(actions: BoundAdminActions, kind: K,
                                              payload: AdminActions[K]): Promise<void> {
     await this.#requireAllowed();
+    await actions.submit(this.#queue, kind, payload);
+  }
+
+  /**
+   * Queues a write to an issue report as submit() does, once issue reports are on as well (refused
+   * `off` otherwise), so that no card is made for a write the Admin API would refuse.
+   */
+  async submitReportWrite<K extends Exclude<keyof AdminActions,
+      "workspaceWriteRequest" | "contentAccessRequest">>(actions: BoundAdminActions, kind: K,
+                                                         payload: AdminActions[K]): Promise<void> {
+    await this.#requireAllowed();
+    requireIssueReportsOn(this.#env);
     await actions.submit(this.#queue, kind, payload);
   }
 
@@ -301,6 +326,17 @@ const WORKSPACE_ID = /^[0-9a-f]{64}$/i;
 function requireWorkspaceId(workspaceId: string): void {
   if (!WORKSPACE_ID.test(workspaceId)) {
     throw new TypeError("A workspace is named by its id, as listWorkspaces() gives it.");
+  }
+}
+
+// An issue report's id as the store mints one (crypto.randomUUID()), lowercase, as the store looks
+// it up. Checked before anything is queued, for the same reason, and so that what the journal
+// keeps stays small.
+const REPORT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function requireReportId(reportId: string): void {
+  if (!REPORT_ID.test(reportId)) {
+    throw new TypeError("An issue report is named by its id, as listIssueReports() gives it.");
   }
 }
 
@@ -423,6 +459,62 @@ class AdminReads extends RpcTarget implements AdminBinding {
     // Admin API checks the level again when the request is made.
     await requireContentAccessOn(this.#admin, this.#env);
     await this.#reads.submit(this.#actions, "contentAccessRequest", {workspaceId, reason});
+  }
+
+  whoami(): Promise<NamedUser> {
+    return this.#reads.read({title: "Read who issue reports name",
+        intro: "Read the admin this connection writes to issue reports as."},
+        () => this.#api.whoami());
+  }
+
+  listIssueReports(options?: AdminIssueReportQuery): Promise<AdminIssueReportPage> {
+    return this.#reads.read({title: "List issue reports",
+        intro: "List this deployment's issue reports.", args: {Options: options}},
+        () => this.#api.listIssueReports(options));
+  }
+
+  getIssueReport(reportId: string)
+      : Promise<AdminIssueReport & {entries: IssueReportEntry[]}> {
+    return this.#reads.read({title: "Read an issue report",
+        intro: "Read an issue report with its whole thread, admins-only entries included.",
+        args: {Report: reportId}}, () => this.#api.getIssueReport(reportId));
+  }
+
+  readIssueReportImage(reportId: string, imageId: string): Promise<ReadableStream<Uint8Array>> {
+    return this.#reads.read({title: "Read an issue report's image",
+        intro: "Read the bytes of an image of an issue report.",
+        args: {Report: reportId, Image: imageId}},
+        () => this.#api.readIssueReportImage(reportId, imageId));
+  }
+
+  // Each checked as the Admin API checks it, so that what is approved is a write it takes.
+  async addIssueReportEntry(reportId: string, text: string,
+                            visibility: IssueReportEntry["visibility"]): Promise<void> {
+    requireReportId(reportId);
+    text = writtenText(text);
+    if (visibility !== "public" && visibility !== "admins") {
+      throw new TypeError("Invalid visibility.");
+    }
+    await this.#reads.submitReportWrite(this.#actions,
+        visibility === "public" ? "issueReportReply" : "issueReportNote", {reportId, text});
+  }
+
+  async setIssueReportStatus(reportId: string, status: IssueReportStatus): Promise<void> {
+    requireReportId(reportId);
+    if (!ISSUE_REPORT_STATUSES.includes(status)) throw new TypeError("Invalid status.");
+    await this.#reads.submitReportWrite(this.#actions, "issueReportStatus", {reportId, status});
+  }
+
+  async claimIssueReport(reportId: string): Promise<void> {
+    requireReportId(reportId);
+    await this.#reads.submitReportWrite(this.#actions, "issueReportAssignment",
+        {reportId, assignment: "claim"});
+  }
+
+  async releaseIssueReport(reportId: string): Promise<void> {
+    requireReportId(reportId);
+    await this.#reads.submitReportWrite(this.#actions, "issueReportAssignment",
+        {reportId, assignment: "release"});
   }
 
   [Symbol.dispose](): void {

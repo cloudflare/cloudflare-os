@@ -131,7 +131,9 @@ function startOfUtcDay(): number {
 
 // `text` trimmed; throws unless it is non-blank and at most MAX_ISSUE_REPORT_TEXT_LENGTH UTF-16
 // code units once trimmed.
-function writtenText(text: string): string {
+/** `text` trimmed, as a report, a reply or an entry keeps it; throws (TypeError) unless it is
+ * non-blank and at most MAX_ISSUE_REPORT_TEXT_LENGTH UTF-16 code units once trimmed. */
+export function writtenText(text: string): string {
   let trimmed = typeof text === "string" ? text.trim() : "";
   if (trimmed === "" || trimmed.length > MAX_ISSUE_REPORT_TEXT_LENGTH) {
     throw new TypeError(
