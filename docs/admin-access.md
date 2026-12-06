@@ -896,12 +896,14 @@ the connection (`AdminCaller` `{via: "gatekeeper", workspaceId}`), once the owne
 and the connection still on, else the action stays pending, and makes the one call. A refusal the
 Admin API makes before it writes or files anything (`TERMINAL_REFUSALS`) fails the action for
 good; a demoted owner leaves it pending; anything else is an outcome nobody knows, never run again.
-The write's record, and the request's and its denial's and approval's, carry `via: "gatekeeper"`,
-the agent's workspace (`agent`) and the agent's reason, which the person who approved the card
-read. An approved request then waits, as any other, for a second admin, who may be neither its
-requester nor a member (owner or collaborator) of the agent's workspace as it was when the
-request was filed (`Overseer.adminRequestInsiders()`, kept on the stored request and never
-returned).
+The write's record and the request's carry `via: "gatekeeper"`, the agent's workspace (`agent`)
+and the agent's reason, which the person who approved the card read. The request's denial and
+approval are a person's, made in the Audit tab or through the API: their records carry that
+admin's own `via` (`"api"` or `"cli"`) and keep the request's `agent` and reason. An approved
+request then waits, as any other, for a second admin, who may be neither its requester nor a
+member of the agent's workspace as it was when the request was filed: its owner or a current
+collaborator, one with a live path from the owner (`Overseer.adminRequestInsiders()`, kept on the
+stored request and never returned).
 
 **Who sees what it read.** Its reads set the restricted-data latch and report one subresource,
 `global`, so the workspace's actions wait for a person and its web fetches are restricted. A
