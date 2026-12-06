@@ -1615,17 +1615,40 @@ describe("focus", () => {
       { ...base, id: "blank", range: "" },
       { ...base, id: "words", range: "A1:B3" },
       { ...base, id: "pie", type: "pie", range: "C1:C3" },
+      // A pie draws its first column of numbers (C) only, a positive one beside it (D) or not.
+      { ...base, id: "wide", type: "pie", range: "A1:D3" },
     ] };
-    const h = await loadClient(meta, { A1: cell("k"), B1: cell("v"), A2: cell("a"), B2: cell("text"), A3: cell("b"), C1: cell("share"), C2: cell("0"), C3: cell("-2") });
+    const h = await loadClient(meta, { A1: cell("k"), B1: cell("v"), A2: cell("a"), B2: cell("text"), A3: cell("b"), C1: cell("share"), C2: cell("0"), C3: cell("-2"), D1: cell("more"), D2: cell("4") });
     const context = async (id: string) => { expect(await h.host.navigate(`s1#chart:${id}`)).toBe(true); return h.host.last()?.context; };
     expect(await context("blank")).toBe("Chart (line): no data range\nTitle: Revenue\nNo data plotted");
     expect(await context("words")).toBe("Chart (line): A1:B3\nTitle: Revenue\nNo data plotted");
     expect(await context("pie")).toBe("Chart (pie): C1:C3\nTitle: Revenue\nNo data plotted");
-    // A number in its range plots it.
+    expect(await context("wide")).toBe("Chart (pie): A1:D3\nTitle: Revenue\nNo data plotted");
+    // A number in its range plots it (the charts themselves unchanged).
     expect(await h.host.navigate("s1#chart:words")).toBe(true);
-    h.callbacks.operation(remoteEvent(meta, 2, { upserts: [{ sheetId: "s1", ref: "B2", cell: cell("5", 2) }] }));
+    h.callbacks.operation(remoteEvent(meta, 2, { structure: undefined, upserts: [{ sheetId: "s1", ref: "B2", cell: cell("5", 2) }] }));
     await settle();
     expect(h.host.last()?.context).toBe("Chart (line): A1:B3\nTitle: Revenue\nHorizontal axis: Month\nVertical axis: USD");
+    expect(await context("wide")).toBe("Chart (pie): A1:D3\nTitle: Revenue");
+  });
+
+  it("keeps a chart picked as its type changes in its settings, reporting the new type", async () => {
+    const chart = { id: "chart_1", type: "line" as const, range: "A1:B3", title: "Revenue", xAxisTitle: "Month", yAxisTitle: "USD", legend: true, firstRowHeaders: true, firstColLabels: true, smooth: false, x: 600, y: 0, width: 520, height: 320 };
+    const h = await loadClient({ ...sheet("s1"), charts: [chart] }, { A1: cell("k"), B1: cell("v"), A2: cell("a"), B2: cell("0"), A3: cell("b"), B3: cell("-1") });
+    try {
+      document.querySelector<HTMLElement>(".chart-card-menu")!.click();
+      await settle();
+      expect(h.host.last()?.context).toBe("Chart (line): A1:B3\nTitle: Revenue\nHorizontal axis: Month\nVertical axis: USD");
+      const type = document.querySelector<HTMLSelectElement>('select[aria-label="Chart type"]')!;
+      type.value = "pie";
+      type.dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+      expect(document.querySelector('.chart-card.selected[data-chart-id="chart_1"]')).not.toBeNull();
+      // No positive value: the pie is blank.
+      expect(h.host.last()).toEqual({ anchor: "s1#chart:chart_1", label: "Sheet1 › Chart: “Revenue”", context: "Chart (pie): A1:B3\nTitle: Revenue\nNo data plotted" });
+    } finally {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    }
   });
 
   it("keeps the anchor on its cell through someone else's inserts and moves, with the label where it is now", async () => {

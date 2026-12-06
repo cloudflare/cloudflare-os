@@ -848,6 +848,7 @@ function rebuildEngine(changes?: CellChange[]) {
     && engine.invalidate(edited.length ? changes.concat(edited) : changes);
   if (!incremental) { engine = makeEngine(model); engine.namesKey = names; }
   findModelChanged();
+  chartsPlotted.clear();
   focusReporter.schedule(); // what a cell in focus shows may have changed
 }
 // Sheet names (and which sheets exist) decide what a reference means; when they change, every
@@ -3007,7 +3008,7 @@ function createChart(type: ChartType = "line") {
 function updateChart<K extends keyof Chart>(chartId: string, key: K, value: Chart[K]) {
   const chart = sheetCharts().find((item) => item.id === chartId); if (!chart) return;
   if (chart[key] === value) return;
-  chart[key] = value; queueStructure(); renderCharts();
+  chart[key] = value; chartsPlotted.delete(chart); queueStructure(); renderCharts();
   if (selectedChartId === chartId) focusReporter.schedule(); // its focus names it by what was just edited
 }
 function chartTextField(label: string, key: "range" | "title" | "xAxisTitle" | "yAxisTitle", chart: Chart, placeholder = ""): HTMLLabelElement {
@@ -3046,7 +3047,6 @@ function openChartMenu(chartId: string) {
   const chart = sheetCharts().find((item) => item.id === chartId); if (!chart) return;
   const card = chartLayer.querySelector<HTMLElement>(`.chart-card[data-chart-id="${CSS.escape(chartId)}"]`);
   if (!card) return;
-  selectChart(chart);
   const copy = el("button", { type: "button" }, "Copy SVG");
   copy.addEventListener("click", () => copyChartImage(chart));
   attachTip(copy, "Copies a picture of the chart for Slides, PowerPoint or Keynote");
@@ -3075,6 +3075,8 @@ function openChartMenu(chartId: string) {
     onClose: () => { if (selectedChartId === chartId) deselectChart(); },
   });
   openPop!.chartId = chartId; // showPop has just opened it
+  // Selected once the pop it replaces (this chart's own, rebuilt) has closed and let it go.
+  selectChart(chart);
 }
 function chartCellLabel(row: number, column: number, sheetId: string = activeSheetId): string {
   const cell = model.cells[sheetId]?.[rcToRef(row, column)];
@@ -3085,11 +3087,9 @@ function chartCellLabel(row: number, column: number, sheetId: string = activeShe
 interface ChartData { labels: string[]; series: { name: string; values: (number | null)[] }[] }
 // A chart's labels and series, from its sheet (the active one unless given; print draws all).
 function chartData(chart: Chart, sheetId: string = activeSheetId): ChartData | null {
-  const range = parseChartRange(chart.range, model.sheets[sheetId]);
-  if (!range || !rangeHasData(range, model.cells[sheetId] || {})) return null;
-  const dataRow = range.r1 + (chart.firstRowHeaders && range.r2 > range.r1 ? 1 : 0);
-  let seriesColumn = range.c1 + (chart.firstColLabels && range.c2 > range.c1 ? 1 : 0);
-  if (seriesColumn > range.c2 || dataRow > range.r2) return null;
+  const span = chartSpan(chart, sheetId);
+  if (!span) return null;
+  const { range, dataRow, seriesColumn } = span;
   const labels: string[] = [];
   for (let row = dataRow; row <= range.r2; row++) labels.push(chart.firstColLabels ? chartCellLabel(row, range.c1, sheetId) : String(row - dataRow + 1));
   const series: ChartData["series"] = [];
@@ -3104,6 +3104,40 @@ function chartData(chart: Chart, sheetId: string = activeSheetId): ChartData | n
     });
   }
   return series.length ? { labels, series } : null;
+}
+/** Where a chart's numbers are: the rows below its headers, the columns right of its labels; null when its range holds nothing. */
+function chartSpan(chart: Chart, sheetId: string): { range: Area; dataRow: number; seriesColumn: number } | null {
+  const range = parseChartRange(chart.range, model.sheets[sheetId]);
+  if (!range || !rangeHasData(range, model.cells[sheetId] || {})) return null;
+  const dataRow = range.r1 + (chart.firstRowHeaders && range.r2 > range.r1 ? 1 : 0);
+  const seriesColumn = range.c1 + (chart.firstColLabels && range.c2 > range.c1 ? 1 : 0);
+  return seriesColumn > range.c2 || dataRow > range.r2 ? null : { range, dataRow, seriesColumn };
+}
+// Whether a chart on the sheet on screen draws anything, by chart: forgotten when cells change
+// (rebuildEngine) or its settings do (updateChart). A new structure brings new chart objects.
+const chartsPlotted = new Map<Chart, boolean>();
+/**
+ * Whether a chart draws anything rather than asking for a data range: a number in it, or for a
+ * pie (which draws its first series) a positive one in its first column of numbers. Stops at the
+ * first that settles it, building no series.
+ */
+function chartPlots(chart: Chart): boolean {
+  const known = chartsPlotted.get(chart);
+  if (known !== undefined) return known;
+  const span = chartSpan(chart, activeSheetId);
+  let plotted = false;
+  if (span) for (let column = span.seriesColumn; column <= span.range.c2 && !plotted; column++) {
+    let numbers = false;
+    for (let row = span.dataRow; row <= span.range.r2 && !plotted; row++) {
+      const value = engine.computeRef(activeSheetId, rcToRef(row, column));
+      if (typeof value !== "number" || !Number.isFinite(value)) continue;
+      numbers = true;
+      plotted = chart.type !== "pie" || value > 0;
+    }
+    if (numbers && chart.type === "pie") break;
+  }
+  chartsPlotted.set(chart, plotted);
+  return plotted;
 }
 function svgNode<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}, text: string | null = null): SVGElementTagNameMap[K] {
   const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -7702,11 +7736,7 @@ function focusSpot(): FocusSpot | null | false {
   const sheet = curSheet(), order = orderOf(activeSheetId);
   if (!sheet || !order) return null;
   const chart = selectedChartId ? sheet.charts?.find((item) => item.id === selectedChartId) : undefined;
-  if (chart) {
-    // Drawn as a card asking for a data range, or (a pie without a positive value) blank.
-    const data = chartData(chart);
-    return chartFocus(activeSheetId, sheet.name, chart, !!data && (chart.type !== "pie" || data.series[0].values.some((value) => value != null && value > 0)));
-  }
+  if (chart) return chartFocus(activeSheetId, sheet.name, chart, chartPlots(chart));
   const cells = cellPicked ? cellsFocus({ id: activeSheetId, name: sheet.name, order, cell: focusCell, filled: filledCells, rowVisible: sheet.filter ? (r) => rowPassesFilter(r) : undefined }, [selRange(), ...extraRanges]) : null;
   return cells ?? (model.sheetOrder.length > 1 ? { anchor: activeSheetId, label: sheet.name } : null);
 }

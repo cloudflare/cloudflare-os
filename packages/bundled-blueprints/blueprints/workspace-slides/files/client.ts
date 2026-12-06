@@ -6518,6 +6518,21 @@ async function goTo(anchor: string): Promise<boolean> {
   await ensureConnected();
   return navLanded;
 }
+// What a link to a block brings on screen: its box, with an arrow's label (drawn beside the line,
+// so beyond its ends' box) as the browser laid it out, in slide units (the arrow's viewBox) --
+// only as much of it as the slide shows, since the slide clips the rest.
+function revealBox(b: Block): { x: number; y: number; w: number; h: number } {
+  const node = blockNode(b.id);
+  const r = slideBox(b, node);
+  // (jsdom lays nothing out: it has no getBBox.)
+  const l = r.full ? node?.querySelector<SVGTextElement>("text")?.getBBox?.() : undefined;
+  if (!l) return r;
+  const lx1 = Math.max(0, l.x), ly1 = Math.max(0, l.y);
+  const lx2 = Math.min(1200, l.x + l.width), ly2 = Math.min(675, l.y + l.height);
+  if (lx2 <= lx1 || ly2 <= ly1) return r;
+  const x = Math.min(r.x, lx1), y = Math.min(r.y, ly1);
+  return { x, y, w: Math.max(r.x + r.w, lx2) - x, h: Math.max(r.y + r.h, ly2) - y };
+}
 // Shows the target's slide with those of its blocks still there selected
 // (editing) or picked (viewing), and reports it -- even when unchanged: the
 // host has dropped its last report. False when the slide is gone, or while
@@ -6544,7 +6559,7 @@ function reveal({ slideId, blockIds }: SlideTarget): boolean {
   // Zoomed in, the stage pans just enough to show the blocks the link names.
   const vp = stageViewport();
   if (zoomView && !presenting && vp && ids.length) {
-    const boxes = slide.blocks.filter((b) => ids.includes(b.id)).map((b) => slideBox(b));
+    const boxes = slide.blocks.filter((b) => ids.includes(b.id)).map(revealBox);
     const x = Math.min(...boxes.map((r) => r.x)), y = Math.min(...boxes.map((r) => r.y));
     const box = { x, y, w: Math.max(...boxes.map((r) => r.x + r.w)) - x, h: Math.max(...boxes.map((r) => r.y + r.h)) - y };
     setZoom(panTo(zoomView, box, fitScale, vp));

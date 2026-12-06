@@ -98,8 +98,8 @@ const button = (label: string) => {
 const onStage = (id: string) => document.querySelector<HTMLElement>(`.stage-wrap [data-block-id="${id}"]`)!;
 // The stage's zoom, as its transform shows it: the slide's scale and its centre's offset.
 function stageView() {
-  const m = /calc\(-50% \+ (-?[\d.]+)px\), calc\(-50% \+ (-?[\d.]+)px\)\) scale\(([\d.]+)\)/.exec(document.getElementById("stage")!.style.transform)!;
-  return { panX: Number(m[1]), panY: Number(m[2]), scale: Number(m[3]) };
+  const m = /calc\(-50% ([+-]) ([\d.]+)px\), calc\(-50% ([+-]) ([\d.]+)px\)\) scale\(([\d.]+)\)/.exec(document.getElementById("stage")!.style.transform)!;
+  return { panX: Number(m[1] + m[2]), panY: Number(m[3] + m[4]), scale: Number(m[5]) };
 }
 async function select(id: string, keys: MouseEventInit = {}) {
   onStage(id).dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, ...keys }));
@@ -949,6 +949,63 @@ describe("focus", () => {
       expect(focused).toEqual(s2Alone);
       expect([...document.querySelectorAll<HTMLElement>("#stage [data-block-id]")].filter((n) => n.style.outline.includes("solid"))).toEqual([]);
       await broadcast({ s1, s2 }, ["s1", "s2"]);
+    });
+
+    // A label sits above its arrow's line: a link from below the arrow brings the label on screen too.
+    it("pans a zoomed-in stage to bring a linked arrow's label on screen, not just its line", async () => {
+      await broadcast({ s2: withProps(s2, "a1", { y1: 400, y2: 400 }) });
+      await navigate("s2");
+      const wrap = document.querySelector<HTMLElement>(".stage-wrap")!;
+      Object.defineProperties(wrap, { clientWidth: { value: 1000, configurable: true }, clientHeight: { value: 200, configurable: true } });
+      button("Show the whole slide").click();
+      for (let i = 0; i < 4; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "=", ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }));
+      expect(stageView().scale).toBe(1);
+      wrap.dispatchEvent(new WheelEvent("wheel", { deltaY: 1000, bubbles: true, cancelable: true }));
+      // Where slide y lands, from the stage's centre.
+      const screenY = (y: number) => { const v = stageView(); return (y - 337.5) * v.scale + v.panY; };
+      expect(screenY(400)).toBeLessThan(-100);
+      // The label "next", as the browser lays it out (jsdom lays nothing out).
+      Object.assign(SVGElement.prototype, { getBBox: () => ({ x: 285, y: 380, width: 30, height: 15 }) });
+      try {
+        expect(await navigate("s2#a1")).toBe(true);
+      } finally {
+        Reflect.deleteProperty(SVGElement.prototype, "getBBox");
+      }
+      expect(screenY(380)).toBeGreaterThanOrEqual(-100 + 24);
+      expect(screenY(400)).toBeLessThanOrEqual(100 - 24);
+      button("Show the whole slide").click();
+      for (const size of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(wrap, size);
+      await broadcast({ s2 });
+    });
+
+    // The slide clips a label running off it: what it hides never pulls the stage off another block.
+    it("brings on screen only as much of an arrow's label as the slide shows", async () => {
+      const shapeRight = { ...s2, blocks: s2.blocks.map((b) => b.id === "sh1" ? { ...b, x: 840 } : b) };
+      await broadcast({ s2: withProps(shapeRight, "a1", { x1: 20, y1: 100, x2: 120, y2: 100 }) });
+      await navigate("s2");
+      const wrap = document.querySelector<HTMLElement>(".stage-wrap")!;
+      Object.defineProperties(wrap, { clientWidth: { value: 1000, configurable: true }, clientHeight: { value: 600, configurable: true } });
+      button("Show the whole slide").click();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "=", ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }));
+      expect(stageView().scale).toBe(1);
+      // Where slide x lands, from the stage's centre.
+      const screenX = (x: number) => { const v = stageView(); return (x - 600) * v.scale + v.panX; };
+      // Running off the slide's left edge, then wholly off it.
+      for (const label of [{ x: -80, y: 100, width: 210, height: 15 }, { x: -200, y: 100, width: 50, height: 15 }]) {
+        wrap.dispatchEvent(new WheelEvent("wheel", { deltaX: -1000, bubbles: true, cancelable: true }));
+        Object.assign(SVGElement.prototype, { getBBox: () => label });
+        try {
+          expect(await navigate("s2#a1,sh1")).toBe(true);
+        } finally {
+          Reflect.deleteProperty(SVGElement.prototype, "getBBox");
+        }
+        // The arrow and the shape (x 840–940), inside the stage's 24px margin.
+        expect(screenX(20)).toBeGreaterThanOrEqual(-500 + 24);
+        expect(screenX(940)).toBeLessThanOrEqual(500 - 24);
+      }
+      button("Show the whole slide").click();
+      for (const size of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(wrap, size);
+      await broadcast({ s2 });
     });
 
     // Last among the editing tests: it leaves the editor fitted to a stage of its own size.
