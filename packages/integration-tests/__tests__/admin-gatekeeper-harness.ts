@@ -390,6 +390,10 @@ export async function collaboratorIds(ws: RpcStub<Overseer>): Promise<string[]> 
 /** The tag of each of the admin connection's action kinds. */
 export const TAGS = {
   workspaceWriteRequest: "workspace-write-request",
+  feedbackReportReply: "feedback-report-reply",
+  feedbackReportNote: "feedback-report-note",
+  feedbackReportStatus: "feedback-report-status",
+  feedbackReportAssignment: "feedback-report-assignment",
 } as const;
 
 /** An action of the workspace's log. */
