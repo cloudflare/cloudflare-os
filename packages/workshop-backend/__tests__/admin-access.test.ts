@@ -283,6 +283,7 @@ describe("withholding content", () => {
         title: "Send", description: "body", fields,
         location: { anchor: "docs:folder/file", label: "Plan" },
       },
+      applyError: { message: "provider said: secret", retryable: false },
     } as unknown as ActionLogEntry;
     let observation = {
       id: 2, resourceTitle: "r", createdAt: new Date(0), state: "approved", type: "observation",
@@ -303,6 +304,8 @@ describe("withholding content", () => {
       expect(withheld.description).not.toHaveProperty("location");
       expect(entry).toEqual(before);
     }
+    expect(withholdActionContent(action))
+        .toMatchObject({ applyError: { message: "", retryable: false } });
 
     let hook = {
       id: 1, gatekeeperId: 2, gadgetId: 3, enabled: true,

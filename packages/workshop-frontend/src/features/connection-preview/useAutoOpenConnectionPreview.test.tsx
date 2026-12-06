@@ -15,6 +15,8 @@ const PLAIN = 8
 const BUSY = 9
 // Answers only once the test lets it.
 const SLOW = 10
+// The chat the editor has open.
+const CHAT = 4
 const onDoc = { gatekeeperId: DOC, resourceTitle: 'Notes', resourceUrl: 'https://docs.example/notes' }
 const read = (id: number, over = {}) => entry(id, { type: 'observation', state: 'approved', ...over })
 
@@ -45,7 +47,7 @@ const mount = async () => {
   let dismiss: (preview: Pick<ConnectionPreview, 'gatekeeperId' | 'item'>) => void = () => {}
   const Probe = ({ workspace }: { workspace: string }) => {
     dismiss = useAutoOpenConnectionPreview(
-      overseer, workspace, preview => opened.push(preview), offersPreview, id => discarded.push(id))
+      overseer, workspace, preview => opened.push(preview), offersPreview, id => discarded.push(id), CHAT)
     return null
   }
   const enter = (workspace: string) => view.render(<Probe workspace={workspace} />)
@@ -70,6 +72,18 @@ it('opens a connection at its first read and at each change queued after', async
   await server.emit(entry(3, { ...onDoc, state: 'approved' }))
   expect(opened).toHaveLength(2)
   expect(described).toEqual([DOC])
+})
+
+it('opens for the open chat\'s work and work outside any chat, not another chat\'s', async () => {
+  const { server, opened } = await mount()
+
+  // Its preview would draw that chat's changes, which are not the ones waiting here.
+  await server.emit(entry(1, { ...onDoc, chatId: CHAT + 1 }))
+  expect(opened).toEqual([])
+
+  await server.emit(entry(2, { ...onDoc, chatId: CHAT }))
+  await server.emit(entry(3, onDoc))
+  expect(opened).toHaveLength(2)
 })
 
 it('takes no read by the preview itself for work on its connection', async () => {

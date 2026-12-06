@@ -10,6 +10,7 @@ const run = (id: number, spawnerId: number, spawnerName: string, title: string, 
   title,
   started: minutesAgo(minutes + 2),
   lastActive: minutesAgo(minutes),
+  mode: 'review',
   spawnerId,
   spawnerName,
   notificationsRequireParticipation: true,
@@ -51,7 +52,7 @@ export const EXAMPLE_AGENT_CHATS: AiChatMetadata[] = [
   run(301, 43, 'Ticket summarizer', 'Summarize PLAT-2291', 1, { activeAgent: { type: 'agent', id: 'haiku', name: 'Claude Haiku 4.5' } }),
   run(302, 43, 'Ticket summarizer', 'Summarize PLAT-2290', 12),
   // Someone's own chat, which is not an agent's run.
-  { id: 1, title: 'Plan the support rota', started: minutesAgo(400), lastActive: minutesAgo(30) },
+  { id: 1, title: 'Plan the support rota', started: minutesAgo(400), lastActive: minutesAgo(30), mode: 'review' },
 ]
 
 /** What else says how they stand: an action of run 103's waiting. */

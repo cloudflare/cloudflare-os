@@ -364,13 +364,17 @@ export function withholdCommitContent(commit: CommitInfo): CommitInfo {
 }
 
 /** A copy of `entry` as an AdminWorkspaceView lists it: `description.description` emptied for an
- * action, observation or hook entry, and `description.fields` dropped, with an action's
- * `location`, which names the item those fields change; never mutates `entry`. */
+ * action, observation or hook entry, `description.fields` dropped, with an action's `location`,
+ * which names the item those fields change, and an action's `applyError.message` emptied, since
+ * it may quote the provider; never mutates `entry`. */
 export function withholdActionContent(entry: ActionLogEntry): ActionLogEntry {
   switch (entry.type) {
     case "action": {
       let { fields: _fields, location: _location, ...description } = entry.description;
-      return { ...entry, description: { ...description, description: "" } };
+      return {
+        ...entry, description: { ...description, description: "" },
+        ...(entry.applyError ? { applyError: { ...entry.applyError, message: "" } } : {}),
+      };
     }
     case "observation": {
       let { fields: _fields, ...description } = entry.description;

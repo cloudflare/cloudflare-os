@@ -3,7 +3,7 @@ import type { AiChatMetadata } from '@gadgets/workshop-shared/api'
 import { sameUsage, usageOf } from './chatUsage'
 import { heldWindow, windowSizes } from './contextWindow'
 
-const chat = (change: Partial<AiChatMetadata> = {}): AiChatMetadata => ({ id: 1, title: 'Plans', started: new Date(0), lastActive: new Date(0), ...change })
+const chat = (change: Partial<AiChatMetadata> = {}): AiChatMetadata => ({ id: 1, title: 'Plans', started: new Date(0), lastActive: new Date(0), mode: 'review', ...change })
 const measured = (tokens: number, model = 'claude') => ({ totalTokens: tokens, contextBudget: { tokens: 168_000, model } })
 
 describe('usageOf', () => {

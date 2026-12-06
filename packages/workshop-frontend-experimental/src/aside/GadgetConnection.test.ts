@@ -24,7 +24,7 @@ const deferred = <T,>() => {
 }
 
 const person = (id: string): AiChatAuthorInfo => ({ type: 'user', id, name: id.toUpperCase() })
-const chat = (generation: number): AiChatMetadata => ({ id: 3, title: 'Chat', started: new Date(0), lastActive: new Date(0), codeBase: { pins: [], generation, revision: 0 } })
+const chat = (generation: number): AiChatMetadata => ({ id: 3, title: 'Chat', started: new Date(0), lastActive: new Date(0), mode: 'review', codeBase: { pins: [], generation, revision: 0 } })
 const head = (commitId: string, title = 'Review'): WorkpieceSummary => ({ id: 41, type: 'gadget', title, commitId } as WorkpieceSummary)
 
 // What the connection listens to: the page's messages arrive on the window.
