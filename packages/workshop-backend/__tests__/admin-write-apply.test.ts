@@ -587,10 +587,12 @@ function accountCalls(ws: Workspace): string[] {
 }
 
 describe("adminRequestInsiders", () => {
-  it("lists the owner and each collaborator once", () => withWorkspace(async ws => {
-    for (let profile of [BOB, OWNER]) {
-      ws.impl.storage.collaborators.put({ profile, addedBy: [] });
-    }
+  it("lists the owner and each current collaborator once", () => withWorkspace(async ws => {
+    let shared = [{ type: "user", sharer: OWNER.id, created: new Date(0), role: "build" }];
+    ws.impl.storage.collaborators.put({ profile: BOB, addedBy: shared });
+    ws.impl.storage.collaborators.put({ profile: OWNER, addedBy: shared });
+    // Removed: the record stays, with no path from the owner.
+    ws.impl.storage.collaborators.put({ profile: ADMIN_PROFILE, addedBy: [] });
     expect((await ws.instance.adminRequestInsiders()).toSorted())
         .toStrictEqual([BOB.id, OWNER.id].toSorted());
   }));

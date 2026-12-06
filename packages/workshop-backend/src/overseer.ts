@@ -13495,7 +13495,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
-   * The canonical ids of this workspace's members, its owner and its collaborators, for a content
+   * The canonical ids of this workspace's members, its owner and its current collaborators (those
+   * with a live path from the owner, see SharingManager.listCollaborators()), for a content
    * access request its admin connection makes (AdminApiImpl.requestContentAccess()): none of them
    * may approve it. Reachable only over the Workshop's Durable Object binding. Refuses a workspace
    * never initialised or since deleted (`workspaceNotFound`).
@@ -13506,7 +13507,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
     }
     let owner = await impl.getOwnerProfileId();
-    let collaborators = [...impl.storage.collaborators.list()].map(({profile}) => profile.id);
+    let collaborators = (await impl.getSharingManager()).listCollaborators()
+        .map(({profile}) => profile.id);
     return [...new Set([owner, ...collaborators])];
   }
 
