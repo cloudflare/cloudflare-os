@@ -7,7 +7,7 @@ import {
   MAX_FEEDBACK_REPORTS_PER_DAY, MAX_FEEDBACK_REPORT_APP_VERSION_LENGTH, MAX_FEEDBACK_REPORT_LINKS,
   MAX_FEEDBACK_REPORT_LINK_LENGTH, MAX_FEEDBACK_REPORT_REPLIES_PER_DAY, MAX_FEEDBACK_REPORT_TEXT_LENGTH,
   MAX_FEEDBACK_REPORT_THREAD_ENTRIES, getFeedbackReportErrorCode,
-  type AiChatAuthorInfo, type FeedbackReportEntry, type FeedbackReportErrorCode,
+  type AdminVia, type AiChatAuthorInfo, type FeedbackReportEntry, type FeedbackReportErrorCode,
   type FeedbackReportGrant, type FeedbackReportInput, type PublicApi,
 } from "@gadgets/workshop-shared/api";
 import type { AdminAuditDurableObject } from "../src/admin-audit.js";
@@ -2051,5 +2051,145 @@ describe("feedback reports over a user's and an admin's session", () => {
     expect(last.reports.map(report => report.id)).toStrictEqual([filed[0]]);
     expect(last.nextCursor).toBeUndefined();
     await expect(session.listFeedbackReports("not-a-cursor")).rejects.toThrow(TypeError);
+  });
+});
+
+describe("writes made through the admin connection", () => {
+  // The workspace that holds the connection, passed last, after `via` "gatekeeper".
+  const AGENT = { workspaceId: "ws-triage" };
+
+  it("say where they came from to admins, and only their via to the reporter", async () => {
+    let { run } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    await run(reports => {
+      reports.addEntry(GRACE, "gatekeeper", report.id, "Which browser?", "public", AGENT);
+      reports.addEntry(GRACE, "gatekeeper", report.id, "Likely the quota bug.", "admins", AGENT);
+      reports.setStatus(GRACE, "gatekeeper", report.id, "answered", AGENT);
+      reports.claim(GRACE, "gatekeeper", report.id, undefined, AGENT);
+    });
+
+    let read = await run(reports => reports.get(report.id));
+    expect(read.entries.map(entry => [entry.via, entry.agent])).toStrictEqual(
+        Array.from({ length: 4 }, () => ["gatekeeper", { workspaceId: "ws-triage" }]));
+    expect(read.assignee).toMatchObject(
+        { id: GRACE.id, via: "gatekeeper", agent: { workspaceId: "ws-triage" } });
+    let own = await run(reports => reports.getOwn("ada", report.id));
+    expect(own.entries.map(entry => entry.via)).toStrictEqual(["gatekeeper", "gatekeeper"]);
+    // The admin they were written as, by name alone: an admin's id can be their email address.
+    expect(own.entries.map(entry => entry.author)).toStrictEqual(
+        [{ name: GRACE.name }, { name: GRACE.name }]);
+    expect(JSON.stringify(own)).not.toContain("ws-triage");
+    expect(JSON.stringify(own)).not.toContain(GRACE.id);
+  });
+
+  it("gain their column in a store made before it", async () => {
+    // The entries table as a store made before the admin connection's writes holds it.
+    const ENTRIES_WITHOUT_AGENT = `CREATE TABLE entries (
+        report_seq INTEGER NOT NULL,
+        n INTEGER NOT NULL,
+        id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        author_id TEXT NOT NULL,
+        author_name TEXT NOT NULL,
+        visibility TEXT NOT NULL CHECK (visibility IN ('public', 'admins')),
+        via TEXT,
+        text TEXT NOT NULL,
+        status TEXT,
+        assignment TEXT,
+        PRIMARY KEY (report_seq, n)
+      ) STRICT`;
+    // By name: ALTER TABLE adds a column after the others, and every statement of the store names
+    // its columns, so their order is not compared.
+    const COLUMNS = "SELECT name FROM pragma_table_info('entries') ORDER BY name";
+
+    let { run, sql } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    await run((_reports, state) => {
+      let db = state.storage.sql;
+      db.exec("DROP TABLE entries");
+      db.exec(ENTRIES_WITHOUT_AGENT);
+      db.exec(
+        `INSERT INTO entries (report_seq, n, id, at, author_id, author_name, visibility, via, text)
+         VALUES ((SELECT seq FROM reports WHERE id = ?), 1, 'entry-1', 2000, ?, ?, 'public',
+           'cli', 'Try again now.')`, report.id, GRACE.id, GRACE.name);
+    });
+    expect(await sql(COLUMNS)).not.toContainEqual({ name: "agent" });
+
+    // The schema step is the store's constructor, so a second instance over the same storage
+    // runs it as the store's next start does.
+    let read = await run((_reports, state) => {
+      let restarted = new FeedbackReportsDurableObject(state, env);
+      restarted.addEntry(GRACE, "gatekeeper", report.id, "Which browser?", "public", AGENT);
+      return { all: restarted.get(report.id), own: restarted.getOwn("ada", report.id) };
+    });
+    // What the store held reads as it did, as no agent's, beside what an agent then wrote.
+    expect(read.all.entries.map(entry => [entry.text, entry.via, entry.agent])).toStrictEqual(
+        [["Try again now.", "cli", undefined], ["Which browser?", "gatekeeper", AGENT]]);
+    expect(read.own.entries.map(entry => entry.text))
+        .toStrictEqual(["Try again now.", "Which browser?"]);
+
+    // A start that finds the column changes nothing, and a store made with it holds the same.
+    let columns = await sql(COLUMNS);
+    expect(columns).toContainEqual({ name: "agent" });
+    expect(await run((_reports, state) =>
+        new FeedbackReportsDurableObject(state, env).get(report.id).entries)).toHaveLength(2);
+    expect(await sql(COLUMNS)).toStrictEqual(columns);
+    expect(await store().sql(COLUMNS)).toStrictEqual(columns);
+    await expect(sql("UPDATE entries SET agent = 'not json'"))
+        .rejects.toThrow(/CHECK constraint failed/);
+  });
+
+  it("are bounded apart from people's, so that neither fills the other's part", async () => {
+    let { run } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    let full = FEEDBACK_REPORT_ERROR_CODES.threadFull;
+    let write = (via: AdminVia, times: number) => run(reports => {
+      for (let i = 0; i < times; i++) {
+        reports.addEntry(GRACE, via, report.id, "Entry.", "public",
+            via === "gatekeeper" ? AGENT : undefined);
+      }
+    });
+
+    await write("gatekeeper", MAX_FEEDBACK_REPORT_THREAD_ENTRIES);
+    expect(await refusal(() => write("gatekeeper", 1))).toBe(full);
+    await write("api", MAX_FEEDBACK_REPORT_THREAD_ENTRIES);
+    expect(await refusal(() => write("api", 1))).toBe(full);
+  });
+
+  it("bound the admin connection's changes of status and of assignee, never a person's",
+      async () => {
+    let { run } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    let full = FEEDBACK_REPORT_ERROR_CODES.threadFull;
+    let statuses = ["investigating", "answered"] as const;
+    await run(reports => {
+      for (let i = 0; i < MAX_FEEDBACK_REPORT_THREAD_ENTRIES; i++) {
+        reports.setStatus(GRACE, "gatekeeper", report.id, statuses[i % 2], AGENT);
+      }
+    });
+    expect(await refusal(() => run(reports =>
+      reports.setStatus(GRACE, "gatekeeper", report.id, "new", AGENT)))).toBe(full);
+    await run(reports => reports.setStatus(GRACE, "api", report.id, "closed"));
+
+    await run(reports => {
+      for (let i = 0; i < MAX_FEEDBACK_REPORT_THREAD_ENTRIES / 2; i++) {
+        reports.claim(GRACE, "gatekeeper", report.id, undefined, AGENT);
+        reports.release(GRACE, "gatekeeper", report.id, AGENT);
+      }
+    });
+    expect(await refusal(() => run(reports =>
+      reports.claim(GRACE, "gatekeeper", report.id, undefined, AGENT)))).toBe(full);
+    await run(reports => reports.claim(GRACE, "api", report.id));
+    expect(await refusal(() => run(reports =>
+      reports.release(GRACE, "gatekeeper", report.id, AGENT)))).toBe(full);
+  });
+
+  it("never take a report over from a person", async () => {
+    let { run } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    await run(reports => reports.claim(HEDY, "api", report.id));
+    expect(await refusal(() => run(reports =>
+      reports.claim(GRACE, "gatekeeper", report.id, HEDY.id, AGENT)))).toBe("TypeError");
+    expect((await run(reports => reports.get(report.id))).assignee).toMatchObject({ id: HEDY.id });
   });
 });

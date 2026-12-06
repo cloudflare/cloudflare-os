@@ -2178,6 +2178,13 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
         ? { ...profile, name: "Deployment admin" } : profile;
   }
 
+  // What a write to a feedback report passes after its other arguments: the workspace that holds
+  // the admin connection, for one made through it, and nothing for a person's, which reaches the
+  // store as it did before the connection could write.
+  #agentArg(): [AdminAgentOrigin] | [] {
+    return this.#agent.agent ? [this.#agent.agent] : [];
+  }
+
   async whoami(): Promise<NamedUser> {
     this.#requireAdmin();
     return namedUser(await this.#profile());
@@ -2210,24 +2217,24 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       visibility: FeedbackReportEntry["visibility"]): Promise<FeedbackReportEntry> {
     this.#requireAdmin();
     return await this.#reports().addEntry(
-        await this.#profile(), this.via, reportId, text, visibility);
+        await this.#profile(), this.via, reportId, text, visibility, ...this.#agentArg());
   }
 
   async setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void> {
     this.#requireAdmin();
     await this.#reports().setStatus(
-        await this.#profile(), this.via, reportId, status);
+        await this.#profile(), this.via, reportId, status, ...this.#agentArg());
   }
 
   async claimFeedbackReport(reportId: string, options: FeedbackReportClaimOptions = {}): Promise<void> {
     this.#requireAdmin();
     await this.#reports().claim(
-        await this.#profile(), this.via, reportId, options.takeOverFrom);
+        await this.#profile(), this.via, reportId, options.takeOverFrom, ...this.#agentArg());
   }
 
   async releaseFeedbackReport(reportId: string): Promise<void> {
     this.#requireAdmin();
-    await this.#reports().release(await this.#profile(), this.via, reportId);
+    await this.#reports().release(await this.#profile(), this.via, reportId, ...this.#agentArg());
   }
 
   async setFeedbackReportLinks(reportId: string, links: string[]): Promise<void> {

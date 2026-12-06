@@ -3068,8 +3068,12 @@ export const MAX_FEEDBACK_REPORTS_PER_DAY = 20;
 /** The most entries of each of three kinds one feedback report's thread holds: the reporter's
  * replies, the admins' public entries, and the admins-only ones. Each kind is counted apart, so
  * that a reporter who fills their side cannot stop the admins answering, and a full thread
- * tells a reporter nothing of the admins' notes. A bare change of status or of assignee is not
- * counted, so a full thread can always be closed and its report taken. */
+ * tells a reporter nothing of the admins' notes. A person's bare change of status or of
+ * assignee is not counted, so a full thread can always be closed and its report taken. What is
+ * written through the admin connection, which a rule can approve with nobody deciding, is counted
+ * apart from what people write: its public entries, its admins-only ones, its changes of status
+ * and its changes of assignee are four more kinds, each bounded like the others, so that an agent
+ * fills no part of a thread that people write in. */
 export const MAX_FEEDBACK_REPORT_THREAD_ENTRIES = 200;
 
 /** The most replies one user may write in the threads of their feedback reports in a UTC day. */
@@ -3244,8 +3248,12 @@ export type FeedbackReportAssignee = {
   name: string;
   /** Since when they hold it. */
   at: Date;
-  /** How their claim reached the deployment (see AdminVia). */
+  /** How their claim reached the deployment (see AdminVia): "gatekeeper" for one an agent or a
+   * gadget asked for through the admin connection. */
   via: AdminVia;
+  /** For a claim made through the admin connection: the workspace that holds it. Present exactly
+   * when `via` is "gatekeeper". */
+  agent?: AdminAgentOrigin;
 };
 
 /** Options for AdminApi.claimFeedbackReport(). */
@@ -3253,8 +3261,9 @@ export type FeedbackReportClaimOptions = {
   /** Take the report from this admin, by the id a report shows for its assignee
    * (FeedbackReportAssignee.id): the holder the caller confirmed. It takes the report only from
    * them. Once another admin holds the report the claim is refused `assigned` as one without
-   * it is, and once nobody does it is a claim like any other. A client sets it after asking,
-   * naming the holder. */
+   * it is, and once nobody does it is a claim like any other. Only a person takes a report
+   * over: the admin connection offers no take-over. A client sets it after asking, naming the
+   * holder. */
   takeOverFrom?: string;
 };
 
@@ -3282,8 +3291,12 @@ export type FeedbackReportEntry = {
   /** Who reads it: "public" for the reporter and the admins, "admins" for the admins alone. */
   visibility: "public" | "admins";
   /** For an admin's entry: how their calls reached the deployment (see AdminVia). Absent on the
-   * reporter's entries. */
+   * reporter's entries. "gatekeeper" marks an entry or a change an agent or a gadget asked for
+   * through the admin connection: the reporter reads it too, so a client can say so. */
   via?: AdminVia;
+  /** For an entry made through the admin connection (`via` is "gatekeeper"): the workspace that
+   * holds it, as admins read it. Never returned to the reporter, who reads `via` alone. */
+  agent?: AdminAgentOrigin;
   /** Its text: at most MAX_FEEDBACK_REPORT_TEXT_LENGTH characters; "" for a bare change of status
    * or of assignee. */
   text: string;
@@ -3942,7 +3955,8 @@ export interface AdminApi {
   /** The calling admin as feedback reports name them: the `id` a thread entry they wrote carries
    * as its author's and a report they hold as its assignee's, with their display name as it
    * is now. What code compares an assignee or an author with to tell its own admin from
-   * another. */
+   * another. Through the admin connection it is the workspace's owner, in whose name everything
+   * written through that connection is. */
   whoami(): Promise<NamedUser>;
 
   /** One page of the deployment's feedback reports, newest first, filtered as `options` says.
@@ -3957,28 +3971,31 @@ export interface AdminApi {
    * admins alone ("admins"). Non-blank text of at most MAX_FEEDBACK_REPORT_TEXT_LENGTH characters.
    * It changes no status. Refused `notFound`, and `threadFull` once the admins have written
    * MAX_FEEDBACK_REPORT_THREAD_ENTRIES entries of that visibility (the reporter's replies do not
-   * count). */
+   * count, and those written through the admin connection are counted apart from people's). */
   addFeedbackReportEntry(reportId: string, text: string, visibility: FeedbackReportEntry["visibility"])
       : Promise<FeedbackReportEntry>;
 
   /** Set a feedback report's status, entered in its thread as a line that names the caller (see
    * FeedbackReportEntry): public, or for admins alone when the reporter reads the old status and
    * the new one as the same. It does not raise the reporter's count of unseen reports, and a
-   * full thread does not refuse it. Setting the status it already has changes nothing. Refused
-   * `notFound`. */
+   * full thread does not refuse a person's. Setting the status it already has changes nothing.
+   * Refused `notFound`, and `threadFull` for a change made through the admin connection once
+   * MAX_FEEDBACK_REPORT_THREAD_ENTRIES changes of the report's status were made through it. */
   setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void>;
 
   /** Claim a feedback report: make the caller its assignee (see FeedbackReportAssignee). Entered in
    * its thread as a line only admins read, which names the caller. It changes no status. A
    * report the caller already holds is left as it is. Refused `notFound`, and `assigned` when
    * another admin holds the report, unless `options.takeOverFrom` is that admin's id, which
-   * takes it from them. */
+   * takes it from them. Through the admin connection, `threadFull` once
+   * MAX_FEEDBACK_REPORT_THREAD_ENTRIES changes of the report's assignee were made through it. */
   claimFeedbackReport(reportId: string, options?: FeedbackReportClaimOptions): Promise<void>;
 
   /** Release a feedback report the caller holds, which then has no assignee. Entered in its
    * thread as a line only admins read. It changes no status. A report nobody holds is left as
    * it is. Refused `notFound`; `assigned` when another admin holds the report, who alone
-   * releases it (an admin who is to hold it instead takes it over). */
+   * releases it (an admin who is to hold it instead takes it over); and `threadFull` as
+   * claimFeedbackReport() is. */
   releaseFeedbackReport(reportId: string): Promise<void>;
 
   /** Replace the links attached to a feedback report: at most MAX_FEEDBACK_REPORT_LINKS, each an
