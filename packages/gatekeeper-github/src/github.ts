@@ -4154,42 +4154,48 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
 
   async #getDiffThreads(logicalId: string, pageSize: number): Promise<Cursor<GitHubDiffThread>> {
     const realId = logicalId.startsWith("~") ? this.#resolveProvisionalId(logicalId) : logicalId;
-    let base: GitHubDiffThread[] = [];
-    if (realId) {
-      base = await this.#fetchRemoteDiffThreads(realId);
-    }
+    const base = realId ? await this.#fetchRemoteDiffThreads(realId) : [];
+    // Whether a pending action adds to the threads: an inline review, or a reply in one of them.
+    const renders = (action: GitHubAction) => action.type === "postReview"
+      ? (action.review.diffComments?.length ?? 0) > 0
+      : action.type === "replyToDiffComment" && base.some(thread =>
+        thread.id === action.commentId || thread.comments.some(comment => comment.id === action.commentId));
+    const lookups = async () => ({ repo: await this.#getRepoMetadata(), viewer: await this.#getViewerActor() });
+    // Their REST reads run before the optional thread-state scan, whose GraphQL call can trip a
+    // secondary limit GitHub shares with them and so fail the read.
+    const overlay = this.#pendingActionsForEntity("pull", logicalId).some(renders) ? await lookups() : undefined;
+    if (realId) await this.#applyPullThreadStates(realId, base);
+    // Rechecked after the scan, so a draft approved or discarded meanwhile doesn't render.
+    const pending = this.#pendingActionsForEntity("pull", logicalId).filter(renders);
 
     const threads = new Map<string, GitHubDiffThread>(base.map(thread => [thread.id, structuredClone(thread)]));
-    // Only a pending review or reply needs the viewer: an unneeded lookup could fail a REST read.
-    let viewer: GitHubActor | undefined;
-    for (const action of this.#pendingActionsForEntity("pull", logicalId)) {
-      if (action.type !== "postReview" && action.type !== "replyToDiffComment") continue;
-      const { owner, name: repo } = await this.#getRepoMetadata();
-      if (action.type === "postReview") {
-        for (const comment of action.review.diffComments ?? []) {
-          threads.set(comment.provisionalCommentId, {
-            id: comment.provisionalCommentId,
-            target: comment.target,
-            isOutdated: false,
-            isResolved: false,
-            comments: [{
+    if (pending.length > 0) {
+      const { repo: { owner, name: repo }, viewer } = overlay ?? await lookups();
+      for (const action of pending) {
+        if (action.type === "postReview") {
+          for (const comment of action.review.diffComments ?? []) {
+            threads.set(comment.provisionalCommentId, {
               id: comment.provisionalCommentId,
-              reviewId: action.provisionalReviewId,
-              author: viewer ??= await this.#getViewerActor(),
-              bodyMarkdown: this.#rewriteKnownReferences(comment.bodyMarkdown, false),
-              createdAt: new Date(action.submittedAt),
-              url: `${pullUrl(owner, repo, logicalId)}#discussion-${comment.provisionalCommentId}`,
-            }],
-          });
-        }
-      } else if (action.type === "replyToDiffComment") {
-        const thread = [...threads.values()].find(candidate =>
-          candidate.id === action.commentId || candidate.comments.some(comment => comment.id === action.commentId),
-        );
-        if (thread) {
-          thread.comments.push({
+              target: comment.target,
+              isOutdated: false,
+              isResolved: false,
+              comments: [{
+                id: comment.provisionalCommentId,
+                reviewId: action.provisionalReviewId,
+                author: viewer,
+                bodyMarkdown: this.#rewriteKnownReferences(comment.bodyMarkdown, false),
+                createdAt: new Date(action.submittedAt),
+                url: `${pullUrl(owner, repo, logicalId)}#discussion-${comment.provisionalCommentId}`,
+              }],
+            });
+          }
+        } else if (action.type === "replyToDiffComment") {
+          const thread = [...threads.values()].find(candidate =>
+            candidate.id === action.commentId || candidate.comments.some(comment => comment.id === action.commentId),
+          );
+          thread?.comments.push({
             id: action.provisionalCommentId,
-            author: viewer ??= await this.#getViewerActor(),
+            author: viewer,
             bodyMarkdown: this.#rewriteKnownReferences(action.bodyMarkdown, false),
             createdAt: new Date(action.submittedAt),
             url: `${pullUrl(owner, repo, logicalId)}#discussion-${action.provisionalCommentId}`,
@@ -4236,9 +4242,12 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       });
     }
 
-    const threads = [...byThread.values()].toSorted((a, b) => a.comments[0].createdAt.getTime() - b.comments[0].createdAt.getTime());
-    if (threads.length === 0) return threads;
+    return [...byThread.values()].toSorted((a, b) => a.comments[0].createdAt.getTime() - b.comments[0].createdAt.getTime());
+  }
 
+  /** Sets each thread's resolved and outdated state from GitHub's GraphQL API, where it can. */
+  async #applyPullThreadStates(realId: string, threads: GitHubDiffThread[]): Promise<void> {
+    if (threads.length === 0) return;
     const threadStates = await this.#getPullThreadStates(realId, threads);
     for (const thread of threads) {
       const state = findThreadState(threadStates, thread);
@@ -4247,7 +4256,6 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         thread.isOutdated = state.isOutdated;
       }
     }
-    return threads;
   }
 
   #isGraphqlCooledDown(connectionGeneration: string, now = Date.now()): boolean {

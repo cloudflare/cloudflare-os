@@ -19,6 +19,13 @@ const REPO_PATH = new RegExp(`^/(repos/${OWNER}/${REPO}|repositories/1)(?=/|$)`)
 /** Past every 30-second read cache (pull details, review pages, the comment stores' syncs). */
 const STALE = 31_000;
 
+/** GitHub's answer to a request over a secondary rate limit, which it shares between GraphQL and REST. */
+function secondaryLimit(): Response {
+  return new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), {
+    status: 403, headers: { "content-type": "application/json" },
+  });
+}
+
 type Row = Record<string, unknown>;
 
 const user = (login: string) => ({ login, html_url: `https://github.com/${login}`, avatar_url: null });
@@ -233,6 +240,10 @@ async function gatekeeper() {
         ? [[entry.id, entry.diffComments.map(comment => [comment.id, comment.bodyMarkdown])]]
         : [])),
     threads: () => drained<GitHubDiffThread>("readDiffThreads"),
+    /** Queues a reply to diff comment `commentId`, left pending approval. */
+    reply: (commentId: string, bodyMarkdown: string) => unwrap(hooks.sessionRead(scenario, props,
+      new RpcStub(new TestApprovalQueue()) as never,
+      [{ method: "getPullRequest", args: [String(PULL)] }, { method: "replyToDiffComment", args: [commentId, bodyMarkdown] }])),
     rotateToken: (token: string) => runInDurableObject(env.USER_ACCOUNT.get(accountId), async (_instance, state) => {
       state.storage.kv.put("credentials", { accessToken: token, scopes: [] });
     }),
@@ -244,6 +255,9 @@ async function gatekeeper() {
     }),
     /** A token read outside any review-thread scan, such as another tool's. */
     accessToken: () => runInDurableObject(env.USER_ACCOUNT.get(accountId), instance => instance.getAccessToken()),
+    /** A token read for a review-thread scan, which skips a refresh GitHub can't serve right now. */
+    optionalAccessToken: () => runInDurableObject(env.USER_ACCOUNT.get(accountId),
+      instance => instance.getAccessToken(instance.getConnectionGeneration())),
     reconnect: (token: string) => runInDurableObject(env.USER_ACCOUNT.get(accountId), async (instance, state) => {
       const stageId = stageCredentials(state.storage.kv, { accessToken: token, scopes: ["repo"] }, Date.now());
       await instance.commitReconnect(stageId);
@@ -882,13 +896,44 @@ describe("readDiffThreads", () => {
     github.addReview(10, "ada", "COMMENTED");
     github.addComment(501, 10, "ada", "Thread one");
     // GitHub shares secondary limits between GraphQL and REST, so the viewer lookup is limited too.
-    github.graphqlOverride = github.userOverride = () => new Response(
-      JSON.stringify({ message: "You have exceeded a secondary rate limit." }),
-      { status: 403, headers: { "content-type": "application/json" } },
-    );
+    github.graphqlOverride = github.userOverride = secondaryLimit;
     const gk = await gatekeeper();
 
     expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+  });
+
+  it("shows a pending reply when the review-thread scan trips a secondary limit shared with REST", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    const gk = await gatekeeper();
+    await gk.reply("501", "On it");
+    vi.setSystemTime(start + STALE);
+    // From the GraphQL call on, GitHub limits the REST repository and viewer reads too.
+    github.graphqlOverride = () => {
+      github.repoRootOverride = github.userOverride = secondaryLimit;
+      return secondaryLimit();
+    };
+
+    expect((await gk.threads()).map(t => [t.id, t.isResolved, t.comments.map(c => c.bodyMarkdown)]))
+      .toEqual([["501", undefined, ["Thread one", "On it"]]]);
+    expect(github.graphqlRequests).toBe(1);
+  });
+
+  it("skips the viewer lookup for a pending reply whose thread isn't on the pull request", async () => {
+    const github = new FakeGitHub();
+    const start = Date.now();
+    vi.setSystemTime(start);
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    const gk = await gatekeeper();
+    await gk.reply("999", "Lost reply");
+    vi.setSystemTime(start + STALE);
+    github.userOverride = () => new Response("unavailable", { status: 503 });
+
+    expect((await gk.threads()).map(t => t.comments.map(c => c.bodyMarkdown))).toEqual([["Thread one"]]);
   });
 
   it("doubles the cooldown for consecutive limits without a deadline, and resets it once GitHub answers", async () => {
@@ -1125,13 +1170,20 @@ describe("readDiffThreads", () => {
     expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
     expect([refreshes, github.graphqlRequests]).toEqual([1, 0]);
 
-    // Once the endpoint is back, the next refresh (here the REST sync's) brings enrichment back.
+    // The pause lapses after a minute, even with no other read to refresh the token.
+    vi.setSystemTime(start + 59_000);
+    expect(await gk.optionalAccessToken()).toBeNull();
+    expect(refreshes).toBe(1);
     vi.setSystemTime(start + 60_000);
+    expect(await gk.optionalAccessToken()).toBeNull();
+    expect(refreshes).toBe(2);
+
+    // Once the endpoint is back, the next refresh (here the REST sync's) brings enrichment back.
     github.tokenResponse = () => (refreshes++, Response.json({
       access_token: "gho_2", refresh_token: "ghr_2", expires_in: 8 * 3600, scope: "repo", token_type: "bearer",
     }));
     expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
-    expect([refreshes, github.graphqlRequests]).toEqual([2, 1]);
+    expect([refreshes, github.graphqlRequests]).toEqual([3, 1]);
   });
 
   it("asks to reconnect when GitHub refuses an expiring token's refresh during enrichment", async () => {
