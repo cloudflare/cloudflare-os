@@ -27,11 +27,13 @@ const rank = (level: AdminWorkspaceAccess) => ADMIN_WORKSPACE_ACCESS_LEVELS.inde
 type AuditPartsProps = {
   admin: AdminCapability
   settings: AuditSettings
+  /** The workspace the log starts narrowed to. */
+  workspace?: string
   /** Reads the settings again after a change, so that what the server holds is shown. */
   onSettingsChanged: () => Promise<void>
 }
 
-const AuditParts = ({ admin, settings, onSettingsChanged }: AuditPartsProps) => {
+const AuditParts = ({ admin, settings, workspace, onSettingsChanged }: AuditPartsProps) => {
   const { user } = useApi()
   const notice = useConnectionNotice()
   const { problem, attempt } = useAttempt()
@@ -40,7 +42,7 @@ const AuditParts = ({ admin, settings, onSettingsChanged }: AuditPartsProps) => 
   // Each change to the settings is one of these, which sends the log back to its newest page.
   const [changes, setChanges] = useState(0)
   const [statsAnswer, setStatsAnswer] = useState<StatsAnswer>()
-  const [filter, setFilter] = useState<AuditFilter>({})
+  const [filter, setFilter] = useState<AuditFilter>(() => (workspace === undefined ? {} : { workspace }))
   const { adminWorkspaceAccess: access, adminAuditRetentionDays: retention } = settings
 
   useEffect(() => {
@@ -169,9 +171,10 @@ const AuditParts = ({ admin, settings, onSettingsChanged }: AuditPartsProps) => 
  * What the deployment's admins have done, and may do: what the audit log holds for the last week,
  * the log itself, narrowed and a page at a time, how far an admin may inspect a workspace or a
  * user's account, and how long the log keeps a record. Main's Audit tab. A backend older than the
- * audit log has none of it, which is said in its place.
+ * audit log has none of it, which is said in its place. `workspace`, from the address (an issue
+ * report's link to its workspace's records), is what the log starts narrowed to.
  */
-export const AdminAuditSettings = () => {
+export const AdminAuditSettings = ({ workspace }: { workspace?: string }) => {
   const { admin, state, reload } = useAdminSettings()
   return (
     <AdminSettingsStatus state={state}>
@@ -180,7 +183,7 @@ export const AdminAuditSettings = () => {
         if (!settings) return <p className="px-5 text-base text-kumo-subtle">This deployment’s backend has no admin audit log yet. It comes with an update of the backend.</p>
         // Between connections, until the new one's capability is there.
         if (!admin) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
-        return <AuditParts admin={admin} settings={settings} onSettingsChanged={reload} />
+        return <AuditParts admin={admin} settings={settings} workspace={workspace} onSettingsChanged={reload} />
       }}
     </AdminSettingsStatus>
   )

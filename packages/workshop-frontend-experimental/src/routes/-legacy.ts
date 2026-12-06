@@ -31,6 +31,7 @@ const ADMIN_SECTIONS: Record<string, string> = {
   models: 'admin-models',
   access: 'admin-access',
   audit: 'admin-audit',
+  reports: 'admin-reports',
   updates: 'admin-updates',
 }
 
@@ -43,7 +44,11 @@ const legacyPage = (pathname: string, search: Record<string, unknown>): string |
   if (RENAMED[path]) return RENAMED[path]
   if (path === '/admin') {
     const tab = String(search.tab)
-    return `/settings?section=${Object.hasOwn(ADMIN_SECTIONS, tab) ? ADMIN_SECTIONS[tab] : 'admin-general'}`
+    const section = Object.hasOwn(ADMIN_SECTIONS, tab) ? ADMIN_SECTIONS[tab] : 'admin-general'
+    // The report a link to the Reports tab opened, and the workspace one to the Audit tab narrowed it to.
+    const kept = section === 'admin-reports' ? ['report', search.report] : section === 'admin-audit' ? ['workspace', search.workspace] : undefined
+    const value = kept && (typeof kept[1] === 'string' || typeof kept[1] === 'number') && String(kept[1]) !== '' ? String(kept[1]) : undefined
+    return `/settings?section=${section}${value === undefined ? '' : `&${kept![0]}=${encodeURIComponent(value)}`}`
   }
   // A gatekeeper's app was at /gatekeepers/<id>, and a place in it after that, which the app is opened at.
   const app = /^\/gatekeepers\/([^/]+)(\/.*)?$/.exec(path)

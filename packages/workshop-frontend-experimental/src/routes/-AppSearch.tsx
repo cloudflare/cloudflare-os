@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { useNavigate, useRouterState } from '@tanstack/react-router'
+import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import {
   AppWindowIcon, DashboardCircleIcon, FlashIcon, Folder02Icon, PencilEdit02Icon, PuzzleIcon, Settings01Icon,
   Store02Icon,
@@ -24,6 +24,7 @@ import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { joinedWorkspaces } from '@/workspaces/workspaceList'
 import { suggestedEntries, type SuggestedContext } from './-appSearchSuggestions'
+import { atSettingsStart } from './-settingsSteps'
 
 /**
  * Search, from the sidebar or ⌘K (Ctrl+K) anywhere: the app's own pages and every workspace, from
@@ -54,8 +55,12 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   // Where a chat is started already, home, in a workspace or not, so that another is not offered there.
   const startsChat = useRouterState({ select: ({ location }) => location.pathname === '/' })
   // As the sidebar's own parts do: in place where the settings are open already, so that going back leaves them.
-  const openSection = (section: SettingsSection) =>
-    void navigate(inSettings ? { to: '/settings', search: { section }, replace: true, state: true } : { to: '/settings', search: { section }, state: { settingsOpenedHere: true } })
+  const router = useRouter()
+  const openSection = (section: SettingsSection) => {
+    if (!inSettings) return void navigate({ to: '/settings', search: { section }, state: { settingsOpenedHere: true } })
+    atSettingsStart(router.history, router.state.location.state,
+        () => void navigate({ to: '/settings', search: { section }, replace: true, state: true }))
+  }
   const settings = useSettingsSearchEntries(open, openSection)
   // Everything the user has made, found by typing, from the library the app keeps live.
   const library = useLibrary()

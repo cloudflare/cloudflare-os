@@ -479,12 +479,11 @@ log either; the report's copy of it is where admins see it.
   workspace, the open chat and the open gadget as the report's context; the use-only view of a
   gadget carries the workspace and that gadget. The Issues page's Report issue files from where
   the user menu that opened the page was (the editor's top bar included), and from the home page
-  when the page was reached another way. A chat or gadget that is gone by the time the report is
-  sent (refused `contextNotFound`) does not hold the report back: the dialog files it again for
-  the workspace alone.
+  when the page was reached another way. A chat
+  or gadget that is gone by the time the report is sent (refused `contextNotFound`) does not hold
+  the report back: the dialog files it again for the workspace alone.
 - **The dialog** names what the report is about (the workspace's title, then its open chat or
-  gadget) and links to Issues, as plain text on that page. It asks what went wrong, a priority,
-  images, and what to give admins access to:
+  gadget) and links to Issues, as plain text on that page. It asks what went wrong, a priority, images, and what to give admins access to:
   Metadata only (the default, and no grant), or Content, for this workspace or for all my
   workspaces, for 72 hours, which the reporter can end sooner. The content options appear only
   for the workspace's owner and only where the deployment allows content
@@ -532,7 +531,8 @@ log either; the report's copy of it is where admins see it.
 
 The reworked frontend (`packages/workshop-frontend-experimental`, see its `AGENTS.md`) has Report
 issue too, with the same dialog, on the Issues page, a workspace's more menu on the Workspaces
-page and a workspace's Settings tab, and Issues at the same address, in the user's own menu.
+page and a workspace's Settings tab, Issues at the same address, in the user's own menu, and
+the Reports tab as the Reports part of an admin's settings (`/settings?section=admin-reports`).
 
 ## Error codes
 

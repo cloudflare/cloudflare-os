@@ -1,5 +1,5 @@
 import {
-  Brain03Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
+  Brain03Icon, Bug01Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
   RefreshCwIcon, SearchList01Icon, Settings02Icon, UserAdd01Icon, UserIcon, type Icon,
 } from '@/components/icons'
 
@@ -16,6 +16,7 @@ export const SETTINGS_SECTION_IDS = [
   'admin-models',
   'admin-access',
   'admin-audit',
+  'admin-reports',
   'admin-updates',
 ] as const
 
@@ -68,6 +69,7 @@ export const ADMIN_GROUP: SectionGroup = {
     { id: 'admin-models', label: 'Gateway models', summary: 'Models and providers through AI Gateway', icon: Brain03Icon },
     { id: 'admin-access', label: 'Access', summary: 'Sign-ups and finding people', icon: UserAdd01Icon },
     { id: 'admin-audit', label: 'Audit', summary: 'What admins have done, and may do', icon: SearchList01Icon },
+    { id: 'admin-reports', label: 'Reports', summary: 'Issues users reported, and their threads', icon: Bug01Icon },
     { id: 'admin-updates', label: 'Updates', summary: 'New releases of this deployment', icon: RefreshCwIcon },
   ],
 }

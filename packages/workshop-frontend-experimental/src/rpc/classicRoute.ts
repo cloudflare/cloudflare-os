@@ -19,6 +19,7 @@ const ADMIN_TABS: Record<string, string> = {
   'admin-models': 'models',
   'admin-access': 'access',
   'admin-audit': 'audit',
+  'admin-reports': 'reports',
   'admin-updates': 'updates',
 }
 
@@ -52,7 +53,11 @@ export const classicRoute = (pathname: string, search: string): string => {
   if (PAGES[path]) return PAGES[path]
   if (path === '/settings') {
     const tab = typeof query.section === 'string' ? ADMIN_TABS[query.section] : undefined
-    return tab ? `/admin?tab=${tab}` : '/profile'
+    if (!tab) return '/profile'
+    // The report open, and the workspace the log is narrowed to, which the old tabs keep in their address too.
+    const kept = tab === 'reports' ? ['report', query.report] : tab === 'audit' ? ['workspace', query.workspace] : undefined
+    const value = kept && (typeof kept[1] === 'string' || typeof kept[1] === 'number') && String(kept[1]) !== '' ? String(kept[1]) : undefined
+    return `/admin?tab=${tab}${value === undefined ? '' : `&${kept![0]}=${encodeURIComponent(value)}`}`
   }
   // A new chat in a workspace starts on that workspace's page there.
   if (path === '/') return query.workspace ? workspacePage(encodeURIComponent(String(query.workspace)), undefined, query.open) : '/'

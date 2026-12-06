@@ -867,7 +867,10 @@ Where there is room for a sidebar, the parts are listed there in place of the ap
 choosing one replaces the address, so that going back leaves the settings rather than going
 through their parts. On a narrow screen the list of the parts is the page (`SettingsMenu`), and a
 part is gone into from it. The settings' own sidebar leaves them again: back to where they were
-opened from (`settingsOpenedHere`), or home.
+opened from (`settingsOpenedHere`), past any report or narrowed Audit log opened in them
+(`settingsSteps`), or home. A report's way back to its list, and a part's way back to the list
+of the parts, likewise go back, and a part chosen in place first goes back to where the settings
+started (`-settingsSteps.ts`).
 
 A part is a file in `settings/` (`ProfileSettings`, `ModelSettings`, …) made of the same blocks:
 
@@ -963,7 +966,7 @@ The deployment's own settings, main's Admin page, a tab to a part: an Admin grou
 user's own (`ADMIN_GROUP` in `settingsSections.ts`, ids `admin-*`), listed only once the server
 says the user is an admin (`useIsAdmin`, `amIAdmin()` asked once a connection). Anyone else named
 one is shown their first part instead. The parts are in `settings/admin/`, one file each, with
-their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `updates/`). Main's
+their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `reports/`, `updates/`). Main's
 `/admin?tab=<tab>` is the part's `/settings?section=admin-*` here (`routes/-legacy.ts`), and back
 (`rpc/classicRoute.ts`).
 
@@ -994,6 +997,16 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
   inspect and how long records are kept. A backend older than the log says so
   (`auditSettingsOf`). A pending content access request is approved, denied or withdrawn in its
   record's details (`RequestDecision`), and what came of it is said above the log, as there are no toasts.
+- Reports: the issue reports users filed (`AdminReportSettings`), narrowed by status, priority and
+  who holds them, or from a row by its reporter, workspace or holder, a page at a time; the filters
+  last for the visit, and the report open is `?report=`, which takes the list's place. A report
+  (`reports/ReportDetail`) has its status, under the admins' names and saying what the reporter
+  reads where that differs, its assignee (`ReportAssignee`: take, release, or take over after
+  asking), its whole thread with the composer, which starts as a note for the admins alone and is
+  one again after each entry (`ReportComposer`), the grant given with it, where its reporter was,
+  with the way to the Audit part narrowed to the workspace (`?workspace=`), and its links. A read
+  that moves the open report across the filters loads the list again. A backend without the issue
+  report store says so (`reportRetentionOf`).
 - Updates: the release, Check now and the way to the deploy flow, after the backend is told the
   router's tag (`updates/probeRouterTag.ts`). A deployment the deploy flow did not install is not
   updated from here, which is all that is said. `UpdateNotice` tells an admin of a newer release

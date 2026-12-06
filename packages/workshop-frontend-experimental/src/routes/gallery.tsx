@@ -26,6 +26,7 @@ import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { AdminAuditPreview } from '@/gallery/AdminAuditPreview'
 import { AdminFormatsPreview } from '@/gallery/AdminFormatsPreview'
 import { AdminModelsPreview } from '@/gallery/AdminModelsPreview'
+import { AdminReportsPreview } from '@/gallery/AdminReportsPreview'
 import { AdminSettingsPreview } from '@/gallery/AdminSettingsPreview'
 import { AdminUpdatesPreview } from '@/gallery/AdminUpdatesPreview'
 import { AssistantPresencePreview } from '@/gallery/AssistantPresencePreview'
@@ -756,6 +757,7 @@ const PAGES: GalleryPage[] = [
   { id: 'admin-formats', group: 'Settings', name: 'Admin formats', Page: AdminFormatsPreview },
   { id: 'admin-models', group: 'Settings', name: 'Admin models', Page: AdminModelsPreview },
   { id: 'admin-audit', group: 'Settings', name: 'Admin audit', Page: AdminAuditPreview },
+  { id: 'admin-reports', group: 'Settings', name: 'Admin reports', Page: AdminReportsPreview },
   { id: 'admin-updates', group: 'Settings', name: 'Admin updates', Page: AdminUpdatesPreview },
 
   { id: 'shell', group: 'App', name: 'Shell', Page: ShellPreview },
