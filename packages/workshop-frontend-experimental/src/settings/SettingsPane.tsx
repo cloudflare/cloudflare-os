@@ -10,6 +10,7 @@ import { AdminProvider } from './admin/AdminContext'
 import { AdminFormatSettings } from './admin/AdminFormatSettings'
 import { AdminGeneralSettings } from './admin/AdminGeneralSettings'
 import { AdminModelSettings } from './admin/AdminModelSettings'
+import { AdminReportSettings } from './admin/AdminReportSettings'
 import { AdminServiceSettings } from './admin/AdminServiceSettings'
 import { AdminUpdateSettings } from './admin/AdminUpdateSettings'
 import { useIsAdmin } from './admin/useIsAdmin'
@@ -34,6 +35,16 @@ export type SettingsPaneProps = {
   sectionHref?: (section: SettingsSection) => string
   /** What the admin's audit log is narrowed to, which the address holds beside its part, and the way to narrow it. */
   audit: AdminAuditSettingsProps
+  /** The feedback report open in the Reports part, from the address. */
+  report?: string
+  /** Opens a feedback report in the Reports part, or with none goes back to its list. */
+  onOpenReport?: (report: string | undefined) => void
+  /** A feedback report's address in the Reports part, so that it can be opened in another tab. */
+  reportHref?: (report: string) => string
+  /** Goes to the Audit part, its log narrowed to a workspace. */
+  onShowWorkspaceAudit?: (workspaceId: string) => void
+  /** The Audit part's address narrowed to a workspace, so that it can be opened in another tab. */
+  workspaceAuditHref?: (workspaceId: string) => string
 }
 
 /**
@@ -43,7 +54,7 @@ export type SettingsPaneProps = {
  * for one thing at a time: the list of the parts is the page, and a part is gone into from it,
  * with the way back at the start of its header.
  */
-export const SettingsPane = ({ section, onSectionChange, sectionHref, audit }: SettingsPaneProps) => {
+export const SettingsPane = ({ section, onSectionChange, sectionHref, audit, report, onOpenReport = () => {}, reportHref, onShowWorkspaceAudit, workspaceAuditHref }: SettingsPaneProps) => {
   const { user } = useApi()
   const avatarUrl = useOwnAvatar()
   const narrow = useNarrowScreen()
@@ -67,6 +78,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, audit }: S
     'admin-models': <AdminModelSettings />,
     'admin-access': <AdminAccessSettings />,
     'admin-audit': <AdminAuditSettings {...audit} />,
+    'admin-reports': <AdminReportSettings reportId={report} onOpenReport={onOpenReport} reportHref={reportHref} onShowWorkspaceAudit={onShowWorkspaceAudit} workspaceAuditHref={workspaceAuditHref} />,
     'admin-updates': <AdminUpdateSettings />,
   }
 

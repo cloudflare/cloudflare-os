@@ -506,13 +506,35 @@ not in the audit log either; the report's copy of it is where admins see it.
   sent (refused `contextNotFound`) does not hold the report back: the dialog files it again for the
   workspace alone.
 - **The dialog** names what the report is about (the workspace's title, then its open chat or
-  gadget) and links to Feedback, as plain text on that page. It asks what went wrong, a priority,
-  images, and what to give admins access to:
-  Metadata only (the default, and no grant), or Content, for this workspace or for all my
-  workspaces, for 72 hours, which the reporter can end sooner. The content options appear only
-  for the workspace's owner and only where the deployment allows content
-  (`ServerConfig.adminContentGrants`); from the home page only "all my workspaces" is offered. It
-  says that everything an admin reads under a grant is recorded.
+  gadget) and links to Feedback, with the count of reports holding a new reply, as plain text on
+  that page. It asks for the feedback and images. It asks for no priority: that is the admins'.
+- **What the dialog gives admins** depends on where it was opened, and only where the deployment
+  allows content (`ServerConfig.adminContentGrants`); elsewhere it offers and gives nothing:
+  - **outside a workspace**: one checkbox, off, for the content of all the reporter's
+    workspaces (the account-wide grant, linked to the report);
+  - **in a workspace the reporter owns**: a choice of two under "Give admins access to", the
+    content of this workspace, which is chosen as the dialog opens, or the content of all their
+    workspaces, given in its place as the one account-wide grant, which covers this one. Either
+    lasts 72 hours, and there is no choice that gives neither;
+  - **in a workspace the reporter can edit**: the same "Give admins access to" with the content
+    of this workspace as its one choice, chosen, since their own workspaces are not what the
+    report is about;
+  - **in a workspace the reporter can only use, or can edit where only its owner adds
+    people**: nothing is given, and the dialog says that only the owner or someone who can edit
+    it can.
+
+  A reporter who does not want admins to read a workspace files from outside it. The report is
+  filed first, and a grant that then fails is named beside the confirmation. The dialog says
+  that everything an admin reads under a grant is recorded, and that it can be ended sooner in
+  Feedback.
+- **The reporter's feedback about the workspace** is a row of pills above the form, inside a
+  workspace only: each opens its report on the Feedback page and shows its first line, its
+  status and a mark for a new reply, closed ones included, so that one already sent is seen
+  before another is. The dialog reads the newest page of the reporter's reports (50) once as it
+  opens and filters them on the client (`feedbackAbout`), so a report older than that is not
+  among them; a read that fails says so in a line and does not hold the report back. With text
+  or an image not yet sent, a pill and the link to Feedback open in another tab, so the draft
+  stays.
 - **Images in the dialog**: an opt-in Capture this tab button, which uses the browser's own
   screen-capture prompt (`getDisplayMedia`, preferring the current tab), takes one frame, stops
   the capture at once and shows the frame as a preview the user can remove; and images the user
@@ -558,7 +580,8 @@ not in the audit log either; the report's copy of it is where admins see it.
 
 The reworked frontend (`packages/workshop-frontend-experimental`, see its `AGENTS.md`) has Report
 feedback too, with the same dialog, on the Feedback page, a workspace's more menu on the Workspaces
-page and a workspace's Settings tab, and Feedback at the same address, in the user's own menu.
+page and a workspace's Settings tab, Feedback at the same address, in the user's own menu, and
+the Reports tab as the Reports part of an admin's settings (`/settings?section=admin-reports`).
 
 ## Error codes
 

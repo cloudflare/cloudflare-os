@@ -1,6 +1,7 @@
 import { defaultStringifySearch } from '@tanstack/react-router'
 import { validateSpotParam } from '@/aside/asideItems'
 import { auditFilterOf } from '@/settings/admin/audit/auditFilter'
+import { openReportOf } from '@/settings/admin/reports/reportFilter'
 
 /**
  * Where an address of the old Workshop goes now, so that links people kept, and those the server
@@ -36,6 +37,7 @@ const ADMIN_SECTIONS: Record<string, string> = {
   models: 'admin-models',
   access: 'admin-access',
   audit: 'admin-audit',
+  reports: 'admin-reports',
   updates: 'admin-updates',
 }
 
@@ -50,9 +52,10 @@ const legacyPage = (pathname: string, search: Record<string, unknown>): string |
     const tab = String(search.tab)
     const section = Object.hasOwn(ADMIN_SECTIONS, tab) ? ADMIN_SECTIONS[tab]! : 'admin-general'
     // The audit log's filters were in the old page's address under the names they have in this
-    // one's, so a link to a narrowed log arrives narrowed. Each is a name, an id or `true`.
-    const filter = section === 'admin-audit' ? auditFilterOf(search) : {}
-    return `/settings?${new URLSearchParams(Object.entries({ section, ...filter }).map(([name, value]) => [name, String(value)]))}`
+    // one's, so a link to a narrowed log arrives narrowed. Each is a name, an id or `true`. The
+    // Reports tab's had the report it had open.
+    const kept = section === 'admin-audit' ? auditFilterOf(search) : section === 'admin-reports' ? openReportOf(search) : {}
+    return `/settings?${new URLSearchParams(Object.entries({ section, ...kept }).map(([name, value]) => [name, String(value)]))}`
   }
   // A gatekeeper's app was at /gatekeepers/<id>, and a place in it after that, which the app is opened at.
   const app = /^\/gatekeepers\/([^/]+)(\/.*)?$/.exec(path)

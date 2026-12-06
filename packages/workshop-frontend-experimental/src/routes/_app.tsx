@@ -73,6 +73,7 @@ import { FeedbackReportsProvider } from '@/feedbackReports/FeedbackReportsProvid
 import { reportAccessOf } from '@/feedbackReports/reportContext'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
 import { AppSearch, type SearchContext } from './-AppSearch'
+import { atSettingsStart, settingsExitSteps } from './-settingsSteps'
 
 /** Everything under here needs the backend; routes outside it (the gallery) work without one. */
 export const Route = createFileRoute('/_app')({
@@ -556,7 +557,8 @@ const AppFrame = () => {
   const toggleSettings = () => {
     leaveSidebar()
     if (!inSettings) return void navigate({ to: '/settings', state: { settingsOpenedHere: true } })
-    if (router.state.location.state.settingsOpenedHere) return router.history.back()
+    const back = settingsExitSteps(router.state.location.state)
+    if (back !== undefined) return router.history.go(-back)
     void navigate({ to: '/' })
   }
   // Beside the settings, their parts take the sidebar's place. Not on a narrow screen, where the
@@ -569,7 +571,8 @@ const AppFrame = () => {
       onSelect={(section) => {
         // The ids are the parts' own, which the block knows only as strings.
         if (!isSettingsSection(section)) return
-        void navigate({ to: '/settings', search: { section }, replace: true, state: true })
+        atSettingsStart(router.history, router.state.location.state,
+            () => void navigate({ to: '/settings', search: { section }, replace: true, state: true }))
       }}
       onClose={toggleSettings}
       collapsed={collapsed}

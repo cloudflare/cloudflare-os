@@ -66,6 +66,12 @@ describe('classicRoute', () => {
     expect(classicRoute('/settings', '?section=admin-access&kind=grant')).toBe('/admin?tab=access')
   })
 
+  it('keeps the report its Reports part has open', () => {
+    expect(classicRoute('/settings', '?section=admin-reports&report=r-1')).toBe('/admin?tab=reports&report=r-1')
+    expect(classicRoute('/settings', '?section=admin-reports')).toBe('/admin?tab=reports')
+    expect(classicRoute('/settings', '?section=admin-audit&workspace=ws-1')).toBe('/admin?tab=audit&workspace=ws-1')
+  })
+
   it('goes home for a page the old UI has nothing like', () => {
     expect(classicRoute('/', '')).toBe('/')
     expect(classicRoute('/', '?format=doc')).toBe('/')

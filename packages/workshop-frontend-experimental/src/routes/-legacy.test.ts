@@ -61,6 +61,10 @@ describe('legacyTarget', () => {
   it('opens the admin page’s tab as its part of the settings', () => {
     expect(legacyTarget('/admin', { tab: 'audit' })).toEqual({ href: '/settings?section=admin-audit' })
     expect(legacyTarget('/admin', { tab: 'gatekeepers' })).toEqual({ href: '/settings?section=admin-services' })
+    // A feedback report's own link, which its notification has, and its workspace's records.
+    expect(legacyTarget('/admin', { tab: 'reports', report: 'r-1' })).toEqual({ href: '/settings?section=admin-reports&report=r-1' })
+    expect(legacyTarget('/admin', { tab: 'audit', workspace: 'ws-1' })).toEqual({ href: '/settings?section=admin-audit&workspace=ws-1' })
+    expect(legacyTarget('/admin', { tab: 'reports', workspace: 'ws-1' })).toEqual({ href: '/settings?section=admin-reports' })
     expect(legacyTarget('/admin/', {})).toEqual({ href: '/settings?section=admin-general' })
     expect(legacyTarget('/admin', { tab: 'toString' })).toEqual({ href: '/settings?section=admin-general' })
   })

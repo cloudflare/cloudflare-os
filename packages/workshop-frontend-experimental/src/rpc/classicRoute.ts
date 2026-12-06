@@ -1,6 +1,7 @@
 import { defaultParseSearch, defaultStringifySearch } from '@tanstack/react-router'
 import { parseAsideRef, parseItemPageId, validateSpotParam } from '@/aside/asideItems'
 import { auditFilterOf } from '@/settings/admin/audit/auditFilter'
+import { openReportOf } from '@/settings/admin/reports/reportFilter'
 
 /** Pages that are a page of their own in the old UI too, under the name they have there. */
 const PAGES: Record<string, string> = {
@@ -20,6 +21,7 @@ const ADMIN_TABS: Record<string, string> = {
   'admin-models': 'models',
   'admin-access': 'access',
   'admin-audit': 'audit',
+  'admin-reports': 'reports',
   'admin-updates': 'updates',
 }
 
@@ -70,8 +72,8 @@ export const classicRoute = (pathname: string, search: string): string => {
     const tab = typeof query.section === 'string' ? ADMIN_TABS[query.section] : undefined
     if (!tab) return '/profile'
     // The audit log's filters are in its address there too, under the same names, written as its
-    // router writes them.
-    return `/admin${defaultStringifySearch({ tab, ...(tab === 'audit' && auditFilterOf(query)) })}`
+    // router writes them, and so is the report its Reports tab has open.
+    return `/admin${defaultStringifySearch({ tab, ...(tab === 'audit' && auditFilterOf(query)), ...(tab === 'reports' && openReportOf(query)) })}`
   }
   // A new chat in a workspace starts on that workspace's page there.
   if (path === '/') return query.workspace ? workspacePage(encodeURIComponent(String(query.workspace)), undefined, query.open, query.at) : '/'
