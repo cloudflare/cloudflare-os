@@ -61,7 +61,7 @@ export const ReportAssignee = ({ assignee, me, onClaim, onRelease }: {
     <div ref={block} tabIndex={-1} className="flex flex-col gap-1.5 focus:outline-none">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-0 text-base wrap-anywhere text-kumo-default">
-          {assignee === undefined ? 'Unassigned' : <>{mine ? 'You' : assignee.name}, since <time dateTime={assignee.at.toISOString()}>{assignee.at.toLocaleString()}</time></>}
+          {assignee === undefined ? 'Unassigned' : <>{mine ? 'You' : assignee.name}, since <time dateTime={assignee.at.toISOString()}>{assignee.at.toLocaleString()}</time>{assignee.via === 'gatekeeper' && ', by an agent'}</>}
         </p>
         {assignee === undefined && <Button disabled={busy} onClick={() => void change(() => onClaim())}>Assign to me</Button>}
         {mine && <Button disabled={busy} onClick={() => void change(onRelease)}>Release</Button>}

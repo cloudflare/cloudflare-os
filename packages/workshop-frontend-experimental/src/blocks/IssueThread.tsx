@@ -2,19 +2,26 @@ import type { ReactNode } from 'react'
 import type { IssueReport, IssueReportEntry } from '@gadgets/workshop-shared/api'
 import { Tag, formatActivity } from '@gadgets/ui'
 import { IssueImages } from './IssueImages'
-import { ADMIN_ISSUE_STATUS_NAMES, ASSIGNMENT_LINES, ISSUE_STATUS_NAMES } from './issueLabels'
+import { ADMIN_ISSUE_STATUS_NAMES, ASSIGNMENT_LINES, entryAuthorLabel, ISSUE_STATUS_NAMES } from './issueLabels'
 
 const When = ({ at }: { at: Date }) => (
   <time dateTime={at.toISOString()} title={at.toLocaleString()} className="text-sm text-kumo-subtle">{formatActivity(at)}</time>
 )
 
 // One entry of the thread, by its author's name alone, as an admin's carries no id where the
-// reporter reads it. An entry is an admin's when it says how their call reached the deployment.
-// One with no text is a quiet line: a change of assignee, which the admins alone read, or of
+// reporter reads it. An entry is an admin's when it says how their call reached the deployment;
+// one made through the admin connection is named as the agent's, and the workspace it came from is
+// shown to the admins alone. One with no text is a quiet line: a change of assignee, which the admins alone read, or of
 // status. One that is neither is of a kind this client does not know, and is not shown.
 const Entry = ({ entry, forAdmins }: { entry: IssueReportEntry; forAdmins: boolean }) => {
   const statusNames = forAdmins ? ADMIN_ISSUE_STATUS_NAMES : ISSUE_STATUS_NAMES
   const viaCli = forAdmins && entry.via === 'cli' && <span className="text-sm text-kumo-subtle">via the CLI</span>
+  const author = entryAuthorLabel(entry)
+  const origin = forAdmins && entry.agent !== undefined && (
+    <span className="text-sm text-kumo-subtle">
+      from workspace <span className="font-mono wrap-anywhere">{entry.agent.workspaceId}</span>
+    </span>
+  )
   if (entry.text === '') {
     const did = entry.assignment !== undefined
       ? forAdmins && ASSIGNMENT_LINES[entry.assignment]
@@ -22,9 +29,10 @@ const Entry = ({ entry, forAdmins }: { entry: IssueReportEntry; forAdmins: boole
     if (!did) return null
     return (
       <li className="flex flex-wrap items-baseline gap-x-2 px-5 text-sm text-kumo-subtle">
-        <span>{entry.author.name} {did}</span>
+        <span>{author}{entry.via === 'gatekeeper' ? ',' : ''} {did}</span>
         {forAdmins && entry.assignment === undefined && entry.visibility === 'admins' && <span>(not shown to the reporter)</span>}
         {viaCli}
+        {origin}
         <When at={entry.at} />
       </li>
     )
@@ -33,10 +41,11 @@ const Entry = ({ entry, forAdmins }: { entry: IssueReportEntry; forAdmins: boole
   return (
     <li className={adminsOnly ? 'rounded-2xl bg-kumo-tint p-4 ring-1 ring-kumo-line ring-inset' : 'rounded-2xl bg-kumo-base p-4 ring-1 ring-kumo-line'}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="font-medium text-kumo-default">{entry.author.name}</span>
+        <span className="font-medium text-kumo-default">{author}</span>
         {entry.via !== undefined && <Tag>Admin</Tag>}
         {adminsOnly && <Tag>Admins only</Tag>}
         {viaCli}
+        {origin}
         <When at={entry.at} />
       </div>
       <p className="mt-1 text-base whitespace-pre-wrap wrap-anywhere text-kumo-default">{entry.text}</p>
@@ -51,7 +60,7 @@ const Entry = ({ entry, forAdmins }: { entry: IssueReportEntry; forAdmins: boole
  * children, beneath the thread.
  *
  * Read by the admins (`forAdmins`), an entry for admins alone is marked and set apart, an admin's
- * entry made through the CLI says so, a status is named as the admins read it, and two kinds of
+ * entry made through the CLI says so, an agent's says which workspace it came from, a status is named as the admins read it, and two kinds of
  * line the reporter never receives are shown: a change of assignee, and a change of status that
  * leaves what the reporter reads as it was, which says so.
  */

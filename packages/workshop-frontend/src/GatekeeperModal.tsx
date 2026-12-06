@@ -144,22 +144,29 @@ type ConfiguratorFrameState = {
   resourceUrlPattern: string
 }
 
-// What the admin connection is, as the picker offers it.
-const ADMIN_CONNECTION: ConnectionType = {
+// What the admin connection is, as the picker offers it: with what it does to issue reports while
+// the deployment takes them.
+const adminConnection = (issueReports: boolean): ConnectionType => ({
   id: ADMIN_CONNECTION_ID,
   groupKey: 'platform:deployment-admin',
   groupLabel: 'Deployment admin',
   title: 'Deployment admin',
   vendor: 'Admin API',
   description: "Let agents, and the code of any gadget it is bound to, read this deployment's " +
-    'settings, users, workspaces and admin audit log, as you. They can also ask, as you, for a ' +
-    "write to a workspace or for access to a workspace's content: each waits for a person to " +
-    'approve it, and content access then needs a second admin. While the workspace holds it, ' +
-    'only deployment admins can open the workspace.',
+    'settings, users, workspaces and admin audit log' +
+    (issueReports ? ', and its issue reports with their admins-only notes and images,' : '') +
+    ' as you. They can also ask, as you, for a write to a workspace or for access to a ' +
+    "workspace's content: each waits for a person to approve it, and content access then needs a " +
+    'second admin.' +
+    (issueReports
+      ? ' They can ask to reply to a report, which waits for a person too, and to add a note, set ' +
+        'a status or claim one, which a rule or a chat in Auto mode can approve.'
+      : '') +
+    ' While the workspace holds it, only deployment admins can open the workspace.',
   icon: ShieldCheck,
-}
+})
 
-function platformConnectionTypes(siteName: string, offersAdmin: boolean): ConnectionType[] {
+function platformConnectionTypes(siteName: string, offersAdmin: boolean, issueReports: boolean): ConnectionType[] {
   return [
   {
     id: 'ai-model',
@@ -183,7 +190,7 @@ function platformConnectionTypes(siteName: string, offersAdmin: boolean): Connec
     accent: '#f2f0ff',
     iconColor: '#7c3aed',
   },
-  ...(offersAdmin ? [ADMIN_CONNECTION] : []),
+  ...(offersAdmin ? [adminConnection(issueReports)] : []),
   ]
 }
 
@@ -334,16 +341,20 @@ export default function GatekeeperModal({
   // which is read again as the picker opens for a user it could be offered to, since an admin may
   // have changed it since the page loaded. A config not yet read, or from a backend without it,
   // offers none.
-  const adminConnectionEnabled = useServerConfig()?.adminConnectionEnabled === true
+  const serverConfig = useServerConfig()
+  const adminConnectionEnabled = serverConfig?.adminConnectionEnabled === true
+  // What the connection's description says it does to issue reports, which the backend's own
+  // switch decides.
+  const issueReports = serverConfig?.issueReports === true
   const refreshServerConfig = useRefreshServerConfig()
   useEffect(() => {
     if (open && isAdmin && ownsWorkspace) refreshServerConfig()
   }, [open, isAdmin, ownsWorkspace, refreshServerConfig])
   const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled
   const allConnections = useMemo(() => [
-    ...platformConnectionTypes(siteName, offersAdmin),
+    ...platformConnectionTypes(siteName, offersAdmin, issueReports),
     ...vendors.flatMap(connectionsForVendor),
-  ], [siteName, offersAdmin, vendors])
+  ], [siteName, offersAdmin, issueReports, vendors])
 
   const selectedConnection = useMemo(
     () => allConnections.find(connection => connection.id === selectedConnectionId) ?? null,

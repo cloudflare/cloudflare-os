@@ -987,6 +987,24 @@ describe('a report changed while it is open, behind a filtered list', () => {
 })
 
 describe('an open report', () => {
+  it('names an agent’s entry and its change of status as the agent’s, with the workspace it came from', async () => {
+    const at = new Date('2026-10-12T10:05:00Z')
+    await renderPanel(fakeAdmin([report('r-1', { status: 'answered', entries: [
+      adminEntry('e-1', 'Which browser are you using?'),
+      adminEntry('e-2', 'Looks like the export worker.', {
+        visibility: 'admins', via: 'gatekeeper', agent: { workspaceId: 'ws-triage' },
+      }),
+      adminEntry('e-3', '', { status: 'answered', via: 'gatekeeper', agent: { workspaceId: 'ws-triage' }, at }),
+    ] })]), '/admin?tab=reports&report=r-1')
+
+    const [person, note, statusLine] = thread()
+    expect(person.textContent).not.toContain('Agent')
+    expect(person.textContent).not.toContain('from workspace')
+    expect(note.textContent).toContain('Agent, for Grace AdminAdminAdmins onlyfrom workspace ws-triage')
+    expect(statusLine.textContent).toBe(
+      `Agent, for Grace Admin, set the status to Answeredfrom workspace ws-triage${formatFullTimestamp(at)}`)
+  })
+
   it('opens from its row in place of the list, and returns to the list as it was', async () => {
     const admin = await renderPanel(fakeAdmin([report('r-1'), report('r-2')]), '/admin?tab=reports&priority=medium')
 
@@ -1248,6 +1266,14 @@ describe('the admins’ lines in the thread', () => {
 
 describe('the assignee of an open report', () => {
   const since = formatFullTimestamp(HELD_AT)
+
+  it('says when an agent claimed the report for its holder', async () => {
+    await renderPanel(fakeAdmin([
+      report('r-1', { assignee: heldBy({ via: 'gatekeeper', agent: { workspaceId: 'ws-board' } }) }),
+    ]), '/admin?tab=reports&report=r-1')
+
+    expect(holder()).toMatch(new RegExp(`, since ${since.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, by an agent$`))
+  })
 
   it('says that nobody holds the report, and assigns it to the admin', async () => {
     const admin = await renderPanel(fakeAdmin([report('r-1'), report('r-2')]))
@@ -1552,6 +1578,22 @@ describe('the composer', () => {
 
     expect(thread()).toHaveLength(2)
     expect(composerField().value).toBe('')
+  })
+
+  it('counts no entry the admin connection wrote against the admins’ own', async () => {
+    const people = Array.from({ length: MAX_ISSUE_REPORT_THREAD_ENTRIES - 1 }, (_, index) =>
+      adminEntry(`note-${index}`, `Note ${index}`, { visibility: 'admins' }))
+    const agents = Array.from({ length: 3 }, (_, index) =>
+      adminEntry(`agent-${index}`, `Agent note ${index}`, { visibility: 'admins', via: 'gatekeeper' }))
+    await renderPanel(
+      fakeAdmin([report('r-1', { status: 'investigating', entries: [...people, ...agents] })]),
+      '/admin?tab=reports&report=r-1',
+    )
+
+    await type(composerField(), 'One more.')
+
+    expect(detail()!.textContent).not.toContain('as many as it takes')
+    expect(button('Add admins-only note').disabled).toBe(false)
   })
 
   it('says when the admins’ entries of the chosen kind are full, and still takes the other kind', async () => {

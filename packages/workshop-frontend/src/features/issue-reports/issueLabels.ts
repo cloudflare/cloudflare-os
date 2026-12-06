@@ -1,6 +1,7 @@
 import {
   issueReportStatusForReporter,
   type IssueReportAssignment,
+  type IssueReportEntry,
   type IssueReportPriority,
   type IssueReportStatus,
 } from '@gadgets/workshop-shared/api'
@@ -73,3 +74,8 @@ export const ASSIGNMENT_LINES: Record<IssueReportAssignment, string> = {
 
 /** A report is listed by the first line of what its reporter wrote. */
 export const firstLine = (text: string) => text.trim().split('\n', 1)[0]
+
+/** How a thread names an entry's author: "Agent, for" the admin it was written for when it came
+ * through the admin connection (`via` "gatekeeper"), else by name. */
+export const entryAuthorLabel = (entry: Pick<IssueReportEntry, 'author' | 'via'>): string =>
+  entry.via === 'gatekeeper' ? `Agent, for ${entry.author.name}` : entry.author.name

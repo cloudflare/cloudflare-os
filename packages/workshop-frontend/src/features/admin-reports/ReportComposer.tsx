@@ -54,9 +54,9 @@ export const ReportComposer = ({ entries, onAdd }: {
   const trimmed = text.trim()
   const over = trimmed.length > MAX_ISSUE_REPORT_TEXT_LENGTH
   // An admin's entry says how their call reached the deployment, and a bare change of status has
-  // no text and is not counted.
-  const written = entries.filter((entry) =>
-    entry.via !== undefined && entry.text !== '' && entry.visibility === visibility).length
+  // no text and is not counted, nor is one the admin connection wrote, which is bounded apart.
+  const written = entries.filter((entry) => entry.via !== undefined && entry.via !== 'gatekeeper' &&
+    entry.text !== '' && entry.visibility === visibility).length
   const full = written >= MAX_ISSUE_REPORT_THREAD_ENTRIES
 
   const submit = async (event: FormEvent) => {
