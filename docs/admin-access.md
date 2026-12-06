@@ -62,9 +62,11 @@ content access and grant methods, which check on every call (see [Writes](#write
 - **Writes**, while the deployment's `ADMIN_WORKSPACE_WRITES` is `on`:
   `writeWorkspace(workspaceId, action, args, reason)`.
 
-Each record's `via` (`AdminVia`) comes from the session's User-Agent: `"cli"` when the `/api`
+A session's `via` (`AdminVia`) comes from its User-Agent: `"cli"` when the `/api`
 upgrade names `cf-os api` (`cf-os-api/<version>`), `"api"` for any other client, the Workshop's
 admin panel included. A client can send any User-Agent, so it labels records and grants nothing.
+The third value, `"gatekeeper"`, is no client's claim: the Workshop sets it on the capability the
+admin connection opens (see [Through an agent](#through-an-agent)).
 Each capability mints a random `sessionId`, so every record made through one `getAdminApi()` call,
 settings and inspections alike, shares its `via` and `sessionId` and can be read as one session.
 
@@ -858,6 +860,63 @@ appended keeps its record and runs nothing (see [Run](#run)). A write cut short 
 midway) leaves its record and may have changed the workspace in part: a restart aborts the
 workspace about 100 ms after it answers, and an operation can throw partway.
 
+## Through an agent
+
+A workspace owner who is a deployment admin can give its agents and gadgets this API's reads,
+through the admin connection, a gatekeeper built into the Workshop (`admin-gatekeeper.ts`,
+connection "Deployment admin"). They add it from the connection picker or the composer, and an
+agent spawner may bind it, so the agents it spawns hold it as any other connection in their env.
+`Overseer.newAdminGatekeeper()` is the one place it is added, and refuses anyone but such an owner:
+a collaborator cannot add it, an admin or not, since it reads as the owner.
+
+**What it serves.** A session is an `AdminBinding` (in `api.ts`, a `Pick` of `AdminApi`): the
+seven reads `getSettings()`, `listUsers()`, `listWorkspaces()`, `inspectWorkspace()`,
+`inspectUser()`, `listAdminAudit()` and `getAdminAuditStats()`, and every method of the two views
+the inspections open. The agent's declarations are generated from that type
+(`packages/api-schema`). Each method is wrapped by hand: it requires the owner to be a deployment
+admin now, makes the call on an `AdminApiImpl` acting as the owner and labelled
+`via: "gatekeeper"`, records an observation with its own title and description, its arguments as
+fields, and asks again before it answers. No setter or write is wrapped, so none is reachable.
+
+**Who sees what it read.** Its reads set the restricted-data latch and report one subresource,
+`global`, so the workspace's actions wait for a person and its web fetches are restricted. A
+collaborator is verified as themselves rather than through an account: the ledger hands the
+connection a `KernelObserverVerifier` with their profile id, and it allows them while they are a
+deployment admin (see [observers](observers.md)). Its `addObserver()` refuses anyone else at every
+admission, before the connection has read anything too, so no one else is admitted to what reaches
+it, and nothing that relies on that admission (unread previews, a spawned agent's call back into a
+gadget) reaches them. They choose no account for it, and a refusal is final. The Share dialog
+lists it among what a recipient must pass, saying only deployment admins can open what is shared:
+`listObserverRequirements()` names it with `vendorId: ADMIN_CONNECTION_ID`, which asks no account.
+A gadget bound to a spawner that binds it reaches it through the spawner's env (`#gadgetReach`), so
+only deployment admins are admitted to that gadget too. A blueprint leaves it out, a spawner's reference to it included: an installed workspace has
+no such connection until its owner adds one.
+
+**Turning it off.** A deployment admin turns the connection off for the whole deployment from the
+admin Gatekeepers panel, which lists it last: `setGatekeeperMode(ADMIN_CONNECTION_ID, "disabled")`
+puts its id in `AdminConfig.disabledGatekeepers`, as for a vendor, and the change is recorded in
+the audit log like any setting. While it is off (`adminConnectionEnabled()`), `newAdminGatekeeper()`
+adds none, the connections workspaces hold open no session and answer no read, an open
+session's or view's included, and the picker leaves it out (`ServerConfig.adminConnectionEnabled`, which the picker reads again as it
+opens and the Admin page after the switch is saved). The workspaces that hold one stay
+open to deployment admins only until it is removed.
+
+**What the audit log holds.** View opens and view calls, of a workspace and of a user's account,
+carry `via: "gatekeeper"`, the owner as the admin, and a reason the Workshop writes, naming the
+workspace that holds the connection (`auditReason()`). Since the log is every admin's to read,
+and what an agent writes could carry what its workspace has read, they keep no value it chose
+beyond the target it resolved: no call's arguments, and for an inspection refused before it
+resolved its target, `UNRESOLVED_GATEKEEPER_TARGET` in place of the id the agent gave. The agent's reason, held to the
+Admin API's rules (`validateAdminAccessReason()`), and the arguments stay in that workspace's
+observations. The records do not say which chat the call came from.
+
+**Limits.** While a workspace holds the connection, only deployment admins can open it, so the
+picker says so. Deleting its binding from a gadget's Connections tab unbinds it, as for any
+connection; the connection itself is removed only through the API (`GatekeeperClient.remove()`),
+and until then only deployment admins can open the workspace. An admin demoted while admitted keeps that admission until
+their next open, as a collaborator whose account lapses does: their live sessions block its reads
+meanwhile, and the workspace sends them no chat state in the background from then on. A view-only collaborator's static snapshots can show what a gadget stored, as for any connection.
+
 ## Access levels and their bounds
 
 ### The levels
@@ -1372,6 +1431,11 @@ Unit suites, in `packages/workshop-backend/__tests__/`:
   id, an open at `"off"` recorded with the id as the admin gave it, the terms the account is
   handed, and the session id it shares with `inspectWorkspace()`.
 - `cli-admins-only.test.ts`: the `via` a session's User-Agent gives its records.
+- `admin-gatekeeper.test.ts`: the admin connection's sessions over a recording Admin API, each read
+  made, observed and only then answered, its observation pinned, a refused one answering nothing
+  and letting go of a view it opened, a demotion stopping the session and its views, malformed
+  arguments and unwrapped methods refused; and its facet, made by a real Overseer, verifying
+  observers by the Workshop's verifiers and reading the real Admin API as its owner.
 - `admin-view.test.ts`: `adminViewCall()`, the call discipline both views share: the order of its
   checks, its read of the setting, the read and the record before the answer; each call recorded
   with no retention, its read handed the level in force; a call refused and recorded while the
@@ -1540,6 +1604,8 @@ Integration suites, in `packages/integration-tests/__tests__/`:
   nothing changing when the record cannot be written; every action as its operation,
   and anything else refused; a workspace that is gone; and every write refused once a redeploy
   leaves `ADMIN_WORKSPACE_WRITES` unset.
+- `admin-gatekeeper.test.ts`: the admin connection end to end, as [Through an
+  agent](#through-an-agent) describes it ([integration-testing.md](integration-testing.md#the-admin-connection)).
 
 The integration suite reaches Durable Object storage directly (see
 [integration-testing.md](integration-testing.md#reaching-a-durable-objects-storage-from-a-test)): it

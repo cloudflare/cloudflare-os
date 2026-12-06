@@ -356,10 +356,12 @@ export function namedUser(user: Pick<AiChatAuthorInfo, "id" | "name">): NamedUse
 }
 
 /** The arguments an AdminAccessRecord keeps (see AdminAccessRecord.args): undefined ones left out,
- * each string cut by cutAdminAuditText() to MAX_ADMIN_AUDIT_ARG_LENGTH. */
-export function redactAdminAuditArgs(args: Record<string, string | number | undefined>)
-    : Record<string, string | number> {
+ * each string cut by cutAdminAuditText() to MAX_ADMIN_AUDIT_ARG_LENGTH; none for a call made `via`
+ * the admin connection, whose arguments stay in the workspace's activity (see AdminBinding). */
+export function redactAdminAuditArgs(args: Record<string, string | number | undefined>,
+                                     via?: AdminVia): Record<string, string | number> {
   let kept: Record<string, string | number> = {};
+  if (via === "gatekeeper") return kept;
   for (let [name, value] of Object.entries(args)) {
     if (value === undefined) continue;
     kept[name] = typeof value === "string"

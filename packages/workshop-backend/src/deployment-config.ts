@@ -7,7 +7,7 @@ import { createWorkshopLogger } from "./observability";
 import { getAuthGatekeeperAllowlist, isPasswordAuthEnabled } from "./auth/config.js";
 import { isCloudflareLimitsEnabled } from "./ai-gateway-billing/config.js";
 import { getAuthVendorBinding } from "./auth/auth-vendors.js";
-import { readAdminConfig } from "./admin-config.js";
+import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
 import { adminAccessPolicy } from "./admin-access.js";
 import { siteLogoImage } from "./site-logo.js";
 
@@ -61,6 +61,7 @@ export async function getServerConfig(env: Cloudflare.Env): Promise<ServerConfig
     signupsEnabled: config.signupsEnabled,
     userSearchEnabled: config.userSearchEnabled,
     snapshotSharingEnabled: config.snapshotSharingEnabled,
+    adminConnectionEnabled: adminConnectionEnabled(config),
     siteName: config.siteName,
     siteLogo: siteLogoImage(config.siteLogoConfigured),
     announcement: config.announcement,

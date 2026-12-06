@@ -136,7 +136,7 @@ class AdminUserViewImpl extends RpcTarget implements AdminUserView {
       sessionId: this.#sessionId,
       via: this.#terms.via,
       method,
-      args: redactAdminAuditArgs(args),
+      args: redactAdminAuditArgs(args, this.#terms.via),
       reason: this.#reason,
       access: refused ? "off" : "metadata",
       ...(refused ? { refused } : {}),

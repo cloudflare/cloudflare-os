@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, ADMIN_LIST_MAX_LIMIT, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminContentRequest, AdminContentRequestQuery, AdminFormat, AdminFormatPatch, AdminGrantMethod, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_PENDING_CONTENT_REQUESTS, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, createAdminGrantError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, ADMIN_LIST_MAX_LIMIT, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminContentRequest, AdminContentRequestQuery, AdminFormat, AdminFormatPatch, AdminGrantMethod, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_PENDING_CONTENT_REQUESTS, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, createAdminGrantError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -7,7 +7,7 @@ import { createWorkshopLogger } from "./observability";
 import { isDoResetError, retryOnDoReset } from "./do-retry.js";
 import { sanitizeBlueprintOutput } from './blueprint-archive.js';
 import { ADMIN_CONFIG_KEY, FEATURED_BLUEPRINTS_KEY, isReservedBlueprintKey, parseBlueprintKvRecord, readBlueprintKvRecord, serializeFeaturedBlueprints } from './storage-schema/blueprints-kv.js';
-import { MAX_AGENT_HINT, MAX_ALLOWED_MODELS, adminConfigSeed, assertPermutation, changesModelSettings, defaultOutputFormatId, diffAdminConfig, effectiveAdminConfig, isAllowedModelName, isUpdateCheckInterval, isUpdateHours, listPromotedFormats, parseRestrictedWebFetchHosts, reorderFormats, sanitizeAddedModel, sanitizeModelSettings, sanitizeOutputOverrides, serializeAdminConfig, isResourceDisabled, unresolvedResourceRestrictions } from './admin-config.js';
+import { MAX_AGENT_HINT, MAX_ALLOWED_MODELS, adminConfigSeed, assertPermutation, changesModelSettings, defaultOutputFormatId, diffAdminConfig, effectiveAdminConfig, isAllowedModelName, isUpdateCheckInterval, isUpdateHours, listPromotedFormats, parseRestrictedWebFetchHosts, reorderFormats, sanitizeAddedModel, sanitizeModelSettings, sanitizeOutputOverrides, serializeAdminConfig, isResourceDisabled, unresolvedResourceRestrictions, adminConnectionEnabled } from './admin-config.js';
 import { makeAdminSettingsStorage, type AdminConfig, type AdminSettingsStorage, type FormatCuration } from './storage-schema/admin-settings-storage.js';
 import { getModelTokenLimits } from './agent-compaction.js';
 import { AUTO_ROUTER_PROVIDER_NAMES, AiGatewayConfig, GatewayModels, assertGatewayProvider, gatewayModelConfig, gatewayRunConfig, getAiGatewayConfig, isCatalogModel } from './ai-gateway.js';
@@ -20,7 +20,7 @@ import { UserDurableObject } from './user.js';
 import type { UserDirectoryDurableObject } from './user-directory.js';
 import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
-import { type AdminGrantActor, type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, auditOwnerId, cutAdminAuditText, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, validateAdminAccessReason } from './admin-access.js';
+import { type AdminGrantActor, type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, auditOwnerId, cutAdminAuditText, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, validateAdminAccessReason, redactAdminAuditArgs } from './admin-access.js';
 import { isDeploymentAdmin, sameDeploymentAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
@@ -1519,6 +1519,12 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     let vendors = (await Promise.all(promises)).filter((v): v is AdminResourceVendor => v !== null);
     // Show auto-provisioned ("ambient") gatekeepers first; preserve the existing order otherwise.
     vendors.sort((a, b) => Number(b.autoProvisions) - Number(a.autoProvisions));
+    // The admin connection is no vendor's, but is turned off here as one is (see
+    // adminConnectionEnabled()). It has no resource types to toggle.
+    vendors.push({
+      vendorId: ADMIN_CONNECTION_ID, displayName: "Deployment admin (read-only Admin API)",
+      autoProvisions: false, enabled: adminConnectionEnabled(config), resources: [],
+    });
     return vendors;
   }
 }
@@ -1556,7 +1562,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
    * access request is granted and settled even if its client hangs up (see
    * approveContentAccess()).
    */
-  constructor(private ctx: ExecutionContext, private env: Cloudflare.Env,
+  constructor(private ctx: Pick<ExecutionContext, "exports" | "waitUntil">, private env: Cloudflare.Env,
               private adminUserId: string, private via: AdminVia) {
     super();
     this.admin = ctx.exports.AdminSettings.getByName("");
@@ -1824,12 +1830,16 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       // Appended without a retention, as a view's records are: the directory read awaits, and a
       // retention an admin raised meanwhile must not be pruned to the one read above.
       let listing = await this.#directoryListing(id.toString());
+      // An agent's id the directory does not list is named by no one (see
+      // UNRESOLVED_GATEKEEPER_TARGET).
+      let unresolved = this.via === "gatekeeper" && listing.ownerId === "";
       await this.audits.getByName("").append({
         kind: "workspace", at: new Date(), admin: this.adminUserId, sessionId: this.#sessionId,
-        via: this.via, workspaceId: id.toString(), workspaceOwner: listing.ownerId,
+        via: this.via, workspaceOwner: listing.ownerId,
+        workspaceId: unresolved ? UNRESOLVED_GATEKEEPER_TARGET : id.toString(),
         workspaceTitle: listing.title, method: "inspectWorkspace",
-        args: { expiresAt: expiresAt.toISOString() }, reason: trimmedReason, requested, access,
-        exposed: "metadata", refused,
+        args: redactAdminAuditArgs({ expiresAt: expiresAt.toISOString() }, this.via),
+        reason: trimmedReason, requested, access, exposed: "metadata", refused,
       });
       throw createAdminAccessError(refused);
     }
@@ -1886,12 +1896,15 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
           if (userId === "") throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.userNotFound);
         });
     if (access === "off") {
-      // Refused before the account is reached, so the record names the id as the admin gave it.
-      // Appended without a retention, as a view's records are.
+      // Refused before the account is reached, so the record names the id as the admin gave it,
+      // unless an agent gave it (see UNRESOLVED_GATEKEEPER_TARGET). Appended without a
+      // retention, as a view's records are.
       await this.audits.getByName("").append({
         kind: "user", at: new Date(), admin: this.adminUserId, sessionId: this.#sessionId,
-        via: this.via, userId, method: "inspectUser",
-        args: { expiresAt: expiresAt.toISOString() }, reason: trimmedReason, access: "off",
+        via: this.via, method: "inspectUser",
+        userId: this.via === "gatekeeper" ? UNRESOLVED_GATEKEEPER_TARGET : userId,
+        args: redactAdminAuditArgs({ expiresAt: expiresAt.toISOString() }, this.via),
+        reason: trimmedReason, access: "off",
         refused: ADMIN_ACCESS_ERROR_CODES.accessOff,
       });
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.accessOff);

@@ -7,13 +7,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RpcStub } from 'capnweb'
 import type {
   AiChatAuthorInfo, AuthenticatedApi, ConnectedAccountsSubscriber, ConnectFlowStart, ModelKind,
+  ServerConfig,
 } from '@gadgets/workshop-shared/api'
 import type { SupportedResource } from '@gadgets/workshop-shared/gatekeeper'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
+import { ServerConfigContext, ServerConfigRefreshContext } from './ServerConfigContext'
 
 const testState = vi.hoisted(() => ({
   /** The confirmed signed-in user, if any. */
   userId: undefined as string | undefined,
+  /** Whether the user is a deployment admin. */
+  isAdmin: false,
   /** The chat models offered, in place of the one the tests otherwise share. */
   chatModels: null as AiChatAuthorInfo[] | null,
   authenticatedApi: null as RpcStub<AuthenticatedApi> | null,
@@ -48,6 +52,7 @@ vi.mock('./AuthContext', () => ({
     authenticatedApi: testState.authenticatedApi,
     currentUser: testState.userId === undefined ? null : { type: 'user', id: testState.userId, name: 'Alice' },
     isCurrentUserConfirmed: testState.userId !== undefined,
+    isAdmin: testState.isAdmin,
   }),
 }))
 
@@ -179,6 +184,7 @@ afterEach(() => {
   container?.remove()
   testState.authenticatedApi = null
   testState.userId = undefined
+  testState.isAdmin = false
   testState.chatModels = null
   localStorage.clear()
   testState.readinessEvents = []
@@ -202,13 +208,16 @@ async function renderModal(props: Partial<ComponentProps<typeof GatekeeperModal>
   document.body.appendChild(container)
   root = createRoot(container)
 
-  await act(async () => root!.render(<GatekeeperModal
-    open
-    onClose={() => {}}
-    getOverseer={() => { throw new Error('not called') }}
-    onCreated={() => Promise.resolve()}
-    {...props}
-  />))
+  await act(async () => root!.render(
+    <ServerConfigContext.Provider value={{ adminConnectionEnabled: true } as ServerConfig}>
+      <GatekeeperModal
+        open
+        onClose={() => {}}
+        getOverseer={() => { throw new Error('not called') }}
+        onCreated={() => Promise.resolve()}
+        {...props}
+      />
+    </ServerConfigContext.Provider>))
 }
 
 describe('GatekeeperModal configurator readiness', () => {
@@ -488,6 +497,91 @@ describe('GatekeeperModal grouped resource types', () => {
 
     expect(Array.from(document.body.querySelectorAll('button p:first-child'), title => title.textContent))
       .toEqual([CATALOG.title])
+  })
+})
+
+describe('GatekeeperModal admin connection', () => {
+  const offered = () => document.body.textContent?.includes('Deployment admin') ?? false
+
+  it.each([
+    { isAdmin: true, ownsWorkspace: true, shown: true },
+    { isAdmin: true, ownsWorkspace: false, shown: false },
+    { isAdmin: false, ownsWorkspace: true, shown: false },
+  ])('is offered only to an owner who is a deployment admin: $isAdmin, $ownsWorkspace',
+    async ({ isAdmin, ownsWorkspace, shown }) => {
+      testState.isAdmin = isAdmin
+      await renderModal({ ownsWorkspace })
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Service catalog'))
+      expect(offered()).toBe(shown)
+    })
+
+  it.each([
+    { isAdmin: true, ownsWorkspace: true, refreshes: 1 },
+    { isAdmin: true, ownsWorkspace: false, refreshes: 0 },
+    { isAdmin: false, ownsWorkspace: true, refreshes: 0 },
+  ])('reads the deployment\'s switch again as it opens, only when it could offer it: $isAdmin, $ownsWorkspace',
+    async ({ isAdmin, ownsWorkspace, refreshes }) => {
+      testState.isAdmin = isAdmin
+      testState.authenticatedApi = authenticatedApi({})
+      const refresh = vi.fn<() => void>()
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      root = createRoot(container)
+      const modal = (open: boolean) => (
+        <ServerConfigRefreshContext.Provider value={refresh}>
+          <GatekeeperModal open={open} ownsWorkspace={ownsWorkspace} onClose={() => {}}
+            onCreated={() => Promise.resolve()} getOverseer={() => { throw new Error('not called') }} />
+        </ServerConfigRefreshContext.Provider>)
+      await act(async () => root!.render(modal(false)))
+      expect(refresh).not.toHaveBeenCalled()
+      await act(async () => root!.render(modal(true)))
+      expect(refresh).toHaveBeenCalledTimes(refreshes)
+    })
+
+  it.each([
+    { config: { adminConnectionEnabled: false }, why: 'turned off' },
+    { config: {}, why: 'from a backend without it' },
+    { config: null, why: 'not read yet' },
+  ])('is left out while the deployment\'s config is $why', async ({ config }) => {
+    testState.isAdmin = true
+    testState.authenticatedApi = authenticatedApi({})
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => root!.render(
+      <ServerConfigContext.Provider value={config as ServerConfig | null}>
+        <GatekeeperModal open ownsWorkspace onClose={() => {}} onCreated={() => Promise.resolve()}
+          getOverseer={() => { throw new Error('not called') }} />
+      </ServerConfigContext.Provider>))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Service catalog'))
+    expect(offered()).toBe(false)
+  })
+
+  it('opens on the admin connection when asked and adds it through the overseer', async () => {
+    testState.isAdmin = true
+    const gatekeeper = { [Symbol.dispose]() {} }
+    const newAdminGatekeeper = vi.fn<() => Promise<typeof gatekeeper>>(() =>
+      Object.assign(Promise.resolve(gatekeeper), { getId: () => Promise.resolve(7) }))
+    const onCreated = vi.fn<(gk: unknown, id: number) => Promise<void>>(() => Promise.resolve())
+    await renderModal({
+      ownsWorkspace: true,
+      initialVendorId: 'deployment-admin',
+      getOverseer: () => ({ newAdminGatekeeper }) as never,
+      onCreated,
+    })
+    const create = await vi.waitFor(() => {
+      const button = [...document.body.querySelectorAll('button')]
+        .find(candidate => candidate.textContent === 'Create connection')
+      expect(button).toBeDefined()
+      return button!
+    })
+    expect(document.body.querySelector('h2')?.textContent ?? document.body.textContent)
+      .toContain('Deployment admin')
+
+    await act(async () => create.click())
+
+    expect(newAdminGatekeeper).toHaveBeenCalledTimes(1)
+    expect(onCreated).toHaveBeenCalledWith(gatekeeper, 7)
   })
 })
 

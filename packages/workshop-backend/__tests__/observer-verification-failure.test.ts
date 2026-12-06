@@ -78,6 +78,41 @@ const fakeClientUser = {
 } as unknown as ObserverClientUser;
 
 describe("a binding that fails verification", () => {
+  it("refuses at once when the admin connection denies, with no prompt to repair an account",
+      async () => {
+    let stub = env.TEST_OVERSEER.getByName("observer-verify-kernel-refusal");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      seedOwner(impl);
+      seedGatekeepers(impl, [1]);
+      impl.storage.gatekeepers.put({
+        id: 2, resourceTitle: "Deployment admin", class: fakeGatekeeperClass,
+        creationSpec: { type: "admin" },
+      });
+      impl.storage.observers.put(
+          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: 10 } });
+      // Both connections refuse her: the vendor's account, and the admin connection itself.
+      setObserverFacets(impl, {
+        addObserver: async () => { throw new Error("Not permitted."); },
+      });
+      let prompts = 0;
+      let configure = {
+        configure: async (needs: {gatekeeperId: number}[]) => {
+          prompts++;
+          return configureAll.configure(needs);
+        },
+      } as unknown as ObserverConfigureCallback;
+
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configure))
+          .rejects.toThrow(
+              "This workspace could not confirm that you are permitted to observe all of the " +
+              "data it has accessed:\nDeployment admin — Not permitted.\n" +
+              "Connection 1 (an account you have since disconnected) — Not permitted.");
+      // An account could repair the vendor's refusal, but not the admin connection's.
+      expect(prompts).toBe(0);
+    });
+  });
+
   it("reports a verifier rejection as a denial, not as the raw RPC error", async () => {
     let stub = env.TEST_OVERSEER.getByName("observer-verify-getverifier");
     await runInDurableObject(stub, async (instance: OverseerDurableObject) => {

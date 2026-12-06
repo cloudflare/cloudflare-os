@@ -85,6 +85,12 @@ export { OverseerDurableObject, GatekeeperLoopback, GatekeeperHookLoopback,
 // Re-export the loopback that applies the workspace's fetch policy.
 export { FetchLoopback };
 
+// Re-export the verifier the Workshop mints for its built-in connections' observers.
+export { KernelObserverVerifier } from "./observer-ledger";
+
+// Re-export the built-in admin connection's facet.
+export { AdminGatekeeper } from "./admin-gatekeeper";
+
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
 type Env = Cloudflare.Env & {
   // Set these if using Cloudflare Access for authentication, otherwise username/password is used.
@@ -109,7 +115,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   constructor(private ctx: ExecutionContext, private env: Env,
       userId: DurableObjectId,
       private abortSession: (reason: Error) => void,
-      private via: AdminVia,
+      private via: Exclude<AdminVia, "gatekeeper">,
       private accessSession?: { jwt: string; expiresAt: number }) {
     super();
 
@@ -808,7 +814,7 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
       private abortSession: (reason: Error) => void,
       private accessSession: { payload: JWTPayload; jwt: string } | undefined,
       private cliAdminsOnly: boolean,
-      private via: AdminVia) {
+      private via: Exclude<AdminVia, "gatekeeper">) {
     super();
     this.users = this.ctx.exports.UserDurableObject;
   }

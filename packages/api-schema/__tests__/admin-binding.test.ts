@@ -1,0 +1,106 @@
+// The admin connection's binding as the generator extracts it from `AdminBinding` in
+// workshop-shared's api.ts, and the declarations it writes for the backend to serve.
+
+import { describe, expect, test } from "vitest";
+import { extractSchema } from "../src/extract.ts";
+import type { ApiShape, Schema } from "../src/schema.ts";
+import {
+  ADMIN_BINDING_PATH, ADMIN_BINDING_SOURCE, API_SOURCE, renderApiSchema,
+} from "../scripts/generate.ts";
+
+const schema: Schema = extractSchema(ADMIN_BINDING_SOURCE);
+
+/** The shapes directly inside `shape`: a ref's target is not one of them. */
+function parts(shape: ApiShape): ApiShape[] {
+  switch (shape.kind) {
+    case "array": case "set": return [shape.element];
+    case "map": return [shape.key, shape.value];
+    case "tuple": return [...shape.elements, ...(shape.rest ? [shape.rest] : [])];
+    case "object": return [...Object.values(shape.properties), ...(shape.index ? [shape.index] : [])];
+    case "union": return shape.branches;
+    case "readableStream": case "writableStream": return shape.element ? [shape.element] : [];
+    case "function": return [...shape.params.map((param) => param.type), shape.returns];
+    default: return [];
+  }
+}
+
+/** Whether `shape` is, or holds at any depth, one `matches` accepts. Follows each ref once. */
+function holds(shape: ApiShape, matches: (shape: ApiShape) => boolean, seen = new Set<string>()): boolean {
+  if (matches(shape)) return true;
+  if (shape.kind === "ref") {
+    if (seen.has(shape.name)) return false;
+    seen.add(shape.name);
+    return holds(schema.shapes[shape.name]!, matches, seen);
+  }
+  return parts(shape).some((part) => holds(part, matches, seen));
+}
+
+const isCapability = (shape: ApiShape) => shape.kind === "stub" || shape.kind === "function";
+
+describe("AdminBinding", () => {
+  test("is the Admin API's seven reads, reaching the two views and nothing else", () => {
+    const methods = (service: string) => schema.services[service]!.methods.map((method) => method.name);
+    expect(schema.entry).toBe("AdminBinding");
+    expect(Object.keys(schema.services).toSorted())
+      .toEqual(["AdminBinding", "AdminUserView", "AdminWorkspaceView"]);
+    expect(methods("AdminBinding")).toEqual([
+      "getAdminAuditStats", "getSettings", "inspectUser", "inspectWorkspace", "listAdminAudit",
+      "listUsers", "listWorkspaces",
+    ]);
+    expect(methods("AdminWorkspaceView")).toEqual([
+      "describe", "getChatState", "getCommitLog", "getDiagnostics", "listActions",
+      "listAutoApprovals", "listBlueprints", "listChangedPaths", "listChatAttachments", "listChats",
+      "listFiles", "listFilesAtCommit", "listGatekeepers", "listObserverRequirements",
+      "listObservers", "listPendingChanges", "listShareLinks",
+    ]);
+    expect(methods("AdminUserView")).toEqual([
+      "describe", "getDiagnostics", "listBlueprints", "listConnectedAccounts", "listModels",
+      "listSessions", "listWorkspaces",
+    ]);
+  });
+
+  test("keeps each method's signature and doc as AdminApi declares it", () => {
+    const api = extractSchema(API_SOURCE).services.AdminApi!;
+    for (const method of schema.services.AdminBinding!.methods) {
+      expect(method, method.name).toEqual(api.methods.find((candidate) => candidate.name === method.name));
+    }
+  });
+
+  test("takes no capability, and only the two inspections return one, a view", () => {
+    for (const [service, { methods }] of Object.entries(schema.services)) {
+      for (const method of methods) {
+        for (const param of method.params) {
+          expect(holds(param.type, isCapability), `${service}.${method.name}(${param.name})`).toBe(false);
+        }
+        const opens = service === "AdminBinding" && method.name.startsWith("inspect");
+        expect(holds(method.returns, isCapability), `${service}.${method.name}`).toBe(opens);
+      }
+    }
+  });
+
+  test("holds no @secret tag at any depth", () => {
+    const secret = (doc: { tags?: Record<string, string> } | undefined) =>
+      doc?.tags !== undefined && Object.hasOwn(doc.tags, "secret");
+    const tagsSecret = (shape: ApiShape) =>
+      shape.kind === "object" && Object.values(shape.propertyDocs ?? {}).some(secret);
+    for (const [name, shape] of Object.entries(schema.shapes)) {
+      expect(secret(shape as { tags?: Record<string, string> }) || holds(shape, tagsSecret), name).toBe(false);
+    }
+    for (const [service, { methods }] of Object.entries(schema.services)) {
+      for (const method of methods) {
+        expect(secret(method), `${service}.${method.name}`).toBe(false);
+        expect(holds(method.returns, tagsSecret), `${service}.${method.name}`).toBe(false);
+      }
+    }
+  });
+
+  test("is written for the backend as its declarations, its doc first", () => {
+    const files = renderApiSchema(extractSchema(API_SOURCE), [], schema);
+    const written = files.find((file) => file.path === ADMIN_BINDING_PATH)!.contents;
+    expect(written).toMatch(/^\/\*\*\n \* This deployment's Admin API as the admin connection serves it/);
+    expect(written).toMatch(/^export interface AdminBinding \{$/m);
+    expect(written).not.toMatch(/^export interface AdminApi \{$/m);
+    expect(written).not.toMatch(/^\s+(setSiteName|writeWorkspace)\(/m);
+    expect(renderApiSchema(extractSchema(API_SOURCE)).map((file) => file.path)).not.toContain(ADMIN_BINDING_PATH);
+  });
+});

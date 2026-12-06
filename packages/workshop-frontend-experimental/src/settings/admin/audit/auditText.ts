@@ -57,7 +57,7 @@ export const openedForName = (requested: AdminViewAccess | undefined) =>
   !requested || requested === 'metadata' ? undefined : ACCESS_LEVEL_NAMES[requested]
 
 /** How an admin's calls reached the deployment. */
-export const VIA_NAMES: Record<AdminVia, string> = { api: 'API', cli: 'CLI' }
+export const VIA_NAMES: Record<AdminVia, string> = { api: 'API', cli: 'CLI', gatekeeper: 'Admin gatekeeper' }
 
 // The settings kept as lists of entries with ids, whose change with no key is a change of order.
 const ORDERED_SETTING_NAMES = new Map([
