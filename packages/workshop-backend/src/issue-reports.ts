@@ -6,7 +6,8 @@ import {
   MAX_ISSUE_REPORT_REPLIES_PER_DAY, MAX_ISSUE_REPORT_TEXT_LENGTH,
   MAX_ISSUE_REPORT_THREAD_ENTRIES, createIssueReportError, issueReportStatusForReporter,
   type AdminAccessGrant, type AdminIssueReport, type AdminIssueReportPage,
-  type AdminIssueReportQuery, type AdminVia, type AiChatAuthorInfo, type IssueReport,
+  type AdminAgentOrigin, type AdminIssueReportQuery, type AdminVia, type AiChatAuthorInfo,
+  type IssueReport,
   type IssueReportAssignee, type IssueReportAssignment, type IssueReportAuthor,
   type IssueReportContext, type IssueReportEntry, type IssueReportGrant,
   type IssueReportImage, type IssueReportInput, type IssueReportPriority, type IssueReportStatus,
@@ -52,14 +53,24 @@ const REPORT_SELECT = `SELECT r.seq, r.id, r.filed_at, r.reporter_id, r.reporter
        FROM images i WHERE i.report_seq = r.seq AND i.state = 'stored') AS images
   FROM reports r LEFT JOIN grants g ON g.id = r.grant_id`;
 
-// The three kinds of entry MAX_ISSUE_REPORT_THREAD_ENTRIES bounds, each apart. A bare change of
-// status (an admins' entry with no text that sets a status, public or for admins alone) and a
-// bare change of assignee are in none of them.
+// The kinds of entry MAX_ISSUE_REPORT_THREAD_ENTRIES bounds, each apart, and within a kind the
+// entries made through the admin connection apart from people's (see #threadCount()). A bare
+// change of status (an admins' entry with no text that sets a status, public or for admins
+// alone) and a bare change of assignee are bounded only when made through the admin connection.
 const THREAD_KINDS = {
   replies: "visibility = 'public' AND via IS NULL",
   adminPublic: "visibility = 'public' AND via IS NOT NULL AND text <> ''",
   adminOnly: "visibility = 'admins' AND text <> ''",
+  status: "via IS NOT NULL AND text = '' AND status IS NOT NULL",
+  assignment: "assignment IS NOT NULL",
 } as const;
+
+// How an admin's write to a report reached the store: its `via` and, for one made through the
+// admin connection, the workspace that holds it (`agent`), which admins alone read. The write
+// methods take the two apart, `agent` last, so that a Worker and a store a version apart, as
+// during an update, still read each other's calls: one that does not know `agent` passes or
+// ignores it as an argument it has not got.
+type ReportCaller = { via: AdminVia; agent?: AdminAgentOrigin };
 
 type ReportRow = {
   seq: number;
@@ -104,6 +115,7 @@ type EntryRow = {
   author_name: string;
   visibility: string;
   via: string | null;
+  agent: string | null;
   text: string;
   status: string | null;
   assignment: string | null;
@@ -232,8 +244,9 @@ function adminReportOf(row: ReportRow): AdminIssueReport {
 
 // An entry as `reader` reads it. The reporter reads an entry the admins wrote (its row has a
 // `via`) without its author's id: an admin's id is their account name. The rule is the row's
-// `via`, never a comparison of ids, so it holds for an admin who filed the report too. The
-// reporter reads a status as the reporter reads it.
+// `via`, never a comparison of ids, so it holds for an admin who filed the report too. Where an
+// entry made through the admin connection came from (`agent`) is for admins alone: the reporter
+// reads its `via`, and a status as the reporter reads it.
 function entryOf(row: EntryRow, reader: "reporter" | "admins"): IssueReportEntry {
   let author: IssueReportAuthor = reader === "reporter" && row.via !== null
       ? { name: row.author_name } : { id: row.author_id, name: row.author_name };
@@ -245,6 +258,9 @@ function entryOf(row: EntryRow, reader: "reporter" | "admins"): IssueReportEntry
     text: row.text,
   };
   if (row.via !== null) entry.via = row.via as AdminVia;
+  if (row.agent !== null && reader === "admins") {
+    entry.agent = JSON.parse(row.agent) as AdminAgentOrigin;
+  }
   if (row.status !== null) {
     let status = row.status as IssueReportStatus;
     entry.status = reader === "reporter" ? issueReportStatusForReporter(status) : status;
@@ -395,11 +411,18 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
       author_name TEXT NOT NULL,
       visibility TEXT NOT NULL CHECK (visibility IN ('public', 'admins')),
       via TEXT,
+      agent TEXT CHECK (agent IS NULL OR json_valid(agent)),
       text TEXT NOT NULL,
       status TEXT,
       assignment TEXT,
       PRIMARY KEY (report_seq, n)
     ) STRICT`);
+    // A store whose entries table has no `agent` column gains it: none of its entries was made
+    // through the admin connection.
+    if (sql.exec("SELECT 1 FROM pragma_table_info('entries') WHERE name = 'agent'")
+        .toArray().length === 0) {
+      sql.exec("ALTER TABLE entries ADD COLUMN agent TEXT CHECK (agent IS NULL OR json_valid(agent))");
+    }
     // And one whose entries table has no `assignment` column gains it, likewise.
     if (sql.exec("SELECT 1 FROM pragma_table_info('entries') WHERE name = 'assignment'")
         .toArray().length === 0) {
@@ -913,88 +936,115 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
 
   /**
    * Adds an entry `admin` wrote to a report's thread, for the reporter ("public") or for admins
-   * alone ("admins"), and returns it. It changes no status, and works on a closed report. A
-   * public one makes the report unseen by its reporter. Throws (TypeError) for a text or a
-   * visibility that is not one; refused `notFound`, and `threadFull` once the admins have written
-   * MAX_ISSUE_REPORT_THREAD_ENTRIES entries of that visibility.
+   * alone ("admins"), and returns it, labelled as `via` and `agent` say it was made. It changes no
+   * status, and works on a closed report. A public one makes the report unseen by its reporter.
+   * Throws (TypeError) for a text or a visibility that is not one; refused `notFound`, and
+   * `threadFull` once the admins have written MAX_ISSUE_REPORT_THREAD_ENTRIES entries of that
+   * visibility. The entries made through the admin connection, which a rule can approve with
+   * nobody deciding, are bounded apart and take no place of a person's.
    */
   addEntry(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
-      text: string, visibility: IssueReportEntry["visibility"]): IssueReportEntry {
+      text: string, visibility: IssueReportEntry["visibility"], agent?: AdminAgentOrigin)
+      : IssueReportEntry {
     this.#requireOn();
+    let caller: ReportCaller = { via, agent };
     let author = namedUser(admin);
     let body = writtenText(text);
     if (visibility !== "public" && visibility !== "admins") {
       throw new TypeError("Invalid visibility.");
     }
     let { seq } = this.#reportSeq(reportId);
-    let written = this.#threadCount(seq, visibility === "public" ? "adminPublic" : "adminOnly");
+    let written = this.#threadCount(seq, visibility === "public" ? "adminPublic" : "adminOnly",
+        caller.via === "gatekeeper");
     if (written >= MAX_ISSUE_REPORT_THREAD_ENTRIES) {
       throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.threadFull);
     }
-    return entryOf(this.#addEntry(seq, author, visibility, via, body), "admins");
+    return entryOf(this.#addEntry(seq, author, visibility, caller, body), "admins");
   }
 
   /**
-   * Sets a report's status, entered in its thread as a line with no text that names `admin`:
-   * public, or for admins alone when the reporter reads the old status and the new one as the
-   * same. A status the report already has changes nothing. Never refused `threadFull`, so a full
-   * thread can still be closed, and it leaves the report as seen as it was. Throws (TypeError)
-   * for a status that is not one; refused `notFound`.
+   * Sets a report's status, entered in its thread as a line with no text that names `admin` and
+   * is labelled as `via` and `agent` say it was made: public, or for admins alone when the reporter
+   * reads the old status and the new one as the same. A status the report already has changes
+   * nothing. A person's call is never refused `threadFull`, so a full thread can still be closed;
+   * one made through the admin connection is, once MAX_ISSUE_REPORT_THREAD_ENTRIES changes of
+   * this report's status were made through it. It leaves the report as seen as it was. Throws
+   * (TypeError) for a status that is not one; refused `notFound`.
    */
   setStatus(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
-      status: IssueReportStatus): void {
+      status: IssueReportStatus, agent?: AdminAgentOrigin): void {
     this.#requireOn();
+    let caller: ReportCaller = { via, agent };
     let author = namedUser(admin);
     if (!ISSUE_REPORT_STATUSES.includes(status)) throw new TypeError("Invalid status.");
     let report = this.#reportSeq(reportId);
     if (report.status === status) return;
+    if (caller.via === "gatekeeper" &&
+        this.#threadCount(report.seq, "status", true) >= MAX_ISSUE_REPORT_THREAD_ENTRIES) {
+      throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.threadFull);
+    }
     // A move the reporter reads as no move is a line for the admins alone.
     let reads = issueReportStatusForReporter;
     let visibility: IssueReportEntry["visibility"] =
         reads(report.status as IssueReportStatus) === reads(status) ? "admins" : "public";
-    this.#addEntry(report.seq, author, visibility, via, "", status);
+    this.#addEntry(report.seq, author, visibility, caller, "", status);
   }
 
   /**
    * Makes `admin` the assignee of a report, entered in its thread as a line for admins alone
-   * that names them and is labelled with `via` (see addEntry()). It changes no status. A report
-   * `admin` already holds is left as it is. Another admin's is taken only from the admin
+   * that names them and is labelled as `via` and `agent` say it was made. It changes no status. A
+   * report `admin` already holds is left as it is. Another admin's is taken only from the admin
    * `takeOverFrom` names (by the id the report shows for its assignee), compared in the step
    * that writes the new holder, so that a report is never taken from an admin the caller did not
-   * name. Refused `notFound`, and `assigned` for a report another admin holds.
+   * name. A call made through the admin connection may not set it: only a person takes a report
+   * from a person. Throws (TypeError) for a take-over through the admin connection; refused
+   * `notFound`, `assigned` for a report another admin holds, and `threadFull` for a call made
+   * through the admin connection once MAX_ISSUE_REPORT_THREAD_ENTRIES changes of this report's
+   * assignee were made through it.
    */
   claim(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
-      takeOverFrom?: string): void {
+      takeOverFrom?: string, agent?: AdminAgentOrigin): void {
     this.#requireOn();
+    let caller: ReportCaller = { via, agent };
     let holder = namedUser(admin);
+    if (caller.via === "gatekeeper" && takeOverFrom !== undefined) {
+      throw new TypeError("Only a person takes an issue report over.");
+    }
     let report = this.#reportSeq(reportId);
     if (report.assignee_id === holder.id) return;
     if (report.assignee_id !== null && report.assignee_id !== takeOverFrom) {
       throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.assigned);
     }
-    this.#assign(report, holder, via, report.assignee_id === null ? "claimed" : "takenOver");
+    this.#assign(report, holder, caller, report.assignee_id === null ? "claimed" : "takenOver");
   }
 
   /**
    * Leaves a report `admin` holds with no assignee, entered in its thread as claim() enters a
-   * claim. A report nobody holds is left as it is. Refused `notFound`, and `assigned` for a
-   * report another admin holds.
+   * claim. A report nobody holds is left as it is. Refused `notFound`, `assigned` for a report
+   * another admin holds, and `threadFull` as claim() is.
    */
-  release(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string): void {
+  release(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
+      agent?: AdminAgentOrigin): void {
     this.#requireOn();
+    let caller: ReportCaller = { via, agent };
     let holder = namedUser(admin);
     let report = this.#reportSeq(reportId);
     if (report.assignee_id === null) return;
     if (report.assignee_id !== holder.id) {
       throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.assigned);
     }
-    this.#assign(report, holder, via, "released");
+    this.#assign(report, holder, caller, "released");
   }
 
-  // Enters a change of assignee in a report's thread.
-  #assign(report: { seq: number }, author: NamedUser, via: AdminVia,
+  // Enters a change of assignee in a report's thread, bounded for the admin connection as its
+  // changes of status are (see setStatus()).
+  #assign(report: { seq: number }, author: NamedUser, caller: ReportCaller,
       assignment: IssueReportAssignment): void {
-    this.#addEntry(report.seq, author, "admins", via, "", undefined, assignment);
+    if (caller.via === "gatekeeper" &&
+        this.#threadCount(report.seq, "assignment", true) >= MAX_ISSUE_REPORT_THREAD_ENTRIES) {
+      throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.threadFull);
+    }
+    this.#addEntry(report.seq, author, "admins", caller, "", undefined, assignment);
   }
 
   /** Replaces a report's links with `links` as reportLinks() keeps them. Throws (TypeError) for
@@ -1320,30 +1370,34 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
   #entries(reportSeq: number, reader: "reporter" | "admins"): IssueReportEntry[] {
     let visible = reader === "reporter" ? "AND visibility = 'public'" : "";
     return this.ctx.storage.sql.exec<EntryRow>(
-      `SELECT n, id, at, author_id, author_name, visibility, via, text, status, assignment
+      `SELECT n, id, at, author_id, author_name, visibility, via, agent, text, status, assignment
        FROM entries WHERE report_seq = ? ${visible} ORDER BY n`, reportSeq).toArray()
         .map(row => entryOf(row, reader));
   }
 
-  // How many entries of one of the three bounded kinds a report's thread holds.
-  #threadCount(reportSeq: number, kind: keyof typeof THREAD_KINDS): number {
+  // How many entries of one bounded kind a report's thread holds: those made through the admin
+  // connection with `agent`, and people's otherwise.
+  #threadCount(reportSeq: number, kind: keyof typeof THREAD_KINDS, agent = false): number {
     return this.ctx.storage.sql.exec<{ count: number }>(
-      `SELECT COUNT(*) AS count FROM entries WHERE report_seq = ? AND ${THREAD_KINDS[kind]}`,
+      `SELECT COUNT(*) AS count FROM entries WHERE report_seq = ? AND ${THREAD_KINDS[kind]}
+         AND via IS ${agent ? "" : "NOT "}'gatekeeper'`,
       reportSeq).one().count;
   }
 
   // Adds an entry to a report's thread, in one step with what it changes of the report: when its
   // thread last grew; its status, when the entry sets one; its assignee, when the entry changes
   // it; and, for a public entry an admin wrote (a `via` and a text), `last_admin_public`, which
-  // makes the report unseen. A bare change of status has no text, so it does not. Returns the
-  // entry's row.
+  // makes the report unseen. A bare change of status has no text, so it does not. `caller` is
+  // how an admin's write came, or null for the reporter's own entry. Returns the entry's row.
   #addEntry(reportSeq: number, author: NamedUser, visibility: IssueReportEntry["visibility"],
-      via: AdminVia | null, text: string, status?: IssueReportStatus,
+      caller: ReportCaller | null, text: string, status?: IssueReportStatus,
       assignment?: IssueReportAssignment): EntryRow {
     let sql = this.ctx.storage.sql;
+    let via = caller?.via ?? null;
     let row: EntryRow = {
       n: 0, id: crypto.randomUUID(), at: Date.now(), author_id: author.id,
-      author_name: author.name, visibility, via, text, status: status ?? null,
+      author_name: author.name, visibility, via,
+      agent: caller?.agent ? JSON.stringify(caller.agent) : null, text, status: status ?? null,
       assignment: assignment ?? null,
     };
     this.ctx.storage.transactionSync(() => {
@@ -1352,10 +1406,10 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
         reportSeq).one().n;
       sql.exec(
         `INSERT INTO entries (report_seq, n, id, at, author_id, author_name, visibility, via,
-           text, status, assignment)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           agent, text, status, assignment)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         reportSeq, row.n, row.id, row.at, row.author_id, row.author_name, row.visibility,
-        row.via, row.text, row.status, row.assignment);
+        row.via, row.agent, row.text, row.status, row.assignment);
       let answers = via !== null && visibility === "public" && text !== "";
       sql.exec(
         `UPDATE reports SET updated_at = ?, status = COALESCE(?, status),
@@ -1365,7 +1419,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
       if (assignment !== undefined) {
         // The entry is the change of assignee: its author holds the report from now, or nobody.
         let held = assignment === "released" ? null : JSON.stringify({
-          name: author.name, at: row.at, via,
+          name: author.name, at: row.at, via, ...caller?.agent && { agent: caller.agent },
         });
         sql.exec("UPDATE reports SET assignee_id = ?, assignee = ? WHERE seq = ?",
             held === null ? null : author.id, held, reportSeq);

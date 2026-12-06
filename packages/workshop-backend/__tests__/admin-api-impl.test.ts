@@ -1254,6 +1254,26 @@ describe("AdminApiImpl issue reports", () => {
     expect(callsTo("report", "release")[0].args).toStrictEqual([byId, "api", "report"]);
   });
 
+  it("labels a write made through the admin connection with the workspace that holds it",
+      async () => {
+    const { mint, callsTo } = reportDeployment(() => null);
+    const api = mint(ADMIN, "gatekeeper");
+    await api.addIssueReportEntry("report", "A note", "admins");
+    await api.setIssueReportStatus("report", "investigating");
+    await api.claimIssueReport("report");
+    await api.releaseIssueReport("report");
+    const byId = { type: "user", id: ADMIN, name: "Deployment admin" };
+    // `via` where a person's goes, and the workspace last, where a person's call has nothing.
+    expect(callsTo("report", "addEntry")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", "A note", "admins", { workspaceId: AGENT_WORKSPACE }]);
+    expect(callsTo("report", "setStatus")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", "investigating", { workspaceId: AGENT_WORKSPACE }]);
+    expect(callsTo("report", "claim")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", undefined, { workspaceId: AGENT_WORKSPACE }]);
+    expect(callsTo("report", "release")[0].args)
+        .toStrictEqual([byId, "gatekeeper", "report", { workspaceId: AGENT_WORKSPACE }]);
+  });
+
   it("lists with the default page size, the query passed field by field",
       async () => {
     const { mint, callsTo } = reportDeployment();

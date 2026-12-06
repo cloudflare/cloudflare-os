@@ -7,7 +7,7 @@ import {
   MAX_ISSUE_REPORTS_PER_DAY, MAX_ISSUE_REPORT_APP_VERSION_LENGTH, MAX_ISSUE_REPORT_LINKS,
   MAX_ISSUE_REPORT_LINK_LENGTH, MAX_ISSUE_REPORT_REPLIES_PER_DAY, MAX_ISSUE_REPORT_TEXT_LENGTH,
   MAX_ISSUE_REPORT_THREAD_ENTRIES, getIssueReportErrorCode,
-  type AiChatAuthorInfo, type IssueReportEntry, type IssueReportErrorCode,
+  type AdminVia, type AiChatAuthorInfo, type IssueReportEntry, type IssueReportErrorCode,
   type IssueReportGrant, type IssueReportInput, type PublicApi,
 } from "@gadgets/workshop-shared/api";
 import type { AdminAuditDurableObject } from "../src/admin-audit.js";
@@ -2088,5 +2088,88 @@ describe("issue reports over a user's and an admin's session", () => {
     expect(last.reports.map(report => report.id)).toStrictEqual([filed[0]]);
     expect(last.nextCursor).toBeUndefined();
     await expect(session.listIssueReports("not-a-cursor")).rejects.toThrow(TypeError);
+  });
+});
+
+describe("writes made through the admin connection", () => {
+  // The workspace that holds the connection, passed last, after `via` "gatekeeper".
+  const AGENT = { workspaceId: "ws-triage" };
+
+  it("say where they came from to admins, and only their via to the reporter", async () => {
+    let { run } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    await run(reports => {
+      reports.addEntry(GRACE, "gatekeeper", report.id, "Which browser?", "public", AGENT);
+      reports.addEntry(GRACE, "gatekeeper", report.id, "Likely the quota bug.", "admins", AGENT);
+      reports.setStatus(GRACE, "gatekeeper", report.id, "answered", AGENT);
+      reports.claim(GRACE, "gatekeeper", report.id, undefined, AGENT);
+    });
+
+    let read = await run(reports => reports.get(report.id));
+    expect(read.entries.map(entry => [entry.via, entry.agent])).toStrictEqual(
+        Array.from({ length: 4 }, () => ["gatekeeper", { workspaceId: "ws-triage" }]));
+    expect(read.assignee).toMatchObject(
+        { id: GRACE.id, via: "gatekeeper", agent: { workspaceId: "ws-triage" } });
+    let own = await run(reports => reports.getOwn("ada", report.id));
+    expect(own.entries.map(entry => entry.via)).toStrictEqual(["gatekeeper", "gatekeeper"]);
+    // The admin they were written as, by name alone: an admin's id can be their email address.
+    expect(own.entries.map(entry => entry.author)).toStrictEqual(
+        [{ name: GRACE.name }, { name: GRACE.name }]);
+    expect(JSON.stringify(own)).not.toContain("ws-triage");
+    expect(JSON.stringify(own)).not.toContain(GRACE.id);
+  });
+
+  it("are bounded apart from people's, so that neither fills the other's part", async () => {
+    let { run } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    let full = ISSUE_REPORT_ERROR_CODES.threadFull;
+    let write = (via: AdminVia, times: number) => run(reports => {
+      for (let i = 0; i < times; i++) {
+        reports.addEntry(GRACE, via, report.id, "Entry.", "public",
+            via === "gatekeeper" ? AGENT : undefined);
+      }
+    });
+
+    await write("gatekeeper", MAX_ISSUE_REPORT_THREAD_ENTRIES);
+    expect(await refusal(() => write("gatekeeper", 1))).toBe(full);
+    await write("api", MAX_ISSUE_REPORT_THREAD_ENTRIES);
+    expect(await refusal(() => write("api", 1))).toBe(full);
+  });
+
+  it("bound the admin connection's changes of status and of assignee, never a person's",
+      async () => {
+    let { run } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    let full = ISSUE_REPORT_ERROR_CODES.threadFull;
+    let statuses = ["investigating", "answered"] as const;
+    await run(reports => {
+      for (let i = 0; i < MAX_ISSUE_REPORT_THREAD_ENTRIES; i++) {
+        reports.setStatus(GRACE, "gatekeeper", report.id, statuses[i % 2], AGENT);
+      }
+    });
+    expect(await refusal(() => run(reports =>
+      reports.setStatus(GRACE, "gatekeeper", report.id, "new", AGENT)))).toBe(full);
+    await run(reports => reports.setStatus(GRACE, "api", report.id, "closed"));
+
+    await run(reports => {
+      for (let i = 0; i < MAX_ISSUE_REPORT_THREAD_ENTRIES / 2; i++) {
+        reports.claim(GRACE, "gatekeeper", report.id, undefined, AGENT);
+        reports.release(GRACE, "gatekeeper", report.id, AGENT);
+      }
+    });
+    expect(await refusal(() => run(reports =>
+      reports.claim(GRACE, "gatekeeper", report.id, undefined, AGENT)))).toBe(full);
+    await run(reports => reports.claim(GRACE, "api", report.id));
+    expect(await refusal(() => run(reports =>
+      reports.release(GRACE, "gatekeeper", report.id, AGENT)))).toBe(full);
+  });
+
+  it("never take a report over from a person", async () => {
+    let { run } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    await run(reports => reports.claim(HEDY, "api", report.id));
+    expect(await refusal(() => run(reports =>
+      reports.claim(GRACE, "gatekeeper", report.id, HEDY.id, AGENT)))).toBe("TypeError");
+    expect((await run(reports => reports.get(report.id))).assignee).toMatchObject({ id: HEDY.id });
   });
 });
