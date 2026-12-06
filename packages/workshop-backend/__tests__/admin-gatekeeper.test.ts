@@ -53,10 +53,11 @@ const ROOT_READS = [
   "listAdminAudit", "getAdminAuditStats",
 ] as const;
 const WORKSPACE_READS = [
-  "describe", "listChats", "getChatState", "listChatAttachments", "listActions", "listFiles",
-  "getCommitLog", "listFilesAtCommit", "listChangedPaths", "listPendingChanges",
-  "listGatekeepers", "listObservers", "listObserverRequirements", "listShareLinks",
-  "listAutoApprovals", "listBlueprints", "getDiagnostics",
+  "describe", "listChats", "getChat", "getChatState", "listChatAttachments",
+  "readChatAttachment", "listActions", "listFiles", "readFile", "getCommitLog",
+  "listFilesAtCommit", "readFileAtCommit", "listChangedPaths", "listPendingChanges",
+  "readPendingFile", "listGatekeepers", "listObservers", "listObserverRequirements",
+  "listShareLinks", "listAutoApprovals", "listBlueprints", "getDiagnostics",
 ];
 const USER_READS = [
   "describe", "listWorkspaces", "listConnectedAccounts", "listModels", "listSessions",
@@ -66,9 +67,11 @@ const USER_READS = [
 /** Arguments every read accepts: what its required parameters take. */
 const ARGUMENTS: Record<string, unknown[]> = {
   inspectWorkspace: ["workspace-1", "a check"], inspectUser: ["user-1", "a check"],
-  getChatState: [4], listChatAttachments: [4], listFiles: [100], getCommitLog: ["c".repeat(40)],
-  listFilesAtCommit: ["c".repeat(40)], listChangedPaths: ["c".repeat(40), "d".repeat(40)],
-  listPendingChanges: [4],
+  getChat: [4], getChatState: [4], listChatAttachments: [4], readChatAttachment: [4, "a1"],
+  listFiles: [100], readFile: [100, "src/index.ts"], getCommitLog: ["c".repeat(40)],
+  listFilesAtCommit: ["c".repeat(40)], readFileAtCommit: ["c".repeat(40), "src/index.ts"],
+  listChangedPaths: ["c".repeat(40), "d".repeat(40)], listPendingChanges: [4],
+  readPendingFile: [4, 100, "src/index.ts"],
   listObserverRequirements: ["workspace"],
 };
 
@@ -80,9 +83,11 @@ const TITLES = {
     "Read admin audit statistics",
   ],
   workspace: [
-    "describe the workspace", "list chats", "read a chat's state", "list a chat's attachments",
-    "list actions", "list a gadget's files", "read a commit log", "list files at a commit",
-    "list changed paths", "list a chat's pending changes", "list connections", "list observers",
+    "describe the workspace", "list chats", "read a chat", "read a chat's state",
+    "list a chat's attachments", "read a chat attachment", "list actions", "list a gadget's files",
+    "read a gadget's file", "read a commit log", "list files at a commit",
+    "read a file at a commit", "list changed paths", "list a chat's pending changes",
+    "read a chat's pending file", "list connections", "list observers",
     "list observer requirements", "list share links", "list auto-approvals", "list blueprints",
     "read diagnostics",
   ].map(phrase => `Admin view: ${phrase}`),
@@ -117,8 +122,10 @@ class Queue extends RpcTarget {
   }
 }
 
-/** A target answering each of `names` with `{answered: name}`, recording the call. */
-function recording(service: string, names: readonly string[], failures: Map<string, Error>) {
+/** A target answering each of `names` with `{answered: name}`, or what `answers` makes for it,
+ * recording the call. */
+function recording(service: string, names: readonly string[], failures: Map<string, Error>,
+                   answers = new Map<string, () => unknown>()) {
   class Recording extends RpcTarget {
     calls: {name: string, args: unknown[]}[] = [];
     disposed = 0;
@@ -131,7 +138,7 @@ function recording(service: string, names: readonly string[], failures: Map<stri
         this.calls.push({name, args});
         let failure = failures.get(name);
         if (failure) throw failure;
-        return {answered: name};
+        return answers.get(name)?.() ?? {answered: name};
       },
     });
   }
@@ -146,11 +153,13 @@ function withSession<T>(body: (world: {
   session: Callable, queue: Queue, api: {calls: {name: string, args: unknown[]}[]},
   views: {calls: {name: string, args: unknown[]}[], disposed: number}[],
   deployment: {ADMINS: string[]}, failures: Map<string, Error>,
+  answers: Map<string, () => unknown>,
 }) => Promise<T>): Promise<T> {
   log = [];
   let failures = new Map<string, Error>();
+  let answers = new Map<string, () => unknown>();
   let views: InstanceType<ReturnType<typeof recording>>[] = [];
-  let WorkspaceView = recording("AdminWorkspaceView", WORKSPACE_READS, failures);
+  let WorkspaceView = recording("AdminWorkspaceView", WORKSPACE_READS, failures, answers);
   let UserView = recording("AdminUserView", USER_READS, failures);
   let Api = recording("AdminApi", ROOT_READS, failures);
   let api = new Api();
@@ -172,6 +181,7 @@ function withSession<T>(body: (world: {
       deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding);
   return body({
     session: new RpcStub(session) as unknown as Callable, queue, api, views, deployment, failures,
+    answers,
   });
 }
 
@@ -234,7 +244,9 @@ describe("a session's reads", () => {
         .toEqual([...ROOT_READS, "inspectWorkspace", "inspectUser"]);
     expect(views.at(-2)!.calls.map(call => call.name)).toEqual(WORKSPACE_READS);
     expect(views.at(-1)!.calls.map(call => call.name)).toEqual(USER_READS);
-    expect(views.at(-2)!.calls[2]).toEqual({name: "getChatState", args: [4]});
+    expect(views.at(-2)!.calls[3]).toEqual({name: "getChatState", args: [4]});
+    expect(views.at(-2)!.calls[14]).toEqual(
+        {name: "readPendingFile", args: [4, 100, "src/index.ts"]});
   }));
 
   it("answer nothing when the observation is refused, and let go of a view one opened", () =>
@@ -246,6 +258,23 @@ describe("a session's reads", () => {
 
     await vi.waitFor(() => expect(views[0]!.disposed).toBe(1));
     expect(views[0]!.calls).toEqual([]);
+  }));
+
+  it("cancel the bytes a refused content read returned", () =>
+      withSession(async ({session, queue, answers}) => {
+    let cancelled: string[] = [];
+    let bytes = (name: string) => new ReadableStream<Uint8Array>({
+      cancel: () => { cancelled.push(name); },
+    });
+    answers.set("readChatAttachment", () => bytes("attachment"));
+    answers.set("readFile",
+        () => ({kind: "stream", byteLength: 3, content: bytes("file")}));
+    using workspace = await session.inspectWorkspace("workspace-1", "a check") as Callable;
+
+    queue.refuse = true;
+    expect((await rejection(workspace.readChatAttachment(4, "a1"))).message).toBe(REFUSED);
+    expect((await rejection(workspace.readFile(100, "src/index.ts"))).message).toBe(REFUSED);
+    await vi.waitFor(() => expect(cancelled.toSorted()).toEqual(["attachment", "file"]));
   }));
 
   it("observe nothing when the Admin API refuses: a refused call read nothing", () =>
