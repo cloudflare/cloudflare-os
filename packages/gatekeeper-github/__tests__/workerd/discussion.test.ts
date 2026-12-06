@@ -47,6 +47,8 @@ class FakeGitHub {
   userOverride?: () => Response;
   /** Optional custom response handler for repository-root metadata requests. */
   repoRootOverride?: (request: Request) => Response | Promise<Response>;
+  /** Response from GitHub's OAuth token endpoint, which refreshes an expiring token. */
+  tokenResponse = (): Response => Response.json({ error: "unexpected_token_request" }, { status: 500 });
   /** Number of `since`-parameterized `/pulls/7/comments` requests served. */
   sinceCommentRequests = 0;
   /** Optional gate held before answering `since`-parameterized `/pulls/7/comments` requests. */
@@ -94,6 +96,7 @@ class FakeGitHub {
   }
 
   async #handle(request: Request): Promise<Response> {
+    if (request.url === "https://github.com/login/oauth/access_token") return this.tokenResponse();
     const url = new URL(request.url);
     if (url.pathname === "/graphql" && request.method === "POST") {
       this.graphqlRequests++;
@@ -232,6 +235,12 @@ async function gatekeeper() {
     threads: () => drained<GitHubDiffThread>("readDiffThreads"),
     rotateToken: (token: string) => runInDurableObject(env.USER_ACCOUNT.get(accountId), async (_instance, state) => {
       state.storage.kv.put("credentials", { accessToken: token, scopes: [] });
+    }),
+    /** Stores a refreshable token inside its refresh window, so the next token use refreshes it. */
+    expireSoon: () => runInDurableObject(env.USER_ACCOUNT.get(accountId), async (_instance, state) => {
+      state.storage.kv.put("credentials", {
+        accessToken: "test-token", refreshToken: "ghr_1", expiresAt: Date.now() + 30_000, scopes: [],
+      });
     }),
     reconnect: (token: string) => runInDurableObject(env.USER_ACCOUNT.get(accountId), async (instance, state) => {
       const stageId = stageCredentials(state.storage.kv, { accessToken: token, scopes: ["repo"] }, Date.now());
@@ -1093,7 +1102,26 @@ describe("readDiffThreads", () => {
     expect(github.graphqlRequests).toBe(4);
   });
 
-  it("does not persist a GraphQL cooldown for a REST-only primary rate limit on repository lookup", async () => {
+  it("returns the loaded REST threads while GitHub's token endpoint can't refresh an expiring token", async () => {
+    const github = new FakeGitHub();
+    github.addReview(10, "ada", "COMMENTED");
+    github.addComment(501, 10, "ada", "Thread one");
+    github.setThreadResolved(501, true);
+    const gk = await gatekeeper();
+    // Loads the REST comments (and viewer) without enriching them.
+    await gk.reviews();
+
+    await gk.expireSoon();
+    github.tokenResponse = () => new Response("unavailable", { status: 503 });
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect(github.graphqlRequests).toBe(0);
+
+    // GitHub's grant answer is still fatal.
+    github.tokenResponse = () => Response.json({ error: "bad_refresh_token" });
+    await expect(gk.threads()).rejects.toThrow(/reconnect the account/);
+  });
+
+  it("waits out a REST rate limit on the repository-name lookup before looking again", async () => {
     const github = new FakeGitHub();
     const start = Date.now();
     vi.setSystemTime(start);
@@ -1107,7 +1135,8 @@ describe("readDiffThreads", () => {
     vi.setSystemTime(start + STALE);
 
     const resetAtSec = Math.floor((start + STALE) / 1000) + 120;
-    github.repoRootOverride = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+    let lookups = 0;
+    github.repoRootOverride = () => (lookups++, new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
       status: 403,
       headers: {
         "content-type": "application/json",
@@ -1115,11 +1144,16 @@ describe("readDiffThreads", () => {
         "x-ratelimit-remaining": "0",
         "x-ratelimit-reset": String(resetAtSec),
       },
-    });
+    }));
     expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
-    expect(github.graphqlRequests).toBe(1);
+    expect([lookups, github.graphqlRequests]).toEqual([1, 1]);
 
-    // Once REST repo lookup succeeds again (still well before resetAtSec), GraphQL runs immediately.
+    // Still throttled: the REST threads come back without asking GitHub again.
+    expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", undefined]]);
+    expect([lookups, github.graphqlRequests]).toEqual([1, 1]);
+
+    // REST quota is back at its reset, and with it the enrichment.
+    vi.setSystemTime(resetAtSec * 1000);
     github.repoRootOverride = undefined;
     expect((await gk.threads()).map(t => [t.id, t.isResolved])).toEqual([["501", true]]);
     expect(github.graphqlRequests).toBe(2);

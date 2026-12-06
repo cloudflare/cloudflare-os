@@ -47,6 +47,7 @@ import {
   GitHubTransportError,
   graphqlErrorStatus,
   isConnectionExpired,
+  isTransientRefreshFailure,
   isGraphqlRateLimitError,
   parseRetryAfterAt,
   withAccountApi,
@@ -1825,18 +1826,25 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * @param connectionGeneration The connection the caller acts for, when it must not act for
-   * another: the token is served only while that connection is still the account's.
+   * @param connectionGeneration The connection an optional request acts for, when it must not act
+   * for another: the token is served only while that connection is still the account's.
    * @returns The current access token, refreshing an expiring grant shortly before it expires, or
-   * null when `connectionGeneration` is no longer the current connection.
+   * null when `connectionGeneration` is no longer the current connection, or when it is given and
+   * the refresh failed transiently: optional work skips a brief token-endpoint outage rather than
+   * fail the read it decorates.
    * @throws `CredentialsExpiredError` when the account is disconnected or its grant is dead, after
    * notifying the Workshop of a death.
    */
   async getAccessToken(connectionGeneration?: string): Promise<string | null> {
     // Checked first too, so a caller acting for a replaced connection never refreshes its successor.
     if (connectionGeneration !== undefined && this.#creds.connectionGeneration() !== connectionGeneration) return null;
-    const { creds, generation } = await this.#creds.snapshot(this.#recovery.refresh, this.#recovery);
-    return connectionGeneration === undefined || generation === connectionGeneration ? creds.accessToken : null;
+    try {
+      const { creds, generation } = await this.#creds.snapshot(this.#recovery.refresh, this.#recovery);
+      return connectionGeneration === undefined || generation === connectionGeneration ? creds.accessToken : null;
+    } catch (error) {
+      if (connectionGeneration !== undefined && isTransientRefreshFailure(error)) return null;
+      throw error;
+    }
   }
 
   /** Stable identifier for the current OAuth connection; rotates on reconnect, not on token refresh. */
@@ -4341,26 +4349,10 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     const seenCursors = new Set<string>();
     let after: string | null = null;
     let complete = true;
-    let owner: string;
-    let repo: string;
     try {
-      ({ owner, repo } = await this.#currentRepoName({ preserveErrorStatus: true, connectionGeneration }));
-    } catch (error) {
-      if (error instanceof GitHubRequestSkippedError) return { states, complete: false };
-      if (!isGraphqlAvailabilityError(error)) throw sanitizePullThreadError(error);
-      // REST primary quota is separate from GraphQL primary quota; only persist a GraphQL
-      // cooldown if GitHub reported a shared secondary rate limit.
-      if (error instanceof GitHubApiError && error.secondaryRateLimited) {
-        this.#recordGraphqlRateLimit(error.secondaryRetryAfterAt, connectionGeneration);
-      }
-      logger.warn("GitHub review threads repository-name lookup unavailable; falling back to REST thread data", {
-        event: "pulls.review_threads.graphql.failed",
-        ...graphqlFailureLogFields(error),
-      });
-      return { states, complete: false };
-    }
-
-    try {
+      // The REST repository-name lookup gates the scan too: while GitHub throttles it, the scan
+      // can't run, so its limit cools down the enrichment like a GraphQL one.
+      const { owner, repo } = await this.#currentRepoName({ preserveErrorStatus: true, connectionGeneration });
       for (;;) {
         if (this.#isGraphqlCooledDown(connectionGeneration)) {
           return { states, complete: false };
@@ -4447,7 +4439,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       if (error instanceof GitHubApiError && (error.rateLimit === "confirmed" || error.quotaExhausted)) {
         this.#recordGraphqlRateLimit(error.retryAfterAt, connectionGeneration);
       }
-      logger.warn("GitHub review threads GraphQL lookup unavailable; falling back to REST thread data", {
+      logger.warn("GitHub review threads lookup unavailable; falling back to REST thread data", {
         event: "pulls.review_threads.graphql.failed",
         ...graphqlFailureLogFields(error),
       });

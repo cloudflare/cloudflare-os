@@ -1,7 +1,7 @@
 import { CredentialsExpiredError, isCredentialsExpired, type RefreshCredentials } from "@gadgets/gatekeeper-kit/credentials";
 import { validateBranchName } from "@gadgets/gatekeeper-kit/git-transport";
 import {
-  isInvalidGrant, mergeOAuthTokens, OAuthClient, oauthRefresh,
+  isInvalidGrant, mergeOAuthTokens, OAuthClient, OAuthResponseError, oauthRefresh,
 } from "@gadgets/gatekeeper-kit/oauth-client";
 import type { UserAccount } from "./github";
 
@@ -389,16 +389,12 @@ export class GitHubApiError extends Error {
    * - `false`: no rate-limit signal.
    */
   rateLimit: "confirmed" | "suspected" | false;
-  /** Whether GitHub reported a confirmed secondary rate limit (which can apply across REST and GraphQL). */
-  secondaryRateLimited: boolean;
   /** Whether response headers reported zero remaining primary quota (`x-ratelimit-remaining: 0`). */
   quotaExhausted: boolean;
   /** Whether this error was raised locally because a pinned repository moved or redirected out of bounds. */
   outOfBoundRepository: boolean;
   /** Epoch ms when GitHub says a rate-limited request may be retried, if reported in headers. */
   retryAfterAt?: number;
-  /** Epoch ms from `Retry-After` alone, used for cross-API secondary rate-limit cooldowns. */
-  secondaryRetryAfterAt?: number;
 
   constructor(
     status: number,
@@ -407,7 +403,6 @@ export class GitHubApiError extends Error {
     headers?: Headers,
     options?: {
       rateLimit?: "confirmed" | "suspected" | false;
-      secondaryRateLimited?: boolean;
       outOfBoundRepository?: boolean;
       httpStatus?: number;
       bodyUnreadable?: boolean;
@@ -421,27 +416,16 @@ export class GitHubApiError extends Error {
     this.isAuthError = status === 401;
     this.outOfBoundRepository = options?.outOfBoundRepository ?? false;
     const bodyUnreadable = options?.bodyUnreadable ?? false;
-    const retryAfterHeader = parseRetryAfterHeader(headers);
-    const hasValidRetryAfter = retryAfterHeader !== undefined;
     const remainingZero = headers?.get("x-ratelimit-remaining")?.trim() === "0";
     const bodyErrors = details && typeof details === "object" && "errors" in details && Array.isArray(details.errors)
       ? details.errors as GitHubGraphqlError[]
       : undefined;
     const hasSsoRequired = /\brequired\b/i.test(headers?.get("x-github-sso") ?? "");
     const hasStructuredDenial = bodyErrors !== undefined && graphqlErrorStatus(bodyErrors) !== 502;
-    const secondaryInMessage = /\b(?:secondary rate limit|abuse detection)\b/i.test(message);
     const rateLimitInMessage = /\b(?:api rate limit|secondary rate limit|rate limit exceeded|abuse detection)\b/i.test(message);
-    const secondaryInBody = bodyErrors !== undefined && bodyErrors.some(error =>
-      typeof error?.message === "string" && /\bsecondary rate limit\b/i.test(error.message));
     const rateLimitInBody = bodyErrors !== undefined && isGraphqlRateLimitError(bodyErrors);
     const confirmed403RateLimit = status === 403 && !bodyUnreadable && !hasSsoRequired && !hasStructuredDenial
       && (rateLimitInMessage || rateLimitInBody);
-    const secondary = options?.secondaryRateLimited ?? (
-      (status === 429 && !/\bapi rate limit\b/i.test(message) && (
-        secondaryInMessage || secondaryInBody || (hasValidRetryAfter && !remainingZero)
-      )) || (confirmed403RateLimit && (secondaryInMessage || secondaryInBody))
-    );
-    this.secondaryRateLimited = secondary;
     this.quotaExhausted = remainingZero;
     const confirmed = status === 429 || confirmed403RateLimit;
     const suspected = status === 403 && (
@@ -453,9 +437,6 @@ export class GitHubApiError extends Error {
     this.rateLimit = options?.rateLimit ?? (confirmed ? "confirmed" : suspected ? "suspected" : false);
     if (this.rateLimit === "confirmed" || this.quotaExhausted) {
       this.retryAfterAt = parseRetryAfterAt(headers);
-    }
-    if (this.secondaryRateLimited) {
-      this.secondaryRetryAfterAt = retryAfterHeader;
     }
   }
 }
@@ -761,6 +742,16 @@ export function refreshGitHubGrant(
       || (error.oauthError === "bad_refresh_token" && error.httpStatus < 500),
     expiredMessage,
   });
+}
+
+/**
+ * Whether a token refresh failed only because GitHub's token endpoint was briefly unavailable
+ * (5xx, 429, unreachable or timed out), not because the grant is dead or the app misconfigured.
+ */
+export function isTransientRefreshFailure(error: unknown): boolean {
+  return error instanceof OAuthResponseError
+    ? error.httpStatus >= 500 || error.httpStatus === 429
+    : error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
 }
 
 /**
@@ -1798,8 +1789,6 @@ export class GitHubApi {
     if (data.data === undefined || data.data === null) {
       const status = graphqlErrorStatus(errors);
       const rateLimited = status === 502 && isGraphqlRateLimitError(errors);
-      const secondaryRateLimited = rateLimited && errors.some(error =>
-        typeof error?.message === "string" && /\bsecondary rate limit\b/i.test(error.message));
       const message = status === 404
         ? "GitHub GraphQL resource was not found."
         : status === 403
@@ -1810,7 +1799,7 @@ export class GitHubApi {
         message,
         undefined,
         status === 502 ? headers : undefined,
-        { rateLimit: rateLimited ? "confirmed" : false, secondaryRateLimited, httpStatus },
+        { rateLimit: rateLimited ? "confirmed" : false, httpStatus },
       );
     }
     return { data: data.data, errors, headers, httpStatus };
@@ -1836,8 +1825,6 @@ export class GitHubApi {
     if (found === null) {
       const status = result.errors.length > 0 ? graphqlErrorStatus(result.errors) : 404;
       const rateLimited = status === 502 && isGraphqlRateLimitError(result.errors);
-      const secondaryRateLimited = rateLimited && result.errors.some(error =>
-        typeof error?.message === "string" && /\bsecondary rate limit\b/i.test(error.message));
       throw new GitHubApiError(
         status,
         status === 404 ? `Repository ${owner}/${repo} was not found.`
@@ -1845,7 +1832,7 @@ export class GitHubApi {
           : `GitHub GraphQL repository query failed for ${owner}/${repo}.`,
         undefined,
         status === 502 ? result.headers : undefined,
-        { rateLimit: rateLimited ? "confirmed" : false, secondaryRateLimited, httpStatus: result.httpStatus },
+        { rateLimit: rateLimited ? "confirmed" : false, httpStatus: result.httpStatus },
       );
     }
     if (this.#repo !== undefined && found.databaseId !== this.#repo.id) {
@@ -1854,14 +1841,12 @@ export class GitHubApi {
       );
       if (databaseIdFailed && graphqlErrorStatus(result.errors) === 502) {
         const rateLimited = isGraphqlRateLimitError(result.errors);
-        const secondaryRateLimited = rateLimited && result.errors.some(error =>
-          typeof error?.message === "string" && /\bsecondary rate limit\b/i.test(error.message));
         throw new GitHubApiError(
           502,
           `GitHub GraphQL repository query failed for ${owner}/${repo}.`,
           undefined,
           result.headers,
-          { rateLimit: rateLimited ? "confirmed" : false, secondaryRateLimited, httpStatus: result.httpStatus },
+          { rateLimit: rateLimited ? "confirmed" : false, httpStatus: result.httpStatus },
         );
       }
       throw new GitHubApiError(
@@ -2131,9 +2116,10 @@ export const CREDENTIALS_EXPIRED_MESSAGE =
  * its id (see GitHubApi). GitHub's rejection of the token a request presented is the account's to
  * adjudicate, so a token replaced while the request was in flight fails as retryable rather than
  * marking the account expired. With `replayable`, which only calls safe to run twice may pass, such
- * a failure instead reruns `fn` once with the replacement token. With `connectionGeneration`, a
- * request is sent only with that connection's token: after a reconnect it fails with
- * `GitHubRequestSkippedError` instead.
+ * a failure instead reruns `fn` once with the replacement token. With `connectionGeneration`, the
+ * request is optional work for that connection: it is sent only with that connection's token, and
+ * fails with `GitHubRequestSkippedError` instead after a reconnect or while a token refresh fails
+ * transiently (see `UserAccount.getAccessToken`).
  */
 export async function withAccountApi<T>(
   account: Pick<UserAccount, "getAccessToken" | "reportTokenRejected">,
