@@ -34,8 +34,10 @@ export function AiModelConnectionConfig({
           className="w-full text-sm [&_button]:!h-9"
           container={selectContainer}
           placeholder="Select an AI model"
-          value={selectedModelId}
-          onValueChange={(v) => onSelectedModelIdChange(v as string | undefined)}
+          // Null rather than undefined while the models load, which would leave the Select
+          // uncontrolled, ignoring the model it is given once they have.
+          value={selectedModelId ?? null}
+          onValueChange={(v) => onSelectedModelIdChange((v as string | null) ?? undefined)}
           renderValue={(id) => [...chatModels, ...decisionModels].find((m) => m.id === id)?.name ?? id}
         >
           {groups.map((group, index) => (

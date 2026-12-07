@@ -542,6 +542,24 @@ describe('GatekeeperModal agent spawner request', () => {
   })
 })
 
+describe('GatekeeperModal AI model request', () => {
+  // The two kinds' bindings have different APIs: the gadget's code calls only the kind asked for.
+  it.each([
+    { kind: 'language', offered: ['Chat model'], starts: 'Chat model' },
+    { kind: 'decision', offered: ['Decision model'], starts: 'Decision model' },
+    { kind: undefined, offered: ['Chat model', 'Decision model'], starts: 'Chat model' },
+  ])('offers $offered for a request of kind $kind, starting on the first', async ({ kind, offered, starts }) => {
+    await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: kind })
+    const picker = () => document.body.querySelector<HTMLButtonElement>('[aria-label="Select an AI model"]')
+
+    await vi.waitFor(() => expect(picker()?.textContent).toContain(starts))
+    await act(async () => picker()!.click())
+
+    expect(Array.from(document.body.querySelectorAll('[role="option"]'), option => option.textContent))
+      .toEqual(offered)
+  })
+})
+
 describe('GatekeeperModal model pickers', () => {
   // A decision model can back an AI Model binding but can't run an agent. The AI Model picker labels
   // each model with its kind.
