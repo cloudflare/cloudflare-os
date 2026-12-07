@@ -86,6 +86,7 @@ export const ChatComposer = ({
   createCapsuleGatekeeper,
   getOverseer,
   ownsWorkspace,
+  deferToReplacementSession,
   onSend,
   focusOffer,
   onFocusOfferUsed,
@@ -127,6 +128,8 @@ export const ChatComposer = ({
   getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>;
   /** Whether the user owns the workspace, for the attach modal (see GatekeeperModal's). */
   ownsWorkspace?: boolean;
+  /** Whether a restart replaces the session `getOverseer` returns (see useComposerResources). */
+  deferToReplacementSession?: boolean;
   onSend: (
     message: string | SlashCommandRequest,
     modelId: string | null,
@@ -300,6 +303,7 @@ export const ChatComposer = ({
   } = useComposerResources({
     createCapsuleGatekeeper,
     getOverseer,
+    deferToReplacementSession,
     getDocumentSnapshot,
     commitDocumentEdit,
     capsuleTokenText: (description, vendorId) =>

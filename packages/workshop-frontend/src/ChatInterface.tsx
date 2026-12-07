@@ -6035,6 +6035,7 @@ function ChatInterface({
               newCapsuleGatekeeper(overseer, accountId, url)
             }
             getOverseer={getOverseer}
+            deferToReplacementSession
             onSend={handleNewChatSend}
             focusOffer={focusForChat(unusedPaneFocus, null)}
             onFocusOfferUsed={onFocusOfferUsed}
@@ -7147,6 +7148,7 @@ function ChatInterface({
                       newCapsuleGatekeeper(overseer, accountId, url)
                     }
                     getOverseer={getOverseer}
+                    deferToReplacementSession
                     onSend={handleSend}
                     focusOffer={focusForChat(unusedPaneFocus, selectedChatId)}
                     onFocusOfferUsed={onFocusOfferUsed}

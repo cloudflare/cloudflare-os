@@ -84,10 +84,17 @@ type UseComposerResourcesOptions = {
     url: string,
   ) => Promise<CreatedCapsuleGatekeeper | null>;
   /**
-   * The workspace's current session. A new function means a new session: a connection created
-   * just before the workspace restarted under it gets its capsule on the replacement.
+   * The workspace's current session. With `deferToReplacementSession`, a new function means a new
+   * session: a connection created just before the workspace restarted under it gets its capsule on
+   * the replacement.
    */
   getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>;
+  /**
+   * Whether a restart or a lost connection replaces the session `getOverseer` returns, as the
+   * workspace page's does. Home's provisional workspace is never reopened, so there a created
+   * connection the old session could not describe is reported and removed instead.
+   */
+  deferToReplacementSession?: boolean;
   getDocumentSnapshot: () => ComposerDocumentSnapshot;
   commitDocumentEdit: <T extends { document: ComposerDocument }>(
     snapshot: ComposerDocumentSnapshot,
@@ -163,18 +170,18 @@ const removeUnusedGatekeeper = async (gatekeeper: RpcStub<GatekeeperClient<any>>
 };
 
 // A connection whose capsule could not be placed because the workspace restarted under it, and
-// the session that last failed to place it. `operation` is set for a pasted URL, whose creation
-// keeps Send blocked until the capsule is placed or reported.
+// the session that last failed to place it. `inFlight` while a session is placing it.
 type PendingCapsule = {
   gatekeeperId: WorkpieceId;
   target: AttachTarget;
   session: unknown;
-  operation?: number;
+  inFlight?: boolean;
 };
 
 export const useComposerResources = ({
   createCapsuleGatekeeper,
   getOverseer,
+  deferToReplacementSession = false,
   getDocumentSnapshot,
   commitDocumentEdit,
   capsuleTokenText,
@@ -187,6 +194,8 @@ export const useComposerResources = ({
     prefill?: ComposerAttachModalPrefill;
   } | null>(null);
   const [isCreatingResource, setIsCreatingResource] = useState(false);
+  // A capsule waiting for the replacement session holds Send, like a creation in progress.
+  const [awaitingSession, setAwaitingSession] = useState(false);
   const activeUrlRef = useRef(activeUrl);
   const attachTargetRef = useRef<AttachTarget | undefined>(undefined);
   const operationRef = useRef(0);
@@ -206,6 +215,11 @@ export const useComposerResources = ({
       pendingCapsuleRef.current = undefined;
     };
   }, []);
+
+  const setPendingCapsule = (pending: PendingCapsule | undefined) => {
+    pendingCapsuleRef.current = pending;
+    setAwaitingSession(pending !== undefined);
+  };
 
   const hideUrl = () => {
     activeUrlRef.current = null;
@@ -237,6 +251,12 @@ export const useComposerResources = ({
       const isCapsule = document.capsules.some((capsule) =>
         start >= capsule.start && end <= capsule.start + capsule.length);
       if (isCapsule) break;
+      // The URL whose capsule waits for the replacement session offers no picker: picking again
+      // would make it a second connection.
+      const waiting = pendingCapsuleRef.current?.target;
+      if (waiting?.type === "url" && currentResourceUrl(waiting.source, document)?.start === start) {
+        break;
+      }
 
       const previous = activeUrlRef.current;
       if (previous?.text === match[0] && previous.start === start && previous.end === end &&
@@ -295,10 +315,10 @@ export const useComposerResources = ({
   const finishPendingCapsule = async () => {
     const pending = pendingCapsuleRef.current;
     const session = getOverseerRef.current;
-    if (!pending || session === pending.session) return;
-    pendingCapsuleRef.current = undefined;
+    if (!pending || pending.inFlight || session === pending.session) return;
+    pending.inFlight = true;
     let gatekeeper: RpcStub<GatekeeperClient<any>> | undefined;
-    let requeued = false;
+    let requeue = false;
     try {
       const overseer = await session();
       gatekeeper = await overseer.getGatekeeperById(pending.gatekeeperId);
@@ -319,19 +339,20 @@ export const useComposerResources = ({
       // reset), and each attempt's stub is published before its open settles; a replacement can
       // also be lost in turn. The next published session tries again. A reset reported once the
       // connection was found came from its vendor, over a session nothing replaces.
-      if (isCuredByReplacementSession(error) ||
-          (gatekeeper === undefined && isTransientRpcError(error))) {
-        requeued = true;
-        pendingCapsuleRef.current ??= { ...pending, session };
-        void finishPendingCapsule();
-        return;
+      requeue = isCuredByReplacementSession(error) ||
+        (gatekeeper === undefined && isTransientRpcError(error));
+      if (!requeue) {
+        console.error("Failed to add resource after the workspace reconnected:", error);
+        onError("Failed to add resource", rpcFailureDescription(error));
       }
-      console.error("Failed to add resource after the workspace reconnected:", error);
-      onError("Failed to add resource", rpcFailureDescription(error));
     } finally {
       gatekeeper?.[Symbol.dispose]();
-      if (!requeued && pending.operation === operationRef.current) setIsCreatingResource(false);
+      pending.inFlight = false;
+      if (requeue) pending.session = session;
+      else if (pendingCapsuleRef.current === pending) setPendingCapsule(undefined);
     }
+    // A session published while this one failed takes the capsule at once.
+    if (requeue) void finishPendingCapsule();
   };
 
   // Keyed on `getOverseer` alone: a new function is a new session (see the option).
@@ -346,13 +367,12 @@ export const useComposerResources = ({
     target: AttachTarget,
     session: unknown,
     gatekeeperId: Promise<WorkpieceId | undefined>,
-    operation?: number,
   ): Promise<boolean> => {
-    if (!isCuredByReplacementSession(error)) return false;
+    if (!deferToReplacementSession || !isCuredByReplacementSession(error)) return false;
     const id = await gatekeeperId;
     if (id === undefined) return false;
     console.debug("Adding the resource once the session is replaced:", error);
-    pendingCapsuleRef.current = { gatekeeperId: id, target, session, operation };
+    setPendingCapsule({ gatekeeperId: id, target, session });
     // The session may have been replaced already, before this failure arrived.
     void finishPendingCapsule();
     return true;
@@ -379,7 +399,6 @@ export const useComposerResources = ({
     const url = normalizeResourceUrl(source.text);
     const configure = () => openUrlInAttachModal(source.text, { url, resolution });
     const session = getOverseerRef.current;
-    let deferred = false;
     setIsCreatingResource(true);
     try {
       const created = await createCapsuleGatekeeper(resolution.accountId, url);
@@ -401,11 +420,10 @@ export const useComposerResources = ({
         );
       } catch (error) {
         if (operationRef.current !== operation) throw error;
-        // Send stays blocked until the capsule is placed: finishPendingCapsule() unblocks it.
-        deferred = kept = await deferCapsule(
-          error, { type: "url", source }, session, gatekeeperId.catch(() => undefined), operation);
+        kept = await deferCapsule(
+          error, { type: "url", source }, session, gatekeeperId.catch(() => undefined));
         if (!kept) throw error;
-        hideUrl();
+        dismissUrl();
       } finally {
         if (!kept) await removeUnusedGatekeeper(gatekeeper);
         gatekeeper[Symbol.dispose]();
@@ -415,7 +433,7 @@ export const useComposerResources = ({
       console.error("Failed to create capsule:", error);
       onError("Failed to add resource", rpcFailureDescription(error), configure);
     } finally {
-      if (operationRef.current === operation && !deferred) setIsCreatingResource(false);
+      if (operationRef.current === operation) setIsCreatingResource(false);
     }
   };
 
@@ -501,7 +519,7 @@ export const useComposerResources = ({
     closeAttachModal,
     createCapsule,
     dismissUrl,
-    isCreatingResource,
+    isCreatingResource: isCreatingResource || awaitingSession,
     openAttachModal,
     refineUrl,
     scanAt,

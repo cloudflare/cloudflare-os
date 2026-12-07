@@ -21,25 +21,22 @@ type Callbacks = {
   onError: (error: unknown) => void
 }
 
-// Whether the request's card says it was accepted with this connection: the dying session's
-// acceptance landed and only its reply was lost.
+// Whether the request's card, read on `overseer`, says it was accepted with this connection: the
+// dying session's acceptance landed and only its reply was lost. Rejects as the read does.
 const acceptanceLanded = async (overseer: RpcStub<Overseer>, request: DeferredConnectionAccept) => {
   if (!request.card) return false
-  try {
-    const card = await overseer.getChatMessage(request.card.chatId, request.card.sequence)
-    return card?.type === 'connectionRequest' && card.requestId === request.requestId &&
-      card.state === 'accepted' && card.gatekeeperId === request.gatekeeperId
-  } catch {
-    return false
-  }
+  const card = await overseer.getChatMessage(request.card.chatId, request.card.sequence)
+  return card?.type === 'connectionRequest' && card.requestId === request.requestId &&
+    card.state === 'accepted' && card.gatekeeperId === request.gatekeeperId
 }
 
 /**
  * Accepts an agent's connection request on the replacement session when its acceptance failed
  * because the workspace restarted under the new connection (see isCuredByReplacementSession).
- * Returns the function that hands such a request over. A session that fails transiently hands the
- * request to the next one: a reopen can fail and then recover, and its stub is published before
- * its open settles. A retry the request's card shows already landed is not an error.
+ * Returns the function that hands such a request over. A retry the request's card shows already
+ * landed is not an error. When the card cannot be read either, the session itself is failing (a
+ * reopen can fail and then recover, and its stub is published before its open settles), so the next
+ * one tries again; a failure the card read survives, such as a reset downstream, is reported.
  */
 export const useDeferredConnectionAccept = (
   overseer: RpcStub<Overseer>,
@@ -61,12 +58,16 @@ export const useDeferredConnectionAccept = (
     try {
       await current.acceptConnectionRequest(pending.requestId, { gatekeeperId: pending.gatekeeperId })
     } catch (error) {
-      if (isTransientRpcError(error) || isCuredByReplacementSession(error)) {
-        requeued = true
-        pendingRef.current ??= { ...pending, session: current }
-      } else if (!await acceptanceLanded(current, pending)) {
-        callbacksRef.current.onError(error)
+      requeued = isCuredByReplacementSession(error)
+      if (!requeued) {
+        try {
+          if (!await acceptanceLanded(current, pending)) callbacksRef.current.onError(error)
+        } catch (readError) {
+          requeued = isTransientRpcError(readError) || isCuredByReplacementSession(readError)
+          if (!requeued) callbacksRef.current.onError(error)
+        }
       }
+      if (requeued) pendingRef.current ??= { ...pending, session: current }
     } finally {
       callbacksRef.current.onSettled(pending.requestId)
     }

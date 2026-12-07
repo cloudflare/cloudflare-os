@@ -121,6 +121,7 @@ describe("useComposerResources", () => {
     createCapsuleGatekeeper: (accountId: number, url: string) =>
       Promise<CreatedCapsuleGatekeeper | null>,
     draftOptions: { storageKey?: string; logoSlot?: string } = {},
+    deferToReplacementSession = true,
   ) => {
     const onSelectionRequest = vi.fn<(
       selection: ComposerSelection,
@@ -142,6 +143,7 @@ describe("useComposerResources", () => {
       const resources = useComposerResources({
         createCapsuleGatekeeper,
         getOverseer,
+        deferToReplacementSession,
         getDocumentSnapshot: draft.getDocumentSnapshot,
         commitDocumentEdit: draft.commitDocumentEdit,
         capsuleTokenText: (resource) => resource.title,
@@ -592,7 +594,7 @@ describe("useComposerResources", () => {
   });
   // The old session dies before anything sent after the create is answered: the id has to come
   // back with the create itself.
-  const pasteOnDyingSession = async () => {
+  const pasteOnDyingSession = async (deferToReplacementSession = true) => {
     vi.spyOn(console, "debug").mockImplementation(() => {});
     const dying = {
       remove: vi.fn<() => Promise<void>>(async () => {}),
@@ -605,7 +607,8 @@ describe("useComposerResources", () => {
       remove: dying.remove,
       [Symbol.dispose]: dying.dispose,
     } as unknown as RpcStub<GatekeeperClient<any>>;
-    const harness = await renderHarness(async () => ({ gatekeeper: stub, id: 7 }));
+    const harness = await renderHarness(
+      async () => ({ gatekeeper: stub, id: 7 }), {}, deferToReplacementSession);
     act(() => {
       harness.controls.draft.recordEdit();
       harness.controls.draft.replaceDocument(emptyDocument(`See ${description.url}`));
@@ -673,6 +676,42 @@ describe("useComposerResources", () => {
       ]);
       expect(harness.controls.resources.isCreatingResource).toBe(false);
       expect(harness.onConnectionCreated).toHaveBeenCalledOnce();
+    });
+
+    it("offers no picker on the URL whose capsule is waiting", async () => {
+      const { harness } = await pasteOnDyingSession();
+
+      act(() => harness.controls.resources.scanAt(12));
+
+      expect(harness.controls.resources.activeUrl).toBeNull();
+    });
+
+    it("holds Send while the modal's capsule waits for the replacement session", async () => {
+      vi.spyOn(console, "debug").mockImplementation(() => {});
+      const harness = await renderHarness(async () => null);
+      act(() => harness.controls.resources.openAttachModal(0));
+      const dying = fakeGatekeeper(async () => { throw new Error("Peer closed WebSocket"); });
+
+      await act(async () => harness.controls.resources.attachCreated(dying.stub, 7));
+      expect(harness.controls.resources.isCreatingResource).toBe(true);
+
+      await act(async () =>
+        harness.controls.replaceSession(sessionOverseer(createdGatekeeper().stub).getOverseer));
+
+      expect(harness.controls.draft.document.capsules).toEqual([
+        expect.objectContaining({ gatekeeperId: 7 }),
+      ]);
+      expect(harness.controls.resources.isCreatingResource).toBe(false);
+    });
+
+    it("reports and removes the connection where no session replaces the lost one", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { harness, dying } = await pasteOnDyingSession(false);
+
+      expect(harness.onError).toHaveBeenCalledWith(
+        "Failed to add resource", undefined, expect.any(Function));
+      expect(dying.remove).toHaveBeenCalledOnce();
+      expect(harness.controls.resources.isCreatingResource).toBe(false);
     });
 
     it("unblocks Send when the replacement session cannot place the capsule", async () => {

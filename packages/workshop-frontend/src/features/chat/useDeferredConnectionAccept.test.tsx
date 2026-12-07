@@ -10,18 +10,25 @@ import { useDeferredConnectionAccept, type DeferredConnectionAccept } from './us
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+// A session: `accept` answers acceptConnectionRequest() and `card` getChatMessage(), a function
+// standing for a read that fails.
 const session = (
   accept: () => Promise<void> = async () => {},
-  card?: Partial<AiChatMessage & { type: 'connectionRequest' }>,
+  card?: Partial<AiChatMessage & { type: 'connectionRequest' }> | (() => Promise<never>),
 ) => {
   const acceptConnectionRequest = vi.fn<(requestId: string, result: { gatekeeperId: number }) => Promise<void>>(accept)
   const getChatMessage = vi.fn<(chatId: number, sequence: number) => Promise<unknown>>(async () =>
-    card && { type: 'connectionRequest', requestId: 'r1', ...card })
+    typeof card === 'function' ? card() : card && { type: 'connectionRequest', requestId: 'r1', ...card })
   return {
     acceptConnectionRequest,
     getChatMessage,
     stub: { acceptConnectionRequest, getChatMessage } as unknown as RpcStub<Overseer>,
   }
+}
+
+// A call on a session whose open failed with a Durable Object reset.
+const doReset = async (): Promise<never> => {
+  throw new Error('Durable Object reset because its code was updated.')
 }
 
 describe('useDeferredConnectionAccept', () => {
@@ -102,10 +109,8 @@ describe('useDeferredConnectionAccept', () => {
   it('hands the request to the next session when a reopen fails before it recovers', async () => {
     const dying = session()
     const harness = await render(dying.stub)
-    await act(async () => harness.controls.defer({ requestId: 'r1', gatekeeperId: 7, session: dying.stub }))
-    const failedReopen = session(async () => {
-      throw new Error('Durable Object reset because its code was updated.')
-    })
+    await act(async () => harness.controls.defer({ requestId: 'r1', gatekeeperId: 7, card: { chatId: 4, sequence: 12 }, session: dying.stub }))
+    const failedReopen = session(doReset, doReset)
 
     await act(async () => harness.controls.replaceSession(failedReopen.stub))
     expect(failedReopen.acceptConnectionRequest).toHaveBeenCalledOnce()
@@ -120,11 +125,26 @@ describe('useDeferredConnectionAccept', () => {
     expect(harness.callbacks.onSettled).toHaveBeenCalledTimes(2)
   })
 
+  it('reports a reset the session survives, such as one downstream', async () => {
+    const dying = session()
+    const harness = await render(dying.stub)
+    await act(async () => harness.controls.defer({ requestId: 'r1', gatekeeperId: 7, card: { chatId: 4, sequence: 12 }, session: dying.stub }))
+    const reset = new Error('Durable Object reset because its code was updated.')
+    const replacement = session(async () => { throw reset }, { state: 'pending' })
+
+    await act(async () => harness.controls.replaceSession(replacement.stub))
+    const later = session()
+    await act(async () => harness.controls.replaceSession(later.stub))
+
+    expect(harness.callbacks.onError).toHaveBeenCalledWith(reset)
+    expect(later.acceptConnectionRequest).not.toHaveBeenCalled()
+  })
+
   describe('when the retry is refused as no longer pending', () => {
     const refusal = new Error('Connection request is not pending: r1')
     const card = { chatId: 4, sequence: 12 }
 
-    const retryAgainst = async (decided: Partial<AiChatMessage & { type: 'connectionRequest' }>) => {
+    const retryAgainst = async (decided: Parameters<typeof session>[1]) => {
       const dying = session()
       const harness = await render(dying.stub)
       await act(async () => harness.controls.defer({ requestId: 'r1', gatekeeperId: 7, card, session: dying.stub }))
@@ -139,6 +159,17 @@ describe('useDeferredConnectionAccept', () => {
       expect(replacement.getChatMessage).toHaveBeenCalledWith(4, 12)
       expect(harness.callbacks.onError).not.toHaveBeenCalled()
       expect(harness.callbacks.onSettled).toHaveBeenCalledWith('r1')
+    })
+
+    it('confirms on the next session when this one drops during the card read', async () => {
+      const { harness } = await retryAgainst(() => Promise.reject(new Error('Peer closed WebSocket')))
+      expect(harness.callbacks.onError).not.toHaveBeenCalled()
+
+      const next = session(async () => { throw refusal }, { state: 'accepted', gatekeeperId: 7 })
+      await act(async () => harness.controls.replaceSession(next.stub))
+
+      expect(next.getChatMessage).toHaveBeenCalledWith(4, 12)
+      expect(harness.callbacks.onError).not.toHaveBeenCalled()
     })
 
     it('reports a request accepted with another connection', async () => {
