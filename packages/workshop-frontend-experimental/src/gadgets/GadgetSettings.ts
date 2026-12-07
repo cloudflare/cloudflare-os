@@ -2,7 +2,10 @@ import { RpcTarget } from 'capnweb'
 import {
   getOpenWorkspaceErrorCode,
   OPEN_WORKSPACE_ERROR_CODES,
+  type AgentSpawnerConfig,
+  type AgentSpawnerEnvEntry,
   type AgentSpawnerInfo,
+  type BoundHookInfo,
   type GadgetBindingInfo,
   type GadgetClient,
   type GadgetSummary,
@@ -12,6 +15,7 @@ import {
   type WorkpiecesSubscriber,
   validateBindingName,
 } from '@gadgets/workshop-shared/api'
+import type { AgentEnvRow } from '@/blocks/EditAgentDialog'
 
 export type { GadgetSummary }
 
@@ -21,10 +25,27 @@ export type { GadgetSummary }
  */
 export type GadgetBinding = Omit<GadgetBindingInfo, 'kind'> & {
   kind: 'service' | 'agent' | 'model'
+  /** True when the target is an auto-provisioned ambient singleton (not user-configurable). */
+  ambient?: true
   /** The model an agent thinks with, or the model itself, by name; absent where it has none. */
   model?: string
   /** Which of the user's models a model is (`listModels()`), to name it as they know it and to change it. */
   modelId?: string
+  /** Current configuration of an agent spawner, for editing it in place. */
+  agentConfig?: { displayName: string; modelId: string | null; env: AgentSpawnerEnvEntry[] }
+}
+
+/** What editing a service connection binding needs to pre-populate the service's configurator. */
+export type ServiceBindingEditInfo = {
+  binding: GadgetBinding
+  vendorId: string
+  resourceTypeId?: string
+  typeUrlPattern: string
+  resourceUrl: string
+  /** The creating user's connected account ID when the viewer is the creator. */
+  accountId?: number
+  /** Number of bound hooks waking this gadget through the current target. */
+  hookCount: number
 }
 
 /** One of the lists a gadget's settings show, as far as it has got. */
@@ -45,17 +66,24 @@ export type GadgetSettingsSnapshot =
     }
 
 /** The part of a gadget the settings use, and the lease that must be disposed. */
-export type SettingsGadget = Pick<GadgetClient, 'setTitle' | 'remove' | 'listBindings' | 'unbind' | 'renameBinding' | 'rebind'> & Disposable
+export type SettingsGadget = Pick<GadgetClient, 'setTitle' | 'remove' | 'listBindings' | 'unbind' | 'renameBinding' | 'rebind' | 'rebindToGatekeeper'> & Disposable
 
-/** The part of a model's connection the settings use, to say which model it is, and the lease that must be disposed. */
-export type SettingsGatekeeper = { getCreationSpec(): Promise<GatekeeperCreationSpec> } & Disposable
+/** The part of a connection the settings use, to inspect its creation spec and creator account. */
+export type SettingsGatekeeper = {
+  getCreationSpec(): Promise<GatekeeperCreationSpec>
+  getCreatedAccountId(): Promise<number | null>
+} & Disposable
 
 /** The part of a workspace's Overseer the settings use, and the lease that must be disposed. */
 export type SettingsOverseer = {
   getGadget(id: number): SettingsGadget
   getGatekeeperById(id: number): SettingsGatekeeper
-  /** Its agent spawners, for the model each of the gadget's agents thinks with. */
+  /** Its agent spawners, for the model and env of each of the gadget's agents. */
   listAgentSpawners(): Promise<AgentSpawnerInfo[]>
+  /** Updates an existing agent spawner in place without changing its workpiece ID. */
+  updateAgentSpawner(id: number, config: AgentSpawnerConfig): Promise<void>
+  /** Lists bound hooks in the workspace, to warn before rebinding removes hooks. */
+  listHooks(): Promise<BoundHookInfo[]>
   /** A connection to one of the user's models, made in the workspace and bound to nothing yet. */
   newAiModelGatekeeper(modelId: string): { getId(): Promise<number> } & Disposable
   subscribeToWorkpieces(subscriber: WorkpiecesSubscriber & RpcTarget): Promise<Disposable>
@@ -86,11 +114,18 @@ export const describeBinding = (
 ): GadgetBinding => {
   switch (kind) {
     case 'agentSpawner': {
-      const model = spawners.find(({ id }) => id === binding.target)?.modelName
-      return { ...binding, kind: 'agent', ...(model ? { model } : {}) }
+      const spawner = spawners.find(({ id }) => id === binding.target)
+      return {
+        ...binding,
+        kind: 'agent',
+        ...(spawner?.modelName ? { model: spawner.modelName } : {}),
+        ...(spawner ? { agentConfig: { displayName: spawner.config.displayName, modelId: spawner.config.modelId, env: spawner.env ?? [] } } : {}),
+      }
     }
     case 'aiModel':
       return { ...binding, kind: 'model', ...(spec?.type === 'aiModel' ? { model: spec.modelName, modelId: spec.modelId } : {}) }
+    case 'ambient':
+      return { ...binding, kind: 'service', ambient: true }
     default:
       return { ...binding, kind: 'service' }
   }
@@ -136,6 +171,59 @@ export const groupBindings = (bindings: readonly GadgetBinding[]) => ({
   connections: bindings.filter(({ kind }) => kind !== 'agent'),
   agents: bindings.filter(({ kind }) => kind === 'agent'),
 })
+
+/**
+ * Merges a spawner's current env entries with the gadget itself and the gadget's own bindings
+ * (excluding the spawner itself) so the edit dialog shows current grants enabled and other
+ * gadget connections ready to toggle on.
+ */
+export const buildAgentEnvRows = (
+  gadget: { id: number; title: string } | undefined,
+  bindings: readonly GadgetBinding[],
+  spawnerTarget: number,
+  currentEnv: readonly AgentSpawnerEnvEntry[],
+): AgentEnvRow[] => {
+  const rows: AgentEnvRow[] = currentEnv.map((entry) => ({
+    target: entry.target,
+    targetTitle: entry.targetTitle,
+    name: entry.name,
+    enabled: true,
+    ...(entry.chatId !== undefined ? { pending: true } : {}),
+  }))
+  const present = new Set(rows.map((row) => row.target))
+  if (gadget && !present.has(gadget.id)) {
+    rows.push({ target: gadget.id, targetTitle: `${gadget.title} (this gadget)`, name: 'GADGET', enabled: false })
+    present.add(gadget.id)
+  }
+  for (const binding of bindings) {
+    if (binding.target === spawnerTarget || binding.chatId !== undefined || present.has(binding.target)) continue
+    rows.push({ target: binding.target, targetTitle: binding.resourceTitle || binding.name, name: binding.name, enabled: false })
+    present.add(binding.target)
+  }
+  return rows
+}
+
+/** Validates enabled env rows in `EditAgentDialog`: valid JS identifiers, not `GIT`, no duplicates. */
+export const agentEnvProblem = (rows: readonly AgentEnvRow[]): string | undefined => {
+  const seen = new Set<string>()
+  for (const row of rows) {
+    if (!row.enabled) continue
+    const trimmed = row.name.trim()
+    if (!row.pending) {
+      if (trimmed === '') return 'Every enabled binding needs a name.'
+      if (trimmed === 'GIT') return 'The binding name GIT is reserved.'
+      try {
+        validateBindingName(trimmed)
+      } catch (error) {
+        const why = messageOf(error).replace(/^Invalid binding name "[^"]*": /, '')
+        return why.charAt(0).toUpperCase() + why.slice(1)
+      }
+    }
+    if (seen.has(trimmed)) return `Two bindings are both named "${trimmed}".`
+    seen.add(trimmed)
+  }
+  return undefined
+}
 
 /** What the server calls as the workspace's workpieces change: here, the one gadget (`null` once it is gone, or with `ready` once all were listed). */
 export class SummaryListener extends RpcTarget implements WorkpiecesSubscriber {
@@ -275,6 +363,58 @@ export class GadgetSettings {
     if (binding.modelId === modelId) return
     const target = await this.#newModel(modelId)
     await this.#with((gadget) => gadget.rebind(name, binding.target, target))
+    this.#readBindings(this.#run)
+  }
+
+  /**
+   * Reads what editing a service connection binding needs: its creation spec, the creator's
+   * account ID (when the viewer created it), and how many bound hooks on this gadget will be
+   * removed if this binding is repointed away from its current target.
+   */
+  readServiceEditInfo = async (name: string): Promise<ServiceBindingEditInfo> => {
+    const overseer = this.#overseer
+    if (!overseer) throw new Error('The gadget is still loading.')
+    const listed = this.#listed()
+    const binding = listed.find((each) => each.name === name)
+    if (!binding) throw new Error(`It no longer has env.${name}.`)
+    const gatekeeper = overseer.getGatekeeperById(binding.target)
+    try {
+      const [spec, accountId, hooks] = await Promise.all([
+        gatekeeper.getCreationSpec(),
+        gatekeeper.getCreatedAccountId().catch(() => null),
+        overseer.listHooks().catch(() => [] as BoundHookInfo[]),
+      ])
+      if (spec.type !== 'gatekeeper' || !spec.resourceUrl) {
+        throw new Error('This connection cannot be edited.')
+      }
+      const hookCount = hooks.filter((hook) => hook.gatekeeperId === binding.target && hook.gadgetId === this.workpieceId).length
+      return {
+        binding,
+        vendorId: spec.vendorId,
+        resourceTypeId: spec.resourceTypeId,
+        typeUrlPattern: spec.typeUrlPattern,
+        resourceUrl: spec.resourceUrl,
+        ...(accountId !== null ? { accountId } : {}),
+        hookCount,
+      }
+    } finally {
+      gatekeeper[Symbol.dispose]()
+    }
+  }
+
+  /**
+   * Repoints an accepted service binding at a newly configured resource in one server step,
+   * preserving its name and blueprint annotation.
+   */
+  rebindService = async (name: string, expectedTarget: number, accountId: number, resourceUrl: string) => {
+    await this.#with((gadget) => gadget.rebindToGatekeeper(name, expectedTarget, accountId, resourceUrl))
+    this.#readBindings(this.#run)
+  }
+
+  /** Updates an agent spawner in place without changing its workpiece ID. */
+  updateAgent = async (spawnerId: number, config: AgentSpawnerConfig) => {
+    if (!this.#overseer) throw new Error('The gadget is still loading.')
+    await this.#overseer.updateAgentSpawner(spawnerId, config)
     this.#readBindings(this.#run)
   }
 

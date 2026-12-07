@@ -1,11 +1,24 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, type AgentSpawnerInfo, type GatekeeperCreationSpec, type WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
-import { bindingNameProblem, describeBinding, freeBindingName, GadgetSettings, groupBindings, InvalidBindingName, type GadgetSummary, type SettingsGadget, type SettingsOverseer } from './GadgetSettings'
+import { agentEnvProblem, bindingNameProblem, buildAgentEnvRows, describeBinding, freeBindingName, GadgetSettings, groupBindings, InvalidBindingName, type GadgetSummary, type SettingsGadget, type SettingsOverseer } from './GadgetSettings'
 
 const summary = (title: string, id = 7): GadgetSummary => ({ id, type: 'gadget', title })
 
-const SPAWNERS: AgentSpawnerInfo[] = [{ id: 4, config: { displayName: 'Triage', modelId: 'sonnet' }, modelName: 'Claude Sonnet', bindings: [{ gadgetId: 7, name: 'TRIAGE' }] }]
+const SPAWNERS: AgentSpawnerInfo[] = [{
+  id: 4,
+  config: { displayName: 'Triage', modelId: 'sonnet' },
+  modelName: 'Claude Sonnet',
+  bindings: [{ gadgetId: 7, name: 'TRIAGE' }],
+  env: [{ name: 'GITHUB', target: 3, targetTitle: 'cloudflare/gadgets' }],
+}]
 const MODEL: GatekeeperCreationSpec = { type: 'aiModel', modelId: 'haiku', provider: 'anthropic', modelName: 'Claude Haiku' }
+const SERVICE_SPEC: GatekeeperCreationSpec = {
+  type: 'gatekeeper',
+  vendorId: 'github',
+  resourceUrl: 'https://github.com/cloudflare/gadgets',
+  resourceTypeId: 'repository',
+  typeUrlPattern: 'https://github.com/:owner/:repo',
+}
 
 const fakeWorkspace = ({ subscribe }: { subscribe?: () => Promise<Disposable> } = {}) => {
   let subscriber: WorkpiecesSubscriber | undefined
@@ -19,6 +32,7 @@ const fakeWorkspace = ({ subscribe }: { subscribe?: () => Promise<Disposable> } 
       { name: 'LLM', target: 5, resourceTitle: 'Claude Haiku', kind: 'aiModel' },
     ]),
     rebind: vi.fn<SettingsGadget['rebind']>(async () => {}),
+    rebindToGatekeeper: vi.fn<SettingsGadget['rebindToGatekeeper']>(async () => {}),
     unbind: vi.fn<SettingsGadget['unbind']>(async () => {}),
     renameBinding: vi.fn<SettingsGadget['renameBinding']>(async () => {}),
     [Symbol.dispose]: vi.fn<() => void>(),
@@ -30,9 +44,15 @@ const fakeWorkspace = ({ subscribe }: { subscribe?: () => Promise<Disposable> } 
     getGatekeeperById: vi.fn<SettingsOverseer['getGatekeeperById']>((id) => {
       const dispose = vi.fn<() => void>()
       gatekeepers.push({ id, dispose })
-      return { getCreationSpec: async () => MODEL, [Symbol.dispose]: dispose }
+      return {
+        getCreationSpec: async () => (id === 3 ? SERVICE_SPEC : MODEL),
+        getCreatedAccountId: async () => (id === 3 ? 9 : null),
+        [Symbol.dispose]: dispose,
+      }
     }),
     listAgentSpawners: vi.fn<SettingsOverseer['listAgentSpawners']>(async () => SPAWNERS),
+    updateAgentSpawner: vi.fn<SettingsOverseer['updateAgentSpawner']>(async () => {}),
+    listHooks: vi.fn<SettingsOverseer['listHooks']>(async () => []),
     newAiModelGatekeeper: vi.fn<SettingsOverseer['newAiModelGatekeeper']>((modelId) => {
       const dispose = vi.fn<() => void>()
       minted.push({ modelId, dispose })
@@ -51,16 +71,26 @@ const fakeWorkspace = ({ subscribe }: { subscribe?: () => Promise<Disposable> } 
 describe('describeBinding', () => {
   const binding = { name: 'X', target: 4, resourceTitle: 'X' }
   it('says an agent and its model, a model, and a service apart, by what each reaches', () => {
-    expect(describeBinding({ ...binding, kind: 'agentSpawner' }, { spawners: SPAWNERS })).toEqual({ ...binding, kind: 'agent', model: 'Claude Sonnet' })
+    expect(describeBinding({ ...binding, kind: 'agentSpawner' }, { spawners: SPAWNERS })).toEqual({
+      ...binding,
+      kind: 'agent',
+      model: 'Claude Sonnet',
+      agentConfig: { displayName: 'Triage', modelId: 'sonnet', env: [{ name: 'GITHUB', target: 3, targetTitle: 'cloudflare/gadgets' }] },
+    })
     expect(describeBinding({ ...binding, kind: 'aiModel' }, { spec: MODEL })).toEqual({ ...binding, kind: 'model', model: 'Claude Haiku', modelId: 'haiku' })
     expect(describeBinding({ ...binding, vendorId: 'google', kind: 'gatekeeper' })).toEqual({ ...binding, vendorId: 'google', kind: 'service' })
+    expect(describeBinding({ ...binding, kind: 'ambient' })).toEqual({ ...binding, kind: 'service', ambient: true })
     // One whose kind is not recorded says what its title says.
     expect(describeBinding(binding)).toEqual({ ...binding, kind: 'service' })
   })
 
   it('names no model for an agent that runs none, or whose spawner is not listed', () => {
     const none: AgentSpawnerInfo = { id: 4, config: { displayName: 'Inbox', modelId: null }, bindings: [] }
-    expect(describeBinding({ ...binding, kind: 'agentSpawner' }, { spawners: [none] })).toEqual({ ...binding, kind: 'agent' })
+    expect(describeBinding({ ...binding, kind: 'agentSpawner' }, { spawners: [none] })).toEqual({
+      ...binding,
+      kind: 'agent',
+      agentConfig: { displayName: 'Inbox', modelId: null, env: [] },
+    })
     expect(describeBinding({ ...binding, kind: 'agentSpawner' })).toEqual({ ...binding, kind: 'agent' })
   })
 })
@@ -223,6 +253,58 @@ describe('GadgetSettings', () => {
     gadget.rebind.mockRejectedValueOnce(new Error('The binding LLM has changed since it was read.'))
     await expect(settings.changeModel('LLM', 'opus')).rejects.toThrow('changed since it was read')
     await expect(settings.changeModel('NOPE', 'opus')).rejects.toThrow('It no longer has env.NOPE.')
+  })
+
+  it('reads edit info and rebinds a service connection atomically, reporting hooks on the old target', async () => {
+    const { settings, overseer, gadget } = await readyWorkspace()
+    vi.mocked(overseer.listHooks).mockResolvedValueOnce([
+      { id: 1, gatekeeperId: 3, gadgetId: 7, resourceTitle: 'cloudflare/gadgets', enabled: true, description: { title: 'Push', description: '' } },
+      { id: 2, gatekeeperId: 3, gadgetId: 99, resourceTitle: 'cloudflare/gadgets', enabled: true, description: { title: 'Other gadget', description: '' } },
+    ])
+    const info = await settings.readServiceEditInfo('GITHUB')
+    expect(info).toMatchObject({
+      vendorId: 'github',
+      resourceTypeId: 'repository',
+      typeUrlPattern: 'https://github.com/:owner/:repo',
+      resourceUrl: 'https://github.com/cloudflare/gadgets',
+      accountId: 9,
+      hookCount: 1,
+    })
+
+    await settings.rebindService('GITHUB', 3, 9, 'https://github.com/cloudflare/workers-sdk')
+    expect(gadget.rebindToGatekeeper).toHaveBeenCalledWith('GITHUB', 3, 9, 'https://github.com/cloudflare/workers-sdk')
+    expect(gadget.listBindings).toHaveBeenCalledTimes(2)
+  })
+
+  it('updates an agent spawner in place and refreshes bindings', async () => {
+    const { settings, overseer, gadget } = await readyWorkspace()
+    await settings.updateAgent(4, { displayName: 'Triage v2', modelId: 'haiku', env: { GITHUB: 3 } })
+    expect(overseer.updateAgentSpawner).toHaveBeenCalledWith(4, { displayName: 'Triage v2', modelId: 'haiku', env: { GITHUB: 3 } })
+    expect(gadget.listBindings).toHaveBeenCalledTimes(2)
+  })
+
+  it('merges current agent env with gadget candidates and validates env names', () => {
+    const rows = buildAgentEnvRows(
+      { id: 7, title: 'Todo' },
+      [
+        { name: 'GITHUB', target: 3, resourceTitle: 'cloudflare/gadgets', vendorId: 'github', kind: 'service' },
+        { name: 'TRIAGE', target: 4, resourceTitle: 'Triage', kind: 'agent' },
+        { name: 'LLM', target: 5, resourceTitle: 'Claude Haiku', kind: 'model' },
+      ],
+      4,
+      [{ name: 'REPO', target: 3, targetTitle: 'cloudflare/gadgets' }],
+    )
+    expect(rows).toEqual([
+      { target: 3, targetTitle: 'cloudflare/gadgets', name: 'REPO', enabled: true },
+      { target: 7, targetTitle: 'Todo (this gadget)', name: 'GADGET', enabled: false },
+      { target: 5, targetTitle: 'Claude Haiku', name: 'LLM', enabled: false },
+    ])
+    expect(agentEnvProblem(rows)).toBeUndefined()
+    expect(agentEnvProblem([{ target: 3, targetTitle: 'X', name: 'GIT', enabled: true }])).toMatch(/reserved/)
+    expect(agentEnvProblem([
+      { target: 3, targetTitle: 'X', name: 'REPO', enabled: true },
+      { target: 5, targetTitle: 'Y', name: 'REPO', enabled: true },
+    ])).toMatch(/both named "REPO"/)
   })
 
   it('renames and deletes through its client, and says so while it is still loading', async () => {

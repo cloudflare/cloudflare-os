@@ -54,8 +54,12 @@ const ModelBindingContent = ({ gadget, models, initialModel, changing, suggestNa
   const [typed, setTyped] = useState<string>()
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState<string>()
-  const modelId = chosen ?? (models?.some(({ id }) => id === initialModel) ? initialModel : models?.[0]?.id)
-  const model = models?.find(({ id }) => id === modelId)
+  // When changing an existing binding, restrict choices to the same ModelKind (language vs decision)
+  // because LanguageModelBinding (.run) and DecisionModelBinding (.decide) have incompatible APIs.
+  const currentKind = changing !== undefined ? models?.find(({ id }) => id === initialModel)?.kind : undefined
+  const eligible = currentKind ? models?.filter(({ kind: each }) => each === currentKind) : models
+  const modelId = chosen ?? (eligible?.some(({ id }) => id === initialModel) ? initialModel : eligible?.[0]?.id)
+  const model = eligible?.find(({ id }) => id === modelId)
   const kind = model?.kind ?? 'language'
   const name = changing ?? typed ?? suggestName(kind)
   // Said once something was typed: the name it starts with is always one it can have.
@@ -99,9 +103,9 @@ const ModelBindingContent = ({ gadget, models, initialModel, changing, suggestNa
             <span className="text-base/5 text-kumo-default">Model</span>
             <span className="text-sm/5 text-kumo-subtle">{model ? SAYS[model.kind] : 'One of your models.'}</span>
           </span>
-          {models === undefined
+          {eligible === undefined
             ? <span role="status" className="appears-late text-sm text-kumo-subtle">Reading your models…</span>
-            : models.length === 0
+            : eligible.length === 0
               ? <span className="text-sm text-kumo-subtle">No models yet. Add one in your settings.</span>
               : (
                   <Select
@@ -109,8 +113,8 @@ const ModelBindingContent = ({ gadget, models, initialModel, changing, suggestNa
                     value={modelId ?? ''}
                     onValueChange={setChosen}
                     // A decision model says so: its name alone could be either.
-                    options={models.map(({ id, name: label, kind: each }) => ({ id, label: each === 'decision' ? `${label} · decides` : label }))}
-                    searchable={models.length > 8}
+                    options={eligible.map(({ id, name: label, kind: each }) => ({ id, label: each === 'decision' ? `${label} · decides` : label }))}
+                    searchable={eligible.length > 8}
                   />
                 )}
         </div>
