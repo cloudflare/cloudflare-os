@@ -2239,10 +2239,11 @@ export type AdminVia = "api" | "cli" | "gatekeeper";
 export const UNRESOLVED_GATEKEEPER_TARGET = "(unresolved, through the admin connection)";
 
 /**
- * The agent an admin write came from: one in the workspace that holds the admin connection it
- * was made through (`via` "gatekeeper"). Such a call is queued there as an action and made only
- * once a person approves it, so its `reason` is the agent's, as the approver read it on the
- * action's card.
+ * Where an admin write came from: the workspace that holds the admin connection it was made
+ * through (`via` "gatekeeper"). It names the source workspace, not who made the call there, which
+ * may be an agent, a gadget's code bound to the connection, or a person's session of it. Such a
+ * call is queued there as an action and made only once a person approves it, so its `reason` is
+ * the one the approver read on the action's card.
  */
 export type AdminAgentOrigin = {
   /** The workspace that holds the admin connection. */
@@ -2866,8 +2867,8 @@ export type AdminWriteRecord = Pick<AdminAccessRecord,
     "args" | "reason"> & {
   /** Distinguishes this from the other kinds of AdminAuditRecord. */
   kind: "write";
-  /** For a write made through the admin connection (`via` "gatekeeper"), the agent it came from,
-   * whose reason `reason` is. Absent otherwise. */
+  /** For a write made through the admin connection (`via` "gatekeeper"), the workspace it came
+   * from (see AdminAgentOrigin). Absent otherwise. */
   agent?: AdminAgentOrigin;
   /** The action. Named `method` as on the other records, so that AdminAuditQuery.method filters
    * every kind. */
