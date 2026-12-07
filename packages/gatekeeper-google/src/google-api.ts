@@ -10,7 +10,11 @@ import { createMimeMessage } from "mimetext/browser";
 import PostalMime, { addressParser } from "postal-mime";
 import type {Attachment as PostalAttachment} from "postal-mime";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import type { GmailSendAs, GmailSender } from "./gmail-send-as";
 import { reportGoogleRequestFailure, safeProviderCode } from "./google-response";
+
+/** The From and Reply-To an outbound message is written with. */
+type MessageSender = Pick<GmailSender, "from" | "replyTo">;
 
 /**
  * Internal type for parsed message info with raw label IDs (not yet resolved
@@ -752,7 +756,8 @@ function parseEmailRecipient(input: string): EmailAddress {
   return name ? {address, name} : {address};
 }
 
-function formatEmailAddress(value: EmailAddress): string {
+/** `"Name" <address>`, or the bare address when it has no name, as the MIME builder writes it. */
+export function formatEmailAddress(value: EmailAddress): string {
   if (!value.name) return value.address;
   return `"${value.name.replace(/(["\\])/g, "\\$1")}" <${value.address}>`;
 }
@@ -967,7 +972,8 @@ function replaceMailboxHeader(raw: string, name: string, values: string[]): stri
   const header = `${name}: ${encodeMailboxHeader(values)}`;
   const pattern = new RegExp(`^${name}:[^\\r\\n]*(?:\\r\\n[ \\t][^\\r\\n]*)*`, "mi");
   if (!pattern.test(raw)) throw new Error(`Unable to encode the ${name} address header safely.`);
-  return raw.replace(pattern, header);
+  // A callback, so an address holding `$&` or `$$` is written as it is, not as a pattern.
+  return raw.replace(pattern, () => header);
 }
 
 function validateAttachmentHeaderValue(value: string, label: string): string {
@@ -2000,6 +2006,66 @@ export function headerValue(
 
 export function parseAddressHeader(value: string | undefined): EmailAddress[] {
   return value ? postalAddressListToEmailAddresses(parseAddressList(value)) : [];
+}
+
+/**
+ * The entries of a users.settings.sendAs.list answer that Gmail's compose menu offers: the primary,
+ * and aliases whose verification Gmail accepted. An entry Gmail returns malformed is left out, and
+ * the primary is always present.
+ */
+export function usableGmailSendAs(value: unknown, primary: string): GmailSendAs[] {
+  const list = value && typeof value === "object" ? (value as {sendAs?: unknown}).sendAs : undefined;
+  if (list !== undefined && !Array.isArray(list)) {
+    throw new Error("Gmail users.settings.sendAs.list returned an invalid response.");
+  }
+  const entries: GmailSendAs[] = [];
+  const seen = new Set<string>();
+  for (const item of (list ?? []) as unknown[]) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    const isPrimary = entry.isPrimary === true;
+    if (!isPrimary && entry.verificationStatus !== "accepted") continue;
+    let address: string;
+    try {
+      if (typeof entry.sendAsEmail !== "string") continue;
+      address = parseEmailRecipient(entry.sendAsEmail).address;
+    } catch {
+      continue;
+    }
+    if (seen.has(address.toLowerCase())) continue;
+    seen.add(address.toLowerCase());
+    const displayName = typeof entry.displayName === "string" && entry.displayName.trim() &&
+      validSender(formatEmailAddress({address, name: entry.displayName.trim()}))
+      ? entry.displayName.trim() : undefined;
+    const replyToAddress = typeof entry.replyToAddress === "string" &&
+      validSender(entry.replyToAddress) ? entry.replyToAddress : undefined;
+    entries.push({
+      address,
+      ...(displayName ? {displayName} : {}),
+      ...(replyToAddress ? {replyToAddress} : {}),
+      isPrimary,
+      isDefault: entry.isDefault === true,
+      treatAsAlias: isPrimary || entry.treatAsAlias !== false,
+    });
+  }
+  if (!entries.some(entry => entry.isPrimary)) {
+    const index = entries.findIndex(entry => entry.address.toLowerCase() === primary.toLowerCase());
+    if (index >= 0) entries[index] = {...entries[index], isPrimary: true, treatAsAlias: true};
+    else entries.unshift({address: primary, isPrimary: true, isDefault: false, treatAsAlias: true});
+  }
+  // Gmail sends an alias with no name of its own under the primary address's name.
+  const primaryName = entries.find(entry => entry.isPrimary)?.displayName;
+  return primaryName === undefined ? entries : entries.map(entry =>
+    entry.displayName === undefined ? {...entry, displayName: primaryName} : entry);
+}
+
+function validSender(value: string): boolean {
+  try {
+    parseEmailRecipient(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Convert Gmail metadata headers to the public message metadata shape without reading a body. */
@@ -3095,11 +3161,12 @@ export class GmailApi {
    * used to generate it, for approval display.
    */
   buildSendRaw(
-      to: string[], subject: string, body: string, options: GmailComposeOptions = {},
-      messageId = newGmailMessageId()): GmailOutboundMessage {
+      sender: MessageSender, to: string[], subject: string, body: string,
+      options: GmailComposeOptions = {}, messageId = newGmailMessageId()): GmailOutboundMessage {
     const recipients = normalizeAggregateRecipients(to, options.cc, options.bcc);
     const message = this.buildOutbound({
-      from: this.selfEmail,
+      from: sender.from,
+      replyTo: sender.replyTo,
       ...recipients,
       subject,
       text: body,
@@ -3151,12 +3218,12 @@ export class GmailApi {
    * can describe exactly what will be sent in the approval prompt.
    */
   async buildReplyFromMetadata(
-      originalMessage: GmailMessageFull, body: string, replyAll: boolean,
+      sender: MessageSender, originalMessage: GmailMessageFull, body: string, replyAll: boolean,
       options: GmailReplyOptions = {}, messageId = newGmailMessageId()): Promise<GmailOutboundMessage> {
     const headers = originalMessage.payload?.headers ?? [];
     const raw = base64UrlEncodeUtf8(
       headers.map(header => `${header.name}: ${header.value}`).join("\r\n") + "\r\n\r\n");
-    return this.buildReplyRaw({
+    return this.buildReplyRaw(sender, {
       id: originalMessage.id,
       threadId: originalMessage.threadId,
       labelIds: originalMessage.labelIds,
@@ -3166,6 +3233,7 @@ export class GmailApi {
   }
 
   async buildReplyRaw(
+      sender: MessageSender,
       originalMessage: GmailMessageRaw,
       body: string,
       replyAll: boolean,
@@ -3241,7 +3309,8 @@ export class GmailApi {
     const references = foldReferences(original.references, parentId);
 
     const message = this.buildOutbound({
-      from: this.selfEmail,
+      from: sender.from,
+      replyTo: sender.replyTo,
       ...recipients,
       subject,
       text: body,
@@ -3262,6 +3331,7 @@ export class GmailApi {
    * `historical` reproduces the pre-upgrade forward, including its normalized source parts.
    */
   async buildForwardRaw(
+    sender: MessageSender,
     originalMessage: GmailMessageRaw,
     to: string[],
     body?: string,
@@ -3309,7 +3379,8 @@ export class GmailApi {
     attachments.push(...uploadedAttachments);
 
     return this.buildOutbound({
-      from: this.selfEmail,
+      from: sender.from,
+      replyTo: sender.replyTo,
       ...recipients,
       subject: subjectOverride ?? subject,
       text: forwardBody,
@@ -3325,11 +3396,11 @@ export class GmailApi {
    * `historical` is as on `buildForwardRaw`.
    */
   async buildForwardFromBytes(
-      sourceBytes: Uint8Array, to: string[], body?: string,
+      sender: MessageSender, sourceBytes: Uint8Array, to: string[], body?: string,
       options: GmailComposeOptions = {}, messageId = newGmailMessageId(), subjectOverride?: string,
       date?: string, historical = false):
       Promise<GmailOutboundMessage> {
-    return this.buildForwardRaw({
+    return this.buildForwardRaw(sender, {
       id: "forward-snapshot", threadId: "forward-snapshot", internalDate: "0",
       raw: base64UrlEncodeBytes(sourceBytes),
     }, to, body, options, messageId, subjectOverride, date, historical);
@@ -3563,6 +3634,23 @@ export class GmailApi {
     const profile = await response.json() as {emailAddress?: unknown; historyId?: unknown};
     if (typeof profile.emailAddress !== "string") throw new Error("Gmail returned an invalid profile.");
     return {emailAddress: profile.emailAddress, historyId: gmailHistoryId(profile.historyId)};
+  }
+
+  /**
+   * The addresses Gmail's compose menu offers to send from: the primary, and each alias Gmail has
+   * verified. Read fresh on every call, so a change in Gmail's settings applies at once.
+   */
+  async listSendAs(): Promise<GmailSendAs[]> {
+    const response = await this.authedFetch(
+      "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs");
+    if (!response.ok) await gmailApiFailure("users.settings.sendAs.list", response);
+    let value: unknown;
+    try {
+      value = await response.json();
+    } catch {
+      throw new Error("Gmail users.settings.sendAs.list returned invalid JSON.");
+    }
+    return usableGmailSendAs(value, this.selfEmail);
   }
 
   /**

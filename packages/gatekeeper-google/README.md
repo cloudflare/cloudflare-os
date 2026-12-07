@@ -344,6 +344,20 @@ fetch; and the decode's cost as a Worker's CPU (about 50 ms for 10 MiB in Node).
 the last page image, short of the answer's end where the byte count is checked, so on a pass an
 attachment that ends short of an image fails as changed and no other change of size is noticed.
 
+## Gmail Send mail as addresses
+
+`listSendAsAddresses()` returns the addresses Gmail's compose menu offers: the primary address
+and each alias verified under Settings > Accounts > "Send mail as". `send`, `reply`, `forward`
+and the draft methods take one of them as `from`; the display name and any Reply-To come from that
+alias's Gmail settings. Without `from`, new mail, replies and forwards all go from Gmail's default
+address, as the Gmail API sends them; the gatekeeper does not read Gmail's reply preference. The
+list is read from Gmail (`users.settings.sendAs.list`, covered by `gmail.modify`) whenever a
+message's sender is chosen, and again before a send from an alias is applied: Gmail sends mail
+from an address it no longer offers from the primary instead, so a send whose alias has gone is
+refused rather than sent from another address. An address with Gmail's "Treat as an alias"
+unchecked belongs to someone else, such as a manager whose mail is delegated; it can be sent
+from, and the approval says it is another person's address rather than one of the mailbox's own.
+
 ## Sharing Gmail with a Google Group
 
 A **Google Group** connection reads only the mail addressed to that group, live from the owner's
