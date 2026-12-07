@@ -42,16 +42,22 @@ const BLUEPRINTS = {
 };
 const OFF = {disabledGatekeepers: ["deployment-admin"]};
 let admins: unknown;
+const vars = env as unknown as Record<string, unknown>;
 beforeAll(() => {
-  (env as unknown as Record<string, unknown>).BLUEPRINTS = BLUEPRINTS;
-  admins = (env as unknown as Record<string, unknown>).ADMINS;
+  vars.BLUEPRINTS = BLUEPRINTS;
+  vars.ADMIN_WORKSPACE_WRITES = "on";
+  admins = vars.ADMINS;
 });
 afterEach(() => {
   adminConfig = {};
-  (env as unknown as Record<string, unknown>).ADMINS = admins;
+  vars.ADMINS = admins;
+  vars.ADMIN_WORKSPACE_WRITES = "on";
   vi.restoreAllMocks();
 });
-afterAll(() => { delete (env as unknown as Record<string, unknown>).BLUEPRINTS; });
+afterAll(() => {
+  delete vars.BLUEPRINTS;
+  delete vars.ADMIN_WORKSPACE_WRITES;
+});
 
 /** The workspace an action names, never the one holding the connection. */
 const TARGET = "a".repeat(64);
@@ -321,14 +327,26 @@ describe("through the facet", () => {
       withFacet(async facet => {
     let queue = new Queue();
     using session = await facet.startSession(new RpcStub(queue));
-    (env as unknown as Record<string, unknown>).ADMINS = [];
+    vars.ADMINS = [];
     expect((await rejection(session.requestContentAccess(TARGET, REASON))).message)
         .toBe(NOT_ADMIN);
-    (env as unknown as Record<string, unknown>).ADMINS = admins;
+    vars.ADMINS = admins;
     adminConfig = OFF;
     expect((await rejection(session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON)))
         .message).toBe(CONNECTION_OFF);
     expect(queue.submitted).toEqual([]);
+  }));
+
+  it("queues no write while ADMIN_WORKSPACE_WRITES is off, and still a content request", () =>
+      withFacet(async facet => {
+    let queue = new Queue();
+    using session = await facet.startSession(new RpcStub(queue));
+    vars.ADMIN_WORKSPACE_WRITES = "off";
+    expect((await rejection(session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON)))
+        .message).toBe(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff).message);
+    await session.requestContentAccess(TARGET, REASON);
+    expect(queue.submitted.map(({description}) => description.title)).toEqual(
+        [`Ask for access to the content of workspace ${TARGET}`]);
   }));
 
   it("makes an approved action on the Admin API as the owner, through the connection", () =>
@@ -358,9 +376,9 @@ describe("through the facet", () => {
     await session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON);
     let [id] = queue.submitted.map(({id}) => id);
 
-    (env as unknown as Record<string, unknown>).ADMINS = [];
+    vars.ADMINS = [];
     expect((await rejection(facet.applyAction(id))).message).toBe(NOT_ADMIN);
-    (env as unknown as Record<string, unknown>).ADMINS = admins;
+    vars.ADMINS = admins;
     adminConfig = OFF;
     expect((await rejection(facet.applyAction(id))).message).toBe(CONNECTION_OFF);
     expect(calls).toEqual([]);

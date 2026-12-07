@@ -35,7 +35,9 @@ import {
 import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { adminViewLifetimeMs, validateAdminAccessReason } from "./admin-access.js";
+import {
+  adminViewLifetimeMs, adminWorkspaceWritesEnabled, validateAdminAccessReason,
+} from "./admin-access.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
 import {
   ADMIN_ACTIONS, type ActionAdminApi, type AdminActions, type BoundAdminActions,
@@ -190,7 +192,7 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
 export function openAdminSession(queue: NativeRpcStub<ApprovalQueue>, env: Cloudflare.Env,
                                  userId: string, workspaceId: string, api: AdminReadApi,
                                  actions: BoundAdminActions): AdminBinding {
-  return new AdminReads(new ObservedReads(queue, env, userId), api, workspaceId, actions);
+  return new AdminReads(new ObservedReads(queue, env, userId), env, api, workspaceId, actions);
 }
 
 /**
@@ -315,15 +317,17 @@ function requireWorkspaceId(workspaceId: string): void {
 @validateRpc()
 class AdminReads extends RpcTarget implements AdminBinding {
   #reads: ObservedReads;
+  #env: Cloudflare.Env;
   #api: AdminReadApi;
   #workspaceId: string;
   #auditReason: string;
   #actions: BoundAdminActions;
 
-  constructor(reads: ObservedReads, api: AdminReadApi, workspaceId: string,
+  constructor(reads: ObservedReads, env: Cloudflare.Env, api: AdminReadApi, workspaceId: string,
               actions: BoundAdminActions) {
     super();
     this.#reads = reads;
+    this.#env = env;
     this.#api = api;
     this.#workspaceId = workspaceId;
     this.#auditReason = auditReason(workspaceId);
@@ -406,6 +410,10 @@ class AdminReads extends RpcTarget implements AdminBinding {
     args = adminWriteArgs(action, args);
     if (workspaceId.toLowerCase() === this.#workspaceId.toLowerCase()) {
       throw new TypeError("The admin connection cannot write to the workspace that holds it.");
+    }
+    // Refused here too, so that no person is asked to approve a write that cannot apply.
+    if (!adminWorkspaceWritesEnabled(this.#env)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
     }
     await this.#reads.submit(this.#actions, "workspaceWriteRequest",
         {workspaceId, action, args, reason});

@@ -3466,8 +3466,10 @@ export interface AdminBinding extends Pick<AdminApi,
    * listAdminAudit({ kind: "write" }).
    *
    * Throws TypeError, asking nothing, for a workspace id not in the form listWorkspaces() gives,
-   * a reason or arguments AdminApi.writeWorkspace() refuses, and for this workspace itself: a write to it would end the turn that asked for it. Approved,
-   * the write can still be refused as AdminApi.writeWorkspace() refuses one, and is then not made.
+   * a reason or arguments AdminApi.writeWorkspace() refuses, and for this workspace itself: a
+   * write to it would end the turn that asked for it. Refused `writesOff`, asking nothing, unless
+   * ADMIN_WORKSPACE_WRITES is "on". Approved, the write can still be refused as
+   * AdminApi.writeWorkspace() refuses one, and is then not made.
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                  reason: string): Promise<void>;
