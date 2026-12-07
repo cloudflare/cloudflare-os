@@ -2934,7 +2934,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       // Re-read the record from synchronous DO storage after the async vendor/resource lookups
       // so a recovery or deletion that occurred mid-flight isn't overwritten by stale state.
       let current = connectedAccounts.get(record.id);
-      if (!current || (filter?.expiredOnly && areCredentialsValid(current))) {
+      if (current == null || (filter?.expiredOnly && areCredentialsValid(current))) {
         forget(record.id);
         return;
       }
@@ -3180,7 +3180,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // describe() would send the user back through a reconnect that changes nothing.
     try {
       let description = await record.account.describe();
-      if (!this.storage.connectedAccounts.get(accountId)) return;
+      // The account may have been disconnected while describe() was in flight; avoid resurrecting it.
+      if (this.storage.connectedAccounts.get(accountId) == null) return;
       record.description = description;
       this.storage.connectedAccounts.put(record);
     } catch (err) {
