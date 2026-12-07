@@ -3170,7 +3170,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       const description = await record.account.describe();
       // Preserve any expiry or disconnect that happened while fetching metadata.
       const current = this.storage.connectedAccounts.get(accountId);
-      if (!current) return;
+      if (current == null) return;
       current.description = description;
       this.storage.connectedAccounts.put(current);
     } catch (err) {
