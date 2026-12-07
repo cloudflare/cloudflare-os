@@ -18,7 +18,10 @@ export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
     [snapshot],
   )
 
-  const [notice, setNotice] = useState<ExpiredNotice | undefined>()
+  const [noticeState, setNotice] = useState<{
+    kind: ExpiredNotice['kind']
+    accountId: number
+  }>()
   const prevRef = useRef<{ generation: number; expiredIds: Set<number> } | undefined>(undefined)
 
   useEffect(() => {
@@ -30,13 +33,13 @@ export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
     if (!prev || prev.generation !== snapshot.generation) {
       // Fresh subscription baseline: stay quiet for already-expired accounts, and clear any
       // notice whose account is no longer expired in the replacement snapshot.
-      setNotice((cur) => (cur?.kind === 'expired' && nextIds.has(cur.account.id) ? cur : undefined))
+      setNotice((cur) => (cur?.kind === 'expired' && nextIds.has(cur.accountId) ? cur : undefined))
       return
     }
 
     const newlyExpired = expired.find((a) => !prev.expiredIds.has(a.id))
     if (newlyExpired) {
-      setNotice({ kind: 'expired', account: newlyExpired })
+      setNotice({ kind: 'expired', accountId: newlyExpired.id })
       return
     }
 
@@ -44,23 +47,28 @@ export const useExpiredAccounts = (snapshot: AccountsSnapshot | undefined) => {
     if (newlyRecovered) {
       // Don't clobber an active expired notice for a different account.
       setNotice((cur) =>
-        cur?.kind === 'expired' && cur.account.id !== newlyRecovered.id && nextIds.has(cur.account.id)
+        cur?.kind === 'expired' && cur.accountId !== newlyRecovered.id && nextIds.has(cur.accountId)
           ? cur
-          : { kind: 'reconnected', account: newlyRecovered },
+          : { kind: 'reconnected', accountId: newlyRecovered.id },
       )
       return
     }
 
-    setNotice((cur) => (cur?.kind === 'expired' && !nextIds.has(cur.account.id) ? undefined : cur))
+    setNotice((cur) => (cur?.kind === 'expired' && !nextIds.has(cur.accountId) ? undefined : cur))
   }, [snapshot, expired])
 
   useEffect(() => {
-    if (notice?.kind !== 'reconnected') return
+    if (noticeState?.kind !== 'reconnected') return
     const timer = setTimeout(() => setNotice(undefined), 2500)
     return () => clearTimeout(timer)
-  }, [notice])
+  }, [noticeState])
 
   const dismissNotice = () => setNotice(undefined)
 
+  // Account details belong to the subscription, not the notice's transition state.
+  const account = snapshot?.accounts.find((a) => a.id === noticeState?.accountId)
+  const notice: ExpiredNotice | undefined = noticeState && account
+    ? { kind: noticeState.kind, account }
+    : undefined
   return { expired, notice, dismissNotice }
 }

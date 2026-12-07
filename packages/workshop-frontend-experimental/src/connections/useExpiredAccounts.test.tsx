@@ -130,5 +130,24 @@ describe('useExpiredAccounts', () => {
     })
     expect(latest.expired.map((a) => a.id)).toEqual([3])
     expect(latest.notice).toBeUndefined()
+
+    // 9. Notice details follow the current account, including across replacement snapshots.
+    const account = makeAccount(4, 'slack', 'Slack', true)
+    await renderSnapshot({ generation: 3, accounts: [account] })
+    await renderSnapshot({ generation: 3, accounts: [{ ...account, credentialsValid: false }] })
+    for (const generation of [3, 4]) {
+      const updated = {
+        ...account, credentialsValid: false,
+        description: { ...account.description, displayName: `replacement-${generation}@work.com` },
+      }
+      await renderSnapshot({ generation, accounts: [updated] })
+      expect(latest.notice).toEqual({ kind: 'expired', account: updated })
+    }
+    await renderSnapshot({ generation: 4, accounts: [account] })
+    const renamed = { ...account, description: { ...account.description, displayName: 'renamed@work.com' } }
+    await renderSnapshot({ generation: 4, accounts: [renamed] })
+    expect(latest.notice).toEqual({ kind: 'reconnected', account: renamed })
+    await renderSnapshot({ generation: 4, accounts: [] })
+    expect(latest.notice).toBeUndefined()
   })
 })
