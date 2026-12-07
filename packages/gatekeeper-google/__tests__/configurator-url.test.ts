@@ -260,6 +260,21 @@ describe("Calendar configurator URLs", () => {
     });
   });
 
+  it("asks for a replacement only until the user picks one", () => {
+    type Node = { component: unknown; props: { description?: string } };
+    const calendarDescription = (values: object) => {
+      const section = calendarConfigurator.render({
+        values, setValues: () => {}, ui: {} as CalendarConfiguratorRpc,
+      } as never) as unknown as { children: Node[] };
+      return section.children.find(child => child.component === "Field")!.props.description;
+    };
+    const dropped = { availabilityMode: "allVisible", requestedCalendarUnavailable: true };
+
+    expect(calendarDescription(dropped)).toMatch(/couldn't be selected/);
+    expect(calendarDescription({ ...dropped, calendarId: "person@example.com" }))
+      .not.toMatch(/couldn't be selected/);
+  });
+
   it("still requires a calendar for this-calendar availability", () => {
     expect(calendarConfigurator.isReady!({ values: { availabilityMode: "thisCalendar" } })).toBe(false);
     expect(calendarConfigurator.isReady!({

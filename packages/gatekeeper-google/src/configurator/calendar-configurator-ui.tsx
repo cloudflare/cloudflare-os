@@ -44,7 +44,7 @@ export default {
       <Field
         label="Calendar"
         optional={blankMeansPrimary}
-        description={values.requestedCalendarUnavailable
+        description={values.requestedCalendarUnavailable && !values.calendarId
           ? "The requested calendar couldn't be selected. Choose the one calendar this connection can read and manage."
           : blankMeansPrimary
             ? "The one calendar this connection can read and manage. Leave blank to use your primary calendar."
