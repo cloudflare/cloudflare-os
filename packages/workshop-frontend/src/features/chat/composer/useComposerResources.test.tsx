@@ -727,12 +727,21 @@ describe("useComposerResources", () => {
         await act(async () => harness.controls.resources.attachCreated(dying.stub, id));
       }
 
-      const session = sessionOverseer(createdGatekeeper().stub);
-      await act(async () => harness.controls.replaceSession(session.getOverseer));
+      const replacements = new Map([[7, createdGatekeeper()], [8, createdGatekeeper()]]);
+      const getGatekeeperById = vi.fn<(id: number) => Promise<RpcStub<GatekeeperClient<any>>>>(
+        async (id) => replacements.get(id)!.stub);
+      await act(async () => harness.controls.replaceSession(
+        () => ({ getGatekeeperById }) as unknown as RpcStub<Overseer>));
 
-      expect(session.getGatekeeperById).toHaveBeenCalledWith(7);
-      expect(session.getGatekeeperById).toHaveBeenCalledWith(8);
+      expect(getGatekeeperById).toHaveBeenCalledWith(7);
+      expect(getGatekeeperById).toHaveBeenCalledWith(8);
       expect(harness.onConnectionCreated).toHaveBeenCalledTimes(1);
+      // The connection in the draft is kept; only the one with nowhere to go is removed.
+      expect(harness.controls.draft.document.capsules).toEqual([
+        expect.objectContaining({ gatekeeperId: 7 }),
+      ]);
+      expect(replacements.get(7)!.remove).not.toHaveBeenCalled();
+      expect(replacements.get(8)!.remove).toHaveBeenCalledOnce();
       // Both were made at the caret's first position; the second finds the prompt changed under it.
       expect(harness.onError).toHaveBeenCalledWith("The prompt changed before the resource could be added");
       expect(harness.controls.resources.isCreatingResource).toBe(false);
