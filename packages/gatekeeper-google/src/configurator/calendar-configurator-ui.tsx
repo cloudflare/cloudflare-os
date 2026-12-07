@@ -10,9 +10,10 @@ async function writableCalendarId(suggested: string, ui: CalendarConfiguratorRpc
 export default {
   initial: { availabilityMode: "thisCalendar" },
 
+  // In all-visible mode a blank calendar means the primary one, resolved when the user saves.
   isReady({ values }) {
-    return typeof values.calendarId === "string" &&
-      values.calendarId.length > 0 && values.calendarId !== "primary";
+    return values.availabilityMode === "allVisible" || (typeof values.calendarId === "string" &&
+      values.calendarId.length > 0 && values.calendarId !== "primary");
   },
 
   async initialValuesFromResourceUrl({ resourceUrl, ui }) {
@@ -26,16 +27,24 @@ export default {
     return { ...(calendarId ? { calendarId } : {}), availabilityMode };
   },
 
-  resourceUrl({ values }) {
-    const calendarId = encodeURIComponent(values.calendarId ?? "");
+  async resourceUrl({ values, ui }) {
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
-    return `https://calendar.google.com/calendar/${calendarId}/?availability=${availabilityMode}`;
+    const chosen = values.calendarId ?? "";
+    const calendarId = availabilityMode === "allVisible" && (!chosen || chosen === "primary")
+      ? await ui.getPrimaryCalendarId() : chosen;
+    return `https://calendar.google.com/calendar/${encodeURIComponent(calendarId)}/?availability=${availabilityMode}`;
   },
 
   render({ values, setValues, ui }) {
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
     return <Section>
-      <Field label="Calendar" description="Choose the calendar this connection can read and manage.">
+      <Field
+        label="Calendar"
+        optional={availabilityMode === "allVisible"}
+        description={availabilityMode === "allVisible"
+          ? "The one calendar this connection can read and manage. Leave blank to use your primary calendar."
+          : "Choose the one calendar this connection can read and manage. Connect again for each other calendar."}
+      >
         <Autocomplete
           name="calendarId"
           value={values.calendarId}
@@ -46,21 +55,21 @@ export default {
       </Field>
 
       <Field
-        label="Availability lookup"
-        description="Free/busy checks show only busy/free blocks, never event details."
+        label="Free/busy checks"
+        description="Whose busy and free times this connection can check. Free/busy shows only busy and free blocks, never event details."
       >
         <RadioCards
           value={availabilityMode}
           options={[
             {
               value: "thisCalendar",
-              title: "This calendar only",
-              description: "Check availability for this calendar only.",
+              title: "Only the calendar above",
+              description: "Check free/busy for the chosen calendar only.",
             },
             {
               value: "allVisible",
-              title: "All calendars visible to me",
-              description: "Check anyone visible to your account. Collaborators must also be able to see their availability.",
+              title: "Anyone visible to me",
+              description: "Also check other people and calendars that share their free/busy with your account. Events are still read and managed on the chosen calendar only.",
             },
           ]}
           onChange={nextMode => {

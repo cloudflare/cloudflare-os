@@ -167,7 +167,7 @@ describe("Calendar configurator URLs", () => {
       resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern,
       ui,
     });
-    const resourceUrl = calendarConfigurator.resourceUrl!({
+    const resourceUrl = await calendarConfigurator.resourceUrl!({
       values, ui,
     });
 
@@ -217,7 +217,33 @@ describe("Calendar configurator URLs", () => {
     });
 
     expect(values).toEqual({ availabilityMode: "allVisible" });
-    expect(calendarConfigurator.isReady!({ values })).toBe(false);
+    expect(calendarConfigurator.isReady!({ values })).toBe(true);
+  });
+
+  it("binds the primary calendar when all-visible availability leaves the calendar blank", async () => {
+    const ui = {
+      getPrimaryCalendarId: vi.fn(async () => "person@example.com"),
+      listCalendars: vi.fn(),
+    } as unknown as CalendarConfiguratorRpc;
+    const values = { availabilityMode: "allVisible" as const };
+
+    expect(calendarConfigurator.isReady!({ values })).toBe(true);
+    const resourceUrl = await calendarConfigurator.resourceUrl!({ values, ui });
+
+    expect(resourceUrl).toBe(
+      "https://calendar.google.com/calendar/person%40example.com/?availability=allVisible");
+    expect(parseResourceUrl(resourceUrl)).toEqual({
+      kind: "calendar",
+      calendarId: "person@example.com",
+      availabilityMode: "allVisible",
+    });
+  });
+
+  it("still requires a calendar for this-calendar availability", () => {
+    expect(calendarConfigurator.isReady!({ values: { availabilityMode: "thisCalendar" } })).toBe(false);
+    expect(calendarConfigurator.isReady!({
+      values: { availabilityMode: "thisCalendar", calendarId: "primary" },
+    })).toBe(false);
   });
 
   it("keeps a suggested calendar when the recipient can write it", async () => {
