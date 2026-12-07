@@ -219,6 +219,8 @@ export type ConnectResourceProps = Making & {
   accept?: { label: string; pending: string }
   /** Optional warning banner shown above the configurator (e.g. active hooks that will be removed). */
   notice?: string
+  /** Restrict grouped configurators to this binding's exact resource type (e.g. when editing). */
+  lockResourceType?: boolean
   /** Why the agent asked for it. */
   reason?: string
   /** Goes back to choosing what to connect, where that was chosen before this. */
@@ -234,7 +236,7 @@ export type ConnectResourceProps = Making & {
  * account, then where, in that form opened for saving.
  */
 export const ConnectResource = ({
-  open, onOpenChange, vendorId, name, logoUrl, resourceTypeId, resourceUrlPattern: pattern, resourceUrl, initialAccountId, resource, title, accept, notice, reason, onBack, onConnect, create, save,
+  open, onOpenChange, vendorId, name, logoUrl, resourceTypeId, resourceUrlPattern: pattern, resourceUrl, initialAccountId, resource, title, accept, notice, lockResourceType = false, reason, onBack, onConnect, create, save,
 }: ConnectResourceProps) => {
   const { api, reconnecting } = useApi()
   const connection = useConnectionNotice()
@@ -245,8 +247,9 @@ export const ConnectResource = ({
   const resources = listed?.[0]?.resources ?? []
   const kind = findResourceType(resources, resourceTypeId, pattern)
   const resolvedPattern = kind?.urlPattern ?? pattern
-  // The kinds its form may choose: those shown with it, or, created or saved, just it.
-  const kinds = resolvedPattern === undefined ? [] : create || save ? [resolvedPattern] : groupedKinds(resources, resolvedPattern)
+  // The kinds its form may choose: those shown with it, or just this type when creating, saving,
+  // or editing an existing binding (so grouped pickers can't swap in an incompatible interface).
+  const kinds = resolvedPattern === undefined ? [] : create || save || lockResourceType ? [resolvedPattern] : groupedKinds(resources, resolvedPattern)
   // A save only hands the account a file, so it is given no access to anything for it.
   const grantable = save ? [] : resources.filter((candidate) => candidate.grantable && kinds.includes(candidate.urlPattern)).map(({ urlPattern }) => urlPattern)
 

@@ -239,14 +239,6 @@ function connectionForResources(
   }
 }
 
-// The grantable resource type IDs a connection requires before its configurator can load: one
-// for each type the configurator may return.
-function requiredResourceTypeIds(connection: ConnectionType, account?: AccountOption): string[] {
-  return resourcesForAccount(connection, account)
-    .filter(resource => resource.grantable)
-    .map(getResourceTypeId)
-}
-
 function resourcesForAccount(connection: ConnectionType, account?: AccountOption): SupportedResource[] {
   return (connection.resources ?? []).filter(resource => !account ||
     account.supportedResources.some(candidate =>
@@ -292,6 +284,7 @@ export default function GatekeeperModal({
   const [reconnectingAccountId, setReconnectingAccountId] = useState<number | null>(null)
   const [accounts, setAccounts] = useState<AccountOption[]>([])
   const [vendors, setVendors] = useState<VendorOption[]>([])
+  const [vendorsLoaded, setVendorsLoaded] = useState(false)
 
   const [availableModels, setAvailableModels] = useState<AiChatAuthorInfo[]>([])
   const [decisionModels, setDecisionModels] = useState<AiChatAuthorInfo[]>([])
@@ -459,6 +452,7 @@ export default function GatekeeperModal({
     setConnectingVendor(null)
     setReconnectingAccountId(null)
     setVendors([])
+    setVendorsLoaded(false)
     setSelectedAccountId(null)
     updateConfiguratorFrameState(null)
     setConfiguratorLoading(false)
@@ -493,8 +487,10 @@ export default function GatekeeperModal({
     authenticatedApi.listGatekeeperVendors().then(vendors => {
       if (cancelled) return
       setVendors(vendors)
+      setVendorsLoaded(true)
     }).catch(err => {
       if (cancelled) return
+      setVendorsLoaded(true)
       console.error('Failed to load connection vendors:', err)
       reportIssue('gatekeeper.vendors-load', err)
       toasts.add({ title: "Couldn't load connection options", variant: 'error' })
@@ -597,8 +593,19 @@ export default function GatekeeperModal({
     account => account.id === selectedAccountId && account.credentialsValid,
   ) ?? null
   const needsAccount = Boolean(selectedConnection?.vendorId)
+  const scopedResourcesFor = (connection: ConnectionType, account?: AccountOption): SupportedResource[] => {
+    const candidates = resourcesForAccount(connection, account)
+    if (editMode?.kind !== 'gatekeeper') return candidates
+    const match = findResourceType(candidates, effectiveInitialResourceTypeId, effectiveInitialResourceUrlPattern)
+    return match ? [match] : []
+  }
+  const requiredTypesFor = (connection: ConnectionType, account?: AccountOption): string[] =>
+    scopedResourcesFor(connection, account).filter(resource => resource.grantable).map(getResourceTypeId)
+  // When editing an existing resource binding, restrict the configurator and grant checks to the
+  // binding's own resource type so grouped pickers (e.g. Google Drive's Docs/Sheets/Slides) don't
+  // let the user swap in an incompatible interface under the same binding name.
   const accountResources = selectedConnection
-    ? resourcesForAccount(selectedConnection, selectedAccount ?? undefined)
+    ? scopedResourcesFor(selectedConnection, selectedAccount ?? undefined)
     : []
   // Each grouped member serves the shared configurator. Keep the card's lead when supported,
   // otherwise start one the account actually offers.
@@ -735,7 +742,7 @@ export default function GatekeeperModal({
 
   const handleGrantResourceAccess = async (accountId: number) => {
     const account = matchingAccounts.find(a => a.id === accountId)
-    const required = selectedConnection && account ? requiredResourceTypeIds(selectedConnection, account) : []
+    const required = selectedConnection && account ? requiredTypesFor(selectedConnection, account) : []
     if (!required.length) return
     const granted = account ? getGrantedResourceTypeIds(account.description, account.supportedResources) : undefined
     const missing = granted === undefined ? [] : required.filter(p => !granted.includes(p))
@@ -946,7 +953,9 @@ export default function GatekeeperModal({
             <Dialog.Description className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
               {selectedConnection
                 ? selectedConnection.description
-                : (editMode ? 'Loading connection configuration...' : 'Choose what this gadget should be able to use.')}
+                : editMode
+                  ? (vendorsLoaded ? 'This connection type is no longer available.' : 'Loading connection configuration...')
+                  : 'Choose what this gadget should be able to use.'}
             </Dialog.Description>
           </div>
           <Dialog.Close
@@ -989,12 +998,12 @@ export default function GatekeeperModal({
                     resourceTitle={selectedConnection.resourceUrlPattern ? selectedConnection.title : undefined}
                     connecting={connectingVendor === selectedConnection.vendorId}
                     reconnectingAccountId={reconnectingAccountId}
-                    requiredResourceTypeIds={account => requiredResourceTypeIds(selectedConnection, account)}
+                    requiredResourceTypeIds={account => requiredTypesFor(selectedConnection, account)}
                     grantingAccountId={grantingAccountId}
                     onSelect={handleSelectAccount}
                     onConnect={() => {
                       if (!selectedConnection.vendorId) return
-                      const required = requiredResourceTypeIds(selectedConnection)
+                      const required = requiredTypesFor(selectedConnection)
                       // No grantable requirement -> request authorization for everything
                       handleConnectAccount(selectedConnection.vendorId, required.length ? required : undefined)
                     }}
@@ -1053,7 +1062,9 @@ export default function GatekeeperModal({
           </div>
         ) : editMode ? (
           <div className="px-5 py-10 text-center text-[13px] leading-[18px] text-kumo-subtle">
-            Loading connection configuration...
+            {vendorsLoaded
+              ? 'This connection type is no longer available.'
+              : 'Loading connection configuration...'}
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

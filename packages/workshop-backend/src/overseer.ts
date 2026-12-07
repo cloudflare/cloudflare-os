@@ -3426,11 +3426,13 @@ class OverseerImpl implements AgentHooks {
 
     let toSummary = (record: WorkpieceRecord) => workpieceSummary(record, includePending);
 
+    let gatekeepers = this.storage.gatekeepers;
     let disposed = false;
     let unsubscribe = () => {
       if (disposed) return;
       disposed = true;
       gadgets.unsubscribe(dbSubscriber);
+      gatekeepers.unsubscribe(spawnerSubscriber);
       subscriber[Symbol.dispose]();
     };
 
@@ -3451,6 +3453,23 @@ class OverseerImpl implements AgentHooks {
       },
     };
 
+    // Agent spawner edits (name, model, env) update `storage.gatekeepers` without touching
+    // `storage.gadgets`; re-emit each bound published gadget so live agent lists (WorkspaceAgents)
+    // re-read listAgentSpawners() without writing no-op mutations to `storage.gadgets`.
+    let spawnerSubscriber = {
+      add() {},
+      update(_oldRecord: GatekeeperRecord, newRecord: GatekeeperRecord) {
+        if (newRecord.creationSpec?.type !== "agentSpawner") return;
+        for (let gadget of gadgets.list()) {
+          if (gadget.type !== "gadget" || !published(gadget)) continue;
+          if (Object.values(gadget.bindings).some(edge => edge.target === newRecord.id)) {
+            subscriber.entry(toSummary(gadget)).catch(unsubscribe);
+          }
+        }
+      },
+      remove() {},
+    };
+
     subscriber.onRpcBroken(() => unsubscribe());
 
     for (let record of gadgets.list()) {
@@ -3459,6 +3478,7 @@ class OverseerImpl implements AgentHooks {
     subscriber.ready().catch(unsubscribe);
 
     gadgets.subscribe(dbSubscriber);
+    gatekeepers.subscribe(spawnerSubscriber);
 
     // @ts-expect-error Bugs in native RPC types make this not work currently.
     return new NativeRpcStub<{}>({
@@ -16543,12 +16563,14 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
   async rebindToGatekeeper(name: string, expectedTarget: WorkpieceId, accountId: number,
       resourceUrl: string): Promise<void> {
     this.impl.assertCanRebind(this.id, name, expectedTarget);
-    // No-op if the existing gatekeeper already belongs to this user's same account and URL.
+    // No-op if the existing gatekeeper already belongs to this user's same account and configured
+    // URL. Compare `creationSpec.resourceUrl` (not `record.resourceUrl`, which comes from
+    // `describe()` and may strip access modifiers such as Google Drive's `?access=write`).
     let current = this.impl.storage.gatekeepers.get(expectedTarget);
     if (current?.creationSpec?.type === "gatekeeper" &&
         current.creatorUserId === this.clientUserId &&
         current.createdAccountId === accountId &&
-        (current.creationSpec.resourceUrl === resourceUrl || current.resourceUrl === resourceUrl)) {
+        current.creationSpec.resourceUrl === resourceUrl) {
       return;
     }
     let {class: cls, vendorId, typeUrlPattern, resourceTypeId} =

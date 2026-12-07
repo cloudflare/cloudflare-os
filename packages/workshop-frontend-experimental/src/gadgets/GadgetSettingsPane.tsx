@@ -191,6 +191,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
           resourceUrlPattern={serviceEdit.info.typeUrlPattern}
           resourceUrl={serviceEdit.info.resourceUrl}
           initialAccountId={serviceEdit.info.accountId}
+          lockResourceType
           title={`Edit ${services.get(serviceEdit.info.vendorId)?.name ?? serviceEdit.info.vendorId}`}
           accept={{ label: 'Save changes', pending: 'Saving…' }}
           notice={serviceEdit.info.hookCount > 0

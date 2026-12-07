@@ -117,11 +117,25 @@ describe("agent runs", () => {
         bindings: [{ gadgetId: 100, name: "HELPER_TOO" }],
         env: [] },
     ]);
+    let notifiedGadgets: number[] = [];
+    using _sub = await impl.subscribeToWorkpieces({
+      dup() { return this; },
+      onRpcBroken() {},
+      async entry(summary: { id: number }) { notifiedGadgets.push(summary.id); },
+      async removed() {},
+      async ready() {},
+      [Symbol.dispose]() {},
+    }, true);
+    notifiedGadgets.length = 0;
+
     await client.updateAgentSpawner(triage, {
       displayName: "Triage v2",
       modelId: null,
       env: { GADGET: 100 },
     });
+    // Live workpiece subscribers (e.g. WorkspaceAgents) hear about each bound gadget so they
+    // re-read listAgentSpawners() immediately.
+    expect(notifiedGadgets).toEqual([100, 101]);
     // Past runs stay attached to the same spawnerId, and listAgentSpawners reflects the updated
     // config and env.
     expect((await client.listChats({ spawnerId: triage })).map(({ id }) => id)).toEqual([run.id]);

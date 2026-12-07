@@ -826,4 +826,51 @@ describe('GatekeeperModal edit mode', () => {
     expect(onSave).toHaveBeenCalledWith(2, 'https://catalog.example.com/items/2')
     expect(onClose).toHaveBeenCalled()
   })
+
+  it('locks grouped configurators to the binding’s own resource type in edit mode', async () => {
+    stubResizeObserver()
+    const catalog = { ...RESOURCE, id: 'catalog' }
+    const service = {
+      id: 'service',
+      urlPattern: 'https://catalog.example.com/services/:id',
+      title: 'Service',
+      description: 'One service',
+      grantable: true,
+      groupedWith: 'catalog',
+    }
+    await renderModal({
+      editMode: {
+        kind: 'gatekeeper',
+        vendorId: 'catalog',
+        resourceTypeId: 'service',
+        resourceUrlPattern: service.urlPattern,
+        resourceUrl: 'https://catalog.example.com/services/s1',
+        accountId: 1,
+        onSave: vi.fn<(accountId: number, resourceUrl: string) => Promise<void>>(async () => {}),
+      },
+    }, {
+      resource: catalog,
+      otherResources: [service],
+      granted: [catalog.urlPattern, service.urlPattern],
+    })
+
+    await vi.waitFor(() => expect(testState.configurator).not.toBeNull())
+    expect(testState.configurator?.acceptedResourceUrlPatterns).toEqual([service.urlPattern])
+  })
+
+  it('shows an unavailable message when the bound resource type is disabled in the catalog', async () => {
+    await renderModal({
+      editMode: {
+        kind: 'gatekeeper',
+        vendorId: 'catalog',
+        resourceTypeId: 'disabled-type',
+        resourceUrlPattern: 'https://catalog.example.com/disabled/:id',
+        resourceUrl: 'https://catalog.example.com/disabled/1',
+        onSave: vi.fn<(accountId: number, resourceUrl: string) => Promise<void>>(async () => {}),
+      },
+    }, { resource: { ...RESOURCE, id: 'catalog' } })
+
+    expect(document.body.textContent).toContain('This connection type is no longer available.')
+    expect(document.body.textContent).not.toContain('Loading connection configuration...')
+  })
 })
