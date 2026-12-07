@@ -152,8 +152,10 @@ const ADMIN_CONNECTION: ConnectionType = {
   title: 'Deployment admin',
   vendor: 'Admin API',
   description: "Let agents, and the code of any gadget it is bound to, read this deployment's " +
-    'settings, users, workspaces and admin audit log, as you. While the workspace holds it, only ' +
-    'deployment admins can open the workspace.',
+    'settings, users, workspaces and admin audit log, as you. They can also ask, as you, for a ' +
+    "write to a workspace or for access to a workspace's content: each waits for a person to " +
+    'approve it, and content access then needs a second admin. While the workspace holds it, ' +
+    'only deployment admins can open the workspace.',
   icon: ShieldCheck,
 }
 
