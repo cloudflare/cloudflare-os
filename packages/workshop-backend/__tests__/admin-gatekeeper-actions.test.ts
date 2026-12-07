@@ -231,7 +231,8 @@ describe("the action set", () => {
         ? createAdminGrantError(code as never) : createAdminAccessError(code as never);
     let error = await rejection(apply(id));
     expect(error).toBeInstanceOf(ActionApplyError);
-    expect(error.message).toBe((host.failWith as Error).message);
+    expect(error.message).toBe(`${(host.failWith as Error).message} This action will not run ` +
+        "again: reject it, and ask for a new one once nothing refuses it.");
     expect(state(id)).toBe("failed");
     expect((await rejection(apply(id))).message).toBe(error.message);
     expect(host.calls).toHaveLength(1);
