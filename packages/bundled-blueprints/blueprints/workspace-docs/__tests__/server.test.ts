@@ -411,7 +411,7 @@ describe("block API", () => {
     await gadget.initializeBlocks({ blocks: [{ id: "a", html: '<p data-block-id="a">One</p>' }, { id: "b", html: '<p data-block-id="b">Two</p>' }], title: "Doc", senderId: "c1" });
     await gadget.setMarkdown({ markdown: "New\n\nOne\n\nTwo", replace: true });
     const { blocks } = await gadget.listBlocks();
-    expect(blocks.map((b) => b.markdown.trim())).toEqual(["New", "One", "Two"]);
+    expect(blocks.map((b) => b.markdown!.trim())).toEqual(["New", "One", "Two"]);
     expect(blocks.slice(1).map((b) => [b.id, b.version])).toEqual([["a", 1], ["b", 1]]);
   });
 
@@ -471,7 +471,7 @@ describe("block API", () => {
     await ready;
     const { blocks } = await gadget.listBlocks();
     expect(blocks[1].markdown).toBe("a<strong>b</strong>c text");
-    for (const block of blocks) await gadget.updateBlock({ id: block.id, markdown: block.markdown.replace("Before", "Earlier").replace("text", "edited") });
+    for (const block of blocks) await gadget.updateBlock({ id: block.id, markdown: block.markdown!.replace("Before", "Earlier").replace("text", "edited") });
     const [image, bold] = await gadget.getBlocks();
     expect(image.html).toBe(`<p>Earlier<img class="doc-image" src="${src}" alt="Shot [1]">after</p>`);
     expect(bold.html).toBe("<p>a<b>b</b>c edited</p>");
@@ -491,7 +491,7 @@ describe("block API", () => {
     const markdown = (await gadget.listBlocks()).blocks.map((block) => block.markdown).join("\n\n").replace("intro", "Intro");
     await gadget.setMarkdown({ markdown, replace: true });
     expect((await gadget.listBlocks()).blocks.map((block) => [block.id, block.version])).toEqual([[blocks[0].id, 2], [image.id, 1], [tiny.id, 1]]);
-    await gadget.updateBlock({ id: image.id, src: image.markdown.slice("![Shot](".length, -1), alt: "Screenshot" });
+    await gadget.updateBlock({ id: image.id, src: image.markdown!.slice("![Shot](".length, -1), alt: "Screenshot" });
     expect((await gadget.getBlocks({ ids: [image.id] }))[0].html).toContain(src);
     const copy = await gadget.insertBlocks({ markdown: image.markdown });
     expect((await gadget.getBlocks({ ids: copy.ids }))[0].html).toContain(src);
@@ -560,16 +560,37 @@ describe("block API", () => {
     await gadget.initializeBlocks({ blocks: ["p0", "p1", "p2"].map((id) => ({ id, html: paragraphOfLength(6e6) })), title: "Doc", senderId: "c1" });
     const whole = gadget.getBlocks();
     await expect(whole).rejects.toThrow(DocumentLimitError);
-    await expect(whole).rejects.toThrow(/24 MiB.*offset, limit/);
+    await expect(whole).rejects.toThrow(/^The requested blocks exceed 24 MiB.*offset, limit/);
     const pages = await Promise.all([0, 1, 2, 3].map((offset) => gadget.getBlocks({ offset, limit: 1 })));
-    expect(pages.map((page) => page.map((b) => [b.id, b.html?.length, b.markdown.length]))).toEqual([
+    expect(pages.map((page) => page.map((b) => [b.id, b.html?.length, b.markdown?.length]))).toEqual([
       [["p0", 6e6, 6e6 - 7]], [["p1", 6e6, 6e6 - 7]], [["p2", 6e6, 6e6 - 7]], [],
     ]);
     expect((await gadget.getBlocks({ ids: ["p0"] })).map((b) => b.id)).toEqual(["p0"]);
+    // Without their Markdown, all three fit.
+    expect((await gadget.getBlocks({ markdown: false })).map((b) => [b.id, b.markdown])).toEqual([["p0", undefined], ["p1", undefined], ["p2", undefined]]);
     expect((await gadget.listBlocks({ offset: 1, limit: 1 })).blocks.map((b) => [b.id, b.html])).toEqual([["p1", undefined]]);
     await expect(gadget.listBlocks({ offset: -1 })).rejects.toThrow("offset must be a non-negative number");
     await expect(gadget.listBlocks({ offset: 0, limit: Number.NaN })).rejects.toThrow("limit must be a non-negative number");
     await expect(gadget.getBlocks({ limit: "many" })).rejects.toThrow("limit must be a non-negative number");
+  });
+
+  // A block within 24 MiB as HTML and as Markdown, but not as both: no page holds it, but its HTML
+  // alone is read.
+  it("reads a block too large for one reply with its Markdown as its HTML alone", async () => {
+    const { gadget } = inMemoryGadget();
+    // The dash makes the text wide, two bytes a character: 17 MB of HTML, and as much Markdown.
+    const html = `<p>${"x".repeat(8.5e6 - 8)}—</p>`;
+    await gadget.initializeBlocks({ blocks: [{ id: "intro", html: "<p>Intro</p>" }, { id: "body", html }], title: "Doc", senderId: "c1" });
+    // Not a page's worth too many, but one block too large: no page helps, so the reply says so.
+    for (const args of [{ ids: "body" }, { offset: 1, limit: 1 }, {}]) {
+      const read = gadget.getBlocks(args);
+      await expect(read).rejects.toThrow(DocumentLimitError);
+      await expect(read).rejects.toMatchObject({ code: "read_too_large", message: expect.stringMatching(/^This block exceeds 24 MiB.*markdown: false/) });
+    }
+    const [alone] = await gadget.getBlocks({ ids: "body", markdown: false });
+    expect(alone).toEqual({ id: "body", type: "p", version: 1, html });
+    const { blocks: [listed] } = await gadget.listBlocks({ offset: 1, limit: 1 });
+    expect(listed.markdown).toHaveLength(8.5e6 - 7);
   });
 });
 

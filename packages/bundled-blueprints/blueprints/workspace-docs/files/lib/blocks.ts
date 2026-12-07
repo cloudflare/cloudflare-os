@@ -761,8 +761,10 @@ export function blockTypeOf(html: string): string {
   }
 }
 
-export function describeBlock(block: StoredBlock, withHtml: boolean): BlockDescription {
-  const out: BlockDescription = { id: block.id, type: blockTypeOf(block.html), markdown: htmlToMarkdown(block.html, { abbreviateImages: true }).trim(), version: block.version };
+// Without Markdown (`withMarkdown` false), none is converted: a long block's is costly.
+export function describeBlock(block: StoredBlock, withHtml: boolean, withMarkdown = true): BlockDescription {
+  const out: BlockDescription = { id: block.id, type: blockTypeOf(block.html), version: block.version };
+  if (withMarkdown) out.markdown = htmlToMarkdown(block.html, { abbreviateImages: true }).trim();
   if (withHtml) out.html = block.html;
   return out;
 }

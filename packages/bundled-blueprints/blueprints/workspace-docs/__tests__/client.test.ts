@@ -15,6 +15,8 @@ const plainText = (html: string) => Object.assign(document.createElement("templa
 const pageIds = () => Array.from(editor().children, (n) => n.getAttribute("data-block-id")!);
 const remoteOperation = (revision: number, upserts: StoredBlock[], deletedIds: string[], order: string[]) =>
   subscriber.operation({ type: "operation", senderId: "someone", revision, title: "Doc", lastModified: 0, upserts, deletedIds, order });
+// 2,000 new paragraphs, as a collaborator's paste brings them: ids `${prefix}0`, `${prefix}1`, ...
+const pastedBlocks = (prefix: string): StoredBlock[] => Array.from({ length: 2000 }, (_, i) => ({ id: `${prefix}${i}`, html: `<p>Pasted ${i}</p>`, version: 1 }));
 // The host: what the page was asked to return to (the editor opens at the first block), and
 // what it said when it got there.
 const host = {
@@ -1903,5 +1905,38 @@ describe("a reconnect to a diverged history", () => {
     expect(upserts).toEqual([{ id: "dv17", html: '<p data-block-id="dv17">seventeen</p>', baseVersion: 0 }]);
     expect(deletes).toEqual([]);
     expect(block("dv19")).toBeNull();
+  });
+});
+
+// One block at a time, each scanning the page (and the confirmed order) for its place, a long
+// paste from a collaborator held the page for seconds: the new blocks go in at once.
+describe("a long paste from a collaborator", () => {
+  it("puts thousands of new blocks in the server's order in one insertion, at the end or in the middle", async () => {
+    // Past any save still going out from before.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const before = pageIds();
+    const appendChild = vi.spyOn(editor(), "appendChild"), insertBefore = vi.spyOn(editor(), "insertBefore");
+    try {
+      const end = pastedBlocks("pe");
+      let started = performance.now();
+      remoteOperation(600, end, [], [...before, ...end.map((b) => b.id)]);
+      expect(performance.now() - started).toBeLessThan(1000);
+      expect(pageIds()).toEqual([...before, ...end.map((b) => b.id)]);
+      expect(appendChild.mock.calls).toEqual([[expect.any(DocumentFragment)]]);
+      expect(insertBefore).not.toHaveBeenCalled();
+      appendChild.mockClear();
+      const middle = pastedBlocks("pm"), third = editor().children[2];
+      const order = [...before.slice(0, 2), ...middle.map((b) => b.id), ...before.slice(2), ...end.map((b) => b.id)];
+      started = performance.now();
+      remoteOperation(601, middle, [], order);
+      expect(performance.now() - started).toBeLessThan(1000);
+      expect(pageIds()).toEqual(order);
+      // In at the end, then moved into place: all together each time.
+      expect(appendChild.mock.calls).toEqual([[expect.any(DocumentFragment)]]);
+      expect(insertBefore.mock.calls).toEqual([[expect.any(DocumentFragment), third]]);
+    } finally {
+      appendChild.mockRestore();
+      insertBefore.mockRestore();
+    }
   });
 });

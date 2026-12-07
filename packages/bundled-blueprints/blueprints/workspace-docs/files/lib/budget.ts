@@ -57,7 +57,7 @@ export function documentBytes({ title, blocks }: Pick<StoredDocument, "title" | 
 
 /** The most bytes a block takes in a reply as listBlocks / getBlocks describe it (see textBytes). */
 export function blockDescriptionBytes({ id, type, markdown, html }: BlockDescription): number {
-  return textBytes(id) + textBytes(type) + textBytes(markdown) + (html === undefined ? 0 : textBytes(html)) + 96;
+  return textBytes(id) + textBytes(type) + (markdown === undefined ? 0 : textBytes(markdown)) + (html === undefined ? 0 : textBytes(html)) + 96;
 }
 
 /**

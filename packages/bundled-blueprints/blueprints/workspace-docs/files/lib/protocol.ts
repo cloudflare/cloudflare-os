@@ -201,7 +201,8 @@ export interface BlockDescription {
   id: string;
   /** p, h1, h2, h3, quote, code, divider, ul, ol, todo, image, table (or another tag's name). */
   type: string;
-  markdown: string;
+  /** As Markdown: always from `listBlocks`; from `getBlocks` unless asked for `markdown: false`. */
+  markdown?: string;
   version: number;
   /** The stored HTML; `getBlocks` only. */
   html?: string;
@@ -238,7 +239,7 @@ export interface GadgetStub {
   setSettings(patch: SettingsPatch): Promise<DocSettings>;
 
   listBlocks(args?: { offset?: unknown; limit?: unknown }): Promise<{ revision: number; blocks: BlockDescription[] }>;
-  getBlocks(args?: { ids?: unknown; offset?: unknown; limit?: unknown }): Promise<BlockDescription[]>;
+  getBlocks(args?: { ids?: unknown; offset?: unknown; limit?: unknown; markdown?: unknown }): Promise<BlockDescription[]>;
   insertBlocks(args?: BlockSource & BlockPosition): Promise<BlockEditResult>;
   updateBlock(args?: UpdateBlockArgs): Promise<BlockEditResult>;
   setChecked(args?: { id?: unknown; item?: unknown; checked?: unknown }): Promise<BlockEditResult>;

@@ -368,16 +368,26 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   /** Blocks in order (`offset`, `limit`: a page of them): `{ id, type, markdown, version }`. */
   async listBlocks({ offset, limit }: { offset?: unknown; limit?: unknown } = {}): Promise<{ revision: number; blocks: BlockDescription[] }> {
     const doc = await this.loadBlockDocument();
-    const blocks = describePage(slicePage(doc.blocks, offset, limit), false, "The requested blocks exceed 24 MiB for one reply. Read them in pages with listBlocks({ offset, limit }).");
+    const blocks = describePage(slicePage(doc.blocks, offset, limit), { html: false, markdown: true },
+      "The requested blocks exceed 24 MiB for one reply. Read them in pages with listBlocks({ offset, limit }).",
+      "This block's Markdown exceeds 24 MiB for one reply. Use getBlocks({ ids, markdown: false }) or getDocument() for raw stored HTML.");
     return { revision: doc.revision, blocks };
   }
 
-  /** Blocks by id (or all; `offset`, `limit`: a page of them), including their stored HTML. */
-  async getBlocks({ ids, offset, limit }: { ids?: unknown; offset?: unknown; limit?: unknown } = {}): Promise<BlockDescription[]> {
+  /**
+   * Blocks by id (or all; `offset`, `limit`: a page of them), including their stored HTML; their
+   * Markdown too, unless `markdown: false` (for a block too large to read with both).
+   */
+  async getBlocks({ ids, offset, limit, markdown }: { ids?: unknown; offset?: unknown; limit?: unknown; markdown?: unknown } = {}): Promise<BlockDescription[]> {
     const doc = await this.loadBlockDocument();
     const wanted = ids === undefined || ids === null ? null : idSet(ids);
     const page = slicePage(wanted ? doc.blocks.filter((b) => wanted.has(b.id)) : doc.blocks, offset, limit);
-    return describePage(page, true, "The requested blocks exceed 24 MiB for one reply. Read them in pages with getBlocks({ offset, limit }) or fewer ids (or listBlocks({ offset, limit }) for Markdown only).");
+    const withMarkdown = markdown !== false;
+    return describePage(page, { html: true, markdown: withMarkdown },
+      "The requested blocks exceed 24 MiB for one reply. Read them in pages with getBlocks({ offset, limit }) or fewer ids (or pass markdown: false for HTML only, or use listBlocks({ offset, limit }) for Markdown only).",
+      withMarkdown
+        ? "This block exceeds 24 MiB with both HTML and Markdown. Pass markdown: false to getBlocks() for HTML only, or use listBlocks({ offset, limit: 1 }) for Markdown only."
+        : "This block exceeds 24 MiB for one reply. Use getDocument() for raw stored HTML.");
   }
 
   /** Insert blocks (`blocks: [spec]` and/or `markdown`) after/before a block, at an index, or at the end. */
@@ -478,7 +488,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     const doc = await this.loadBlockDocument();
     const md = htmlToMarkdown(doc.blocks.map((b) => b.html).join(""), { abbreviateImages: true });
     if (textBytes(md) > MAX_DOCUMENT_BYTES) {
-      throw new DocumentLimitError("read_too_large", "The document's Markdown exceeds 24 MiB for one reply. Read it in pages with listBlocks({ offset, limit }).");
+      throw new DocumentLimitError("read_too_large", "The document's Markdown exceeds 24 MiB for one reply. Read it in pages with listBlocks({ offset, limit }), or use getDocument() for raw stored HTML.");
     }
     return md;
   }
@@ -589,12 +599,16 @@ function slicePage<T>(items: T[], offset?: unknown, limit?: unknown): T[] {
 }
 
 // `blocks` described for one reply, which a Workers RPC message must hold: past MAX_DOCUMENT_BYTES
-// it is refused, with `hint` (how to read them in pages), before the rest are converted.
-function describePage(blocks: StoredBlock[], withHtml: boolean, hint: string): BlockDescription[] {
-  let bytes = 256;
+// it is refused, before the rest are converted, with `hint` (how to read them in pages) -- or
+// `singleBlockHint` when a block alone is too large, which no page helps.
+function describePage(blocks: StoredBlock[], parts: { html: boolean; markdown: boolean }, hint: string, singleBlockHint: string): BlockDescription[] {
+  const replyBytes = 256;
+  let bytes = replyBytes;
   return blocks.map((block) => {
-    const description = describeBlock(block, withHtml);
-    bytes += blockDescriptionBytes(description);
+    const description = describeBlock(block, parts.html, parts.markdown);
+    const size = blockDescriptionBytes(description);
+    if (replyBytes + size > MAX_DOCUMENT_BYTES) throw new DocumentLimitError("read_too_large", singleBlockHint);
+    bytes += size;
     if (bytes > MAX_DOCUMENT_BYTES) throw new DocumentLimitError("read_too_large", hint);
     return description;
   });

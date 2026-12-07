@@ -896,6 +896,12 @@ function findBlock(id: string | null) {
   for (const node of editor.children) if (blockId(node) === id) return node;
   return null;
 }
+// Every block by id, the first with each as findBlock finds it, in one pass.
+function blockMap() {
+  const byId = new Map<string | null, HTMLElement>();
+  for (const node of editor.children) if (!byId.has(blockId(node))) byId.set(blockId(node), node as HTMLElement);
+  return byId;
+}
 
 // The first caret position inside `node`: the start of its first line of text,
 // or just inside the innermost first container (e.g. an empty list item).
@@ -6236,9 +6242,10 @@ function mergeConflicts(result: ApplyOperationResult): SaveOutcome {
   // concurrent re-creation still merges against. The next send saves the rest.
   const activeId = editingBlockId();
   keepSelection(() => applyRemote(() => {
+    const batch: RemoteBatch = { byId: blockMap() };
     for (const b of result.conflicts) {
-      if ((b as MissingBlock).missing) remoteDelete(b.id, activeId);
-      else remoteUpsert(b as StoredBlock, activeId);
+      if ((b as MissingBlock).missing) remoteDelete(b.id, activeId, batch);
+      else remoteUpsert(b as StoredBlock, activeId, false, batch);
     }
   }));
   mergedDrafts = false; // the scheduler sends again after a conflict anyway
@@ -6254,7 +6261,7 @@ const editingBlockId = () => document.activeElement === editor ? activeBlockId()
 // block under an IME composition isn't moved either (moved, the browser would
 // drop the composition with no compositionend): the others go around it.
 function applyOrder(order: string[] | undefined) {
-  const byId = new Map(Array.from(editor.children, (n) => [blockId(n), n]));
+  const byId = blockMap();
   const known: HTMLElement[] = [], knownSet = new Set<Element>();
   for (const id of order || []) {
     const n = byId.get(id);
@@ -6271,12 +6278,25 @@ function applyOrder(order: string[] | undefined) {
     if (ref !== node) editor.insertBefore(node, next!);
     next = node;
   }
+  // Runs of blocks going before the same block go in together, as one fragment: a long paste into
+  // the middle then moves in one insertion.
   let prev: HTMLElement | null = known[at] ?? null;
-  for (const node of known.slice(at + 1)) {
+  for (let i = at + 1; i < known.length;) {
+    const node = known[i];
     let ref: Element | null = prev ? prev.nextElementSibling : editor.firstElementChild;
     while (ref && ref !== node && !knownSet.has(ref)) ref = ref.nextElementSibling;
-    if (ref !== node) editor.insertBefore(node, ref);
-    prev = node;
+    if (ref === node) { prev = node; i++; continue; }
+    // Each next one would go before `ref` too, until `ref` itself comes.
+    let end = i + 1;
+    while (end < known.length && known[end] !== ref) end++;
+    if (end - i === 1) editor.insertBefore(node, ref);
+    else {
+      const run = document.createDocumentFragment();
+      for (let k = i; k < end; k++) run.appendChild(known[k]);
+      editor.insertBefore(run, ref);
+    }
+    prev = known[end - 1];
+    i = end;
   }
 }
 // The baseline a pending block is compared against is the HTML the local copy
@@ -6297,19 +6317,39 @@ function applyHeldChanges() {
   heldWhileSaving.clear();
   const activeId = editingBlockId();
   keepSelection(() => applyRemote(() => {
+    // With an order to apply after, new blocks go in together at the end, for applyOrder to place.
+    const batch: RemoteBatch = { byId: blockMap(), ...(order ? { added: document.createDocumentFragment() } : {}) };
     for (const [id, block] of held) {
-      if (block) remoteUpsert(block, activeId);
-      else remoteDelete(id, activeId);
+      if (block) remoteUpsert(block, activeId, false, batch);
+      else remoteDelete(id, activeId, batch);
     }
+    if (batch.added?.childNodes.length) editor.appendChild(batch.added);
     if (order) applyOrder(order);
   }));
   afterRemoteChange();
   saveMergedDrafts();
 }
+// A run of remote changes applied together (one event, snapshot, reply or held set), each block
+// found in `byId` -- kept up to date as blocks come and go -- instead of by a scan of the page:
+// thousands of blocks at once (a long paste) then take one pass, not one each.
+interface RemoteBatch {
+  byId: Map<string | null, HTMLElement>;
+  /** With an order applied right after: new blocks, put on the page together, for it to place. */
+  added?: DocumentFragment;
+  /** The confirmed order's index of each id, built when first needed. */
+  ackIndex?: Map<string, number>;
+}
+function ackIndexOf(batch: RemoteBatch) {
+  if (!batch.ackIndex) {
+    const index = batch.ackIndex = new Map<string, number>();
+    ackOrder.forEach((id, i) => { if (!index.has(id)) index.set(id, i); });
+  }
+  return batch.ackIndex;
+}
 // An authoritative block (a reconnect's snapshot) replaces what was confirmed
 // even at the same or a lower version: storage shared with another build can
 // have diverged from what this page was told.
-function remoteUpsert(block: StoredBlock, activeId: string | null, authoritative = false) {
+function remoteUpsert(block: StoredBlock, activeId: string | null, authoritative = false, batch?: RemoteBatch) {
   if (savingIds?.has(block.id)) { heldWhileSaving.set(block.id, block); return; }
   const known = acknowledged.get(block.id);
   // Already have this version (or a newer one): nothing to do. (An unknown
@@ -6320,23 +6360,31 @@ function remoteUpsert(block: StoredBlock, activeId: string | null, authoritative
   if (known?.version === block.version && known.html === html) return;
   const baseHtml = pendingBaseline(block.id);
   acknowledged.set(block.id, { html, version: block.version });
-  const old = findBlock(block.id);
+  const old = batch ? batch.byId.get(block.id) ?? null : findBlock(block.id);
   // The DOM under an IME composition can't be rewritten: wait for compositionend.
   if (old && composing && block.id === activeId) {
     pendingByBlock.set(block.id, { type: "upsert", block, baseHtml });
     return;
   }
   pendingByBlock.delete(block.id);
-  if (old) mergeRemoteBlock(old, baseHtml, next, html);
-  else insertByServerOrder(next);
+  if (old) {
+    const kept = mergeRemoteBlock(old, baseHtml, next, html);
+    batch?.byId.set(block.id, kept);
+    return;
+  }
+  // One the confirmed order doesn't know would go at the end anyway (see insertByServerOrder).
+  if (batch?.added && !ackIndexOf(batch).has(block.id)) batch.added.appendChild(next);
+  else insertByServerOrder(next, batch);
+  batch?.byId.set(block.id, next);
 }
 // A block coming back that is not on the page (deleted here while the server
 // kept it) goes after the nearest block before it in the confirmed order, so the
 // next save doesn't move it to the end for everyone. A block the order doesn't
 // know yet is placed by applyOrder, or stays at the end.
-function insertByServerOrder(node: HTMLElement) {
-  const at = ackOrder.indexOf(blockId(node)!);
-  const onPage = new Map(Array.from(editor.children, (n) => [blockId(n), n]));
+function insertByServerOrder(node: HTMLElement, batch?: RemoteBatch) {
+  const id = blockId(node)!;
+  const at = batch ? ackIndexOf(batch).get(id) ?? -1 : ackOrder.indexOf(id);
+  const onPage = batch?.byId ?? blockMap();
   for (let k = at - 1; k >= 0; k--) {
     const prev = onPage.get(ackOrder[k]);
     if (prev) { prev.after(node); return; }
@@ -6344,11 +6392,11 @@ function insertByServerOrder(node: HTMLElement) {
   if (at >= 0 && editor.firstElementChild) editor.firstElementChild.before(node);
   else editor.appendChild(node);
 }
-function remoteDelete(id: string, activeId: string | null) {
+function remoteDelete(id: string, activeId: string | null, batch?: RemoteBatch) {
   if (savingIds?.has(id)) { heldWhileSaving.set(id, null); return; }
   const baseHtml = pendingBaseline(id);
   acknowledged.delete(id);
-  const old = findBlock(id);
+  const old = batch ? batch.byId.get(id) ?? null : findBlock(id);
   if (!old) { pendingByBlock.delete(id); return; }
   if (id === activeId || canonicalBlockHtml(old) !== baseHtml) {
     pendingByBlock.set(id, { type: "delete", baseHtml });
@@ -6356,6 +6404,7 @@ function remoteDelete(id: string, activeId: string | null) {
   }
   pendingByBlock.delete(id);
   old.remove();
+  batch?.byId.delete(id);
 }
 function afterRemoteChange() {
   // Block undo snapshots hold node references; after someone else's change
@@ -6433,10 +6482,13 @@ function applyRemoteOperation(event: OperationEvent) {
   const activeId = editingBlockId(), bytes = saveRejected ? ackBytes() : 0;
   const live = event.senderId === "agent" && liveEffectsOn() ? captureLiveEdit(event) : null;
   keepSelection(() => applyRemote(() => {
+    const hasOrder = Array.isArray(event.order);
+    const batch: RemoteBatch = { byId: blockMap(), ...(hasOrder ? { added: document.createDocumentFragment() } : {}) };
     // Each is newer than a change still held for its block (see sendChanges).
-    for (const b of event.upserts || []) { heldWhileSaving.delete(b.id); remoteUpsert(b, activeId); }
-    for (const id of event.deletedIds || []) { heldWhileSaving.delete(id); remoteDelete(id, activeId); }
-    if (Array.isArray(event.order)) remoteOrder(event.order, event.revision || 0);
+    for (const b of event.upserts || []) { heldWhileSaving.delete(b.id); remoteUpsert(b, activeId, false, batch); }
+    for (const id of event.deletedIds || []) { heldWhileSaving.delete(id); remoteDelete(id, activeId, batch); }
+    if (batch.added?.childNodes.length) editor.appendChild(batch.added);
+    if (hasOrder) remoteOrder(event.order!, event.revision || 0);
   }));
   afterRemoteChange();
   saveMergedDrafts();
@@ -6459,9 +6511,7 @@ function applySnapshot(doc: DocumentSnapshot) {
     for (const block of doc.blocks || []) blocks.append(parseBlock(block));
     editor.replaceChildren(blocks);
     normalize();
-    // Each id's first block, as findBlock finds it, in one pass.
-    const byId = new Map<string | null, Element>();
-    for (const node of editor.children) if (!byId.has(blockId(node))) byId.set(blockId(node), node);
+    const byId = blockMap();
     for (const block of doc.blocks || []) {
       const node = byId.get(block.id);
       acknowledged.set(block.id, { html: node ? canonicalBlockHtml(node) : block.html, version: block.version });
@@ -6505,12 +6555,14 @@ function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConne
   } else revision = Math.max(revision, doc.revision || 0);
   const activeId = editingBlockId();
   keepSelection(() => applyRemote(() => {
+    const batch: RemoteBatch = { byId: blockMap(), added: document.createDocumentFragment() };
     for (const block of blocks) {
       const known = acknowledged.get(block.id);
       if (known && known.version === block.version && known.html === block.html) continue;
-      remoteUpsert(block, activeId, fromConnect);
+      remoteUpsert(block, activeId, fromConnect, batch);
     }
-    for (const id of Array.from(acknowledged.keys())) if (!serverIds.has(id)) remoteDelete(id, activeId);
+    for (const id of Array.from(acknowledged.keys())) if (!serverIds.has(id)) remoteDelete(id, activeId, batch);
+    if (batch.added!.childNodes.length) editor.appendChild(batch.added!);
     remoteOrder(blocks.map((b) => b.id), doc.revision || 0);
   }));
   afterRemoteChange();
@@ -6656,25 +6708,28 @@ function replaceBlock(local: HTMLElement, replacement: HTMLElement) {
   pickedItem = (itemOwnText(picked) && only(itemOwnText)) || only((li) => li.innerHTML.replace(/\sdata-checked="true"/g, ""));
 }
 // Bring the server's newer version of a block (`next`, whose canonical HTML is
-// `theirs`) into the local block, which rests on `baseHtml`.
-function mergeRemoteBlock(local: HTMLElement, baseHtml: string | undefined, next: HTMLElement, theirs: string) {
+// `theirs`) into the local block, which rests on `baseHtml`. Returns the block
+// on the page now: `local`, or what replaced it.
+function mergeRemoteBlock(local: HTMLElement, baseHtml: string | undefined, next: HTMLElement, theirs: string): HTMLElement {
   const mine = canonicalBlockHtml(local);
-  if (mine === theirs) return;
+  if (mine === theirs) return local;
   // No base to merge against (the block was never acknowledged): keep the draft.
-  if (baseHtml === undefined) { mergedDrafts = true; return; }
+  if (baseHtml === undefined) { mergedDrafts = true; return local; }
   // Selection ends inside the block move through the merge; others stay put.
   const sel = window.getSelection();
   const ends: Point[] = sel?.rangeCount && document.activeElement === editor ? [[sel.anchorNode!, sel.anchorOffset], [sel.focusNode!, sel.focusOffset]] : [];
   const inside = ends.map(([n, o]) => local.contains(n) ? unitsBefore(local, n, o) : -1);
-  if (mine === baseHtml && !inside.some((u) => u >= 0)) { replaceBlock(local, next); return; }
+  if (mine === baseHtml && !inside.some((u) => u >= 0)) { replaceBlock(local, next); return next; }
   const merge = mergeBlockHtml(baseHtml, theirs, mine);
   if (merge.html !== theirs) mergedDrafts = true;
-  if (merge.html === mine) return;
+  if (merge.html === mine) return local;
   const merged = merge.html === theirs ? next : parseBlock({ id: blockId(local)!, html: merge.html });
   replaceBlock(local, merged);
-  if (!inside.some((u) => u >= 0)) return;
-  const [a, f] = ends.map((end, k) => inside[k] < 0 ? end : pointAtUnits(merged, merge.mapPosition(inside[k])));
-  try { sel!.setBaseAndExtent(a[0], a[1], f[0], f[1]); } catch {}
+  if (inside.some((u) => u >= 0)) {
+    const [a, f] = ends.map((end, k) => inside[k] < 0 ? end : pointAtUnits(merged, merge.mapPosition(inside[k])));
+    try { sel!.setBaseAndExtent(a[0], a[1], f[0], f[1]); } catch {}
+  }
+  return merged;
 }
 editor.addEventListener("focusout", () => {
   setTimeout(() => {
