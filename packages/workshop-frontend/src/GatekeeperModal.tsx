@@ -9,6 +9,7 @@ import {
   MagnifyingGlass,
   Robot,
   Sparkle,
+  Warning,
   X,
 } from '@phosphor-icons/react'
 import { RpcPromise, RpcStub } from 'capnweb'
@@ -17,6 +18,7 @@ import {
   AgentSpawnerConfig,
   AiChatAuthorInfo,
   GatekeeperClient,
+  ModelKind,
   Overseer,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
@@ -44,6 +46,36 @@ import { openConnectWindow } from './connectHandoff'
 import { getStoredSelectedModel } from './modelSelection'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
 
+/** Edit-mode payload for GatekeeperModal when editing an existing binding in place. */
+export type GatekeeperModalEditMode = {
+  /** Optional warning shown above the form (e.g. active hooks that will be removed on save). */
+  notice?: string
+} & (
+  | {
+      kind: 'gatekeeper'
+      vendorId: string
+      resourceUrl: string
+      resourceTypeId?: string
+      resourceUrlPattern: string
+      accountId?: number
+      onSave: (accountId: number, resourceUrl: string) => Promise<void>
+    }
+  | {
+      kind: 'aiModel'
+      modelId: string
+      modelKind: ModelKind
+      onSave: (modelId: string) => Promise<void>
+    }
+  | {
+      kind: 'agentSpawner'
+      displayName: string
+      modelId: string | null
+      modelName?: string
+      envRows: SpawnerEnvRow[]
+      onSave: (config: AgentSpawnerConfig) => Promise<void>
+    }
+)
+
 export interface GatekeeperModalProps {
   open: boolean
   onClose: () => void
@@ -55,9 +87,14 @@ export interface GatekeeperModalProps {
   /**
    * Called after the gatekeeper is successfully created, with its id. The caller decides what to
    * do with the stub (e.g. assign a binding name, or insert a capsule). The modal awaits this
-   * callback and shows a loading state while it runs.
+   * callback and shows a loading state while it runs. Unused when `editMode` is set.
    */
-  onCreated: (gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId) => Promise<void>
+  onCreated?: (gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId) => Promise<void>
+  /**
+   * When present, opens locked to the existing binding's type, prefilled with its current
+   * configuration, and invokes `editMode.onSave` instead of creating and binding a new entry.
+   */
+  editMode?: GatekeeperModalEditMode
   /**
    * Workpieces offered as env entries when creating an agent spawner (see AgentSpawnerConfig.env),
    * normally the gadget the spawner is being created for plus that gadget's own bindings. All are
@@ -230,9 +267,18 @@ function accountSupportsConnection(account: AccountOption, connection: Connectio
 }
 
 export default function GatekeeperModal({
-  open, onClose, getOverseer, onCreated, spawnerEnvCandidates,
+  open, onClose, getOverseer, onCreated, editMode, spawnerEnvCandidates,
   initialVendorId, initialResourceUrl, initialResourceTypeId, initialResourceUrlPattern, initialAccountId,
 }: GatekeeperModalProps) {
+  const effectiveInitialVendorId = editMode
+    ? (editMode.kind === 'gatekeeper'
+      ? editMode.vendorId
+      : editMode.kind === 'aiModel' ? 'ai-model' : AGENT_SPAWNER_CONNECTION_ID)
+    : initialVendorId
+  const effectiveInitialResourceUrl = editMode?.kind === 'gatekeeper' ? editMode.resourceUrl : initialResourceUrl
+  const effectiveInitialResourceTypeId = editMode?.kind === 'gatekeeper' ? editMode.resourceTypeId : initialResourceTypeId
+  const effectiveInitialResourceUrlPattern = editMode?.kind === 'gatekeeper' ? editMode.resourceUrlPattern : initialResourceUrlPattern
+  const effectiveInitialAccountId = editMode?.kind === 'gatekeeper' ? editMode.accountId : initialAccountId
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
   const userId = isCurrentUserConfirmed ? currentUser?.id : undefined
   const toasts = useKumoToastManager()
@@ -320,22 +366,22 @@ export default function GatekeeperModal({
   // A saved ID, or an exact legacy pattern, identifies the type. A stale reference stays
   // unresolved; only messages without either reference may infer a type from the URL or catalog.
   useEffect(() => {
-    if (!open || !initialVendorId || selectedConnectionId !== null) return
-    // A platform connection type (the Agent form) has no vendor; its id stands in for one.
-    const vendorConnections = allConnections.filter(c => (c.vendorId ?? c.id) === initialVendorId)
+    if (!open || !effectiveInitialVendorId || selectedConnectionId !== null) return
+    // A platform connection type (the Agent or AI Model form) has no vendor; its id stands in for one.
+    const vendorConnections = allConnections.filter(c => (c.vendorId ?? c.id) === effectiveInitialVendorId)
     if (vendorConnections.length === 0) return  // vendors may not be loaded yet
 
     let match: ConnectionType | undefined
-    if (initialResourceTypeId !== undefined || initialResourceUrlPattern !== undefined) {
+    if (effectiveInitialResourceTypeId !== undefined || effectiveInitialResourceUrlPattern !== undefined) {
       match = vendorConnections.find(c =>
-        findResourceType(c.resources ?? [], initialResourceTypeId, initialResourceUrlPattern))
+        findResourceType(c.resources ?? [], effectiveInitialResourceTypeId, effectiveInitialResourceUrlPattern))
       // Stored references must not silently fall through to another type after a pattern change.
       if (match) setSelectedConnectionId(match.id)
       return
     }
-    if (!match && initialResourceUrl) {
+    if (!match && effectiveInitialResourceUrl) {
       // Fallback: match the raw URL; matchesResourceUrlPattern tolerates trailing-slash differences.
-      match = vendorConnections.find(c => resourceForUrl(c, initialResourceUrl))
+      match = vendorConnections.find(c => resourceForUrl(c, effectiveInitialResourceUrl))
     }
     // Still nothing: prefer the whole-instance catch-all ("https://*") if offered (e.g. Home
     // Assistant), else the sole resource type if there's just one.
@@ -343,7 +389,7 @@ export default function GatekeeperModal({
       ?? vendorConnections.find(c => c.resources?.some(resource => resource.urlPattern === 'https://*'))
       ?? (vendorConnections.length === 1 ? vendorConnections[0] : undefined)
     if (match) setSelectedConnectionId(match.id)
-  }, [open, initialVendorId, initialResourceUrl, initialResourceTypeId, initialResourceUrlPattern, allConnections, selectedConnectionId])
+  }, [open, effectiveInitialVendorId, effectiveInitialResourceUrl, effectiveInitialResourceTypeId, effectiveInitialResourceUrlPattern, allConnections, selectedConnectionId])
 
   useEffect(() => {
     return () => {
@@ -405,7 +451,7 @@ export default function GatekeeperModal({
 
     let cancelled = false
 
-    pendingInitialAccountIdRef.current = initialAccountId ?? null
+    pendingInitialAccountIdRef.current = effectiveInitialAccountId ?? null
     setSelectedConnectionId(null)
     setSearchText('')
     setExpandedGroups(new Set())
@@ -418,18 +464,25 @@ export default function GatekeeperModal({
     setConfiguratorLoading(false)
     setConfiguratorError(null)
     setConfiguratorSelectionReady(null)
-    setSelectedModelId(undefined)
-    setSpawnerDisplayName('')
-    setSpawnerModelPick(null)
+    setSelectedModelId(editMode?.kind === 'aiModel' ? editMode.modelId : undefined)
+    setSpawnerDisplayName(editMode?.kind === 'agentSpawner' ? editMode.displayName : '')
+    setSpawnerModelPick(editMode?.kind === 'agentSpawner' ? { modelId: editMode.modelId } : null)
     setSpawnerEnv(
-      (spawnerEnvCandidatesRef.current ?? []).map(entry => ({ ...entry, enabled: true })))
+      editMode?.kind === 'agentSpawner'
+        ? editMode.envRows.map(entry => ({ ...entry }))
+        : (spawnerEnvCandidatesRef.current ?? []).map(entry => ({ ...entry, enabled: true })))
 
     Promise.all([authenticatedApi.listModels(), authenticatedApi.listModels('decision')])
         .then(([models, decisions]) => {
       if (cancelled) return
       setAvailableModels(models)
       setDecisionModels(decisions)
-      setSelectedModelId((models[0] ?? decisions[0])?.id)
+      if (editMode?.kind === 'aiModel') {
+        const pool = editMode.modelKind === 'decision' ? decisions : models
+        setSelectedModelId(pool.some(m => m.id === editMode.modelId) ? editMode.modelId : pool[0]?.id)
+      } else {
+        setSelectedModelId((models[0] ?? decisions[0])?.id)
+      }
     }).catch(err => {
       if (cancelled) return
       console.error('Failed to load models:', err)
@@ -559,8 +612,12 @@ export default function GatekeeperModal({
   // gatekeepers: the iframe runtime seeds the form from the URL (via the configurator's
   // initialValuesFromResourceUrl hook, or a URLPattern-group fallback). Excludes the whole-instance
   // catch-all, which has no per-resource inputs.
-  const requestedResource = selectedConnection && initialResourceUrl
-    ? resourceForUrl(selectedConnection, initialResourceUrl) : undefined
+  const requestedResource = selectedConnection && effectiveInitialResourceUrl
+    ? (resourceForUrl(selectedConnection, effectiveInitialResourceUrl)
+      ?? (editMode?.kind === 'gatekeeper'
+        ? findResourceType(selectedConnection.resources ?? [], effectiveInitialResourceTypeId, effectiveInitialResourceUrlPattern)
+        : undefined))
+    : undefined
   const prefilledResource = accountResources.find(resource =>
     requestedResource && getResourceTypeId(resource) === getResourceTypeId(requestedResource))
 
@@ -584,7 +641,7 @@ export default function GatekeeperModal({
 
   useEffect(() => {
     if (!selectedConnection?.vendorId) return
-    const initialAccount = selectedConnection.vendorId === initialVendorId
+    const initialAccount = selectedConnection.vendorId === effectiveInitialVendorId
       ? matchingAccounts.find(account =>
         account.id === pendingInitialAccountIdRef.current && account.credentialsValid)
       : undefined
@@ -598,7 +655,7 @@ export default function GatekeeperModal({
     if (currentIsValid) return
     const firstValidAccount = matchingAccounts.find(account => account.credentialsValid)
     setSelectedAccountId(firstValidAccount?.id ?? null)
-  }, [selectedConnection, matchingAccounts, selectedAccountId, initialVendorId])
+  }, [selectedConnection, matchingAccounts, selectedAccountId, effectiveInitialVendorId])
 
   useEffect(() => {
     const resourceUrlPattern = configuratorResourceUrlPattern
@@ -723,7 +780,7 @@ export default function GatekeeperModal({
   const handOff = async (created: RpcPromise<GatekeeperClient<any>>) => {
     const [gatekeeper, id] = await Promise.all([created, created.getId()])
     try {
-      await onCreated(gatekeeper, id)
+      await onCreated?.(gatekeeper, id)
     } catch (err) {
       gatekeeper[Symbol.dispose]()
       throw err
@@ -738,11 +795,20 @@ export default function GatekeeperModal({
     }
     setCreating(true)
     try {
-      const overseer = await getOverseer()
-      await handOff(overseer.newAiModelGatekeeper(selectedModelId))
+      if (editMode?.kind === 'aiModel') {
+        await editMode.onSave(selectedModelId)
+        onClose()
+      } else {
+        const overseer = await getOverseer()
+        await handOff(overseer.newAiModelGatekeeper(selectedModelId))
+      }
     } catch (err) {
-      console.error('Failed to create AI model gatekeeper:', err)
-      toasts.add({ title: 'Failed to create AI model connection', variant: 'error' })
+      console.error('Failed to save AI model connection:', err)
+      toasts.add({
+        title: editMode ? 'Failed to update AI model connection' : 'Failed to create AI model connection',
+        description: err instanceof Error && err.message ? err.message : undefined,
+        variant: 'error',
+      })
     } finally {
       setCreating(false)
     }
@@ -765,11 +831,20 @@ export default function GatekeeperModal({
 
     setCreating(true)
     try {
-      const overseer = await getOverseer()
-      await handOff(overseer.newAgentSpawnerGatekeeper(config))
+      if (editMode?.kind === 'agentSpawner') {
+        await editMode.onSave(config)
+        onClose()
+      } else {
+        const overseer = await getOverseer()
+        await handOff(overseer.newAgentSpawnerGatekeeper(config))
+      }
     } catch (err) {
-      console.error('Failed to create agent spawner gatekeeper:', err)
-      toasts.add({ title: 'Failed to create agent spawner connection', variant: 'error' })
+      console.error('Failed to save agent spawner connection:', err)
+      toasts.add({
+        title: editMode ? 'Failed to update agent spawner' : 'Failed to create agent spawner connection',
+        description: err instanceof Error && err.message ? err.message : undefined,
+        variant: 'error',
+      })
     } finally {
       setCreating(false)
     }
@@ -797,12 +872,20 @@ export default function GatekeeperModal({
       if (resource && !acceptedResourceUrlPatterns.includes(resource.urlPattern)) {
         throw new Error(`Grant access to ${resource.title} to connect it.`)
       }
-      const overseer = await getOverseer()
-      // Typed nullable, but never null: the overseer throws instead.
-      await handOff(overseer.newGatekeeper(selectedAccountId, resourceUrl) as RpcPromise<GatekeeperClient<any>>)
+      if (editMode?.kind === 'gatekeeper') {
+        await editMode.onSave(selectedAccountId, resourceUrl)
+        onClose()
+      } else {
+        const overseer = await getOverseer()
+        // Typed nullable, but never null: the overseer throws instead.
+        await handOff(overseer.newGatekeeper(selectedAccountId, resourceUrl) as RpcPromise<GatekeeperClient<any>>)
+      }
     } catch (err) {
-      console.error('Failed to create resource gatekeeper:', err)
-      toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to create connection', variant: 'error' })
+      console.error('Failed to save resource gatekeeper:', err)
+      toasts.add({
+        title: err instanceof Error && err.message ? err.message : (editMode ? 'Failed to update connection' : 'Failed to create connection'),
+        variant: 'error',
+      })
     } finally {
       setCreating(false)
     }
@@ -840,9 +923,11 @@ export default function GatekeeperModal({
     }
   }
 
-  const createLabel = selectedConnection?.resourceUrlPattern
-    ? 'Add connection'
-    : 'Create connection'
+  const createLabel = editMode
+    ? 'Save changes'
+    : selectedConnection?.resourceUrlPattern
+      ? 'Add connection'
+      : 'Create connection'
 
   return (
     <Dialog.Root open={open} onOpenChange={(o) => { if (!o) onClose() }}>
@@ -854,12 +939,14 @@ export default function GatekeeperModal({
         <div ref={headerRef} className="shrink-0 flex items-start justify-between gap-4 border-b border-kumo-line px-5 py-4">
           <div className="min-w-0">
             <Dialog.Title className="text-[17px] leading-6 font-medium tracking-[-0.35px] text-kumo-default">
-              {selectedConnection ? selectedConnection.title : 'Create New Connection'}
+              {selectedConnection
+                ? (editMode ? `Edit ${selectedConnection.title}` : selectedConnection.title)
+                : (editMode ? 'Edit Connection' : 'Create New Connection')}
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
               {selectedConnection
                 ? selectedConnection.description
-                : 'Choose what this gadget should be able to use.'}
+                : (editMode ? 'Loading connection configuration...' : 'Choose what this gadget should be able to use.')}
             </Dialog.Description>
           </div>
           <Dialog.Close
@@ -874,14 +961,23 @@ export default function GatekeeperModal({
         {selectedConnection ? (
           <div ref={scrollRef} className="new-gatekeeper-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
             <div ref={scrollContentRef}>
-              <button
-                type="button"
-                onClick={() => setSelectedConnectionId(null)}
-                className="mb-4 inline-flex cursor-pointer items-center gap-1.5 text-[12px] leading-4 font-medium tracking-[-0.2px] text-kumo-subtle transition-colors hover:text-kumo-default"
-              >
-                <CaretLeft size={13} />
-                All connection types
-              </button>
+              {!editMode && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedConnectionId(null)}
+                  className="mb-4 inline-flex cursor-pointer items-center gap-1.5 text-[12px] leading-4 font-medium tracking-[-0.2px] text-kumo-subtle transition-colors hover:text-kumo-default"
+                >
+                  <CaretLeft size={13} />
+                  All connection types
+                </button>
+              )}
+
+              {editMode?.notice && (
+                <div className="mb-4 flex items-start gap-2 rounded-lg border border-l-2 border-l-kumo-brand border-y-kumo-line border-r-kumo-line bg-kumo-base px-3 py-2 text-[12px] leading-[18px] font-normal tracking-[-0.2px] text-kumo-default">
+                  <Warning size={14} weight="fill" className="mt-0.5 shrink-0 text-kumo-brand" />
+                  <span>{editMode.notice}</span>
+                </div>
+              )}
 
               <div className="space-y-4">
                 {needsAccount && (
@@ -920,7 +1016,7 @@ export default function GatekeeperModal({
                       ? patterns => requestAccountResources(
                         authenticatedApi, toasts, configuratorFrameState.accountId, patterns)
                       : undefined}
-                    initialResourceUrl={prefilledResource ? initialResourceUrl : undefined}
+                    initialResourceUrl={prefilledResource ? effectiveInitialResourceUrl : undefined}
                     resourceUrlPattern={prefilledResource?.urlPattern}
                     acceptedResourceUrlPatterns={acceptedResourceUrlPatterns}
                   />
@@ -928,8 +1024,8 @@ export default function GatekeeperModal({
 
                 {selectedConnection.id === 'ai-model' && (
                   <AiModelConnectionConfig
-                    chatModels={availableModels}
-                    decisionModels={decisionModels}
+                    chatModels={editMode?.kind === 'aiModel' && editMode.modelKind === 'decision' ? [] : availableModels}
+                    decisionModels={editMode?.kind === 'aiModel' && editMode.modelKind === 'language' ? [] : decisionModels}
                     selectedModelId={selectedModelId}
                     onSelectedModelIdChange={setSelectedModelId}
                     selectContainer={selectPortalContainer}
@@ -939,6 +1035,9 @@ export default function GatekeeperModal({
                 {selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID && (
                   <AgentSpawnerConfigForm
                     availableModels={availableModels}
+                    currentModelFallback={editMode?.kind === 'agentSpawner' && editMode.modelId !== null
+                      ? { id: editMode.modelId, label: editMode.modelName ? `${editMode.modelName} (current)` : 'Current model' }
+                      : undefined}
                     displayName={spawnerDisplayName}
                     modelId={spawnerModelId}
                     env={spawnerEnv}
@@ -951,6 +1050,10 @@ export default function GatekeeperModal({
                 )}
               </div>
             </div>
+          </div>
+        ) : editMode ? (
+          <div className="px-5 py-10 text-center text-[13px] leading-[18px] text-kumo-subtle">
+            Loading connection configuration...
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1009,15 +1112,15 @@ export default function GatekeeperModal({
           <div ref={footerRef} className="shrink-0 flex items-center justify-between gap-3 border-t border-kumo-line px-5 py-3">
             <div />
             <div className="flex shrink-0 items-center gap-2">
-              <WorkshopButton onClick={() => setSelectedConnectionId(null)} disabled={creating} className="!h-9">
-                Back
+              <WorkshopButton onClick={editMode ? onClose : () => setSelectedConnectionId(null)} disabled={creating} className="!h-9">
+                {editMode ? 'Cancel' : 'Back'}
               </WorkshopButton>
               <WorkshopButton
                 tone="primary"
                 onClick={handleCreate}
                 disabled={!canCreate || creating}
               >
-                {creating ? 'Creating...' : createLabel}
+                {creating ? (editMode ? 'Saving...' : 'Creating...') : createLabel}
               </WorkshopButton>
             </div>
           </div>

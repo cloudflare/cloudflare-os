@@ -164,7 +164,7 @@ it.each([
 
   await renderConnections(overseer, { gadget: dying, chatId: 1, onConnectionsChange })
   // Resolving is what closes the modal rather than leaving it to create a second connection.
-  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9)).resolves.toBeUndefined())
+  await act(() => expect(modal.props!.onCreated!({ [Symbol.dispose]() {} } as never, 9)).resolves.toBeUndefined())
 
   // A chat switch while the old session goes down must not spend the retry on it.
   await renderConnections(overseer, { gadget: dying, chatId: 2, onConnectionsChange })
@@ -188,8 +188,102 @@ it.each([
 
   await renderConnections(overseer, { gadget: failing, chatId: 1 })
   // Rejecting keeps the modal open with the error.
-  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9)).rejects.toBe(failure))
+  await act(() => expect(modal.props!.onCreated!({ [Symbol.dispose]() {} } as never, 9)).rejects.toBe(failure))
 
   await renderConnections(overseer, { gadget: reconnected, chatId: 1 })
   expect(reconnected.bindWithSuggestedName).not.toHaveBeenCalled()
+})
+
+it('opens edit mode for service, model, and agent bindings, and hides edit for ambient and pending bindings', async () => {
+  const rebindToGatekeeper = vi.fn<GadgetClient['rebindToGatekeeper']>(async () => {})
+  const rebind = vi.fn<GadgetClient['rebind']>(async () => {})
+  const updateAgentSpawner = vi.fn<(id: number, config: unknown) => Promise<void>>(async () => {})
+  const newAiModelGatekeeper = vi.fn<(modelId: string) => { getId: () => Promise<number>; [Symbol.dispose]: () => void }>(() => ({ getId: async () => 99, [Symbol.dispose]() {} }))
+  const getGatekeeperById = vi.fn<(id: number) => unknown>((id: number) => ({
+    getCreationSpec: async () => (id === 10
+      ? { type: 'gatekeeper', vendorId: 'github', resourceUrl: 'https://github.com/a/b', resourceTypeId: 'repo', typeUrlPattern: 'https://github.com/:owner/:repo' }
+      : { type: 'aiModel', modelId: 'm1', provider: 'anthropic', modelName: 'claude-sonnet-4-6' }),
+    getCreatedAccountId: async () => (id === 10 ? 4 : null),
+    [Symbol.dispose]() {},
+  }))
+  const overseer = {
+    listHooks: async () => [{
+      id: 7, gatekeeperId: 10, gadgetId: 3, resourceTitle: 'a/b',
+      description: { title: 'Watch a/b', description: '' }, enabled: true,
+    } as unknown as BoundHookInfo],
+    enableHook: vi.fn<(id: number) => Promise<void>>(),
+    disableHook: vi.fn<(id: number) => Promise<void>>(),
+    getGatekeeperById,
+    newAiModelGatekeeper,
+    listAgentSpawners: vi.fn<() => Promise<unknown[]>>(async () => [{
+      id: 12,
+      config: { displayName: 'Helper', modelId: 'm1' },
+      modelName: 'claude-sonnet-4-6',
+      bindings: [{ gadgetId: 3, name: 'HELPER' }],
+      env: [{ name: 'REPO', target: 10, targetTitle: 'a/b' }],
+    }]),
+    updateAgentSpawner,
+    [Symbol.dispose]: () => {},
+  }
+  const gadget = {
+    getId: async () => 3,
+    getTitle: async () => 'Triage',
+    listBindings: async () => [
+      { name: 'REPO', target: 10, resourceTitle: 'a/b', vendorId: 'github', kind: 'gatekeeper' },
+      { name: 'LLM', target: 11, resourceTitle: 'Claude', kind: 'aiModel' },
+      { name: 'HELPER', target: 12, resourceTitle: 'Helper', kind: 'agentSpawner' },
+      { name: 'CONTEXT', target: 13, resourceTitle: 'Context Library', kind: 'ambient' },
+      { name: 'DRAFT', target: 14, resourceTitle: 'Draft Repo', vendorId: 'github', kind: 'gatekeeper', chatId: 1 },
+    ],
+    rebindToGatekeeper,
+    rebind,
+  }
+
+  await renderConnections(overseer as never, { gadget })
+  const editButtons = Array.from(document.querySelectorAll('button[aria-label="Edit connection"]')) as HTMLButtonElement[]
+  // Only REPO, LLM, and HELPER get Edit; CONTEXT (ambient) and DRAFT (pending) do not.
+  expect(editButtons).toHaveLength(3)
+
+  // 1. Service connection edit carries hook notice, skips unchanged saves, and uses live stubs after reconnect.
+  await act(async () => { editButtons[0].click() })
+  expect(modal.props?.open).toBe(true)
+  expect(modal.props?.editMode).toMatchObject({
+    kind: 'gatekeeper', vendorId: 'github', resourceUrl: 'https://github.com/a/b', accountId: 4,
+  })
+  expect(modal.props?.editMode?.notice).toMatch(/1 hook/)
+  const serviceEdit = modal.props?.editMode
+  if (serviceEdit?.kind !== 'gatekeeper') throw new Error('expected gatekeeper editMode')
+  // Unchanged account and URL is a no-op.
+  await act(async () => serviceEdit.onSave(4, 'https://github.com/a/b'))
+  expect(rebindToGatekeeper).not.toHaveBeenCalled()
+  // Simulate a reconnect replacing the gadget stub while the modal stays open.
+  const reconnectedRebind = vi.fn<GadgetClient['rebindToGatekeeper']>(async () => {})
+  await renderConnections(overseer as never, { gadget: { ...gadget, rebindToGatekeeper: reconnectedRebind } })
+  await act(async () => serviceEdit.onSave(4, 'https://github.com/a/c'))
+  expect(rebindToGatekeeper).not.toHaveBeenCalled()
+  expect(reconnectedRebind).toHaveBeenCalledWith('REPO', 10, 4, 'https://github.com/a/c')
+
+  // 2. AI model edit creates replacement model gatekeeper and calls rebind.
+  await act(async () => { editButtons[1].click() })
+  expect(modal.props?.editMode).toMatchObject({ kind: 'aiModel', modelId: 'm1', modelKind: 'language' })
+  if (modal.props?.editMode?.kind === 'aiModel') {
+    await act(async () => modal.props!.editMode!.kind === 'aiModel' && modal.props!.editMode!.onSave('m2'))
+  }
+  expect(newAiModelGatekeeper).toHaveBeenCalledWith('m2')
+  expect(rebind).toHaveBeenCalledWith('LLM', 11, 99)
+
+  // 3. Agent spawner edit pre-populates existing env + candidates and calls updateAgentSpawner.
+  await act(async () => { editButtons[2].click() })
+  expect(modal.props?.editMode).toMatchObject({
+    kind: 'agentSpawner',
+    displayName: 'Helper',
+    modelId: 'm1',
+    envRows: expect.arrayContaining([{ target: 10, targetTitle: 'a/b', name: 'REPO', enabled: true }]),
+  })
+  const agentEdit = modal.props?.editMode
+  if (agentEdit?.kind !== 'agentSpawner') throw new Error('expected agentSpawner editMode')
+  await act(async () => agentEdit.onSave({
+    displayName: 'Helper v2', modelId: 'm1', env: { REPO: 10 },
+  }))
+  expect(updateAgentSpawner).toHaveBeenCalledWith(12, { displayName: 'Helper v2', modelId: 'm1', env: { REPO: 10 } })
 })

@@ -2,14 +2,16 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { Dialog, Tooltip, useKumoToastManager } from '@cloudflare/kumo'
 import {
   Pencil,
+  SlidersHorizontal,
   Trash,
   Blueprint,
   Warning,
   X,
 } from '@phosphor-icons/react'
 import { RpcStub } from 'capnweb'
-import { Overseer, GadgetClient, GadgetBindingInfo, BoundHookInfo, AuthenticatedApi, WorkpieceId, GATEKEEPER_ERROR_CODES, getGatekeeperErrorCode } from '@gadgets/workshop-shared/api'
-import GatekeeperModal from './GatekeeperModal'
+import { Overseer, GadgetClient, GadgetBindingInfo, BoundHookInfo, AuthenticatedApi, WorkpieceId, GATEKEEPER_ERROR_CODES, getGatekeeperErrorCode, modelKind } from '@gadgets/workshop-shared/api'
+import GatekeeperModal, { type GatekeeperModalEditMode } from './GatekeeperModal'
+import type { SpawnerEnvRow } from './gatekeeper-modal/AgentSpawnerConfigForm'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
 import { HookToggle, hookToggleFailureToast } from './components/HookToggle'
 import { useVendorBranding } from './useVendorBranding'
@@ -51,11 +53,18 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const [editingBinding, setEditingBinding] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
   const [isNewConnectionModalVisible, setIsNewConnectionModalVisible] = useState(false)
+  const [editConnectionMode, setEditConnectionMode] = useState<GatekeeperModalEditMode | null>(null)
+  const [loadingEditBinding, setLoadingEditBinding] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; resourceTitle: string } | null>(null)
   const [deleteHookTarget, setDeleteHookTarget] = useState<{ id: number; title: string } | null>(null)
   const [togglingHooks, setTogglingHooks] = useState<Set<number>>(new Set())
   const [annotationTarget, setAnnotationTarget] = useState<GadgetBindingInfo | null>(null)
   const toasts = useKumoToastManager()
+  // Always resolve the latest RPC stubs and callback inside modal save handlers so a WebSocket
+  // reconnect while an edit dialog is open doesn't invoke disposed stubs.
+  const latestSessionRef = useRef({ overseer, gadget, onConnectionsChange })
+  latestSessionRef.current = { overseer, gadget, onConnectionsChange }
+  const loadGatekeepersRef = useRef<() => Promise<void>>(async () => {})
   // A connection created here whose bind the restart interrupted. Creating a vendor connection
   // restarts the workspace while any "build" collaborator is live, the creator's own session
   // included, and the doomed session refuses to bind it, so it is bound once the session is replaced.
@@ -87,6 +96,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
       setLoading(false)
     }
   }
+  loadGatekeepersRef.current = loadGatekeepers
 
   const bindConnection = async (gatekeeperId: WorkpieceId, bindChatId: number | undefined) => {
     await gadget.bindWithSuggestedName(gatekeeperId, bindChatId)
@@ -214,6 +224,119 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const handleEditCancel = () => {
     setEditingBinding(null)
     setEditValue('')
+  }
+
+  const handleEditConnectionStart = async (binding: GadgetBindingInfo) => {
+    if (loadingEditBinding !== null) return
+    setLoadingEditBinding(binding.name)
+    try {
+      if (binding.kind === 'agentSpawner') {
+        const spawners = await overseer.listAgentSpawners(chatId)
+        const spawner = spawners.find(s => s.id === binding.target)
+        if (!spawner) {
+          toasts.add({ title: 'Agent spawner not found', variant: 'error' })
+          return
+        }
+        const envRows: SpawnerEnvRow[] = (spawner.env ?? []).map(entry => ({
+          target: entry.target,
+          targetTitle: entry.targetTitle,
+          name: entry.name,
+          enabled: true,
+          ...(entry.chatId !== undefined ? { pending: true } : {}),
+        }))
+        const present = new Set(envRows.map(r => r.target))
+        for (const candidate of spawnerEnvCandidates) {
+          if (candidate.target === binding.target || present.has(candidate.target)) continue
+          envRows.push({ ...candidate, enabled: false })
+          present.add(candidate.target)
+        }
+        setEditConnectionMode({
+          kind: 'agentSpawner',
+          displayName: spawner.config.displayName,
+          modelId: spawner.config.modelId,
+          modelName: spawner.modelName,
+          envRows,
+          onSave: async (config) => {
+            const current = latestSessionRef.current
+            await current.overseer.updateAgentSpawner(binding.target, config)
+            toasts.add({ title: 'Connection updated', variant: 'success' })
+            await loadGatekeepersRef.current()
+            current.onConnectionsChange?.()
+          },
+        })
+        return
+      }
+
+      const gatekeeper = overseer.getGatekeeperById(binding.target)
+      try {
+        const [spec, accountId] = await Promise.all([
+          gatekeeper.getCreationSpec(),
+          binding.kind === 'gatekeeper' ? gatekeeper.getCreatedAccountId().catch(() => null) : Promise.resolve(null),
+        ])
+        if (spec.type === 'aiModel') {
+          const currentKind = modelKind(spec.provider, spec.modelName)
+          setEditConnectionMode({
+            kind: 'aiModel',
+            modelId: spec.modelId,
+            modelKind: currentKind,
+            onSave: async (modelId) => {
+              if (modelId === spec.modelId) return
+              const current = latestSessionRef.current
+              const created = current.overseer.newAiModelGatekeeper(modelId)
+              try {
+                const newId = await created.getId()
+                await current.gadget.rebind(binding.name, binding.target, newId)
+              } finally {
+                created[Symbol.dispose]()
+              }
+              toasts.add({ title: 'Connection updated', variant: 'success' })
+              await loadGatekeepersRef.current()
+              current.onConnectionsChange?.()
+            },
+          })
+          return
+        }
+        if (spec.type !== 'gatekeeper' || !spec.resourceUrl) {
+          toasts.add({ title: 'This connection cannot be edited', variant: 'error' })
+          return
+        }
+        const hookCount = hooks.filter(h => h.gatekeeperId === binding.target).length
+        setEditConnectionMode({
+          kind: 'gatekeeper',
+          vendorId: spec.vendorId,
+          resourceUrl: spec.resourceUrl,
+          resourceTypeId: spec.resourceTypeId,
+          resourceUrlPattern: spec.typeUrlPattern,
+          ...(accountId !== null ? { accountId } : {}),
+          ...(hookCount > 0
+            ? {
+                notice: `This connection has ${hookCount === 1 ? '1 hook' : `${hookCount} hooks`} on this gadget. Editing this binding won’t update or remove existing hooks.`,
+              }
+            : {}),
+          onSave: async (nextAccountId, nextResourceUrl) => {
+            if (accountId !== null && nextAccountId === accountId && nextResourceUrl === spec.resourceUrl) {
+              return
+            }
+            const current = latestSessionRef.current
+            await current.gadget.rebindToGatekeeper(binding.name, binding.target, nextAccountId, nextResourceUrl)
+            toasts.add({ title: 'Connection updated', variant: 'success' })
+            await loadGatekeepersRef.current()
+            current.onConnectionsChange?.()
+          },
+        })
+      } finally {
+        gatekeeper[Symbol.dispose]()
+      }
+    } catch (err) {
+      console.error('Failed to load connection for editing:', err)
+      toasts.add({
+        title: 'Failed to edit connection',
+        description: rpcFailureDescription(err),
+        variant: 'error',
+      })
+    } finally {
+      setLoadingEditBinding(null)
+    }
   }
 
   const handleDeleteConfirm = async () => {
@@ -352,6 +475,17 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                           </p>
                         </div>
                         <div className="ml-auto flex shrink-0 items-center gap-1">
+                          {!isPending && (gk.kind === 'gatekeeper' || gk.kind === 'aiModel' || gk.kind === 'agentSpawner') && (
+                            <Tooltip content="Edit connection" asChild>
+                              <WorkshopIconButton
+                                onClick={() => void handleEditConnectionStart(gk)}
+                                disabled={loadingEditBinding === gk.name}
+                                aria-label="Edit connection"
+                              >
+                                <SlidersHorizontal size={14} />
+                              </WorkshopIconButton>
+                            </Tooltip>
+                          )}
                           <Tooltip content="Edit name used in code" asChild>
                             <WorkshopIconButton
                               onClick={() => handleEditStart(gk.name)}
@@ -484,10 +618,14 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
       </div>
 
       <GatekeeperModal
-        open={isNewConnectionModalVisible}
-        onClose={() => setIsNewConnectionModalVisible(false)}
+        open={isNewConnectionModalVisible || editConnectionMode !== null}
+        onClose={() => {
+          setIsNewConnectionModalVisible(false)
+          setEditConnectionMode(null)
+        }}
         getOverseer={() => overseer}
         spawnerEnvCandidates={spawnerEnvCandidates}
+        editMode={editConnectionMode ?? undefined}
         onCreated={async (gk, gatekeeperId) => {
           gk[Symbol.dispose]()
           try {

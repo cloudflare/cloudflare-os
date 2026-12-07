@@ -789,3 +789,41 @@ describe('stable resource type selection', () => {
     expect(api.startResourceConfigurator).toHaveBeenCalledWith(1, 'catalog')
   })
 })
+
+describe('GatekeeperModal edit mode', () => {
+  it('prefills the configurator, preselects the saved account, shows the hook notice, locks the type, and calls editMode.onSave', async () => {
+    stubResizeObserver()
+    testState.ready = true
+    testState.collectedUrl = 'https://catalog.example.com/items/2'
+    const onSave = vi.fn<(accountId: number, resourceUrl: string) => Promise<void>>(async () => {})
+    const onClose = vi.fn<() => void>()
+    const resource = { ...RESOURCE, id: 'catalog' }
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'gatekeeper',
+        vendorId: 'catalog',
+        resourceTypeId: 'catalog',
+        resourceUrlPattern: RESOURCE.urlPattern,
+        resourceUrl: 'https://catalog.example.com/items/1',
+        accountId: 2,
+        notice: 'This connection has 1 hook on this gadget.',
+        onSave,
+      },
+    }, { resource })
+    await act(async () => api.subscriber!.add(2, accountDescription(2), VENDOR, [resource], true, 'catalog'))
+
+    const findSaveButton = () => Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement | undefined
+    await vi.waitFor(() => expect(findSaveButton()?.disabled).toBe(false))
+    expect(api.startResourceConfigurator).toHaveBeenLastCalledWith(2, 'catalog')
+    expect(testState.configurator?.initialResourceUrl).toBe('https://catalog.example.com/items/1')
+    expect(document.body.textContent).toContain('This connection has 1 hook on this gadget.')
+    expect(document.body.textContent).not.toContain('All connection types')
+
+    await act(async () => { findSaveButton()!.click() })
+
+    expect(onSave).toHaveBeenCalledWith(2, 'https://catalog.example.com/items/2')
+    expect(onClose).toHaveBeenCalled()
+  })
+})
