@@ -4236,18 +4236,6 @@ export function modelKind(provider: string, model: string): ModelKind {
 }
 
 /**
- * Whether SUGGESTED_MODELS lists a model, by its ID on its provider's API: under `provider`, or
- * under any provider when that is omitted. Such a model is a provider's public one, which a
- * published blueprint names without asking (see BlueprintBinding); any other ID may be private,
- * such as a fine-tune's. Only the catalog's own entries count, since a model may be named
- * `constructor`.
- */
-export function isCatalogModel(model: string, provider?: string): boolean {
-  return Object.entries(SUGGESTED_MODELS).some(([name, models]) =>
-      (provider === undefined || name === provider) && Object.hasOwn(models, model));
-}
-
-/**
  * Metadata about a workspace (one Overseer DO and everything in it). Includes everything needed
  * to render the workspace list on the front page.
  */
@@ -6329,8 +6317,9 @@ export type AiChatAuthorInfo = {
 
   /**
    * For a model offered by `listModels()`, its provider and its ID on the provider's API (see
-   * AiModelConfig), by which a blueprint names a model it suggests (see BlueprintBinding). Not
-   * carried on a message's author.
+   * AiModelConfig), which is how a blueprint names a model it suggests (see BlueprintBinding).
+   * Absent for a model called at an alternate endpoint, which may not be the model its name
+   * says. Not carried on a message's author.
    */
   providerModel?: {provider: string, modelName: string};
 
@@ -7987,7 +7976,7 @@ export type GatekeeperCreationSpec = {
 export type BlueprintBindingAnnotation = {
   title: string;           // friendly name shown to people using the blueprint
   description: string;     // explains what resource to connect (may be empty)
-  suggestValue?: boolean;  // suggest the resource URL, or a model isCatalogModel() rejects
+  suggestValue?: boolean;  // include the specific URL/model as a suggestion
 };
 
 /**
@@ -8056,10 +8045,8 @@ export type BlueprintBinding = {
   type: "aiModel";
 
   /**
-   * The model the source binding ran, which an installer starts on when exactly one of their
-   * models is that model (see AiChatAuthorInfo.providerModel). Present for a model
-   * isCatalogModel() accepts, and for any other only if the publisher chose to suggest it (see
-   * BlueprintBindingAnnotation.suggestValue).
+   * The blueprint creator may suggest a particular model to use, or omit this to leave
+   * it up to the recipient.
    */
   suggestedModel?: {provider: string, modelName: string};
 
@@ -8070,8 +8057,9 @@ export type BlueprintBinding = {
   type: "agentSpawner";
 
   /**
-   * The model the source spawner ran, suggested as for an "aiModel" binding, or `null` if it ran
-   * none (AgentSpawnerConfig.modelId was `null`). Absent when that model is unknown.
+   * The blueprint creator may suggest a particular model to use, or omit this. (The
+   * value is `null` if the suggestion is that AgentSpawnerConfig.modelId should be
+   * configured as `null`. This is different from `undefined`, which means no suggestion.)
    */
   suggestedModel?: {provider: string, modelName: string} | null;
 

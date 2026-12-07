@@ -293,68 +293,6 @@ it("names an agent spawner's binding by its target's lowest exported alias, what
   expect(spawnerEnv).toEqual({DOCS: {type: "binding", name: "ALPHA"}});
 }));
 
-it("suggests a public model for every model and agent spawner binding unasked, but no resource",
-    () => withPublisher(async ({inWorkspace}) => {
-  const sonnet = {provider: "anthropic", modelName: "claude-sonnet-5"};
-  const haiku = {provider: "anthropic", modelName: "claude-haiku-4-5"};
-  const bindings = await inWorkspace(impl => {
-    bind(impl, {DOCS: {target: 100}});
-    impl.storage.gatekeepers.put({id: 5, resourceTitle: "Sonnet", class: {} as never,
-      creationSpec: {type: "aiModel", modelId: "sonnet", ...sonnet}});
-    // A model only the spawner's agents get, which the blueprint declares spawner-only.
-    impl.storage.gatekeepers.put({id: 8, resourceTitle: "Haiku", class: {} as never,
-      creationSpec: {type: "aiModel", modelId: "haiku", ...haiku}});
-    impl.storage.gatekeepers.put({id: 6, resourceTitle: "Helper", class: {} as never,
-      creationSpec: {type: "agentSpawner", config: {displayName: "Helper", modelId: "sonnet"},
-        modelProvider: sonnet.provider, modelName: sonnet.modelName},
-      bindings: {SUMMARIZER: {target: 8}}});
-    impl.storage.gatekeepers.put({id: 7, resourceTitle: "Inbox", class: {} as never,
-      creationSpec: {type: "agentSpawner", config: {displayName: "Inbox", modelId: null}}});
-    setBindings(impl, {...(impl.storage.gadgets.get(1) as GadgetRecord).bindings,
-      LLM: {target: 5}, HELPER: {target: 6}, INBOX: {target: 7}});
-    return impl.collectBindingMetadata(1);
-  });
-  expect(bindings.DOCS).not.toHaveProperty("resourceUrl");
-  expect(bindings.LLM).toMatchObject({type: "aiModel", suggestedModel: sonnet});
-  expect(bindings.HELPER).toMatchObject({type: "agentSpawner", suggestedModel: sonnet});
-  expect(bindings.SUMMARIZER).toMatchObject({type: "aiModel", spawnerOnly: true, suggestedModel: haiku});
-  expect(bindings.INBOX).toMatchObject({type: "agentSpawner", suggestedModel: null});
-}));
-
-it("suggests a model no catalog lists only when the publisher asks, as for a resource",
-    () => withPublisher(async ({inWorkspace}) => {
-  // A fine-tune's ID names the organization that made it, so it is the publisher's to share.
-  const tuned = {provider: "openai", modelName: "ft:gpt-6-luna:acme::abc123"};
-  const asked = {title: "Tuned", description: "", suggestValue: true};
-  const bindings = await inWorkspace(impl => {
-    impl.storage.gatekeepers.put({id: 5, resourceTitle: "Tuned", class: {} as never,
-      creationSpec: {type: "aiModel", modelId: "tuned", ...tuned}});
-    impl.storage.gatekeepers.put({id: 8, resourceTitle: "Tuned for agents", class: {} as never,
-      creationSpec: {type: "aiModel", modelId: "tuned-agents", ...tuned}});
-    // Named like a property every object has, which no catalog lists.
-    impl.storage.gatekeepers.put({id: 9, resourceTitle: "Constructor", class: {} as never,
-      creationSpec: {type: "aiModel", modelId: "constructor", provider: "openai", modelName: "constructor"}});
-    for (let id of [6, 7]) {
-      impl.storage.gatekeepers.put({id, resourceTitle: `Helper ${id}`, class: {} as never,
-        creationSpec: {type: "agentSpawner", config: {displayName: "Helper", modelId: "tuned"},
-          modelProvider: tuned.provider, modelName: tuned.modelName},
-        bindings: {SUMMARIZER: {target: 8}}});
-    }
-    setBindings(impl, {...(impl.storage.gadgets.get(1) as GadgetRecord).bindings,
-      UNASKED: {target: 5}, ASKED: {target: 5, blueprintAnnotation: asked}, CONSTRUCTOR: {target: 9},
-      HELPER: {target: 6}, ASKED_HELPER: {target: 7, blueprintAnnotation: asked}});
-    return impl.collectBindingMetadata(1);
-  });
-  expect(bindings.UNASKED).not.toHaveProperty("suggestedModel");
-  expect(bindings.CONSTRUCTOR).not.toHaveProperty("suggestedModel");
-  expect(bindings.ASKED).toMatchObject({suggestedModel: tuned});
-  expect(bindings.HELPER).not.toHaveProperty("suggestedModel");
-  expect(bindings.ASKED_HELPER).toMatchObject({suggestedModel: tuned});
-  // A spawner-only binding has no card, so nobody was asked.
-  expect(bindings.SUMMARIZER).toMatchObject({spawnerOnly: true});
-  expect(bindings.SUMMARIZER).not.toHaveProperty("suggestedModel");
-}));
-
 it("counts bindings that cannot be collected as no binding changes, and still flags the code",
     () => withPublisher(async ({user, client, inWorkspace}) => {
   const {id} = await (await client.getGadget(1)).createBlueprint("Starter", "A starter");
