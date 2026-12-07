@@ -50,63 +50,6 @@ spawner's name (`spawnerName`), and a run not started by a gadget has no gadget 
 `listAgentSpawners()` lists each spawner with every gadget bound to it, leaving out bindings
 still provisional to any chat but the one asked about.
 
-## Earlier messages
-
-Each compaction writes the `message` and `agentCallback` rows it summarizes as one file
-(`earlierMessagesFile`) in a git commit on top of the previous checkpoint's, and names it in
-`CompactionCheckpoint.earlierMessagesCommit`. `readFile` and `grep` read that commit when
-`workpiece` is `EARLIER_MESSAGES`. No other tool resolves the name, and it is reserved wherever
-`GIT` is (`RESERVED_BINDING_NAMES`): no new gadget, spawner or chat binding can take it. A chat
-in which a binding, or a connection request still pending, took it earlier keeps that and keeps
-no files.
-
-**What a file holds.** One compaction's rows in order, each under a `## <sequence> <speaker>`
-line. The file is named by the first and the last sequence it holds. A line of stored text that
-could be taken for such a line (`#`s and then a digit) gets a backslash, so a tool result cannot
-pass for something a person said. A search hit gives the file and the line, not the speaker: the
-agent reads the lines above it to see who said it. No text that `writeFile` or `editFile` wrote.
-Of a search of the files themselves, only that it was made: its query and its result would be
-found by the next search for the same words. A file does hold the code `executeCode` ran and
-each tool call's stored result, so a result from before a revert stays in it. It shows no
-revert, merge or edit a person made: it records what was said at the time, and the summary and
-the workspace say what still stands. A revert's refold leaves the commit alone. A read of a file
-replays from its stamped blob and a search from its recorded output, and a revert elides
-neither.
-
-**Who is told.** The `<prior_conversation>` note names the files. A model Anthropic can compact
-for (`supportsAnthropicCompaction`) is never sent the note, so every request to it is the one sent
-before the files existed. A compaction request Anthropic answers without a summary costs the chat
-its compaction, and no changed request has run against Anthropic. Such a model reads the files
-only when a person names `EARLIER_MESSAGES`.
-
-**A failed write.** The write is best effort and follows the summary. A compaction whose write
-fails logs `agent.compaction.earlier.messages.failed` and still records its checkpoint, which
-names the previous checkpoint's commit. The agent is told nothing of it: a search finds the
-earlier spans and nothing of this one, and the summary is all it has of that span.
-
-**Retention.** Nothing deletes the files. `deleteChat` removes the checkpoints, which alone name
-the commit, and the tool calls that stamped a file's blob id. It leaves the commit, its trees and
-its blobs in the git store, as attachment originals are left. The objects are content-addressed
-and can be shared, and the store has no GC (see `git-cache.ts`). A compaction that writes as its
-chat is deleted leaves its objects too: the write comes before the checkpoint, which is then
-dropped. What can still be fetched after a deletion:
-
-- Nothing lists or searches the files. No record holds the commit's id, and no client was ever
-  sent it, or a tree's.
-- One file at a time, by a build client that kept the file's blob id. A `readFile` of a file
-  stamps that id on its tool call (`observedOid`), `getChatHistory()` returns the call to build
-  clients, and `readBlob(oid)` gives a build session any blob of the workspace by id. The client
-  was not sent the file's text with the id. It could read the same messages in the chat until
-  the deletion. A file the agent never read has no id outside the store. A committed file an
-  agent read, and an attachment, outlive their chat on `main` in the same way.
-- Whether an object with a given 40-hex id exists. `env.GIT` says so to code that passes it one
-  (`resolveCommitId`). The id is a hash of a file's whole text, so confirming one takes a guess
-  at every message of a compaction.
-
-**Size.** The commit's tree has one entry for each compaction: 881 bytes after 30 of them
-(measured). A file is as large as what the chat held between two compactions. The store chunks
-a blob over 1 MiB, `grep` streams one, and `readFile` shows a window of it.
-
 ## Auto-provisioned gatekeepers
 
 A gatekeeper may declare `VendorDescription.autoProvisionsAccount`: it can mint a connected account
