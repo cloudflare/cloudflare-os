@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import type { RpcStub } from "capnweb";
+import type { RpcPromise, RpcStub } from "capnweb";
 import type { GatekeeperClient, Overseer, WorkpieceId } from "@gadgets/workshop-shared/api";
 import type { ResourceDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { normalizeResourceUrl } from "../../../resourceMatching";
-import { isCuredByReplacementSession, rpcFailureDescription } from "../../../rpcErrors";
+import {
+  isCuredByReplacementSession,
+  isTransientRpcError,
+  rpcFailureDescription,
+} from "../../../rpcErrors";
 import {
   insertComposerCapsule,
   refineComposerResourceUrl,
@@ -42,6 +46,30 @@ export type ComposerAttachModalPrefill = {
   resolution: ComposerResourceResolution;
 };
 
+/** A connection created for a pasted URL, with its id when that came back with the create. */
+export type CreatedCapsuleGatekeeper = {
+  gatekeeper: RpcStub<GatekeeperClient<any>>;
+  id?: WorkpieceId;
+};
+
+/**
+ * Creates the connection for a pasted URL, its id pipelined onto the create as the attach modal
+ * does: adding a connection restarts the workspace about 100 ms after it commits whenever a
+ * "build" collaborator is live, and a separate getId() round trip from a distant client arrives
+ * after that. Null when no connection was created.
+ */
+export const newCapsuleGatekeeper = async (
+  overseer: RpcStub<Overseer>,
+  accountId: number,
+  url: string,
+): Promise<CreatedCapsuleGatekeeper | null> => {
+  const created = overseer.newGatekeeper(accountId, url) as RpcPromise<GatekeeperClient<any>>;
+  const [gatekeeper, id] = await Promise.allSettled([created, created.getId()]);
+  if (gatekeeper.status === "rejected") throw gatekeeper.reason;
+  if (!gatekeeper.value) return null;
+  return { gatekeeper: gatekeeper.value, id: id.status === "fulfilled" ? id.value : undefined };
+};
+
 // Where a capsule the attach modal creates goes: at a caret position, or in place of a URL.
 type AttachTarget =
   | { type: "position"; snapshot: ComposerDocumentSnapshot; position: number }
@@ -50,10 +78,11 @@ type AttachTarget =
 const PROMPT_CHANGED_MESSAGE = "The prompt changed before the resource could be added";
 
 type UseComposerResourcesOptions = {
+  /** Creates a pasted URL's connection; see newCapsuleGatekeeper(). */
   createCapsuleGatekeeper: (
     accountId: number,
     url: string,
-  ) => Promise<RpcStub<GatekeeperClient<any>> | null>;
+  ) => Promise<CreatedCapsuleGatekeeper | null>;
   /**
    * The workspace's current session. A new function means a new session: a connection created
    * just before the workspace restarted under it gets its capsule on the replacement.
@@ -134,11 +163,13 @@ const removeUnusedGatekeeper = async (gatekeeper: RpcStub<GatekeeperClient<any>>
 };
 
 // A connection whose capsule could not be placed because the workspace restarted under it, and
-// the session it was created in.
+// the session that last failed to place it. `operation` is set for a pasted URL, whose creation
+// keeps Send blocked until the capsule is placed or reported.
 type PendingCapsule = {
   gatekeeperId: WorkpieceId;
   target: AttachTarget;
   session: unknown;
+  operation?: number;
 };
 
 export const useComposerResources = ({
@@ -263,11 +294,13 @@ export const useComposerResources = ({
   // connection is read again through the new session, since the old one's stub died with it.
   const finishPendingCapsule = async () => {
     const pending = pendingCapsuleRef.current;
-    if (!pending || getOverseerRef.current === pending.session) return;
+    const session = getOverseerRef.current;
+    if (!pending || session === pending.session) return;
     pendingCapsuleRef.current = undefined;
     let gatekeeper: RpcStub<GatekeeperClient<any>> | undefined;
+    let requeued = false;
     try {
-      const overseer = await getOverseerRef.current();
+      const overseer = await session();
       gatekeeper = await overseer.getGatekeeperById(pending.gatekeeperId);
       const [description, creationSpec] = await Promise.all([
         gatekeeper.describe(),
@@ -282,10 +315,22 @@ export const useComposerResources = ({
       if (!placed) await removeUnusedGatekeeper(gatekeeper);
     } catch (error) {
       if (!mountedRef.current) return;
+      // This session need not be the last. A reopen can fail and then recover (a Durable Object
+      // reset), and each attempt's stub is published before its open settles; a replacement can
+      // also be lost in turn. The next published session tries again. A reset reported once the
+      // connection was found came from its vendor, over a session nothing replaces.
+      if (isCuredByReplacementSession(error) ||
+          (gatekeeper === undefined && isTransientRpcError(error))) {
+        requeued = true;
+        pendingCapsuleRef.current ??= { ...pending, session };
+        void finishPendingCapsule();
+        return;
+      }
       console.error("Failed to add resource after the workspace reconnected:", error);
       onError("Failed to add resource", rpcFailureDescription(error));
     } finally {
       gatekeeper?.[Symbol.dispose]();
+      if (!requeued && pending.operation === operationRef.current) setIsCreatingResource(false);
     }
   };
 
@@ -301,12 +346,13 @@ export const useComposerResources = ({
     target: AttachTarget,
     session: unknown,
     gatekeeperId: Promise<WorkpieceId | undefined>,
+    operation?: number,
   ): Promise<boolean> => {
     if (!isCuredByReplacementSession(error)) return false;
     const id = await gatekeeperId;
     if (id === undefined) return false;
     console.debug("Adding the resource once the session is replaced:", error);
-    pendingCapsuleRef.current = { gatekeeperId: id, target, session };
+    pendingCapsuleRef.current = { gatekeeperId: id, target, session, operation };
     // The session may have been replaced already, before this failure arrived.
     void finishPendingCapsule();
     return true;
@@ -333,16 +379,18 @@ export const useComposerResources = ({
     const url = normalizeResourceUrl(source.text);
     const configure = () => openUrlInAttachModal(source.text, { url, resolution });
     const session = getOverseerRef.current;
+    let deferred = false;
     setIsCreatingResource(true);
     try {
-      const gatekeeper = await createCapsuleGatekeeper(resolution.accountId, url);
-      if (!gatekeeper) {
+      const created = await createCapsuleGatekeeper(resolution.accountId, url);
+      if (!created) {
         if (operationRef.current !== operation) return;
         onError("Failed to create resource connection", undefined, configure);
         return;
       }
+      const { gatekeeper } = created;
       let kept = false;
-      const gatekeeperId = Promise.resolve(gatekeeper.getId());
+      const gatekeeperId = Promise.resolve(created.id ?? gatekeeper.getId());
       try {
         const [id, description] = await Promise.all([gatekeeperId, gatekeeper.describe()]);
         if (operationRef.current !== operation) return;
@@ -353,10 +401,11 @@ export const useComposerResources = ({
         );
       } catch (error) {
         if (operationRef.current !== operation) throw error;
-        kept = await deferCapsule(
-          error, { type: "url", source }, session, gatekeeperId.catch(() => undefined));
+        // Send stays blocked until the capsule is placed: finishPendingCapsule() unblocks it.
+        deferred = kept = await deferCapsule(
+          error, { type: "url", source }, session, gatekeeperId.catch(() => undefined), operation);
         if (!kept) throw error;
-        dismissUrl();
+        hideUrl();
       } finally {
         if (!kept) await removeUnusedGatekeeper(gatekeeper);
         gatekeeper[Symbol.dispose]();
@@ -366,7 +415,7 @@ export const useComposerResources = ({
       console.error("Failed to create capsule:", error);
       onError("Failed to add resource", rpcFailureDescription(error), configure);
     } finally {
-      if (operationRef.current === operation) setIsCreatingResource(false);
+      if (operationRef.current === operation && !deferred) setIsCreatingResource(false);
     }
   };
 

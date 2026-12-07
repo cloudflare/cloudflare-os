@@ -16,7 +16,6 @@ import { RpcStub } from "capnweb";
 import type {
   AiChatAuthorInfo,
   ChatMessageOptions,
-  GatekeeperClient,
   OutputFormatOffer,
   Overseer,
   SlashCommandChoice,
@@ -62,7 +61,7 @@ import {
   resolveComposerSlashCommand,
   type ComposerDocument,
 } from "./composerDocument";
-import { useComposerResources } from "./useComposerResources";
+import { useComposerResources, type CreatedCapsuleGatekeeper } from "./useComposerResources";
 import { useComposerEditorLayout } from "./useComposerEditorLayout";
 import { FocusChip } from "../../gadget-focus/FocusChip";
 import { messageFocusOf, type FocusOffer } from "../../gadget-focus/paneFocus";
@@ -120,7 +119,7 @@ export const ChatComposer = ({
   createCapsuleGatekeeper: (
     accountId: number,
     url: string,
-  ) => Promise<RpcStub<GatekeeperClient<any>> | null>;
+  ) => Promise<CreatedCapsuleGatekeeper | null>;
   /**
    * Returns an overseer stub, used by the attach modal to create gatekeepers. Can be async
    * to support lazy provisional-gadget creation on the Home page.

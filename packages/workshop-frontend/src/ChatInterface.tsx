@@ -1,5 +1,6 @@
 import { isCuredByReplacementSession, logRpcFailure, rpcFailureDescription } from "./rpcErrors";
-import { useDeferredConnectionAccept } from "./useDeferredConnectionAccept";
+import { useDeferredConnectionAccept } from "./features/chat/useDeferredConnectionAccept";
+import { newCapsuleGatekeeper } from "./features/chat/composer/useComposerResources";
 import { ChatNotificationsMenu } from "./features/notifications/ChatNotificationsMenu";
 import { unreadCountOf, useUnreadState } from "./features/notifications/UnreadStateBridge";
 import { UnreadBadge } from "./features/notifications/UnreadBadge";
@@ -5049,7 +5050,15 @@ function ChatInterface({
         return next;
       });
     }
-    if (deferred) deferConnectionAccept({ requestId: accept.requestId, gatekeeperId, session });
+    if (!deferred) return;
+    const card = currentMessages.find((msg) =>
+      msg.type === "connectionRequest" && msg.requestId === accept.requestId);
+    deferConnectionAccept({
+      requestId: accept.requestId,
+      gatekeeperId,
+      card: card && { chatId: card.chatId, sequence: card.sequence },
+      session,
+    });
   };
 
   const handleDenyConnection = async (requestId: string) => {
@@ -6023,7 +6032,7 @@ function ChatInterface({
             key={workspaceId}
             ownsWorkspace={ownsWorkspace}
             createCapsuleGatekeeper={(accountId, url) =>
-              overseer.newGatekeeper(accountId, url)
+              newCapsuleGatekeeper(overseer, accountId, url)
             }
             getOverseer={getOverseer}
             onSend={handleNewChatSend}
@@ -7135,7 +7144,7 @@ function ChatInterface({
                     ownsWorkspace={ownsWorkspace}
                     chatKey={selectedChatId}
                     createCapsuleGatekeeper={(accountId, url) =>
-                      overseer.newGatekeeper(accountId, url)
+                      newCapsuleGatekeeper(overseer, accountId, url)
                     }
                     getOverseer={getOverseer}
                     onSend={handleSend}

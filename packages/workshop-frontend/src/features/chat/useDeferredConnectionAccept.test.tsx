@@ -4,15 +4,24 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { RpcStub } from 'capnweb'
-import type { Overseer } from '@gadgets/workshop-shared/api'
+import type { AiChatMessage, Overseer } from '@gadgets/workshop-shared/api'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useDeferredConnectionAccept, type DeferredConnectionAccept } from './useDeferredConnectionAccept'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const session = (accept: () => Promise<void> = async () => {}) => {
+const session = (
+  accept: () => Promise<void> = async () => {},
+  card?: Partial<AiChatMessage & { type: 'connectionRequest' }>,
+) => {
   const acceptConnectionRequest = vi.fn<(requestId: string, result: { gatekeeperId: number }) => Promise<void>>(accept)
-  return { acceptConnectionRequest, stub: { acceptConnectionRequest } as unknown as RpcStub<Overseer> }
+  const getChatMessage = vi.fn<(chatId: number, sequence: number) => Promise<unknown>>(async () =>
+    card && { type: 'connectionRequest', requestId: 'r1', ...card })
+  return {
+    acceptConnectionRequest,
+    getChatMessage,
+    stub: { acceptConnectionRequest, getChatMessage } as unknown as RpcStub<Overseer>,
+  }
 }
 
 describe('useDeferredConnectionAccept', () => {
@@ -88,5 +97,60 @@ describe('useDeferredConnectionAccept', () => {
     expect(replacement.acceptConnectionRequest).toHaveBeenCalledOnce()
     expect(harness.callbacks.onError).toHaveBeenCalledWith(refusal)
     expect(harness.callbacks.onSettled).toHaveBeenCalledWith('r1')
+  })
+
+  it('hands the request to the next session when a reopen fails before it recovers', async () => {
+    const dying = session()
+    const harness = await render(dying.stub)
+    await act(async () => harness.controls.defer({ requestId: 'r1', gatekeeperId: 7, session: dying.stub }))
+    const failedReopen = session(async () => {
+      throw new Error('Durable Object reset because its code was updated.')
+    })
+
+    await act(async () => harness.controls.replaceSession(failedReopen.stub))
+    expect(failedReopen.acceptConnectionRequest).toHaveBeenCalledOnce()
+    expect(harness.callbacks.onError).not.toHaveBeenCalled()
+
+    const recovered = session()
+    await act(async () => harness.controls.replaceSession(recovered.stub))
+
+    expect(recovered.acceptConnectionRequest).toHaveBeenCalledWith('r1', { gatekeeperId: 7 })
+    expect(harness.callbacks.onError).not.toHaveBeenCalled()
+    expect(harness.callbacks.onStart).toHaveBeenCalledTimes(2)
+    expect(harness.callbacks.onSettled).toHaveBeenCalledTimes(2)
+  })
+
+  describe('when the retry is refused as no longer pending', () => {
+    const refusal = new Error('Connection request is not pending: r1')
+    const card = { chatId: 4, sequence: 12 }
+
+    const retryAgainst = async (decided: Partial<AiChatMessage & { type: 'connectionRequest' }>) => {
+      const dying = session()
+      const harness = await render(dying.stub)
+      await act(async () => harness.controls.defer({ requestId: 'r1', gatekeeperId: 7, card, session: dying.stub }))
+      const replacement = session(async () => { throw refusal }, decided)
+      await act(async () => harness.controls.replaceSession(replacement.stub))
+      return { harness, replacement }
+    }
+
+    it('is not an error when the card shows the dying session accepted it with this connection', async () => {
+      const { harness, replacement } = await retryAgainst({ state: 'accepted', gatekeeperId: 7 })
+
+      expect(replacement.getChatMessage).toHaveBeenCalledWith(4, 12)
+      expect(harness.callbacks.onError).not.toHaveBeenCalled()
+      expect(harness.callbacks.onSettled).toHaveBeenCalledWith('r1')
+    })
+
+    it('reports a request accepted with another connection', async () => {
+      const { harness } = await retryAgainst({ state: 'accepted', gatekeeperId: 8 })
+
+      expect(harness.callbacks.onError).toHaveBeenCalledWith(refusal)
+    })
+
+    it('reports a denied request', async () => {
+      const { harness } = await retryAgainst({ state: 'denied' })
+
+      expect(harness.callbacks.onError).toHaveBeenCalledWith(refusal)
+    })
   })
 })
