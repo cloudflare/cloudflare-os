@@ -203,10 +203,10 @@ class ChatStore {
    */
   async captureAttachments(inputs: readonly ChatAttachmentInput[]): Promise<ChatQueuedAttachment[]> {
     if (inputs.length === 0) return [];
-    // A page at a time, keeping only file handles: the queue can hold many large text sends. A send
-    // the approval queue never took (its submission was cut off) can never be applied or rejected,
-    // so once that is clear its files go too.
+    // A page at a time, keeping only file handles and sizes: the queue can hold many large text sends.
     const referenced = new Set<string>();
+    let keptBytes = 0;
+    const unconfirmed: Array<{ id: number; since: number; files: ActionFileReference[] }> = [];
     const stale = Date.now() - ATTACHMENT_GRACE_MS;
     let startAfter: string | undefined;
     for (let read = ACTION_SCAN_PAGE; read === ACTION_SCAN_PAGE;) {
@@ -216,12 +216,31 @@ class ChatStore {
       })) {
         startAfter = key;
         read++;
-        const unsubmitted = this.#kv.get<number>(`chat:unsubmitted:${key.slice("chat:action:".length)}`);
-        if (unsubmitted !== undefined && unsubmitted <= stale) continue;
-        for (const file of attachmentFiles(action)) referenced.add(file.handle);
+        const files = attachmentFiles(action);
+        if (files.length === 0) continue;
+        const id = Number(key.slice("chat:action:".length));
+        const since = this.#kv.get<number>(`chat:unsubmitted:${id}`);
+        if (since !== undefined && since <= stale) unconfirmed.push({ id, since, files });
+        for (const file of files) {
+          referenced.add(file.handle);
+          keptBytes += file.size;
+        }
       }
     }
-    this.#files.pruneUnreferenced(referenced, Date.now() - ATTACHMENT_GRACE_MS);
+    this.#files.pruneUnreferenced(referenced, stale);
+    // A send whose submission was cut off before the approval queue took it can never be applied or
+    // rejected, but one whose reply was lost after the queue took it is still pending there, and no
+    // read can tell the two apart. So their files are kept like any other's until they would crowd
+    // out this send's, and then the oldest go first. Applying such a send afterwards says why it can't.
+    const needed = inputs.reduce((total, { content }) => total + content.byteLength, 0);
+    for (const { id, files } of unconfirmed.toSorted((left, right) => left.since - right.since)) {
+      if (keptBytes + needed <= MAX_PENDING_ATTACHMENT_BYTES) break;
+      for (const file of files) {
+        this.#files.delete(file);
+        keptBytes -= file.size;
+      }
+      this.#kv.put(`chat:filesReleased:${id}`, true);
+    }
     const captured: ChatQueuedAttachment[] = [];
     try {
       for (const { filename, mimeType, content } of inputs) {
@@ -236,6 +255,11 @@ class ChatStore {
 
   readAttachment(file: ActionFileReference): Promise<Uint8Array> {
     return this.#files.read(file);
+  }
+
+  /** Whether this send's files were let go to make room, its submission never confirmed. */
+  filesReleased(id: number): boolean {
+    return this.#kv.get(`chat:filesReleased:${id}`) !== undefined;
   }
 
   submit(action: ChatAction): number {
@@ -307,6 +331,7 @@ class ChatStore {
     const action = this.#kv.get<ChatAction>(`chat:action:${id}`);
     for (const file of action ? attachmentFiles(action) : []) this.#files.delete(file);
     this.#kv.delete(`chat:action:${id}`);
+    this.#kv.delete(`chat:filesReleased:${id}`);
     this.markSubmitted(id);
     this.clearAttempt(id);
   }
@@ -1998,6 +2023,10 @@ export class GoogleChatGatekeeperImpl
           };
         const needsThread = threadName !== undefined || action.startsThread === true;
         const post = async () => {
+          if (store.filesReleased(actionId)) {
+            throw new Error("This message's files were cleared to make room for later messages, since its " +
+              "submission for approval was never confirmed. Deny it and send it again.");
+          }
           // A send to exactly some people must reach only them, so each upload and each attempt at
           // the post checks who is in the conversation once its token is in hand, just before it
           // goes out. Google has no create that holds only while the members are unchanged, so

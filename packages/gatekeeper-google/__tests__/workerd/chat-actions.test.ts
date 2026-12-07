@@ -1448,6 +1448,14 @@ describe("Google Chat gatekeeper behaviors", () => {
 const threadName = (id: string) => `${SPACE_NAME}/threads/${id}`;
 const messageName = (id: string) => `${SPACE_NAME}/messages/${id}`;
 
+/** The files the gatekeeper keeps, by their allocation records. */
+const allocations = async (chat: ReturnType<typeof chatHarness>) =>
+  (await chat.storageKeys("chat:attachmentAllocation:")).filter(key => !key.endsWith("totalBytes"));
+
+/** A file of this many MiB to attach. */
+const megabytes = (filename: string, size: number) =>
+  ({filename, mimeType: "application/pdf", content: new ArrayBuffer(size * 1024 * 1024)});
+
 /** A two-byte file to attach, named as given. */
 const tinyPng = (filename: string) => ({filename, mimeType: "image/png", content: new Uint8Array([1, 2]).buffer});
 
@@ -2458,27 +2466,41 @@ describe("Google Chat attachments", () => {
     expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["impact.png"]);
   });
 
-  it("lets go of the files of a send whose submission was cut off", async () => {
+  /** Queue a send whose submission the gatekeeper is stopped in the middle of, as action 1. */
+  const cutOff = async (chat: ReturnType<typeof chatHarness>, attachments: ReturnType<typeof png>[]) => {
+    using space = await chat.session();
+    await chat.pauseNextSubmission();
+    const posting = Promise.resolve(space.post("Unconfirmed", {attachments})).catch(() => {});
+    await chat.submissionPaused();
+    await chat.restart();
+    await posting;
+  };
+  it("keeps an unconfirmed send's files while there is room, in case the queue has it", async () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);
-    {
-      using space = await chat.session();
-      await chat.pauseNextSubmission();
-      const posting = Promise.resolve(space.post("Lost", {attachments: [png("lost.png")]})).catch(() => {});
-      await chat.submissionPaused();
-      // The gatekeeper stops before the approval queue answers, so nothing can apply or reject it.
-      await chat.restart();
-      await posting;
-    }
-    const allocations = async () => (await chat.storageKeys("chat:attachmentAllocation:"))
-      .filter(key => !key.endsWith("totalBytes"));
-    expect(await allocations()).toHaveLength(1);
+    // The queue may have recorded the send and only its reply been lost.
+    await cutOff(chat, [png("unconfirmed.png")]);
     await chat.ageAttachments(2 * 60 * 60 * 1000);
     using space = await chat.session();
-    using _kept = (await space.post("Kept", {attachments: [png("kept.png")]})).message;
-    expect(await allocations()).toHaveLength(1);
-    await chat.applyAction(2);
-    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["kept.png"]);
+    using _later = (await space.post("Later", {attachments: [png("later.png")]})).message;
+    expect(await allocations(chat)).toHaveLength(2);
+    await chat.applyAction(1);
+    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["unconfirmed.png"]);
+  });
+
+  it("lets an unconfirmed send's files go once they would crowd out a new send's", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    await cutOff(chat, [megabytes("a.pdf", 10), megabytes("b.pdf", 10)]);
+    using space = await chat.session();
+    using _queued = (await space.post("Queued", {attachments: [megabytes("c.pdf", 10), megabytes("d.pdf", 10)]})).message;
+    await chat.ageAttachments(2 * 60 * 60 * 1000);
+    // 40 MiB kept and 11 MiB more would pass the connection's 50 MiB.
+    using _crowding = (await space.post("Crowding", {attachments: [megabytes("e.pdf", 10), megabytes("f.pdf", 1)]})).message;
+    expect(await allocations(chat)).toHaveLength(4);
+    await expect(chat.applyAction(1)).rejects.toThrow(/cleared to make room for later messages/);
+    await chat.applyAction(3);
+    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["e.pdf", "f.pdf"]);
   });
 
   it("lets go of a send's files when the approval queue refuses it", async () => {
