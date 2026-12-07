@@ -739,13 +739,18 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
 
   /** Records the request, then stores it (state "pending") with `insiders`, the members of the
    * workspace an agent's request came from (see StoredContentRequest). Refused, recording
-   * nothing, `requestPending` while the workspace has a pending request and `tooManyRequests`
-   * while MAX_PENDING_CONTENT_REQUESTS are pending, or for an agent's request while
-   * MAX_PENDING_AGENT_CONTENT_REQUESTS of agents' are. */
+   * nothing, `contentOff` while the committed level is below "content", `requestPending` while
+   * the workspace has a pending request and `tooManyRequests` while MAX_PENDING_CONTENT_REQUESTS
+   * are pending, or for an agent's request while MAX_PENDING_AGENT_CONTENT_REQUESTS of agents'
+   * are. */
   requestContentAccess(request: AdminContentRequest, actor: AdminGrantActor,
                        insiders?: string[]): Promise<void> {
     return this.#serializeContentRequests(async () => {
       requireAdmin(this.env, actor.admin);
+      // Again here: the caller's check awaited the directory, and the level can have changed since.
+      if (adminAccessPolicy(await this.committedAdminConfig(), this.env).access !== "content") {
+        throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
+      }
       this.#sweepContentRequests();
       let pending = [...this.storage.contentAccessRequests.list()].filter(
           stored => stored.state === "pending");

@@ -158,6 +158,18 @@ describe("a request", () => {
     await request();
   });
 
+  it("is refused below level content, recording nothing", async () => {
+    expect(await codeOf(harness.inDo(admin =>
+        admin.requestContentAccess(pendingRequest(), actor(ADMIN)),
+        { ADMIN_WORKSPACE_ACCESS_MAX: "metadata" })))
+        .toBe(ADMIN_ACCESS_ERROR_CODES.contentOff);
+    await harness.inDo(admin => harness.storageOf(admin).adminConfig.put(DEFAULT_ADMIN_CONFIG));
+    expect(await codeOf(harness.inDo(admin =>
+        admin.requestContentAccess(pendingRequest(), actor(ADMIN)))))
+        .toBe(ADMIN_ACCESS_ERROR_CODES.contentOff);
+    expect(grantRecords()).toStrictEqual([]);
+  });
+
   it("is refused to a requester no longer an admin in the object's own environment", async () => {
     expect(await codeOf(harness.inDo(admin =>
         admin.requestContentAccess(pendingRequest(), actor(ADMIN)), { ADMINS: [OTHER_ADMIN] })))
