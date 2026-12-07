@@ -10,10 +10,7 @@ export type ChatModelDialogProps = {
   reason?: string
   /** The models it can be; none given, they are still being read. */
   models?: readonly ModelChoice[]
-  /**
-   * The one kind it may be, as the agent asked for: only those models are offered. A user adds
-   * their own language models in settings, but a decision model only the deployment can offer.
-   */
+  /** The one kind it may be, as the agent asked for: only those models are offered. */
   only?: ModelChoice['kind']
   /** The model it starts on, the user's default. */
   initialModel?: string
@@ -68,7 +65,8 @@ const ChatModelContent = ({ reason, models: all, only, initialModel, onBack, onA
           {models === undefined
             ? <span role="status" className="appears-late text-sm text-kumo-subtle">Reading your models…</span>
             : models.length === 0
-              ? <span className="text-sm text-kumo-subtle">{only === 'decision' ? 'This deployment has no decision models.' : 'No models yet. Add one in your settings.'}</span>
+              // Settings here add only language models, so they are no help with a decision model.
+              ? <span className="text-sm text-kumo-subtle">{only === 'decision' ? 'You have no decision models.' : 'No models yet. Add one in your settings.'}</span>
               : (
                   <Select
                     aria-label="Model"

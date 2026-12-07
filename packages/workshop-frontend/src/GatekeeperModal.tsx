@@ -950,9 +950,9 @@ export default function GatekeeperModal({
                     chatModels={offeredChatModels}
                     decisionModels={offeredDecisionModels}
                     selectedModelId={modelId}
-                    // A user adds their own language models, but only the deployment offers decision models.
+                    // Only a decision model will do, and an empty picker would not say why.
                     emptyNote={modelsLoaded && requestedModelKind === 'decision' && decisionModels.length === 0
-                      ? 'This deployment has no decision models.' : undefined}
+                      ? 'You have no decision models.' : undefined}
                     onSelectedModelIdChange={setSelectedModelId}
                     selectContainer={selectPortalContainer}
                   />

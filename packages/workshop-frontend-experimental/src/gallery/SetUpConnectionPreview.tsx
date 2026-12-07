@@ -42,7 +42,7 @@ const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => res
 export const SetUpConnectionPreview = () => {
   const [open, setOpen] = useState<Case>()
   const [agentOpen, setAgentOpen] = useState(false)
-  // Which model the agent asked for: one of a kind the user has, or a decision model, of which the deployment offers none.
+  // Which model the agent asked for: one of a kind the user has, or a decision model, of which they have none.
   const [modelAsked, setModelAsked] = useState<'language' | 'decision'>()
   const [ready, setReady] = useState(false)
   const [selected, setSelected] = useState(1)

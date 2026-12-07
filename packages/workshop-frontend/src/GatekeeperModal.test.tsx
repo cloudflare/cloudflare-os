@@ -563,11 +563,11 @@ describe('GatekeeperModal AI model request', () => {
     expect(Array.from(document.body.querySelectorAll('[role="option"]'), option => option.textContent))
       .toEqual(offered)
   })
-  it('says so where the deployment has no decision models to offer', async () => {
+  it('says so where the user has no decision models', async () => {
     testState.decisionModels = []
     await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: 'decision' })
 
-    await vi.waitFor(() => expect(document.body.textContent).toContain('This deployment has no decision models.'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('You have no decision models.'))
     expect(document.body.querySelector('[aria-label="Select an AI model"]')).toBeNull()
   })
 })
