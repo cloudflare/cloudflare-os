@@ -647,6 +647,19 @@ describe("opening an admin view", () => {
     });
   }));
 
+  it("records no argument of a call through the admin connection, read or refused", () =>
+      withWorkspace(async ws => {
+    let view = await open(ws, { via: "gatekeeper" });
+    await view.getChatState(4_000_000_001).catch(() => {});
+    await view.listChatAttachments(4_000_000_002);
+    await view.getCommitLog("0123456789abcdef".repeat(2) + "01234567").catch(() => {});
+    let records = await deploymentRecords(ws);
+    expect(records.map(r => [r.method, r.via, r.args])).toStrictEqual([
+      ["inspectWorkspace", "gatekeeper", {}], ["getChatState", "gatekeeper", {}],
+      ["listChatAttachments", "gatekeeper", {}], ["getCommitLog", "gatekeeper", {}],
+    ]);
+  }));
+
   it("records an open while the setting is off as refused",
       () => withWorkspace(async ws => {
     ws.config.adminWorkspaceAccess = "off";
@@ -1677,7 +1690,8 @@ describe("sharing reads", () => {
     let storage = ws.impl.storage;
     // Three more observers, each record with every field it stores. Carol's is reserved: her
     // first admission has verified nothing. One of Dave's choices is for a connection since
-    // removed. The stranger has no collaborator record.
+    // removed, and one covers a connection whose verifier the Workshop mints, with no account,
+    // so it is left out. The stranger has no collaborator record.
     let carol: AiChatAuthorInfo = { type: "user", id: "carol@example.test", name: "Carol" };
     let dave: AiChatAuthorInfo = { type: "user", id: "dave@example.test", name: "Dave" };
     for (let profile of [carol, dave]) {
@@ -1690,7 +1704,7 @@ describe("sharing reads", () => {
         { profileId: carol.id, observerId: "observer-carol", accountChoices: {} });
     storage.observers.put({
       profileId: dave.id, observerId: "observer-dave",
-      accountChoices: { 99: { accountId: 9 }, [GATEKEEPER_ID]: { accountId: 8 } },
+      accountChoices: { 98: { accountId: null }, 99: { accountId: 9 }, [GATEKEEPER_ID]: { accountId: 8 } },
     });
     storage.observers.put({
       profileId: STRANGER_ID, observerId: "observer-stranger",

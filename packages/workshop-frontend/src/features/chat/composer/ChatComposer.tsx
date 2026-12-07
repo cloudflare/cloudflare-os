@@ -85,6 +85,7 @@ const applyStateAction = <T,>(value: T, action: SetStateAction<T>): T =>
 export const ChatComposer = ({
   createCapsuleGatekeeper,
   getOverseer,
+  ownsWorkspace,
   onSend,
   focusOffer,
   onFocusOfferUsed,
@@ -123,6 +124,8 @@ export const ChatComposer = ({
    * to support lazy provisional-gadget creation on the Home page.
    */
   getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>;
+  /** Whether the user owns the workspace, for the attach modal (see GatekeeperModal's). */
+  ownsWorkspace?: boolean;
   onSend: (
     message: string | SlashCommandRequest,
     modelId: string | null,
@@ -1194,6 +1197,7 @@ export const ChatComposer = ({
         initialResourceTypeId={attachModalPrefill?.resolution.resourceTypeId}
         initialResourceUrlPattern={attachModalPrefill?.resolution.resourceUrlPattern}
         initialAccountId={attachModalPrefill?.resolution.accountId}
+        ownsWorkspace={ownsWorkspace}
       />
     </div>
   );

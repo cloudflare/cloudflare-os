@@ -193,3 +193,51 @@ it.each([
   await renderConnections(overseer, { gadget: reconnected, chatId: 1 })
   expect(reconnected.bindWithSuggestedName).not.toHaveBeenCalled()
 })
+
+it('unbinds the admin connection from the gadget by name when its binding is deleted, removing no connection', async () => {
+  const removed: number[] = []
+  const unbind = vi.fn<(name: string) => Promise<void>>(async () => {})
+  const { overseer } = workspace()
+  Object.assign(overseer, {
+    getGatekeeperById: (id: number) => Object.assign(Promise.resolve(), {
+      remove: async () => { removed.push(id) },
+      [Symbol.dispose]: () => {},
+    }),
+  })
+  const gadget = {
+    getId: async () => 'triage',
+    getTitle: async () => 'Triage',
+    listBindings: async () => [
+      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin', chatId: 1, kind: 'admin' },
+    ],
+    unbind,
+  }
+  await renderConnections(overseer, { gadget, chatId: 1 })
+  const click = async (button: Element | undefined) => {
+    if (!button) throw new Error('No such button')
+    await act(async () => { (button as HTMLElement).click() })
+  }
+
+  await click(document.querySelector('button[aria-label="Delete connection"]') ?? undefined)
+  expect(document.body.textContent).toContain('The binding ADMIN will be removed from this gadget.')
+  await click([...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete'))
+  expect(unbind).toHaveBeenCalledExactlyOnceWith('ADMIN')
+  expect(removed).toEqual([])
+})
+
+it('offers an agent spawner every binding of the gadget, the admin connection among them', async () => {
+  const { overseer } = workspace()
+  const gadget = {
+    getId: async () => 'triage',
+    getTitle: async () => 'Triage',
+    listBindings: async () => [
+      { name: 'ADMIN', target: 3, resourceTitle: 'Deployment admin', kind: 'admin' },
+      { name: 'LLM', target: 4, resourceTitle: 'Model', kind: 'aiModel' },
+      { name: 'DOCS', target: 5, resourceTitle: 'Docs', vendorId: 'google', kind: 'gatekeeper' },
+    ],
+  }
+  await renderConnections(overseer, { gadget })
+
+  expect(modal.props?.spawnerEnvCandidates?.map(candidate => candidate.name))
+      .toEqual(['GADGET', 'ADMIN', 'LLM', 'DOCS'])
+})

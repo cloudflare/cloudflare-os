@@ -20,6 +20,7 @@ import type {
   ShareLinkInfo,
   UserDirectoryRecord,
 } from '@gadgets/workshop-shared/api'
+import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { ServerConfigContext } from './ServerConfigContext'
 import { NO_AGENT_OPTION_VALUE } from './modelSelection'
 
@@ -1299,6 +1300,23 @@ describe('ShareModal', () => {
     expect(spawners).toHaveLength(1)
     expect(Array.from(spawners[0].querySelectorAll('li'), li => li.textContent))
       .toEqual([expect.stringContaining('Q3 planning'), expect.stringContaining('Pipeline dashboard')])
+  })
+
+  it('lists the admin connection as opening only for deployment admins, with no account to verify', async () => {
+    const rendered = await render(fakeOverseer({ requirements: [
+      DOC_REQUIREMENT,
+      { gatekeeperId: 9, vendorId: ADMIN_CONNECTION_ID, resourceTitle: 'Deployment admin' },
+    ] }))
+
+    const pill = resourcesPill(rendered)
+    expect(pill.textContent).toContain('(2)')
+    await click(pill)
+
+    const rows = Array.from(rendered.querySelectorAll('ul[role="list"] > li'), li => li.textContent)
+    expect(rows).toEqual([
+      expect.stringContaining('Q3 planning'),
+      'Deployment adminOnly deployment admins can open what you share',
+    ])
   })
 
   it('shows no protected resources pill when recipients have nothing to verify', async () => {
