@@ -602,6 +602,27 @@ describe("rebinding a binding", () => {
     expect(impl.storage.gadgets.get(100).bindings.LLM.target).toBe(1);
   }));
 
+  it("refuses replacing an AI model binding with a model of a different kind",
+      () => withImpl(async impl => {
+    seedGadget(impl, 100);
+    impl.storage.gatekeepers.put({
+      id: 1,
+      class: {} as any,
+      creationSpec: { type: "aiModel", modelId: "m1", provider: "anthropic", modelName: "claude-sonnet" },
+    });
+    impl.storage.gatekeepers.put({
+      id: 2,
+      class: {} as any,
+      creationSpec: { type: "aiModel", modelId: "m2", provider: "cloudflare", modelName: "@cf/cloudflare/clef" },
+    });
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.LLM = { target: 1 };
+    impl.storage.gadgets.put(gadget);
+
+    expect(() => impl.rebindWorkpiece(100, "LLM", 1, 2)).toThrow(/different kind/);
+    expect(impl.storage.gadgets.get(100).bindings.LLM.target).toBe(1);
+  }));
+
   it("leaves hooks on the old target untouched when rebinding, matching unbind()",
       () => withImpl(async impl => {
     seedBound(impl);
@@ -739,6 +760,22 @@ describe("updating an agent spawner in place", () => {
     seedVendorlessGatekeeper(impl, 2);
     expect(() => impl.updateAgentSpawner(2, { displayName: "X", modelId: null }, {},
         { modelChanged: false, actorUserId: "alice" })).toThrow(/No such agent spawner/);
+  }));
+
+  it("uses the updated display name in describeGatekeeper for legacy spawners without creatorUserId",
+      () => withImpl(async impl => {
+    seedSpawner(impl, 10, { displayName: "Old Agent", modelId: "m1" });
+    impl.getGatekeeperFacet = async () => ({
+      describe: async () => ({ title: "Old Agent", tsType: "AgentSpawnerBinding" }),
+      getTypeScriptTypes: async () => "interface AgentSpawnerBinding {}",
+    });
+
+    impl.updateAgentSpawner(10, { displayName: "New Agent", modelId: "m1" }, {},
+        { modelChanged: false, modelProvider: "anthropic", modelName: "claude-old", actorUserId: "bob" });
+
+    let record = impl.storage.gatekeepers.get(10);
+    let described = await impl.describeGatekeeper("AGENT", record, 1);
+    expect(described).toContain("Title: New Agent\n");
   }));
 });
 

@@ -314,9 +314,6 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
               }
             : {}),
           onSave: async (nextAccountId, nextResourceUrl) => {
-            if (accountId !== null && nextAccountId === accountId && nextResourceUrl === spec.resourceUrl) {
-              return
-            }
             const current = latestSessionRef.current
             await current.gadget.rebindToGatekeeper(binding.name, binding.target, nextAccountId, nextResourceUrl)
             toasts.add({ title: 'Connection updated', variant: 'success' })

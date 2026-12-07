@@ -199,9 +199,6 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
             : undefined}
           onConnect={async (accountId, resourceUrl) => {
             const info = serviceEdit.info!
-            if (info.accountId !== undefined && accountId === info.accountId && resourceUrl === info.resourceUrl) {
-              return
-            }
             await settings.rebindService(info.binding.name, info.binding.target, accountId, resourceUrl)
           }}
         />

@@ -48,7 +48,7 @@ import { AuthPopupCancelledError } from './features/native-app/authPopup'
 
 /** Edit-mode payload for GatekeeperModal when editing an existing binding in place. */
 export type GatekeeperModalEditMode = {
-  /** Optional warning shown above the form (e.g. active hooks that will be removed on save). */
+  /** Optional warning shown above the form (e.g. existing hooks that editing won't update). */
   notice?: string
 } & (
   | {

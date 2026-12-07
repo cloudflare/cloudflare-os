@@ -244,7 +244,7 @@ it('opens edit mode for service, model, and agent bindings, and hides edit for a
   // Only REPO, LLM, and HELPER get Edit; CONTEXT (ambient) and DRAFT (pending) do not.
   expect(editButtons).toHaveLength(3)
 
-  // 1. Service connection edit carries hook notice, skips unchanged saves, and uses live stubs after reconnect.
+  // 1. Service connection edit carries hook notice, delegates unchanged saves to the server, and uses live stubs after reconnect.
   await act(async () => { editButtons[0].click() })
   expect(modal.props?.open).toBe(true)
   expect(modal.props?.editMode).toMatchObject({
@@ -253,9 +253,10 @@ it('opens edit mode for service, model, and agent bindings, and hides edit for a
   expect(modal.props?.editMode?.notice).toMatch(/1 hook/)
   const serviceEdit = modal.props?.editMode
   if (serviceEdit?.kind !== 'gatekeeper') throw new Error('expected gatekeeper editMode')
-  // Unchanged account and URL is a no-op.
+  // Saving unchanged values still calls rebindToGatekeeper so the server checks expectedTarget.
   await act(async () => serviceEdit.onSave(4, 'https://github.com/a/b'))
-  expect(rebindToGatekeeper).not.toHaveBeenCalled()
+  expect(rebindToGatekeeper).toHaveBeenCalledWith('REPO', 10, 4, 'https://github.com/a/b')
+  rebindToGatekeeper.mockClear()
   // Simulate a reconnect replacing the gadget stub while the modal stays open.
   const reconnectedRebind = vi.fn<GadgetClient['rebindToGatekeeper']>(async () => {})
   await renderConnections(overseer as never, { gadget: { ...gadget, rebindToGatekeeper: reconnectedRebind } })

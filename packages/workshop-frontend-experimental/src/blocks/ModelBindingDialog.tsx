@@ -20,6 +20,8 @@ export type ModelBindingDialogProps = {
   initialModel?: string
   /** Changing the model of the binding by this name, which stays as it is, rather than adding one. */
   changing?: string
+  /** The kind of model the binding being changed expects, so filtering holds even if initialModel isn't in `models`. */
+  changingKind?: ModelChoice['kind']
   /** The name it starts with for a model of this kind, one the gadget has nothing by yet. */
   suggestName: (kind: ModelChoice['kind']) => string
   /** Why the gadget's code could not have this name, or nothing where it could. */
@@ -46,7 +48,7 @@ const usage = (kind: ModelChoice['kind'], name: string) => kind === 'language'
   : `const answers = await env.${name}.decide({ state, questions })`
 
 // What the dialog holds, which is only there while it is open: what is chosen starts over each time.
-const ModelBindingContent = ({ gadget, models, initialModel, changing, suggestName, nameProblem, onSubmit, onDone }: Omit<ModelBindingDialogProps, 'open' | 'onOpenChange'> & {
+const ModelBindingContent = ({ gadget, models, initialModel, changing, changingKind, suggestName, nameProblem, onSubmit, onDone }: Omit<ModelBindingDialogProps, 'open' | 'onOpenChange'> & {
   onDone: () => void
 }) => {
   const [chosen, setChosen] = useState<string>()
@@ -56,7 +58,7 @@ const ModelBindingContent = ({ gadget, models, initialModel, changing, suggestNa
   const [problem, setProblem] = useState<string>()
   // When changing an existing binding, restrict choices to the same ModelKind (language vs decision)
   // because LanguageModelBinding (.run) and DecisionModelBinding (.decide) have incompatible APIs.
-  const currentKind = changing !== undefined ? models?.find(({ id }) => id === initialModel)?.kind : undefined
+  const currentKind = changing !== undefined ? (changingKind ?? models?.find(({ id }) => id === initialModel)?.kind) : undefined
   const eligible = currentKind ? models?.filter(({ kind: each }) => each === currentKind) : models
   const modelId = chosen ?? (eligible?.some(({ id }) => id === initialModel) ? initialModel : eligible?.[0]?.id)
   const model = eligible?.find(({ id }) => id === modelId)
@@ -106,7 +108,7 @@ const ModelBindingContent = ({ gadget, models, initialModel, changing, suggestNa
           {eligible === undefined
             ? <span role="status" className="appears-late text-sm text-kumo-subtle">Reading your models…</span>
             : eligible.length === 0
-              ? <span className="text-sm text-kumo-subtle">No models yet. Add one in your settings.</span>
+              ? <span className="text-sm text-kumo-subtle">{currentKind ? `No ${currentKind} models yet. Add one in your settings.` : 'No models yet. Add one in your settings.'}</span>
               : (
                   <Select
                     aria-label="Model"

@@ -142,7 +142,7 @@ export const GadgetSettingsView = ({
   const made = template?.made ?? []
   const offersCreate = template !== undefined && made.length === 0
   // What the model dialog was opened for, kept as it closes so that it does not change meanwhile.
-  const [modelDialog, setModelDialog] = useState<{ open: boolean; changing?: string; initial?: string }>({ open: false })
+  const [modelDialog, setModelDialog] = useState<{ open: boolean; changing?: string; initial?: string; kind?: ModelChoice['kind'] }>({ open: false })
   // What the agent editor was opened for, kept as it closes so its fields don't blank mid-close.
   const [agentDialog, setAgentDialog] = useState<{ open: boolean; binding?: GadgetBinding }>({ open: false })
 
@@ -191,7 +191,7 @@ export const GadgetSettingsView = ({
   const modelName = (binding: GadgetBinding) => models?.models?.find(({ id }) => id === binding.modelId)?.name
   const editHandler = (binding: GadgetBinding) => {
     if (binding.chatId !== undefined) return undefined
-    if (binding.kind === 'model') return () => setModelDialog({ open: true, changing: binding.name, initial: binding.modelId })
+    if (binding.kind === 'model') return () => setModelDialog({ open: true, changing: binding.name, initial: binding.modelId, kind: binding.modelKind })
     if (binding.kind === 'service' && !binding.ambient && binding.vendorId !== undefined && onEditService) return () => onEditService(binding)
     if (binding.kind === 'agent' && binding.agentConfig && onUpdateAgent) return () => setAgentDialog({ open: true, binding })
     return undefined
@@ -354,6 +354,7 @@ export const GadgetSettingsView = ({
         models={models?.models}
         initialModel={modelDialog.initial}
         changing={modelDialog.changing}
+        changingKind={modelDialog.kind}
         suggestName={(kind) => freeBindingName(MODEL_BINDING_NAMES[kind], taken)}
         nameProblem={(name) => bindingNameProblem(name, taken)}
         onSubmit={({ modelId }) => onChangeModel(modelDialog.changing!, modelId)}

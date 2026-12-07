@@ -77,7 +77,8 @@ describe('describeBinding', () => {
       model: 'Claude Sonnet',
       agentConfig: { displayName: 'Triage', modelId: 'sonnet', env: [{ name: 'GITHUB', target: 3, targetTitle: 'cloudflare/gadgets' }] },
     })
-    expect(describeBinding({ ...binding, kind: 'aiModel' }, { spec: MODEL })).toEqual({ ...binding, kind: 'model', model: 'Claude Haiku', modelId: 'haiku' })
+    expect(describeBinding({ ...binding, kind: 'aiModel' }, { spec: MODEL })).toEqual({ ...binding, kind: 'model', model: 'Claude Haiku', modelId: 'haiku', modelKind: 'language' })
+    expect(describeBinding({ ...binding, kind: 'aiModel' }, { spec: { type: 'aiModel', modelId: 'clef', provider: 'cloudflare', modelName: '@cf/cloudflare/clef' } })).toEqual({ ...binding, kind: 'model', model: '@cf/cloudflare/clef', modelId: 'clef', modelKind: 'decision' })
     expect(describeBinding({ ...binding, vendorId: 'google', kind: 'gatekeeper' })).toEqual({ ...binding, vendorId: 'google', kind: 'service' })
     expect(describeBinding({ ...binding, kind: 'ambient' })).toEqual({ ...binding, kind: 'service', ambient: true })
     // One whose kind is not recorded says what its title says.
@@ -277,10 +278,21 @@ describe('GadgetSettings', () => {
   })
 
   it('updates an agent spawner in place and refreshes bindings', async () => {
-    const { settings, overseer, gadget } = await readyWorkspace()
+    const { settings, overseer, gadget, server } = await readyWorkspace()
     await settings.updateAgent(4, { displayName: 'Triage v2', modelId: 'haiku', env: { GITHUB: 3 } })
     expect(overseer.updateAgentSpawner).toHaveBeenCalledWith(4, { displayName: 'Triage v2', modelId: 'haiku', env: { GITHUB: 3 } })
     expect(gadget.listBindings).toHaveBeenCalledTimes(2)
+
+    // Subsequent workpiece notifications (e.g. from another tab editing a bound agent) refresh bindings too.
+    vi.mocked(overseer.listAgentSpawners).mockResolvedValueOnce([
+      { id: 4, config: { displayName: 'Triage v3', modelId: 'haiku' }, modelName: 'Claude Haiku', bindings: [], env: [] },
+    ])
+    server().entry(summary('Todo'))
+    await vi.waitFor(() => {
+      const snapshot = settings.getSnapshot()
+      if (snapshot.status !== 'ready' || snapshot.bindings.status !== 'ready') throw new Error('not ready')
+      expect(snapshot.bindings.items.find((b) => b.name === 'TRIAGE')?.agentConfig?.displayName).toBe('Triage v3')
+    })
   })
 
   it('merges current agent env with gadget candidates and validates env names', () => {

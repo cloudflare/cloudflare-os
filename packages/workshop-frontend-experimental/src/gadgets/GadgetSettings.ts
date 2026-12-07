@@ -1,6 +1,7 @@
 import { RpcTarget } from 'capnweb'
 import {
   getOpenWorkspaceErrorCode,
+  modelKind,
   OPEN_WORKSPACE_ERROR_CODES,
   type AgentSpawnerConfig,
   type AgentSpawnerEnvEntry,
@@ -31,6 +32,8 @@ export type GadgetBinding = Omit<GadgetBindingInfo, 'kind'> & {
   model?: string
   /** Which of the user's models a model is (`listModels()`), to name it as they know it and to change it. */
   modelId?: string
+  /** Whether an AI model binding is a language or decision model (from its creation spec). */
+  modelKind?: ModelKind
   /** Current configuration of an agent spawner, for editing it in place. */
   agentConfig?: { displayName: string; modelId: string | null; env: AgentSpawnerEnvEntry[] }
 }
@@ -82,7 +85,7 @@ export type SettingsOverseer = {
   listAgentSpawners(): Promise<AgentSpawnerInfo[]>
   /** Updates an existing agent spawner in place without changing its workpiece ID. */
   updateAgentSpawner(id: number, config: AgentSpawnerConfig): Promise<void>
-  /** Lists bound hooks in the workspace, to warn before rebinding removes hooks. */
+  /** Lists bound hooks in the workspace, to warn when editing a connection that has hooks. */
   listHooks(): Promise<BoundHookInfo[]>
   /** A connection to one of the user's models, made in the workspace and bound to nothing yet. */
   newAiModelGatekeeper(modelId: string): { getId(): Promise<number> } & Disposable
@@ -123,7 +126,13 @@ export const describeBinding = (
       }
     }
     case 'aiModel':
-      return { ...binding, kind: 'model', ...(spec?.type === 'aiModel' ? { model: spec.modelName, modelId: spec.modelId } : {}) }
+      return {
+        ...binding,
+        kind: 'model',
+        ...(spec?.type === 'aiModel'
+          ? { model: spec.modelName, modelId: spec.modelId, modelKind: modelKind(spec.provider, spec.modelName) }
+          : {}),
+      }
     case 'ambient':
       return { ...binding, kind: 'service', ambient: true }
     default:
@@ -261,6 +270,8 @@ export class GadgetSettings {
   #lease: Promise<Disposable> | undefined
   // Bumped by every start and stop, so what a run asked for can tell it is stale.
   #run = 0
+  // Bumped by every #readBindings call so out-of-order responses never overwrite a newer read.
+  #bindingsRead = 0
   // Seen in this run: the gadget.
   #seen = false
   #retry: ReturnType<typeof setTimeout> | undefined
@@ -292,11 +303,10 @@ export class GadgetSettings {
     this.#lease = overseer.subscribeToWorkpieces(new SummaryListener(this.workpieceId, (summary, ready) => {
       if (run !== this.#run) return
       if (summary) {
-        const first = !this.#seen
         this.#seen = true
         const current = this.#snapshot
         this.#publish(current.status === 'ready' ? { ...current, gadget: summary } : { status: 'ready', gadget: summary, bindings: { status: 'loading' } })
-        if (first) this.#readBindings(run)
+        this.#readBindings(run)
       } else if (!ready || !this.#seen) {
         this.#publish({ status: 'gone' })
       }
@@ -368,8 +378,8 @@ export class GadgetSettings {
 
   /**
    * Reads what editing a service connection binding needs: its creation spec, the creator's
-   * account ID (when the viewer created it), and how many bound hooks on this gadget will be
-   * removed if this binding is repointed away from its current target.
+   * account ID (when the viewer created it), and how many bound hooks on this gadget currently
+   * use this connection.
    */
   readServiceEditInfo = async (name: string): Promise<ServiceBindingEditInfo> => {
     const overseer = this.#overseer
@@ -443,13 +453,14 @@ export class GadgetSettings {
     const gadget = this.#gadget
     const overseer = this.#overseer
     if (!gadget || !overseer) return
+    const seq = ++this.#bindingsRead
     gadget.listBindings().then(async (items) => {
       // Read only for an agent's model: an agent is listed without one where they could not be.
       const spawners = items.some(({ kind }) => kind === 'agentSpawner') ? await overseer.listAgentSpawners().catch(() => []) : []
       return Promise.all(items.map(async (binding) => describeBinding(binding, { spawners, spec: binding.kind === 'aiModel' ? await this.#spec(overseer, binding.target) : undefined })))
     }).then(
-      (items) => this.#update(run, { status: 'ready', items }),
-      (error: unknown) => this.#update(run, failed(error)),
+      (items) => this.#update(run, seq, { status: 'ready', items }),
+      (error: unknown) => this.#update(run, seq, failed(error)),
     )
   }
 
@@ -467,9 +478,9 @@ export class GadgetSettings {
     }
   }
 
-  #update(run: number, bindings: Listed<GadgetBinding>) {
+  #update(run: number, seq: number, bindings: Listed<GadgetBinding>) {
     const current = this.#snapshot
-    if (run !== this.#run || current.status !== 'ready') return
+    if (run !== this.#run || seq !== this.#bindingsRead || current.status !== 'ready') return
     // Over a lost connection, what was read stays up until it is read again.
     if (this.options.connection?.down && bindings.status === 'failed') return
     this.#publish({ ...current, bindings })

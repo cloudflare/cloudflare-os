@@ -3218,6 +3218,13 @@ class OverseerImpl implements AgentHooks {
     let edge = gadget.bindings[name];
     this.#requireBindableTarget(target);
     if (target === expectedTarget) return;
+    let currentSpec = this.storage.gatekeepers.get(expectedTarget)?.creationSpec;
+    let nextSpec = this.storage.gatekeepers.get(target)?.creationSpec;
+    if (currentSpec?.type === "aiModel" && nextSpec?.type === "aiModel" &&
+        modelKind(currentSpec.provider, currentSpec.modelName) !==
+        modelKind(nextSpec.provider, nextSpec.modelName)) {
+      throw new Error("Cannot replace a model binding with a model of a different kind.");
+    }
 
     let reachesBefore = this.#gadgetReaches();
     gadget.bindings[name] = {...edge, target};
@@ -6904,10 +6911,10 @@ class OverseerImpl implements AgentHooks {
 
   // `joinAs` counts the returned client toward #hasCollaboratorSession for its lifetime; passed by
   // the collaborator-facing mints, omitted for the owner's and for internal callers (see
-  // GadgetClientImpl). `actorUserId` is who the returned client acts for, for analytics only.
-  // `bindings` are an agent spawner's (see GatekeeperRecord.bindings). `createdBy` is the person
-  // creating the connection, recorded on it (GatekeeperRecord.createdBy); an ambient capsule has
-  // none.
+  // GadgetClientImpl). `actorUserId` is who the returned client acts for (feeds analytics and
+  // gates `getCreatedAccountId()`). `bindings` are an agent spawner's (see
+  // GatekeeperRecord.bindings). `createdBy` is the person creating the connection, recorded on it
+  // (GatekeeperRecord.createdBy); an ambient capsule has none.
   async addGatekeeper(
       cls: GatekeeperClass, creationSpec: GatekeeperCreationSpec, actorUserId: string,
       joinAs?: SessionHolder, bindings?: Record<string, BindingRecord>,
@@ -9237,9 +9244,12 @@ class OverseerImpl implements AgentHooks {
 
     let desc = await facet.describe();
     let types = await facet.getTypeScriptTypes();
+    let title = gatekeeper.creationSpec?.type === "agentSpawner" && gatekeeper.resourceTitle
+        ? gatekeeper.resourceTitle
+        : desc.title;
 
     return `Binding: ${name}\n` +
-        `Title: ${desc.title}\n` +
+        `Title: ${title}\n` +
         `TypeScript type: ${desc.tsType}\n` +
         (desc.hookTsType
             ? `Hook TypeScript type: ${desc.hookTsType}\n` +
@@ -16921,7 +16931,8 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   // See GadgetClientImpl: `joinedAs` counts a collaborator's retained capability toward
   // #hasCollaboratorSession; omitted for the owner's and for internal construction. Sessions it
   // opens count too (see openGatekeeperSession). `actorUserId` (hex user DO ID of the client
-  // holding this capability) feeds analytics only.
+  // holding this capability) feeds analytics and gates `getCreatedAccountId()`, which returns the
+  // creating account ID only to the creator.
   #leaveSession?: () => void;
 
   constructor(private impl: OverseerImpl, private id: number,

@@ -217,7 +217,7 @@ export type ConnectResourceProps = Making & {
   title?: string
   /** Primary button label override (defaults to "Connect" / "Connecting…"). */
   accept?: { label: string; pending: string }
-  /** Optional warning banner shown above the configurator (e.g. active hooks that will be removed). */
+  /** Optional warning banner shown above the configurator (e.g. existing hooks that editing won't update). */
   notice?: string
   /** Restrict grouped configurators to this binding's exact resource type (e.g. when editing). */
   lockResourceType?: boolean
