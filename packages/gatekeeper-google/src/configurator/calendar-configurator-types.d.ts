@@ -6,6 +6,8 @@ export type { CalendarAvailabilityMode } from "../calendar-types";
 export type CalendarConfiguratorValues = {
   calendarId?: string | null;
   availabilityMode?: CalendarAvailabilityMode | null;
+  /** A prefilled calendar could not be kept, so the user must choose one, even for all-visible. */
+  requestedCalendarUnavailable?: boolean | null;
 }
 
 export interface CalendarConfiguratorRpc {

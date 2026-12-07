@@ -10,10 +10,12 @@ async function writableCalendarId(suggested: string, ui: CalendarConfiguratorRpc
 export default {
   initial: { availabilityMode: "thisCalendar" },
 
-  // In all-visible mode a blank calendar means the primary one, resolved when the user saves.
+  // In all-visible mode a blank calendar means the primary one, resolved when the user saves,
+  // unless a requested calendar was dropped: the user then chooses, rather than get primary instead.
   isReady({ values }) {
-    return values.availabilityMode === "allVisible" || (typeof values.calendarId === "string" &&
-      values.calendarId.length > 0 && values.calendarId !== "primary");
+    if (values.availabilityMode === "allVisible" && !values.requestedCalendarUnavailable) return true;
+    return typeof values.calendarId === "string" &&
+      values.calendarId.length > 0 && values.calendarId !== "primary";
   },
 
   async initialValuesFromResourceUrl({ resourceUrl, ui }) {
@@ -21,10 +23,10 @@ export default {
     const availabilityMode = parsed.searchParams.get("availability") === "allVisible"
       ? "allVisible" : "thisCalendar";
     // A failed lookup leaves the calendar for the user to choose, without dropping the mode.
-    const calendarId = await writableCalendarId(
-      decodeURIComponent(parsed.pathname.split("/")[2] ?? ""), ui,
-    ).catch(() => undefined);
-    return { ...(calendarId ? { calendarId } : {}), availabilityMode };
+    const requested = decodeURIComponent(parsed.pathname.split("/")[2] ?? "");
+    const calendarId = await writableCalendarId(requested, ui).catch(() => undefined);
+    if (calendarId) return { calendarId, availabilityMode };
+    return { availabilityMode, ...(requested ? { requestedCalendarUnavailable: true } : {}) };
   },
 
   async resourceUrl({ values, ui }) {
@@ -37,13 +39,16 @@ export default {
 
   render({ values, setValues, ui }) {
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
+    const blankMeansPrimary = availabilityMode === "allVisible" && !values.requestedCalendarUnavailable;
     return <Section>
       <Field
         label="Calendar"
-        optional={availabilityMode === "allVisible"}
-        description={availabilityMode === "allVisible"
-          ? "The one calendar this connection can read and manage. Leave blank to use your primary calendar."
-          : "Choose the one calendar this connection can read and manage. Connect again for each other calendar."}
+        optional={blankMeansPrimary}
+        description={values.requestedCalendarUnavailable
+          ? "The requested calendar couldn't be selected. Choose the one calendar this connection can read and manage."
+          : blankMeansPrimary
+            ? "The one calendar this connection can read and manage. Leave blank to use your primary calendar."
+            : "Choose the one calendar this connection can read and manage. Connect again for each other calendar."}
       >
         <Autocomplete
           name="calendarId"
@@ -69,7 +74,7 @@ export default {
             {
               value: "allVisible",
               title: "Anyone visible to me",
-              description: "Also check other people and calendars that share their free/busy with your account. Events are still read and managed on the chosen calendar only.",
+              description: "Also check other people and calendars that share their free/busy with your account. Collaborators see these results only if they can see the same free/busy. Events are still read and managed on the chosen calendar only.",
             },
           ]}
           onChange={nextMode => {

@@ -195,7 +195,7 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "thisCalendar" });
+    expect(values).toEqual({ availabilityMode: "thisCalendar", requestedCalendarUnavailable: true });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
     expect(ui.canWriteCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
   });
@@ -216,8 +216,29 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "allVisible" });
-    expect(calendarConfigurator.isReady!({ values })).toBe(true);
+    expect(values).toEqual({ availabilityMode: "allVisible", requestedCalendarUnavailable: true });
+    expect(calendarConfigurator.isReady!({ values })).toBe(false);
+  });
+
+  // Defaulting the blank to primary here would hand the agent a different calendar than it asked for.
+  it("requires a choice when an all-visible request names a calendar the recipient cannot write", async () => {
+    const ui = {
+      getPrimaryCalendarId: vi.fn(),
+      canWriteCalendar: vi.fn(async () => false),
+      listCalendars: vi.fn(),
+    } as unknown as CalendarConfiguratorRpc;
+
+    const values = await calendarConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: "https://calendar.google.com/calendar/team%40example.com/?availability=allVisible",
+      resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern,
+      ui,
+    });
+
+    expect(values).toEqual({ availabilityMode: "allVisible", requestedCalendarUnavailable: true });
+    expect(calendarConfigurator.isReady!({ values })).toBe(false);
+    expect(calendarConfigurator.isReady!({
+      values: { ...values, calendarId: "person@example.com" },
+    })).toBe(true);
   });
 
   it("binds the primary calendar when all-visible availability leaves the calendar blank", async () => {
