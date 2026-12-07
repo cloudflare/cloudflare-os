@@ -36,7 +36,7 @@ import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  adminViewLifetimeMs, adminWorkspaceWritesEnabled, validateAdminAccessReason,
+  adminAccessPolicy, adminViewLifetimeMs, adminWorkspaceWritesEnabled, validateAdminAccessReason,
 } from "./admin-access.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
 import {
@@ -411,7 +411,8 @@ class AdminReads extends RpcTarget implements AdminBinding {
     if (workspaceId.toLowerCase() === this.#workspaceId.toLowerCase()) {
       throw new TypeError("The admin connection cannot write to the workspace that holds it.");
     }
-    // Refused here too, so that no person is asked to approve a write that cannot apply.
+    // Refused here too, so that no person is asked to approve a write that cannot apply. The
+    // Admin API checks it again when the write is made.
     if (!adminWorkspaceWritesEnabled(this.#env)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
     }
@@ -422,6 +423,11 @@ class AdminReads extends RpcTarget implements AdminBinding {
   async requestContentAccess(workspaceId: string, reason: string): Promise<void> {
     requireWorkspaceId(workspaceId);
     reason = validateAdminAccessReason(reason);
+    // Refused here too, so that no person is asked to approve a request that cannot be filed. The
+    // Admin API checks the committed level again when the request is made.
+    if (adminAccessPolicy(await readAdminConfig(this.#env), this.#env).access !== "content") {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
+    }
     await this.#reads.submit(this.#actions, "contentAccessRequest", {workspaceId, reason});
   }
 

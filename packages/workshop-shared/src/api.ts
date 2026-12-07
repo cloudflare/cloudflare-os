@@ -3485,9 +3485,9 @@ export interface AdminBinding extends Pick<AdminApi,
    * read listContentAccessRequests(), where its `agent` names this workspace.
    *
    * Throws TypeError, asking nothing, for a workspace id not in the form listWorkspaces() gives
-   * and a reason AdminApi.requestContentAccess() refuses.
-   * Approved, the request can still be refused as AdminApi.requestContentAccess() refuses one, and
-   * is then not made.
+   * and a reason AdminApi.requestContentAccess() refuses. Refused `contentOff`, asking nothing,
+   * while the access level in force is below "content". Approved, the request can still be refused
+   * as AdminApi.requestContentAccess() refuses one, and is then not made.
    */
   requestContentAccess(workspaceId: string, reason: string): Promise<void>;
 }

@@ -35,28 +35,32 @@ const NOT_ADMIN = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin).mess
 const CONNECTION_OFF = "The admin connection is turned off for this deployment.";
 
 // The admin config's mirror, which the facets read (readAdminConfig()); a test turns the connection
-// off through it. The pool binds no BLUEPRINTS namespace of its own.
-let adminConfig: object = {};
+// off, or content access down, through it. The pool binds no BLUEPRINTS namespace of its own.
+const CONTENT = {adminWorkspaceAccess: "content"};
+let adminConfig: object = CONTENT;
 const BLUEPRINTS = {
   get: async (key: string) => key === ADMIN_CONFIG_KEY ? JSON.stringify(adminConfig) : null,
 };
-const OFF = {disabledGatekeepers: ["deployment-admin"]};
+const OFF = {...CONTENT, disabledGatekeepers: ["deployment-admin"]};
 let admins: unknown;
 const vars = env as unknown as Record<string, unknown>;
 beforeAll(() => {
   vars.BLUEPRINTS = BLUEPRINTS;
   vars.ADMIN_WORKSPACE_WRITES = "on";
+  vars.ADMIN_WORKSPACE_ACCESS_MAX = "content";
   admins = vars.ADMINS;
 });
 afterEach(() => {
-  adminConfig = {};
+  adminConfig = CONTENT;
   vars.ADMINS = admins;
   vars.ADMIN_WORKSPACE_WRITES = "on";
+  vars.ADMIN_WORKSPACE_ACCESS_MAX = "content";
   vi.restoreAllMocks();
 });
 afterAll(() => {
   delete vars.BLUEPRINTS;
   delete vars.ADMIN_WORKSPACE_WRITES;
+  delete vars.ADMIN_WORKSPACE_ACCESS_MAX;
 });
 
 /** The workspace an action names, never the one holding the connection. */
@@ -349,6 +353,22 @@ describe("through the facet", () => {
         [`Ask for access to the content of workspace ${TARGET}`]);
   }));
 
+  it.each([
+    ["the admins chose a lower level", () => { adminConfig = {adminWorkspaceAccess: "metadata"}; }],
+    ["ADMIN_WORKSPACE_ACCESS_MAX caps it lower",
+      () => { vars.ADMIN_WORKSPACE_ACCESS_MAX = "metadata"; }],
+  ])("queues no content request below content access, where %s, and still a write",
+      (_case, lower) => withFacet(async facet => {
+    let queue = new Queue();
+    using session = await facet.startSession(new RpcStub(queue));
+    lower();
+    expect((await rejection(session.requestContentAccess(TARGET, REASON))).message)
+        .toBe(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff).message);
+    await session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON);
+    expect(queue.submitted.map(({description}) => description.title)).toEqual(
+        [`Restart workspace ${TARGET}`]);
+  }));
+
   it("makes an approved action on the Admin API as the owner, through the connection", () =>
       withFacet(async facet => {
     let calls = spyOnAdminApi();
@@ -383,7 +403,7 @@ describe("through the facet", () => {
     expect((await rejection(facet.applyAction(id))).message).toBe(CONNECTION_OFF);
     expect(calls).toEqual([]);
 
-    adminConfig = {};
+    adminConfig = CONTENT;
     await facet.applyAction(id);
     expect(calls).toHaveLength(1);
   }));
