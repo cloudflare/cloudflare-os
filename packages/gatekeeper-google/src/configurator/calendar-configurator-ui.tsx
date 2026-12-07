@@ -1,6 +1,15 @@
 import { Autocomplete, Field, h, RadioCards, Section, type ConfiguratorUISpec } from "@gadgets/configurator-ui";
 import type { CalendarConfiguratorRpc, CalendarConfiguratorValues } from "./calendar-configurator-types";
 
+/**
+ * Whether a blank calendar means the primary one, resolved when the user saves: only for
+ * all-visible, and not while a requested or typed-over calendar is still to be replaced.
+ */
+function blankMeansPrimary(values: CalendarConfiguratorValues) {
+  return values.availabilityMode === "allVisible" &&
+    !values.unavailableCalendarId && !values.abandonedCalendarId;
+}
+
 /** The suggested calendar if the account can write it, with `primary` resolved to a stable ID. */
 async function writableCalendarId(suggested: string, ui: CalendarConfiguratorRpc) {
   if (suggested === "primary") return ui.getPrimaryCalendarId();
@@ -10,10 +19,8 @@ async function writableCalendarId(suggested: string, ui: CalendarConfiguratorRpc
 export default {
   initial: { availabilityMode: "thisCalendar" },
 
-  // In all-visible mode a blank calendar means the primary one, resolved when the user saves,
-  // unless a requested calendar was dropped: the user then chooses, rather than get primary instead.
   isReady({ values }) {
-    if (values.availabilityMode === "allVisible" && !values.unavailableCalendarId) return true;
+    if (blankMeansPrimary(values)) return true;
     return typeof values.calendarId === "string" &&
       values.calendarId.length > 0 && values.calendarId !== "primary";
   },
@@ -39,23 +46,30 @@ export default {
 
   render({ values, setValues, ui }) {
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
-    const blankMeansPrimary = availabilityMode === "allVisible" && !values.unavailableCalendarId;
+    const optional = blankMeansPrimary(values);
     return <Section>
       <Field
         label="Calendar"
-        optional={blankMeansPrimary}
+        optional={optional}
         description={values.unavailableCalendarId && !values.calendarId
           ? "The requested calendar couldn't be selected. Choose the one calendar this connection can read and manage."
-          : blankMeansPrimary
-            ? "The one calendar this connection can read and manage. Leave blank to use your primary calendar."
-            : "Choose the one calendar this connection can read and manage. Connect again for each other calendar."}
+          : values.abandonedCalendarId && !values.calendarId && availabilityMode === "allVisible"
+            ? "Choose a calendar from the list, or clear the field to use your primary calendar."
+            : optional
+              ? "The one calendar this connection can read and manage. Leave blank to use your primary calendar."
+              : "Choose the one calendar this connection can read and manage. Connect again for each other calendar."}
       >
         <Autocomplete
           name="calendarId"
           value={values.calendarId}
           placeholder="Search calendars..."
           loadOptions={query => ui.listCalendars(query)}
-          onChange={calendarId => setValues({ calendarId })}
+          // Typing over a choice reports null; that is a search in progress, not a blank.
+          onChange={calendarId => setValues({
+            calendarId, abandonedCalendarId: calendarId ? null : values.calendarId ?? values.abandonedCalendarId,
+          })}
+          // Only the clear button empties the field on purpose, so only it brings back the primary default.
+          onClear={() => setValues({ calendarId: null, abandonedCalendarId: null, unavailableCalendarId: null })}
         />
       </Field>
 

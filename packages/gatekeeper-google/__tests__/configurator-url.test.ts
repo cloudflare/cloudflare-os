@@ -275,6 +275,31 @@ describe("Calendar configurator URLs", () => {
       .not.toMatch(/couldn't be selected/);
   });
 
+  // Clicking Add connection mid-search used to save the primary calendar in place of the one typed over.
+  it("treats typing over a calendar as a search, and only the clear button as a blank", () => {
+    type Node = { component: unknown; props: Record<string, (value?: string | null) => void> };
+    let values: Record<string, string | null | undefined> = {
+      availabilityMode: "allVisible", calendarId: "team@example.com",
+    };
+    const picker = () => (calendarConfigurator.render({
+      values, setValues: (next: object) => { values = { ...values, ...next }; }, ui: {} as CalendarConfiguratorRpc,
+    } as never) as unknown as { children: { children: Node[] }[] })
+      .children[0]!.children.find(child => child.component === "Autocomplete")!.props;
+
+    picker().onChange!(null);
+    expect(values.abandonedCalendarId).toBe("team@example.com");
+    expect(calendarConfigurator.isReady!({ values })).toBe(false);
+
+    picker().onChange!("planning@example.com");
+    expect(values.abandonedCalendarId).toBeNull();
+    expect(calendarConfigurator.isReady!({ values })).toBe(true);
+
+    picker().onChange!(null);
+    picker().onClear!();
+    expect(values).toMatchObject({ calendarId: null, abandonedCalendarId: null });
+    expect(calendarConfigurator.isReady!({ values })).toBe(true);
+  });
+
   it("still requires a calendar for this-calendar availability", () => {
     expect(calendarConfigurator.isReady!({ values: { availabilityMode: "thisCalendar" } })).toBe(false);
     expect(calendarConfigurator.isReady!({

@@ -11,6 +11,11 @@ export type CalendarConfiguratorValues = {
    * even for all-visible, rather than get the primary one in its place.
    */
   unavailableCalendarId?: string | null;
+  /**
+   * The calendar the user typed over without choosing another. Until they choose one or clear the
+   * field, a blank does not mean the primary calendar.
+   */
+  abandonedCalendarId?: string | null;
 }
 
 export interface CalendarConfiguratorRpc {
