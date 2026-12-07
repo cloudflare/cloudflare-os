@@ -597,7 +597,7 @@ describe("useComposerResources", () => {
   const pasteOnDyingSession = async (deferToReplacementSession = true) => {
     vi.spyOn(console, "debug").mockImplementation(() => {});
     const dying = {
-      remove: vi.fn<() => Promise<void>>(async () => {}),
+      remove: vi.fn<() => Promise<void>>(lostSession),
       dispose: vi.fn<() => void>(),
     };
     const stub = {
@@ -704,13 +704,17 @@ describe("useComposerResources", () => {
       expect(harness.controls.resources.isCreatingResource).toBe(false);
     });
 
-    it("reports and removes the connection where no session replaces the lost one", async () => {
-      vi.spyOn(console, "error").mockImplementation(() => {});
+    // As before this change: the removal goes over the lost session too, so it is only attempted,
+    // and its failure logged.
+    it("reports the failure and tries to remove the connection where no session replaces the lost one", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
       const { harness, dying } = await pasteOnDyingSession(false);
 
       expect(harness.onError).toHaveBeenCalledWith(
         "Failed to add resource", undefined, expect.any(Function));
       expect(dying.remove).toHaveBeenCalledOnce();
+      expect(consoleError).toHaveBeenCalledWith(
+        "Failed to remove unused resource connection:", expect.any(Error));
       expect(harness.controls.resources.isCreatingResource).toBe(false);
     });
 
