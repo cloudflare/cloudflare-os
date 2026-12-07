@@ -36,6 +36,8 @@ styleSheet.textContent = `
     from, 35% { outline: 2px solid var(--glow, var(--link)); outline-offset: 3px; }
     to { outline: 2px solid transparent; outline-offset: 3px; }
   }
+  /* The frame round what the reader picked with a click, which each preview draws, fades in as one. */
+  @keyframes choose { from { opacity: 0; } }
   .ghost, .wait { background: linear-gradient(90deg, var(--chip) 25%, var(--shine) 50%, var(--chip) 75%) 0 0 / 200% 100%;
     animation: shimmer 1.4s linear infinite; }
   .ghost { height: 12px; margin: 14px 0 !important; min-height: 0 !important; border-radius: 6px; }
@@ -496,14 +498,19 @@ export function linkOriginal(kind, id) {
   original.title = `Open in ${EDITORS[kind]}`;
   original.setAttribute('aria-label', original.title);
 }
-// Each place a change touches, as the elements drawn there, and the one the navigator is on.
+// Each place a change touches, as the elements drawn there, the one the navigator is on, and
+// what a preview does on being taken to one.
 let stops = [];
 let stop = -1;
+let reached;
 
 function showChange(step) {
   for (const element of stops[stop] ?? []) element.classList.remove('here');
   // From before the first, a step back is to the last.
   stop = stop < 0 && step < 0 ? stops.length - 1 : (stop + step + stops.length) % stops.length;
+  // The change stepped to is the spot, over any text selected, which would name the one it is in.
+  getSelection().removeAllRanges();
+  reached?.(stops[stop][0]);
   stops[stop][0].scrollIntoView({ block: 'center', behavior: motion() });
   for (const element of stops[stop]) {
     element.classList.add('here');
@@ -518,9 +525,12 @@ let pager;
  * The navigator at the foot of the frame for the parts a resource is read in, each called `noun`,
  * such as 'page'. Its `show(parts, at)` gives it the parts' elements and the one being read, with
  * the number that one goes by and how many are numbered, which are its place and the parts' count
- * unless said otherwise, and what to call it then. Fewer than two parts need no navigator.
+ * unless said otherwise, and what to call it then. `onStep` is called with the part a step is to
+ * before it scrolls there. With `leads`, `onStep` shows that part as the one being read, whether
+ * or not the view can move to it, so steps go from part to part at the foot as anywhere. Fewer
+ * than two parts need no navigator.
  */
-export function partNavigator(noun) {
+export function partNavigator(noun, onStep, leads = false) {
   const Noun = noun[0].toUpperCase() + noun.slice(1);
   let parts = [];
   // The part being read, and the one being stepped to until it is reached.
@@ -530,11 +540,13 @@ export function partNavigator(noun) {
   // the view goes no further, so a step back from there is to the last part that is.
   const above = part => part.getBoundingClientRect().top < parseFloat(getComputedStyle(part).scrollMarginTop) - 1;
   pager = document.body.appendChild(stepper(Noun, [`Previous ${noun}`, `Next ${noun}`], step => {
-    const to = aimed !== undefined || step > 0 ? (aimed ?? on) + step
+    const to = leads || aimed !== undefined || step > 0 ? (aimed ?? on) + step
       : parts.findLastIndex((part, at) => at < on && above(part));
-    if (!parts[to]) return;
+    const target = parts[to];
+    if (!target) return;
     aimed = to;
-    parts[aimed].scrollIntoView({ block: 'start', behavior: motion() });
+    onStep(target);
+    target.scrollIntoView({ block: 'start', behavior: motion() });
   }));
   pager.id = 'pager';
   pager.hidden = true;
@@ -552,7 +564,7 @@ export function partNavigator(noun) {
       const { scrollTop, clientHeight, scrollHeight } = document.scrollingElement;
       const [previous, next] = pager.querySelectorAll('button');
       previous.disabled = on === 0;
-      next.disabled = on === parts.length - 1 || scrollTop + clientHeight >= scrollHeight - 1;
+      next.disabled = on === parts.length - 1 || !leads && scrollTop + clientHeight >= scrollHeight - 1;
       count.textContent = `${number} / ${total}`;
       pager.setAttribute('aria-label', label);
     },
@@ -579,15 +591,17 @@ export function showStale(count, resource) {
 export const status = text => { statusLine.textContent = text; };
 
 /**
- * Gives the navigator the places to step through: for each, the elements drawn there. With
- * `keep`, the place last stepped to stays the one steps go on from, marked in what now stands for
- * it, or the first of the places it now holds.
+ * Gives the navigator the places to step through: for each, the elements drawn there. `onStep`
+ * is called with the first of a place's elements before a step scrolls to it. With `keep`, the
+ * place last stepped to stays the one steps go on from, marked in what now stands for it, or the
+ * first of the places it now holds.
  */
-export function setStops(places, keep = false) {
+export function setStops(places, onStep, keep = false) {
   // Without `keep` the place stepped to is marked no longer: what stood for it may still be drawn.
   const held = stops[stop] ?? [];
   const was = keep ? held[0] : undefined;
   stops = places;
+  reached = onStep;
   stop = was?.isConnected ? places.findIndex(([first]) => was.contains(first)) : -1;
   for (const element of held) element.classList.remove('here');
   for (const element of stops[stop] ?? []) element.classList.add('here');
@@ -671,32 +685,177 @@ export function loadOnRefresh(load) {
 // ---------------------------------------------------------------------------------------------
 // Where the reader is
 
-// The longest label a host takes (MAX_FOCUS_LABEL_LENGTH).
-const LONGEST_LABEL = 120;
+// The longest anchor, label and context a host takes (MAX_FOCUS_ANCHOR_LENGTH and the like).
+const LONGEST_ANCHOR = 256;
+export const LONGEST_LABEL = 120;
+const LONGEST_CONTEXT = 2000;
+// What a context starts with where it takes in what a pending change wrote, which the file does
+// not hold yet: the agent is told what the reader saw, not that it is saved.
+const UNSAVED_NOTE = '(shown with changes not yet approved)\n';
+// How long a selection is left to settle: one being dragged out changes at every move.
+const SELECTION_SETTLE_MS = 200;
 
-/** `label` cut to what a host takes, and at no half of a character. */
-export const fitLabel = label => label.length > LONGEST_LABEL ? `${label.slice(0, LONGEST_LABEL - 1).replace(/[\ud800-\udbff]$/, '')}…` : label;
+// `text` in no more than `most` characters, one cut short saying so, and at no half of a character.
+const cut = (text, most) => text.length > most ? `${text.slice(0, most - 1).replace(/[\ud800-\udbff]$/, '')}…` : text;
+
+/** `label` cut to what a host takes, or to `most` characters. */
+export const fitLabel = (label, most = LONGEST_LABEL) => cut(label, most);
+
+// What is not seen and can change how the text beside it reads: control characters but a tab and
+// a line's end, and the marks that turn the direction text runs in.
+const UNSEEN = /(?![\t\n])[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+
+/** `text` as a host is told it: with nothing in it that is not seen. */
+export const seen = text => text.replace(UNSEEN, '');
+
+/** The start of `text`, as short as a label has room for. */
+export function quote(text) {
+  const line = seen(text).replace(/\s+/g, ' ').trim();
+  return `“${cut(line, 40)}”`;
+}
+
+/** Whether `node` is in, or holds, what `unsaved` matches: what a preview draws of a pending change's own. */
+export const takesIn = (node, unsaved) => !!(node.closest(unsaved) ?? node.querySelector(unsaved));
 
 /**
- * Tells the frame's `host` where the reader is (GadgetHost.reportFocus()), so that the preview
- * can be sent back there. `spot()` gives the place as `{ anchor, label }`, nothing when it is
- * nowhere more particular than the resource, or false when what was last said still stands.
- * Returns what to call when the place may have moved: the host hears only of one that has.
+ * Tells the frame's `host` where the reader is and what is there (GadgetHost.reportFocus()), so
+ * that the preview can be sent back there and the agent told what "this" is. `spot(range)` gives
+ * the place as `{ anchor, label, context, pending }`: with no label where it is nowhere more
+ * particular than the resource, which is said only with text selected, nothing where there is
+ * no place yet, and false where what was last said still stands. It is given the range of the
+ * text selected that is told, if any, which may lie where the view is not.
+ * The text selected is told in place of the spot's own `context`, where all of it is in what
+ * `content`, a selector, matches: the document as drawn. What a preview writes around that (a
+ * title, an outline, a cell's value in a bar) it writes unmarked, so text selected there is none
+ * to tell. What is told is told as not yet approved where either takes in what a pending change
+ * wrote: `pending` says so of the context, and of text selected in what `picked`, a selector,
+ * matches, which is the thing picked; `unsaved`, a selector, matches what the preview draws of
+ * one, which is how a spot tells its own `pending` too (takesIn()). A label is the preview's to
+ * keep free of such text. `read(selection)` gives the text selected, which is by default as the
+ * browser copies it. Returns what to call when the place may have moved: the host hears only of
+ * what has changed.
  */
-export function reportSpot(host, spot) {
+export function reportSpot(host, spot, unsaved, content, picked = '.chosen', read = selection => selection.toString()) {
   // A frame that has said nothing is nowhere in particular, which is what null says.
   let said = 'null';
-  return () => {
+  // The text selected, read as the selection settles and not as the place moves: it can be all
+  // there is on the page.
+  const NONE = { text: '', noted: false };
+  let selected = NONE;
+  const say = () => {
     // Behind an error nothing is drawn to be anywhere in: what was last said stands.
     if (page.hidden) return;
-    const place = spot();
+    // What a selection held is gone with it, as when the page is drawn again under it.
+    if (document.getSelection().isCollapsed) selected = NONE;
+    const place = spot(selected.range);
     if (place === false) return;
-    const { anchor, label } = place ?? {};
-    const focus = anchor === undefined ? null : { anchor, label: fitLabel(label) };
+    const { anchor, label = selected.text && 'Selected text', context = '', pending } = place ?? {};
+    // Without the word joiners a document's paragraphs end in.
+    const text = seen(selected.text || context).replaceAll('\u2060', '');
+    // Text selected in what is picked is no more saved than the pick is, and text selected
+    // anywhere else is as saved as it is itself.
+    const noted = selected.noted || pending && (!selected.text || liesIn(selected.range, picked));
+    const there = cut(text && `${noted ? UNSAVED_NOTE : ''}${text}`, LONGEST_CONTEXT);
+    const focus = anchor === undefined || !label || anchor.length > LONGEST_ANCHOR
+      ? null : { anchor, label: fitLabel(seen(label)), ...there && { context: there } };
     const saying = JSON.stringify(focus);
     if (saying === said) return;
     said = saying;
     // Over RPC the call answers with a stub of nothing, which is held until it is let go.
     host.reportFocus(focus)?.[Symbol.dispose]?.();
   };
+  let settling;
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(settling);
+    settling = setTimeout(() => {
+      const selection = document.getSelection();
+      const range = selection.rangeCount ? selection.getRangeAt(0) : undefined;
+      const text = range && liesIn(range, content) ? read(selection).trim() : '';
+      selected = !text ? NONE : {
+        text, range,
+        noted: [...document.querySelectorAll(unsaved)].some(node => selection.containsNode(node, true) && takesFrom(range, node)),
+      };
+      say();
+    }, SELECTION_SETTLE_MS);
+  });
+  return say;
+}
+
+// Whether `range` lies in something `within` matches: it starts there and takes no text from
+// past it, though it may end past it, as a triple click ends at the start of the next block.
+function liesIn(range, within) {
+  const { startContainer: start } = range;
+  const root = (start.closest ? start : start.parentElement)?.closest(within);
+  if (!root) return false;
+  const rest = range.cloneRange();
+  rest.setStartAfter(root);
+  return !rest.toString().trim();
+}
+
+// Whether `range` takes any text from `node`: one that only ends at its start, as a triple click on
+// what comes before it does, takes none.
+function takesFrom(range, node) {
+  const part = document.createRange();
+  part.selectNodeContents(node);
+  if (range.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(range.startContainer, range.startOffset);
+  if (range.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(range.endContainer, range.endOffset);
+  return part.toString() !== '';
+}
+
+/**
+ * Calls `moved()` as the reader themselves starts to scroll, type or press: at a click too, which
+ * a screen reader makes with no press before it.
+ */
+export function onReaderMove(moved) {
+  for (const type of ['wheel', 'touchmove', 'keydown', 'pointerdown', 'click']) {
+    addEventListener(type, moved, { capture: true, passive: true });
+  }
+}
+
+/**
+ * Whether `node` is wholly above or below what is in view. An <svg> may draw outside its own box,
+ * as a line on a slide does from a point at the slide's corner: it is where what it draws first is.
+ */
+export function outOfView(node) {
+  const { top, bottom } = (node.matches('svg') && node.firstElementChild || node).getBoundingClientRect();
+  return bottom < 0 || top > innerHeight;
+}
+
+/**
+ * Lets the reader pick one thing drawn on the page with a click, which says what "this" is more
+ * finely than the place. `pickable(target)` gives what a click on `target` picks, if anything:
+ * the node drawn of it, or the nodes, where it is drawn in parts. It is framed until another is
+ * picked, a click picks none, or the reader scrolls it from in view to out of view: they have
+ * then moved on. `changed()` is called when the pick changes. Returns `set(parts)`, which picks
+ * as a click does, `parts()`, the nodes of what is picked that are still drawn, `node()`, the
+ * first of them, `keep()`, to call before the preview scrolls the page itself, which moves no
+ * reader on, and `kept()`, whether the reader has yet to move since.
+ */
+export function picking(pickable, changed) {
+  let picked = [];
+  // Whether any of it was in view when last looked at: the reader moves on from what they saw.
+  let inView = false;
+  const shows = () => picked.some(node => !outOfView(node));
+  // Whether the scrolling is the preview's own, which it is until the reader next moves. Not
+  // until it ends: one scroll cut short by the next ends after that one has begun.
+  let kept = false;
+  onReaderMove(() => { kept = false; });
+  const set = nodes => {
+    const next = [nodes].flat().filter(Boolean);
+    if (next.length === picked.length && next.every((node, at) => node === picked[at])) return;
+    for (const node of picked) node.classList.remove('chosen');
+    picked = next;
+    for (const node of picked) node.classList.add('chosen');
+    inView = shows();
+    changed();
+  };
+  // A click on a control is its own, and lets go of nothing: only one on the page itself does.
+  page.addEventListener('click', event => event.target.closest('button') || set(pickable(event.target)));
+  addEventListener('scroll', () => {
+    const was = inView;
+    inView = shows();
+    if (was && !inView && !kept) set();
+  }, { passive: true });
+  const parts = () => picked.filter(node => node.isConnected);
+  return { set, parts, node: () => parts()[0], keep: () => { kept = true; }, kept: () => kept };
 }

@@ -391,6 +391,21 @@ describe.each(RUNS)("Google Slides changes ($name)", run => {
     expect(provider.deck.slides!.map(s => s.objectId)).toEqual(["s2", "s3"]);
   });
 
+  it("leaves out of reads a slide and an element queued changes delete, which they name by ID", async () => {
+    new SlidesProvider(deck()).install();
+    let slides = gatekeeper(run);
+    let removed = await slides.queued("deleteSlide", "s3");
+    let gone = { op: "deleteElement", slideId: "s2", elementId: "b2" };
+    let batch = await slides.queued("updateSlides", [gone]);
+
+    expect((await slides.slides("s2"))[0].elements.map(e => e.id)).toEqual(["t2", "tb2"]);
+    expect((await slides.call("getSlides", ["s3"])).error).toContain('No slide with ID "s3"');
+    expect(((await slides.call("getPendingChanges")).value as PresentationPendingChanges).changes).toEqual([
+      { id: removed.actionId, type: "deleteSlide", slideIds: ["s3"], slideId: "s3" },
+      { id: batch.actionId, type: "updateSlides", slideIds: ["s2"], changes: [gone] },
+    ]);
+  });
+
   it("reports a queued edit a collaborator's change broke, and fails it without writing", async () => {
     let provider = new SlidesProvider(deck()).install();
     let slides = gatekeeper(run);
