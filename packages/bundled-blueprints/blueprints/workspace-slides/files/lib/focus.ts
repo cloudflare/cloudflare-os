@@ -22,6 +22,7 @@ import {
   quote,
   unescapeAnchorId,
 } from "@gadgets/bundled-blueprints/libraries/ui/client";
+import { LOGO_DEFAULT_TEXT } from "./logo.ts";
 import type { Block, Slide } from "./protocol.ts";
 
 /** A spot an anchor names: a slide, and blocks on it (none: the slide itself). */
@@ -106,8 +107,8 @@ export function blockText({ type, props }: Block): string {
       // (With no picture, the stage shows "No image", not its alt.)
       return props.src ? propText(props.alt || "") : "";
     case "logo":
-      // A logo image's alt is only ever a string (logoAlt); its wordmark is written out like text.
-      return props.src ? str(props.alt) : propText(props.text);
+      // A logo image's alt is only ever a string (logoAlt); a wordmark saved without a name shows the default one.
+      return props.src ? str(props.alt) : props.text == null ? LOGO_DEFAULT_TEXT : propText(props.text);
     default:
       return "";
   }

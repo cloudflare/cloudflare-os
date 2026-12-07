@@ -157,6 +157,24 @@ describe("editor protocol", () => {
     expect(stored(map).blocks.map((block) => block.id)).toEqual(["b", "a", "n"]);
   });
 
+  it("puts blocks the sender didn't know about after the block they followed, however it reordered the rest", async () => {
+    const { gadget, stored: map } = inMemoryGadget();
+    await gadget.initializeBlocks(init);
+    const added = ["m0", "m1", "m2", "m3", "m4"].map((id) => ({ id, html: `<p>${id}</p>`, baseVersion: 0 }));
+    await gadget.applyOperation({ senderId: "c2", upserts: added, order: ["m0", "m1", "a", "m2", "m3", "b", "m4"] });
+    // The sender knew `a` and `b` alone, and adds `z` without placing it.
+    await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "a", html: "<p>A</p>", baseVersion: 1 }, { id: "z", html: "<p>z</p>", baseVersion: 0 }], order: ["b", "a"] });
+    expect(stored(map).blocks.map((block) => block.id)).toEqual(["m0", "m1", "b", "m4", "a", "m2", "m3", "z"]);
+  });
+
+  it("keeps tens of thousands of blocks the sender didn't know about in their place", async () => {
+    const { gadget, stored: map } = inMemoryGadget();
+    const ids = ["b0", ...Array.from({ length: 25_000 }, (_, i) => `n${i}`)];
+    await gadget.initializeBlocks({ blocks: ids.map((id) => ({ id, html: `<p>${id}</p>` })), title: "Doc", senderId: "agent" });
+    expect(await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "b0", html: "<p>B</p>", baseVersion: 1 }], order: ["b0"] })).toMatchObject({ status: "applied", order: ids });
+    expect(stored(map).blocks.map((block) => block.id)).toEqual(ids);
+  }, 20_000);
+
   // The editor scrubs a block on display; what is stored is scrubbed too, for the exports.
   it("stores block HTML without unsafe markup, from every writer", async () => {
     const { gadget, stored: map } = inMemoryGadget();
@@ -897,15 +915,23 @@ describe("storage", () => {
     expect((await restarted.gadget.getDocument()).blocks).toEqual(document.map((b) => ({ ...b, version: 1 })));
   });
 
-  it("leaves the order's chunks alone when an edit keeps the order", async () => {
+  // Past 1,000 ids, the order goes in a chunk of its own, so doc:meta stays small.
+  it("keeps a long order out of the meta record, and leaves it alone when an edit keeps it", async () => {
     const { gadget, stored: map, writes } = inMemoryGadget();
-    await gadget.initializeBlocks({ blocks: blocks(Array.from({ length: 15_000 }, (_, i) => `n${i}`)), title: "Doc", senderId: "c1" });
+    const many = blocks(Array.from({ length: 1500 }, (_, i) => `n${i}`));
+    await gadget.initializeBlocks({ blocks: many, title: "Doc", senderId: "c1" });
+    expect(map.get("doc:meta")).toMatchObject({ orderChunks: 1 });
+    expect(map.get("doc:meta")).not.toHaveProperty("order");
+    expect(map.get("doc:order~0")).toEqual(many.map((b) => b.id));
     writes.length = 0;
-    await gadget.updateBlock({ id: "n7000", text: "edited" });
-    expect(writes).toEqual(["put doc:meta", "put b:n7000"]);
-    expect(map.get("doc:meta")).toMatchObject({ orderChunks: 2 });
-    expect(stored(map).blocks).toHaveLength(15_000);
-  }, 20_000);
+    await gadget.updateBlock({ id: "n700", text: "edited" });
+    expect(writes).toEqual(["put doc:meta", "put b:n700"]);
+    expect(stored(map).blocks).toHaveLength(1500);
+
+    await gadget.setDocument({ blocks: many.slice(0, 3), title: "Doc", senderId: "c1" });
+    expect(map.get("doc:meta")).toMatchObject({ order: ["n0", "n1", "n2"] });
+    expect(map.has("doc:order~0")).toBe(false);
+  });
 
   it("keeps the order of a long document in chunks, and back in the meta record once it is short", async () => {
     const { gadget, stored: map } = inMemoryGadget();

@@ -259,14 +259,31 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     // Blocks the sender didn't know about yet (another collaborator or an
     // agent added them a moment ago) keep their place: each goes right after
     // the block it followed on the server, instead of falling to the end.
-    let prevId: string | null = null;
+    // In one pass: those before any block the sender knew lead, the rest follow their anchor.
+    const leading: string[] = [];
+    const after = new Map<string, string[]>();
+    let anchor: string | null = null;
     for (const block of doc.blocks) {
       if (!byId.has(block.id)) continue;
-      if (!seen.has(block.id)) {
-        order.splice(prevId === null ? 0 : order.indexOf(prevId) + 1, 0, block.id);
-        seen.add(block.id);
+      if (seen.has(block.id)) {
+        anchor = block.id;
+        continue;
       }
-      prevId = block.id;
+      seen.add(block.id);
+      if (anchor === null) leading.push(block.id);
+      else {
+        const group = after.get(anchor);
+        if (group) group.push(block.id);
+        else after.set(anchor, [block.id]);
+      }
+    }
+    if (leading.length || after.size) {
+      const known = order.splice(0);
+      for (const id of leading) order.push(id);
+      for (const id of known) {
+        order.push(id);
+        for (const unseen of after.get(id) ?? []) order.push(unseen);
+      }
     }
     for (const id of byId.keys()) {
       if (!seen.has(id)) order.push(id);

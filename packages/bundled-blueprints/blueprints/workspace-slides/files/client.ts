@@ -36,7 +36,7 @@ import { highlightColorFor } from "./lib/highlight.ts";
 import { clampView, isFit, panTo, stepScale, wheelPixels, wheelZoomFactor, zoomAt, type ZoomView } from "./lib/zoom.ts";
 import { parseSvgMarkup, scopeSvgIds, svgArtworkSize } from "./lib/svg.ts";
 import { SLIDE_LAYOUTS, type SlideTemplate } from "./lib/layouts.ts";
-import { LOGO_IMAGE_TYPES, LOGO_POSITIONS, deckLogoBox, isEmptyLogoSlot, logoAlt, logoBlockBox, logoShowsOn, newLogoBlockBox } from "./lib/logo.ts";
+import { LOGO_DEFAULT_TEXT, LOGO_IMAGE_TYPES, LOGO_POSITIONS, deckLogoBox, isEmptyLogoSlot, logoAlt, logoBlockBox, logoShowsOn, newLogoBlockBox } from "./lib/logo.ts";
 import { BULLET_LIST_MAX_ITEMS, type SlideTarget, listItems, parseAnchor, propText, slideFocus } from "./lib/focus.ts";
 import { RpcTarget } from "capnweb";
 import { type FocusReporter, type FocusSpot, type GadgetHost, createFocusReporter } from "@gadgets/bundled-blueprints/libraries/ui/client";
@@ -264,7 +264,6 @@ interface ComponentDef {
 }
 
 var LOGO_FONT_PX = 24;
-var LOGO_DEFAULT_TEXT = "Workspace";
 
 var C = {
   page: "#f5f1eb",
@@ -1365,10 +1364,10 @@ function setSelection(ids: Iterable<string>, { silent = false } = {}): void {
   if (!selection.size) inspectorOpen = false;
   if (!silent) focusReporter.report();
 }
-// Those of `ids` that are blocks on the slide on stage.
+// Those of `ids` that are blocks on the slide on stage and show there (an empty logo slot draws only while editing).
 function onSlide(ids: readonly string[]): string[] {
   const blocks = currentSlide()?.blocks ?? [];
-  return ids.filter((id) => blocks.some((b) => b.id === id));
+  return ids.filter((id) => blocks.some((b) => b.id === id && (editMode || b.type !== "logo" || !isEmptyLogoSlot(b.props))));
 }
 function selectedBlocks(slide: Slide | null = currentSlide()): Block[] {
   return slide ? slide.blocks.filter((b) => selection.has(b.id)) : [];

@@ -72,8 +72,11 @@ describe("block text", () => {
     expect(blockText(block("b", "box", { title: "Risks", body: "Supply" }))).toBe("Risks\nSupply");
     expect(blockText(block("a", "arrow", { label: "then" }))).toBe("then");
     expect(blockText(block("l", "logo", { text: "Acme" }))).toBe("Acme");
+    expect(blockText(block("l", "logo"))).toBe("Workspace");
+    expect(blockText(block("l", "logo", { text: "" }))).toBe("");
     expect(blockText(block("l", "logo", { src: "asset:abc", alt: "Acme logo", text: "Acme" }))).toBe("Acme logo");
     expect(blockText(block("l", "logo", { src: "asset:abc" }))).toBe("");
+    expect(spot([block("l", "logo", { text: "" })])).toEqual({ anchor: "s3#l", label: "Slide 3 › Logo", context: "Logo" });
     expect(blockText(block("p", "tonePill", { text: "New" }))).toBe("New");
     expect(blockText(block("v", "svg", { markup: "<svg><text>hi</text></svg>" }))).toBe("");
   });

@@ -1084,6 +1084,31 @@ describe("focus", () => {
       await broadcast({ s1 });
     });
 
+    // A logo saved without a name shows the default one; emptied, it draws nothing, so a link to it lands on its slide.
+    it("reports an unnamed logo by the name it shows, and a link to an emptied one as its slide", async () => {
+      const logo = { id: "lg", type: "logo", x: 900, y: 500, w: 140, h: 40, props: {} };
+      await broadcast({ s1: { ...s1, blocks: [...s1.blocks, logo] } });
+      expect(await navigate("s1#lg")).toBe(true);
+      expect(onStage("lg").textContent).toBe("Workspace");
+      expect(focused).toEqual({ anchor: "s1#lg", label: "Slide 1 › “Workspace”", context: "Workspace" });
+      // A collaborator empties it: the pick goes, and a link to it lands on the slide.
+      await broadcast({ s1: { ...s1, blocks: [...s1.blocks, { ...logo, props: { text: "" } }] } });
+      expect(document.querySelector(".focus-pick")).toBeNull();
+      expect(focused).toEqual(s1Focus);
+      expect(await navigate("s1#lg")).toBe(true);
+      expect(document.querySelector(".focus-pick")).toBeNull();
+      expect(focused).toEqual(s1Focus);
+      // Editing, the empty slot shows, and a link selects it.
+      key("e");
+      await settle();
+      expect(await navigate("s1#lg")).toBe(true);
+      expect(onStage("lg").style.outline).toContain("solid");
+      expect(focused?.anchor).toBe("s1#lg");
+      key("e");
+      await settle();
+      await broadcast({ s1 });
+    });
+
     it("shows and reports a card's eyebrow of 0, and an image's alt only with its picture", async () => {
       await broadcast({ s1: withProps(s1, "i1", { alt: true }), s2: withProps(s2, "c1", { eyebrow: 0 }) });
       expect(await navigate("s2#c1")).toBe(true);

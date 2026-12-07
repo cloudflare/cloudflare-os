@@ -37,7 +37,10 @@ const V2_SAVES_KEY = "lastSaves";
 export const MAX_LAST_SAVES = 20;
 /** The longest HTML a block record holds itself: 1M characters, at most 3 MB in UTF-8. */
 export const CHUNK_CHARS = 1_000_000;
-// The most ids, and characters of ids, doc:meta or one order chunk holds.
+// The most ids, and characters of ids, doc:meta holds -- a longer order goes in chunks, so an edit
+// that keeps it writes doc:meta small -- and one order chunk holds.
+const INLINE_ORDER_IDS = 1000;
+const INLINE_ORDER_CHARS = 32_000;
 const ORDER_IDS = 10_000;
 const ORDER_CHARS = 1_000_000;
 
@@ -174,11 +177,12 @@ export class DocumentStore {
       const order = next.blocks.map((b) => b.id);
       // Order chunks already stored are written again only for an order that changed.
       const kept = this.#storedV3 && this.#orderChunks > 0 && prev?.blocks.length === order.length && prev.blocks.every((b, i) => b.id === order[i]);
-      const slices = kept ? [] : orderSlices(order);
-      const orderChunks = kept ? this.#orderChunks : slices.length > 1 ? slices.length : 0;
+      const inline = !kept && order.length <= INLINE_ORDER_IDS && order.reduce((n, id) => n + id.length + 3, 0) <= INLINE_ORDER_CHARS;
+      const slices = kept || inline ? [] : orderSlices(order);
+      const orderChunks = kept ? this.#orderChunks : slices.length;
       const meta: StoredMeta = { v: 3, revision, title, lastModified, legacyHash: this.#legacyHash, ...(orderChunks ? { orderChunks } : { order }) };
       const puts: Entry[] = [[META_KEY, meta]];
-      if (slices.length > 1) slices.forEach((ids, n) => puts.push([orderKey(n), ids]));
+      slices.forEach((ids, n) => puts.push([orderKey(n), ids]));
       const deletes: string[] = [];
       for (let n = orderChunks; n < this.#orderChunks; n++) deletes.push(orderKey(n));
       // The last saves to write, by key: `lastSave` -- and, as v3 is first stored, the release
@@ -270,7 +274,7 @@ export class DocumentStore {
   }
 }
 
-// The order in slices of at most ORDER_IDS ids and ORDER_CHARS characters: one for most documents.
+// The order in slices of at most ORDER_IDS ids and ORDER_CHARS characters.
 function orderSlices(order: string[]): string[][] {
   const slices: string[][] = [[]];
   let chars = 0;
