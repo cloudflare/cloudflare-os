@@ -157,6 +157,40 @@ describe("UserDurableObject.subscribeConnectedAccounts({ expiredOnly: true })", 
     });
   });
 
+  it("omits an account disconnected while the initial snapshot is waiting for vendor.describe()", async () => {
+    const { inDo } = freshUser();
+    await inDo(async (user) => {
+      let resolveDescribe!: (desc: VendorDescription) => void;
+      user.vendors.set("google", {
+        describe: () => new Promise<VendorDescription>((resolve) => {
+          resolveDescribe = resolve;
+        }),
+      } as unknown as Fetcher<GatekeeperVendor>);
+      const google = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "google-disconnected-initial" } });
+      user.storage.nextAccountId.put(2);
+      user.storage.connectedAccounts.put({
+        id: 1, account: google, vendorId: "google",
+        description: { displayName: "alice@work.com" }, credentialsExpired: true,
+      });
+
+      const { subscriber, added, removed, readyCount } = makeFakeSubscriber();
+      const pending = user.subscribeConnectedAccounts(subscriber, { expiredOnly: true });
+      await vi.waitFor(() => expect(resolveDescribe).toBeTypeOf("function"));
+      expect(readyCount()).toBe(0);
+      await user.disconnectAccount(1);
+      resolveDescribe({ displayName: "Google", url: "https://google.example" });
+      const subscription = await pending;
+      try {
+        // ready() follows every initial notifyAdd(), so no late add can escape this assertion.
+        expect(readyCount()).toBe(1);
+        expect(added).toEqual([]);
+        expect(removed).toEqual([]);
+      } finally {
+        subscription[Symbol.dispose]();
+      }
+    });
+  });
+
   it("drops a stale expired add when the account recovers while vendor.describe() is still pending", async () => {
     const { inDo } = freshUser();
 
