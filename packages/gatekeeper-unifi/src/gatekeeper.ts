@@ -13,7 +13,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
-import { UNIFI_ACTIONS, ACTION_KINDS_BY_RESOURCE, type UnifiAction } from "./actions";
+import { ACTION_KINDS_BY_RESOURCE, KINDS, UNIFI_ACTIONS, type UnifiAction } from "./actions";
 import { UnifiApi } from "./api";
 import { UnifiError } from "./errors";
 import type { UnifiAccount } from "./account";
@@ -98,7 +98,14 @@ export class UnifiGatekeeper extends DurableObject<UnifiEnv, UnifiGatekeeperProp
   }
 
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    const offered = new Set(ACTION_KINDS_BY_RESOURCE[this.ctx.props.resource.kind]);
+    const { resource } = this.ctx.props;
+    const offered = new Set(ACTION_KINDS_BY_RESOURCE[resource.kind]);
+    // A device binding restarts the gateway as a gateway restart, never auto-approvable, so the rule
+    // for other devices' restarts is offered only while UniFi says this device isn't the gateway.
+    if (resource.kind === "device" &&
+        await this.#api.isGateway(resource.siteId, resource.deviceId).catch(() => null) !== false) {
+      offered.delete(KINDS.restartDevice.tag);
+    }
     return this.#actions.autoApprovableKinds().filter(kind => offered.has(kind.tag));
   }
 

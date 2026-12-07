@@ -71,7 +71,7 @@ export class NetworkSiteSession extends RpcTarget implements UnifiNetworkSite {
   async describe(): Promise<UnifiSiteInfo> {
     const { api } = this.#ctx.shared;
     const [site, info, consoleName] = await Promise.all([
-      api.getSite(this.#siteId), api.networkInfo(), this.#ctx.shared.consoleName(),
+      api.getSite(this.#siteId), api.networkInfo(this.#siteId), this.#ctx.shared.consoleName(),
     ]);
     await this.#ctx.observe("Read a UniFi site", `Read the name of UniFi site ${md(site.name)} on ${md(consoleName)}.`,
       [{ kind: "site", siteId: this.#siteId }, { kind: "app" }]);

@@ -443,6 +443,20 @@ describe("checking collaborators", () => {
     expect(await verify(barnSite, newcomer)).toEqual(ALLOWED);
   });
 
+  it("checks the application's information for a site's binding by that site's gateway", async () => {
+    // The home site's gateway changes after both connected; the barn's doesn't.
+    const { unifi, console } = installFake();
+    const barn = homeConsole().network!.sites[0]!;
+    barn.site = { ...barn.site, id: "88f7af54-0000-4000-8000-000000000002", name: "Barn", internalReference: "barn" };
+    barn.devices[0]!.overview.macAddress = "02:aa:bb:cc:dd:ee";
+    console.network!.sites.push(barn);
+    const { owner, sam, consoleId } = await ownerAndSamDirect(unifi);
+    console.network!.sites[0]!.devices[0]!.overview.macAddress = "00:11:22:33:44:55";
+    const b = binding(owner, { kind: "site", consoleId, siteId: "88f7af54-0000-4000-8000-000000000002" });
+    const app = appSubresource(b.props.resource);
+    expect(await verify(b, sam, [`${app}/site/88f7af54-0000-4000-8000-000000000002`, app])).toEqual(ALLOWED);
+  });
+
   it("refuses a collaborator a site the direct owner's connection never pinned a gateway for", async () => {
     const { unifi, console } = installFake();
     const barn = homeConsole().network!.sites[0]!;

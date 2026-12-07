@@ -202,7 +202,7 @@ export function simulateLight(light: UnifiLightInfo, pending: readonly PendingAc
       result = { ...next, isOn: settledOn(next) ?? false };
     } else if ("mode" in change) {
       // Into motion mode, whether it is on depends on motion, so the reading stands.
-      const next = { ...result, mode: change.mode, activeWhen: change.activeWhen };
+      const next = { ...result, mode: change.mode, activeWhen: change.activeWhen ?? result.activeWhen };
       result = { ...next, isOn: settledOn(next) ?? result.isOn };
     } else {
       result = { ...result, brightness: change.brightness };

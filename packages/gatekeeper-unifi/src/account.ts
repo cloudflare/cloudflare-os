@@ -385,6 +385,9 @@ export class UnifiAccount extends DurableObject<UnifiEnv> {
     }
     const sameSite = (requirement: UnifiRequirement): boolean =>
       !("siteId" in requirement) || sites.get(requirement.siteId.toLowerCase()) !== false;
+    // The application's own information is read for a site the check also covers, if any, so it's
+    // confirmed by the gateway that site's data is, not by an unrelated site's.
+    const about = requirements.find(requirement => "siteId" in requirement && sameSite(requirement));
     const codes = await this.#voucherCodes(consoleId, requirements.filter(sameSite), connection);
     const answers: boolean[] = [];
     // A few at a time: each is a request on this connection's own budget for the console.
@@ -394,8 +397,10 @@ export class UnifiAccount extends DurableObject<UnifiEnv> {
         if (requirement.kind === "site") return await this.#listsSite(consoleId, requirement.siteId, connection);
         if (requirement.kind === "device") return await this.#opensDevice(consoleId, requirement.siteId, requirement.deviceId, connection);
         if (requirement.kind === "voucherCode") return codes.has(`${requirement.siteId}/${requirement.voucherId}`.toLowerCase());
-        const probe = await this.#send(
-          { target: { kind: "app", app: target.app, consoleId }, method: "GET", ...probeFor(requirement, target.app) }, GET_TTL_MS, connection);
+        const probe = await this.#send({
+          target: { kind: "app", app: target.app, consoleId }, method: "GET", ...probeFor(requirement, target.app),
+          ...(requirement.kind === "app" && about && "siteId" in about && { site: about.siteId }),
+        }, GET_TTL_MS, connection);
         if (probe.ok) return probeConfirms(requirement, "json" in probe ? probe.json : probe.bytes, target.app);
         // A refused key (auth) is expired or revoked, which says nothing about access: it throws.
         if (["forbidden", "notFound", "redirect"].includes(probe.failure.kind)) return false;

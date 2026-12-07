@@ -142,6 +142,8 @@ describe("floodlights", () => {
     const on = { ...off, isOn: true, mode: "always" as const, activeWhen: "always" as const };
     expect(simulateLight(on, pending(lightAction({ mode: "off", activeWhen: "always" })))).toMatchObject({ isOn: false });
     expect(simulateLight(on, pending(lightAction({ mode: "motion", activeWhen: "always" })))).toMatchObject({ isOn: true });
+    // A mode change that leaves out the time of day keeps the light's.
+    expect(simulateLight({ ...off, activeWhen: "dark" }, pending(lightAction({ mode: "always" })))).toMatchObject({ activeWhen: "dark", isOn: false });
     // Motion only after dark does nothing in daylight, whatever moved last.
     expect(simulateLight(on, pending(lightAction({ mode: "motion", activeWhen: "dark" })))).toMatchObject({ isOn: false });
     expect(simulateLight({ ...on, isDark: true }, pending(lightAction({ mode: "motion", activeWhen: "dark" })))).toMatchObject({ isOn: true });

@@ -454,9 +454,24 @@ describe("a floodlight", () => {
     // An unstated time of day keeps the one it has.
     expect(await light.call("describe")).toMatchObject({ mode: "always", activeWhen: "dark", brightness: 5 });
     for (const { actionId } of (await light.queue()).submitted) await light.apply(actionId);
+    // And is left out of the change, so it stays whatever it is when the change applies.
     expect(console.writes().map(w => w.body)).toEqual([
-      { lightModeSettings: { mode: "always", enableAt: "dark" } }, { lightDeviceSettings: { ledLevel: 5 } },
+      { lightModeSettings: { mode: "always" } }, { lightDeviceSettings: { ledLevel: 5 } },
     ]);
+  });
+
+  it("leaves the time of day alone on a mode-only change, even if a pending change to it is declined", async () => {
+    const { console } = installFake();
+    const light = binding(await connectCloud(), RESOURCES.light);
+    await light.call("setMode", "always", "always");
+    const [allDay] = (await light.queue()).submitted;
+    await light.call("setMode", "motion");
+    expect(await light.call("describe")).toMatchObject({ mode: "motion", activeWhen: "always" });
+    const [, motion] = (await light.queue()).submitted;
+    expect(JSON.stringify(motion!.description)).toContain("Unchanged");
+    await light.reject(allDay!.actionId);
+    await light.apply(motion!.actionId);
+    expect(console.writes().map(w => w.body)).toEqual([{ lightModeSettings: { mode: "motion" } }]);
   });
 
   it("offers to auto-approve only floodlight changes", async () => {

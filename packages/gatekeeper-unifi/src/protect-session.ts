@@ -247,8 +247,10 @@ export class LightSession extends RpcTarget implements UnifiLight {
   async setMode(mode: UnifiLightMode, activeWhen?: "always" | "dark"): Promise<void> {
     if (mode !== "always" && mode !== "motion" && mode !== "off") throw badRequest('`mode` is "always", "motion", or "off".');
     const light = await this.#light();
+    // Left out, the time of day stays whatever it is when the change applies, not what it reads now:
+    // a pending change to it may yet be declined.
     await this.#ctx.submit("lightSettings", {
-      lightId: light.id, lightName: light.name, change: { mode, activeWhen: activeWhen ?? light.activeWhen },
+      lightId: light.id, lightName: light.name, change: { mode, ...(activeWhen !== undefined && { activeWhen }) },
     });
   }
 

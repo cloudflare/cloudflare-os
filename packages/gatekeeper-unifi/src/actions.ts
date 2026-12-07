@@ -91,7 +91,8 @@ export type UnifiActionPayloads = {
   };
   lightSettings: {
     lightId: string; lightName: string;
-    change: { forcedOn: boolean } | { mode: UnifiLightMode; activeWhen: "always" | "dark" } | { brightness: number };
+    /** A mode change without `activeWhen` leaves the time of day the light's mode applies as it is. */
+    change: { forcedOn: boolean } | { mode: UnifiLightMode; activeWhen?: "always" | "dark" } | { brightness: number };
   };
 };
 
@@ -101,7 +102,8 @@ export type DoorbellChange = { doorbellMessage: UnifiDoorbellMessage; until: num
 /** A stored action. */
 export type UnifiAction = TaggedAction<UnifiActionPayloads>;
 
-const KINDS = {
+/** Each action's kind: what a user enables auto-approval for, one kind at a time. */
+export const KINDS = {
   restartDevice: { tag: "unifi.restartDevice", label: "Restarting UniFi access points and switches" },
   restartGateway: { tag: "unifi.restartGateway", label: "Restarting the UniFi gateway" },
   powerCyclePort: { tag: "unifi.powerCyclePort", label: "Power-cycling UniFi PoE ports" },
@@ -241,7 +243,10 @@ export function cameraPatch(change: UnifiActionPayloads["cameraSettings"]["chang
 /** Protect's floodlight settings change for a floodlight action. */
 export function lightPatch(change: UnifiActionPayloads["lightSettings"]["change"]): LightPatch {
   if ("forcedOn" in change) return { isLightForceEnabled: change.forcedOn };
-  if ("mode" in change) return { lightModeSettings: { mode: change.mode, enableAt: change.activeWhen === "dark" ? "dark" : "fulltime" } };
+  if ("mode" in change) {
+    const enableAt = change.activeWhen && (change.activeWhen === "dark" ? "dark" : "fulltime");
+    return { lightModeSettings: { mode: change.mode, ...(enableAt && { enableAt }) } };
+  }
   return { lightDeviceSettings: { ledLevel: change.brightness } };
 }
 
@@ -449,7 +454,8 @@ export const UNIFI_ACTIONS = defineActions<UnifiActionHost, UnifiActionPayloads>
           "Changes when this floodlight turns on by itself.",
           b => b.inline("Floodlight", p.lightName).inline("Floodlight ID", p.lightId)
             .inline("Turns on", change.mode === "always" ? "Always" : change.mode === "motion" ? "On motion" : "Never")
-            .inline("When", change.activeWhen === "dark" ? "Only after dark" : "Any time of day"));
+            .inline("When", change.activeWhen === undefined ? "Unchanged"
+              : change.activeWhen === "dark" ? "Only after dark" : "Any time of day"));
       }
       return present(`Set floodlight ${quoted(p.lightName)} brightness to ${change.brightness}`,
         "Changes this floodlight's brightness.",

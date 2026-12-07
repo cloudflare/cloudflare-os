@@ -81,9 +81,12 @@ export class UnifiApi {
   // -------------------------------------------------------------------------
   // Network
 
-  /** `GET /v1/info`. */
-  async networkInfo(): Promise<{ applicationVersion: string }> {
-    return parseNetworkInfo(await this.#json("network", "GET", "/v1/info"));
+  /**
+   * `GET /v1/info`.
+   * @param about The site it's read for, if one (see `UnifiRequest.site`).
+   */
+  async networkInfo(about?: string): Promise<{ applicationVersion: string }> {
+    return parseNetworkInfo(await this.#json("network", "GET", "/v1/info", undefined, undefined, about));
   }
 
   /**

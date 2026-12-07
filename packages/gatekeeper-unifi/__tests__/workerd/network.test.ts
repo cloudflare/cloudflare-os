@@ -15,6 +15,12 @@ const NEW_CLOUD_KEY = "replacement-cloud-key-0123456789ab";
 import { HOME, homeConsole, rawClient, rawVoucher } from "../fake-unifi.js";
 import type { Step } from "../worker.js";
 
+/** The kinds an access point's binding offers to auto-approve. */
+async function tags(accountId: string): Promise<string[]> {
+  const ap = binding(accountId, RESOURCES.device(HOME.apId));
+  return ((await hooks().autoApprovable(ap.name, ap.props)) as { ok: { tag: string }[] }).ok.map(k => k.tag);
+}
+
 /** A second site, the barn, whose gateway has `mac`. */
 function barnSite(mac: string) {
   const barn = homeConsole().network!.sites[0]!;
@@ -170,6 +176,15 @@ describe("a device", () => {
     expect(console.writes()).toHaveLength(1);
   });
 
+  it("offers the rule for device restarts only for a device UniFi says isn't the gateway", async () => {
+    const { console } = installFake();
+    expect((await tags(await connectCloud())).toSorted()).toEqual(["unifi.powerCyclePort", "unifi.restartDevice"]);
+    // Unclassified, its restart is refused, and nothing says the rule would apply. A connection of
+    // its own reads the device list afresh.
+    delete console.network!.sites[0]!.devices.find(d => d.overview.id === HOME.apId)!.overview.features;
+    expect(await tags(await connectCloud())).toEqual(["unifi.powerCyclePort"]);
+  });
+
   it("asks UniFi afresh when a device restart applies, and won't restart one that is now the gateway", async () => {
     // Submitted as a device restart, then UniFi calls the access point the gateway, within the
     // few seconds its device list stays cached.
@@ -230,8 +245,9 @@ describe("a device", () => {
     // A kind of its own, so it can't share the auto-approval a user granted for restarting devices.
     expect(description.actionKind?.tag).toBe("unifi.restartGateway");
     expect(description.autoApprovable).toBe(false);
+    // Nor offers the rule for other devices' restarts, which its restart couldn't use.
     const kinds = (await hooks().autoApprovable(gateway.name, gateway.props)) as { ok: { tag: string }[] };
-    expect(kinds.ok.map(k => k.tag).toSorted()).toEqual(["unifi.powerCyclePort", "unifi.restartDevice"]);
+    expect(kinds.ok.map(k => k.tag)).toEqual(["unifi.powerCyclePort"]);
   });
 
   it("doesn't send a restart that was waiting its turn when the connection was removed", async () => {
@@ -261,6 +277,22 @@ describe("a device", () => {
     replaced.network!.sites.push(barnSite("00:11:22:33:44:55"));
     unifi.addDirectConsole(CONSOLE_URL, replaced, LOCAL_KEY);
     expect(await barn.failure("describe")).toMatch(/isn't the one this connection was made to/);
+  });
+
+  it("describes a site by its own gateway alone, though another site's has changed", async () => {
+    // The version comes from the whole application, but is read for the bound site.
+    const { unifi, console } = installFake();
+    console.network!.sites.push(barnSite("02:aa:bb:cc:dd:ee"));
+    const accountId = await connectDirect();
+    const { consoleId } = await account(accountId).identity() as { consoleId: string };
+    const replaced = homeConsole();
+    replaced.network!.sites[0]!.devices[0]!.overview.macAddress = "00:11:22:33:44:55";
+    replaced.network!.sites.push(barnSite("02:aa:bb:cc:dd:ee"));
+    unifi.addDirectConsole(CONSOLE_URL, replaced, LOCAL_KEY);
+    const barn = binding(accountId, { kind: "site", consoleId, siteId: "88f7af54-0000-4000-8000-000000000002" });
+    expect(await barn.call("describe")).toMatchObject({ siteId: "88f7af54-0000-4000-8000-000000000002", name: "Barn" });
+    expect(await binding(accountId, { kind: "site", consoleId, siteId: HOME.siteId }).failure("describe"))
+      .toMatch(/isn't the one this connection was made to/);
   });
 
   it("confirms a request to the whole application by the next pinned site when one can't be read", async () => {
