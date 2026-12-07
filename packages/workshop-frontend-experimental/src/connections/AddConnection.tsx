@@ -7,6 +7,7 @@ import { ChatModelDialog } from '@/blocks/ChatModelDialog'
 import { useBindableModels } from '@/gadgets/useBindableModels'
 import { Dialog } from '@gadgets/ui'
 import { useApi } from '@/rpc/ApiContext'
+import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { AGENT_CHOICE, AGENT_KEY, AGENT_SERVICE, MODEL_CHOICE, MODEL_KEY, MODEL_SERVICE, serviceChoices, type AddableConnection, type AddableService } from './connectionChoices'
 import { resourceOfUrl } from './connectionList'
 import { ConnectResource, MakeAgent } from './SetUpConnection'
@@ -60,6 +61,7 @@ const onlyKind = (service: AddableService | undefined) => (service?.kinds.length
  */
 export const AddConnection = memo(function AddConnection({ workspaceId, open, onOpenChange, to, start, onAdded }: AddConnectionProps) {
   const { api } = useApi()
+  const connection = useConnectionNotice()
   const { state } = useConnections()
   // What is being set up, whose form is the page shown, until Back. It stays after closing, so
   // that the page shown is the one that closes; each opening starts at choosing, or at the one
@@ -111,6 +113,7 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
           initialModel={models?.initial}
           onBack={() => setChosen(undefined)}
           onAdd={async (modelId) => {
+            if (connection?.blocked()) return false
             // Disposed by hand: `using` is not lowered for every browser this runs in.
             const overseer = api.openWorkspace(workspaceId)
             const gatekeeper = overseer.newAiModelGatekeeper(modelId)

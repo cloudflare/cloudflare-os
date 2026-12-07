@@ -42,7 +42,8 @@ const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => res
 export const SetUpConnectionPreview = () => {
   const [open, setOpen] = useState<Case>()
   const [agentOpen, setAgentOpen] = useState(false)
-  const [modelOpen, setModelOpen] = useState(false)
+  // Which model the agent asked for: one of a kind the user has, or a decision model, of which the deployment offers none.
+  const [modelAsked, setModelAsked] = useState<'language' | 'decision'>()
   const [ready, setReady] = useState(false)
   const [selected, setSelected] = useState(1)
   const [said, setSaid] = useState('Choose one to open it.')
@@ -56,7 +57,8 @@ export const SetUpConnectionPreview = () => {
       <Button onClick={() => { setReady(false); setOpen('ready') }}>Choose which</Button>
       <Button onClick={() => setOpen('create')}>Create a document</Button>
       <Button onClick={() => setAgentOpen(true)}>Set up an agent</Button>
-      <Button onClick={() => setModelOpen(true)}>Add a model</Button>
+      <Button onClick={() => setModelAsked('language')}>Add a model</Button>
+      <Button onClick={() => setModelAsked('decision')}>Add a decision model, with none</Button>
       <p role="status" className="w-full text-sm text-kumo-subtle">{said}</p>
       <SetUpConnectionDialog
         open={open !== undefined}
@@ -83,10 +85,13 @@ export const SetUpConnectionPreview = () => {
         onSetUp={(setup) => later(undefined).then(() => setSaid(`Set up ${setup.name}, thinking with ${setup.modelId}.`))}
       />
       <ChatModelDialog
-        open={modelOpen}
-        onOpenChange={setModelOpen}
-        reason="I need a language model so the notes gadget can summarize each note as it is saved."
+        open={modelAsked !== undefined}
+        onOpenChange={(next) => { if (!next) setModelAsked(undefined) }}
+        reason={modelAsked === 'decision'
+          ? 'I need a decision model so the inbox gadget can tell which messages are urgent.'
+          : 'I need a language model so the notes gadget can summarize each note as it is saved.'}
         models={MODELS.map((model) => ({ ...model, kind: 'language' as const }))}
+        only={modelAsked ?? 'language'}
         initialModel="sonnet"
         onAdd={(modelId) => later(undefined).then(() => setSaid(`Added ${modelId}, and handed it to the agent.`))}
       />

@@ -137,16 +137,18 @@ const SetUpAgent = ({ workspaceId, request, open, onOpenChange }: SetUpConnectio
 // Only the kind asked for: the gadget's code calls that kind's binding, which the other does not offer.
 const SetUpModel = ({ workspaceId, request, open, onOpenChange }: SetUpConnectionProps) => {
   const { api } = useApi()
+  const connection = useConnectionNotice()
   const models = useBindableModels()
-  const kind = request.modelKind ?? 'language'
   return (
     <ChatModelDialog
       open={open}
       onOpenChange={onOpenChange}
       reason={request.reason}
-      models={models?.models.filter((model) => model.kind === kind)}
+      models={models?.models}
+      only={request.modelKind ?? 'language'}
       initialModel={models?.initial}
       onAdd={async (modelId) => {
+        if (connection?.blocked()) return false
         // Disposed by hand: `using` is not lowered for every browser this runs in.
         const overseer = api.openWorkspace(workspaceId)
         const model = overseer.newAiModelGatekeeper(modelId)

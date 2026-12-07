@@ -10,17 +10,27 @@ export type ChatModelDialogProps = {
   reason?: string
   /** The models it can be; none given, they are still being read. */
   models?: readonly ModelChoice[]
+  /**
+   * The one kind it may be, as the agent asked for: only those models are offered. A user adds
+   * their own language models in settings, but a decision model only the deployment can offer.
+   */
+  only?: ModelChoice['kind']
   /** The model it starts on, the user's default. */
   initialModel?: string
   /** Goes back to choosing what to connect. */
   onBack?: () => void
-  /** Adds it, holding the dialog while it does, and leaving it open under why if it cannot. */
-  onAdd: (modelId: string) => Promise<void>
+  /**
+   * Adds it, holding the dialog while it does, and leaving it open under why if it cannot.
+   * Resolving `false` says it was not tried, as over a lost connection, which leaves the dialog as
+   * it was.
+   */
+  onAdd: (modelId: string) => Promise<boolean | void>
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const ChatModelContent = ({ reason, models, initialModel, onBack, onAdd, onDone }: Omit<ChatModelDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
+const ChatModelContent = ({ reason, models: all, only, initialModel, onBack, onAdd, onDone }: Omit<ChatModelDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
+  const models = only ? all?.filter(({ kind }) => kind === only) : all
   const [chosen, setChosen] = useState<string>()
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState<string>()
@@ -31,8 +41,7 @@ const ChatModelContent = ({ reason, models, initialModel, onBack, onAdd, onDone 
     setProblem(undefined)
     setPending(true)
     try {
-      await onAdd(modelId)
-      onDone()
+      if (await onAdd(modelId) !== false) onDone()
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
@@ -59,7 +68,7 @@ const ChatModelContent = ({ reason, models, initialModel, onBack, onAdd, onDone 
           {models === undefined
             ? <span role="status" className="appears-late text-sm text-kumo-subtle">Reading your models…</span>
             : models.length === 0
-              ? <span className="text-sm text-kumo-subtle">No models yet. Add one in your settings.</span>
+              ? <span className="text-sm text-kumo-subtle">{only === 'decision' ? 'This deployment has no decision models.' : 'No models yet. Add one in your settings.'}</span>
               : (
                   <Select
                     aria-label="Model"

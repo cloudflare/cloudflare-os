@@ -252,9 +252,12 @@ export default function GatekeeperModal({
   const [availableModels, setAvailableModels] = useState<AiChatAuthorInfo[]>([])
   const [decisionModels, setDecisionModels] = useState<AiChatAuthorInfo[]>([])
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>()
+  const [modelsLoaded, setModelsLoaded] = useState(false)
   // An agent's request for an AI model names the kind its gadget's code calls, whose binding the
-  // other kind does not offer, so only that kind is offered. Until the user picks, the first is.
-  const requestedModelKind = initialVendorId === AI_MODEL_CONNECTION_ID ? initialResourceTypeId : undefined
+  // other kind does not offer, so only that kind is offered; as the kernel reads it, a request
+  // naming no kind asks for a language model. Until the user picks, the first is.
+  const requestedModelKind = initialVendorId !== AI_MODEL_CONNECTION_ID ? undefined
+    : initialResourceTypeId === 'decision' ? 'decision' : 'language'
   const offeredChatModels = requestedModelKind === 'decision' ? [] : availableModels
   const offeredDecisionModels = requestedModelKind === 'language' ? [] : decisionModels
   const modelId = [...offeredChatModels, ...offeredDecisionModels].some(model => model.id === selectedModelId)
@@ -434,6 +437,7 @@ export default function GatekeeperModal({
     setConfiguratorError(null)
     setConfiguratorSelectionReady(null)
     setSelectedModelId(undefined)
+    setModelsLoaded(false)
     setSpawnerDisplayName('')
     setSpawnerModelPick(null)
     setSpawnerEnv(
@@ -444,6 +448,7 @@ export default function GatekeeperModal({
       if (cancelled) return
       setAvailableModels(models)
       setDecisionModels(decisions)
+      setModelsLoaded(true)
     }).catch(err => {
       if (cancelled) return
       console.error('Failed to load models:', err)
@@ -945,6 +950,9 @@ export default function GatekeeperModal({
                     chatModels={offeredChatModels}
                     decisionModels={offeredDecisionModels}
                     selectedModelId={modelId}
+                    // A user adds their own language models, but only the deployment offers decision models.
+                    emptyNote={modelsLoaded && requestedModelKind === 'decision' && decisionModels.length === 0
+                      ? 'This deployment has no decision models.' : undefined}
                     onSelectedModelIdChange={setSelectedModelId}
                     selectContainer={selectPortalContainer}
                   />

@@ -16,6 +16,8 @@ const testState = vi.hoisted(() => ({
   userId: undefined as string | undefined,
   /** The chat models offered, in place of the one the tests otherwise share. */
   chatModels: null as AiChatAuthorInfo[] | null,
+  /** The decision models offered, likewise. */
+  decisionModels: null as AiChatAuthorInfo[] | null,
   authenticatedApi: null as RpcStub<AuthenticatedApi> | null,
   readinessEvents: [] as (boolean | null)[],
   ready: null as boolean | null,
@@ -151,7 +153,8 @@ function authenticatedApi({ resource = RESOURCE, otherResources = [], accountIds
     ui: { [Symbol.dispose]() {} },
   }))
   return {
-    listModels: async (kind?: ModelKind) => kind === 'decision' ? [DECISION_MODEL] : testState.chatModels ?? [CHAT_MODEL],
+    listModels: async (kind?: ModelKind) => kind === 'decision'
+      ? testState.decisionModels ?? [DECISION_MODEL] : testState.chatModels ?? [CHAT_MODEL],
     listGatekeeperVendors: async () => [{
       id: 'catalog',
       description: VENDOR,
@@ -180,6 +183,7 @@ afterEach(() => {
   testState.authenticatedApi = null
   testState.userId = undefined
   testState.chatModels = null
+  testState.decisionModels = null
   localStorage.clear()
   testState.readinessEvents = []
   testState.ready = null
@@ -544,10 +548,11 @@ describe('GatekeeperModal agent spawner request', () => {
 
 describe('GatekeeperModal AI model request', () => {
   // The two kinds' bindings have different APIs: the gadget's code calls only the kind asked for.
+  // A request naming no kind asks for a language model, as the kernel reads it.
   it.each([
     { kind: 'language', offered: ['Chat model'], starts: 'Chat model' },
     { kind: 'decision', offered: ['Decision model'], starts: 'Decision model' },
-    { kind: undefined, offered: ['Chat model', 'Decision model'], starts: 'Chat model' },
+    { kind: undefined, offered: ['Chat model'], starts: 'Chat model' },
   ])('offers $offered for a request of kind $kind, starting on the first', async ({ kind, offered, starts }) => {
     await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: kind })
     const picker = () => document.body.querySelector<HTMLButtonElement>('[aria-label="Select an AI model"]')
@@ -557,6 +562,13 @@ describe('GatekeeperModal AI model request', () => {
 
     expect(Array.from(document.body.querySelectorAll('[role="option"]'), option => option.textContent))
       .toEqual(offered)
+  })
+  it('says so where the deployment has no decision models to offer', async () => {
+    testState.decisionModels = []
+    await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: 'decision' })
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('This deployment has no decision models.'))
+    expect(document.body.querySelector('[aria-label="Select an AI model"]')).toBeNull()
   })
 })
 
