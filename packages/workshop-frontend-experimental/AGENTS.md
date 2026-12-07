@@ -1390,7 +1390,8 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
   API's own `validateBindingName()`), and stays in the field under why until it is put right or
   Escape puts it back. One waiting in a chat is that chat's, and is not renamed here. Nothing is
   added here, neither a service nor an AI model: the agent asks for what it needs in a chat, and a
-  model is added to a chat (`ChatModelDialog`, from Add a connection) for the agent to give to a
+  model is added to a chat (`ChatModelDialog`, from Add a connection, or from the card of an agent
+  that asked for a model of a kind, which offers only that kind) for the agent to give to a
   gadget, as an agent is (`MakeAgent`, named and given a model, with access to nothing). A model's row is titled by its model's name and changes model in place (`changeModel`,
   `ModelBindingDialog`): a connection to the new model, then the binding pointed at it in one step
   (`GadgetClient.rebind`), which keeps its blueprint annotation and is refused if the binding

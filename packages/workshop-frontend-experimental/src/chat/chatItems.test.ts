@@ -412,6 +412,14 @@ describe('toChatFeed', () => {
       expect(result.pinned).toMatchObject([{ kind: 'connection', state: 'pending' }])
     })
 
+    // Its gadget's code calls one kind's binding, so setting it up offers only that kind.
+    it('says which kind of model the agent asked for, and nothing of a model for a service', () => {
+      const model = (resourceTypeId: string) =>
+        connectionRequest({ vendorId: 'ai-model', vendorName: 'AI model', reason: 'Summarize notes.', resourceTypeId })
+      const result = feed(model('language'), model('decision'), request('pending'))
+      expect(only(result, 'connection').map(({ modelKind }) => modelKind)).toEqual(['language', 'decision', undefined])
+    })
+
     it('keeps page fetches waiting under the answer, the last of several offering to approve the others with it', () => {
       const result = feed(
         user('compare the prices'),

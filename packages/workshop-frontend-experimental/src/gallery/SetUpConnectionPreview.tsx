@@ -3,6 +3,7 @@ import { AddConnectionDialog, type ConnectionChoice } from '@/blocks/AddConnecti
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
 import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import { composerOffers } from '@/chat/composerOffers'
+import { ChatModelDialog } from '@/blocks/ChatModelDialog'
 import { SetUpAgentDialog } from '@/blocks/SetUpAgentDialog'
 import { SetUpConnectionDialog, type SetUpConnectionAccount } from '@/blocks/SetUpConnectionDialog'
 import { Button, Dialog } from '@gadgets/ui'
@@ -41,19 +42,21 @@ const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => res
 export const SetUpConnectionPreview = () => {
   const [open, setOpen] = useState<Case>()
   const [agentOpen, setAgentOpen] = useState(false)
+  const [modelOpen, setModelOpen] = useState(false)
   const [ready, setReady] = useState(false)
   const [selected, setSelected] = useState(1)
   const [said, setSaid] = useState('Choose one to open it.')
   const shown = open ?? 'ready'
 
   return (
-    <Section title="SetUpConnectionDialog, SetUpAgentDialog (what an agent asked to be connected to, set up from its card’s Set up: with no account yet, the way on to the service to connect one; with an account whose sign-in ran out, Sign in again; with one that has not given access to this kind of resource, Give access; and once it can, the service’s own form for which one, in a frame, filled in with what the agent knew, Connect waiting for a choice. Each step that opens a window of the service’s waits for it, saying so, and can open it again. Titled and labelled so, it creates what the agent asked for instead. An agent the chat asked for is named and given a model)">
+    <Section title="SetUpConnectionDialog, SetUpAgentDialog (what an agent asked to be connected to, set up from its card’s Set up: with no account yet, the way on to the service to connect one; with an account whose sign-in ran out, Sign in again; with one that has not given access to this kind of resource, Give access; and once it can, the service’s own form for which one, in a frame, filled in with what the agent knew, Connect waiting for a choice. Each step that opens a window of the service’s waits for it, saying so, and can open it again. Titled and labelled so, it creates what the agent asked for instead. An agent the chat asked for is named and given a model, and a model it asked for is one of the user's of the kind its gadget calls)">
       <Button onClick={() => setOpen('none')}>No account yet</Button>
       <Button onClick={() => setOpen('expired')}>Sign-in expired</Button>
       <Button onClick={() => setOpen('grant')}>Needs access</Button>
       <Button onClick={() => { setReady(false); setOpen('ready') }}>Choose which</Button>
       <Button onClick={() => setOpen('create')}>Create a document</Button>
       <Button onClick={() => setAgentOpen(true)}>Set up an agent</Button>
+      <Button onClick={() => setModelOpen(true)}>Add a model</Button>
       <p role="status" className="w-full text-sm text-kumo-subtle">{said}</p>
       <SetUpConnectionDialog
         open={open !== undefined}
@@ -78,6 +81,14 @@ export const SetUpConnectionPreview = () => {
         models={MODELS}
         initialModel="sonnet"
         onSetUp={(setup) => later(undefined).then(() => setSaid(`Set up ${setup.name}, thinking with ${setup.modelId}.`))}
+      />
+      <ChatModelDialog
+        open={modelOpen}
+        onOpenChange={setModelOpen}
+        reason="I need a language model so the notes gadget can summarize each note as it is saved."
+        models={MODELS.map((model) => ({ ...model, kind: 'language' as const }))}
+        initialModel="sonnet"
+        onAdd={(modelId) => later(undefined).then(() => setSaid(`Added ${modelId}, and handed it to the agent.`))}
       />
     </Section>
   )

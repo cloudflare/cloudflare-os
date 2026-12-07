@@ -6,6 +6,8 @@ import type { ModelChoice } from './ModelBindingDialog'
 export type ChatModelDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Why the chat's agent asked for one, in its own words. Left out where the user chose to add one. */
+  reason?: string
   /** The models it can be; none given, they are still being read. */
   models?: readonly ModelChoice[]
   /** The model it starts on, the user's default. */
@@ -18,7 +20,7 @@ export type ChatModelDialogProps = {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const ChatModelContent = ({ models, initialModel, onBack, onAdd, onDone }: Omit<ChatModelDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
+const ChatModelContent = ({ reason, models, initialModel, onBack, onAdd, onDone }: Omit<ChatModelDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
   const [chosen, setChosen] = useState<string>()
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState<string>()
@@ -51,6 +53,7 @@ const ChatModelContent = ({ models, initialModel, onBack, onAdd, onDone }: Omit<
         <Dialog.Close render={(props) => <Button {...props} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" disabled={pending} className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />
       </header>
       <div className="flex min-h-0 grow flex-col gap-5 overflow-y-auto px-6">
+        {reason && <blockquote className="rounded-(--surface-radius) bg-kumo-tint px-4 py-3 text-base/5 text-kumo-default">{reason}</blockquote>}
         <div className="flex items-center justify-between gap-4 max-sm:flex-col max-sm:items-stretch max-sm:gap-2">
           <span className="text-base/5 text-kumo-default">Model</span>
           {models === undefined
@@ -68,7 +71,8 @@ const ChatModelContent = ({ models, initialModel, onBack, onAdd, onDone }: Omit<
                   />
                 )}
         </div>
-        <p className="text-sm/5 text-kumo-subtle">Say in your message what the gadget should do with it, such as “summarize each note with this”.</p>
+        {/* The agent that asked knows already. */}
+        {!reason && <p className="text-sm/5 text-kumo-subtle">Say in your message what the gadget should do with it, such as “summarize each note with this”.</p>}
       </div>
       <footer className="flex flex-col gap-3 p-6">
         {problem && <Banner title={problem} />}
