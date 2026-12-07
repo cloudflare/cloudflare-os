@@ -32,6 +32,8 @@ type TestHooks = {
   failNextObservation(queueId: string, title: string): void;
   chatStorageKeys(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string): Promise<string[]>;
   chatAgeAttachments(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void>;
+  pauseActionSubmission(queueId: string): void;
+  waitForPausedActionSubmission(queueId: string): Promise<void>;
   readQueue(queueId: string): Promise<{
     submissions: Array<{actionId: number; description: unknown}>;
     observations: unknown[];
@@ -507,6 +509,10 @@ function chatHarness(
       runHook(hook, instance => instance.chatStorageKeys(facetName, id, props, prefix))),
     ageAttachments: (ms: number): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.chatAgeAttachments(facetName, id, props, ms))),
+    pauseNextSubmission: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.pauseActionSubmission(queueId))),
+    submissionPaused: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.waitForPausedActionSubmission(queueId))),
   };
 }
 
@@ -2450,6 +2456,29 @@ describe("Google Chat attachments", () => {
     using _another = (await space.post("Another", {attachments: [png("another.png")]})).message;
     await chat.applyAction(99);
     expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["impact.png"]);
+  });
+
+  it("lets go of the files of a send whose submission was cut off", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    {
+      using space = await chat.session();
+      await chat.pauseNextSubmission();
+      const posting = Promise.resolve(space.post("Lost", {attachments: [png("lost.png")]})).catch(() => {});
+      await chat.submissionPaused();
+      // The gatekeeper stops before the approval queue answers, so nothing can apply or reject it.
+      await chat.restart();
+      await posting;
+    }
+    const allocations = async () => (await chat.storageKeys("chat:attachmentAllocation:"))
+      .filter(key => !key.endsWith("totalBytes"));
+    expect(await allocations()).toHaveLength(1);
+    await chat.ageAttachments(2 * 60 * 60 * 1000);
+    using space = await chat.session();
+    using _kept = (await space.post("Kept", {attachments: [png("kept.png")]})).message;
+    expect(await allocations()).toHaveLength(1);
+    await chat.applyAction(2);
+    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["kept.png"]);
   });
 
   it("lets go of a send's files when the approval queue refuses it", async () => {

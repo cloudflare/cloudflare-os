@@ -203,17 +203,22 @@ class ChatStore {
    */
   async captureAttachments(inputs: readonly ChatAttachmentInput[]): Promise<ChatQueuedAttachment[]> {
     if (inputs.length === 0) return [];
-    // A page at a time, keeping only file handles: the queue can hold many large text sends.
+    // A page at a time, keeping only file handles: the queue can hold many large text sends. A send
+    // the approval queue never took (its submission was cut off) can never be applied or rejected,
+    // so once that is clear its files go too.
     const referenced = new Set<string>();
+    const stale = Date.now() - ATTACHMENT_GRACE_MS;
     let startAfter: string | undefined;
     for (let read = ACTION_SCAN_PAGE; read === ACTION_SCAN_PAGE;) {
       read = 0;
       for (const [key, action] of this.#kv.list<ChatAction>({
         prefix: "chat:action:", limit: ACTION_SCAN_PAGE, ...(startAfter !== undefined ? { startAfter } : {}),
       })) {
-        for (const file of attachmentFiles(action)) referenced.add(file.handle);
         startAfter = key;
         read++;
+        const unsubmitted = this.#kv.get<number>(`chat:unsubmitted:${key.slice("chat:action:".length)}`);
+        if (unsubmitted !== undefined && unsubmitted <= stale) continue;
+        for (const file of attachmentFiles(action)) referenced.add(file.handle);
       }
     }
     this.#files.pruneUnreferenced(referenced, Date.now() - ATTACHMENT_GRACE_MS);
@@ -237,6 +242,8 @@ class ChatStore {
     const id = this.#kv.get<number>("chat:nextActionId") ?? 1;
     try {
       this.#kv.put(`chat:action:${id}`, action);
+      // Until the approval queue takes it: one interrupted before then is known only here.
+      this.#kv.put(`chat:unsubmitted:${id}`, Date.now());
     } catch (error) {
       // Nothing names the files now, so they would hold the connection's quota until a sweep.
       for (const file of attachmentFiles(action)) this.#files.delete(file);
@@ -244,6 +251,11 @@ class ChatStore {
     }
     this.#kv.put("chat:nextActionId", id + 1);
     return id;
+  }
+
+  /** The approval queue has this action, as its taking it or asking about it shows. */
+  markSubmitted(id: number): void {
+    this.#kv.delete(`chat:unsubmitted:${id}`);
   }
 
   get(id: number): ChatAction | undefined {
@@ -295,6 +307,7 @@ class ChatStore {
     const action = this.#kv.get<ChatAction>(`chat:action:${id}`);
     for (const file of action ? attachmentFiles(action) : []) this.#files.delete(file);
     this.#kv.delete(`chat:action:${id}`);
+    this.markSubmitted(id);
     this.clearAttempt(id);
   }
 
@@ -495,6 +508,7 @@ async function submitChatAction(
   const actionId = ctx.store.submit(action);
   try {
     await ctx.queue.submitAction(actionId, description);
+    ctx.store.markSubmitted(actionId);
     return actionId;
   } catch (error) {
     ctx.store.remove(actionId);
@@ -1900,6 +1914,7 @@ export class GoogleChatGatekeeperImpl
     const store = new ChatStore(this.ctx.storage);
     const action = store.get(actionId);
     if (!action) throw new Error(`Unknown pending Google Chat action: ${actionId}`);
+    store.markSubmitted(actionId);
     await this.#exclusively(actionId, async () => {
       const revert = await this.#perform(store, actionId, action, await this.#getSelf());
       store.setRevert(actionId, revert);
@@ -2116,6 +2131,7 @@ export class GoogleChatGatekeeperImpl
   async rejectAction(actionId: number): Promise<void | { restart?: boolean }> {
     const store = new ChatStore(this.ctx.storage);
     const action = store.get(actionId);
+    store.markSubmitted(actionId);
     // No record: the overseer still lists this action as pending, but we hold nothing for it. Most
     // often an apply ran here and removed the record, but its reply was lost before the overseer
     // recorded it, so the write may already be in Google. Nothing here can be withdrawn or undone,

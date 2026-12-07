@@ -774,7 +774,10 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return (this.#chat(facetName, id, props) as unknown as TestChat).testStorageKeys(prefix);
   }
 
-  /** Date every attached file the facet keeps this much earlier, as if it had been kept that long. */
+  /**
+   * Date every attached file the facet keeps, and every send it has not seen the approval queue
+   * take, this much earlier, as if that much time had passed.
+   */
   async chatAgeAttachments(
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number,
   ): Promise<void> {
@@ -1727,6 +1730,7 @@ testChatPrototype.testAgeAttachments = function(ms) {
   for (const [key, allocation] of ctx.storage.kv.list<{ createdAt?: number }>({ prefix: "chat:attachmentAllocation:" })) {
     if (typeof allocation?.createdAt === "number") ctx.storage.kv.put(key, { ...allocation, createdAt: allocation.createdAt - ms });
   }
+  for (const [key, at] of ctx.storage.kv.list<number>({ prefix: "chat:unsubmitted:" })) ctx.storage.kv.put(key, at - ms);
 };
 
 testChatPrototype.runChatTestOperation = async function(
