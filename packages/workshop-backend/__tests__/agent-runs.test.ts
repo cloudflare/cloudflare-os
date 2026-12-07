@@ -111,10 +111,26 @@ describe("agent runs", () => {
     expect(await client.listChats({ spawnerId: other })).toEqual([]);
     expect(await client.listAgentSpawners()).toEqual([
       { id: triage, config: { displayName: "Triage", modelId: null },
-        bindings: [{ gadgetId: 100, name: "AGENT" }, { gadgetId: 101, name: "HELPER" }] },
+        bindings: [{ gadgetId: 100, name: "AGENT" }, { gadgetId: 101, name: "HELPER" }],
+        env: [] },
       { id: other, config: { displayName: "Other", modelId: null },
-        bindings: [{ gadgetId: 100, name: "HELPER_TOO" }] },
+        bindings: [{ gadgetId: 100, name: "HELPER_TOO" }],
+        env: [] },
     ]);
+    await client.updateAgentSpawner(triage, {
+      displayName: "Triage v2",
+      modelId: null,
+      env: { GADGET: 100 },
+    });
+    // Past runs stay attached to the same spawnerId, and listAgentSpawners reflects the updated
+    // config and env.
+    expect((await client.listChats({ spawnerId: triage })).map(({ id }) => id)).toEqual([run.id]);
+    expect((await client.listAgentSpawners()).find(s => s.id === triage)).toEqual({
+      id: triage,
+      config: { displayName: "Triage v2", modelId: null },
+      bindings: [{ gadgetId: 100, name: "AGENT" }, { gadgetId: 101, name: "HELPER" }],
+      env: [{ name: "GADGET", target: 100, targetTitle: "G100" }],
+    });
     let bindings = await (await client.getGadget(100)).listBindings();
     expect(bindings.map(({ name, kind }) => [name, kind]))
         .toEqual([["AGENT", "agentSpawner"], ["HELPER_TOO", "agentSpawner"]]);

@@ -601,6 +601,145 @@ describe("rebinding a binding", () => {
     expect(() => impl.rebindWorkpiece(100, "LLM", 1, 99)).toThrow(/No such gatekeeper/);
     expect(impl.storage.gadgets.get(100).bindings.LLM.target).toBe(1);
   }));
+
+  it("leaves hooks on the old target untouched when rebinding, matching unbind()",
+      () => withImpl(async impl => {
+    seedBound(impl);
+    let disabled: number[] = [];
+    let hooks = new Map<number, any>();
+    impl.storage.boundHooks = {
+      get: (id: number) => hooks.get(id),
+      put: (r: any) => hooks.set(r.id, r),
+      delete: (id: number) => hooks.delete(id),
+      list: () => hooks.values(),
+    };
+    hooks.set(1, {
+      id: 1, actionId: 901, gatekeeperId: 1, gadgetId: 100, vendorId: "testvendor",
+      controller: { disable: async () => { disabled.push(1); } },
+      callback: {},
+      description: { title: "Hook 1", description: "" },
+      enabled: true,
+    });
+
+    impl.rebindWorkpiece(100, "LLM", 1, 2);
+    expect(hooks.get(1)).toBeDefined();
+    expect(disabled).toEqual([]);
+  }));
+
+  it("rolls back addGatekeeperRecord when afterPublish throws, leaving no orphan or restart",
+      () => withImpl(async (impl, restarts) => {
+    seedBound(impl);
+    stubFacets(impl);
+    joinSession(impl, "build");
+
+    let countBefore = Array.from(impl.storage.gatekeepers.list()).length;
+    await expect(impl.addGatekeeperRecord({} as any, CONNECTION_SPEC, {
+      creatorUserId: "user-a",
+      createdAccountId: 42,
+      afterPublish: (id: number) => impl.rebindWorkpiece(100, "LLM", 999, id),
+    })).rejects.toThrow(/changed since it was read/);
+
+    expect(Array.from(impl.storage.gatekeepers.list())).toHaveLength(countBefore);
+    expect(restarts).toEqual([]);
+  }));
+
+  it("exposes createdAccountId only to the user who created the gatekeeper",
+      () => withImpl(async impl => {
+    stubFacets(impl);
+    let clientA = await impl.addGatekeeper(
+        {} as any, CONNECTION_SPEC, "user-a", undefined, undefined, undefined,
+        { userId: "user-a", accountId: 42 });
+    let id = await clientA.getId();
+    expect(await clientA.getCreatedAccountId()).toBe(42);
+    expect(impl.storage.gatekeepers.get(id).creatorUserId).toBe("user-a");
+    expect(impl.storage.gatekeepers.get(id).createdAccountId).toBe(42);
+
+    // Simulate a collaborator reading the same gatekeeper via GatekeeperClientImpl.
+    let record = impl.storage.gatekeepers.get(id);
+    record.creatorUserId = "user-other";
+    impl.storage.gatekeepers.put(record);
+    expect(await clientA.getCreatedAccountId()).toBeNull();
+  }));
+});
+
+describe("updating an agent spawner in place", () => {
+  function seedSpawner(impl: any, id: number, opts: {
+    displayName?: string;
+    modelId?: string | null;
+    creatorUserId?: string;
+    bindings?: Record<string, any>;
+  } = {}): void {
+    impl.storage.gatekeepers.put({
+      id,
+      resourceTitle: opts.displayName ?? "Old Agent",
+      class: {} as any,
+      ...(opts.creatorUserId !== undefined ? { creatorUserId: opts.creatorUserId } : {}),
+      creationSpec: {
+        type: "agentSpawner",
+        config: { displayName: opts.displayName ?? "Old Agent", modelId: opts.modelId ?? "m1" },
+        modelProvider: "anthropic",
+        modelName: "claude-old",
+      },
+      bindings: opts.bindings ?? {},
+    });
+  }
+
+  it("updates config and env in place, preserves pending edges, and restarts when scope widens",
+      () => withImpl(async (impl, restarts) => {
+    seedGadget(impl, 100);
+    seedGatekeeper(impl, 3);
+    seedVendorlessGatekeeper(impl, 2);
+    seedSpawner(impl, 10, {
+      creatorUserId: "alice",
+      bindings: {
+        OLD: { target: 2 },
+        DRAFT: { target: 2, pending: { chatId: 7 } },
+      },
+    });
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.AGENT = { target: 10 };
+    impl.storage.gadgets.put(gadget);
+    joinSession(impl, 100);
+
+    // Colliding with a pending chat edge is refused without modifying the spawner.
+    expect(() => impl.updateAgentSpawner(10, { displayName: "New", modelId: "m1" },
+        { DRAFT: 2 }, { modelChanged: false, modelProvider: "anthropic", modelName: "claude-old", actorUserId: "bob" }))
+        .toThrow(/proposed in a chat/);
+
+    // Updating display name + vendorless env without changing model keeps original creatorUserId
+    // and widens no collaborator scope.
+    impl.updateAgentSpawner(10, { displayName: "Renamed", modelId: "m1" },
+        { MODEL: 2 }, { modelChanged: false, modelProvider: "anthropic", modelName: "claude-old", actorUserId: "bob" });
+    let afterRename = impl.storage.gatekeepers.get(10);
+    expect(afterRename.id).toBe(10);
+    expect(afterRename.resourceTitle).toBe("Renamed");
+    expect(afterRename.creatorUserId).toBe("alice");
+    expect(afterRename.bindings).toEqual({
+      DRAFT: { target: 2, pending: { chatId: 7 } },
+      MODEL: { target: 2 },
+    });
+    expect(restarts).toEqual([]);
+
+    // Adding a vendor connection to env and changing model updates creatorUserId and restarts the
+    // gadget's live "use" collaborator.
+    impl.updateAgentSpawner(10, { displayName: "Renamed", modelId: "m2" },
+        { MODEL: 2, REPO: 3 }, { modelChanged: true, modelProvider: "anthropic", modelName: "claude-new", actorUserId: "bob" });
+    let afterWiden = impl.storage.gatekeepers.get(10);
+    expect(afterWiden.creatorUserId).toBe("bob");
+    expect(afterWiden.creationSpec).toEqual({
+      type: "agentSpawner",
+      config: { displayName: "Renamed", modelId: "m2" },
+      modelProvider: "anthropic",
+      modelName: "claude-new",
+    });
+    expect(restarts).toHaveLength(1);
+  }));
+
+  it("rejects non-spawner workpieces", () => withImpl(async impl => {
+    seedVendorlessGatekeeper(impl, 2);
+    expect(() => impl.updateAgentSpawner(2, { displayName: "X", modelId: null }, {},
+        { modelChanged: false, actorUserId: "alice" })).toThrow(/No such agent spawner/);
+  }));
 });
 
 // An enabled hook is a live write channel into the gadget it wakes -- the one its record names,

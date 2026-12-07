@@ -4877,6 +4877,21 @@ export type AgentSpawnerConfig = {
  */
 export const AGENT_SPAWNER_CONNECTION_ID = "agent-spawner";
 
+/** One binding in an agent spawner's own env (see `AgentSpawnerInfo.env`). */
+export type AgentSpawnerEnvEntry = {
+  /** Binding name as spawned agents see it (`env.NAME`). */
+  name: string;
+
+  /** Target workpiece (a gadget or gatekeeper). */
+  target: WorkpieceId;
+
+  /** Denormalized display title of the target workpiece. */
+  targetTitle: string;
+
+  /** Present while this edge is still provisional to a chat. */
+  chatId?: number;
+};
+
 /** One of a workspace's agent spawners, as Overseer.listAgentSpawners() lists them. */
 export type AgentSpawnerInfo = {
   /** The spawner's id, which is its agent's: its runs name it as `AiChatMetadata.spawnerId`. */
@@ -4893,6 +4908,13 @@ export type AgentSpawnerInfo = {
    * still provisional to that chat, listed only when it was the chat asked about.
    */
   bindings: {gadgetId: WorkpieceId, name: string, chatId?: number}[];
+
+  /**
+   * The bindings given to agents this spawner starts (`GatekeeperRecord.bindings`). With `chatId`,
+   * edges still provisional to that chat are included too. Absent only on responses from older
+   * backends that did not list spawner env entries.
+   */
+  env?: AgentSpawnerEnvEntry[];
 };
 
 /**
@@ -5157,6 +5179,15 @@ export interface Overseer extends RpcTarget {
    * programmatically spawn AI agents to complete tasks.
    */
   newAgentSpawnerGatekeeper(config: AgentSpawnerConfig): Promise<GatekeeperClient<any>>;
+
+  /**
+   * Update an existing agent spawner's display name, model, and accepted env bindings in place,
+   * preserving its workpiece ID so past agent runs remain attached to it. Any provisional edges
+   * currently pending in a chat are preserved unless an entry in `config.env` uses the same name,
+   * in which case the call throws without modifying the spawner. Throws if `id` is not an agent
+   * spawner or if any env binding is invalid. Not available in use-only sessions.
+   */
+  updateAgentSpawner(id: WorkpieceId, config: AgentSpawnerConfig): Promise<void>;
 
   /**
    * List the workspace's agent spawners, each with what it is (its name and model) and every
@@ -8426,10 +8457,23 @@ export interface GadgetClient extends WorkpieceClient {
    * blueprint annotation, as when a model binding is changed to another model. Throws, changing
    * nothing, unless the binding is accepted (not proposed by a chat) and still points at
    * `expectedTarget`, as read from listBindings(), so that a change made meanwhile is not
-   * overwritten; or if `target` could not be bound (see bind()). The old gatekeeper survives, as
-   * with unbind().
+   * overwritten; or if `target` could not be bound (see bind()). The old gatekeeper and any hooks
+   * bound through it survive, as with unbind().
    */
   rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId): Promise<void>;
+
+  /**
+   * Create a new external-resource gatekeeper for `resourceUrl` through the calling user's
+   * connected account `accountId` and point the accepted binding `name` at it in one step,
+   * keeping its name and blueprint annotation. Doing both on the server avoids the restart race
+   * where creating a vendor connection in a shared workspace severs the session before a follow-up
+   * `rebind()` arrives. Does nothing if `expectedTarget` was already created by the calling user
+   * with the same `accountId` and `resourceUrl`. Throws without creating a gatekeeper if the
+   * binding is missing, pending, or no longer points at `expectedTarget`. Existing hooks on
+   * `expectedTarget` are left untouched, as with unbind().
+   */
+  rebindToGatekeeper(name: string, expectedTarget: WorkpieceId, accountId: number,
+      resourceUrl: string): Promise<void>;
 
   /**
    * Get the blueprint annotation for the named binding, if one has been set. Annotations live on
@@ -8517,6 +8561,13 @@ export interface GatekeeperClient<Session extends RpcCompatible<Session>> extend
 
   /** Get the creation spec describing how this gatekeeper was originally created. */
   getCreationSpec(): Promise<GatekeeperCreationSpec>;
+
+  /**
+   * The connected account ID (in the calling user's own account) that was used to create this
+   * gatekeeper, or `null` if it was created by another user, without an account, or before this
+   * was recorded. Used to pre-select the same account when the creator edits a binding.
+   */
+  getCreatedAccountId(): Promise<number | null>;
 
   // TODO: Get/set permissions.
 }

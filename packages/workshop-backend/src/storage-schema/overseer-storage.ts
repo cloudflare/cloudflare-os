@@ -64,6 +64,20 @@ export type GatekeeperRecord = {
   createdBy?: AiChatAuthorInfo;
 
   /**
+   * Hex DO ID of the user whose account created this gatekeeper (for external resources and agent
+   * spawners). Used to guard `GatekeeperClient.getCreatedAccountId()` so a user's private account
+   * ID is never exposed to collaborators, and as the authoritative model-owning user for an agent
+   * spawner after an in-place edit changes its model.
+   */
+  creatorUserId?: string;
+
+  /**
+   * Connected account ID (in `creatorUserId`'s User DO) used to create this external-resource
+   * gatekeeper. Absent on vendorless connections and records created before this was recorded.
+   */
+  createdAccountId?: number;
+
+  /**
    * Present on agent spawners only: the bindings given to each agent the spawner starts, keyed
    * by binding name. Seeded from the AgentSpawnerConfig.env the spawner was created with, then
    * edited like a gadget's (see GadgetRecord.bindings), and read when an agent is spawned.

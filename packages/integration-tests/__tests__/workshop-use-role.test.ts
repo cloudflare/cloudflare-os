@@ -100,6 +100,8 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
   newAiModelGatekeeper: ws => ws.newAiModelGatekeeper("model"),
   newAgentSpawnerGatekeeper: ws =>
     ws.newAgentSpawnerGatekeeper({ displayName: "Spawner", modelId: null, env: {} }),
+  updateAgentSpawner: ws =>
+    ws.updateAgentSpawner(1, { displayName: "Spawner", modelId: null, env: {} }),
   listAgentSpawners: ws => ws.listAgentSpawners(),
   approveAction: ws => ws.approveAction(0),
   rejectAction: ws => ws.rejectAction(0),
@@ -179,6 +181,7 @@ const deniedGadget = (chatId: number): Record<
   unbind: g => g.unbind("DATA"),
   renameBinding: g => g.renameBinding("DATA", "OTHER"),
   rebind: g => g.rebind("DATA", 1, 2),
+  rebindToGatekeeper: g => g.rebindToGatekeeper("DATA", 1, 1, "https://gadgets-test.example/things/use-denied"),
   getBlueprintAnnotation: g => g.getBlueprintAnnotation("DATA"),
   setBlueprintAnnotation: g => g.setBlueprintAnnotation("DATA", { title: "Data", description: "" }),
   createBlueprint: g => g.createBlueprint(),
