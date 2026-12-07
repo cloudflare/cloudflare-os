@@ -8,7 +8,8 @@ import type { OverseerDurableObject } from "../src/overseer";
 import { UserDurableObject } from "../src/user";
 import { AdminSettings } from "../src/admin-settings";
 import type { AdminSettingActor } from "../src/admin-access";
-import type { AdminConfig } from "../src/storage-schema/admin-settings-storage";
+import { DEFAULT_ADMIN_CONFIG, type AdminConfig } from "../src/storage-schema/admin-settings-storage";
+import { serializeAdminConfig } from "../src/admin-config";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -158,9 +159,7 @@ describe("independent creation and connection discovery", () => {
 });
 
 describe("agent resource discovery", () => {
-  // `models` is the user's models of each kind, by default one of each.
-  async function withDiscovery(resources: SupportedResource[], run: (impl: any) => Promise<void>,
-      models: { language?: object[], decision?: object[] } = {}) {
+  async function withDiscovery(resources: SupportedResource[], run: (impl: any) => Promise<void>) {
     const stub = env.TEST_OVERSEER.getByName(`resource-discovery-${++counter}`);
     await runInDurableObject(stub, async instance => {
       const impl = (instance as unknown as { impl: any }).impl;
@@ -168,8 +167,6 @@ describe("agent resource discovery", () => {
       impl.users = { idFromString: (id: string) => id, get: () => ({
         listGatekeeperVendors: async () => [{ id: "example", supportedResources: resources,
           description: { displayName: "Example" } }],
-        listModels: async (kind: "language" | "decision") =>
-          models[kind] ?? [{ type: "agent", id: kind, name: kind }],
       }) };
       await run(impl);
     });
@@ -308,16 +305,31 @@ describe("agent resource discovery", () => {
     });
   });
 
-  // Only one of the user's own models can fill the card, so a kind they have none of is refused at
-  // once, letting the agent carry on rather than leave a card no one could accept.
-  it("asks for a decision model only where the user has one", async () => {
+  // On an AI Gateway deployment, a model of a provider it routes is one the gateway offers, and a
+  // model a user adds by its ID is a language model: a decision model comes from the gateway or not
+  // at all. A request no one could fill is refused at once, so that the agent carries on.
+  it.each([
+    { providers: "anthropic", userModelsEnabled: true, decision: false },
+    { providers: "anthropic", userModelsEnabled: false, decision: false },
+    { providers: "anthropic,cloudflare", userModelsEnabled: false, decision: true },
+  ])("asks for a decision model only where the gateway offers one: $providers, users add " +
+      "models: $userModelsEnabled", async ({ providers, userModelsEnabled, decision }) => {
     await withDiscovery([], async impl => {
+      impl.env = { ...impl.env, CF_AI_GATEWAY: "platform-gateway",
+        CF_AI_GATEWAY_ACCOUNT_ID: "account-id", CF_AI_GATEWAY_API_TOKEN: "gateway-token",
+        CF_AI_GATEWAY_PROVIDERS: providers,
+        BLUEPRINTS: { get: async () =>
+          serializeAdminConfig({ ...DEFAULT_ADMIN_CONFIG, userModelsEnabled }) },
+      };
+      expect((await impl.listConnectableResources("ai-model")).includes("resourceTypeId: decision"))
+        .toBe(decision);
       expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "TRIAGE",
-        reason: "Sort tickets", resourceTypeId: "decision" })).toMatchObject({
-        requested: false, message: expect.stringContaining("has no decision models"),
-      });
-      expect(impl.consumeCapturedDecisionRequests(1)).toEqual([]);
-    }, { decision: [] });
+        reason: "Sort tickets", resourceTypeId: "decision" })).toMatchObject(decision
+        ? { requested: true }
+        : { requested: false, message: expect.stringContaining("offers no decision models") });
+      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "SUMMARY",
+        reason: "Summarize tickets" })).toMatchObject({ requested: true });
+    });
   });
 
   it.each([
