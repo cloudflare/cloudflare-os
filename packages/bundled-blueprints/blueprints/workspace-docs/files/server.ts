@@ -59,7 +59,7 @@ import {
 } from "./lib/blocks.ts";
 import { DOCX_CONTENT_TYPE, documentToDocx } from "./lib/docx.ts";
 import { expandImageRefs, htmlToMarkdown } from "./lib/markdown.ts";
-import { DocumentLimitError, MAX_BLOCK_CHARS, fitsLastSave } from "./lib/budget.ts";
+import { DocumentLimitError, MAX_BLOCK_CHARS, MAX_DOCUMENT_BYTES, blockDescriptionBytes, fitsLastSave, textBytes } from "./lib/budget.ts";
 import { DocumentStore } from "./lib/storage.ts";
 
 const DEFAULT_TITLE = "Untitled document";
@@ -365,17 +365,19 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   // Changes reach open editors live, and an editor's unsaved typing in a
   // block is never overwritten (it is merged by the usual version checks).
 
-  /** Every block in order: `{ id, type, markdown, version }`. */
-  async listBlocks(): Promise<{ revision: number; blocks: BlockDescription[] }> {
+  /** Blocks in order (`offset`, `limit`: a page of them): `{ id, type, markdown, version }`. */
+  async listBlocks({ offset, limit }: { offset?: unknown; limit?: unknown } = {}): Promise<{ revision: number; blocks: BlockDescription[] }> {
     const doc = await this.loadBlockDocument();
-    return { revision: doc.revision, blocks: doc.blocks.map((b) => describeBlock(b, false)) };
+    const blocks = describePage(slicePage(doc.blocks, offset, limit), false, "The requested blocks exceed 24 MiB for one reply. Read them in pages with listBlocks({ offset, limit }).");
+    return { revision: doc.revision, blocks };
   }
 
-  /** Blocks by id (or all), including their stored HTML. */
-  async getBlocks({ ids }: { ids?: unknown } = {}): Promise<BlockDescription[]> {
+  /** Blocks by id (or all; `offset`, `limit`: a page of them), including their stored HTML. */
+  async getBlocks({ ids, offset, limit }: { ids?: unknown; offset?: unknown; limit?: unknown } = {}): Promise<BlockDescription[]> {
     const doc = await this.loadBlockDocument();
     const wanted = ids === undefined || ids === null ? null : idSet(ids);
-    return doc.blocks.filter((b) => !wanted || wanted.has(b.id)).map((b) => describeBlock(b, true));
+    const page = slicePage(wanted ? doc.blocks.filter((b) => wanted.has(b.id)) : doc.blocks, offset, limit);
+    return describePage(page, true, "The requested blocks exceed 24 MiB for one reply. Read them in pages with getBlocks({ offset, limit }) or fewer ids (or listBlocks({ offset, limit }) for Markdown only).");
   }
 
   /** Insert blocks (`blocks: [spec]` and/or `markdown`) after/before a block, at an index, or at the end. */
@@ -383,14 +385,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     return this.editBlocks((list) => {
       const created = specsFrom(expandImageRefs({ blocks, markdown }, list)).map((spec) => ({ id: newBlockId(), html: specHtml(spec) }));
       if (!created.length) throw new Error("Nothing to insert: pass blocks or markdown.");
-      let at = resolvePosition(list, { afterId, beforeId, index });
+      const at = resolvePosition(list, { afterId, beforeId, index });
       // A brand-new document is a single empty line: fill it rather than add below it.
-      if (at === list.length && list.length === 1 && isEmptyLine(list[0].html) && afterId == null && index == null) {
-        list.splice(0, 1);
-        at = 0;
-      }
-      list.splice(at, 0, ...created);
-      return created.map((b) => b.id);
+      const fill = at === list.length && list.length === 1 && isEmptyLine(list[0].html) && afterId == null && index == null;
+      return { blocks: fill ? created : list.slice(0, at).concat(created, list.slice(at)), ids: created.map((b) => b.id) };
     });
   }
 
@@ -418,8 +416,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       const [first, ...more] = specs;
       list[at] = { ...list[at], html: specHtml(first) };
       const added = more.map((spec) => ({ id: newBlockId(), html: specHtml(spec) }));
-      list.splice(at + 1, 0, ...added);
-      return [list[at].id, ...added.map((b) => b.id)];
+      return {
+        blocks: added.length ? list.slice(0, at + 1).concat(added, list.slice(at + 1)) : list,
+        ids: [list[at].id].concat(added.map((b) => b.id)),
+      };
     });
   }
 
@@ -428,18 +428,16 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     return this.editBlocks((list) => {
       const at = indexOfBlock(list, id);
       list[at] = { ...list[at], html: setItemChecked(list[at].html, Number(item), !!checked) };
-      return [list[at].id];
+      return { blocks: list, ids: [list[at].id] };
     });
   }
 
   deleteBlocks({ ids }: { ids?: unknown } = {}): Promise<BlockEditResult> {
     return this.editBlocks((list) => {
       if (ids === undefined || ids === null) throw new Error("Pass ids: the blocks to delete.");
-      const gone = idSet(ids);
-      for (const id of gone) indexOfBlock(list, id);
+      const gone = knownIdSet(list, ids);
       const kept = list.filter((b) => !gone.has(b.id));
-      list.splice(0, list.length, ...(kept.length ? kept : [{ id: newBlockId(), html: "<p><br></p>" }]));
-      return [];
+      return { blocks: kept.length ? kept : [{ id: newBlockId(), html: "<p><br></p>" }], ids: [] };
     });
   }
 
@@ -447,14 +445,12 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   moveBlocks({ ids, afterId, beforeId, index }: { ids?: unknown } & BlockPosition = {}): Promise<BlockEditResult> {
     return this.editBlocks((list) => {
       if (ids === undefined || ids === null) throw new Error("Pass ids: the blocks to move.");
-      const moving = idSet(ids);
-      for (const id of moving) indexOfBlock(list, id);
+      const moving = knownIdSet(list, ids);
       if (moving.has(String(afterId)) || moving.has(String(beforeId))) throw new Error("A block can't be moved next to itself.");
       const picked = list.filter((b) => moving.has(b.id));
       const rest = list.filter((b) => !moving.has(b.id));
-      rest.splice(resolvePosition(rest, { afterId, beforeId, index }), 0, ...picked);
-      list.splice(0, list.length, ...rest);
-      return picked.map((b) => b.id);
+      const at = resolvePosition(rest, { afterId, beforeId, index });
+      return { blocks: rest.slice(0, at).concat(picked, rest.slice(at)), ids: picked.map((b) => b.id) };
     });
   }
 
@@ -473,15 +469,18 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       // are updated in place, and only the rest is inserted or removed -- so
       // open editors (and anyone typing) see just what actually changed.
       const next = mergeBlockList(list, htmls);
-      list.splice(0, list.length, ...next);
-      return next.map((b) => b.id);
+      return { blocks: next, ids: next.map((b) => b.id) };
     });
   }
 
   /** The whole document as Markdown, long `data:` images abbreviated as in `listBlocks`. */
   async getMarkdown(): Promise<string> {
     const doc = await this.loadBlockDocument();
-    return htmlToMarkdown(doc.blocks.map((b) => b.html).join(""), { abbreviateImages: true });
+    const md = htmlToMarkdown(doc.blocks.map((b) => b.html).join(""), { abbreviateImages: true });
+    if (textBytes(md) > MAX_DOCUMENT_BYTES) {
+      throw new DocumentLimitError("read_too_large", "The document's Markdown exceeds 24 MiB for one reply. Read it in pages with listBlocks({ offset, limit }).");
+    }
+    return md;
   }
 
   // `locked`: already inside the mutation queue (editBlocks).
@@ -508,16 +507,17 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   }
 
   // Runs `edit(list)` on a copy of the block list inside the mutation
-  // queue, then stores and broadcasts exactly what changed, versioned like
-  // any other edit.
-  editBlocks(edit: (list: BlockContent[]) => string[]): Promise<BlockEditResult> {
+  // queue, which returns the list as it should be (and the ids to report),
+  // then stores and broadcasts exactly what changed, versioned like any
+  // other edit.
+  editBlocks(edit: (list: BlockContent[]) => { blocks: BlockContent[]; ids: string[] }): Promise<BlockEditResult> {
     return this.mutations.run(async (): Promise<BlockEditResult> => {
       const doc = await this.loadBlockDocument(true);
       const before = new Map(doc.blocks.map((b) => [b.id, b]));
-      const list = doc.blocks.map((b) => ({ id: b.id, html: b.html }));
-      const ids = edit(list) || [];
+      const edited = edit(doc.blocks.map((b) => ({ id: b.id, html: b.html })));
+      const { ids } = edited;
       const upserts: StoredBlock[] = [];
-      const blocks = list.map((b) => {
+      const blocks = edited.blocks.map((b) => {
         const old = before.get(b.id);
         if (old && sameBlockHtml(old.html, b.html)) return old;
         const next = { id: b.id, html: b.html, version: (old?.version || 0) + 1 };
@@ -567,6 +567,38 @@ export function upgradeStoredDocument(doc: StoredDocument): StoredDocument | nul
 
 // The block ids an agent passes: a list, or one id on its own.
 const idSet = (ids: unknown) => new Set((Array.isArray(ids) ? ids : [ids]).map(String));
+// `ids` as idSet reads them, each the id of a block in `list` (one pass: a long list is fine).
+function knownIdSet(list: BlockContent[], ids: unknown): Set<string> {
+  const wanted = idSet(ids), present = new Set(list.map((b) => b.id));
+  for (const id of wanted) if (!present.has(id)) throw new Error("Unknown block id: " + id);
+  return wanted;
+}
+
+// A page's `offset` or `limit`, as an agent passes it.
+function pageBound(value: unknown, name: string): number {
+  const n = Math.trunc(Number(value));
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a non-negative number`);
+  return n;
+}
+
+// `items` from `offset` on (all, without it), `limit` of them at most (the rest, without it).
+function slicePage<T>(items: T[], offset?: unknown, limit?: unknown): T[] {
+  const start = offset === undefined || offset === null ? 0 : pageBound(offset, "offset");
+  if (limit !== undefined && limit !== null) return items.slice(start, start + pageBound(limit, "limit"));
+  return start ? items.slice(start) : items;
+}
+
+// `blocks` described for one reply, which a Workers RPC message must hold: past MAX_DOCUMENT_BYTES
+// it is refused, with `hint` (how to read them in pages), before the rest are converted.
+function describePage(blocks: StoredBlock[], withHtml: boolean, hint: string): BlockDescription[] {
+  let bytes = 256;
+  return blocks.map((block) => {
+    const description = describeBlock(block, withHtml);
+    bytes += blockDescriptionBytes(description);
+    if (bytes > MAX_DOCUMENT_BYTES) throw new DocumentLimitError("read_too_large", hint);
+    return description;
+  });
+}
 
 const FONTS = new Set<unknown>(["sans", "serif", "mono"] satisfies DocFont[]);
 const isFont = (value: unknown): value is DocFont => FONTS.has(value);

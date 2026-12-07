@@ -1,7 +1,7 @@
 // How large a document, and an editor's last save, may grow: what the server refuses to store, and
 // what the editor counts to know whether a collaborator's change made room. Pure arithmetic over
 // strings, for both sides.
-import type { StoredDocument } from "./protocol.ts";
+import type { BlockDescription, StoredDocument } from "./protocol.ts";
 
 /**
  * The most a save may grow a document to, measured by `documentBytes`: 24 MiB, leaving room under
@@ -55,6 +55,11 @@ export function documentBytes({ title, blocks }: Pick<StoredDocument, "title" | 
   return blocks.reduce((n, b) => n + blockBytes(b.id, b.html), DOC_EXTRA_BYTES + textBytes(title));
 }
 
+/** The most bytes a block takes in a reply as listBlocks / getBlocks describe it (see textBytes). */
+export function blockDescriptionBytes({ id, type, markdown, html }: BlockDescription): number {
+  return textBytes(id) + textBytes(type) + textBytes(markdown) + (html === undefined ? 0 : textBytes(html)) + 96;
+}
+
 /**
  * Whether a document is over MAX_DOCUMENT_BYTES. One within it at six bytes a code unit, the most
  * textBytes counts one, isn't measured: every ordinary document.
@@ -70,10 +75,10 @@ export function fitsLastSave(entry: unknown): boolean {
   return json.length * 6 <= MAX_LAST_SAVE_BYTES || textBytes(json) <= MAX_LAST_SAVE_BYTES;
 }
 
-/** A save refused for its size: of a block, of the document it would store, or of the save it would record. */
+/** A save or read refused for its size: of a block, of the document stored or read, or of the save it would record. */
 export class DocumentLimitError extends Error {
   override readonly name = "DocumentLimitError";
-  readonly code: "document_too_large" | "block_too_large" | "save_too_large";
+  readonly code: "document_too_large" | "block_too_large" | "save_too_large" | "read_too_large";
   constructor(code: DocumentLimitError["code"], message: string) {
     super(message);
     this.code = code;

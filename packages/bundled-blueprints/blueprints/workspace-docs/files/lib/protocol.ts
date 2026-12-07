@@ -237,8 +237,8 @@ export interface GadgetStub {
   getSettings(): Promise<DocSettings>;
   setSettings(patch: SettingsPatch): Promise<DocSettings>;
 
-  listBlocks(): Promise<{ revision: number; blocks: BlockDescription[] }>;
-  getBlocks(args?: { ids?: unknown }): Promise<BlockDescription[]>;
+  listBlocks(args?: { offset?: unknown; limit?: unknown }): Promise<{ revision: number; blocks: BlockDescription[] }>;
+  getBlocks(args?: { ids?: unknown; offset?: unknown; limit?: unknown }): Promise<BlockDescription[]>;
   insertBlocks(args?: BlockSource & BlockPosition): Promise<BlockEditResult>;
   updateBlock(args?: UpdateBlockArgs): Promise<BlockEditResult>;
   setChecked(args?: { id?: unknown; item?: unknown; checked?: unknown }): Promise<BlockEditResult>;

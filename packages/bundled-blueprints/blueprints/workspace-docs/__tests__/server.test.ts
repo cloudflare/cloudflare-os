@@ -537,6 +537,40 @@ describe("block API", () => {
     expect(stored(map)).toMatchObject({ revision: 1, title: "Empty" });
     expect(events).toEqual([expect.objectContaining({ type: "snapshot", senderId: "agent" })]);
   });
+
+  // Each block an argument of one call, a document this long overflows the call stack.
+  it("deletes and moves blocks in a document of 130k of them", async () => {
+    const ids = Array.from({ length: 130_001 }, (_, i) => `p${i}`);
+    const entries: Record<string, unknown> = { "doc:meta": { v: 3, revision: 1, title: "Doc", order: ids, lastModified: 1, legacyHash: null } };
+    for (const id of ids) entries[`b:${id}`] = { id, version: 1, html: `<p>${id}</p>` };
+    const { gadget, stored: map, ready } = inMemoryGadget(entries);
+    await ready;
+    expect(await gadget.deleteBlocks({ ids: "p0" })).toMatchObject({ status: "applied", revision: 2 });
+    expect(await gadget.moveBlocks({ ids: "p2", index: 0 })).toEqual({ status: "applied", revision: 3, ids: ["p2"] });
+    const order = stored(map).blocks.map((b) => b.id);
+    expect(order).toHaveLength(130_000);
+    expect(order.slice(0, 3)).toEqual(["p2", "p1", "p3"]);
+    expect(order.at(-1)).toBe("p130000");
+  });
+
+  // A reply is one RPC message: past 24 MiB it is refused, asking for pages, which read it all.
+  it("reads a document too large for one reply in pages", async () => {
+    const { gadget } = inMemoryGadget();
+    // 18 MB stored; with its Markdown beside it, 36 MB to read.
+    await gadget.initializeBlocks({ blocks: ["p0", "p1", "p2"].map((id) => ({ id, html: paragraphOfLength(6e6) })), title: "Doc", senderId: "c1" });
+    const whole = gadget.getBlocks();
+    await expect(whole).rejects.toThrow(DocumentLimitError);
+    await expect(whole).rejects.toThrow(/24 MiB.*offset, limit/);
+    const pages = await Promise.all([0, 1, 2, 3].map((offset) => gadget.getBlocks({ offset, limit: 1 })));
+    expect(pages.map((page) => page.map((b) => [b.id, b.html?.length, b.markdown.length]))).toEqual([
+      [["p0", 6e6, 6e6 - 7]], [["p1", 6e6, 6e6 - 7]], [["p2", 6e6, 6e6 - 7]], [],
+    ]);
+    expect((await gadget.getBlocks({ ids: ["p0"] })).map((b) => b.id)).toEqual(["p0"]);
+    expect((await gadget.listBlocks({ offset: 1, limit: 1 })).blocks.map((b) => [b.id, b.html])).toEqual([["p1", undefined]]);
+    await expect(gadget.listBlocks({ offset: -1 })).rejects.toThrow("offset must be a non-negative number");
+    await expect(gadget.listBlocks({ offset: 0, limit: Number.NaN })).rejects.toThrow("limit must be a non-negative number");
+    await expect(gadget.getBlocks({ limit: "many" })).rejects.toThrow("limit must be a non-negative number");
+  });
 });
 
 // Fixtures are what the previous Docs blueprint stored, captured from its build: blocks typed and
