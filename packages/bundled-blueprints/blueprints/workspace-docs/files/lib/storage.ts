@@ -1,13 +1,15 @@
-// How the document is kept in the Durable Object's storage (v3): one small record for the document
-// and one per block, so an edit writes the blocks it changed and nothing else, and no value nears
-// the per-value size limit -- a block holding a screenshot is split into chunks.
+// How the document is kept in the Durable Object's SQLite-backed storage (v3), read and written
+// synchronously through `storage.kv`: one small record for the document and one per block, so an
+// edit writes the blocks it changed and nothing else, and no value nears the 8 MB a key and its
+// value may hold -- a block holding a large screenshot is split into chunks.
 //
 //   doc:meta       { v: 3, revision, title, order: [blockId], lastModified, legacyHash } -- or, for
 //                  a long document, `orderChunks: n` with the order in doc:order~0 … doc:order~<n-1>
 //   b:<id>         { id, version, html } -- or, for HTML over CHUNK_CHARS, { id, version, html: "",
 //                  chunks: n } with the HTML in b:<id>~0 … b:<id>~<n-1>
-//   doc:saves      the editors' last saves (see the server's applyOperationLocked) -- or, over
-//                  SAVES_CHARS of JSON, { chunks: n } with the JSON in doc:saves~0 … doc:saves~<n-1>
+//   doc:save:<id>  an editor's last save (see the server's #applyOperationTo), under its senderId --
+//                  or, for one over 128 characters, doc:save~<its SHA-256>
+//   doc:save-order the keys of the MAX_LAST_SAVES editors' last saves, the newest last
 //
 // Earlier layouts: `document:v2` (the whole document as one value) is what the previous release of
 // this blueprint reads and writes, so it is never deleted: a preview of this release that is
@@ -15,9 +17,10 @@
 // save, with `legacyHash` the hash of the v2 value it came from. Should that release save to
 // `document:v2` again, the hash no longer matches and v2 is loaded instead of the stale v3 records,
 // which the next save replaces. That release keeps its editors' saves under `lastSaves`, an array
-// it alone writes: they are read while its document is, and carried into `doc:saves`. Loading never
-// writes. A document from before blocks (the legacy `content`/`title`/`lastModified` keys) is not
-// this module's: the server converts it and stores the result here.
+// it alone writes: they are read while its document is, and carried into `doc:save:<id>` by the
+// first save that stores v3. Loading never writes. A document from before blocks (the legacy
+// `content`/`title`/`lastModified` keys) is not this module's: the server converts it and stores the
+// result here.
 import { DocumentLimitError, MAX_BLOCK_CHARS, documentBytes, fitsLastSave, overBudget } from "./budget.ts";
 import type { StoredBlock, StoredDocument } from "./protocol.ts";
 
@@ -25,17 +28,18 @@ const META_KEY = "doc:meta";
 const V2_KEY = "document:v2";
 const BLOCK_PREFIX = "b:";
 const ORDER_PREFIX = "doc:order~";
-const SAVES_KEY = "doc:saves";
+// The prefix of `doc:save-order`, `doc:save:<id>` and `doc:save~<hash>` alike -- and of `doc:saves`
+// and its chunks, where earlier previews of this release kept the last saves.
+const SAVE_PREFIX = "doc:save";
+const SAVE_ORDER_KEY = "doc:save-order";
 const V2_SAVES_KEY = "lastSaves";
-const SAVES_CHARS = 32_000;
-/** The longest HTML a block record holds itself: 40k characters stay under 128 KiB even at 3 bytes each. */
-export const CHUNK_CHARS = 40_000;
+/** The editors whose last save is kept. */
+export const MAX_LAST_SAVES = 20;
+/** The longest HTML a block record holds itself: 1M characters, at most 3 MB in UTF-8. */
+export const CHUNK_CHARS = 1_000_000;
 // The most ids, and characters of ids, doc:meta or one order chunk holds.
-const ORDER_IDS = 1000;
-const ORDER_CHARS = 32_000;
-// What one storage call may carry: 128 keys, and for a put about 4M characters of values.
-const BATCH_KEYS = 128;
-const BATCH_CHARS = 4_000_000;
+const ORDER_IDS = 10_000;
+const ORDER_CHARS = 1_000_000;
 
 interface StoredMeta {
   v: 3;
@@ -57,8 +61,8 @@ interface StoredBlockRecord {
   chunks?: number;
 }
 
-/** A value to put: its key, the value, and about how many characters it stores. */
-type Entry = [key: string, value: unknown, size: number];
+/** A value to put, under its key. */
+type Entry = [key: string, value: unknown];
 
 // `~` separates a chunk's number from its block's key, so an id is escaped to hold none: "%" and "~"
 // as "%25" and "%7E". A lone surrogate, which a key's UTF-8 can't hold, is written "%uXXXX". Ids the
@@ -71,7 +75,6 @@ const chunkKey = (id: string, n: number) => `${blockKey(id)}~${n}`;
 const orderKey = (n: number) => `${ORDER_PREFIX}${n}`;
 /** The chunks a block's HTML is stored in: none when it fits in its record. */
 const chunkCount = (html: string) => (html.length > CHUNK_CHARS ? Math.ceil(html.length / CHUNK_CHARS) : 0);
-const idChars = (ids: string[]) => ids.reduce((n, id) => n + id.length + 3, 0);
 
 // A record or chunk that is listed but not stored fails the load: a document missing part of itself
 // is never shown, nor saved over what storage still holds.
@@ -84,6 +87,24 @@ async function hashOf(value: unknown): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value)));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
+
+// An editor's last save is kept under its senderId, unless one that long would crowd the key.
+const saveKey = async (senderId: string) =>
+  senderId.length <= 128 ? `${SAVE_PREFIX}:${keyId(senderId)}` : `${SAVE_PREFIX}~${await hashOf(senderId)}`;
+
+// The release before's last saves (`lastSaves`), by senderId: the latest of each, the newest last.
+function legacySaves(value: unknown): Map<string, unknown> {
+  const saves = new Map<string, unknown>();
+  for (const save of Array.isArray(value) ? value as { senderId?: unknown }[] : []) {
+    if (typeof save?.senderId !== "string") continue;
+    saves.delete(save.senderId);
+    saves.set(save.senderId, save);
+  }
+  return saves;
+}
+
+// The save keys `doc:save-order` holds.
+const savedKeys = (value: unknown) => (Array.isArray(value) ? value.filter((key): key is string => typeof key === "string" && /^doc:save[:~]/.test(key)) : []);
 
 /**
  * The stored document, loaded once and kept in memory: every later read is the cached copy, every
@@ -99,8 +120,8 @@ export class DocumentStore {
   #storedV3 = false;
   #orderChunks = 0;
   #staleV3 = false;
-  // How many chunks hold the last saves, as last read or written.
-  #savesChunks = 0;
+  // The senderIds whose last save is stored, the newest last, as last read or written.
+  #saveOrder: string[] | null = null;
 
   constructor(storage: DurableObjectStorage) {
     this.#storage = storage;
@@ -110,38 +131,32 @@ export class DocumentStore {
   load(): Promise<StoredDocument | null> {
     return this.#doc ??= this.#read().catch((error: unknown) => {
       this.#doc = null;
+      this.#saveOrder = null;
       throw error;
     });
   }
 
   /**
-   * The editors' last saves: as `save` last stored them, or -- while the previous release's
-   * document is the one loaded, or before this release first stored any -- as that release did.
+   * An editor's last save: as `save` last stored it, or -- while the previous release's document
+   * is the one loaded, or before this release first stored any -- as that release did.
    */
-  async loadSaves<T>(): Promise<T[]> {
+  async loadSave<T extends { senderId: string }>(senderId: string): Promise<T | undefined> {
     await this.load();
-    const value = this.#storedV3 ? await this.#storage.get<T[] | { chunks: number }>(SAVES_KEY) : undefined;
-    this.#savesChunks = value && !Array.isArray(value) ? value.chunks : 0;
-    if (!value) {
-      const v2 = await this.#storage.get<unknown>(V2_SAVES_KEY);
-      return Array.isArray(v2) ? v2 as T[] : [];
-    }
-    if (Array.isArray(value)) return value;
-    const keys = Array.from({ length: value.chunks }, (_, n) => `${SAVES_KEY}~${n}`);
-    const chunks = await this.#getAll<string>(keys);
-    return JSON.parse(keys.map((key) => need(chunks.get(key), key)).join("")) as T[];
+    const kv = this.#storage.kv;
+    return (this.#storedV3 ? kv.get(await saveKey(senderId)) : legacySaves(kv.get(V2_SAVES_KEY)).get(senderId)) as T | undefined;
   }
 
   /**
    * Stores `next` over `prev` (the document as loaded; null, or no blocks, for none stored): the
-   * meta record, the editors' last `saves` if given (the newest last), and only the blocks that are
-   * new or changed, in one transaction. Blocks `next` no longer has, and chunks a block (or the
-   * saves) no longer needs, are deleted. A `next` over MAX_DOCUMENT_BYTES is refused, unless it is
-   * no larger than `prev`: what is already stored can still be shrunk, or kept as it is. So is a
-   * block over MAX_BLOCK_CHARS, unless it was stored so and doesn't grow, and a newest save over
-   * MAX_LAST_SAVE_BYTES.
+   * meta record, the sender's `lastSave` if given, and only the blocks that are new or changed, in
+   * one transaction. Blocks `next` no longer has, chunks a block no longer needs, and the last save
+   * of an editor no longer among the MAX_LAST_SAVES most recent, are deleted. The first save that
+   * stores v3 carries the release before's last saves over. A `next` over MAX_DOCUMENT_BYTES is
+   * refused, unless it is no larger than `prev`: what is already stored can still be shrunk, or
+   * kept as it is. So is a block over MAX_BLOCK_CHARS, unless it was stored so and doesn't grow,
+   * and a `lastSave` over MAX_LAST_SAVE_BYTES.
    */
-  async save(prev: Pick<StoredDocument, "title" | "blocks"> | null, next: StoredDocument, saves?: unknown[]): Promise<void> {
+  async save(prev: Pick<StoredDocument, "title" | "blocks"> | null, next: StoredDocument, lastSave?: { senderId: string }): Promise<void> {
     for (const block of next.blocks) {
       if (block.html.length <= MAX_BLOCK_CHARS) continue;
       const old = prev?.blocks.find((b) => b.id === block.id);
@@ -150,11 +165,11 @@ export class DocumentStore {
     if (overBudget(next) && (!prev || documentBytes(next) > documentBytes(prev))) {
       throw new DocumentLimitError("document_too_large", "The document is too large to save: it would hold more than 24 MiB. Remove or shrink some content or images first.");
     }
-    // The older saves were measured as they came.
-    if (saves?.length && !fitsLastSave(saves.at(-1))) {
+    if (lastSave && !fitsLastSave(lastSave)) {
       throw new DocumentLimitError("save_too_large", "This save touches too many blocks at once to record: more than 4 MiB of them. Split it into smaller saves.");
     }
     try {
+      const kv = this.#storage.kv;
       const { revision, title, lastModified } = next;
       const order = next.blocks.map((b) => b.id);
       // Order chunks already stored are written again only for an order that changed.
@@ -162,68 +177,76 @@ export class DocumentStore {
       const slices = kept ? [] : orderSlices(order);
       const orderChunks = kept ? this.#orderChunks : slices.length > 1 ? slices.length : 0;
       const meta: StoredMeta = { v: 3, revision, title, lastModified, legacyHash: this.#legacyHash, ...(orderChunks ? { orderChunks } : { order }) };
-      const puts: Entry[] = [[META_KEY, meta, title.length + 128 + (orderChunks ? 0 : idChars(order))]];
-      if (slices.length > 1) slices.forEach((ids, n) => puts.push([orderKey(n), ids, idChars(ids)]));
+      const puts: Entry[] = [[META_KEY, meta]];
+      if (slices.length > 1) slices.forEach((ids, n) => puts.push([orderKey(n), ids]));
       const deletes: string[] = [];
       for (let n = orderChunks; n < this.#orderChunks; n++) deletes.push(orderKey(n));
-      let savesChunks = this.#savesChunks;
-      if (saves) {
-        const json = JSON.stringify(saves);
-        savesChunks = json.length > SAVES_CHARS ? Math.ceil(json.length / CHUNK_CHARS) : 0;
-        puts.push([SAVES_KEY, savesChunks ? { chunks: savesChunks } : saves, savesChunks ? 16 : json.length]);
-        for (let n = 0; n < savesChunks; n++) puts.push([`${SAVES_KEY}~${n}`, json.slice(n * CHUNK_CHARS, (n + 1) * CHUNK_CHARS), CHUNK_CHARS]);
-        for (let n = savesChunks; n < this.#savesChunks; n++) deletes.push(`${SAVES_KEY}~${n}`);
+      // The last saves to write, by key: `lastSave` -- and, as v3 is first stored, the release
+      // before's, but for any too large to tell (see the server's subscribe).
+      const saves = new Map<string, unknown>();
+      if (!this.#storedV3) {
+        for (const [senderId, save] of legacySaves(kv.get(V2_SAVES_KEY))) if (fitsLastSave(save)) saves.set(await saveKey(senderId), save);
       }
+      const savers = this.#storedV3 ? this.#saveOrder ??= savedKeys(kv.get(SAVE_ORDER_KEY)) : [...saves.keys()];
+      let saveOrder = savers;
+      if (lastSave) {
+        const key = await saveKey(lastSave.senderId);
+        saves.delete(key);
+        saves.set(key, lastSave);
+        if (savers.at(-1) !== key) saveOrder = [...savers.filter((k) => k !== key), key];
+      }
+      const evicted = saveOrder.slice(0, -MAX_LAST_SAVES);
+      if (evicted.length) saveOrder = saveOrder.slice(evicted.length);
+      for (const key of evicted) saves.delete(key);
+      puts.push(...saves);
+      if (this.#storedV3 ? saveOrder !== savers : saveOrder.length) puts.push([SAVE_ORDER_KEY, saveOrder]);
+      if (this.#storedV3) deletes.push(...evicted);
+      // Blocks whose stored chunks from the first given on are no longer needed.
+      const rechunked: [id: string, from: number][] = [];
       const before = new Map(this.#storedV3 ? prev?.blocks.map((b) => [b.id, b]) : undefined);
       for (const block of next.blocks) {
         const old = before.get(block.id);
         before.delete(block.id);
         if (old && old.version === block.version && old.html === block.html) continue;
         puts.push(...blockEntries(block));
-        for (let i = chunkCount(block.html), n = old ? chunkCount(old.html) : 0; i < n; i++) deletes.push(chunkKey(block.id, i));
+        if (old) rechunked.push([block.id, chunkCount(block.html)]);
       }
-      for (const gone of before.values()) {
-        deletes.push(blockKey(gone.id));
-        for (let i = 0, n = chunkCount(gone.html); i < n; i++) deletes.push(chunkKey(gone.id, i));
+      for (const { id } of before.values()) {
+        deletes.push(blockKey(id));
+        rechunked.push([id, 0]);
       }
-      const batches: Record<string, unknown>[] = [{}];
-      let keys = 0, chars = 0;
-      for (const [key, value, size] of puts) {
-        if (keys && (keys === BATCH_KEYS || chars + size > BATCH_CHARS)) {
-          batches.push({});
-          keys = chars = 0;
-        }
-        batches.at(-1)![key] = value;
-        keys++;
-        chars += size;
-      }
-      this.#doc = Promise.resolve(next);
       const stale = this.#staleV3;
-      // One transaction, so a document is never left half written: a failed batch rolls back the
-      // batches before it. Stale v3 records go first; those written again are put back after.
-      await this.#storage.transaction(async (txn) => {
+      // One transaction, so a document is never left half written. Stale v3 records go first;
+      // those written again are put back after.
+      this.#storage.transactionSync(() => {
         if (stale) {
-          for (const prefix of [BLOCK_PREFIX, ORDER_PREFIX, SAVES_KEY]) {
-            for (let doomed; (doomed = [...(await txn.list({ prefix, limit: BATCH_KEYS })).keys()]).length;) await txn.delete(doomed);
+          for (const prefix of [BLOCK_PREFIX, ORDER_PREFIX, SAVE_PREFIX]) {
+            for (const doomed of Array.from(kv.list({ prefix }), ([key]) => key)) kv.delete(doomed);
           }
         }
-        const writes: Promise<unknown>[] = batches.map((batch) => txn.put(batch));
-        for (let i = 0; i < deletes.length; i += BATCH_KEYS) writes.push(txn.delete(deletes.slice(i, i + BATCH_KEYS)));
-        await Promise.all(writes);
+        // As many chunks as the record says: an earlier CHUNK_CHARS may have cut them finer.
+        for (const [id, from] of rechunked) {
+          for (let i = from, n = kv.get<StoredBlockRecord>(blockKey(id))?.chunks ?? 0; i < n; i++) deletes.push(chunkKey(id, i));
+        }
+        for (const [key, value] of puts) kv.put(key, value);
+        for (const key of deletes) kv.delete(key);
       });
+      this.#doc = Promise.resolve(next);
       this.#storedV3 = true;
       this.#staleV3 = false;
       this.#orderChunks = orderChunks;
-      this.#savesChunks = savesChunks;
+      this.#saveOrder = saveOrder;
     } catch (error) {
       // Any failure, thrown or rejected, drops the cached copy.
       this.#doc = null;
+      this.#saveOrder = null;
       throw error;
     }
   }
 
   async #read(): Promise<StoredDocument | null> {
-    const [meta, v2] = await Promise.all([this.#storage.get<StoredMeta>(META_KEY), this.#storage.get<StoredDocument>(V2_KEY)]);
+    const kv = this.#storage.kv;
+    const meta = kv.get<StoredMeta>(META_KEY), v2 = kv.get<StoredDocument>(V2_KEY);
     this.#legacyHash = v2 ? await hashOf(v2) : null;
     // v3 stands unless a `document:v2` other than the one it was stored from is there: then the
     // previous release saved after v3 was written, and its document is the newer one.
@@ -231,34 +254,19 @@ export class DocumentStore {
     this.#storedV3 = current;
     this.#staleV3 = !!meta && !current;
     this.#orderChunks = current ? meta.orderChunks ?? 0 : 0;
+    this.#saveOrder = null;
     return current ? this.#readBlocks(meta) : v2 ?? null;
   }
 
-  async #readBlocks({ revision, title, order: inline, orderChunks, lastModified }: StoredMeta): Promise<StoredDocument> {
-    let order = inline ?? [];
-    if (orderChunks) {
-      const keys = Array.from({ length: orderChunks }, (_, n) => orderKey(n));
-      const slices = await this.#getAll<string[]>(keys);
-      order = keys.flatMap((key) => need(slices.get(key), key));
-    }
-    const records = await this.#getAll<StoredBlockRecord>(order.map(blockKey));
-    const chunked = order.flatMap((id) => {
-      const n = records.get(blockKey(id))?.chunks ?? 0;
-      return Array.from({ length: n }, (_, i) => chunkKey(id, i));
-    });
-    const chunks = chunked.length ? await this.#getAll<string>(chunked) : new Map<string, string>();
+  #readBlocks({ revision, title, order: inline, orderChunks, lastModified }: StoredMeta): StoredDocument {
+    const kv = this.#storage.kv;
+    const get = <T>(key: string) => need(kv.get<T>(key), key);
+    const order = orderChunks ? Array.from({ length: orderChunks }, (_, n) => get<string[]>(orderKey(n))).flat() : inline ?? [];
     const blocks = order.map((id): StoredBlock => {
-      const { html, chunks: n, version } = need(records.get(blockKey(id)), blockKey(id));
-      return { id, version, html: n ? Array.from({ length: n }, (_, i) => need(chunks.get(chunkKey(id, i)), chunkKey(id, i))).join("") : html };
+      const { html, chunks: n, version } = get<StoredBlockRecord>(blockKey(id));
+      return { id, version, html: n ? Array.from({ length: n }, (_, i) => get<string>(chunkKey(id, i))).join("") : html };
     });
     return { revision, title, blocks, lastModified };
-  }
-
-  // Gets of at most BATCH_KEYS keys, issued together.
-  async #getAll<T>(keys: string[]): Promise<Map<string, T>> {
-    const gets: Promise<Map<string, T>>[] = [];
-    for (let i = 0; i < keys.length; i += BATCH_KEYS) gets.push(this.#storage.get<T>(keys.slice(i, i + BATCH_KEYS)));
-    return new Map((await Promise.all(gets)).flatMap((got) => [...got]));
   }
 }
 
@@ -281,11 +289,8 @@ function orderSlices(order: string[]): string[][] {
 // A block's record and, for long HTML, its chunks.
 function blockEntries({ id, version, html }: StoredBlock): Entry[] {
   const n = chunkCount(html);
-  if (!n) return [[blockKey(id), { id, version, html } satisfies StoredBlockRecord, html.length + id.length]];
-  const entries: Entry[] = [[blockKey(id), { id, version, html: "", chunks: n } satisfies StoredBlockRecord, id.length]];
-  for (let i = 0; i < n; i++) {
-    const chunk = html.slice(i * CHUNK_CHARS, (i + 1) * CHUNK_CHARS);
-    entries.push([chunkKey(id, i), chunk, chunk.length]);
-  }
+  if (!n) return [[blockKey(id), { id, version, html } satisfies StoredBlockRecord]];
+  const entries: Entry[] = [[blockKey(id), { id, version, html: "", chunks: n } satisfies StoredBlockRecord]];
+  for (let i = 0; i < n; i++) entries.push([chunkKey(id, i), html.slice(i * CHUNK_CHARS, (i + 1) * CHUNK_CHARS)]);
   return entries;
 }

@@ -2,44 +2,49 @@
 import { describe, expect, it, vi } from "vitest";
 import { ExportHandler, Gadget, upgradeStoredDocument } from "../files/server.ts";
 import type { BlockUpsert, DocumentEvent, GadgetStub, StoredDocument, SubscriberCallbacks } from "../files/lib/protocol.ts";
-import { DocumentLimitError, textBytes } from "../files/lib/budget.ts";
+import { DocumentLimitError, MAX_BLOCK_CHARS, textBytes } from "../files/lib/budget.ts";
+import { MAX_LAST_SAVES } from "../files/lib/storage.ts";
 
 // The Doc's Durable Object over in-memory storage: a real instance, over a state that is only the
 // storage the gadget reads and writes -- the `cloudflare:workers` stub vitest.config.ts aliases in
 // accepts it, where the runtime's base would refuse a state that is not a real DurableObjectState.
 // `ready` settles once the constructor's blockConcurrencyWhile (the stored-document upgrade) has.
-// `writes` records the keys of each put and delete call, in order; `failWrite(n)` makes the n-th
-// put from now fail (the next, by default), as a storage error would, before it stores anything.
-// A transaction that fails puts back what storage held before it.
+// Its synchronous `kv` and its async methods share the keys, as SQLite-backed storage's do. `writes`
+// records each key put or deleted, in order (`"put doc:meta"`), and `reads` each key `kv` read;
+// `failWrite(n)` makes the n-th put from now fail (the next, by default), as a storage error would,
+// before it stores anything. A transaction that fails puts back what storage held before it.
 function inMemoryGadget(entries: Record<string, unknown> | Map<string, unknown> = {}) {
   const stored = entries instanceof Map ? entries : new Map<string, unknown>(Object.entries(entries));
-  const writes: { op: "put" | "delete"; keys: string[]; chars: number }[] = [];
+  const writes: string[] = [];
+  const reads: string[] = [];
   let putsUntilFailure = 0;
   let ready: Promise<unknown> = Promise.resolve();
-  // As the runtime's: a key, or a list of keys (answered with a Map of those that exist).
-  const get = async (key: string | string[]) => Array.isArray(key)
-    ? new Map(key.filter((k) => stored.has(k)).map((k) => [k, structuredClone(stored.get(k))]))
-    : structuredClone(stored.get(key));
-  const storage = {
-    get,
-    // One key and value, or an object of entries written together.
-    put: async (key: string | Record<string, unknown>, value?: unknown) => {
-      const entries: [string, unknown][] = typeof key === "string" ? [[key, value]] : Object.entries(key);
+  const kv = {
+    get: (key: string) => {
+      reads.push(key);
+      return structuredClone(stored.get(key));
+    },
+    put: (key: string, value: unknown) => {
       if (putsUntilFailure && !--putsUntilFailure) throw new Error("storage is unavailable");
-      writes.push({ op: "put", keys: entries.map(([k]) => k), chars: entries.reduce((n, [, v]) => n + JSON.stringify(v).length, 0) });
-      for (const [k, v] of entries) stored.set(k, structuredClone(v));
+      writes.push(`put ${key}`);
+      stored.set(key, structuredClone(value));
     },
-    delete: async (key: string | string[]) => {
-      const keys = Array.isArray(key) ? key : [key];
-      writes.push({ op: "delete", keys, chars: 0 });
-      return Array.isArray(key) ? keys.filter((k) => stored.delete(k)).length : stored.delete(key);
+    delete: (key: string) => {
+      writes.push(`delete ${key}`);
+      return stored.delete(key);
     },
-    list: async ({ prefix = "", limit = Infinity }: { prefix?: string; limit?: number } = {}) =>
-      new Map([...stored.keys()].filter((k) => k.startsWith(prefix)).toSorted().slice(0, limit).map((k) => [k, structuredClone(stored.get(k))])),
-    transaction: async <T>(fn: (txn: unknown) => Promise<T>): Promise<T> => {
+    list: ({ prefix = "" }: { prefix?: string } = {}) =>
+      [...stored.keys()].filter((k) => k.startsWith(prefix)).toSorted().map((k): [string, unknown] => [k, structuredClone(stored.get(k))]),
+  };
+  const storage = {
+    kv,
+    get: async (key: string) => structuredClone(stored.get(key)),
+    put: async (key: string, value: unknown) => kv.put(key, value),
+    delete: async (key: string) => kv.delete(key),
+    transactionSync: <T>(fn: () => T): T => {
       const before = new Map(stored);
       try {
-        return await fn(storage);
+        return fn();
       } catch (error) {
         stored.clear();
         for (const [k, v] of before) stored.set(k, v);
@@ -48,7 +53,7 @@ function inMemoryGadget(entries: Record<string, unknown> | Map<string, unknown> 
     },
   };
   const state = { storage, blockConcurrencyWhile: (fn: () => Promise<unknown>) => (ready = fn()) } as unknown as DurableObjectState;
-  return { gadget: new Gadget(state, {}), stored, ready, writes, failWrite: (nth = 1) => { putsUntilFailure = nth; } };
+  return { gadget: new Gadget(state, {}), stored, ready, writes, reads, failWrite: (nth = 1) => { putsUntilFailure = nth; } };
 }
 
 // A subscriber as the RPC layer delivers it: the client's callbacks plus the stub's own methods.
@@ -619,7 +624,7 @@ describe("documents from earlier editors", () => {
     await ready;
     // Stored block by block, repaired, in one write; the whole-document record is kept.
     expect(map.get("document:v2")).toEqual(oldDocument());
-    expect(writes.map((w) => [w.op, w.keys])).toEqual([["put", ["doc:meta", ...Object.keys(OLD_BLOCKS).map((id) => `b:${id}`)]]]);
+    expect(writes).toEqual(["put doc:meta", ...Object.keys(OLD_BLOCKS).map((id) => `put b:${id}`)]);
     const doc = stored(map);
     expect(doc).toMatchObject({ revision: 4, title: "Quarterly Project Plan", lastModified: 1_700_000_000_000 });
     expect(doc.blocks.some((b) => b.html.includes("Quarterly Project Plan"))).toBe(false);
@@ -649,7 +654,7 @@ describe("documents from earlier editors", () => {
     ]);
     const { ready, writes } = inMemoryGadget(map);
     await ready;
-    expect(writes.flatMap((w) => w.keys)).toEqual(["doc:meta", "b:numbers"]);
+    expect(writes).toEqual(["put doc:meta", "put b:numbers"]);
     expect(stored(map)).toEqual({ revision: 3, title: "Doc", lastModified: 1, blocks: [
       { id: "ok", html: "<p>fine</p>", version: 1 },
       { id: "numbers", html: "<ol><li>Number one</li><li>Number two</li></ol>", version: 2 },
@@ -700,7 +705,7 @@ describe("documents kept for the release before blocks were stored one by one", 
     const { gadget, stored: map, ready, writes } = inMemoryGadget({ "document:v2": v2("one") });
     await ready;
     await edit(gadget, "<p>ONE</p>");
-    expect(writes.map((w) => [w.op, w.keys])).toEqual([["put", ["doc:meta", "b:a", "b:b"]]]);
+    expect(writes).toEqual(["put doc:meta", "put b:a", "put b:b"]);
     expect(map.get("document:v2")).toEqual(v2("one"));
     expect((map.get("doc:meta") as { legacyHash: string }).legacyHash).toMatch(/^[0-9a-f]{64}$/);
     expect(stored(map)).toMatchObject({ revision: 3, blocks: [{ id: "a", html: "<p>ONE</p>", version: 2 }, { id: "b", version: 1 }] });
@@ -711,19 +716,54 @@ describe("documents kept for the release before blocks were stored one by one", 
     expect(again.writes).toEqual([]);
   });
 
-  // That release reads `lastSaves` as an array: this one keeps its own under `doc:saves`.
+  // That release reads `lastSaves` as an array: this one keeps each editor's own under `doc:save:<id>`.
   it("carries the release's last saves over, and leaves them for it", async () => {
     const theirs = [{ senderId: "c0", seq: 4, versions: [["b", 1]] }];
-    const { gadget, stored: map, ready } = inMemoryGadget({ "document:v2": v2("one"), lastSaves: theirs });
+    const { gadget, stored: map, ready, writes } = inMemoryGadget({ "document:v2": v2("one"), lastSaves: theirs });
     await ready;
     expect((await gadget.subscribe(subscriber().callbacks, { clientId: "c0" })).lastSave).toEqual({ seq: 4, versions: [["b", 1]] });
     await gadget.applyOperation({ senderId: "c1", seq: 1, upserts: [{ id: "a", html: "<p>ONE</p>", baseVersion: 1 }] });
+    expect(writes).toEqual(["put doc:meta", "put doc:save:c0", "put doc:save:c1", "put doc:save-order", "put b:a", "put b:b"]);
     expect(map.get("lastSaves")).toEqual(theirs);
-    expect(map.get("doc:saves")).toEqual([...theirs, { senderId: "c1", seq: 1, versions: [["a", 2]] }]);
+    expect(map.get("doc:save:c0")).toEqual(theirs[0]);
+    expect(map.get("doc:save:c1")).toEqual({ senderId: "c1", seq: 1, versions: [["a", 2]] });
+    expect(map.get("doc:save-order")).toEqual(["doc:save:c0", "doc:save:c1"]);
     const again = inMemoryGadget(map);
     await again.ready;
     expect((await again.gadget.subscribe(subscriber().callbacks, { clientId: "c1" })).lastSave).toEqual({ seq: 1, versions: [["a", 2]] });
+    expect((await again.gadget.subscribe(subscriber().callbacks, { clientId: "c0" })).lastSave).toEqual({ seq: 4, versions: [["b", 1]] });
   });
+
+  // An editor of that release reconnecting later is still told its last save.
+  it("carries them over on a first save from the block API, the latest of each editor's", async () => {
+    const theirs = [{ senderId: "c0", seq: 4, versions: [["b", 1]] }, { senderId: "c1", seq: 1, versions: [["a", 1]] }, { senderId: "c0", seq: 5, versions: [["a", 1]] }, { seq: 6 }, null];
+    const { gadget, stored: map, ready, writes } = inMemoryGadget({ "document:v2": v2("one"), lastSaves: theirs });
+    await ready;
+    await gadget.updateBlock({ id: "b", text: "TWO" });
+    expect(writes).toEqual(["put doc:meta", "put doc:save:c1", "put doc:save:c0", "put doc:save-order", "put b:a", "put b:b"]);
+    expect(map.get("doc:save-order")).toEqual(["doc:save:c1", "doc:save:c0"]);
+    expect(map.get("lastSaves")).toEqual(theirs);
+    const again = inMemoryGadget(map);
+    await again.ready;
+    expect((await again.gadget.subscribe(subscriber().callbacks, { clientId: "c0" })).lastSave).toEqual({ seq: 5, versions: [["a", 1]] });
+    expect((await again.gadget.subscribe(subscriber().callbacks, { clientId: "c1" })).lastSave).toEqual({ seq: 1, versions: [["a", 1]] });
+  });
+
+  // As the editor reconnecting isn't told one, a save too large to tell beside the document isn't kept.
+  it("carries over only the last saves small enough to tell", async () => {
+    const huge = { senderId: "c0", seq: 9, versions: Array.from({ length: 50_000 }, (_, i) => [`${"x".repeat(90)}${i}`, 1]) };
+    const theirs = [{ senderId: "c1", seq: 1, versions: [["a", 1]] }, huge];
+    const { gadget, stored: map, ready, writes } = inMemoryGadget({ "document:v2": v2("one"), lastSaves: theirs });
+    await ready;
+    expect(await gadget.updateBlock({ id: "b", text: "TWO" })).toMatchObject({ status: "applied", revision: 3 });
+    expect(writes).toEqual(["put doc:meta", "put doc:save:c1", "put doc:save-order", "put b:a", "put b:b"]);
+    expect(map.get("doc:save-order")).toEqual(["doc:save:c1"]);
+    expect(map.get("lastSaves")).toEqual(theirs);
+    const again = inMemoryGadget(map);
+    await again.ready;
+    expect((await again.gadget.subscribe(subscriber().callbacks, { clientId: "c1" })).lastSave).toEqual({ seq: 1, versions: [["a", 1]] });
+    expect((await again.gadget.subscribe(subscriber().callbacks, { clientId: "c0" })).lastSave).toBeUndefined();
+  }, 20_000);
 
   it("opens the whole document again once the release before saves to it, and replaces the stale blocks", async () => {
     const first = inMemoryGadget({ "document:v2": v2("one") });
@@ -735,7 +775,11 @@ describe("documents kept for the release before blocks were stored one by one", 
     const newer = { ...v2("newer", 7), blocks: [{ id: "a", html: "<p>newer</p>", version: 4 }] };
     map.set("document:v2", newer);
     map.set("lastSaves", [{ senderId: "c1", seq: 3, versions: [["a", 4]] }]);
-    map.set("doc:saves", [{ senderId: "c1", seq: 9, versions: [["a", 2]] }]);
+    map.set("doc:save-order", ["doc:save:c1"]);
+    map.set("doc:save:c1", { senderId: "c1", seq: 9, versions: [["a", 2]] });
+    // Where an earlier preview of this release kept them.
+    map.set("doc:saves", { chunks: 1 });
+    map.set("doc:saves~0", "[]");
 
     const { gadget, ready, writes, failWrite } = inMemoryGadget(map);
     await ready;
@@ -750,8 +794,12 @@ describe("documents kept for the release before blocks were stored one by one", 
     expect(map).toEqual(before);
     writes.length = 0;
     expect(await edit(gadget, "<p>Newer</p>", 4)).toMatchObject({ status: "applied", revision: 8 });
-    expect(writes.map((w) => [w.op, w.keys])).toEqual([["delete", ["b:a", "b:b", "b:gone"]], ["delete", ["doc:saves"]], ["put", ["doc:meta", "b:a"]]]);
-    expect([...map.keys()].toSorted()).toEqual(["b:a", "doc:meta", "document:v2", "lastSaves"]);
+    expect(writes).toEqual([
+      "delete b:a", "delete b:b", "delete b:gone", "delete doc:save-order", "delete doc:save:c1", "delete doc:saves", "delete doc:saves~0",
+      "put doc:meta", "put doc:save:c1", "put doc:save-order", "put b:a",
+    ]);
+    expect([...map.keys()].toSorted()).toEqual(["b:a", "doc:meta", "doc:save-order", "doc:save:c1", "document:v2", "lastSaves"]);
+    expect(map.get("doc:save:c1")).toEqual({ senderId: "c1", seq: 3, versions: [["a", 4]] });
     expect(map.get("document:v2")).toEqual(newer);
     expect(stored(map)).toEqual({ revision: 8, title: "Doc", lastModified: expect.any(Number), blocks: [{ id: "a", html: "<p>Newer</p>", version: 5 }] });
     const again = inMemoryGadget(map);
@@ -770,31 +818,31 @@ describe("storage", () => {
     await gadget.initializeBlocks({ blocks: blocks(["a", "b", "c"]), title: "Doc", senderId: "c1" });
     writes.length = 0;
     await gadget.applyOperation({ senderId: "c1", seq: 1, upserts: [{ id: "b", html: "<p>B</p>", baseVersion: 1 }], order: ["a", "b", "c"] });
-    expect(writes.map((w) => [w.op, w.keys])).toEqual([["put", ["doc:meta", "doc:saves", "b:b"]]]);
+    expect(writes).toEqual(["put doc:meta", "put doc:save:c1", "put doc:save-order", "put b:b"]);
     writes.length = 0;
     await gadget.updateBlock({ id: "c", text: "C" });
-    expect(writes.map((w) => [w.op, w.keys])).toEqual([["put", ["doc:meta", "b:c"]]]);
+    expect(writes).toEqual(["put doc:meta", "put b:c"]);
     writes.length = 0;
     await gadget.moveBlocks({ ids: ["a"], index: -1 });
-    expect(writes.map((w) => [w.op, w.keys])).toEqual([["put", ["doc:meta"]]]);
+    expect(writes).toEqual(["put doc:meta"]);
     writes.length = 0;
     await gadget.deleteBlocks({ ids: "a" });
-    expect(writes.map((w) => [w.op, w.keys])).toEqual([["put", ["doc:meta"]], ["delete", ["b:a"]]]);
+    expect(writes).toEqual(["put doc:meta", "delete b:a"]);
   });
 
   it("splits a long block into chunks that survive a restart, and deletes the chunks it no longer needs", async () => {
     const { gadget, stored: map } = inMemoryGadget();
-    const html = long(100_000);
+    const html = long(2_500_000);
     await gadget.initializeBlocks({ blocks: [{ id: "img", html }, ...blocks(["p"])], title: "Doc", senderId: "c1" });
     expect(map.get("b:img")).toEqual({ id: "img", version: 1, html: "", chunks: 3 });
-    expect(["b:img~0", "b:img~1", "b:img~2"].map((k) => (map.get(k) as string).length)).toEqual([40_000, 40_000, 20_000]);
+    expect(["b:img~0", "b:img~1", "b:img~2"].map((k) => (map.get(k) as string).length)).toEqual([1_000_000, 1_000_000, 500_000]);
 
     const restarted = inMemoryGadget(map);
     await restarted.ready;
     expect(await restarted.gadget.getDocument()).toEqual({ revision: 1, title: "Doc", lastModified: expect.any(Number), blocks: [{ id: "img", html, version: 1 }, { id: "p", html: "<p>p</p>", version: 1 }] });
 
     const save = (html: string, baseVersion: number) => restarted.gadget.applyOperation({ senderId: "c1", upserts: [{ id: "img", html, baseVersion }] });
-    await save(long(50_000), 1);
+    await save(long(1_500_000), 1);
     expect(keysOf(map, "img")).toEqual(["b:img", "b:img~0", "b:img~1"]);
     await save("<p>small</p>", 2);
     expect(keysOf(map, "img")).toEqual(["b:img"]);
@@ -806,10 +854,31 @@ describe("storage", () => {
     expect(stored(map).blocks.map((b) => b.id)).toEqual(["p"]);
   });
 
+  // An earlier preview cut a block into 40,000-character chunks.
+  it("deletes every chunk a block was stored in, however finely it was cut", async () => {
+    const html = long(100_000);
+    const chunked = (id: string) => ({
+      [`b:${id}`]: { id, version: 1, html: "", chunks: 3 },
+      ...Object.fromEntries([0, 1, 2].map((i) => [`b:${id}~${i}`, html.slice(i * 40_000, (i + 1) * 40_000)])),
+    });
+    const { gadget, stored: map, ready } = inMemoryGadget({
+      "doc:meta": { v: 3, revision: 1, title: "Doc", order: ["one", "two", "p"], lastModified: 1 },
+      ...chunked("one"),
+      ...chunked("two"),
+      "b:p": { id: "p", version: 1, html: "<p>p</p>" },
+    });
+    await ready;
+    expect((await gadget.getDocument()).blocks![0]).toEqual({ id: "one", html, version: 1 });
+    await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "one", html: long(60_000), baseVersion: 1 }], deletes: [{ id: "two", baseVersion: 1 }], order: ["one", "p"] });
+    expect(keysOf(map, "one")).toEqual(["b:one"]);
+    expect(keysOf(map, "two")).toEqual([]);
+    expect(stored(map).blocks).toEqual([{ id: "one", html: long(60_000), version: 2 }, { id: "p", html: "<p>p</p>", version: 1 }]);
+  });
+
   // `~` separates a chunk's number from its block's key.
   it("keeps a block whose id looks like a chunk's key apart from that chunk", async () => {
     const { gadget, stored: map } = inMemoryGadget();
-    const document = [{ id: "a", html: long(50_000) }, { id: "a~0", html: "<p>tilde</p>" }, { id: "50%7E", html: "<p>percent</p>" }];
+    const document = [{ id: "a", html: long(1_500_000) }, { id: "a~0", html: "<p>tilde</p>" }, { id: "50%7E", html: "<p>percent</p>" }];
     await gadget.initializeBlocks({ blocks: document, title: "Doc", senderId: "c1" });
     const restarted = inMemoryGadget(map);
     await restarted.ready;
@@ -819,7 +888,7 @@ describe("storage", () => {
   // A key's UTF-8 can't hold half a surrogate pair: storage would read it back as U+FFFD.
   it("keeps a block whose id has a lone surrogate under a key storage can hold", async () => {
     const { gadget, stored: map } = inMemoryGadget();
-    const document = [{ id: "bad\uDC00id", html: long(50_000) }, { id: "pair😀", html: "<p>pair</p>" }];
+    const document = [{ id: "bad\uDC00id", html: long(1_500_000) }, { id: "pair😀", html: "<p>pair</p>" }];
     await gadget.initializeBlocks({ blocks: document, title: "Doc", senderId: "c1" });
     for (const key of map.keys()) expect(new TextDecoder().decode(new TextEncoder().encode(key))).toBe(key);
     expect([...map.keys()].filter((k) => k.startsWith("b:")).toSorted()).toEqual(["b:bad%uDC00id", "b:bad%uDC00id~0", "b:bad%uDC00id~1", "b:pair😀"]);
@@ -830,73 +899,127 @@ describe("storage", () => {
 
   it("leaves the order's chunks alone when an edit keeps the order", async () => {
     const { gadget, stored: map, writes } = inMemoryGadget();
-    await gadget.initializeBlocks({ blocks: blocks(Array.from({ length: 1500 }, (_, i) => `n${i}`)), title: "Doc", senderId: "c1" });
+    await gadget.initializeBlocks({ blocks: blocks(Array.from({ length: 15_000 }, (_, i) => `n${i}`)), title: "Doc", senderId: "c1" });
     writes.length = 0;
-    await gadget.updateBlock({ id: "n700", text: "edited" });
-    expect(writes.map((w) => [w.op, w.keys])).toEqual([["put", ["doc:meta", "b:n700"]]]);
+    await gadget.updateBlock({ id: "n7000", text: "edited" });
+    expect(writes).toEqual(["put doc:meta", "put b:n7000"]);
     expect(map.get("doc:meta")).toMatchObject({ orderChunks: 2 });
-    expect(stored(map).blocks).toHaveLength(1500);
-  });
+    expect(stored(map).blocks).toHaveLength(15_000);
+  }, 20_000);
 
   it("keeps the order of a long document in chunks, and back in the meta record once it is short", async () => {
     const { gadget, stored: map } = inMemoryGadget();
-    const many = blocks(Array.from({ length: 2500 }, (_, i) => `n${i}`));
+    const many = blocks(Array.from({ length: 25_000 }, (_, i) => `n${i}`));
     await gadget.initializeBlocks({ blocks: many, title: "Doc", senderId: "c1" });
     expect(map.get("doc:meta")).toMatchObject({ orderChunks: 3 });
     expect(map.get("doc:meta")).not.toHaveProperty("order");
-    expect([0, 1, 2].map((n) => (map.get(`doc:order~${n}`) as string[]).length)).toEqual([1000, 1000, 500]);
+    expect([0, 1, 2].map((n) => (map.get(`doc:order~${n}`) as string[]).length)).toEqual([10_000, 10_000, 5000]);
     const restarted = inMemoryGadget(map);
     await restarted.ready;
     expect((await restarted.gadget.getDocument()).blocks!.map((b) => b.id)).toEqual(many.map((b) => b.id));
 
-    await restarted.gadget.setDocument({ blocks: many.slice(0, 1500), title: "Doc", senderId: "c1" });
+    await restarted.gadget.setDocument({ blocks: many.slice(0, 15_000), title: "Doc", senderId: "c1" });
     expect([...map.keys()].filter((k) => k.startsWith("doc:order~"))).toEqual(["doc:order~0", "doc:order~1"]);
     await restarted.gadget.setDocument({ blocks: many.slice(0, 3), title: "Doc", senderId: "c1" });
     expect([...map.keys()].filter((k) => k.startsWith("doc:"))).toEqual(["doc:meta"]);
     expect(map.get("doc:meta")).toMatchObject({ order: ["n0", "n1", "n2"] });
     expect(stored(map).blocks.map((b) => b.id)).toEqual(["n0", "n1", "n2"]);
-  });
+  }, 20_000);
 
-  it("keeps an editor's last save of a long paste in chunks, and back in one record once it is short", async () => {
-    // The previous release's, which it reads as an array: never written here.
-    const theirs = [{ senderId: "c0", seq: 4, versions: [["x", 1]] }];
-    const { gadget, stored: map } = inMemoryGadget({ lastSaves: theirs });
-    const ids = Array.from({ length: 3500 }, (_, i) => `n${i}`);
-    await gadget.initializeBlocks({ blocks: [], title: "Doc", senderId: "c1" });
-    await gadget.applyOperation({ senderId: "c1", seq: 1, upserts: ids.map((id) => ({ id, html: `<p>${id}</p>`, baseVersion: 0 })), order: ids });
-    const chunks = [...map.keys()].filter((k) => k.startsWith("doc:saves~"));
-    expect(map.get("doc:saves")).toEqual({ chunks: chunks.length });
-    expect(chunks.length).toBeGreaterThan(1);
-    for (const key of chunks) expect((map.get(key) as string).length).toBeLessThanOrEqual(40_000);
-    expect(map.get("lastSaves")).toEqual(theirs);
+  // A save writes its sender's last save alone, and the list of editors only when it changes.
+  it("keeps each editor's last save under its own key", async () => {
+    const { gadget, stored: map, writes, reads } = inMemoryGadget();
+    const ids = Array.from({ length: 3000 }, (_, i) => `n${i}`);
+    await gadget.initializeBlocks({ blocks: blocks(ids), title: "Doc", senderId: "c1" });
+    await gadget.applyOperation({ senderId: "c1", seq: 1, upserts: [{ id: "n0", html: "<p>zero</p>", baseVersion: 1 }] });
+    expect(map.get("doc:save-order")).toEqual(["doc:save:c1"]);
+    // The same editor again: a long paste, recorded under its key alone.
+    writes.length = 0;
+    const { blocks: current } = await gadget.getDocument();
+    await gadget.applyOperation({ senderId: "c1", seq: 2, upserts: current!.map((b) => ({ id: b.id, html: `<p>${b.id}!</p>`, baseVersion: b.version })) });
+    expect(writes.filter((w) => !w.startsWith("put b:"))).toEqual(["put doc:meta", "put doc:save:c1"]);
+    // Another editor: its own save and the list, the first's long one neither read nor written.
+    writes.length = reads.length = 0;
+    await gadget.applyOperation({ senderId: "c2", seq: 1, upserts: [{ id: "n1", html: "<p>one</p>", baseVersion: 2 }] });
+    expect(writes).toEqual(["put doc:meta", "put doc:save:c2", "put doc:save-order", "put b:n1"]);
+    expect(reads).not.toContain("doc:save:c1");
+    expect(map.get("doc:save-order")).toEqual(["doc:save:c1", "doc:save:c2"]);
+
     const restarted = inMemoryGadget(map);
     await restarted.ready;
-    const { lastSave } = await restarted.gadget.subscribe(subscriber().callbacks, { clientId: "c1" });
-    expect(lastSave).toEqual({ seq: 1, versions: ids.map((id) => [id, 2]) });
+    expect((await restarted.gadget.subscribe(subscriber().callbacks, { clientId: "c1" })).lastSave).toEqual({ seq: 2, versions: ids.map((id) => [id, id === "n0" ? 3 : 2]) });
+    expect((await restarted.gadget.subscribe(subscriber().callbacks, { clientId: "c2" })).lastSave).toEqual({ seq: 1, versions: [["n1", 3]] });
+    expect((await restarted.gadget.subscribe(subscriber().callbacks, { clientId: "c3" })).lastSave).toBeUndefined();
+  }, 20_000);
 
-    await restarted.gadget.applyOperation({ senderId: "c1", seq: 2, upserts: [{ id: "n0", html: "<p>zero</p>", baseVersion: 2 }] });
-    expect(map.get("doc:saves")).toEqual([...theirs, { senderId: "c1", seq: 2, versions: [["n0", 3]] }]);
-    expect([...map.keys()].filter((k) => k.startsWith("doc:saves~"))).toEqual([]);
-    expect(map.get("lastSaves")).toEqual(theirs);
-  });
-
-  it("keeps every storage call within its key and size limits", async () => {
+  it("keeps the last saves of the most recent editors, deleting the oldest's", async () => {
     const { gadget, stored: map, writes } = inMemoryGadget();
-    const many = [...blocks(Array.from({ length: 300 }, (_, i) => `b${i}`)), ...["x", "y", "z"].map((id) => ({ id, html: long(1_500_000) }))];
-    await gadget.initializeBlocks({ blocks: many, title: "Doc", senderId: "c1" });
-    expect(writes.length).toBeGreaterThan(3);
-    for (const write of writes) {
-      expect(write.keys.length).toBeLessThanOrEqual(128);
-      expect(write.chars).toBeLessThanOrEqual(4_001_000);
-    }
-    expect(stored(map).blocks).toEqual(many.map((b) => ({ ...b, version: 1 })));
+    await gadget.initializeBlocks(init);
+    let version = 1;
+    const save = async (senderId: string) => {
+      writes.length = 0;
+      await gadget.applyOperation({ senderId, seq: 1, upserts: [{ id: "a", html: `<p>${senderId}</p>`, baseVersion: version++ }] });
+    };
+    for (let i = 0; i <= MAX_LAST_SAVES; i++) await save(`c${i}`);
+    expect(writes).toEqual(["put doc:meta", `put doc:save:c${MAX_LAST_SAVES}`, "put doc:save-order", "put b:a", "delete doc:save:c0"]);
+    const newest = Array.from({ length: MAX_LAST_SAVES }, (_, i) => `doc:save:c${i + 1}`);
+    expect(map.get("doc:save-order")).toEqual(newest);
+    expect([...map.keys()].filter((k) => k.startsWith("doc:save:")).toSorted()).toEqual(newest.toSorted());
+    // An editor saving again is the newest: the next to go is the one after it.
+    await save("c1");
+    await save("late");
+    expect(writes).toContain("delete doc:save:c2");
+    expect(map.has("doc:save:c1")).toBe(true);
 
-    writes.length = 0;
-    await gadget.setDocument({ blocks: [], title: "Doc", senderId: "c1" });
-    expect(writes.filter((w) => w.op === "delete").length).toBeGreaterThan(1);
-    for (const write of writes) expect(write.keys.length).toBeLessThanOrEqual(128);
-    expect([...map.keys()]).toEqual(["doc:meta"]);
+    const restarted = inMemoryGadget(map);
+    await restarted.ready;
+    expect((await restarted.gadget.subscribe(subscriber().callbacks, { clientId: "c0" })).lastSave).toBeUndefined();
+    expect((await restarted.gadget.subscribe(subscriber().callbacks, { clientId: "c1" })).lastSave).toEqual({ seq: 1, versions: [["a", version - 1]] });
   });
+
+  // A key holds at most 2 KiB: a senderId that long is kept under its hash, and so listed.
+  it("keeps the last save of an editor with a long senderId under its hash", async () => {
+    const { gadget, stored: map } = inMemoryGadget();
+    await gadget.initializeBlocks(init);
+    const longId = "é".repeat(1000);
+    await gadget.applyOperation({ senderId: longId, seq: 7, upserts: [{ id: "a", html: "<p>long</p>", baseVersion: 1 }] });
+    const [key, ...others] = [...map.keys()].filter((k) => k.startsWith("doc:save~"));
+    expect(key).toMatch(/^doc:save~[0-9a-f]{64}$/);
+    expect(others).toEqual([]);
+    expect(map.get("doc:save-order")).toEqual([key]);
+
+    const restarted = inMemoryGadget(map);
+    await restarted.ready;
+    expect((await restarted.gadget.subscribe(subscriber().callbacks, { clientId: longId })).lastSave).toEqual({ seq: 7, versions: [["a", 2]] });
+    for (let i = 0; i < MAX_LAST_SAVES; i++) await restarted.gadget.applyOperation({ senderId: `c${i}`, seq: 1, upserts: [{ id: "a", html: `<p>${i}</p>`, baseVersion: i + 2 }] });
+    expect(map.has(key!)).toBe(false);
+    expect(map.get("doc:save-order")).not.toContain(key);
+  });
+
+  // An earlier preview of this release kept every last save under `doc:saves`, in chunks over 32k.
+  it("takes a sequenced save over an earlier preview's last saves", async () => {
+    const { gadget, stored: map, ready } = inMemoryGadget({
+      "doc:meta": { v: 3, revision: 1, title: "Doc", order: ["a"], lastModified: 1 },
+      "b:a": { id: "a", version: 1, html: "<p>a</p>" },
+      "doc:saves": { chunks: 2 },
+      "doc:saves~0": "[{\"senderId\":",
+      "doc:saves~1": "\"c1\",\"seq\":1,\"versions\":[]}]",
+    });
+    await ready;
+    expect(await gadget.applyOperation({ senderId: "c1", seq: 2, upserts: [{ id: "a", html: "<p>A</p>", baseVersion: 1 }] })).toMatchObject({ status: "applied", revision: 2 });
+    expect(map.get("doc:save-order")).toEqual(["doc:save:c1"]);
+    expect((await gadget.subscribe(subscriber().callbacks, { clientId: "c1" })).lastSave).toEqual({ seq: 2, versions: [["a", 2]] });
+  });
+
+  // At 8 MB a key and its value, the longest block a save allows takes ten chunks.
+  it("keeps the longest block in chunks well under storage's limit", async () => {
+    const { gadget, stored: map } = inMemoryGadget();
+    const html = long(MAX_BLOCK_CHARS);
+    await gadget.initializeBlocks({ blocks: [{ id: "img", html }], title: "Doc", senderId: "c1" });
+    expect(keysOf(map, "img")).toHaveLength(11);
+    for (const value of map.values()) expect(textBytes(JSON.stringify(value))).toBeLessThan(4_000_000);
+    expect(stored(map).blocks).toEqual([{ id: "img", html, version: 1 }]);
+  }, 20_000);
 
   // What a message takes, so a document is measured as loading it will be: in UTF-8 with JSON's
   // escapes, or as a structured clone, at two bytes a code unit once one is over 0xFF.
@@ -958,7 +1081,9 @@ describe("storage", () => {
     const { gadget, ready } = inMemoryGadget({
       "doc:meta": { v: 3, revision: 2, title: "Doc", order: ["a"], lastModified: 1 },
       "b:a": { id: "a", version: 2, html: "<p>a</p>" },
-      "doc:saves": [{ senderId: "c1", seq: 1, versions: manyBlocks.map((id) => [id, 2]) }, { senderId: "c2", seq: 4, versions: [["a", 2]] }],
+      "doc:save-order": ["doc:save:c1", "doc:save:c2"],
+      "doc:save:c1": { senderId: "c1", seq: 1, versions: manyBlocks.map((id) => [id, 2]) },
+      "doc:save:c2": { senderId: "c2", seq: 4, versions: [["a", 2]] },
     });
     await ready;
     expect(await gadget.subscribe(subscriber().callbacks, { clientId: "c1" })).toMatchObject({ revision: 2, lastSave: undefined });
@@ -989,8 +1114,8 @@ describe("storage", () => {
     expect(await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "a", html: "<p>kept</p>", baseVersion: 1 }] })).toMatchObject({ status: "applied", revision: 2 });
   });
 
-  // A save is one transaction: the batches before a failed one are rolled back with it.
-  it("rolls back every batch of a save that fails part-way", async () => {
+  // A save is one transaction: the writes before a failed one are rolled back with it.
+  it("rolls back a save that fails part-way", async () => {
     const { gadget, stored: map, failWrite } = inMemoryGadget();
     await gadget.initializeBlocks(init);
     const before = new Map(map);

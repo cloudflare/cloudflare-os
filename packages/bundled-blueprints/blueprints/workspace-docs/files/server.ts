@@ -64,8 +64,6 @@ import { DocumentStore } from "./lib/storage.ts";
 
 const DEFAULT_TITLE = "Untitled document";
 const MAX_TITLE_LENGTH = 500;
-// The editors whose last save is kept (see applyOperationLocked).
-const MAX_LAST_SAVES = 20;
 type StoredSave = LastSave & { senderId: string };
 
 /**
@@ -291,12 +289,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     };
     // The sender's save is noted (for the most recent editors), so one whose reply is lost learns
     // on reconnect which blocks it wrote, and at what version (see subscribe).
-    let saves: StoredSave[] | undefined;
-    if (typeof operation.senderId === "string" && Number.isSafeInteger(operation.seq)) {
-      const others = (await this.store.loadSaves<StoredSave>()).filter((s) => s.senderId !== operation.senderId);
-      saves = [...others.slice(1 - MAX_LAST_SAVES), { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]), ...(deletedIds.length ? { deletedIds } : {}) }];
-    }
-    await this.store.save(prev, doc, saves);
+    const lastSave: StoredSave | undefined = typeof operation.senderId === "string" && Number.isSafeInteger(operation.seq)
+      ? { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]), ...(deletedIds.length ? { deletedIds } : {}) }
+      : undefined;
+    await this.store.save(prev, doc, lastSave);
 
     const event: OperationEvent = {
       type: "operation",
@@ -320,8 +316,11 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   // presence here instead, and gets none.
   async subscribe(callback: SubscriberCallbacks, client: unknown = {}): Promise<SubscribeSnapshot> {
     this.subscribers.add(callback);
-    const [doc, settings, saves] = await Promise.all([this.loadDocument(), this.getSettings(), this.store.loadSaves<StoredSave>()]);
-    const mine = isRecord(client) ? saves.find((s) => s.senderId === client.clientId) : undefined;
+    const [doc, settings, mine] = await Promise.all([
+      this.loadDocument(),
+      this.getSettings(),
+      isRecord(client) && typeof client.clientId === "string" ? this.store.loadSave<StoredSave>(client.clientId) : undefined,
+    ]);
     // Saves over MAX_LAST_SAVE_BYTES are refused, and the release before kept each in one 128 KiB
     // value; one stored otherwise is left out rather than fail the reply.
     const lastSave = mine && fitsLastSave(mine) ? { seq: mine.seq, versions: mine.versions, ...(mine.deletedIds?.length ? { deletedIds: mine.deletedIds } : {}) } : undefined;
