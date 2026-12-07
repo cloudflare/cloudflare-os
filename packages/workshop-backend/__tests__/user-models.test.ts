@@ -53,6 +53,29 @@ describe("UserDurableObject model editing", () => {
     });
   });
 
+  // A blueprint's suggested model is applied unseen, by its provider model, so one called at an
+  // alternate endpoint (CONFIG's) names none: it may be another service than its name says.
+  it("lists a model's provider model, unless it is called at an alternate endpoint", async () => {
+    const { user, inDo } = await userWithModel();
+    const official = { type: "agent" as const, id: "gpt-6-luna", name: "GPT-6 Luna" };
+    await user.addModel(official, { provider: "openai", model: "gpt-6-luna", apiToken: "sk" });
+    const listed = await inDo(u => u.listModels());
+    expect(listed).toHaveLength(2);
+    expect(listed).toContainEqual(PROFILE);
+    expect(listed).toContainEqual(
+        { ...official, providerModel: { provider: "openai", modelName: "gpt-6-luna" } });
+  });
+
+  // A stored profile is the author of the model's messages, which collaborators read.
+  it("stores only a profile's identity, whatever a client passes back from the pickers", async () => {
+    const { user, stored, inDo } = await userWithModel();
+    const renamed = { ...PROFILE, name: "Renamed" };
+    await user.updateModel(
+        { ...renamed, providerModel: { provider: "openai", modelName: "my-model" } }, CONFIG);
+    expect(await stored(PROFILE.id)).toEqual({ profile: renamed, config: CONFIG });
+    expect((await inDo(u => u.getChatContext(PROFILE.id))).aiModel?.profile).toEqual(renamed);
+  });
+
   it("refuses to keep a secret for a header that isn't stored", async () => {
     const { user } = await userWithModel();
     await expect(user.updateModel(PROFILE, { ...CONFIG, extraHeaders: { "x-proxy-key": null } }))
@@ -141,8 +164,7 @@ describe("UserDurableObject model editing", () => {
   it("lists and resolves models without the admin config outside AI Gateway mode", async () => {
     const { inDo } = await userWithModel();
     await inDo(async user => {
-      expect(await user.listModels()).toEqual(
-          [{ ...PROFILE, providerModel: { provider: CONFIG.provider, modelName: CONFIG.model } }]);
+      expect(await user.listModels()).toEqual([PROFILE]);
       await user.setPreferredModel(PROFILE.id);
       expect((await user.getChatContext(PROFILE.id)).aiModel?.config).toEqual(CONFIG);
       expect(await user.getPreferredModel()).toBe(PROFILE.id);

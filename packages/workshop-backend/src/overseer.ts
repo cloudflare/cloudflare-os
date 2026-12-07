@@ -10386,7 +10386,7 @@ class OverseerImpl implements AgentHooks {
     // which has no annotation to ask with. (A blueprint published while every model suggestion
     // was opt-in is flagged as unpublished once after this change.)
     let suggestModel = (provider: string, modelName: string, asked: boolean) =>
-        asked || isCatalogModel(provider, modelName) ? {provider, modelName} : undefined;
+        asked || isCatalogModel(modelName, provider) ? {provider, modelName} : undefined;
 
     for (let [bindingName, edge] of edges) {
       let gk = this.storage.gatekeepers.get(edge.target);

@@ -331,6 +331,9 @@ it("suggests a model no catalog lists only when the publisher asks, as for a res
       creationSpec: {type: "aiModel", modelId: "tuned", ...tuned}});
     impl.storage.gatekeepers.put({id: 8, resourceTitle: "Tuned for agents", class: {} as never,
       creationSpec: {type: "aiModel", modelId: "tuned-agents", ...tuned}});
+    // Named like a property every object has, which no catalog lists.
+    impl.storage.gatekeepers.put({id: 9, resourceTitle: "Constructor", class: {} as never,
+      creationSpec: {type: "aiModel", modelId: "constructor", provider: "openai", modelName: "constructor"}});
     for (let id of [6, 7]) {
       impl.storage.gatekeepers.put({id, resourceTitle: `Helper ${id}`, class: {} as never,
         creationSpec: {type: "agentSpawner", config: {displayName: "Helper", modelId: "tuned"},
@@ -338,11 +341,12 @@ it("suggests a model no catalog lists only when the publisher asks, as for a res
         bindings: {SUMMARIZER: {target: 8}}});
     }
     setBindings(impl, {...(impl.storage.gadgets.get(1) as GadgetRecord).bindings,
-      UNASKED: {target: 5}, ASKED: {target: 5, blueprintAnnotation: asked},
+      UNASKED: {target: 5}, ASKED: {target: 5, blueprintAnnotation: asked}, CONSTRUCTOR: {target: 9},
       HELPER: {target: 6}, ASKED_HELPER: {target: 7, blueprintAnnotation: asked}});
     return impl.collectBindingMetadata(1);
   });
   expect(bindings.UNASKED).not.toHaveProperty("suggestedModel");
+  expect(bindings.CONSTRUCTOR).not.toHaveProperty("suggestedModel");
   expect(bindings.ASKED).toMatchObject({suggestedModel: tuned});
   expect(bindings.HELPER).not.toHaveProperty("suggestedModel");
   expect(bindings.ASKED_HELPER).toMatchObject({suggestedModel: tuned});

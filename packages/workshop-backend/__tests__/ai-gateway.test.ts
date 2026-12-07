@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  AUTO_ROUTER_MODEL_ID, SUGGESTED_MODELS, type AiModelProvider, type GatewayModel,
+  AUTO_ROUTER_MODEL_ID, SUGGESTED_MODELS, isCatalogModel, type AiModelProvider, type GatewayModel,
   type GatewayModelCapabilities,
 } from "@gadgets/workshop-shared/api";
 import { serializeAdminConfig } from "../src/admin-config.js";
@@ -140,6 +140,19 @@ const tokenless = (providers = "anthropic,cloudflare") => env({
 // A BLUEPRINTS namespace whose only content is the admin config.
 const adminConfigKv = (config: Partial<AdminConfig>) => ({
   get: vi.fn(async () => serializeAdminConfig({ ...DEFAULT_ADMIN_CONFIG, ...config })),
+});
+
+// A catalog model is suggested in blueprints unasked, so no other ID may pass for one.
+describe("isCatalogModel", () => {
+  it("accepts only the catalog's own entries, under one provider or any", () => {
+    expect(isCatalogModel("claude-sonnet-5", "anthropic")).toBe(true);
+    expect(isCatalogModel("claude-sonnet-5")).toBe(true);
+    expect(isCatalogModel("claude-sonnet-5", "openai")).toBe(false);
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      expect(isCatalogModel(name, "openai")).toBe(false);
+      expect(isCatalogModel(name)).toBe(false);
+    }
+  });
 });
 
 describe("GatewayModels", () => {

@@ -61,8 +61,7 @@ it("editing a model keeps its secrets usable without returning them", async () =
 
   const RENAMED = { ...PROFILE, name: "Renamed secret model" };
   await api.updateModel(RENAMED, { ...redacted, contextWindow: 1000 });
-  expect(await api.listModels()).toContainEqual(
-      { ...RENAMED, providerModel: { provider: config.provider, modelName: config.model } });
+  expect(await api.listModels()).toContainEqual(RENAMED);
   expect(await api.getModelConfig(PROFILE.id))
       .toEqual({ profile: RENAMED, config: { ...redacted, contextWindow: 1000 } });
 

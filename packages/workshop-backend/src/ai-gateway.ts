@@ -1,7 +1,7 @@
 import {
   AdminGatewayProvider, AdminModel, AiChatAuthorInfo, AiModelConfig, AiModelProvider,
   AutoRouterPool, GatewayModel, GatewayModelMode, ModelKind, ReasoningLevel,
-  SUGGESTED_MODELS, modelKind,
+  SUGGESTED_MODELS, isCatalogModel, modelKind,
 } from "@gadgets/workshop-shared/api";
 import { readAdminConfig } from "./admin-config.js";
 import type { AdminConfig } from "./storage-schema/admin-settings-storage.js";
@@ -31,11 +31,6 @@ export function assertGatewayProvider(provider: string): void {
   if (!GATEWAY_PROVIDERS.has(provider)) {
     throw new Error(`Provider "${provider}" is not served through AI Gateway.`);
   }
-}
-
-/** Whether SUGGESTED_MODELS lists `modelId`, under any provider. */
-export function isCatalogModel(modelId: string): boolean {
-  return Object.values(SUGGESTED_MODELS).some(models => Object.hasOwn(models, modelId));
 }
 
 function tokenLimits({ contextWindow, outputLimit }

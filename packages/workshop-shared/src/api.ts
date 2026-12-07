@@ -4236,12 +4236,15 @@ export function modelKind(provider: string, model: string): ModelKind {
 }
 
 /**
- * Whether SUGGESTED_MODELS lists a model, named by its provider and its ID on the provider's API.
- * Such a model is a provider's public one, which a published blueprint names without asking (see
- * BlueprintBinding); any other ID may be private, such as a fine-tune's.
+ * Whether SUGGESTED_MODELS lists a model, by its ID on its provider's API: under `provider`, or
+ * under any provider when that is omitted. Such a model is a provider's public one, which a
+ * published blueprint names without asking (see BlueprintBinding); any other ID may be private,
+ * such as a fine-tune's. Only the catalog's own entries count, since a model may be named
+ * `constructor`.
  */
-export function isCatalogModel(provider: string, model: string): boolean {
-  return SUGGESTED_MODELS[provider as AiModelProvider]?.[model] !== undefined;
+export function isCatalogModel(model: string, provider?: string): boolean {
+  return Object.entries(SUGGESTED_MODELS).some(([name, models]) =>
+      (provider === undefined || name === provider) && Object.hasOwn(models, model));
 }
 
 /**
