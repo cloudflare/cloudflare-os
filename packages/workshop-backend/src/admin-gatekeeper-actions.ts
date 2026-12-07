@@ -144,10 +144,11 @@ export const ADMIN_ACTIONS = defineActions<AdminActionHost, AdminActions>({
     describe: ({ workspaceId, reason }) => card(
         `Ask for access to the content of workspace ${workspaceId}`,
         buildDescription("Files a request as this workspace's owner, a deployment admin, as " +
-            "soon as this is approved. Another deployment admin, who is not a member of this workspace, then " +
-            "approves or denies it in the admin panel's audit log: once approved, admins can " +
-            "read that workspace's chats and files for a time. Its reason goes to the " +
-            "deployment's admin audit log, not to that workspace's members.")
+            "soon as this is approved. Another deployment admin, who was not a member of this " +
+            "workspace when the request was filed, must then approve it in the admin panel's " +
+            "audit log; any deployment admin, the owner included, can deny it there. Once " +
+            "approved, admins can read that workspace's chats and files for a time. Its reason " +
+            "goes to the deployment's admin audit log, not to that workspace's members.")
             .inline("Workspace", workspaceId)
             .verbatim("Reason", reason)),
     apply: ({ workspaceId, reason }, host) =>
