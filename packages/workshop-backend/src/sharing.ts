@@ -35,6 +35,12 @@ import { Collection, NonUniqueIndex, TypedStorage } from "@gadgets/typed-storage
 import type { CollaboratorRecord, ShareKeyRecord, ShareLinkRecord }
     from "./storage-schema/overseer-storage";
 
+/**
+ * Why a share key granted nothing (see SharingManager.redeemShareKey): no key has its hash, its
+ * link is revoked, or none of the gadgets its link grants can still be shared.
+ */
+export type UnredeemedShareKey = "unknown" | "revoked" | "unshareable";
+
 const BUILD: CollaboratorAccess = {role: "build"};
 
 /**
@@ -296,7 +302,8 @@ export class SharingManager {
    *
    * A key whose link is revoked behaves like an unknown key (it cannot be redeemed), as does one
    * whose link grants only gadgets that can no longer be shared. A link to several gadgets grants
-   * those of them that still can be.
+   * those of them that still can be. Returns why a key granted nothing (see UnredeemedShareKey),
+   * or undefined once its grants are held.
    *
    * If the workspace has `ownerInvitesOnly` set, a valid key adds nothing: a collaborator the
    * owner added directly is left as they are (so reopening an old link doesn't fail), and anyone
@@ -311,16 +318,16 @@ export class SharingManager {
     rawKey: string;
     profileId: string;
     fetchProfile: () => Promise<AiChatAuthorInfo>;
-  }): Promise<void> {
+  }): Promise<UnredeemedShareKey | undefined> {
     let hash = await hashShareKey(opts.rawKey);
     let keyRecord = this.storage.shareKeys.get(hash);
-    if (!keyRecord) return;
+    if (!keyRecord) return "unknown";
 
     // Edges point at the link, not the individual key, so a link's keys collapse to one grant.
     // A copy of a link is an alias; follow it to the link that owns the metadata.
     let link = keyRecord.alias === undefined
         ? keyRecord : asLink(this.storage.shareKeys.get(keyRecord.alias));
-    if (!link || link.revoked) return;
+    if (!link || link.revoked) return "revoked";
     let linkId = link.id;
 
     if (this.ownerInvitesOnly()) {
@@ -329,11 +336,11 @@ export class SharingManager {
       if (!this.getEffectiveAccess(opts.profileId)) {
         this.#requireShareLinksAllowed({ redeeming: true });
       }
-      return;
+      return undefined;
     }
 
     let ceiling = this.#existingCeiling(link);
-    if (!ceiling) return;
+    if (!ceiling) return "unshareable";
 
     // One edge per gadget, as direct grants have, so that removing the recipient from one gadget
     // of a link to several leaves them the others.
