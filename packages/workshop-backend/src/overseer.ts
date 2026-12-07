@@ -113,7 +113,8 @@ import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
 import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
 import {
-  chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
+  chatChangeStatuses, earlierMessagesFileName, foldCompactedCode, isCompactionTurn,
+  isDecisionBoundary, isTurnPrompt,
 } from "./agent-compaction";
 import type { CachedRequest } from "./ai-models";
 import { ADMIN_CONNECTION_OFF, type AdminGatekeeperProps } from "./admin-gatekeeper";
@@ -10765,13 +10766,14 @@ class OverseerImpl implements AgentHooks {
   }
 
   // AgentHooks implementation: the commit a checkpoint keeps its summarized messages in (see
-  // CompactionCheckpoint.earlierMessagesCommit). The tree is `parent`'s with `file` added, so a
-  // compaction writes one file and the tree has one entry for each compaction so far. Only the
+  // CompactionCheckpoint.earlierMessagesCommit). The tree is `parent`'s with one file added, so a
+  // compaction writes one file and the tree has one entry for each compaction that kept one. The
+  // file is named by its place among them, which is the order the tree lists them in. Only the
   // checkpoint names the commit. It is no worktree's head, so nothing writes to it.
-  async commitEarlierMessages({path, text}: {path: string, text: string},
-                              parent: string | undefined, author: AiChatAuthorInfo)
+  async commitEarlierMessages(text: string, parent: string | undefined, author: AiChatAuthorInfo)
       : Promise<string> {
-    let files = new Map([[path, text]]);
+    let kept = parent === undefined ? 0 : (await this.gitCache.listTreeEntries(parent)).length;
+    let files = new Map([[earlierMessagesFileName(kept + 1), text]]);
     let options = {
       author: commitIdentityForAuthor(author),
       message: "Store earlier chat messages",

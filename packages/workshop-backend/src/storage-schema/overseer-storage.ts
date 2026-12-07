@@ -885,7 +885,7 @@ export type CompactionCheckpoint = {
 
   /**
    * A git commit whose files are the messages before the boundary, one file for each compaction
-   * (see earlierMessagesFile in agent-compaction.ts). Its parent is the commit of the checkpoint
+   * (see renderEarlierMessages in agent-compaction.ts). Its parent is the commit of the checkpoint
    * before this one, whose files it keeps, so the newest checkpoint's commit holds them all. The
    * agent's readFile and grep read it under EARLIER_MESSAGES_BINDING_NAME. The files record what
    * was said and returned at the time, so a revert's refold leaves the commit as it is, results
