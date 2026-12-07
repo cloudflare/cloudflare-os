@@ -713,13 +713,14 @@ describe("more edits", () => {
   });
 
   // Another editor re-creates a block while this page's deletion of it is in flight: once the
-  // deletion's reply comes, the re-created block shows.
+  // deletion's reply comes, the re-created block shows. The server applied the deletion first.
   it("shows a block re-created while this page's deletion of it was saving", async () => {
     send([{ id: "r1", html: "<p>one</p>", version: 1 }, { id: "r2", html: "<p>keep</p>", version: 1 }]);
     send([{ id: "r1", html: "<p>one more</p>", version: 3 }]);
+    const deletedAt = ++revision;
     let reply!: () => void;
     applyOperation().mockImplementationOnce((op) => new Promise((resolve) => {
-      reply = () => resolve({ status: "applied", revision: ++revision, conflicts: [], order: op.order, deletedIds: (op.deletes ?? []).map((d) => d.id) });
+      reply = () => resolve({ status: "applied", revision: deletedAt, conflicts: [], order: op.order, deletedIds: (op.deletes ?? []).map((d) => d.id) });
     }));
     editor().querySelector('[data-block-id="r1"]')!.remove();
     window.dispatchEvent(new Event("pagehide"));
@@ -995,6 +996,101 @@ describe("sync through deletions and moves", () => {
     window.dispatchEvent(new Event("pagehide"));
     await vi.waitFor(() => expect(tries).toHaveLength(1));
     expect([tries[0]!.baseVersion, plainText(tries[0]!.html)]).toEqual([0, "delta mine"]);
+  });
+
+  // This page's edit of a block a collaborator deleted: the save is told the block is missing, at
+  // the deletion's revision, and the next re-creates it -- waiting on `held`, if given.
+  const recreate = async (id: string, held?: Promise<void>) => {
+    getSelection()!.removeAllRanges();
+    editor().blur();
+    send([{ id, html: "<p>eps</p>", version: 1 }]);
+    block(id).textContent = "eps mine";
+    const tries: Operation[] = [];
+    let deletedAt = 0;
+    serve(async (op) => {
+      if (!op.upserts?.some((b) => b.id === id)) return;
+      tries.push(op);
+      if (tries.length === 1) return { status: "conflict", revision: deletedAt = ++revision, conflicts: [{ id, html: null, version: 0, missing: true }] };
+      await held;
+    });
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(tries).toHaveLength(2));
+    const upsert = tries[1]!.upserts!.find((b) => b.id === id)!;
+    expect(upsert.baseVersion).toBe(0);
+    return { deletedAt, sender: tries[1]!.senderId!, html: upsert.html };
+  };
+  const deletion = (id: string, rev: number) =>
+    subscriber.operation({ type: "operation", senderId: "someone", revision: rev, title: "Doc", lastModified: 0, upserts: [], deletedIds: [id], order: ids().filter((other) => other !== id) });
+  // Kept, as the server has it: the next edit is saved on top of the re-creation.
+  const expectKept = async (id: string) => {
+    expect(block(id).textContent).toBe("eps mine");
+    const saved: Operation[] = [];
+    serve(async (op) => { saved.push(op); return undefined; });
+    block(id).textContent = "eps mine again";
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(saved.length).toBeGreaterThan(0));
+    expect(saved[0]!.upserts!.find((b) => b.id === id)?.baseVersion).toBe(1);
+    expect(saved[0]!.deletes ?? []).toEqual([]);
+  };
+
+  it("keeps a block it re-created when the older deletion's broadcast comes after the save's reply", async () => {
+    const { deletedAt, sender, html } = await recreate("mf4");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const recreatedAt = revision;
+    deletion("mf4", deletedAt);
+    subscriber.operation({ type: "operation", senderId: sender, revision: recreatedAt, title: "Doc", lastModified: 0, upserts: [{ id: "mf4", html, version: 1 }], deletedIds: [], order: ids() });
+    await expectKept("mf4");
+  });
+
+  it("keeps a block it re-created when the older deletion's broadcast comes while the save is in flight", async () => {
+    const reply = Promise.withResolvers<void>();
+    const { deletedAt } = await recreate("mf5", reply.promise);
+    deletion("mf5", deletedAt);
+    expect(block("mf5").textContent).toBe("eps mine");
+    reply.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expectKept("mf5");
+  });
+
+  // A block this page deletes, the deletion saved at a revision two past a collaborator's edit of
+  // the block and one past their deletion, which reach the page after -- the save waiting on
+  // `held`, if given. Returns the edit's revision.
+  const deleteHere = async (id: string, held?: Promise<void>) => {
+    getSelection()!.removeAllRanges();
+    editor().blur();
+    send([{ id, html: "<p>zeta</p>", version: 1 }]);
+    const editedAt = revision + 1, deletedAt = revision + 3;
+    revision = deletedAt;
+    const sent: Operation[] = [];
+    serve(async (op) => {
+      if (!op.deletes?.some((d) => d.id === id)) return;
+      sent.push(op);
+      await held;
+      return { status: "applied", revision: deletedAt, conflicts: [], upserts: [], deletedIds: [id], order: op.order };
+    });
+    block(id).remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    return editedAt;
+  };
+  const edited = (id: string, rev: number) =>
+    subscriber.operation({ type: "operation", senderId: "someone", revision: rev, title: "Doc", lastModified: 0, upserts: [{ id, html: "<p>zeta theirs</p>", version: 2 }], deletedIds: [], order: [...ids(), id] });
+
+  it("keeps a block it deleted gone when a collaborator's older edit and deletion of it come after", async () => {
+    const editedAt = await deleteHere("mf6");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    edited("mf6", editedAt);
+    deletion("mf6", editedAt + 1);
+    expect(editor().querySelector('[data-block-id="mf6"]')).toBeNull();
+  });
+
+  it("drops a collaborator's older edit of a block, held while its deletion here was saving", async () => {
+    const reply = Promise.withResolvers<void>();
+    const editedAt = await deleteHere("mf7", reply.promise);
+    edited("mf7", editedAt);
+    reply.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(editor().querySelector('[data-block-id="mf7"]')).toBeNull();
   });
 });
 

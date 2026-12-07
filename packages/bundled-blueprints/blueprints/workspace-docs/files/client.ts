@@ -6148,15 +6148,15 @@ function acknowledge({ id, html, version }: StoredBlock) {
   if (!(acknowledged.get(id)?.version! >= version)) acknowledged.set(id, { html, version });
 }
 // The blocks whose save (or deletion) is in flight, and the remote changes to
-// them that came meanwhile (null for a deletion). A remote version may already
-// include that save, so it is applied only once the reply has said which
-// version the draft became: merged against the older one, the saved text would
-// be added twice. A block re-created while its deletion is in flight waits for
-// the deletion's reply, which would forget it again. Only the last change to a
-// block is kept: a re-created block's versions are above the deleted one's, so
-// it supersedes the deletion as any newer version does.
+// them that came meanwhile, each with its revision (no block for a deletion). A
+// remote version may already include that save, so it is applied only once the
+// reply has said which version the draft became: merged against the older one,
+// the saved text would be added twice. A block re-created while its deletion is
+// in flight waits for the deletion's reply, which would forget it again. Only the
+// last change to a block is kept: a re-created block's versions are above the
+// deleted one's, so it supersedes the deletion as any newer version does.
 let savingIds: Set<string> | null = null;
-const heldWhileSaving = new Map<string, StoredBlock | null>();
+const heldWhileSaving = new Map<string, { block: StoredBlock | null; revision: number }>();
 // The page's order as a move in flight left it (with blocks placed since, see
 // remoteOrder), and whether a remote order came meanwhile: it may be older than
 // the move, which the reply's order then includes, so it waits for the reply
@@ -6301,8 +6301,8 @@ async function sendChanges(failures = 0): Promise<SaveOutcome> {
 }
 // The revision of the save that last confirmed each block, written or deleted.
 // A save's reply and its echo cross with another save's, and the older must not
-// undo the newer. (Live events need no entry: the subscription delivers them in
-// order with the echoes.) Starts over with each connection.
+// undo the newer. Nor must a deletion older than the save (see remoteDelete):
+// a reply can come before the events it follows. Starts over with each connection.
 const confirmedAt = new Map<string, number>();
 function confirmsBlock(id: string, rev: number) {
   if ((confirmedAt.get(id) ?? 0) > rev) return false;
@@ -6333,8 +6333,8 @@ function mergeConflicts(result: ApplyOperationResult): SaveOutcome {
   keepSelection(() => applyRemote(() => {
     const batch: RemoteBatch = { byId: blockMap() };
     for (const b of result.conflicts) {
-      if ((b as MissingBlock).missing) remoteDelete(b.id, activeId, batch);
-      else remoteUpsert(b as StoredBlock, activeId, false, batch);
+      if ((b as MissingBlock).missing) remoteDelete(b.id, activeId, batch, result.revision || 0);
+      else remoteUpsert(b as StoredBlock, activeId, false, batch, result.revision || 0);
     }
   }));
   mergedDrafts = false; // the scheduler sends again after a conflict anyway
@@ -6410,9 +6410,9 @@ function applyHeldChanges() {
     const batch: RemoteBatch = { byId: blockMap(), ...(order ? { added: document.createDocumentFragment() } : {}) };
     // What went in before a failure is put on the page all the same: it is acknowledged already.
     try {
-      for (const [id, block] of held) {
-        if (block) remoteUpsert(block, activeId, false, batch);
-        else remoteDelete(id, activeId, batch);
+      for (const [id, change] of held) {
+        if (change.block) remoteUpsert(change.block, activeId, false, batch, change.revision);
+        else remoteDelete(id, activeId, batch, change.revision);
       }
     } finally {
       if (batch.added?.childNodes.length) editor.appendChild(batch.added);
@@ -6441,9 +6441,12 @@ function ackIndexOf(batch: RemoteBatch) {
 }
 // An authoritative block (a reconnect's snapshot) replaces what was confirmed
 // even at the same or a lower version: storage shared with another build can
-// have diverged from what this page was told.
-function remoteUpsert(block: StoredBlock, activeId: string | null, authoritative = false, batch?: RemoteBatch) {
-  if (savingIds?.has(block.id)) { heldWhileSaving.set(block.id, block); return; }
+// have diverged from what this page was told. `rev`, the revision of the change,
+// when known: one older than the save of this page's that last confirmed the
+// block (deleted it, say) is done with, as in remoteDelete.
+function remoteUpsert(block: StoredBlock, activeId: string | null, authoritative = false, batch?: RemoteBatch, rev = 0) {
+  if (!authoritative && rev && (confirmedAt.get(block.id) ?? 0) > rev) return;
+  if (savingIds?.has(block.id)) { heldWhileSaving.set(block.id, { block, revision: rev }); return; }
   const known = acknowledged.get(block.id);
   // A change held back for the block (see below) is the newest it has.
   const pending = pendingByBlock.get(block.id);
@@ -6488,8 +6491,11 @@ function insertByServerOrder(node: HTMLElement, batch?: RemoteBatch) {
   if (at >= 0 && editor.firstElementChild) editor.firstElementChild.before(node);
   else editor.appendChild(node);
 }
-function remoteDelete(id: string, activeId: string | null, batch?: RemoteBatch) {
-  if (savingIds?.has(id)) { heldWhileSaving.set(id, null); return; }
+// `rev`, the revision of the deletion, when known: one older than the save of this page's that
+// last confirmed the block (re-created it, after a conflict said it was gone) is done with.
+function remoteDelete(id: string, activeId: string | null, batch?: RemoteBatch, rev = 0) {
+  if (rev && (confirmedAt.get(id) ?? 0) > rev) return;
+  if (savingIds?.has(id)) { heldWhileSaving.set(id, { block: null, revision: rev }); return; }
   const baseHtml = pendingBaseline(id);
   acknowledged.delete(id);
   const old = batch ? batch.byId.get(id) ?? null : findBlock(id);
@@ -6586,8 +6592,8 @@ function applyRemoteOperation(event: OperationEvent) {
   keepSelection(() => applyRemote(() => {
     try {
       // Each is newer than a change still held for its block (see sendChanges).
-      for (const b of event.upserts || []) { heldWhileSaving.delete(b.id); remoteUpsert(b, activeId, false, batch); }
-      for (const id of event.deletedIds || []) { heldWhileSaving.delete(id); remoteDelete(id, activeId, batch); }
+      for (const b of event.upserts || []) { heldWhileSaving.delete(b.id); remoteUpsert(b, activeId, false, batch, event.revision || 0); }
+      for (const id of event.deletedIds || []) { heldWhileSaving.delete(id); remoteDelete(id, activeId, batch, event.revision || 0); }
     } finally {
       if (batch.added?.childNodes.length) editor.appendChild(batch.added);
     }
@@ -6664,12 +6670,12 @@ function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConne
         const known = acknowledged.get(block.id);
         // A change held back for the block is replaced, even by the version it rests on.
         if (!pendingByBlock.has(block.id) && known && known.version === block.version && known.html === block.html) continue;
-        remoteUpsert(block, activeId, fromConnect, batch);
+        remoteUpsert(block, activeId, fromConnect, batch, fromConnect ? 0 : doc.revision || 0);
       }
       // A change held back through a composition is a block the server had, not acknowledged yet.
       const had = new Set(acknowledged.keys());
       for (const [id, pending] of pendingByBlock) if (pending.type === "upsert") had.add(id);
-      for (const id of had) if (!serverIds.has(id)) remoteDelete(id, activeId, batch);
+      for (const id of had) if (!serverIds.has(id)) remoteDelete(id, activeId, batch, fromConnect ? 0 : doc.revision || 0);
     } finally {
       if (batch.added!.childNodes.length) editor.appendChild(batch.added!);
     }

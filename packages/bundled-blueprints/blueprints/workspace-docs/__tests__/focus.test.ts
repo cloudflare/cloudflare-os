@@ -270,6 +270,12 @@ describe("descriptions", () => {
     across.setEnd(spaced, 3);
     expect(textOf(across.cloneContents())).toBe("  ");
   });
+
+  it("trims the breaks ending a long code block, and keeps those inside it", () => {
+    const code = editorWith('<pre data-block-id="c"></pre>');
+    at(code, "c").textContent = `start${"\n".repeat(50_000)}end\n\n`;
+    expect(textOf(at(code, "c"))).toBe(`start${"\n".repeat(50_000)}end`);
+  });
 });
 
 describe("the heading being read", () => {

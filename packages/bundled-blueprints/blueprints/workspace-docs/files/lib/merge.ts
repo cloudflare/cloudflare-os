@@ -383,8 +383,21 @@ export function mergeBlockHtml(base: string, theirs: string, mine: string): Bloc
     return res;
   };
   const sameKeys = (x: Out[], y: Out[]) => x.length === y.length && x.every((o, k) => o.tok.key === y[k].tok.key);
+  // Whether `inner`'s keys run in `outer`, in one pass over each (Knuth-Morris-Pratt).
   const contains = (outer: Out[], inner: Out[]) => {
-    for (let k = 0; k + inner.length <= outer.length; k++) if (inner.every((o, l) => o.tok.key === outer[k + l].tok.key)) return true;
+    const m = inner.length;
+    if (!m) return true;
+    if (m > outer.length) return false;
+    const fail = new Int32Array(m);
+    for (let i = 1, k = 0; i < m; i++) {
+      while (k && inner[i].tok.key !== inner[k].tok.key) k = fail[k - 1];
+      if (inner[i].tok.key === inner[k].tok.key) k++;
+      fail[i] = k;
+    }
+    for (let i = 0, k = 0; i < outer.length; i++) {
+      while (k && outer[i].tok.key !== inner[k].tok.key) k = fail[k - 1];
+      if (outer[i].tok.key === inner[k].tok.key && ++k === m) return true;
+    }
     return false;
   };
 

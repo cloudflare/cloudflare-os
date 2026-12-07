@@ -179,7 +179,11 @@ export function textOf(node: Node): string {
     if (LINE.test(tag) && !out.endsWith("\n")) out += "\n";
   };
   walk(node, false);
-  return out.replace(/\u200B/g, "").replace(/\n+$/, "");
+  const text = out.replace(/\u200B/g, "");
+  // Trailing breaks trimmed by a scan: `/\n+$/` retries from each break of a long run inside.
+  let end = text.length;
+  while (end && text.charCodeAt(end - 1) === 10) end--;
+  return text.slice(0, end);
 }
 
 /** The last non-empty H1–H3 before `block`, which the block falls under: its text, or "". */
