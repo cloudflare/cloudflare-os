@@ -1644,10 +1644,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // deployment's to set on its own models.
     let {reasoning, compactionInputBudget, behavesLike, capabilities, ...own} = config;
 
-    // Only the profile's identity is stored, since a stored profile is the author of the model's
-    // messages, which collaborators read: the rest of AiChatAuthorInfo is a picker's (such as
-    // providerModel, which may name a private model) or a user's.
-    this.storage.aiModels.put({profile: {type: "agent", id: profile.id, name: profile.name}, config: own});
+    // A stored profile authors the model's messages, which collaborators read, so it keeps only
+    // what a model's profile holds: not providerModel, which may name a private model, nor a
+    // user's commitEmail.
+    let {id, name, description} = profile;
+    this.storage.aiModels.put({
+      profile: {type: "agent", id, name, ...(description !== undefined && {description})},
+      config: own,
+    });
   }
 
   async deleteModel(id: string): Promise<void> {

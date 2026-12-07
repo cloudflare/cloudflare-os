@@ -67,13 +67,18 @@ describe("UserDurableObject model editing", () => {
   });
 
   // A stored profile is the author of the model's messages, which collaborators read.
-  it("stores only a profile's identity, whatever a client passes back from the pickers", async () => {
+  it("stores a profile without what the pickers add to it, and keeps its description", async () => {
     const { user, stored, inDo } = await userWithModel();
-    const renamed = { ...PROFILE, name: "Renamed" };
+    const renamed = { ...PROFILE, name: "Renamed", description: "For drafts" };
     await user.updateModel(
         { ...renamed, providerModel: { provider: "openai", modelName: "my-model" } }, CONFIG);
     expect(await stored(PROFILE.id)).toEqual({ profile: renamed, config: CONFIG });
     expect((await inDo(u => u.getChatContext(PROFILE.id))).aiModel?.profile).toEqual(renamed);
+
+    // Passing back what getModelConfig() returned changes nothing.
+    const { profile, config } = await user.getModelConfig(PROFILE.id);
+    await user.updateModel(profile, config);
+    expect(await stored(PROFILE.id)).toEqual({ profile: renamed, config: CONFIG });
   });
 
   it("refuses to keep a secret for a header that isn't stored", async () => {
