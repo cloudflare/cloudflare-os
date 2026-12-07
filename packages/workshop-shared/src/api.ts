@@ -976,8 +976,8 @@ const adminGrantErrors = codedErrorFamily<AdminGrantErrorCode>({
   [ADMIN_GRANT_ERROR_CODES.secondAdminRequired]:
       "This request must be approved by an admin other than the one who made it.",
   [ADMIN_GRANT_ERROR_CODES.requestInsider]:
-      "This request came from an agent of a workspace you are a member of. An admin who is not " +
-      "one of its members must approve it.",
+      "This request came through the admin connection of a workspace you are a member of. An " +
+      "admin who is not one of its members must approve it.",
 });
 
 /** Creates an expected grant refusal with a machine-readable code. */
@@ -2139,10 +2139,11 @@ export type AdminVia = "api" | "cli" | "gatekeeper";
 export const UNRESOLVED_GATEKEEPER_TARGET = "(unresolved, through the admin connection)";
 
 /**
- * The agent an admin write or a content access request came from: one in the workspace that holds
- * the admin connection it was made through (`via` "gatekeeper"). Such a call is queued there as an
- * action and made only once a person approves it, so its `reason` is the agent's, as the approver
- * read it on the action's card.
+ * Where an admin write or a content access request came from: the workspace that holds the admin
+ * connection it was made through (`via` "gatekeeper"). It names the source workspace, not who
+ * made the call there, which may be an agent, a gadget's code bound to the connection, or a
+ * person's session of it. Such a call is queued there as an action and made only once a person
+ * approves it, so its `reason` is the one the approver read on the action's card.
  */
 export type AdminAgentOrigin = {
   /** The workspace that holds the admin connection. */
@@ -2757,8 +2758,8 @@ export type AdminWriteRecord = Pick<AdminAccessRecord,
     "args" | "reason"> & {
   /** Distinguishes this from the other kinds of AdminAuditRecord. */
   kind: "write";
-  /** For a write made through the admin connection (`via` "gatekeeper"), the agent it came from,
-   * whose reason `reason` is. Absent otherwise. */
+  /** For a write made through the admin connection (`via` "gatekeeper"), the workspace it came
+   * from (see AdminAgentOrigin). Absent otherwise. */
   agent?: AdminAgentOrigin;
   /** The action. Named `method` as on the other records, so that AdminAuditQuery.method filters
    * every kind. */
@@ -2825,8 +2826,8 @@ export type AdminContentRequest = {
   requestedBy: string;
   /** How the requester's calls reached the deployment (see AdminVia). */
   via: AdminVia;
-  /** For a request made through the admin connection (`via` "gatekeeper"), the agent it came
-   * from, whose reason `reason` is. Absent otherwise. */
+  /** For a request made through the admin connection (`via` "gatekeeper"), the workspace it came
+   * from (see AdminAgentOrigin). Absent otherwise. */
   agent?: AdminAgentOrigin;
   /** When it was made. */
   requestedAt: Date;
@@ -2874,7 +2875,7 @@ export type AdminGrantRecord = Pick<AdminAccessRecord,
   requestId: string;
   /** The admin who made the request. */
   requestedBy: string;
-  /** For a request made through the admin connection, the agent it came from
+  /** For a request made through the admin connection, the workspace it came from
    * (AdminContentRequest.agent), on the request, its denial and its approval. */
   agent?: AdminAgentOrigin;
   /** For "approveContentAccess" and "endWorkspaceGrant": the grant the approval gives or the
