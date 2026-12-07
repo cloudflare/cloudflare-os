@@ -64,6 +64,7 @@ import {
   AiGatewayLogRetryableError,
   getAiGatewayConfig,
   getAiGatewayLogCost,
+  getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
 import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
@@ -613,15 +614,14 @@ function describeBindingKind(binding: BlueprintBinding): string {
   }
 }
 
-// The kinds of model the agent may request with AI_MODEL_CONNECTION_ID, by the resourceTypeId
-// that names each, as listConnectableResources() describes them to it.
-const AI_MODEL_KINDS: Record<ModelKind, {title: string, description: string}> = {
-  language: {title: "Language model",
-             description: "Writes text from a prompt; the gadget gets a LanguageModelBinding."},
-  decision: {title: "Decision model",
-             description: "Answers typed questions with probabilities; the gadget gets a " +
-                 "DecisionModelBinding."},
-};
+// The kinds of model the agent may request with AI_MODEL_CONNECTION_ID, each named by its kind as
+// the request's resourceTypeId, as listConnectableResources() describes them to it.
+const AI_MODEL_KINDS: {kind: ModelKind, title: string, description: string}[] = [
+  {kind: "language", title: "Language model",
+   description: "Writes text from a prompt; the gadget gets a LanguageModelBinding."},
+  {kind: "decision", title: "Decision model",
+   description: "Answers typed questions with probabilities; the gadget gets a DecisionModelBinding."},
+];
 
 const MAX_BLUEPRINT_SCREENSHOT_BYTES = 1024 * 1024;
 function validateBlueprintScreenshotUpload(screenshot: BlueprintScreenshotUpload): BlueprintScreenshotUpload {
@@ -11593,7 +11593,7 @@ class OverseerImpl implements AgentHooks {
     }
     if (vendorId === AI_MODEL_CONNECTION_ID) {
       return [`Kinds of AI model offered by "${vendorId}", from the user's own models:`,
-        ...Object.entries(AI_MODEL_KINDS).map(([kind, {title, description}]) =>
+        ...(await this.#requestableModelKinds()).map(({kind, title, description}) =>
             `* ${title} — resourceTypeId: ${kind}\n  ${description}`),
         `To ask for one, call requestConnection with vendorId="${vendorId}", the resourceTypeId ` +
             `of the kind the gadget's code calls, and no resourceUrl. The user picks the model.`,
@@ -11665,19 +11665,24 @@ class OverseerImpl implements AgentHooks {
 
     if (input.vendorId === AI_MODEL_CONNECTION_ID) {
       // A gadget's code calls one kind's binding, so the accept form offers only that kind.
-      let kind = input.resourceTypeId ?? "language";
-      if (input.resourceUrl !== undefined || !Object.hasOwn(AI_MODEL_KINDS, kind)) {
+      let kind = AI_MODEL_KINDS.find(({kind}) => kind === (input.resourceTypeId ?? "language"));
+      if (input.resourceUrl !== undefined || !kind) {
         return { requested: false, message:
             `Cannot request an AI model with a resourceUrl, or with a resourceTypeId other than ` +
-            `${Object.keys(AI_MODEL_KINDS).map(kind => `"${kind}"`).join(" or ")}.` };
+            `${AI_MODEL_KINDS.map(({kind}) => `"${kind}"`).join(" or ")}.` };
+      }
+      if (!(await this.#requestableModelKinds()).includes(kind)) {
+        return { requested: false, message:
+            `This deployment offers no ${kind.title.toLowerCase()}s and lets no one add their ` +
+            `own, so nobody could accept the request. Tell the user, and do without one if you can.` };
       }
       this.#captureDecisionRequest(chatId, {
         type: "connectionRequest",
         requestId: `${chatId}:${crypto.randomUUID()}`,
         vendorId: input.vendorId,
         vendorName: "AI model",
-        resourceTitle: AI_MODEL_KINDS[kind as ModelKind].title,
-        resourceTypeId: kind,
+        resourceTitle: kind.title,
+        resourceTypeId: kind.kind,
         reason: input.reason,
         state: "pending",
         bindingName: input.bindingName,
@@ -11742,6 +11747,15 @@ class OverseerImpl implements AgentHooks {
         `Connection request sent to the user for "${vendor.description.displayName}". ` +
         `Awaiting their decision; your turn will end now. If they accept, you'll be resumed with ` +
         `access to the resource; if they deny, your turn stays ended until the user messages you.` };
+  }
+
+  // The kinds of AI model an AI_MODEL_CONNECTION_ID request could be accepted with: all of them,
+  // except on an AI Gateway deployment that lets no one add their own models, where only the kinds
+  // the gateway offers.
+  async #requestableModelKinds(): Promise<typeof AI_MODEL_KINDS> {
+    let models = await getGatewayModels(this.env);
+    return AI_MODEL_KINDS.filter(({kind}) =>
+        !models || models.userModels || models.list(kind).length > 0);
   }
 
   // Holds a connection or web fetch request until the agent loop records it with the step's

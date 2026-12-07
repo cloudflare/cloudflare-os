@@ -8,7 +8,8 @@ import type { OverseerDurableObject } from "../src/overseer";
 import { UserDurableObject } from "../src/user";
 import { AdminSettings } from "../src/admin-settings";
 import type { AdminSettingActor } from "../src/admin-access";
-import type { AdminConfig } from "../src/storage-schema/admin-settings-storage";
+import { DEFAULT_ADMIN_CONFIG, type AdminConfig } from "../src/storage-schema/admin-settings-storage";
+import { serializeAdminConfig } from "../src/admin-config";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -301,6 +302,29 @@ describe("agent resource discovery", () => {
         type: "connectionRequest", vendorId: "ai-model", vendorName: "AI model",
         resourceTypeId: kind, resourceTitle: title, bindingName: "MODEL", state: "pending",
       }]);
+    });
+  });
+
+  // On an AI Gateway deployment that lets no one add their own models, a kind the gateway offers
+  // none of could never be accepted, so the agent hears so at once rather than leaving a card.
+  it.each([true, false])("asks for a decision model only where someone could pick one " +
+      "(users add models: %s)", async userModelsEnabled => {
+    await withDiscovery([], async impl => {
+      impl.env = { ...impl.env, CF_AI_GATEWAY: "platform-gateway",
+        CF_AI_GATEWAY_ACCOUNT_ID: "account-id", CF_AI_GATEWAY_API_TOKEN: "gateway-token",
+        // The gateway's decision models are Workers AI's, which it does not route here.
+        CF_AI_GATEWAY_PROVIDERS: "anthropic",
+        BLUEPRINTS: { get: async () =>
+          serializeAdminConfig({ ...DEFAULT_ADMIN_CONFIG, userModelsEnabled }) },
+      };
+      expect((await impl.listConnectableResources("ai-model")).includes("resourceTypeId: decision"))
+        .toBe(userModelsEnabled);
+      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "TRIAGE",
+        reason: "Sort tickets", resourceTypeId: "decision" })).toMatchObject(userModelsEnabled
+        ? { requested: true }
+        : { requested: false, message: expect.stringContaining("offers no decision models") });
+      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "SUMMARY",
+        reason: "Summarize tickets" })).toMatchObject({ requested: true });
     });
   });
 
