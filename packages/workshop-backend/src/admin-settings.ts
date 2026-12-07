@@ -113,6 +113,15 @@ function withoutInsiders({ insiders: _insiders, ...request }: StoredContentReque
   return request;
 }
 
+/** Refuses `contentOff` unless the level in force, from `admin`'s committed config under
+ * ADMIN_WORKSPACE_ACCESS_MAX, is "content". */
+export async function requireContentAccessOn(admin: DurableObjectStub<AdminSettings>,
+                                             env: Cloudflare.Env): Promise<void> {
+  if (adminAccessPolicy(await admin.committedAdminConfig(), env).access !== "content") {
+    throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
+  }
+}
+
 /**
  * Deployment-wide admin settings singleton.
  *
@@ -2031,9 +2040,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     }
     // Asked for only while content can be read: nothing is stored or recorded below "content".
     // The approval and the workspace check the level again.
-    if (adminAccessPolicy(await this.admin.committedAdminConfig(), this.env).access !== "content") {
-      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
-    }
+    await requireContentAccessOn(this.admin, this.env);
 
     // The workspace is never reached: its title and owner are the directory's, as for an open
     // refused before it reaches one. A request with no owner is not stored, since whoever approves

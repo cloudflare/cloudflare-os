@@ -3,7 +3,7 @@
 // does and fails as; then the facet, made by a real Overseer as newAdminGatekeeper() makes it,
 // queuing them through its sessions and applying them on the real AdminApiImpl.
 
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { env, RpcStub, RpcTarget } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import {
@@ -16,7 +16,7 @@ import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
 import {
   ADMIN_ACTIONS, type ActionAdminApi, type AdminActions, TERMINAL_REFUSALS,
 } from "../src/admin-gatekeeper-actions.js";
-import { AdminApiImpl } from "../src/admin-settings.js";
+import { AdminApiImpl, AdminSettings } from "../src/admin-settings.js";
 import { ADMIN_CONFIG_KEY } from "../src/storage-schema/blueprints-kv.js";
 import type { OverseerDurableObject } from "../src/overseer.js";
 // Load the whole backend (the pool's `main`) up front, so its slow load does not count against the
@@ -35,13 +35,12 @@ const NOT_ADMIN = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin).mess
 const CONNECTION_OFF = "The admin connection is turned off for this deployment.";
 
 // The admin config's mirror, which the facets read (readAdminConfig()); a test turns the connection
-// off, or content access down, through it. The pool binds no BLUEPRINTS namespace of its own.
-const CONTENT = {adminWorkspaceAccess: "content"};
-let adminConfig: object = CONTENT;
+// off through it. The pool binds no BLUEPRINTS namespace of its own.
+let adminConfig: object = {};
 const BLUEPRINTS = {
   get: async (key: string) => key === ADMIN_CONFIG_KEY ? JSON.stringify(adminConfig) : null,
 };
-const OFF = {...CONTENT, disabledGatekeepers: ["deployment-admin"]};
+const OFF = {disabledGatekeepers: ["deployment-admin"]};
 let admins: unknown;
 const vars = env as unknown as Record<string, unknown>;
 beforeAll(() => {
@@ -51,11 +50,22 @@ beforeAll(() => {
   admins = vars.ADMINS;
 });
 afterEach(() => {
-  adminConfig = CONTENT;
+  adminConfig = {};
+  committedAccess = "content";
   vars.ADMINS = admins;
   vars.ADMIN_WORKSPACE_WRITES = "on";
   vars.ADMIN_WORKSPACE_ACCESS_MAX = "content";
   vi.restoreAllMocks();
+});
+// The level the committed config chose, which a content request is checked against before it is
+// queued.
+let committedAccess = "content";
+beforeEach(() => {
+  let committed = AdminSettings.prototype.committedAdminConfig;
+  vi.spyOn(AdminSettings.prototype, "committedAdminConfig").mockImplementation(
+      async function (this: AdminSettings) {
+        return {...await committed.call(this), adminWorkspaceAccess: committedAccess as never};
+      });
 });
 afterAll(() => {
   delete vars.BLUEPRINTS;
@@ -354,7 +364,7 @@ describe("through the facet", () => {
   }));
 
   it.each([
-    ["the admins chose a lower level", () => { adminConfig = {adminWorkspaceAccess: "metadata"}; }],
+    ["the admins chose a lower level", () => { committedAccess = "metadata"; }],
     ["ADMIN_WORKSPACE_ACCESS_MAX caps it lower",
       () => { vars.ADMIN_WORKSPACE_ACCESS_MAX = "metadata"; }],
   ])("queues no content request below content access, where %s, and still a write",
@@ -403,7 +413,7 @@ describe("through the facet", () => {
     expect((await rejection(facet.applyAction(id))).message).toBe(CONNECTION_OFF);
     expect(calls).toEqual([]);
 
-    adminConfig = CONTENT;
+    adminConfig = {};
     await facet.applyAction(id);
     expect(calls).toHaveLength(1);
   }));

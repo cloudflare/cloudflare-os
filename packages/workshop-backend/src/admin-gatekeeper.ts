@@ -36,13 +36,13 @@ import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  adminAccessPolicy, adminViewLifetimeMs, adminWorkspaceWritesEnabled, validateAdminAccessReason,
+  adminViewLifetimeMs, adminWorkspaceWritesEnabled, validateAdminAccessReason,
 } from "./admin-access.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
 import {
   ADMIN_ACTIONS, type ActionAdminApi, type AdminActions, type BoundAdminActions,
 } from "./admin-gatekeeper-actions.js";
-import { AdminApiImpl } from "./admin-settings.js";
+import { AdminApiImpl, type AdminSettings, requireContentAccessOn } from "./admin-settings.js";
 import { adminWriteArgs } from "./admin-writes.js";
 import { isDeploymentAdmin } from "./auth/config.js";
 import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
@@ -123,7 +123,7 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     let {userId, workspaceId} = this.ctx.props;
     return openAdminSession(queue.dup(), this.env, userId, workspaceId,
         new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId}),
-        this.#actions);
+        this.#actions, this.ctx.exports.AdminSettings.getByName(""));
   }
 
   /**
@@ -188,11 +188,15 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
  * `queue`, which the session owns and releases when it is disposed; and its two queued calls,
  * submitted through `queue` to `actions`. `workspaceId` names the workspace holding the connection,
  * in the reason the audit log records for each view, and is the one workspace no write may name.
+ * `admin` is the AdminSettings whose committed config a content request is checked against
+ * before it is queued.
  */
 export function openAdminSession(queue: NativeRpcStub<ApprovalQueue>, env: Cloudflare.Env,
                                  userId: string, workspaceId: string, api: AdminReadApi,
-                                 actions: BoundAdminActions): AdminBinding {
-  return new AdminReads(new ObservedReads(queue, env, userId), env, api, workspaceId, actions);
+                                 actions: BoundAdminActions,
+                                 admin: DurableObjectStub<AdminSettings>): AdminBinding {
+  return new AdminReads(new ObservedReads(queue, env, userId), env, api, workspaceId, actions,
+      admin);
 }
 
 /**
@@ -322,10 +326,12 @@ class AdminReads extends RpcTarget implements AdminBinding {
   #workspaceId: string;
   #auditReason: string;
   #actions: BoundAdminActions;
+  #admin: DurableObjectStub<AdminSettings>;
 
   constructor(reads: ObservedReads, env: Cloudflare.Env, api: AdminReadApi, workspaceId: string,
-              actions: BoundAdminActions) {
+              actions: BoundAdminActions, admin: DurableObjectStub<AdminSettings>) {
     super();
+    this.#admin = admin;
     this.#reads = reads;
     this.#env = env;
     this.#api = api;
@@ -424,10 +430,8 @@ class AdminReads extends RpcTarget implements AdminBinding {
     requireWorkspaceId(workspaceId);
     reason = validateAdminAccessReason(reason);
     // Refused here too, so that no person is asked to approve a request that cannot be filed. The
-    // Admin API checks the committed level again when the request is made.
-    if (adminAccessPolicy(await readAdminConfig(this.#env), this.#env).access !== "content") {
-      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
-    }
+    // Admin API checks the level again when the request is made.
+    await requireContentAccessOn(this.#admin, this.#env);
     await this.#reads.submit(this.#actions, "contentAccessRequest", {workspaceId, reason});
   }
 
