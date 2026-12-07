@@ -14,9 +14,9 @@ export type DeferredConnectionAccept = {
 }
 
 type Callbacks = {
-  /** The request is being accepted on the replacement session. */
+  /** The request was handed over, and is busy until onSettled: a replacement session accepts it. */
   onStart: (requestId: string) => void
-  /** That acceptance has finished, either way. */
+  /** Its acceptance has finished, accepted or reported; not when it waits for another session. */
   onSettled: (requestId: string) => void
   onError: (error: unknown) => void
 }
@@ -53,7 +53,6 @@ export const useDeferredConnectionAccept = (
     const current = overseerRef.current
     if (!pending || current === pending.session) return
     pendingRef.current = undefined
-    callbacksRef.current.onStart(pending.requestId)
     let requeued = false
     try {
       await current.acceptConnectionRequest(pending.requestId, { gatekeeperId: pending.gatekeeperId })
@@ -67,9 +66,11 @@ export const useDeferredConnectionAccept = (
           if (!requeued) callbacksRef.current.onError(error)
         }
       }
-      if (requeued) pendingRef.current ??= { ...pending, session: current }
+      // Unless a newer request took its place, which this one then settles to.
+      if (requeued && pendingRef.current) requeued = false
+      else if (requeued) pendingRef.current = { ...pending, session: current }
     } finally {
-      callbacksRef.current.onSettled(pending.requestId)
+      if (!requeued) callbacksRef.current.onSettled(pending.requestId)
     }
     // A session published while this one failed takes the request at once.
     if (requeued) void finish()
@@ -81,7 +82,12 @@ export const useDeferredConnectionAccept = (
   }, [overseer])
 
   return (request) => {
+    const replaced = pendingRef.current
     pendingRef.current = request
+    if (replaced && replaced.requestId !== request.requestId) {
+      callbacksRef.current.onSettled(replaced.requestId)
+    }
+    callbacksRef.current.onStart(request.requestId)
     // The session may have been replaced already, before the failure arrived.
     void finish()
   }

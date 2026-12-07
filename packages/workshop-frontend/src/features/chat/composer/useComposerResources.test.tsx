@@ -718,6 +718,26 @@ describe("useComposerResources", () => {
       expect(harness.controls.resources.isCreatingResource).toBe(false);
     });
 
+    it("settles every capsule that waits for the replacement session, dropping none silently", async () => {
+      vi.spyOn(console, "debug").mockImplementation(() => {});
+      const harness = await renderHarness(async () => null);
+      for (const id of [7, 8]) {
+        act(() => harness.controls.resources.openAttachModal(0));
+        const dying = fakeGatekeeper(async () => { throw new Error("Peer closed WebSocket"); });
+        await act(async () => harness.controls.resources.attachCreated(dying.stub, id));
+      }
+
+      const session = sessionOverseer(createdGatekeeper().stub);
+      await act(async () => harness.controls.replaceSession(session.getOverseer));
+
+      expect(session.getGatekeeperById).toHaveBeenCalledWith(7);
+      expect(session.getGatekeeperById).toHaveBeenCalledWith(8);
+      expect(harness.onConnectionCreated).toHaveBeenCalledTimes(1);
+      // Both were made at the caret's first position; the second finds the prompt changed under it.
+      expect(harness.onError).toHaveBeenCalledWith("The prompt changed before the resource could be added");
+      expect(harness.controls.resources.isCreatingResource).toBe(false);
+    });
+
     it("unblocks Send when the replacement session cannot place the capsule", async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
       const { harness } = await pasteOnDyingSession();
@@ -766,6 +786,7 @@ describe("useComposerResources", () => {
         harness.controls.replaceSession(sessionOverseer(vendorReset.stub).getOverseer));
 
       expect(harness.onError).toHaveBeenCalledWith("Failed to add resource", undefined);
+      expect(vendorReset.remove).toHaveBeenCalledOnce();
       expect(vendorReset.dispose).toHaveBeenCalledOnce();
       const later = sessionOverseer(createdGatekeeper().stub);
       await act(async () => harness.controls.replaceSession(later.getOverseer));

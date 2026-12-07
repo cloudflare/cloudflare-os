@@ -115,14 +115,16 @@ describe('useDeferredConnectionAccept', () => {
     await act(async () => harness.controls.replaceSession(failedReopen.stub))
     expect(failedReopen.acceptConnectionRequest).toHaveBeenCalledOnce()
     expect(harness.callbacks.onError).not.toHaveBeenCalled()
+    // Still busy, so its card offers no second Set up while it waits.
+    expect(harness.callbacks.onSettled).not.toHaveBeenCalled()
 
     const recovered = session()
     await act(async () => harness.controls.replaceSession(recovered.stub))
 
     expect(recovered.acceptConnectionRequest).toHaveBeenCalledWith('r1', { gatekeeperId: 7 })
     expect(harness.callbacks.onError).not.toHaveBeenCalled()
-    expect(harness.callbacks.onStart).toHaveBeenCalledTimes(2)
-    expect(harness.callbacks.onSettled).toHaveBeenCalledTimes(2)
+    expect(harness.callbacks.onStart).toHaveBeenCalledOnce()
+    expect(harness.callbacks.onSettled).toHaveBeenCalledOnce()
   })
 
   it('reports a reset the session survives, such as one downstream', async () => {

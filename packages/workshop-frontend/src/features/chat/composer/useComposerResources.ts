@@ -170,7 +170,8 @@ const removeUnusedGatekeeper = async (gatekeeper: RpcStub<GatekeeperClient<any>>
 };
 
 // A connection whose capsule could not be placed because the workspace restarted under it, and
-// the session that last failed to place it. `inFlight` while a session is placing it.
+// the session that last failed to place it. `inFlight` while a session is placing it. Each one
+// settles on its own: a second connection can be added while the first waits.
 type PendingCapsule = {
   gatekeeperId: WorkpieceId;
   target: AttachTarget;
@@ -200,7 +201,7 @@ export const useComposerResources = ({
   const attachTargetRef = useRef<AttachTarget | undefined>(undefined);
   const operationRef = useRef(0);
   const lastScanRef = useRef({ position: -1, text: "", documentRevision: -1 });
-  const pendingCapsuleRef = useRef<PendingCapsule | undefined>(undefined);
+  const pendingCapsulesRef = useRef<PendingCapsule[]>([]);
   const mountedRef = useRef(false);
   const getOverseerRef = useRef(getOverseer);
   activeUrlRef.current = activeUrl;
@@ -212,13 +213,13 @@ export const useComposerResources = ({
       mountedRef.current = false;
       operationRef.current++;
       attachTargetRef.current = undefined;
-      pendingCapsuleRef.current = undefined;
+      pendingCapsulesRef.current = [];
     };
   }, []);
 
-  const setPendingCapsule = (pending: PendingCapsule | undefined) => {
-    pendingCapsuleRef.current = pending;
-    setAwaitingSession(pending !== undefined);
+  const setPendingCapsules = (pending: PendingCapsule[]) => {
+    pendingCapsulesRef.current = pending;
+    setAwaitingSession(pending.length > 0);
   };
 
   const hideUrl = () => {
@@ -251,12 +252,11 @@ export const useComposerResources = ({
       const isCapsule = document.capsules.some((capsule) =>
         start >= capsule.start && end <= capsule.start + capsule.length);
       if (isCapsule) break;
-      // The URL whose capsule waits for the replacement session offers no picker: picking again
+      // A URL whose capsule waits for the replacement session offers no picker: picking again
       // would make it a second connection.
-      const waiting = pendingCapsuleRef.current?.target;
-      if (waiting?.type === "url" && currentResourceUrl(waiting.source, document)?.start === start) {
-        break;
-      }
+      const waiting = pendingCapsulesRef.current.some(({ target }) =>
+        target.type === "url" && currentResourceUrl(target.source, document)?.start === start);
+      if (waiting) break;
 
       const previous = activeUrlRef.current;
       if (previous?.text === match[0] && previous.start === start && previous.end === end &&
@@ -310,12 +310,14 @@ export const useComposerResources = ({
     return true;
   };
 
-  // Places the pending capsule once the session it was created in has been replaced. The
+  // Places a pending capsule once the session it was created in has been replaced. The
   // connection is read again through the new session, since the old one's stub died with it.
-  const finishPendingCapsule = async () => {
-    const pending = pendingCapsuleRef.current;
+  const finishPendingCapsule = async (pending: PendingCapsule) => {
     const session = getOverseerRef.current;
-    if (!pending || pending.inFlight || session === pending.session) return;
+    if (!pendingCapsulesRef.current.includes(pending) || pending.inFlight ||
+        session === pending.session) {
+      return;
+    }
     pending.inFlight = true;
     let gatekeeper: RpcStub<GatekeeperClient<any>> | undefined;
     let requeue = false;
@@ -344,20 +346,24 @@ export const useComposerResources = ({
       if (!requeue) {
         console.error("Failed to add resource after the workspace reconnected:", error);
         onError("Failed to add resource", rpcFailureDescription(error));
+        // Found but not described: nothing will use it.
+        if (gatekeeper) await removeUnusedGatekeeper(gatekeeper);
       }
     } finally {
       gatekeeper?.[Symbol.dispose]();
       pending.inFlight = false;
       if (requeue) pending.session = session;
-      else if (pendingCapsuleRef.current === pending) setPendingCapsule(undefined);
+      else if (pendingCapsulesRef.current.includes(pending)) {
+        setPendingCapsules(pendingCapsulesRef.current.filter((entry) => entry !== pending));
+      }
     }
     // A session published while this one failed takes the capsule at once.
-    if (requeue) void finishPendingCapsule();
+    if (requeue) void finishPendingCapsule(pending);
   };
 
   // Keyed on `getOverseer` alone: a new function is a new session (see the option).
   useEffect(() => {
-    void finishPendingCapsule();
+    for (const pending of pendingCapsulesRef.current) void finishPendingCapsule(pending);
   }, [getOverseer]);
 
   // Keeps a created connection's capsule for the replacement session, when the failure is one it
@@ -372,9 +378,10 @@ export const useComposerResources = ({
     const id = await gatekeeperId;
     if (id === undefined) return false;
     console.debug("Adding the resource once the session is replaced:", error);
-    setPendingCapsule({ gatekeeperId: id, target, session });
+    const pending = { gatekeeperId: id, target, session };
+    setPendingCapsules([...pendingCapsulesRef.current, pending]);
     // The session may have been replaced already, before this failure arrived.
-    void finishPendingCapsule();
+    void finishPendingCapsule(pending);
     return true;
   };
 
