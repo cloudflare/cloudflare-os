@@ -5423,8 +5423,9 @@ export interface Overseer extends RpcTarget {
    * running if it isn't already.
    * While it runs, plain text with no capsules, attachments or formats, though possibly a focus
    * or a reply, steers it, on the running turn's model whatever `modelId` is, even null: it waits
-   * in `AiChatMetadata.queuedSteers` until the agent reads it. Anything else, or anything sent
-   * after `stopAgent()`, throws until the agent finishes.
+   * in `AiChatMetadata.queuedSteers` until the agent reads it, which for a focus the chat holds no
+   * binding for yet, and for anything sent after it, is once the turn has ended. Anything else, or
+   * anything sent after `stopAgent()`, throws until the agent finishes.
    * If a slash command produces no message, only its visible invocation event is committed and the
    * agent does not run.
    *
@@ -5860,8 +5861,8 @@ export type AiChatMetadata = {
    * unless a turn ends without reading it and without failing or waiting on the user's decision:
    * it then prompts the next turn as an ordinary message. Stopping the agent drops them all (see
    * `Overseer.stopAgent`), unless a deployment admin's write stops it, which keeps them as
-   * `steered` messages. Absent when none. A `focus` is as the message will carry it (see
-   * AiChatMessageBody.focus).
+   * `steered` messages. Absent when none. A `focus` is as the message will carry it, before any
+   * `bindingName` (see AiChatMessageBody.focus).
    */
   queuedSteers?: {text: string, author: AiChatAuthorInfo,
                   focus?: MessageFocus & {gadgetTitle: string}}[];
@@ -6375,11 +6376,13 @@ export type AiChatMessageBody = {
   attachments?: ChatAttachmentRef[];
 
   /**
-   * What the sender was focused on (see `ChatMessageOptions.focus`), with the gadget's title as
-   * it was when the message was sent, so the message still reads the same after the gadget is
-   * renamed or deleted.
+   * What the sender was focused on (see `ChatMessageOptions.focus`), with the title its gadget
+   * or connection had when the message was sent, so the message still reads the same after that
+   * is renamed or deleted. `bindingName` is the name this message binds it under in the chat's
+   * env, stamped as a capsule's is (see `CapsuleSpecifier.bindingName`): absent until a turn has
+   * read the message, and where the chat held a binding for it already.
    */
-  focus?: MessageFocus & {gadgetTitle: string};
+  focus?: MessageFocus & {gadgetTitle: string, bindingName?: string};
 
   /**
    * Sequence of the visible slash-command event that generated this agent-visible message.
@@ -7225,19 +7228,23 @@ export type ChatMessageOptions = {
 
   /**
    * What the user was focused on when they sent the message, so the agent knows what "this"
-   * refers to. `gadgetId` must name one of the workspace's gadgets, and the spot must be within
-   * the `GadgetFocus` limits, or the message is refused. It grants the agent nothing: the gadget
-   * is not added to the chat's env. A slash-command request cannot carry one.
+   * refers to. `gadgetId` must name one of the workspace's gadgets or connections, and the spot
+   * must be within the `GadgetFocus` limits, or the message is refused. Pointing at it grants it:
+   * a chat that holds no binding for what it names gains one in its env, as for a capsule. A
+   * slash-command request cannot carry one.
    */
   focus?: MessageFocus;
 };
 
 /** What the user was focused on when they sent a chat message. */
 export type MessageFocus = {
-  /** The gadget they were viewing. */
+  /**
+   * The gadget they were viewing, or the connection whose own UI (see
+   * `GatekeeperClient.getUiBundle()`) they were viewing in a gadget's place.
+   */
   gadgetId: WorkpieceId;
 
-  /** The spot within it, if the gadget's UI had reported one. Absent: the gadget as a whole. */
+  /** The spot within it, if its UI had reported one. Absent: it as a whole. */
   spot?: GadgetFocus;
 };
 

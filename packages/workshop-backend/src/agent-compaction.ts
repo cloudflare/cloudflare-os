@@ -391,6 +391,10 @@ export function buildCompactionState(
           chatBindings.set(capsule.bindingName, {type: "workpiece", id: capsule.gatekeeperId});
         }
       }
+      let {focus} = message;
+      if (focus?.bindingName !== undefined && !chatBindings.has(focus.bindingName)) {
+        chatBindings.set(focus.bindingName, {type: "workpiece", id: focus.gadgetId});
+      }
       for (let call of message.toolCalls ?? []) {
         if (call.error) continue;
         if (call.toolName === "createGadget" && call.output !== undefined) {
