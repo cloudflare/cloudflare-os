@@ -54,10 +54,14 @@ export const TERMINAL_REFUSALS: ReadonlySet<string> = new Set([
 const OUTCOME_UNKNOWN = "The Admin API did not say whether this was done. Check the target " +
     "workspace or chat before rejecting this action and asking for the write again.";
 
+// After a final refusal's own message: approving the action again only repeats it.
+const NOT_RUN_AGAIN = "This action will not run again: reject it, and ask for a new one once " +
+    "nothing refuses it.";
+
 /**
  * What an action's handler throws for `error`, the rejection of its one call on the Admin API:
- *   - a coded refusal in TERMINAL_REFUSALS: an ActionApplyError with the refusal's message.
- *     Nothing was done and nothing will be.
+ *   - a coded refusal in TERMINAL_REFUSALS: an ActionApplyError with the refusal's message and
+ *     NOT_RUN_AGAIN. Nothing was done and nothing will be.
  *   - the refusal of an owner who is no longer a deployment admin: `error` itself. Nothing was
  *     done, and the action is pending again, to be approved once they are an admin.
  *   - anything else (a broken call, an error with no code, a code this list does not know): the
@@ -66,7 +70,8 @@ const OUTCOME_UNKNOWN = "The Admin API did not say whether this was done. Check 
 export function classifyApplyFailure(error: unknown): unknown {
   let code = getAdminAccessErrorCode(error);
   if (code !== undefined && TERMINAL_REFUSALS.has(code)) {
-    return new ActionApplyError(error instanceof Error ? error.message : code, { cause: error });
+    return new ActionApplyError(`${error instanceof Error ? error.message : code} ${NOT_RUN_AGAIN}`,
+        { cause: error });
   }
   if (code === ADMIN_ACCESS_ERROR_CODES.notAdmin) return error;
   return new ActionOutcomeUnknownError(OUTCOME_UNKNOWN, { cause: error });
