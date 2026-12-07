@@ -1576,7 +1576,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     for (let model of this.storage.aiModels.list()) {
       if (!models?.get(model.profile.id) &&
           modelKind(model.config.provider, model.config.model) === kind) {
-        result.push(model.profile);
+        // A model called directly at its own `apiUrl` may be another service than the one its
+        // name says, so it names no providerModel and is never picked for anyone unseen. (An AI
+        // Gateway ignores the URL.)
+        let {provider, model: modelName, apiUrl} = model.config;
+        result.push(apiUrl !== undefined && !models ? model.profile
+            : {...model.profile, providerModel: {provider, modelName}});
       }
     }
     return result;
@@ -1639,8 +1644,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // deployment's to set on its own models.
     let {reasoning, compactionInputBudget, behavesLike, capabilities, ...own} = config;
 
-    profile.type = "agent";
-    this.storage.aiModels.put({profile, config: own});
+    // A stored profile authors the model's messages, which collaborators read, so it keeps only
+    // what a model's profile holds: not providerModel, which may name a private model, nor a
+    // user's commitEmail.
+    let {id, name, description} = profile;
+    this.storage.aiModels.put({
+      profile: {type: "agent", id, name, ...(description !== undefined && {description})},
+      config: own,
+    });
   }
 
   async deleteModel(id: string): Promise<void> {

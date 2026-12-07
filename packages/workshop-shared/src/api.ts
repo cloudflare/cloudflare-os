@@ -6327,6 +6327,14 @@ export type AiChatAuthorInfo = {
   description?: string;
 
   /**
+   * For a model offered by `listModels()`, its provider and its ID on the provider's API (see
+   * AiModelConfig), which is how a blueprint names a model it suggests (see BlueprintBinding).
+   * Absent for a model called at an alternate endpoint, which may not be the model its name
+   * says. Not carried on a message's author.
+   */
+  providerModel?: {provider: string, modelName: string};
+
+  /**
    * The user's preferred email address for git commits they author, set via
    * `AuthenticatedApi.setOwnCommitEmail()`. When absent, commits derive an address from `id`.
    * Self-asserted and unverified: it is attribution only and must never be read as identity.

@@ -47,9 +47,9 @@ Blueprints support three types of bindings, matching the three types of gatekeep
 
 1. **Gatekeeper** (`type: "gatekeeper"`) -- an external resource connection (e.g. Google Drive, a REST API). The blueprint records the gatekeeper adapter name and a `resourceTypeId` identifying the expected resource type within that vendor. An explicit ID is authoritative; a legacy record without one resolves only through an exact current URL pattern. When instantiating, the user picks a connected account and configures a matching resource. See [resource type identity](gatekeeper-resource-types.md).
 
-2. **AI Model** (`type: "aiModel"`) -- a language model binding, or a decision model binding when `modelKind: "decision"` (see `ModelKind`). The blueprint may suggest a specific provider/model. When instantiating, the user picks from their own configured models of the same kind.
+2. **AI Model** (`type: "aiModel"`) -- a language model binding, or a decision model binding when `modelKind: "decision"` (see `ModelKind`). The blueprint may suggest a specific provider/model. When instantiating, the user picks from their own configured models of the same kind. They start on the suggested model when exactly one of theirs is that provider's model; when the blueprint suggests none, a language model binding starts on the model a new chat of theirs would.
 
-3. **Agent Spawner** (`type: "agentSpawner"`) -- an agent spawner binding. The blueprint carries over the spawner configuration (prompt types, env restrictions) from the source gadget. The user only needs to choose which model the spawner should use (or no model).
+3. **Agent Spawner** (`type: "agentSpawner"`) -- an agent spawner binding. The blueprint carries over the spawner configuration (prompt types, env restrictions) from the source gadget. The user only needs to choose which model the spawner should use (or no model), starting as for an AI Model binding.
 
 ## Releases
 

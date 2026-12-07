@@ -12,15 +12,21 @@ export type BindingCardData = {
   annotation: BlueprintBindingAnnotation
 }
 
-export function suggestValueLabel(spec: GatekeeperCreationSpec, title?: string): string {
-  const displayTitle = title?.trim()
+// Names what the box would suggest, since a model binding's title (a spawner's display name, say)
+// doesn't say which model that is.
+const suggestValueLabel = (spec: GatekeeperCreationSpec, resourceTitle: string): string => {
   switch (spec.type) {
-    case 'gatekeeper':
-      return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this resource by default'
+    case 'gatekeeper': {
+      const title = resourceTitle.trim()
+      return title ? `Suggest "${title}" by default` : 'Suggest this resource by default'
+    }
     case 'aiModel':
-      return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this model by default'
+      return `Suggest "${spec.modelName}" by default`
     case 'agentSpawner':
-      return displayTitle ? `Suggest "${displayTitle}" by default` : 'Suggest this agent setup by default'
+      if (spec.config.modelId === null) return 'Suggest running no agent by default'
+      return spec.modelName
+        ? `Suggest "${spec.modelName}" for this agent by default`
+        : 'Suggest this agent setup by default'
     case 'ambient':
       // Ambient resources are auto-provided and excluded from blueprints, so this never renders.
       return 'Suggest this by default'

@@ -117,7 +117,17 @@ const MODEL: AiChatAuthorInfo = {
   type: 'agent',
   id: 'model-one',
   name: 'Model one',
+  providerModel: { provider: 'anthropic', modelName: 'model-one' },
 }
+
+const MODEL_TWO: AiChatAuthorInfo = {
+  type: 'agent',
+  id: 'model-two',
+  name: 'Model two',
+  providerModel: { provider: 'anthropic', modelName: 'model-two' },
+}
+
+const INSTALLER: AiChatAuthorInfo = { type: 'user', id: 'installer', name: 'Installer' }
 
 const DECISION_MODEL: AiChatAuthorInfo = {
   type: 'agent',
@@ -186,6 +196,8 @@ function subscription() {
 function authenticatedApi(): RpcStub<AuthenticatedApi> {
   return {
     listModels: async (kind?: ModelKind) => kind === 'decision' ? [DECISION_MODEL] : [MODEL],
+    whoami: async () => INSTALLER,
+    getPreferredModel: async () => null,
     listGatekeeperVendors: async () => [],
     subscribeConnectedAccounts: subscription,
     getAdminApi: async () => null,
@@ -215,6 +227,8 @@ describe('BlueprintLandingPage model configuration', () => {
     rootContainer?.remove()
     testState.authenticatedApi = null
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth })
+    // The installer's preferred model, as the page remembers it from the server's answer.
+    localStorage.clear()
   })
 
   // Opens the model picker of the blueprint's binding, returning the picker's trigger.
@@ -227,8 +241,8 @@ describe('BlueprintLandingPage model configuration', () => {
     await act(async () => root!.render(<BlueprintLandingPage rpcStub={publicApi(blueprint)} />))
     await act(async () => { await Promise.resolve() })
 
-    const configure = Array.from(document.body.querySelectorAll('button'))
-      .find(button => button.textContent === 'Configure')!
+    // A language model binding the blueprint suggests nothing for starts on a model already.
+    const configure = findButton('Configure') ?? findButton('Change')!
     await act(async () => configure.click())
 
     const trigger = document.body.querySelector<HTMLButtonElement>('[aria-label="Choose an AI model"]')!
@@ -268,6 +282,89 @@ describe('BlueprintLandingPage model configuration', () => {
 
     expect(Array.from(document.body.querySelectorAll('[role="option"]'), option => option.textContent))
       .toEqual(options)
+  })
+
+  // Renders a blueprint declaring `bindings` to an installer whose API overrides `api`, returning
+  // the page's text.
+  const renderBlueprint = async (bindings: BlueprintPublicInfo['metadata']['bindings'], api = {}) => {
+    testState.authenticatedApi =
+      { ...(authenticatedApi() as object), ...api } as unknown as RpcStub<AuthenticatedApi>
+    rootContainer = document.createElement('div')
+    document.body.appendChild(rootContainer)
+    root = createRoot(rootContainer)
+    const blueprint = { ...BLUEPRINT, metadata: { ...BLUEPRINT.metadata, bindings } }
+    await act(async () => root!.render(<BlueprintLandingPage rpcStub={publicApi(blueprint)} />))
+    await act(async () => { await Promise.resolve() })
+    return document.body.querySelector('main')!.textContent
+  }
+
+  // Renders a blueprint whose agent spawner suggests `suggestedModel`, to an installer with `models`.
+  const renderSpawnerBlueprint = (
+    suggestedModel: { provider: string, modelName: string },
+    models: AiChatAuthorInfo[] = [MODEL],
+  ) => renderBlueprint(
+    { AGENTS: { type: 'agentSpawner', title: 'Responder', description: '', env: {}, suggestedModel } },
+    { listModels: async (kind?: ModelKind) => kind === 'decision' ? [] : models },
+  )
+
+  it('starts an agent spawner on the model its source spawner ran', async () => {
+    expect(await renderSpawnerBlueprint(MODEL.providerModel!)).toContain('Using: Model one')
+
+    await act(async () => findButton('Change')!.click())
+    const trigger = document.body.querySelector('[aria-label="Choose a model for the agent spawner"]')!
+    expect(trigger.textContent).toContain('Model one')
+    expect(findButton('Save connection')!.disabled).toBe(false)
+  })
+
+  // A blueprint that suggests no model leaves the choice to the installer, whose own is the
+  // model a new chat of theirs starts on.
+  it('starts bindings the blueprint suggests no model for on the installer\'s preferred one', async () => {
+    const text = await renderBlueprint({
+      AI: { type: 'aiModel', title: 'Model', description: '' },
+      AGENTS: { type: 'agentSpawner', title: 'Responder', description: '', env: {} },
+      DECIDE: { type: 'aiModel', title: 'Decider', description: '', modelKind: 'decision' },
+    }, {
+      listModels: async (kind?: ModelKind) => kind === 'decision' ? [DECISION_MODEL] : [MODEL, MODEL_TWO],
+      getPreferredModel: async () => MODEL_TWO.id,
+    })
+    expect(text).toContain('2 of 3 ready')
+    expect(text!.match(/Using: Model two/g)).toHaveLength(2)
+  })
+
+  it('creates the gadget on each suggestion, "No agent" included, without a configure step', async () => {
+    const newWorkspaceFromBlueprint = vi.fn<(id: string, bindings: unknown) => unknown>(() =>
+      Object.assign(Promise.resolve({ [Symbol.dispose]() {} }), { getMetadata: () => new Promise(() => {}) }))
+    await renderBlueprint({
+      AI: { type: 'aiModel', title: 'Model', description: '', suggestedModel: MODEL.providerModel },
+      AGENTS: { type: 'agentSpawner', title: 'Inbox', description: '', env: {}, suggestedModel: null },
+    }, { newWorkspaceFromBlueprint })
+
+    await act(async () => findButton('Create Gadget')!.click())
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(newWorkspaceFromBlueprint).toHaveBeenCalledWith('blueprint-one', {
+      AI: { type: 'aiModel', modelId: MODEL.id },
+      AGENTS: { type: 'agentSpawner', modelId: null },
+    })
+  })
+
+  // The suggestion is applied unseen, so a model merely like the suggested one must not stand in.
+  it.each<[string, AiChatAuthorInfo[]]>([
+    ['one with a similar name', [{
+      type: 'agent', id: 'gpt-5-mini', name: 'OpenAI GPT-5 mini',
+      providerModel: { provider: 'openai', modelName: 'gpt-5-mini' },
+    }]],
+    ['the same model name from another provider', [{
+      type: 'agent', id: 'gpt-5', name: 'GPT-5',
+      providerModel: { provider: 'ollama', modelName: 'gpt-5' },
+    }]],
+    ['two of them that both run it', ['gpt-5', 'gpt-5-work'].map(id => ({
+      type: 'agent' as const, id, name: id,
+      providerModel: { provider: 'openai', modelName: 'gpt-5' },
+    }))],
+  ])('leaves an agent spawner to set up when the installer has %s', async (_, models) => {
+    const text = await renderSpawnerBlueprint({ provider: 'openai', modelName: 'gpt-5' }, models)
+    expect(text).toContain('0 of 1 ready')
+    expect(text).not.toContain('Using:')
   })
 })
 
