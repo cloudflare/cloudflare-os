@@ -3,7 +3,7 @@ import { validateRpc } from "capnweb-validate";
 import { displayText } from "@gadgets/configurator-ui/options";
 import { BigQueryApi, BigQueryApiError } from "./bigquery-api";
 import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery-types";
-import { GoogleCalendarApi } from "./calendar-api";
+import { GoogleCalendarApi, GoogleCalendarApiError } from "./calendar-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
 import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
@@ -291,7 +291,16 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
 
   async getPrimaryCalendarId(): Promise<string> {
     let api = await calendarApi(this);
-    let calendarId = (await api.getCalendar("primary")).id;
+    let calendarId: string | undefined;
+    try {
+      calendarId = (await api.getCalendar("primary")).id;
+    } catch (error) {
+      // Saving shows this error and logs it, so Google's response body must not travel with it.
+      if (!(error instanceof GoogleCalendarApiError)) throw error;
+      // oxlint-disable-next-line eslint/preserve-caught-error -- the cause would carry Google's text.
+      throw new Error(
+        `Couldn't look up your primary calendar (HTTP ${error.status}). Try again, or choose a calendar.`);
+    }
     if (!calendarId || calendarId === "primary") {
       throw new Error("Google Calendar did not return a stable primary calendar ID.");
     }

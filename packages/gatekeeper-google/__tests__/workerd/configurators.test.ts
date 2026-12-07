@@ -44,6 +44,18 @@ describe("Google resource configurators", () => {
       .resolves.toBe("person@example.com");
   });
 
+  it("keeps Google's response body out of a failed primary Calendar lookup", async () => {
+    let getToken = vi.fn(async () => token("access-token"));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify({ error: { message: "secret upstream detail" } }), { status: 404 })));
+
+    let failure = await new CalendarConfiguratorUI(getToken).getPrimaryCalendarId()
+      .then(() => undefined, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe(
+      "Couldn't look up your primary calendar (HTTP 404). Try again, or choose a calendar.");
+  });
+
   describe("Drive picker", () => {
     const picker = (holdsSharedDrivesGrant = true) => new DriveConfiguratorUI(
       async () => token("access-token"), async grant => grant !== SHARED_DRIVES_GRANT || holdsSharedDrivesGrant,
