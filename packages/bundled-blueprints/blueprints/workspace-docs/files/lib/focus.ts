@@ -4,7 +4,8 @@
 //
 //   block/<id>                 a top-level block (`<id>` is its data-block-id, as the block API names it)
 //   block/<id>#r<row>c<col>    a cell of a table block, 0-based
-//   block/<id>#item<n>         a top-level item of a list block, 0-based as setChecked counts them
+//   block/<id>#item<n>         a top-level item of a list block, 0-based as setChecked counts them;
+//   block/<id>#item<n>-<m>…    and an item nested in it, by its place at each level down
 //   block/<id>#img<n>          an image in a block, 0-based in document order
 //   block/<start>..<end>       the blocks from <start> through <end>
 //
@@ -19,7 +20,8 @@ export interface Anchor {
   block: string;
   end?: string;
   cell?: [row: number, col: number];
-  item?: number;
+  /** The item's place among its list's items, then among each nested item's, down to it. */
+  item?: number[];
   image?: number;
 }
 
@@ -32,7 +34,7 @@ export interface Target {
   image?: HTMLElement;
 }
 
-const ANCHOR = /^block\/([^#\s.]+)(?:\.\.([^#\s.]+)|#r(\d+)c(\d+)|#item(\d+)|#img(\d+))?$/;
+const ANCHOR = /^block\/([^#\s.]+)(?:\.\.([^#\s.]+)|#r(\d+)c(\d+)|#item(\d+(?:-\d+)*)|#img(\d+))?$/;
 // An id as an anchor writes it, or null for an empty one.
 const encodeId = (id: string) => escapeAnchorId(id, ".#") || null;
 // The id an escaped one stands for, or "" for a malformed escape.
@@ -47,14 +49,44 @@ export function parseAnchor(anchor: string): Anchor | null {
   if (!block || end === "") return null;
   if (end) return { block, end };
   if (row) return { block, cell: [Number(row), Number(col)] };
-  if (item) return { block, item: Number(item) };
+  if (item) return { block, item: item.split("-").map(Number) };
   if (image) return { block, image: Number(image) };
   return { block };
 }
 
 const idOf = (node: Element) => node.getAttribute("data-block-id") ?? "";
 const isHeading = (node: Element) => /^H[1-3]$/.test(node.tagName);
+const isList = (n: Element | null | undefined) => n?.tagName === "UL" || n?.tagName === "OL";
 const itemsOf = (list: Element) => Array.from(list.children).filter((n): n is HTMLLIElement => n.tagName === "LI");
+// The items nested under `li`: of the lists it holds, wrapped or not, and of the bare ones right
+// after it (Chrome's indent writes <ul><li/><ul>…</ul></ul>).
+function subItemsOf(li: Element) {
+  const lists = Array.from(li.querySelectorAll("ul, ol")).filter((list) => ownerOf(list) === li);
+  for (let n = li.nextElementSibling; n && isList(n); n = n.nextElementSibling) lists.push(n);
+  return lists.flatMap(itemsOf);
+}
+// The item a nested list is under: the nearest one holding it, or the one before a bare list.
+function ownerOf(list: Element) {
+  const up = list.parentElement?.closest("li, ul, ol");
+  if (up?.tagName === "LI") return up;
+  if (!up || up !== list.parentElement) return null;
+  let n = list.previousElementSibling;
+  while (n && isList(n)) n = n.previousElementSibling;
+  return n?.tagName === "LI" ? n : null;
+}
+// Where `item` is among the items of list block `block` (see Anchor.item), or null when it isn't one.
+function itemPath(block: Element, item: Element): number[] | null {
+  const path: number[] = [];
+  for (let n = item; n.tagName === "LI";) {
+    const list = n.parentElement;
+    if (list === block) return [itemsOf(block).indexOf(n as HTMLLIElement), ...path.reverse()];
+    const owner = list && isList(list) ? ownerOf(list) : null;
+    if (!owner) return null;
+    path.push(subItemsOf(owner).indexOf(n as HTMLLIElement));
+    n = owner;
+  }
+  return null;
+}
 const imagesOf = (block: Element) => Array.from(block.querySelectorAll<HTMLElement>("img"));
 // The anchor of `block`: of the run from it through `end`, or with `suffix` (a cell, an item or an
 // image), when that fits the host's limit, else of the block alone; null when its id can't be written.
@@ -87,8 +119,9 @@ export function resolveAnchor(editor: Element, { block: id, end: endId, cell, it
     const found = (block as HTMLTableElement).rows[cell[0]]?.cells[cell[1]];
     if (found) return { block, cell: found };
   }
-  if (item !== undefined && /^(UL|OL)$/.test(block.tagName)) {
-    const found = itemsOf(block)[item];
+  if (item && isList(block)) {
+    let found: HTMLLIElement | undefined = itemsOf(block)[item[0]!];
+    for (const n of item.slice(1)) found = found && subItemsOf(found)[n];
     if (found) return { block, item: found };
   }
   if (image !== undefined) {
@@ -202,12 +235,13 @@ export function describeTarget({ block, end, cell, item, image }: Target, select
     return { anchor: anchorOf(block, undefined, `#r${row}c${col}`)!, label: joinLabel(heading, `Table › row ${row + 1}, column ${col + 1}`), context: selected || textOf(cell) };
   }
   if (item) {
-    const index = itemsOf(block).indexOf(item), text = textOf(item);
-    const todo = block.classList.contains("checklist");
+    const path = itemPath(block, item) ?? [], text = textOf(item);
+    // A list nested in a to-do list is one too, as the editor shows it.
+    const todo = !!item.closest("ul.checklist");
     const mark = todo ? (item.getAttribute("data-checked") === "true" ? "[x] " : "[ ] ") : "";
     return {
-      anchor: anchorOf(block, undefined, `#item${index}`)!,
-      label: joinLabel(heading, quote(selected || text) || `${todo ? "To-do" : "List item"} ${index + 1}`),
+      anchor: anchorOf(block, undefined, path.length ? `#item${path.join("-")}` : "")!,
+      label: joinLabel(heading, quote(selected || text) || `${todo ? "To-do" : "List item"} ${path.map((n) => n + 1).join(".")}`.trim()),
       context: selected || mark + text,
     };
   }
@@ -235,11 +269,12 @@ export function topBlock(editor: Element, node: Node | null): HTMLElement | null
   return n?.nodeType === Node.ELEMENT_NODE ? n as HTMLElement : null;
 }
 
-/** The cell or list item of `block` that holds `node`, or the block itself. */
+/** The cell or list item -- nested or not -- of `block` that holds `node`, or the block itself. */
 export function targetAt(block: HTMLElement, node: Node): Target {
+  const list = isList(block);
   for (let n = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement; n && n !== block; n = n.parentElement) {
     if ((n.tagName === "TD" || n.tagName === "TH") && n.closest("table") === block) return { block, cell: n as HTMLTableCellElement };
-    if (n.tagName === "LI" && n.parentElement === block) return { block, item: n as HTMLLIElement };
+    if (list && n.tagName === "LI" && itemPath(block, n)) return { block, item: n as HTMLLIElement };
   }
   return { block };
 }

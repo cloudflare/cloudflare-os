@@ -18,6 +18,7 @@
 // it alone writes: they are read while its document is, and carried into `doc:saves`. Loading never
 // writes. A document from before blocks (the legacy `content`/`title`/`lastModified` keys) is not
 // this module's: the server converts it and stores the result here.
+import { DocumentLimitError, documentBytes, fitsLastSave, overBudget } from "./budget.ts";
 import type { StoredBlock, StoredDocument } from "./protocol.ts";
 
 const META_KEY = "doc:meta";
@@ -133,11 +134,20 @@ export class DocumentStore {
 
   /**
    * Stores `next` over `prev` (the document as loaded; null, or no blocks, for none stored): the
-   * meta record, the editors' last `saves` if given, and only the blocks that are new or changed,
-   * in one transaction. Blocks `next` no longer has, and chunks a block (or the saves) no longer
-   * needs, are deleted.
+   * meta record, the editors' last `saves` if given (the newest last), and only the blocks that are
+   * new or changed, in one transaction. Blocks `next` no longer has, and chunks a block (or the
+   * saves) no longer needs, are deleted. A `next` over MAX_DOCUMENT_BYTES is refused, unless it is
+   * no larger than `prev`: what is already stored can still be shrunk, or kept as it is. So is a
+   * newest save over MAX_LAST_SAVE_BYTES.
    */
-  async save(prev: Pick<StoredDocument, "blocks"> | null, next: StoredDocument, saves?: unknown[]): Promise<void> {
+  async save(prev: Pick<StoredDocument, "title" | "blocks"> | null, next: StoredDocument, saves?: unknown[]): Promise<void> {
+    if (overBudget(next) && (!prev || documentBytes(next) > documentBytes(prev))) {
+      throw new DocumentLimitError("document_too_large", "The document is too large to save: it would hold more than 24 MiB. Remove or shrink some content or images first.");
+    }
+    // The older saves were measured as they came.
+    if (saves?.length && !fitsLastSave(saves.at(-1))) {
+      throw new DocumentLimitError("save_too_large", "This save touches too many blocks at once to record: more than 4 MiB of them. Split it into smaller saves.");
+    }
     try {
       const { revision, title, lastModified } = next;
       const order = next.blocks.map((b) => b.id);

@@ -1,0 +1,79 @@
+// How large a document, and an editor's last save, may grow: what the server refuses to store, and
+// what the editor counts to know whether a collaborator's change made room. Pure arithmetic over
+// strings, for both sides.
+import type { StoredDocument } from "./protocol.ts";
+
+/**
+ * The most a save may grow a document to, measured by `documentBytes`: 24 MiB, leaving room under
+ * the 32 MiB a Workers RPC message holds for the rest of a reply (settings, last save) and framing.
+ * Past it, loading the document would fail for good.
+ */
+export const MAX_DOCUMENT_BYTES = 24 * 1024 * 1024;
+/**
+ * The most bytes an editor's last save may take, as `textBytes` counts its JSON: a reconnecting
+ * editor is told it beside the document, so the two together stay under 28 MiB.
+ */
+export const MAX_LAST_SAVE_BYTES = 4 * 1024 * 1024;
+// Beyond its strings: a document's other fields, and a block's keys, version and separators.
+const DOC_EXTRA_BYTES = 256;
+const BLOCK_EXTRA_BYTES = 64;
+
+/**
+ * The most bytes `text` takes in a message: as JSON in UTF-8 (quotes and escapes included), or as
+ * a structured clone, which holds a string with any code unit over 0xFF at two bytes each.
+ */
+export function textBytes(text: string): number {
+  let json = 2, wide = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20) json += c === 8 || c === 9 || c === 10 || c === 12 || c === 13 ? 2 : 6;
+    else if (c === 0x22 || c === 0x5c) json += 2;
+    else if (c < 0x80) json += 1;
+    else if (c < 0x800) {
+      json += 2;
+      wide ||= c > 0xff;
+    } else {
+      wide = true;
+      const low = c < 0xdc00 ? text.charCodeAt(i + 1) : 0;
+      // A surrogate pair is one 4-byte character; a lone surrogate is escaped, \uXXXX.
+      if (c >= 0xd800 && low >= 0xdc00 && low <= 0xdfff) {
+        json += 4;
+        i++;
+      } else json += c >= 0xd800 && c <= 0xdfff ? 6 : 3;
+    }
+  }
+  return Math.max(json, wide ? text.length * 2 : text.length);
+}
+
+/** The most bytes a block takes in a message (see textBytes). */
+export const blockBytes = (id: string, html: string) => BLOCK_EXTRA_BYTES + textBytes(id) + textBytes(html);
+
+/** The most bytes a document's title and blocks take in a message (see textBytes). */
+export function documentBytes({ title, blocks }: Pick<StoredDocument, "title" | "blocks">): number {
+  return blocks.reduce((n, b) => n + blockBytes(b.id, b.html), DOC_EXTRA_BYTES + textBytes(title));
+}
+
+/**
+ * Whether a document is over MAX_DOCUMENT_BYTES. One within it at six bytes a code unit, the most
+ * textBytes counts one, isn't measured: every ordinary document.
+ */
+export function overBudget(doc: Pick<StoredDocument, "title" | "blocks">): boolean {
+  const units = doc.blocks.reduce((n, b) => n + BLOCK_EXTRA_BYTES + b.id.length + b.html.length, DOC_EXTRA_BYTES + doc.title.length);
+  return units * 6 > MAX_DOCUMENT_BYTES && documentBytes(doc) > MAX_DOCUMENT_BYTES;
+}
+
+/** Whether an editor's last save is within MAX_LAST_SAVE_BYTES. textBytes counts a JSON character six bytes at most. */
+export function fitsLastSave(entry: unknown): boolean {
+  const json = JSON.stringify(entry) ?? "";
+  return json.length * 6 <= MAX_LAST_SAVE_BYTES || textBytes(json) <= MAX_LAST_SAVE_BYTES;
+}
+
+/** A save refused for its size: of the document it would store, or of the save it would record. */
+export class DocumentLimitError extends Error {
+  override readonly name = "DocumentLimitError";
+  readonly code: "document_too_large" | "save_too_large";
+  constructor(code: DocumentLimitError["code"], message: string) {
+    super(message);
+    this.code = code;
+  }
+}

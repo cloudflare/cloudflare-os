@@ -32,6 +32,7 @@ import type {
 import { escapeHtml, inlineMarkdown, isCodeEditorHtml, normalizeHref, parseTsv, pipeCells, sanitizePastedHtml as sanitizeHtml, textToHtml, type PasteContext } from "./lib/paste.ts";
 import { MARK_TAGS, VOID_TAGS, mergeBlockHtml } from "./lib/merge.ts";
 import { codeFence } from "./lib/markdown.ts";
+import { blockBytes } from "./lib/budget.ts";
 import {
   type ElChild,
   type FocusReporter,
@@ -47,7 +48,7 @@ import {
   readFileAsDataURL,
 } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { RpcTarget } from "capnweb";
-import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, resolveAnchor, type Anchor, type Target } from "./lib/focus.ts";
+import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, resolveAnchor, targetAt, type Anchor, type Target } from "./lib/focus.ts";
 
 // The RPC stub to this gadget's Durable Object, which main() is handed.
 let gadget: GadgetStub;
@@ -2365,7 +2366,7 @@ function selectImage(img: HTMLElement) {
     selectedImage?.classList.remove("image-selected");
     selectedImage = img;
     img.classList.add("image-selected");
-    navigated = null;
+    navigated = pickedItem = null;
     focusReporter?.schedule();
   }
   positionImageControls();
@@ -3148,7 +3149,16 @@ editor.addEventListener("mousedown", (e) => {
   if (li && editor.contains(li) && e.target === li) {
     const r = li.getBoundingClientRect();
     const size = parseFloat(getComputedStyle(li).fontSize) || 16;
-    if (e.clientX - r.left < size * 1.6) { e.preventDefault(); toggleCheck(li); return; }
+    // The item ticked is what the user works on, though the caret stays where it was.
+    if (e.clientX - r.left < size * 1.6) {
+      e.preventDefault();
+      hideImageControls();
+      toggleCheck(li);
+      caretFocus = false;
+      pickedItem = li as HTMLElement;
+      focusReporter?.schedule();
+      return;
+    }
   }
   if (e.target !== editor) return;
   const last = editor.lastElementChild;
@@ -3819,7 +3829,7 @@ function paintBlockSel() { placeBox(selBox, selectedUnits()); }
 function selectBlocks(anchor: Element | null | undefined, focus = anchor) {
   if (!anchor?.isConnected || !focus?.isConnected) return clearBlockSel();
   blockSel = { anchor, focus };
-  navigated = null;
+  navigated = pickedItem = null;
   hintBox.classList.remove("show");
   if (document.activeElement !== sink) sink.focus({ preventScroll: true });
   const sel = window.getSelection()!;
@@ -5296,12 +5306,14 @@ canvas.addEventListener("scroll", () => {
   if (selectedImage) positionImageControls();
   requestAnimationFrame(updateOutlineActive);
   hideTip();
-  // The user's own scroll leaves a spot navigated to, and a caret whose block it takes out of view.
+  // The user's own scroll leaves a spot navigated to, and a caret or ticked item it takes out of view.
   if (!navScrolling) {
     navigated = null;
     const block = caretFocus && lastRange ? topBlockOf(lastRange.startContainer) : null;
     const r = block?.getBoundingClientRect(), view = canvas.getBoundingClientRect();
     if (r && (r.bottom < view.top || r.top > view.bottom)) caretFocus = false;
+    const item = pickedItem?.isConnected ? pickedItem.getBoundingClientRect() : null;
+    if (pickedItem && (!item || item.bottom < view.top || item.top > view.bottom)) pickedItem = null;
   }
   focusReporter?.schedule(250);
 }, { passive: true });
@@ -5344,8 +5356,8 @@ const FOCUS_CSS = `
 `;
 let focusReporter: FocusReporter | null = null;
 // The caret is what the user works on: from a click, a key or an input in the editor until they
-// scroll its block out of view.
-let caretFocus = false;
+// scroll its block out of view. A to-do item ticked is, in its place, until they scroll it away.
+let caretFocus = false, pickedItem: HTMLElement | null = null;
 // The spot navigated to, until the user acts elsewhere; while its scroll runs, scrolling isn't theirs.
 let navigated: Anchor | null = null, navScrolling = false, navScrollTimer: number | null = null;
 
@@ -5356,6 +5368,8 @@ function focusSpot(): FocusSpot | null | false {
   if (selectedImage && editor.contains(selectedImage)) return describeImage(editor, selectedImage);
   const units = selectedUnits();
   if (units.length) return describeUnits(editor, units, unitsPlain(units));
+  const item = pickedItem && editor.contains(pickedItem) ? topBlockOf(pickedItem) : null;
+  if (item) return describeTarget(targetAt(item, pickedItem!));
   const range = caretFocus ? getRange() ?? (lastRange && topBlockOf(lastRange.startContainer) ? lastRange : null) : null;
   if (range) return describeRange(editor, range);
   const atBottom = canvas.scrollHeight > canvas.clientHeight && canvas.scrollTop + canvas.clientHeight >= canvas.scrollHeight - 2;
@@ -5363,7 +5377,7 @@ function focusSpot(): FocusSpot | null | false {
 }
 function noteCaretFocus() {
   caretFocus = true;
-  navigated = null;
+  navigated = pickedItem = null;
   focusReporter?.schedule();
 }
 // Dictation, an IME and the browser's replacements edit without a key in the editor.
@@ -5377,6 +5391,7 @@ function navigate(anchor: Anchor, smooth: boolean, force = false): boolean {
   if (!target) return false;
   navigated = anchor;
   caretFocus = false;
+  pickedItem = null;
   navScrolling = true;
   clearTimeout(navScrollTimer);
   navScrollTimer = setTimeout(() => { navScrolling = false; }, 1500);
@@ -5722,8 +5737,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number, abort: Promise<unknown>
 const saveTimeoutMs = (failures: number) => Math.min(45e3, 12e3 * (failures + 1));
 const connectTimeoutMs = (attempt: number) => Math.min(30e3, 8e3 * (attempt + 1));
 
-/** How a save went: sent and acknowledged, partly rejected (send again), or put off until connected. */
-type SaveOutcome = "saved" | "conflict" | "deferred";
+/**
+ * How a save went: sent and acknowledged, partly rejected (send again), put off until connected, or
+ * refused as too large to store (sent again only once the page changes).
+ */
+type SaveOutcome = "saved" | "conflict" | "deferred" | "rejected";
 /** What the save scheduler reports, and what `setSync` shows for it. */
 type SyncKind = "saving" | "saved" | "offline" | "reconnecting";
 interface SaveSchedulerOptions {
@@ -5768,7 +5786,9 @@ class SaveScheduler {
       outcome = await this.#o.save(this.#failures);
       // "deferred": not connected, or the reply of a connection since replaced.
       // Reconnecting saves whatever is left; a flush asked for meanwhile still runs.
-      if (outcome !== "deferred") {
+      // "rejected": sending the same save again would be refused again.
+      if (outcome === "rejected") this.#failures = 0;
+      else if (outcome !== "deferred") {
         this.#failures = 0;
         this.#o.onStatus(outcome === "conflict" ? "saving" : "saved");
         if (outcome === "conflict") this.#again = true;
@@ -5781,7 +5801,7 @@ class SaveScheduler {
       this.#inFlight = false;
       let more = this.#again;
       this.#again = false;
-      if (!more && outcome !== "deferred") { try { more = this.#o.isDirty(); } catch { more = true; } }
+      if (!more && outcome !== "deferred" && outcome !== "rejected") { try { more = this.#o.isDirty(); } catch { more = true; } }
       if (more) {
         const delay = this.#failures ? Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (this.#failures + 3)) : RETRY_BASE_MS;
         if (this.#timer) clearTimeout(this.#timer);
@@ -5794,17 +5814,38 @@ class SaveScheduler {
 // Sync status is deliberately quiet: quick saves never flash anything. It
 // speaks up only when a save is slow, when you ask (⌘S), or when there's
 // trouble -- and a blip that heals within a moment shows nothing at all.
-let syncTimer: number | null = null, syncShown: string | null = null;
-function showSync(kind: string, text: string) {
+// `saveRejected`: a save was refused as too large (see showSaveRejected).
+let syncTimer: number | null = null, syncShown: string | null = null, saveRejected = false;
+function showSync(kind: string, text: string, title = "") {
   clearTimeout(syncTimer);
   syncShown = kind;
   statusEl.className = "status show " + kind;
+  statusEl.title = title;
   statusLabel.textContent = text;
 }
 function hideSync() {
   clearTimeout(syncTimer);
   syncShown = null;
+  saveRejected = false;
   statusEl.classList.remove("show");
+  statusEl.title = "";
+}
+// A save too large to store (see lib/storage.ts): said, with the reason on hover, until a save
+// goes through. Editing carries on -- removing content is the way out. The page saves again once
+// it changes, or once a collaborator's change shrinks the document (see ackBytes).
+function showSaveRejected(reason = "") {
+  endTrouble();
+  forceSavedFlash = false;
+  const short = /too many blocks/.test(reason) ? "Too many changes to save" : "Too large to save · remove content";
+  showSync("offline", short, reason || short);
+  saveRejected = true;
+}
+// What the HTML the server holds takes in a message, as far as this page knows (as the server
+// counts it, see lib/budget.ts): what a remote change shrinks.
+function ackBytes() {
+  let bytes = 0;
+  for (const [id, { html }] of acknowledged) bytes += blockBytes(id, html);
+  return bytes;
 }
 // Trouble: "link" (not connected) or "save" (connected, but saves fail).
 // Edits are never lost meanwhile: they stay on the page and go out as soon
@@ -5968,6 +6009,7 @@ function setSync(kind: SyncKind) {
     syncTimer = setTimeout(() => showSync("saving", "Saving…"), 900);
   } else if (kind === "saved") {
     if (!ready) return;
+    saveRejected = false;
     const shown = endTrouble() || !!syncShown || forceSavedFlash;
     clearTimeout(syncTimer);
     forceSavedFlash = false;
@@ -6120,6 +6162,18 @@ async function sendChanges(failures = 0): Promise<SaveOutcome> {
     result = await withTimeout(gadget.applyOperation({ senderId: clientId, seq: ++saveSeq, baseRevision: revision, upserts, deletes, order: sentOrder }), saveTimeoutMs(failures));
     if (gen !== connectGen) return "deferred";
     unconfirmedSave = null;
+    // Nothing was stored: the page keeps its edits, and its order, for the next save.
+    if (result.status === "rejected") {
+      savingIds = savingOrder = null;
+      orderHeld = false;
+      showSaveRejected(result.reason);
+      const before = ackBytes();
+      applyHeldChanges();
+      // A collaborator's change applied after this save was refused, which may have made room, came
+      // while the page didn't know it was: it goes again once.
+      if (revision > result.revision || ackBytes() < before) scheduleSave();
+      return "rejected";
+    }
     confirmSave(result, Array.isArray(result.order) ? result.order : sentOrder);
     // A deletion is either applied, rejected as stale (a conflict), or skipped
     // because the server no longer has the block -- one a save retired by a
@@ -6371,7 +6425,7 @@ function applyRemoteOperation(event: OperationEvent) {
     return;
   }
   revision = Math.max(revision, event.revision || 0);
-  const activeId = editingBlockId();
+  const activeId = editingBlockId(), bytes = saveRejected ? ackBytes() : 0;
   const live = event.senderId === "agent" && liveEffectsOn() ? captureLiveEdit(event) : null;
   keepSelection(() => applyRemote(() => {
     // Each is newer than a change still held for its block (see sendChanges).
@@ -6381,9 +6435,11 @@ function applyRemoteOperation(event: OperationEvent) {
   }));
   afterRemoteChange();
   saveMergedDrafts();
+  if (saveRejected && ackBytes() < bytes) scheduleSave();
   if (live) { try { showLiveEdit(live); } catch {} }
 }
 function applySnapshot(doc: DocumentSnapshot) {
+  saveRejected = false;
   applyRemote(() => {
     closePop(true);
     hideImageControls();
@@ -6407,6 +6463,7 @@ function applySnapshot(doc: DocumentSnapshot) {
 // After a reconnect, or when someone replaces the document wholesale: bring in
 // what changed on the server without discarding anything typed locally.
 function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConnect = false) {
+  const bytes = !fromConnect && saveRejected ? ackBytes() : 0;
   // The snapshot is newer than any change held for a save.
   heldWhileSaving.clear();
   // This page's save whose reply was lost, which the server applied: the blocks
@@ -6447,6 +6504,8 @@ function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConne
   }));
   afterRemoteChange();
   saveMergedDrafts();
+  // A connect saves anyway; a live snapshot (a document replaced) can make room for a refused save.
+  if (!fromConnect && saveRejected && ackBytes() < bytes) scheduleSave();
 }
 // Returns true when the block keeps local edits still to be saved.
 function settlePendingBlock(id: string) {

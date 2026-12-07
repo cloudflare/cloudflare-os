@@ -11,6 +11,10 @@ let subscriber: SubscriberCallbacks;
 const editor = () => document.querySelector<HTMLElement>(".editor")!;
 // The text `html` reads as.
 const plainText = (html: string) => Object.assign(document.createElement("template"), { innerHTML: html }).content.textContent;
+// The page's block ids, in order; a collaborator's operation.
+const pageIds = () => Array.from(editor().children, (n) => n.getAttribute("data-block-id")!);
+const remoteOperation = (revision: number, upserts: StoredBlock[], deletedIds: string[], order: string[]) =>
+  subscriber.operation({ type: "operation", senderId: "someone", revision, title: "Doc", lastModified: 0, upserts, deletedIds, order });
 // The host: what the page was asked to return to (the editor opens at the first block), and
 // what it said when it got there.
 const host = {
@@ -109,6 +113,68 @@ describe("saving", () => {
     await vi.waitFor(() => expect(applyOperation).toHaveBeenCalled());
     await vi.waitFor(() => expect(editor().querySelector('[data-block-id="b2"]')?.textContent).toBe("theirs"));
     expect(Array.from(editor().children, (n) => n.getAttribute("data-block-id"))).toEqual(["b1", "b2", "b3"]);
+  });
+
+  // Too large to store, a save is refused rather than failed: the page says so and keeps editing,
+  // without sending the same save again, until a change of the page saves.
+  it("says a save was refused as too large, keeps editing, and saves once the page changes", async () => {
+    remoteOperation(5, [{ id: "big", html: "<p>small</p>", version: 1 }], [], [...pageIds(), "big"]);
+    const applyOperation = vi.mocked((globalThis as unknown as { gadget: GadgetStub }).gadget.applyOperation);
+    const status = document.querySelector<HTMLElement>(".bar .status")!, block = editor().querySelector('[data-block-id="big"]')!;
+    const reason = "The document is too large to save: it would hold more than 24 MiB. Remove or shrink some content or images first.";
+    applyOperation.mockClear();
+    applyOperation.mockResolvedValueOnce({ status: "rejected", revision: 5, order: pageIds(), conflicts: [], reason });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      block.textContent = "huge";
+      window.dispatchEvent(new Event("pagehide"));
+      await vi.waitFor(() => expect(status.textContent).toBe("Too large to save · remove content"));
+      expect(status.title).toBe(reason);
+      // Past the wait after which failing saves pause editing.
+      await vi.advanceTimersByTimeAsync(20e3);
+      expect(applyOperation).toHaveBeenCalledTimes(1);
+      expect(editor().contentEditable).toBe("true");
+      expect(document.body.classList.contains("doc-paused")).toBe(false);
+      expect(status.textContent).toBe("Too large to save · remove content");
+
+      applyOperation.mockImplementationOnce(async ({ upserts = [], order }) => ({ status: "applied", revision: 6, conflicts: [], upserts: upserts.map(({ id, html }) => ({ id, html, version: 2 })), deletedIds: [], order }));
+      block.textContent = "smaller";
+      window.dispatchEvent(new Event("pagehide"));
+      await vi.waitFor(() => expect(status.textContent).toBe("Saved"));
+      expect(applyOperation).toHaveBeenCalledTimes(2);
+      expect(applyOperation.mock.calls[1]![0].upserts).toEqual([expect.objectContaining({ id: "big", html: expect.stringContaining(">smaller<") })]);
+      expect(status.title).toBe("");
+    } finally {
+      vi.runOnlyPendingTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  // A collaborator's deletion can make room: the refused save goes again then, not on any change of theirs.
+  it("sends a save refused as too large again once a collaborator shrinks the document", async () => {
+    remoteOperation(7, [{ id: "big2", html: "<p>draft</p>", version: 1 }, { id: "spare", html: "<p>spare words</p>", version: 1 }], [], [...pageIds(), "big2", "spare"]);
+    const applyOperation = vi.mocked((globalThis as unknown as { gadget: GadgetStub }).gadget.applyOperation);
+    const status = document.querySelector<HTMLElement>(".bar .status")!;
+    applyOperation.mockClear();
+    applyOperation.mockResolvedValueOnce({ status: "rejected", revision: 7, order: pageIds(), conflicts: [], reason: "The document is too large to save: it would hold more than 24 MiB." });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      editor().querySelector('[data-block-id="big2"]')!.textContent = "huge draft";
+      window.dispatchEvent(new Event("pagehide"));
+      await vi.waitFor(() => expect(status.textContent).toBe("Too large to save · remove content"));
+      remoteOperation(8, [{ id: "extra", html: "<p>more</p>", version: 1 }], [], [...pageIds(), "extra"]);
+      await vi.advanceTimersByTimeAsync(5e3);
+      expect(applyOperation).toHaveBeenCalledTimes(1);
+
+      applyOperation.mockImplementationOnce(async ({ upserts = [], order }) => ({ status: "applied", revision: 10, conflicts: [], upserts: upserts.map(({ id, html }) => ({ id, html, version: 2 })), deletedIds: [], order }));
+      remoteOperation(9, [], ["spare"], pageIds().filter((id) => id !== "spare"));
+      await vi.waitFor(() => expect(status.textContent).toBe("Saved"));
+      expect(applyOperation).toHaveBeenCalledTimes(2);
+      expect(applyOperation.mock.calls[1]![0].upserts).toEqual([expect.objectContaining({ id: "big2", html: expect.stringContaining(">huge draft<") })]);
+    } finally {
+      vi.runOnlyPendingTimers();
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -331,6 +397,74 @@ describe("block order", () => {
   });
 });
 
+// The editor's saves; the sync status. A reply refusing a save as too large, or taking it at `revision`.
+const saveCalls = () => vi.mocked((globalThis as unknown as { gadget: GadgetStub }).gadget.applyOperation);
+const syncStatus = () => document.querySelector<HTMLElement>(".bar .status")!;
+const refusedReply = (revision: number): ApplyOperationResult => ({ status: "rejected", revision, order: pageIds(), conflicts: [], reason: "The document is too large to save: it would hold more than 24 MiB." });
+const appliedReply = (revision: number) => async ({ upserts = [], order }: Operation): Promise<ApplyOperationResult> =>
+  ({ status: "applied", revision, conflicts: [], upserts: upserts.map(({ id, html }) => ({ id, html, version: revision })), deletedIds: [], order });
+// Edits block `id`, which the server then refuses; `whileSaving` runs before the refusal comes.
+async function refuseSave(id: string, revision: number, whileSaving = () => {}) {
+  const reply = Promise.withResolvers<void>();
+  saveCalls().mockClear();
+  saveCalls().mockImplementationOnce(async () => { await reply.promise; return refusedReply(revision); });
+  editor().querySelector(`[data-block-id="${id}"]`)!.textContent = "huge draft";
+  window.dispatchEvent(new Event("pagehide"));
+  await vi.waitFor(() => expect(saveCalls()).toHaveBeenCalledTimes(1));
+  whileSaving();
+  reply.resolve();
+  await vi.waitFor(() => expect(syncStatus().textContent).toBe("Too large to save · remove content"));
+}
+// The page then saves its draft once more, which the server takes.
+async function savedAgain(id: string) {
+  await vi.waitFor(() => expect(syncStatus().textContent).toBe("Saved"));
+  expect(saveCalls()).toHaveBeenCalledTimes(2);
+  expect(saveCalls().mock.calls[1]![0].upserts).toEqual([expect.objectContaining({ id, html: expect.stringContaining(">huge draft<") })]);
+}
+
+// A save refused as too large goes again by itself once a collaborator's change makes room.
+describe("a save refused as too large", () => {
+  // The deletion's event came while the save was out, before the page knew it would be refused.
+  it("goes again when a collaborator's change came while it was being refused", async () => {
+    remoteOperation(32, [{ id: "qa", html: "<p>draft</p>", version: 1 }, { id: "qs", html: "<p>spare</p>", version: 1 }], [], [...pageIds(), "qa", "qs"]);
+    await refuseSave("qa", 32, () => {
+      remoteOperation(33, [], ["qs"], pageIds().filter((id) => id !== "qs"));
+      saveCalls().mockImplementationOnce(appliedReply(34));
+    });
+    await savedAgain("qa");
+  });
+
+  // As many characters, fewer bytes.
+  it("goes again when a collaborator's change makes text take fewer bytes", async () => {
+    remoteOperation(35, [{ id: "qb", html: "<p>draft</p>", version: 1 }, { id: "qw", html: "<p>中中中中</p>", version: 1 }], [], [...pageIds(), "qb", "qw"]);
+    await refuseSave("qb", 35);
+    saveCalls().mockImplementationOnce(appliedReply(37));
+    remoteOperation(36, [{ id: "qw", html: "<p>abcd</p>", version: 2 }], [], pageIds());
+    await savedAgain("qb");
+  });
+
+  // setDocument replaces the document: its snapshot can make room too.
+  it("goes again when a snapshot of a replaced document makes room", async () => {
+    remoteOperation(38, [{ id: "qc", html: "<p>draft</p>", version: 1 }, { id: "qd", html: `<p>${"spare ".repeat(200)}</p>`, version: 1 }], [], [...pageIds(), "qc", "qd"]);
+    await refuseSave("qc", 38);
+    saveCalls().mockImplementationOnce(appliedReply(40));
+    // The other blocks as they were (version 0: no newer than what the page has).
+    const blocks = pageIds().filter((id) => id !== "qd").map((id) => id === "qc" ? { id, html: "<p>draft</p>", version: 1 } : { id, html: editor().querySelector(`[data-block-id="${id}"]`)!.outerHTML, version: 0 });
+    subscriber.operation({ type: "snapshot", senderId: "agent", document: { revision: 39, title: "Doc", lastModified: 0, blocks } });
+    await savedAgain("qc");
+  });
+
+  // As many UTF-8 bytes, but no character over 0xFF left, so half the size as a structured clone.
+  it("goes again when a collaborator's change narrows text to one byte a character", async () => {
+    const ascii = "x".repeat(1000);
+    remoteOperation(41, [{ id: "qe", html: "<p>draft</p>", version: 1 }, { id: "qeur", html: `<p>${ascii} €</p>`, version: 1 }], [], [...pageIds(), "qe", "qeur"]);
+    await refuseSave("qe", 41);
+    saveCalls().mockImplementationOnce(appliedReply(43));
+    remoteOperation(42, [{ id: "qeur", html: `<p>${ascii} EUR</p>`, version: 2 }], [], pageIds());
+    await savedAgain("qe");
+  });
+});
+
 describe("more edits", () => {
   // The table flashes the cells a paste filled.
   beforeAll(() => {
@@ -338,7 +472,7 @@ describe("more edits", () => {
     Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
     Range.prototype.getBoundingClientRect ??= () => new DOMRect();
   });
-  let revision = 40;
+  let revision = 50;
   const ids = () => Array.from(editor().children, (n) => n.getAttribute("data-block-id")!);
   const send = (upserts: { id: string; html: string; version: number }[], deletedIds: string[] = []) =>
     subscriber.operation({ type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0, upserts, deletedIds, order: [...ids().filter((id) => !deletedIds.includes(id)), ...upserts.map((b) => b.id).filter((id) => !ids().includes(id))] });
@@ -1011,6 +1145,62 @@ describe("focus", () => {
     await reported({ anchor: "block/ft#r1c1", label: "Section › Table › row 2, column 2", context: "Eng" });
     select(block("fl").children[1]!.firstChild!, 0);
     await reported({ anchor: "block/fl#item1", label: "Section › “Ship it”", context: "[x] Ship it" });
+  });
+
+  // Ticking a to-do leaves the caret where it was, but the item is what the user is working on.
+  it("reports a to-do item ticked, the caret staying put, until the user types or scrolls it away", async () => {
+    const words = block("fp1").firstChild!, item = block("fl").children[1]! as HTMLElement;
+    const tick = () => { for (const type of ["mousedown", "mouseup", "click"]) item.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 4 })); };
+    const caret = { anchor: "block/fp1", label: "Section › “Plain words”", context: "Plain words" };
+    select(words, 2);
+    await reported(caret);
+    tick();
+    expect(item.hasAttribute("data-checked")).toBe(false);
+    expect(getSelection()!.getRangeAt(0)).toMatchObject({ startContainer: words, startOffset: 2 });
+    await reported({ anchor: "block/fl#item1", label: "Section › “Ship it”", context: "[ ] Ship it" });
+    tick();
+    expect(item.getAttribute("data-checked")).toBe("true");
+    await reported({ anchor: "block/fl#item1", label: "Section › “Ship it”", context: "[x] Ship it" });
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    await reported(caret);
+
+    tick();
+    await reported({ anchor: "block/fl#item1", label: "Section › “Ship it”", context: "[ ] Ship it" });
+    const rects = [
+      vi.spyOn(canvas(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600)),
+      vi.spyOn(item, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -400, 600, 20)),
+      vi.spyOn(block("fh"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, -450, 600, 30)),
+      vi.spyOn(block("fh2"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 700, 600, 30)),
+    ];
+    try {
+      canvas().dispatchEvent(new Event("scrollend"));
+      canvas().dispatchEvent(new Event("scroll"));
+      // The heading being read: the caret's block was left for the item.
+      await reported({ anchor: "block/fh", label: "Section" });
+    } finally {
+      for (const rect of rects) rect.mockRestore();
+      tick();
+    }
+  });
+
+  // A nested to-do is a spot of its own, ticked or not apart from the item it is under.
+  it("reports a nested to-do item ticked by its place, and navigates back to it", async () => {
+    subscriber.operation({ type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0, upserts: [{ id: "fn", html: '<ul class="checklist"><li>Parent<ul class="checklist"><li>Nested task</li></ul></li></ul>', version: 1 }], deletedIds: [], order: [...ids(), "fn"] });
+    const item = block("fn").querySelector<HTMLElement>("li li")!;
+    const tick = () => { for (const type of ["mousedown", "mouseup", "click"]) item.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 4 })); };
+    const spot = { anchor: "block/fn#item0-0", label: "Later › “Nested task”", context: "[x] Nested task" };
+    tick();
+    try {
+      expect(item.getAttribute("data-checked")).toBe("true");
+      expect(block("fn").firstElementChild!.hasAttribute("data-checked")).toBe(false);
+      await reported(spot);
+      const scroll = vi.mocked(Element.prototype.scrollIntoView);
+      scroll.mockClear();
+      select(block("fp1").firstChild!, 0);
+      expect(await navigateTo(spot.anchor)).toBe(true);
+      expect(scroll.mock.contexts).toEqual([item]);
+      await reported(spot);
+    } finally { tick(); }
   });
 
   it("reports a selection across blocks as their run, with the text selected", async () => {

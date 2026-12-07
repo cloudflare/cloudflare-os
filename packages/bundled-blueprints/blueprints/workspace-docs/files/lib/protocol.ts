@@ -160,11 +160,14 @@ export interface MissingBlock {
  * What `applyOperation` returns: the status, the revision, the document's block order, and the
  * authoritative blocks whose edits were rejected, for the client to rebase onto. When the operation
  * changed the document the other fields of the broadcast {@link OperationEvent} are included too.
+ * "rejected": nothing was stored, as the document or the save would be too large (see lib/storage.ts).
  */
 export type ApplyOperationResult = Partial<OperationEvent> & {
-  status: OperationStatus;
+  status: OperationStatus | "rejected";
   revision: number;
   conflicts: (StoredBlock | MissingBlock)[];
+  /** Why a "rejected" operation was, for the user. */
+  reason?: string;
 };
 
 /** The callbacks the client's `RpcTarget` implements and the server calls. */

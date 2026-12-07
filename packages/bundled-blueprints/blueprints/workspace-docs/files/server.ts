@@ -59,6 +59,7 @@ import {
 } from "./lib/blocks.ts";
 import { DOCX_CONTENT_TYPE, documentToDocx } from "./lib/docx.ts";
 import { expandImageRefs, htmlToMarkdown } from "./lib/markdown.ts";
+import { DocumentLimitError, fitsLastSave } from "./lib/budget.ts";
 import { DocumentStore } from "./lib/storage.ts";
 
 const DEFAULT_TITLE = "Untitled document";
@@ -282,7 +283,14 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       const others = (await this.store.loadSaves<StoredSave>()).filter((s) => s.senderId !== operation.senderId);
       saves = [...others.slice(1 - MAX_LAST_SAVES), { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]), ...(deletedIds.length ? { deletedIds } : {}) }];
     }
-    await this.store.save(prev, doc, saves);
+    // Too large to store: the editor is told, rather than failing, so it neither retries the same
+    // save forever nor stops editing (block API writes still throw).
+    try {
+      await this.store.save(prev, doc, saves);
+    } catch (error) {
+      if (!(error instanceof DocumentLimitError)) throw error;
+      return { status: "rejected", revision: prev.revision, order: prev.blocks.map((b) => b.id), conflicts: [], reason: error.message };
+    }
 
     const event: OperationEvent = {
       type: "operation",
@@ -308,7 +316,10 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
     this.subscribers.add(callback);
     const [doc, settings, saves] = await Promise.all([this.loadDocument(), this.getSettings(), this.store.loadSaves<StoredSave>()]);
     const mine = isRecord(client) ? saves.find((s) => s.senderId === client.clientId) : undefined;
-    return { ...doc, settings, lastSave: mine && { seq: mine.seq, versions: mine.versions, ...(mine.deletedIds?.length ? { deletedIds: mine.deletedIds } : {}) } };
+    // Saves over MAX_LAST_SAVE_BYTES are refused, and the release before kept each in one 128 KiB
+    // value; one stored otherwise is left out rather than fail the reply.
+    const lastSave = mine && fitsLastSave(mine) ? { seq: mine.seq, versions: mine.versions, ...(mine.deletedIds?.length ? { deletedIds: mine.deletedIds } : {}) } : undefined;
+    return { ...doc, settings, lastSave };
   }
 
   // No presence (see README). An editor page from before that, still open

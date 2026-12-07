@@ -2,7 +2,7 @@
 // says, and which spot an anchor leads back to.
 import { describe, expect, it } from "vitest";
 import { normalizeFocus } from "@gadgets/bundled-blueprints/libraries/ui/client";
-import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, resolveAnchor, textOf } from "../files/lib/focus.ts";
+import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, resolveAnchor, targetAt, textOf } from "../files/lib/focus.ts";
 
 function editorWith(html: string) {
   const editor = document.createElement("div");
@@ -15,10 +15,11 @@ describe("anchors", () => {
   it("parses each form, 0-based, and nothing else", () => {
     expect(parseAnchor("block/b_1")).toEqual({ block: "b_1" });
     expect(parseAnchor("block/t#r2c0")).toEqual({ block: "t", cell: [2, 0] });
-    expect(parseAnchor("block/l#item3")).toEqual({ block: "l", item: 3 });
+    expect(parseAnchor("block/l#item3")).toEqual({ block: "l", item: [3] });
+    expect(parseAnchor("block/l#item0-12-1")).toEqual({ block: "l", item: [0, 12, 1] });
     expect(parseAnchor("block/p#img1")).toEqual({ block: "p", image: 1 });
     expect(parseAnchor("block/a..b")).toEqual({ block: "a", end: "b" });
-    for (const anchor of ["", "block/", "block/a b", "block/a.b", "block/a#r1", "block/a#rxc1", "block/a#item", "block/a#img", "block/a#img1#img2", "block/a..", "block/a..b..c", "slide/a", " block/a", "block/a\n"]) {
+    for (const anchor of ["", "block/", "block/a b", "block/a.b", "block/a#r1", "block/a#rxc1", "block/a#item", "block/a#item0-", "block/a#item-1", "block/a#item0--1", "block/a#img", "block/a#img1#img2", "block/a..", "block/a..b..c", "slide/a", " block/a", "block/a\n"]) {
       expect(parseAnchor(anchor)).toBeNull();
     }
   });
@@ -37,7 +38,7 @@ describe("anchors", () => {
     }
     const run = describeTarget({ block: blocks[0]!, end: blocks[4]! })!.anchor;
     expect(parseAnchor(run)).toEqual({ block: "intro.v2", end: "with space" });
-    expect(parseAnchor("block/a%23b#item2")).toEqual({ block: "a#b", item: 2 });
+    expect(parseAnchor("block/a%23b#item2")).toEqual({ block: "a#b", item: [2] });
     for (const malformed of ["block/%", "block/%E0%A4%A", "block/a..%ZZ"]) expect(parseAnchor(malformed)).toBeNull();
   });
 
@@ -89,9 +90,12 @@ describe("anchors", () => {
     expect(resolveAnchor(editor, parseAnchor("block/p#img1")!)).toEqual({ block: p, image: p!.querySelectorAll("img")[1] });
     expect(resolveAnchor(editor, { block: "p", image: 2 })).toEqual({ block: p });
     expect(resolveAnchor(editor, { block: "t", image: 0 })).toEqual({ block: t });
-    // Counted as setChecked counts them: top-level items only.
-    expect(resolveAnchor(editor, { block: "l", item: 1 })).toEqual({ block: l, item: l!.lastElementChild });
-    expect(resolveAnchor(editor, { block: "p", item: 0 })).toEqual({ block: p });
+    // Counted as setChecked counts them: top-level items; then, under one, the items nested in it.
+    expect(resolveAnchor(editor, { block: "l", item: [1] })).toEqual({ block: l, item: l!.lastElementChild });
+    expect(resolveAnchor(editor, { block: "l", item: [0, 0] })).toEqual({ block: l, item: l!.querySelector("ul ul li") });
+    expect(resolveAnchor(editor, { block: "l", item: [0, 1] })).toEqual({ block: l });
+    expect(resolveAnchor(editor, { block: "l", item: [1, 0] })).toEqual({ block: l });
+    expect(resolveAnchor(editor, { block: "p", item: [0] })).toEqual({ block: p });
     expect(resolveAnchor(editor, { block: "l", end: "p" })).toEqual({ block: p, end: l });
     expect(resolveAnchor(editor, { block: "p", end: "gone" })).toBeNull();
     expect(resolveAnchor(editor, { block: "gone" })).toBeNull();
@@ -123,6 +127,35 @@ describe("descriptions", () => {
   it("numbers an empty list item from one", () => {
     expect(describeTarget({ block: at(editor, "n"), item: at(editor, "n").firstElementChild as HTMLLIElement })).toEqual({ anchor: "block/n#item0", label: "Plan ahead › List item 1", context: "" });
     expect(describeTarget({ block: at(editor, "todo"), item: at(editor, "todo").firstElementChild as HTMLLIElement })).toEqual({ anchor: "block/todo#item0", label: "Plan ahead › To-do 1", context: "[ ] " });
+  });
+
+  // As the editor nests them: in the item, or (Chrome's indent) in a bare list right after it.
+  it("names a nested item by its place at each level, its own mark, and leads back to it", () => {
+    const nested = editorWith('<h2>Plan</h2><ul class="checklist" data-block-id="t"><li>Parent<ul class="checklist"><li data-checked="true">Child</li><li></li></ul></li></ul><ol data-block-id="o"><li>one</li><li>two</li><ol><li>a</li><li>b<ol><li>deep</li></ol></li></ol></ol>');
+    const t = at(nested, "t"), o = at(nested, "o");
+    const [child, empty] = Array.from(t.querySelectorAll<HTMLLIElement>("li li"));
+    const deep = o.querySelector<HTMLLIElement>("ol ol ol li")!;
+    expect(describeTarget({ block: t, item: child! })).toEqual({ anchor: "block/t#item0-0", label: "Plan › “Child”", context: "[x] Child" });
+    expect(describeTarget({ block: t, item: empty! })).toEqual({ anchor: "block/t#item0-1", label: "Plan › To-do 1.2", context: "[ ] " });
+    expect(describeTarget({ block: o, item: deep })).toEqual({ anchor: "block/o#item1-1-0", label: "Plan › “deep”", context: "deep" });
+    for (const [block, item] of [[t, child!], [t, empty!], [o, deep]] as const) {
+      expect(resolveAnchor(nested, parseAnchor(describeTarget({ block, item })!.anchor)!)).toEqual({ block, item });
+    }
+    expect(resolveAnchor(nested, parseAnchor("block/t#item0-5")!)).toEqual({ block: t });
+    // The caret in a nested item is in that item.
+    const caret = document.createRange();
+    caret.setStart(child!.firstChild!, 2);
+    expect(describeRange(nested, caret)).toMatchObject({ anchor: "block/t#item0-0", context: "[x] Child" });
+  });
+
+  // Markup pasted or written by an agent can wrap the nested list in the item.
+  it("names an item of a list wrapped inside its item", () => {
+    const wrapped = editorWith('<ul class="checklist" data-block-id="w"><li>Parent<div><ul class="checklist"><li data-checked="true">Wrapped</li></ul></div></li><li>Next</li></ul>');
+    const w = at(wrapped, "w"), item = w.querySelector<HTMLLIElement>("li li")!;
+    expect(targetAt(w, item.firstChild!)).toEqual({ block: w, item });
+    const spot = describeTarget({ block: w, item })!;
+    expect(spot).toEqual({ anchor: "block/w#item0-0", label: "“Wrapped”", context: "[x] Wrapped" });
+    expect(resolveAnchor(wrapped, parseAnchor(spot.anchor)!)).toEqual({ block: w, item });
   });
 
   it("describes an image by its alt text and width, never its data", () => {

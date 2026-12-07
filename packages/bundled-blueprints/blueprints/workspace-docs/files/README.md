@@ -84,7 +84,7 @@ The editor tells the Workshop where the user is, and the Workshop can send them 
 
 - `block/<id>` — a block: the caret's paragraph, heading or code block, a selected block, or the heading being read while scrolling.
 - `block/<id>#r<row>c<col>` — a table cell (rows count the header row).
-- `block/<id>#item<n>` — a top-level item of a list or to-do list, as `setChecked({ id, item: n })` counts it.
+- `block/<id>#item<n>` — a top-level item of a list or to-do list, as `setChecked({ id, item: n })` counts it; `block/<id>#item<n>-<m>` is the item `m` nested under it (0-based at each level, and so on down: `#item0-1-2`).
 - `block/<id>#img<n>` — a picked image, the block's images counted in document order.
 - `block/<start>..<end>` — a run of blocks: a selection across blocks, or several selected blocks.
 
@@ -101,3 +101,4 @@ The label names the spot under its heading (`Plan › “Ship it”`, `Plan › 
 - No real-time cursors or presence.
 - Undo of block actions (moving, duplicating or deleting blocks, ticking a to-do) ends once you type: the browser's own undo history doesn't hold them, so ⌘Z after typing undoes only the typing.
 - Images added in the editor are embedded in the document (downscaled to 1600px and under about 1.4 MB each, or 2.7 MB for a GIF), so many large images make it heavy.
+- A document holds at most about 24 MiB (images included): a save that would make it larger is refused, so remove or shrink some content or images first.
