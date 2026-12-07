@@ -6408,11 +6408,15 @@ function applyHeldChanges() {
   keepSelection(() => applyRemote(() => {
     // With an order to apply after, new blocks go in together at the end, for applyOrder to place.
     const batch: RemoteBatch = { byId: blockMap(), ...(order ? { added: document.createDocumentFragment() } : {}) };
-    for (const [id, block] of held) {
-      if (block) remoteUpsert(block, activeId, false, batch);
-      else remoteDelete(id, activeId, batch);
+    // What went in before a failure is put on the page all the same: it is acknowledged already.
+    try {
+      for (const [id, block] of held) {
+        if (block) remoteUpsert(block, activeId, false, batch);
+        else remoteDelete(id, activeId, batch);
+      }
+    } finally {
+      if (batch.added?.childNodes.length) editor.appendChild(batch.added);
     }
-    if (batch.added?.childNodes.length) editor.appendChild(batch.added);
     if (order) applyOrder(order);
   }));
   afterRemoteChange();
@@ -6441,30 +6445,33 @@ function ackIndexOf(batch: RemoteBatch) {
 function remoteUpsert(block: StoredBlock, activeId: string | null, authoritative = false, batch?: RemoteBatch) {
   if (savingIds?.has(block.id)) { heldWhileSaving.set(block.id, block); return; }
   const known = acknowledged.get(block.id);
+  // A change held back for the block (see below) is the newest it has.
+  const pending = pendingByBlock.get(block.id);
+  const knownVersion = pending?.type === "upsert" ? pending.block.version : known?.version;
   // Already have this version (or a newer one): nothing to do. (An unknown
   // block's missing version compares false.)
-  if (!authoritative && known?.version! >= block.version) return;
+  if (!authoritative && knownVersion! >= block.version) return;
   const next = parseBlock(block);
   const html = canonicalBlockHtml(next);
-  if (known?.version === block.version && known.html === html) return;
+  if (!pending && known?.version === block.version && known.html === html) return;
   const baseHtml = pendingBaseline(block.id);
-  acknowledged.set(block.id, { html, version: block.version });
   const old = batch ? batch.byId.get(block.id) ?? null : findBlock(block.id);
   // The DOM under an IME composition can't be rewritten: wait for compositionend.
   if (old && composing && block.id === activeId) {
     pendingByBlock.set(block.id, { type: "upsert", block, baseHtml });
     return;
   }
-  pendingByBlock.delete(block.id);
-  if (old) {
-    const kept = mergeRemoteBlock(old, baseHtml, next, html);
-    batch?.byId.set(block.id, kept);
-    return;
+  if (old) batch?.byId.set(block.id, mergeRemoteBlock(old, baseHtml, next, html));
+  else {
+    // One the confirmed order doesn't know would go at the end anyway (see insertByServerOrder).
+    if (batch?.added && !ackIndexOf(batch).has(block.id)) batch.added.appendChild(next);
+    else insertByServerOrder(next, batch);
+    batch?.byId.set(block.id, next);
   }
-  // One the confirmed order doesn't know would go at the end anyway (see insertByServerOrder).
-  if (batch?.added && !ackIndexOf(batch).has(block.id)) batch.added.appendChild(next);
-  else insertByServerOrder(next, batch);
-  batch?.byId.set(block.id, next);
+  // Only once the change is in: a merge that fails leaves the draft resting on the version it
+  // was made on, so its save conflicts and is merged again, instead of overwriting this one.
+  acknowledged.set(block.id, { html, version: block.version });
+  pendingByBlock.delete(block.id);
 }
 // A block coming back that is not on the page (deleted here while the server
 // kept it) goes after the nearest block before it in the confirmed order, so the
@@ -6577,10 +6584,13 @@ function applyRemoteOperation(event: OperationEvent) {
   const hasOrder = Array.isArray(event.order);
   const batch: RemoteBatch = { byId, ...(hasOrder ? { added: document.createDocumentFragment() } : {}) };
   keepSelection(() => applyRemote(() => {
-    // Each is newer than a change still held for its block (see sendChanges).
-    for (const b of event.upserts || []) { heldWhileSaving.delete(b.id); remoteUpsert(b, activeId, false, batch); }
-    for (const id of event.deletedIds || []) { heldWhileSaving.delete(id); remoteDelete(id, activeId, batch); }
-    if (batch.added?.childNodes.length) editor.appendChild(batch.added);
+    try {
+      // Each is newer than a change still held for its block (see sendChanges).
+      for (const b of event.upserts || []) { heldWhileSaving.delete(b.id); remoteUpsert(b, activeId, false, batch); }
+      for (const id of event.deletedIds || []) { heldWhileSaving.delete(id); remoteDelete(id, activeId, batch); }
+    } finally {
+      if (batch.added?.childNodes.length) editor.appendChild(batch.added);
+    }
     if (hasOrder) remoteOrder(event.order!, event.revision || 0);
   }));
   afterRemoteChange();
@@ -6649,13 +6659,20 @@ function reconcileSnapshot(doc: DocumentSnapshot, lastSave?: LastSave, fromConne
   const activeId = editingBlockId();
   keepSelection(() => applyRemote(() => {
     const batch: RemoteBatch = { byId: blockMap(), added: document.createDocumentFragment() };
-    for (const block of blocks) {
-      const known = acknowledged.get(block.id);
-      if (known && known.version === block.version && known.html === block.html) continue;
-      remoteUpsert(block, activeId, fromConnect, batch);
+    try {
+      for (const block of blocks) {
+        const known = acknowledged.get(block.id);
+        // A change held back for the block is replaced, even by the version it rests on.
+        if (!pendingByBlock.has(block.id) && known && known.version === block.version && known.html === block.html) continue;
+        remoteUpsert(block, activeId, fromConnect, batch);
+      }
+      // A change held back through a composition is a block the server had, not acknowledged yet.
+      const had = new Set(acknowledged.keys());
+      for (const [id, pending] of pendingByBlock) if (pending.type === "upsert") had.add(id);
+      for (const id of had) if (!serverIds.has(id)) remoteDelete(id, activeId, batch);
+    } finally {
+      if (batch.added!.childNodes.length) editor.appendChild(batch.added!);
     }
-    for (const id of Array.from(acknowledged.keys())) if (!serverIds.has(id)) remoteDelete(id, activeId, batch);
-    if (batch.added!.childNodes.length) editor.appendChild(batch.added!);
     remoteOrder(blocks.map((b) => b.id), doc.revision || 0);
   }));
   afterRemoteChange();
@@ -6676,15 +6693,17 @@ function settlePendingBlock(id: string) {
     pending.kept = true;
     return first;
   }
-  pendingByBlock.delete(id);
   applyRemote(() => {
     if (pending.type === "delete") local?.remove();
     else {
-      const next = parseBlock(pending.block);
-      if (local) mergeRemoteBlock(local, pending.baseHtml, next, canonicalBlockHtml(next));
+      const next = parseBlock(pending.block), html = canonicalBlockHtml(next);
+      if (local) mergeRemoteBlock(local, pending.baseHtml, next, html);
       else insertByServerOrder(next);
+      // Only once it is in, as in remoteUpsert.
+      acknowledged.set(id, { html, version: pending.block.version });
     }
   });
+  pendingByBlock.delete(id);
   afterRemoteChange();
   const kept = mergedDrafts;
   mergedDrafts = false;

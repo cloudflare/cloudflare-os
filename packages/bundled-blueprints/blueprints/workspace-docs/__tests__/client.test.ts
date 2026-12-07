@@ -902,6 +902,100 @@ describe("sync through deletions and moves", () => {
       reply.resolve();
     }
   });
+
+  // A collaborator's change that fails to go into a block with an unsaved edit leaves the edit on
+  // the version it was made on: saved, it conflicts and is merged, rather than overwriting the
+  // change. A new block of the same event is on the page all the same.
+  it("keeps an edit on its version when a collaborator's change fails to merge into it", async () => {
+    getSelection()!.removeAllRanges();
+    editor().blur();
+    send([{ id: "mf1", html: "<p>alpha beta</p>", version: 1 }]);
+    block("mf1").textContent = "alpha beta mine";
+    const theirs = { id: "mf1", html: "<p>Their alpha beta</p>", version: 2 };
+    const fault = vi.spyOn(Element.prototype, "replaceWith").mockImplementationOnce(() => { throw new Error("merge failed"); });
+    try {
+      expect(() => send([{ id: "mfn", html: "<p>new</p>", version: 1 }, theirs])).toThrow("merge failed");
+    } finally { fault.mockRestore(); }
+    expect(block("mfn").textContent).toBe("new");
+    expect(block("mf1").textContent).toBe("alpha beta mine");
+    const tries: BlockUpsert[] = [];
+    serve(async (op) => {
+      const mine = op.upserts?.find((b) => b.id === "mf1");
+      if (!mine) return;
+      tries.push(mine);
+      if (tries.length === 1) return { status: "conflict", revision, conflicts: [theirs] };
+    });
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(tries).toHaveLength(2));
+    expect(tries.map((b) => [b.baseVersion, plainText(b.html)])).toEqual([[1, "alpha beta mine"], [2, "Their alpha beta mine"]]);
+  });
+
+  // The same for one held back through an IME composition: held until it goes in.
+  it("holds a change back through a composition until it goes in", async () => {
+    send([{ id: "mf2", html: "<p>gamma</p>", version: 1 }]);
+    if (editor().tabIndex < 0) editor().tabIndex = 0;
+    editor().focus();
+    block("mf2").textContent = "gamma mine";
+    getSelection()!.collapse(block("mf2").firstChild!, 3);
+    const tries: BlockUpsert[] = [];
+    serve(async (op) => {
+      const mine = op.upserts?.find((b) => b.id === "mf2");
+      if (mine) tries.push(mine);
+      return undefined;
+    });
+    editor().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    send([{ id: "mf2", html: "<p>Their gamma</p>", version: 2 }]);
+    expect(block("mf2").textContent).toBe("gamma mine");
+    // Its first try at going in, once the composition ends, fails.
+    const failed = vi.fn((e: ErrorEvent) => e.preventDefault());
+    window.addEventListener("error", failed);
+    const fault = vi.spyOn(Element.prototype, "replaceWith").mockImplementationOnce(() => { throw new Error("merge failed"); });
+    try {
+      editor().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      await vi.waitFor(() => expect(fault).toHaveBeenCalled());
+    } finally {
+      fault.mockRestore();
+      window.removeEventListener("error", failed);
+    }
+    expect(failed).toHaveBeenCalled();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(tries).toHaveLength(1));
+    expect([tries[0]!.baseVersion, plainText(tries[0]!.html)]).toEqual([2, "Their gamma mine"]);
+    expect(block("mf2").textContent).toBe("Their gamma mine");
+    editor().blur();
+  });
+
+  // Deleted, then re-created by someone else while composed in, then gone from a newer snapshot:
+  // the re-creation, held back, is gone with it, and the draft is saved as a block of its own.
+  it("drops a re-creation held back through a composition that a snapshot no longer has", async () => {
+    send([{ id: "mf3", html: "<p>delta</p>", version: 1 }]);
+    if (editor().tabIndex < 0) editor().tabIndex = 0;
+    editor().focus();
+    block("mf3").textContent = "delta mine";
+    getSelection()!.collapse(block("mf3").firstChild!, 3);
+    const tries: BlockUpsert[] = [];
+    serve(async (op) => {
+      const mine = op.upserts?.find((b) => b.id === "mf3");
+      if (mine) tries.push(mine);
+      return undefined;
+    });
+    editor().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    try {
+      subscriber.operation({ type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0, upserts: [], deletedIds: ["mf3"], order: ids().filter((id) => id !== "mf3") });
+      send([{ id: "mf3", html: "<p>recreated</p>", version: 9 }]);
+      // The server's other blocks as this page has them, at no newer version.
+      const blocks = ids().filter((id) => id !== "mf3").map((id) => ({ id, html: "", version: 0 }));
+      subscriber.operation({ type: "snapshot", senderId: "someone", document: { revision: ++revision, title: "Doc", lastModified: 0, blocks } });
+    } finally {
+      editor().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    }
+    editor().blur();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(block("mf3").textContent).toBe("delta mine");
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(tries).toHaveLength(1));
+    expect([tries[0]!.baseVersion, plainText(tries[0]!.html)]).toEqual([0, "delta mine"]);
+  });
 });
 
 describe("editor keys, menus and undo", () => {

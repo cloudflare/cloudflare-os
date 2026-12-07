@@ -1758,6 +1758,7 @@ function renderBlockUnsafe(slide: Slide, block: Block): HTMLElement | SVGSVGElem
     }
   });
   wrap.dataset.blockId = block.id;
+  fitPickRing(wrap, block.x ?? 0, block.y ?? 0, block.w ?? null, block.h ?? null);
   const content = def.render(resolveProps(block.props || {}), ctx);
   wrap.appendChild(content);
   if (editMode) {
@@ -2680,7 +2681,30 @@ function viewPicking(): boolean {
 function paintPick(): void {
   for (const node of stageRef.el?.querySelectorAll(".focus-pick") ?? []) node.classList.remove("focus-pick");
   stageRef.el?.querySelector(".slide-frame")?.classList.toggle("view-pick", viewPicking());
-  if (viewPicking()) for (const id of pickedBlockIds) blockNode(id)?.classList.add("focus-pick");
+  if (!viewPicking()) return;
+  const blocks = currentSlide()?.blocks ?? [];
+  for (const id of pickedBlockIds) {
+    const node = blockNode(id), b = blocks.find((x) => x.id === id);
+    node?.classList.add("focus-pick");
+    // As laid out: a block sized by its content can reach an edge its props don't tell of.
+    if (b && node instanceof HTMLElement) fitPickRing(node, b.x ?? 0, b.y ?? 0, node.offsetWidth || b.w || null, node.offsetHeight || b.h || null);
+  }
+}
+// The view ring sits 8px off a block, its halo 4px beyond: by a slide edge (the stage clips past
+// it) each side comes in, to inside the block if need be, but never past the block's middle.
+const PICK_OUTSET = 8, PICK_EDGE = 4;
+function fitPickRing(node: HTMLElement, x: number, y: number, w: number | null, h: number | null): void {
+  const inset = (gap: number, span: number | null) => Math.max(-PICK_OUTSET, Math.min(span != null ? Math.max(0, span / 2 - 2) : PICK_EDGE, PICK_EDGE - gap));
+  const sides: Array<[string, number]> = [
+    ["t", inset(y, h)],
+    ["l", inset(x, w)],
+    ["r", w != null ? inset(1200 - x - w, w) : -PICK_OUTSET],
+    ["b", h != null ? inset(675 - y - h, h) : -PICK_OUTSET],
+  ];
+  for (const [side, px] of sides) {
+    if (px > -PICK_OUTSET) node.style.setProperty(`--pick-${side}`, `${px}px`);
+    else node.style.removeProperty(`--pick-${side}`);
+  }
 }
 function pickBlock(id: string | null): void {
   pickedBlockIds = onSlide(id ? [id] : []);
@@ -3264,14 +3288,17 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 
 /* ── Focus: the block picked while viewing, and where a link landed ────── */
 .slide-frame > [data-block-id]:not(svg) { outline: 1.5px dashed transparent; outline-offset: 2px; border-radius: 5px; transition: outline-color .18s var(--ease), box-shadow .22s var(--ease); }
-.slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover { outline-color: color-mix(in srgb, var(--accent) 38%, transparent); cursor: pointer; }
-.slide-frame > .focus-pick:not(svg) { outline: 1.5px dashed var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--raised) 82%, transparent), 0 0 0 5px color-mix(in srgb, var(--accent) 18%, transparent); }
+/* Viewing, the ring is drawn clear of the block (8px off its bullets and edges), and edit mode's ring on the block itself is left alone. */
+.slide-frame > [data-block-id]:not(svg)::after { content: ""; position: absolute; inset: var(--pick-t, -8px) var(--pick-r, -8px) var(--pick-b, -8px) var(--pick-l, -8px); border-radius: 9px; border: 1.5px dashed transparent; pointer-events: none; transition: border-color .18s var(--ease), box-shadow .22s var(--ease); }
+.slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover { cursor: pointer; }
+.slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover::after { border-color: color-mix(in srgb, var(--accent) 38%, transparent); }
+.slide-frame > .focus-pick:not(svg)::after { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent); }
 .slide-frame > svg .pick-hit { transition: stroke .18s var(--ease), filter .18s var(--ease); }
 .slide-frame.view-pick > svg:not(.focus-pick) .pick-hit:hover { stroke: color-mix(in srgb, var(--accent) 10%, transparent); }
 .slide-frame > svg.focus-pick .pick-hit { stroke: color-mix(in srgb, var(--accent) 22%, transparent); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 40%, transparent)); }
 /* Where a link landed: the pick's ring and halo ease in, rather than appearing at once. */
-.slide-frame > .focus-flash:not(svg) { animation: focus-flash .32s var(--ease); }
-@keyframes focus-flash { from { outline-color: transparent; box-shadow: 0 0 0 1px transparent, 0 0 0 5px transparent; } }
+.slide-frame > .focus-flash:not(svg)::after { animation: focus-flash .32s var(--ease); }
+@keyframes focus-flash { from { border-color: transparent; box-shadow: 0 0 0 4px transparent; } }
 
 /* ── Live edits (agent changes landing) ─────────────────────────────────── */
 .ag-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 6; }

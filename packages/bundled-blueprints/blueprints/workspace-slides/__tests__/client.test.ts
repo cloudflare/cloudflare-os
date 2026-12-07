@@ -1084,6 +1084,19 @@ describe("focus", () => {
       await broadcast({ s1 });
     });
 
+    // The stage clips the slide's edges: the view ring (8px off a block, its halo 4px beyond) comes in there.
+    it("brings the view ring in from the slide's edges, inside a block that fills the slide", async () => {
+      const image = s1.blocks.find((b) => b.id === "i1")!;
+      const edge = { ...image, id: "edge", x: 4, y: 4, w: 1192, h: 667 }, full = { ...image, id: "full", x: 0, y: 0, w: 1200, h: 675 };
+      await broadcast({ s1: { ...s1, blocks: [...s1.blocks, edge, full] } });
+      expect(await navigate("s1#full")).toBe(true);
+      // Untouched inside the slide; at its 4px margin, on the block's edge; filling it, 4px inside.
+      for (const [id, inset] of [["i1", ""], ["edge", "0px"], ["full", "4px"]] as const) {
+        expect(["t", "r", "b", "l"].map((side) => onStage(id).style.getPropertyValue(`--pick-${side}`))).toEqual([inset, inset, inset, inset]);
+      }
+      await broadcast({ s1 });
+    });
+
     // A logo saved without a name shows the default one; emptied, it draws nothing, so a link to it lands on its slide.
     it("reports an unnamed logo by the name it shows, and a link to an emptied one as its slide", async () => {
       const logo = { id: "lg", type: "logo", x: 900, y: 500, w: 140, h: 40, props: {} };
