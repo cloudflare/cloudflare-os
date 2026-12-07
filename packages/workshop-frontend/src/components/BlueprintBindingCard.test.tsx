@@ -46,15 +46,18 @@ it.each<[string, GatekeeperCreationSpec, string]>([
 })
 
 // Any other model ID may be private, so the publisher opts in, shown the very ID it would publish.
-it.each<[string, GatekeeperCreationSpec]>([
-  ['a model binding',
-    { type: 'aiModel', modelId: 'tuned', provider: 'openai', modelName: 'ft:gpt-6-luna:acme::abc123' }],
+const TUNED = 'ft:gpt-6-luna:acme::abc123'
+it.each<[string, GatekeeperCreationSpec, string]>([
+  ['a model binding', { type: 'aiModel', modelId: 'tuned', provider: 'openai', modelName: TUNED }, TUNED],
   ['an agent spawner',
     { type: 'agentSpawner', config: { displayName: 'Responder', modelId: 'tuned' },
-      modelProvider: 'openai', modelName: 'ft:gpt-6-luna:acme::abc123' }],
-])('offers to suggest the custom model of %s', async (_, creationSpec) => {
+      modelProvider: 'openai', modelName: TUNED },
+    TUNED],
+  ['a model named like an object property',
+    { type: 'aiModel', modelId: 'constructor', provider: 'openai', modelName: 'constructor' },
+    'constructor'],
+])('offers to suggest the custom model of %s', async (_, creationSpec, model) => {
   await renderCard(creationSpec)
-  expect(suggestion()?.closest('label')?.textContent)
-    .toBe('Suggest "ft:gpt-6-luna:acme::abc123" by default')
+  expect(suggestion()?.closest('label')?.textContent).toBe(`Suggest "${model}" by default`)
   expect(document.body.textContent).not.toContain('Suggested to people using this blueprint')
 })

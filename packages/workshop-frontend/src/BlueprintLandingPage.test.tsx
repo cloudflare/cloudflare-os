@@ -271,31 +271,28 @@ describe('BlueprintLandingPage model configuration', () => {
       .toEqual(options)
   })
 
-  // Renders a blueprint whose agent spawner suggests `suggestedModel`, to an installer with `models`.
-  const renderSpawnerBlueprint = async (
-    suggestedModel: { provider: string, modelName: string },
-    models: AiChatAuthorInfo[] = [MODEL],
-  ) => {
-    testState.authenticatedApi = {
-      ...(authenticatedApi() as object),
-      listModels: async (kind?: ModelKind) => kind === 'decision' ? [] : models,
-    } as unknown as RpcStub<AuthenticatedApi>
+  // Renders a blueprint declaring `bindings` to an installer whose API overrides `api`, returning
+  // the page's text.
+  const renderBlueprint = async (bindings: BlueprintPublicInfo['metadata']['bindings'], api = {}) => {
+    testState.authenticatedApi =
+      { ...(authenticatedApi() as object), ...api } as unknown as RpcStub<AuthenticatedApi>
     rootContainer = document.createElement('div')
     document.body.appendChild(rootContainer)
     root = createRoot(rootContainer)
-    const blueprint: BlueprintPublicInfo = {
-      ...BLUEPRINT,
-      metadata: {
-        ...BLUEPRINT.metadata,
-        bindings: {
-          AGENTS: { type: 'agentSpawner', title: 'Responder', description: '', env: {}, suggestedModel },
-        },
-      },
-    }
+    const blueprint = { ...BLUEPRINT, metadata: { ...BLUEPRINT.metadata, bindings } }
     await act(async () => root!.render(<BlueprintLandingPage rpcStub={publicApi(blueprint)} />))
     await act(async () => { await Promise.resolve() })
     return document.body.querySelector('main')!.textContent
   }
+
+  // Renders a blueprint whose agent spawner suggests `suggestedModel`, to an installer with `models`.
+  const renderSpawnerBlueprint = (
+    suggestedModel: { provider: string, modelName: string },
+    models: AiChatAuthorInfo[] = [MODEL],
+  ) => renderBlueprint(
+    { AGENTS: { type: 'agentSpawner', title: 'Responder', description: '', env: {}, suggestedModel } },
+    { listModels: async (kind?: ModelKind) => kind === 'decision' ? [] : models },
+  )
 
   it('starts an agent spawner on the model its source spawner ran', async () => {
     expect(await renderSpawnerBlueprint(MODEL.providerModel!)).toContain('Using: Model one')
@@ -304,6 +301,22 @@ describe('BlueprintLandingPage model configuration', () => {
     const trigger = document.body.querySelector('[aria-label="Choose a model for the agent spawner"]')!
     expect(trigger.textContent).toContain('Model one')
     expect(findButton('Save connection')!.disabled).toBe(false)
+  })
+
+  it('creates the gadget on each suggestion, "No agent" included, without a configure step', async () => {
+    const newWorkspaceFromBlueprint = vi.fn<(id: string, bindings: unknown) => unknown>(() =>
+      Object.assign(Promise.resolve({ [Symbol.dispose]() {} }), { getMetadata: () => new Promise(() => {}) }))
+    await renderBlueprint({
+      AI: { type: 'aiModel', title: 'Model', description: '', suggestedModel: MODEL.providerModel },
+      AGENTS: { type: 'agentSpawner', title: 'Inbox', description: '', env: {}, suggestedModel: null },
+    }, { newWorkspaceFromBlueprint })
+
+    await act(async () => findButton('Create Gadget')!.click())
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(newWorkspaceFromBlueprint).toHaveBeenCalledWith('blueprint-one', {
+      AI: { type: 'aiModel', modelId: MODEL.id },
+      AGENTS: { type: 'agentSpawner', modelId: null },
+    })
   })
 
   // The suggestion is applied unseen, so a model merely like the suggested one must not stand in.

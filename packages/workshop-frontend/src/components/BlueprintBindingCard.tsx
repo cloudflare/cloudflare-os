@@ -19,7 +19,7 @@ type Footer = { offer: string } | { notice: string } | null
 // A blueprint suggests a public model (see isCatalogModel) without asking, so the card names it.
 // Any other model ID may be private, so the publisher opts in, told the very ID that would show.
 const modelFooter = (provider: string, modelName: string): Footer =>
-  isCatalogModel(provider, modelName)
+  isCatalogModel(modelName, provider)
     ? { notice: modelName }
     : { offer: `Suggest "${modelName}" by default` }
 
