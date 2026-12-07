@@ -15,8 +15,14 @@ const plainText = (html: string) => Object.assign(document.createElement("templa
 const pageIds = () => Array.from(editor().children, (n) => n.getAttribute("data-block-id")!);
 const remoteOperation = (revision: number, upserts: StoredBlock[], deletedIds: string[], order: string[]) =>
   subscriber.operation({ type: "operation", senderId: "someone", revision, title: "Doc", lastModified: 0, upserts, deletedIds, order });
+// The same, through the block API.
+const agentOperation = (revision: number, upserts: StoredBlock[], order: string[]) =>
+  subscriber.operation({ type: "operation", senderId: "agent", revision, title: "Doc", lastModified: 0, upserts, deletedIds: [], order });
 // 2,000 new paragraphs, as a collaborator's paste brings them: ids `${prefix}0`, `${prefix}1`, ...
 const pastedBlocks = (prefix: string): StoredBlock[] => Array.from({ length: 2000 }, (_, i) => ({ id: `${prefix}${i}`, html: `<p>Pasted ${i}</p>`, version: 1 }));
+// A CSS transition of `propertyName` ending on `target` (jsdom runs none).
+const transitionEnded = (target: Element, propertyName: string) =>
+  target.dispatchEvent(Object.assign(new Event("transitionend", { bubbles: true }), { propertyName }));
 // The host: what the page was asked to return to (the editor opens at the first block), and
 // what it said when it got there.
 const host = {
@@ -465,6 +471,35 @@ describe("a save refused as too large", () => {
     remoteOperation(42, [{ id: "qeur", html: `<p>${ascii} EUR</p>`, version: 2 }], [], pageIds());
     await savedAgain("qe");
   });
+
+  // One past what an RPC message carries would fail on the way, every time: it isn't sent, and
+  // editing carries on. One that can be sent is the server's to refuse, which knows why.
+  it("isn't sent past what one message carries, and the page stays editable", async () => {
+    saveCalls().mockClear();
+    // 36 MB.
+    const big = Array.from({ length: 4 }, () => Object.assign(document.createElement("p"), { textContent: "x".repeat(9e6) }));
+    editor().append(...big);
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(syncStatus().textContent).toBe("Too large to save · remove content"));
+    expect(syncStatus().title).toMatch(/28 MiB/);
+    expect(saveCalls()).not.toHaveBeenCalled();
+    expect(editor().contentEditable).toBe("true");
+    // 27 MB: over what the document may hold, but sent.
+    saveCalls().mockImplementationOnce(async () => refusedReply(44));
+    big[3]!.remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(saveCalls()).toHaveBeenCalledTimes(1));
+    expect(saveCalls().mock.calls[0]![0].upserts).toHaveLength(3);
+    await vi.waitFor(() => expect(syncStatus().title).toMatch(/24 MiB/));
+    expect(editor().contentEditable).toBe("true");
+    saveCalls().mockImplementationOnce(appliedReply(45));
+    big[0]!.textContent = "fits now";
+    for (const p of big.slice(1, 3)) p.remove();
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(syncStatus().textContent).toBe("Saved"));
+    expect(saveCalls()).toHaveBeenCalledTimes(2);
+    expect(saveCalls().mock.calls[1]![0].upserts).toEqual([expect.objectContaining({ html: expect.stringContaining(">fits now<") })]);
+  }, 20_000);
 });
 
 describe("more edits", () => {
@@ -1357,6 +1392,44 @@ describe("focus", () => {
     await reported({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
   });
 
+  // Full width, or another typeface, moves the blocks: the frame moves with its spot.
+  it("moves the frame with its spot when the page's settings change", async () => {
+    const ring = document.querySelector<HTMLElement>(".ag-layer .focus-ring")!;
+    expect(await navigateTo("block/fh2")).toBe(true);
+    await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(true));
+    const before = { transform: ring.style.transform, width: ring.style.width };
+    // Full width: the page widens, and the heading moves up.
+    const moved = [
+      vi.spyOn(editor(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 2000)),
+      vi.spyOn(block("fh2"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 200, 900, 30)),
+    ];
+    try {
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "sans", wide: true, revision: 13 } });
+      await vi.waitFor(() => expect(ring.style.transform).toContain("197px"));
+      expect(ring.style.width).not.toBe(before.width);
+      // The page's width eases in, and the text reflows on to where it ends.
+      const eased = { transform: ring.style.transform, width: ring.style.width };
+      moved[0]!.mockReturnValue(new DOMRect(0, 0, 1200, 2000));
+      moved[1]!.mockReturnValue(new DOMRect(0, 150, 1200, 30));
+      const page = document.querySelector<HTMLElement>(".page")!;
+      // Another property's, or a child's, changes nothing.
+      transitionEnded(page, "opacity");
+      transitionEnded(block("fh2"), "max-width");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect({ transform: ring.style.transform, width: ring.style.width }).toEqual(eased);
+      transitionEnded(page, "max-width");
+      await vi.waitFor(() => expect(ring.style.transform).toContain("147px"));
+      expect(ring.style.width).not.toBe(eased.width);
+    } finally {
+      for (const spy of moved) spy.mockRestore();
+      subscriber.operation({ type: "settings", senderId: "someone", settings: { font: "sans", wide: false, revision: 14 } });
+    }
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    await vi.waitFor(() => expect(ring.classList.contains("show")).toBe(false));
+    select(block("fp2").firstChild!, 3);
+    await reported({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
+  });
+
   it("reports the heading being read once the caret's block is scrolled out of view", async () => {
     const rects = [
       vi.spyOn(canvas(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600)),
@@ -1943,9 +2016,17 @@ describe("a reconnect to a diverged history", () => {
   });
 });
 
+// The washes and highlights an agent's change draws over the page.
+const liveOverlays = () => document.querySelectorAll(".ag-layer .ag-wash, .ag-layer .ag-mark").length;
 // One block at a time, each scanning the page (and the confirmed order) for its place, a long
 // paste from a collaborator held the page for seconds: the new blocks go in at once.
 describe("a long paste from a collaborator", () => {
+  // An agent's change animates, measuring ranges (jsdom has neither).
+  beforeAll(() => {
+    Element.prototype.animate ??= () => ({ finished: Promise.resolve(), cancel() {} }) as unknown as Animation;
+    Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+  });
   it("puts thousands of new blocks in the server's order in one insertion, at the end or in the middle", async () => {
     // Past any save still going out from before.
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -1968,6 +2049,28 @@ describe("a long paste from a collaborator", () => {
     } finally {
       appendChild.mockRestore();
       insertBefore.mockRestore();
+    }
+  }, 20_000);
+
+  // Measured and animated block by block, an agent's bulk change would hold the page for seconds:
+  // it goes in as a collaborator's does, while a small one still shows how it lands.
+  it("puts an agent's bulk change in at once, unanimated, and still animates a small one", async () => {
+    const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const appendChild = vi.spyOn(editor(), "appendChild");
+    const measured = vi.spyOn(Element.prototype, "getBoundingClientRect"), animated = vi.spyOn(Element.prototype, "animate");
+    try {
+      const before = pageIds(), bulk = pastedBlocks("pa");
+      agentOperation(602, bulk, [...before, ...bulk.map((b) => b.id)]);
+      expect(pageIds()).toEqual([...before, ...bulk.map((b) => b.id)]);
+      expect(appendChild.mock.calls).toEqual([[expect.any(DocumentFragment)]]);
+      // Not a block measured one by one, nor any animated.
+      expect(measured.mock.calls.length).toBeLessThan(100);
+      expect(animated).not.toHaveBeenCalled();
+      expect(liveOverlays()).toBe(0);
+      agentOperation(603, [{ id: "pn", html: "<p>One more</p>", version: 1 }], [...pageIds(), "pn"]);
+      expect(liveOverlays()).toBeGreaterThan(0);
+    } finally {
+      for (const spy of [visible, appendChild, measured, animated]) spy.mockRestore();
     }
   }, 20_000);
 });

@@ -32,7 +32,7 @@ import type {
 import { escapeHtml, inlineMarkdown, isCodeEditorHtml, normalizeHref, parseTsv, pipeCells, sanitizePastedHtml as sanitizeHtml, textToHtml, type PasteContext } from "./lib/paste.ts";
 import { MARK_TAGS, VOID_TAGS, mergeBlockHtml } from "./lib/merge.ts";
 import { codeFence } from "./lib/markdown.ts";
-import { blockBytes } from "./lib/budget.ts";
+import { MAX_OPERATION_BYTES, blockBytes, textBytes } from "./lib/budget.ts";
 import {
   type ElChild,
   type FocusReporter,
@@ -1989,7 +1989,8 @@ function applySettings(next: Partial<DocSettings> | null | undefined) {
   page.dataset.font = settings.font;
   page.classList.toggle("wide", settings.wide);
   btn.aa.style.fontFamily = FONTS.find((f) => f.key === settings.font)!.stack;
-  requestAnimationFrame(() => scheduleOutline());
+  // The page's width and type move the blocks: the outline and the focus frame follow.
+  requestAnimationFrame(() => { scheduleOutline(); queueFocusRing(); });
 }
 // The page shows the server's settings with this page's unsaved changes on
 // top, in order. A change that fails to save drops out, so the page never
@@ -5375,6 +5376,10 @@ window.addEventListener("blur", released);
 for (const type of ["blur", "focus"]) window.addEventListener(type, queueFocusRing);
 // An image loading above the spot moves it (a load doesn't bubble).
 editor.addEventListener("load", queueFocusRing, true);
+// Full width eases the page's width in: the spot settles where the transition ends.
+page.addEventListener("transitionend", (e) => {
+  if (e.target === page && e.propertyName === "max-width") queueFocusRing();
+});
 window.addEventListener("resize", () => {
   if (selectedImage) positionImageControls();
   scheduleOutline();
@@ -5709,20 +5714,21 @@ interface LiveEditCapture {
   old: Map<string, CapturedBlock>;
   gone: { node: HTMLElement; rect: DOMRect }[];
 }
-function captureLiveEdit(event: OperationEvent): LiveEditCapture {
+function captureLiveEdit(event: OperationEvent, byId: Map<string | null, HTMLElement>): LiveEditCapture {
   const st = canvas.scrollTop;
   const old = new Map<string, CapturedBlock>(), gone: LiveEditCapture["gone"] = [];
   for (const b of event.upserts || []) {
-    const node = findBlock(b.id);
+    const node = byId.get(b.id);
     if (node) old.set(b.id, { node, text: node.textContent, tag: node.tagName + (node.className || ""), top: node.getBoundingClientRect().top + st });
   }
   for (const id of event.deletedIds || []) {
-    const node = findBlock(id);
+    const node = byId.get(id);
     if (node) gone.push({ node, rect: node.getBoundingClientRect() });
   }
   return { tops: measureTops(), ids: (event.upserts || []).map((b) => b.id), old, gone };
 }
-function showLiveEdit(prior: LiveEditCapture) {
+// `byId`: the page's blocks after the change (see RemoteBatch).
+function showLiveEdit(prior: LiveEditCapture, byId: Map<string | null, HTMLElement>) {
   const st = canvas.scrollTop, motion = !reducedMotion.matches;
   // Removed blocks fade out where they stood.
   for (const g of prior.gone) {
@@ -5734,7 +5740,7 @@ function showLiveEdit(prior: LiveEditCapture) {
   }
   const changes: { node: HTMLElement; was: CapturedBlock | undefined }[] = [];
   for (const id of prior.ids) {
-    const node = findBlock(id);
+    const node = byId.get(id);
     const was = prior.old.get(id);
     if (!node || was?.node === node) continue; // not replaced: held through an IME composition, or the merge kept the local text
     changes.push({ node, was });
@@ -6220,6 +6226,18 @@ function sameRelativeOrder(a: string[], b: string[]) {
 function isDirty() {
   return ready && computeChanges().dirty;
 }
+// Whether a save is past what one Workers RPC message carries: sent, it would fail every time on
+// the way, before the server saw it, and the page would wait on it forever. Measured only past six
+// bytes a code unit, the most textBytes counts one: never an ordinary save. What the server won't
+// store (a block, the document, the record of the save) it says itself (see sendChanges).
+function operationTooLarge(upserts: BlockUpsert[], deletes: { id: string }[], order: string[]) {
+  const units = upserts.reduce((n, b) => n + 64 + b.id.length + b.html.length, 256) +
+    deletes.reduce((n, d) => n + 48 + d.id.length, 0) + order.reduce((n, id) => n + 4 + id.length, 0);
+  if (units * 6 <= MAX_OPERATION_BYTES) return false;
+  const bytes = upserts.reduce((n, b) => n + blockBytes(b.id, b.html), 256) +
+    deletes.reduce((n, d) => n + 48 + textBytes(d.id), 0) + order.reduce((n, id) => n + 4 + textBytes(id), 0);
+  return bytes > MAX_OPERATION_BYTES;
+}
 async function sendChanges(failures = 0): Promise<SaveOutcome> {
   if (!ready) return "deferred";
   // A reply that comes after the page has connected again is the old
@@ -6229,6 +6247,10 @@ async function sendChanges(failures = 0): Promise<SaveOutcome> {
   const { blocks, upserts, deletes, reordered, dirty } = computeChanges();
   if (!dirty) return "saved";
   const sentOrder = blocks.map((b) => b.id);
+  if (operationTooLarge(upserts, deletes, sentOrder)) {
+    showSaveRejected("This save is too large to send at once (over 28 MiB). Remove or shrink some content, or save in smaller steps.");
+    return "rejected";
+  }
   // If this times out, a late reply is simply dropped and the page reconnects;
   // should the server have applied it after all, the snapshot then says so.
   const drafts = new Map(upserts.map((b) => [b.id, b.html]));
@@ -6547,10 +6569,14 @@ function applyRemoteOperation(event: OperationEvent) {
   }
   revision = Math.max(revision, event.revision || 0);
   const activeId = editingBlockId(), bytes = saveRejected ? ackBytes() : 0;
-  const live = event.senderId === "agent" && liveEffectsOn() ? captureLiveEdit(event) : null;
+  const byId = blockMap();
+  // A bulk change isn't animated: measuring thousands of blocks would hold the page for seconds,
+  // and showLiveEdit animates 40 at most anyway.
+  const bulk = (event.upserts?.length ?? 0) + (event.deletedIds?.length ?? 0) > 200;
+  const live = event.senderId === "agent" && !bulk && liveEffectsOn() ? captureLiveEdit(event, byId) : null;
+  const hasOrder = Array.isArray(event.order);
+  const batch: RemoteBatch = { byId, ...(hasOrder ? { added: document.createDocumentFragment() } : {}) };
   keepSelection(() => applyRemote(() => {
-    const hasOrder = Array.isArray(event.order);
-    const batch: RemoteBatch = { byId: blockMap(), ...(hasOrder ? { added: document.createDocumentFragment() } : {}) };
     // Each is newer than a change still held for its block (see sendChanges).
     for (const b of event.upserts || []) { heldWhileSaving.delete(b.id); remoteUpsert(b, activeId, false, batch); }
     for (const id of event.deletedIds || []) { heldWhileSaving.delete(id); remoteDelete(id, activeId, batch); }
@@ -6560,7 +6586,7 @@ function applyRemoteOperation(event: OperationEvent) {
   afterRemoteChange();
   saveMergedDrafts();
   if (saveRejected && ackBytes() < bytes) scheduleSave();
-  if (live) { try { showLiveEdit(live); } catch {} }
+  if (live) { try { showLiveEdit(live, batch.byId); } catch {} }
 }
 function applySnapshot(doc: DocumentSnapshot) {
   saveRejected = false;

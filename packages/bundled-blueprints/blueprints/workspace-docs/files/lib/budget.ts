@@ -16,6 +16,11 @@ export const MAX_DOCUMENT_BYTES = 24 * 1024 * 1024;
 export const MAX_LAST_SAVE_BYTES = 4 * 1024 * 1024;
 /** The most characters of HTML one block may hold. */
 export const MAX_BLOCK_CHARS = 10_000_000;
+/**
+ * The most bytes an editor's save may take as it is sent (see textBytes): 28 MiB, under the 32 MiB
+ * a Workers RPC message holds. A larger one would fail on the way, before the server could say why.
+ */
+export const MAX_OPERATION_BYTES = 28 * 1024 * 1024;
 // Beyond its strings: a document's other fields, and a block's keys, version and separators.
 const DOC_EXTRA_BYTES = 256;
 const BLOCK_EXTRA_BYTES = 64;

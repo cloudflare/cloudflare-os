@@ -1067,6 +1067,23 @@ describe("focus", () => {
       expect(focused).toEqual({ anchor: "s2#a1", label: "Slide 2 › “next”", context: "next" });
     });
 
+    // An empty logo slot (a blank wordmark) draws nothing while viewing: clicks and hover reach what is under it.
+    it("lets the pointer through an empty logo slot while viewing, and keeps it selectable while editing", async () => {
+      const slot = { id: "slot", type: "logo", x: 36, y: 204, w: 200, h: 60, props: { text: "" } };
+      await broadcast({ s1: { ...s1, blocks: [...s1.blocks, slot] } });
+      await navigate("s1");
+      expect(onStage("slot").style.pointerEvents).toBe("none");
+      expect(onStage("slot").textContent).toBe("");
+      key("e");
+      await settle();
+      expect(onStage("slot").style.pointerEvents).toBe("");
+      expect(onStage("slot").textContent).toBe("Add your logo");
+      key("e");
+      await settle();
+      expect(onStage("slot").style.pointerEvents).toBe("none");
+      await broadcast({ s1 });
+    });
+
     it("shows and reports a card's eyebrow of 0, and an image's alt only with its picture", async () => {
       await broadcast({ s1: withProps(s1, "i1", { alt: true }), s2: withProps(s2, "c1", { eyebrow: 0 }) });
       expect(await navigate("s2#c1")).toBe(true);

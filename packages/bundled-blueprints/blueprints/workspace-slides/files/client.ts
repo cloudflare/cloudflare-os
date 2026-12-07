@@ -1777,6 +1777,9 @@ function renderBlockUnsafe(slide: Slide, block: Block): HTMLElement | SVGSVGElem
         if (!selection.has(block.id)) ringBlock(wrap, null);
       });
     }
+  } else if (block.type === "logo" && isEmptyLogoSlot(block.props)) {
+    // An empty logo slot draws nothing outside the editor: it takes no clicks or hover from what is under it.
+    wrap.style.pointerEvents = "none";
   }
   return wrap;
 }
