@@ -295,11 +295,11 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
     try {
       calendarId = (await api.getCalendar("primary")).id;
     } catch (error) {
-      // Saving shows this error and logs it, so Google's response body must not travel with it.
-      if (!(error instanceof GoogleCalendarApiError)) throw error;
+      // Saving shows this error and logs it. Calendar and OAuth refresh errors both carry Google's
+      // response text, so none of it travels with the error.
+      let status = error instanceof GoogleCalendarApiError ? ` (HTTP ${error.status})` : "";
       // oxlint-disable-next-line eslint/preserve-caught-error -- the cause would carry Google's text.
-      throw new Error(
-        `Couldn't look up your primary calendar (HTTP ${error.status}). Try again, or choose a calendar.`);
+      throw new Error(`Couldn't look up your primary calendar${status}. Try again, or choose a calendar.`);
     }
     if (!calendarId || calendarId === "primary") {
       throw new Error("Google Calendar did not return a stable primary calendar ID.");

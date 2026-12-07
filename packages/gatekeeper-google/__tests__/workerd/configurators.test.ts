@@ -56,6 +56,15 @@ describe("Google resource configurators", () => {
       "Couldn't look up your primary calendar (HTTP 404). Try again, or choose a calendar.");
   });
 
+  it("keeps OAuth's response text out of a primary Calendar lookup whose token refresh fails", async () => {
+    let getToken = vi.fn(async (): Promise<GoogleAccessToken> => {
+      throw new Error("Failed to refresh access token: 503 secret upstream detail");
+    });
+
+    await expect(new CalendarConfiguratorUI(getToken).getPrimaryCalendarId()).rejects.toThrow(
+      /^Couldn't look up your primary calendar\. Try again, or choose a calendar\.$/);
+  });
+
   describe("Drive picker", () => {
     const picker = (holdsSharedDrivesGrant = true) => new DriveConfiguratorUI(
       async () => token("access-token"), async grant => grant !== SHARED_DRIVES_GRANT || holdsSharedDrivesGrant,
