@@ -195,7 +195,7 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "thisCalendar", requestedCalendarUnavailable: true });
+    expect(values).toEqual({ availabilityMode: "thisCalendar", unavailableCalendarId: "creator@example.com" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
     expect(ui.canWriteCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
   });
@@ -216,7 +216,7 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "allVisible", requestedCalendarUnavailable: true });
+    expect(values).toEqual({ availabilityMode: "allVisible", unavailableCalendarId: "shared@example.com" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
   });
 
@@ -234,7 +234,7 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "allVisible", requestedCalendarUnavailable: true });
+    expect(values).toEqual({ availabilityMode: "allVisible", unavailableCalendarId: "team@example.com" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
     expect(calendarConfigurator.isReady!({
       values: { ...values, calendarId: "person@example.com" },
@@ -268,7 +268,7 @@ describe("Calendar configurator URLs", () => {
       } as never) as unknown as { children: Node[] };
       return section.children.find(child => child.component === "Field")!.props.description;
     };
-    const dropped = { availabilityMode: "allVisible", requestedCalendarUnavailable: true };
+    const dropped = { availabilityMode: "allVisible", unavailableCalendarId: "team@example.com" };
 
     expect(calendarDescription(dropped)).toMatch(/couldn't be selected/);
     expect(calendarDescription({ ...dropped, calendarId: "person@example.com" }))

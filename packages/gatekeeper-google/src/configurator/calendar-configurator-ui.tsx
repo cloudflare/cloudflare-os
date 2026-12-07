@@ -13,7 +13,7 @@ export default {
   // In all-visible mode a blank calendar means the primary one, resolved when the user saves,
   // unless a requested calendar was dropped: the user then chooses, rather than get primary instead.
   isReady({ values }) {
-    if (values.availabilityMode === "allVisible" && !values.requestedCalendarUnavailable) return true;
+    if (values.availabilityMode === "allVisible" && !values.unavailableCalendarId) return true;
     return typeof values.calendarId === "string" &&
       values.calendarId.length > 0 && values.calendarId !== "primary";
   },
@@ -26,7 +26,7 @@ export default {
     const requested = decodeURIComponent(parsed.pathname.split("/")[2] ?? "");
     const calendarId = await writableCalendarId(requested, ui).catch(() => undefined);
     if (calendarId) return { calendarId, availabilityMode };
-    return { availabilityMode, ...(requested ? { requestedCalendarUnavailable: true } : {}) };
+    return { availabilityMode, ...(requested ? { unavailableCalendarId: requested } : {}) };
   },
 
   async resourceUrl({ values, ui }) {
@@ -39,12 +39,12 @@ export default {
 
   render({ values, setValues, ui }) {
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
-    const blankMeansPrimary = availabilityMode === "allVisible" && !values.requestedCalendarUnavailable;
+    const blankMeansPrimary = availabilityMode === "allVisible" && !values.unavailableCalendarId;
     return <Section>
       <Field
         label="Calendar"
         optional={blankMeansPrimary}
-        description={values.requestedCalendarUnavailable && !values.calendarId
+        description={values.unavailableCalendarId && !values.calendarId
           ? "The requested calendar couldn't be selected. Choose the one calendar this connection can read and manage."
           : blankMeansPrimary
             ? "The one calendar this connection can read and manage. Leave blank to use your primary calendar."
