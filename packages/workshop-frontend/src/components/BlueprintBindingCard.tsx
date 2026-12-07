@@ -2,7 +2,7 @@ import { Checkbox } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import { GatekeeperIcon } from './GatekeeperIcon'
 import { WorkshopInput, WorkshopInputArea } from './WorkshopControls'
-import { isCatalogModel, type BlueprintBindingAnnotation, type GadgetClient, type GatekeeperCreationSpec } from '@gadgets/workshop-shared/api'
+import type { BlueprintBindingAnnotation, GadgetClient, GatekeeperCreationSpec } from '@gadgets/workshop-shared/api'
 
 export type BindingCardData = {
   bindingName: string
@@ -12,33 +12,24 @@ export type BindingCardData = {
   annotation: BlueprintBindingAnnotation
 }
 
-// A card's footer: a suggestion the publisher may opt into, the one the blueprint makes anyway, or
-// nothing (a spawner from before its model's name was recorded).
-type Footer = { offer: string } | { notice: string } | null
-
-// A blueprint suggests a public model (see isCatalogModel) without asking, so the card names it.
-// Any other model ID may be private, so the publisher opts in, told the very ID that would show.
-const modelFooter = (provider: string, modelName: string): Footer =>
-  isCatalogModel(modelName, provider)
-    ? { notice: modelName }
-    : { offer: `Suggest "${modelName}" by default` }
-
-const footerFor = (spec: GatekeeperCreationSpec, resourceTitle: string): Footer => {
+// Names what the box would suggest, since a model binding's title (a spawner's display name, say)
+// doesn't say which model that is.
+const suggestValueLabel = (spec: GatekeeperCreationSpec, resourceTitle: string): string => {
   switch (spec.type) {
     case 'gatekeeper': {
       const title = resourceTitle.trim()
-      return { offer: title ? `Suggest "${title}" by default` : 'Suggest this resource by default' }
+      return title ? `Suggest "${title}" by default` : 'Suggest this resource by default'
     }
     case 'aiModel':
-      return modelFooter(spec.provider, spec.modelName)
+      return `Suggest "${spec.modelName}" by default`
     case 'agentSpawner':
-      if (spec.config.modelId === null) return { notice: 'No agent' }
-      return spec.modelProvider && spec.modelName
-        ? modelFooter(spec.modelProvider, spec.modelName)
-        : null
+      if (spec.config.modelId === null) return 'Suggest running no agent by default'
+      return spec.modelName
+        ? `Suggest "${spec.modelName}" for this agent by default`
+        : 'Suggest this agent setup by default'
     case 'ambient':
       // Ambient resources are auto-provided and excluded from blueprints, so this never renders.
-      return null
+      return 'Suggest this by default'
   }
 }
 
@@ -65,8 +56,7 @@ export function BlueprintBindingCard({
   const headerClass = flat
     ? 'flex items-start gap-3'
     : 'flex items-start gap-3 px-3 pt-3'
-  const footer = footerFor(creationSpec, resourceTitle)
-  const descriptionWrapperClass = flat ? '' : footer ? 'px-3 pt-2' : 'px-3 pt-2 pb-3'
+  const descriptionWrapperClass = flat ? '' : 'px-3 pt-2'
   const footerClass = flat
     ? 'flex items-center [&_label]:!text-[12px] [&_label]:!leading-4 [&_label]:!tracking-[-0.2px] [&_label]:!font-normal [&_label]:!text-kumo-subtle'
     : 'mt-2 flex items-center border-t border-kumo-line/70 px-3 py-2 [&_label]:!text-[12px] [&_label]:!leading-4 [&_label]:!tracking-[-0.2px] [&_label]:!font-normal [&_label]:!text-kumo-subtle'
@@ -104,23 +94,15 @@ export function BlueprintBindingCard({
         />
       </div>
 
-      {footer && (
-        <div className={footerClass}>
-          {'offer' in footer ? (
-            <Checkbox
-              label={footer.offer}
-              checked={annotation.suggestValue ?? false}
-              onCheckedChange={(checked) =>
-                onChange({ ...annotation, suggestValue: checked === true })
-              }
-            />
-          ) : (
-            <p className="m-0 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-              Suggested to people using this blueprint: {footer.notice}
-            </p>
-          )}
-        </div>
-      )}
+      <div className={footerClass}>
+        <Checkbox
+          label={suggestValueLabel(creationSpec, resourceTitle)}
+          checked={annotation.suggestValue ?? false}
+          onCheckedChange={(checked) =>
+            onChange({ ...annotation, suggestValue: checked === true })
+          }
+        />
+      </div>
     </div>
   )
 }

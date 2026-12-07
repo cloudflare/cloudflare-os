@@ -8,6 +8,7 @@ import { Banner, Button, Dialog, DropdownMenu, Select, Tooltip, useKumoToastMana
 import { ArrowsOutSimple, ArrowLeft, ArrowSquareOut, DotsThree, DownloadSimple, Lightning, Plus, Robot, Sparkle, Star, Trash, X } from '@phosphor-icons/react'
 
 import { useAuth } from './useAuth'
+import { getStoredSelectedModel, syncSelectedModel } from './modelSelection'
 import LoginPage from './LoginPage'
 import { normalizeResourceUrl } from './resourceMatching'
 import {
@@ -62,6 +63,8 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
   const [draftAssignments, setDraftAssignments] = useState<Record<string, BlueprintBindingAssignment>>({})
   const [models, setModels] = useState<AiChatAuthorInfo[]>([])
   const [decisionModels, setDecisionModels] = useState<AiChatAuthorInfo[]>([])
+  // The language model a new chat of the installer's starts on, null until the models load.
+  const [defaultModelId, setDefaultModelId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [showLogin, setShowLogin] = useState(false)
@@ -147,8 +150,12 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
   // When authenticated, fetch models for binding assignment.
   useEffect(() => {
     if (isAuthenticated && authenticatedApi) {
-      authenticatedApi.listModels()
-        .then(setModels)
+      Promise.all([authenticatedApi.listModels(), syncSelectedModel(authenticatedApi)])
+        .then(([models, userId]) => {
+          setModels(models)
+          // A choice of "No agent" is no language model, so the first one stands in for it.
+          setDefaultModelId(getStoredSelectedModel(userId, models) ?? models[0]?.id ?? null)
+        })
         .catch(err => logRpcFailure('Failed to load models:', err))
       authenticatedApi.listModels('decision')
         .then(setDecisionModels)
@@ -156,6 +163,7 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
     } else {
       setModels([])
       setDecisionModels([])
+      setDefaultModelId(null)
     }
   }, [isAuthenticated, authenticatedApi])
 
@@ -483,7 +491,13 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
   useEffect(() => {
     if (!blueprint || !isAuthenticated) return
 
-    // Re-run when model data changes: modelsFor depends on the model lists.
+    // A binding starts on the model the blueprint suggests, or, when it suggests none and so leaves
+    // the choice to the installer, on the one a new chat of theirs would. A suggestion that none of
+    // their models is stays for them to settle, rather than giving way to a model they might take
+    // for it. Re-run when model data changes: modelsFor depends on the model lists.
+    const modelFor = (binding: BlueprintBinding, suggested?: {provider: string, modelName: string}) =>
+      suggested ? findSuggestedModelId(modelsFor(binding), suggested) : defaultModelId
+
     setDraftAssignments(prev => {
       let next = { ...prev }
       let changed = false
@@ -492,29 +506,26 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
         if (next[name]) continue
 
         if (binding.type === 'aiModel') {
-          if (!binding.suggestedModel) continue
-          const modelId = findSuggestedModelId(modelsFor(binding), binding.suggestedModel)
+          // Only a language model has a default to start on.
+          if (!binding.suggestedModel && binding.modelKind === 'decision') continue
+          const modelId = modelFor(binding, binding.suggestedModel)
           if (modelId) {
             next[name] = { type: 'aiModel', modelId }
             changed = true
           }
         } else if (binding.type === 'agentSpawner') {
-          if (binding.suggestedModel === null) {
-            next[name] = { type: 'agentSpawner', modelId: null }
+          const modelId = binding.suggestedModel === null
+            ? null : modelFor(binding, binding.suggestedModel)
+          if (modelId || binding.suggestedModel === null) {
+            next[name] = { type: 'agentSpawner', modelId }
             changed = true
-          } else if (binding.suggestedModel) {
-            const modelId = findSuggestedModelId(modelsFor(binding), binding.suggestedModel)
-            if (modelId) {
-              next[name] = { type: 'agentSpawner', modelId }
-              changed = true
-            }
           }
         }
       }
 
       return changed ? next : prev
     })
-  }, [blueprint, isAuthenticated, modelsFor])
+  }, [blueprint, isAuthenticated, modelsFor, defaultModelId])
 
   const handleStartConfigure = () => {
     if (!isAuthenticated) {

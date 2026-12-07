@@ -120,6 +120,15 @@ const MODEL: AiChatAuthorInfo = {
   providerModel: { provider: 'anthropic', modelName: 'model-one' },
 }
 
+const MODEL_TWO: AiChatAuthorInfo = {
+  type: 'agent',
+  id: 'model-two',
+  name: 'Model two',
+  providerModel: { provider: 'anthropic', modelName: 'model-two' },
+}
+
+const INSTALLER: AiChatAuthorInfo = { type: 'user', id: 'installer', name: 'Installer' }
+
 const DECISION_MODEL: AiChatAuthorInfo = {
   type: 'agent',
   id: 'decision-one',
@@ -187,6 +196,8 @@ function subscription() {
 function authenticatedApi(): RpcStub<AuthenticatedApi> {
   return {
     listModels: async (kind?: ModelKind) => kind === 'decision' ? [DECISION_MODEL] : [MODEL],
+    whoami: async () => INSTALLER,
+    getPreferredModel: async () => null,
     listGatekeeperVendors: async () => [],
     subscribeConnectedAccounts: subscription,
     getAdminApi: async () => null,
@@ -216,6 +227,8 @@ describe('BlueprintLandingPage model configuration', () => {
     rootContainer?.remove()
     testState.authenticatedApi = null
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth })
+    // The installer's preferred model, as the page remembers it from the server's answer.
+    localStorage.clear()
   })
 
   // Opens the model picker of the blueprint's binding, returning the picker's trigger.
@@ -228,8 +241,8 @@ describe('BlueprintLandingPage model configuration', () => {
     await act(async () => root!.render(<BlueprintLandingPage rpcStub={publicApi(blueprint)} />))
     await act(async () => { await Promise.resolve() })
 
-    const configure = Array.from(document.body.querySelectorAll('button'))
-      .find(button => button.textContent === 'Configure')!
+    // A language model binding the blueprint suggests nothing for starts on a model already.
+    const configure = findButton('Configure') ?? findButton('Change')!
     await act(async () => configure.click())
 
     const trigger = document.body.querySelector<HTMLButtonElement>('[aria-label="Choose an AI model"]')!
@@ -301,6 +314,21 @@ describe('BlueprintLandingPage model configuration', () => {
     const trigger = document.body.querySelector('[aria-label="Choose a model for the agent spawner"]')!
     expect(trigger.textContent).toContain('Model one')
     expect(findButton('Save connection')!.disabled).toBe(false)
+  })
+
+  // A blueprint that suggests no model leaves the choice to the installer, whose own is the
+  // model a new chat of theirs starts on.
+  it('starts bindings the blueprint suggests no model for on the installer\'s preferred one', async () => {
+    const text = await renderBlueprint({
+      AI: { type: 'aiModel', title: 'Model', description: '' },
+      AGENTS: { type: 'agentSpawner', title: 'Responder', description: '', env: {} },
+      DECIDE: { type: 'aiModel', title: 'Decider', description: '', modelKind: 'decision' },
+    }, {
+      listModels: async (kind?: ModelKind) => kind === 'decision' ? [DECISION_MODEL] : [MODEL, MODEL_TWO],
+      getPreferredModel: async () => MODEL_TWO.id,
+    })
+    expect(text).toContain('2 of 3 ready')
+    expect(text!.match(/Using: Model two/g)).toHaveLength(2)
   })
 
   it('creates the gadget on each suggestion, "No agent" included, without a configure step', async () => {
