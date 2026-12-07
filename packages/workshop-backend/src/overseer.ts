@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH,
   SNAPSHOT_SHARING_ERROR_CODES,
@@ -612,6 +612,16 @@ function describeBindingKind(binding: BlueprintBinding): string {
     default: return binding satisfies never;
   }
 }
+
+// The kinds of model the agent may request with AI_MODEL_CONNECTION_ID, by the resourceTypeId
+// that names each, as listConnectableResources() describes them to it.
+const AI_MODEL_KINDS: Record<ModelKind, {title: string, description: string}> = {
+  language: {title: "Language model",
+             description: "Writes text from a prompt; the gadget gets a LanguageModelBinding."},
+  decision: {title: "Decision model",
+             description: "Answers typed questions with probabilities; the gadget gets a " +
+                 "DecisionModelBinding."},
+};
 
 const MAX_BLUEPRINT_SCREENSHOT_BYTES = 1024 * 1024;
 function validateBlueprintScreenshotUpload(screenshot: BlueprintScreenshotUpload): BlueprintScreenshotUpload {
@@ -11581,11 +11591,20 @@ class OverseerImpl implements AgentHooks {
       return `"${vendorId}" is an agent spawner, which offers no resources: request one with ` +
           `requestConnection, passing vendorId="${vendorId}" and no resourceUrl.`;
     }
+    if (vendorId === AI_MODEL_CONNECTION_ID) {
+      return [`Kinds of AI model offered by "${vendorId}", from the user's own models:`,
+        ...Object.entries(AI_MODEL_KINDS).map(([kind, {title, description}]) =>
+            `* ${title} — resourceTypeId: ${kind}\n  ${description}`),
+        `To ask for one, call requestConnection with vendorId="${vendorId}", the resourceTypeId ` +
+            `of the kind the gadget's code calls, and no resourceUrl. The user picks the model.`,
+      ].join("\n");
+    }
     let vendors = await this.#listGatekeeperVendorsCached();
     let vendor = vendors.find(v => v.id === vendorId);
     if (!vendor) {
       return `Unknown vendor "${vendorId}". Available vendors: ` +
-          `${[...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID].join(", ")}.`;
+          `${[...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID]
+              .join(", ")}.`;
     }
     let lines = [`Resource types offered by "${vendorId}" (${vendor.description.displayName}):`];
     let existing = vendor.supportedResources.filter(resource => resource.connectable !== false);
@@ -11644,11 +11663,37 @@ class OverseerImpl implements AgentHooks {
           `your turn stays ended until the user messages you.` };
     }
 
+    if (input.vendorId === AI_MODEL_CONNECTION_ID) {
+      // A gadget's code calls one kind's binding, so the accept form offers only that kind.
+      let kind = input.resourceTypeId ?? "language";
+      if (input.resourceUrl !== undefined || !Object.hasOwn(AI_MODEL_KINDS, kind)) {
+        return { requested: false, message:
+            `Cannot request an AI model with a resourceUrl, or with a resourceTypeId other than ` +
+            `${Object.keys(AI_MODEL_KINDS).map(kind => `"${kind}"`).join(" or ")}.` };
+      }
+      this.#captureDecisionRequest(chatId, {
+        type: "connectionRequest",
+        requestId: `${chatId}:${crypto.randomUUID()}`,
+        vendorId: input.vendorId,
+        vendorName: "AI model",
+        resourceTitle: AI_MODEL_KINDS[kind as ModelKind].title,
+        resourceTypeId: kind,
+        reason: input.reason,
+        state: "pending",
+        bindingName: input.bindingName,
+      });
+      return { requested: true, message:
+          `AI model request sent to the user, who picks the model. Awaiting their decision; your ` +
+          `turn will end now. If they accept, you'll be resumed with the model in your env; if ` +
+          `they deny, your turn stays ended until the user messages you.` };
+    }
+
     // Resolve the vendor's display name (and validate it exists).
     let vendors = await this.#listGatekeeperVendorsCached();
     let vendor = vendors.find(v => v.id === input.vendorId);
     if (!vendor) {
-      let available = [...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID].join(", ");
+      let available = [...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID]
+          .join(", ");
       return { requested: false, message:
           `Cannot request a connection: unknown vendor "${input.vendorId}". ` +
           `Available vendors: ${available}.` };

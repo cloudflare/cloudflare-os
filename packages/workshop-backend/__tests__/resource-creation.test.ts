@@ -280,6 +280,43 @@ describe("agent resource discovery", () => {
         .toMatchObject({ requested: true });
     });
   });
+
+  it("lists the kinds of AI model by the resourceTypeId that requests each", async () => {
+    await withDiscovery([], async impl => {
+      const text = await impl.listConnectableResources("ai-model");
+      expect(text).toContain("Language model — resourceTypeId: language");
+      expect(text).toContain("Decision model — resourceTypeId: decision");
+    });
+  });
+
+  // The two kinds' bindings have different APIs, so the request records which the gadget calls.
+  it.each([
+    { resourceTypeId: undefined, kind: "language", title: "Language model" },
+    { resourceTypeId: "decision", kind: "decision", title: "Decision model" },
+  ])("records an AI model request for a $kind model", async ({ resourceTypeId, kind, title }) => {
+    await withDiscovery([], async impl => {
+      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "MODEL",
+        reason: "Summarize notes", resourceTypeId })).toMatchObject({ requested: true });
+      expect(impl.consumeCapturedDecisionRequests(1)).toMatchObject([{
+        type: "connectionRequest", vendorId: "ai-model", vendorName: "AI model",
+        resourceTypeId: kind, resourceTitle: title, bindingName: "MODEL", state: "pending",
+      }]);
+    });
+  });
+
+  it.each([
+    { resourceTypeId: "vision" },
+    { resourceTypeId: "toString" },
+    { resourceUrl: "https://models.example/claude" },
+  ])("rejects an AI model request for no kind of model: %o", async extra => {
+    await withDiscovery([], async impl => {
+      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "MODEL",
+        reason: "Summarize notes", ...extra })).toMatchObject({
+        requested: false, message: expect.stringContaining(`"language" or "decision"`),
+      });
+      expect(impl.consumeCapturedDecisionRequests(1)).toEqual([]);
+    });
+  });
 });
 
 
