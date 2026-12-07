@@ -16,6 +16,7 @@ import { auditReason, openAdminSession } from "../src/admin-gatekeeper.js";
 import type { BoundAdminActions } from "../src/admin-gatekeeper-actions.js";
 import ADMIN_BINDING_TYPES from "../src/generated/admin-binding.txt";
 import type { OverseerDurableObject } from "../src/overseer.js";
+import type { AdminSettings } from "../src/admin-settings.js";
 // Load the whole backend (the pool's `main`) up front, so its slow load does not count against the
 // first test's timeout.
 import "./test-worker.js";
@@ -51,7 +52,7 @@ const REFUSED = "The approval queue refused this observation.";
 
 const ROOT_READS = [
   "getSettings", "listUsers", "listWorkspaces", "inspectWorkspace", "inspectUser",
-  "listAdminAudit", "getAdminAuditStats",
+  "listAdminAudit", "getAdminAuditStats", "listContentAccessRequests", "getContentAccessRequest",
 ] as const;
 const WORKSPACE_READS = [
   "describe", "listChats", "getChat", "getChatState", "listChatAttachments",
@@ -68,6 +69,7 @@ const USER_READS = [
 /** Arguments every read accepts: what its required parameters take. */
 const ARGUMENTS: Record<string, unknown[]> = {
   inspectWorkspace: ["workspace-1", "a check"], inspectUser: ["user-1", "a check"],
+  getContentAccessRequest: ["request-1"],
   getChat: [4], getChatState: [4], listChatAttachments: [4], readChatAttachment: [4, "a1"],
   listFiles: [100], readFile: [100, "src/index.ts"], getCommitLog: ["c".repeat(40)],
   listFilesAtCommit: ["c".repeat(40)], readFileAtCommit: ["c".repeat(40), "src/index.ts"],
@@ -81,7 +83,7 @@ const TITLES = {
   root: [
     "Read admin settings", "List users", "List workspaces", "Open an admin view of a workspace",
     "Open an admin view of a user's account", "Read the admin audit log",
-    "Read admin audit statistics",
+    "Read admin audit statistics", "List content access requests", "Read a content access request",
   ],
   workspace: [
     "describe the workspace", "list chats", "read a chat", "read a chat's state",
@@ -181,7 +183,7 @@ function withSession<T>(body: (world: {
   // The reads submit nothing: the queued calls are admin-gatekeeper-actions.test.ts's.
   let session = openAdminSession(new RpcStub(queue) as never,
       deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding,
-      {} as BoundAdminActions);
+      {} as BoundAdminActions, {} as DurableObjectStub<AdminSettings>);
   return body({
     session: new RpcStub(session) as unknown as Callable, queue, api, views, deployment, failures,
     answers,
@@ -256,6 +258,8 @@ describe("a session's reads", () => {
       withSession(async ({session, queue, views}) => {
     queue.refuse = true;
     expect((await rejection(session.listUsers())).message).toBe(REFUSED);
+    expect((await rejection(session.listContentAccessRequests())).message).toBe(REFUSED);
+    expect((await rejection(session.getContentAccessRequest("request-1"))).message).toBe(REFUSED);
     expect((await rejection(session.inspectWorkspace("workspace-1", "a check"))).message)
         .toBe(REFUSED);
 
