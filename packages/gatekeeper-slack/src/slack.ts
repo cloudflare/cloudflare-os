@@ -536,22 +536,15 @@ export class UserAccount extends DurableObject<Env> {
       return { callback, grant, stageId };
     });
 
-    // When a refresh token is present, Slack rotates the short-lived access token silently and
-    // notifies Workshop via credentialsExpired() only if refresh fails; passing accessToken.expires
-    // would falsely mark healthy refreshable connections as expired after 12h.
-    let expiresAt = completion.grant.refreshToken
-        ? undefined
-        : completion.grant.accessToken.expires;
-
+    // Slack rotates short-lived access tokens silently and reports real auth failures via
+    // callback.credentialsExpired(), so omit expiresAt on both connect and reconnect.
     let handoff: ConnectHandoff;
     if (completion.stageId !== undefined) {
-      handoff = await completion.callback.reconnectComplete(
-          completion.stageId, expiresAt);
+      handoff = await completion.callback.reconnectComplete(completion.stageId);
     } else {
       try {
         let props: SlackUserImplProps = { userObjectId: this.ctx.id.toString() };
-        handoff = await completion.callback.complete(
-            this.ctx.exports.SlackUserImpl({ props }), expiresAt);
+        handoff = await completion.callback.complete(this.ctx.exports.SlackUserImpl({ props }));
       } catch (err) {
         await this.#updateCredentials(async () => {
           let storedToken = this.ctx.storage.kv.get<SlackAccessToken>("accessToken");
