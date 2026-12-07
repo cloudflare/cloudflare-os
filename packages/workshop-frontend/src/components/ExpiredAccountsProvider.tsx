@@ -57,7 +57,12 @@ export function ExpiredAccountsProvider({
   authenticatedApi: RpcStub<AuthenticatedApi>
   children: ReactNode
 }) {
-  const [expiredAccounts, setExpiredAccounts] = useState<AccountEvent[]>([])
+  const [snapshot, setSnapshot] = useState<{
+    api: RpcStub<AuthenticatedApi>
+    accounts: AccountEvent[]
+  }>()
+  // An API replacement may authenticate a different user; don't expose the previous snapshot.
+  const expiredAccounts = snapshot?.api === authenticatedApi ? snapshot.accounts : []
   const toasts = useKumoToastManager()
   const toastsRef = useRef(toasts)
   toastsRef.current = toasts
@@ -72,7 +77,7 @@ export function ExpiredAccountsProvider({
     const activeToasts = new Map<number, string>()
 
     const sync = () => {
-      if (!cancelled) setExpiredAccounts(Array.from(byId.values()))
+      if (!cancelled) setSnapshot({ api: authenticatedApi, accounts: Array.from(byId.values()) })
     }
 
     const removeAccount = (id: number) => {
@@ -134,8 +139,7 @@ export function ExpiredAccountsProvider({
       ready() {
         if (cancelled) return
         ready = true
-        // Always publish the initial snapshot on ready() — even when empty — so a replacement
-        // subscription clears stale expired accounts from a previous API instance.
+        // Publish even an empty initial snapshot.
         sync()
       },
     })

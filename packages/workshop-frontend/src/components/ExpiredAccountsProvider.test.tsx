@@ -182,10 +182,12 @@ describe('ExpiredAccountsProvider & ExpiredGatekeepersButton', () => {
     expect(mocks.closed).toContain(secondToastId)
   })
 
-  it('clears stale expired indicator when replaced with an API whose initial snapshot is empty', async () => {
-    const makeApi = (expiredIds: number[]) =>
+  it.each([{ expiredIds: [] }, { expiredIds: [2] }])('hides the previous API snapshot while waiting for replacement accounts $expiredIds', async ({ expiredIds }) => {
+    let currentSubscriber!: ConnectedAccountsSubscriber
+    const makeApi = (expiredIds: number[], deferReady = false) =>
       ({
         subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
+          currentSubscriber = subscriber
           for (const id of expiredIds) {
             subscriber.add(
               id,
@@ -196,7 +198,7 @@ describe('ExpiredAccountsProvider & ExpiredGatekeepersButton', () => {
               'slack',
             )
           }
-          subscriber.ready()
+          if (!deferReady) subscriber.ready()
           return Object.assign(Promise.resolve(), { [Symbol.dispose]() {} })
         },
       }) as unknown as RpcStub<AuthenticatedApi>
@@ -212,15 +214,20 @@ describe('ExpiredAccountsProvider & ExpiredGatekeepersButton', () => {
     })
     expect(host.querySelector('a[href="/gatekeepers"]')).not.toBeNull()
 
-    // Replacement API has 0 expired accounts and only emits ready().
+    const previousSubscriber = currentSubscriber
+    // The new API may belong to a different user; don't wait for ready() to hide old accounts.
     await act(async () => {
       root!.render(
-        <ExpiredAccountsProvider authenticatedApi={makeApi([])}>
+        <ExpiredAccountsProvider authenticatedApi={makeApi(expiredIds, true)}>
           <ExpiredGatekeepersButton />
         </ExpiredAccountsProvider>,
       )
     })
     expect(host.querySelector('a[href="/gatekeepers"]')).toBeNull()
+    await act(async () => previousSubscriber.ready())
+    expect(host.querySelector('a[href="/gatekeepers"]')).toBeNull()
+    await act(async () => currentSubscriber.ready())
+    expect(Boolean(host.querySelector('a[href="/gatekeepers"]'))).toBe(expiredIds.length > 0)
     expect(mocks.added).toHaveLength(0)
   })
 

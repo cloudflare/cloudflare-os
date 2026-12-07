@@ -3179,8 +3179,6 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // describe() would send the user back through a reconnect that changes nothing.
     try {
       record.description = await record.account.describe();
-      // The account may have been disconnected while describe() was in flight; avoid resurrecting it.
-      if (this.storage.connectedAccounts.get(accountId) == null) return;
       this.storage.connectedAccounts.put(record);
     } catch (err) {
       logger.warn("failed to refresh the description of a restored account", {
