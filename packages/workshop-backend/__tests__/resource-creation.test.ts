@@ -8,8 +8,7 @@ import type { OverseerDurableObject } from "../src/overseer";
 import { UserDurableObject } from "../src/user";
 import { AdminSettings } from "../src/admin-settings";
 import type { AdminSettingActor } from "../src/admin-access";
-import { DEFAULT_ADMIN_CONFIG, type AdminConfig } from "../src/storage-schema/admin-settings-storage";
-import { serializeAdminConfig } from "../src/admin-config";
+import type { AdminConfig } from "../src/storage-schema/admin-settings-storage";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -159,7 +158,9 @@ describe("independent creation and connection discovery", () => {
 });
 
 describe("agent resource discovery", () => {
-  async function withDiscovery(resources: SupportedResource[], run: (impl: any) => Promise<void>) {
+  // `models` is the user's models of each kind, by default one of each.
+  async function withDiscovery(resources: SupportedResource[], run: (impl: any) => Promise<void>,
+      models: { language?: object[], decision?: object[] } = {}) {
     const stub = env.TEST_OVERSEER.getByName(`resource-discovery-${++counter}`);
     await runInDurableObject(stub, async instance => {
       const impl = (instance as unknown as { impl: any }).impl;
@@ -167,6 +168,8 @@ describe("agent resource discovery", () => {
       impl.users = { idFromString: (id: string) => id, get: () => ({
         listGatekeeperVendors: async () => [{ id: "example", supportedResources: resources,
           description: { displayName: "Example" } }],
+        listModels: async (kind: "language" | "decision") =>
+          models[kind] ?? [{ type: "agent", id: kind, name: kind }],
       }) };
       await run(impl);
     });
@@ -305,27 +308,16 @@ describe("agent resource discovery", () => {
     });
   });
 
-  // On an AI Gateway deployment that lets no one add their own models, a kind the gateway offers
-  // none of could never be accepted, so the agent hears so at once rather than leaving a card.
-  it.each([true, false])("asks for a decision model only where someone could pick one " +
-      "(users add models: %s)", async userModelsEnabled => {
+  // Only one of the user's own models can fill the card, so a kind they have none of is refused at
+  // once, letting the agent carry on rather than leave a card no one could accept.
+  it("asks for a decision model only where the user has one", async () => {
     await withDiscovery([], async impl => {
-      impl.env = { ...impl.env, CF_AI_GATEWAY: "platform-gateway",
-        CF_AI_GATEWAY_ACCOUNT_ID: "account-id", CF_AI_GATEWAY_API_TOKEN: "gateway-token",
-        // The gateway's decision models are Workers AI's, which it does not route here.
-        CF_AI_GATEWAY_PROVIDERS: "anthropic",
-        BLUEPRINTS: { get: async () =>
-          serializeAdminConfig({ ...DEFAULT_ADMIN_CONFIG, userModelsEnabled }) },
-      };
-      expect((await impl.listConnectableResources("ai-model")).includes("resourceTypeId: decision"))
-        .toBe(userModelsEnabled);
       expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "TRIAGE",
-        reason: "Sort tickets", resourceTypeId: "decision" })).toMatchObject(userModelsEnabled
-        ? { requested: true }
-        : { requested: false, message: expect.stringContaining("offers no decision models") });
-      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "SUMMARY",
-        reason: "Summarize tickets" })).toMatchObject({ requested: true });
-    });
+        reason: "Sort tickets", resourceTypeId: "decision" })).toMatchObject({
+        requested: false, message: expect.stringContaining("has no decision models"),
+      });
+      expect(impl.consumeCapturedDecisionRequests(1)).toEqual([]);
+    }, { decision: [] });
   });
 
   it.each([

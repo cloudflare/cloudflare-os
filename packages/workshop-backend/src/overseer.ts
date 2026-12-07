@@ -64,7 +64,6 @@ import {
   AiGatewayLogRetryableError,
   getAiGatewayConfig,
   getAiGatewayLogCost,
-  getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
 import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
@@ -11593,10 +11592,11 @@ class OverseerImpl implements AgentHooks {
     }
     if (vendorId === AI_MODEL_CONNECTION_ID) {
       return [`Kinds of AI model offered by "${vendorId}", from the user's own models:`,
-        ...(await this.#requestableModelKinds()).map(({kind, title, description}) =>
+        ...AI_MODEL_KINDS.map(({kind, title, description}) =>
             `* ${title} — resourceTypeId: ${kind}\n  ${description}`),
         `To ask for one, call requestConnection with vendorId="${vendorId}", the resourceTypeId ` +
-            `of the kind the gadget's code calls, and no resourceUrl. The user picks the model.`,
+            `of the kind the gadget's code calls, and no resourceUrl. The user picks the model; ` +
+            `a request for a kind they have no model of is refused, saying so.`,
       ].join("\n");
     }
     let vendors = await this.#listGatekeeperVendorsCached();
@@ -11664,25 +11664,32 @@ class OverseerImpl implements AgentHooks {
     }
 
     if (input.vendorId === AI_MODEL_CONNECTION_ID) {
+      // Read before the first await: cancelling the turn deletes its record.
+      let initiatorUserId = this.storage.activeAgents.get(chatId)?.initiatorUserId;
       // A gadget's code calls one kind's binding, so the accept form offers only that kind.
-      let kind = AI_MODEL_KINDS.find(({kind}) => kind === (input.resourceTypeId ?? "language"));
-      if (input.resourceUrl !== undefined || !kind) {
+      let asked = AI_MODEL_KINDS.find(({kind}) => kind === (input.resourceTypeId ?? "language"));
+      if (input.resourceUrl !== undefined || !asked) {
         return { requested: false, message:
             `Cannot request an AI model with a resourceUrl, or with a resourceTypeId other than ` +
             `${AI_MODEL_KINDS.map(({kind}) => `"${kind}"`).join(" or ")}.` };
       }
-      if (!(await this.#requestableModelKinds()).includes(kind)) {
+      // Asked of whoever started the turn, whose models reflect what the deployment lets them
+      // use: with none of this kind, the card could not be filled, so the agent hears so at once.
+      let user = initiatorUserId !== undefined
+          ? this.wrapUserDo(this.users.get(this.users.idFromString(initiatorUserId)))
+          : this.ownerUserDo();
+      if ((await user.listModels(asked.kind)).length === 0) {
         return { requested: false, message:
-            `This deployment offers no ${kind.title.toLowerCase()}s and lets no one add their ` +
-            `own, so nobody could accept the request. Tell the user, and do without one if you can.` };
+            `The user has no ${asked.title.toLowerCase()}s, so they could not accept the request. ` +
+            `Tell them; once they have added one, request it again, or do without one.` };
       }
       this.#captureDecisionRequest(chatId, {
         type: "connectionRequest",
         requestId: `${chatId}:${crypto.randomUUID()}`,
         vendorId: input.vendorId,
         vendorName: "AI model",
-        resourceTitle: kind.title,
-        resourceTypeId: kind.kind,
+        resourceTitle: asked.title,
+        resourceTypeId: asked.kind,
         reason: input.reason,
         state: "pending",
         bindingName: input.bindingName,
@@ -11747,15 +11754,6 @@ class OverseerImpl implements AgentHooks {
         `Connection request sent to the user for "${vendor.description.displayName}". ` +
         `Awaiting their decision; your turn will end now. If they accept, you'll be resumed with ` +
         `access to the resource; if they deny, your turn stays ended until the user messages you.` };
-  }
-
-  // The kinds of AI model an AI_MODEL_CONNECTION_ID request could be accepted with: all of them,
-  // except on an AI Gateway deployment that lets no one add their own models, where only the kinds
-  // the gateway offers.
-  async #requestableModelKinds(): Promise<typeof AI_MODEL_KINDS> {
-    let models = await getGatewayModels(this.env);
-    return AI_MODEL_KINDS.filter(({kind}) =>
-        !models || models.userModels || models.list(kind).length > 0);
   }
 
   // Holds a connection or web fetch request until the agent loop records it with the step's
