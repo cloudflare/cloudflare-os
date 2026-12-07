@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /* eslint-disable react/react-in-jsx-scope */
 
-import { act, type ReactNode, type MouseEventHandler } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -26,14 +26,6 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 vi.mock("@cloudflare/kumo", () => ({
-  Switch: ({ label, checked, onCheckedChange }: {
-    label: string; checked: boolean; onCheckedChange: (checked: boolean) => void;
-  }) => <button type="button" role="switch" aria-checked={checked}
-    onClick={() => onCheckedChange(!checked)}>{label}</button>,
-  Button: ({ children, onClick }: {
-    children?: ReactNode;
-    onClick?: MouseEventHandler<HTMLButtonElement>;
-  }) => <button type="button" onClick={onClick}>{children}</button>,
   useKumoToastManager: () => ({ add: testState.addToast }),
 }));
 
