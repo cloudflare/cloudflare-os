@@ -9,6 +9,29 @@ import {
   type BlobSlot,
   type DoubleSlot,
   type MetricScope,
+  SHARING_CALLERS,
+  SHARING_CAUSES,
+  SHARING_DISPOSITIONS,
+  SHARING_EVENT_TYPES,
+  SHARING_GRANTS,
+  SHARING_OUTCOMES,
+  SHARING_PASSES,
+  SHARING_REASONS,
+  SHARING_SOURCES,
+  SHARING_STAGES,
+  SHARING_V1_DISCRIMINATOR,
+  SHARING_V1_SLOTS,
+  sharingIndex,
+  type SharingCaller,
+  type SharingCause,
+  type SharingDisposition,
+  type SharingEventType,
+  type SharingGrant,
+  type SharingOutcome,
+  type SharingPass,
+  type SharingReason,
+  type SharingSource,
+  type SharingStage,
   SUBSERVICE_EVENT_TYPES,
   SUBSERVICE_OUTCOMES,
   SUBSERVICE_V1_DISCRIMINATOR,
@@ -278,6 +301,106 @@ function logSubserviceWriteFailed(error: unknown): void {
     { event: "metrics.write.failed", family: SUBSERVICE_V1_DISCRIMINATOR, error });
 }
 
+/**
+ * One sharing event (see `SHARING_EVENT_TYPES`). Ids are the raw hex Durable Object ids, as for
+ * `ActivityMetricInput`. Every string is a closed word: a value from its list, a vendor id or a
+ * resource type id, never a name, a URL or an error's message.
+ */
+export type SharingMetricInput = {
+  eventType: SharingEventType;
+  /** The collaborator the event is about; without one, its actor is `UNATTRIBUTED_ACTOR`. */
+  actorId?: string;
+  /** The owner of the workspace. */
+  ownerId?: string;
+  /** The workspace (Overseer Durable Object). */
+  workspaceId?: string;
+  /** The gadget workpiece an `open` was for, within `workspaceId`. */
+  gadgetId?: number;
+  /** How an `open` ended. */
+  outcome?: SharingOutcome;
+  grant?: SharingGrant;
+  source?: SharingSource;
+  stage?: SharingStage;
+  reason?: SharingReason;
+  vendorId?: string;
+  resourceType?: string;
+  cause?: SharingCause;
+  pass?: SharingPass;
+  disposition?: SharingDisposition;
+  caller?: SharingCaller;
+  /** Milliseconds an `open` took, including any time its collaborator spent choosing accounts. */
+  durationMs?: number;
+  connectionsInScope?: number;
+  ambientInScope?: number;
+  requirements?: number;
+  prompts?: number;
+  reprompts?: number;
+  failedConnections?: number;
+  deniedObservers?: number;
+};
+
+/**
+ * Encodes one sharing event as its Analytics Engine point: the canonical `actor` point alone,
+ * indexed by its event type and actor (see `sharingIndex`), naming its owner and workspace in
+ * their columns. A value outside its list, a vendor or resource type that is not a word, and a
+ * number that is not a count are written as `invalid` or 0, as for `subservice/v1`.
+ */
+export function encodeSharingPoint(input: SharingMetricInput): AnalyticsEngineDataPoint {
+  const actorRef = input.actorId ? `usr_${input.actorId}` : UNATTRIBUTED_ACTOR;
+  const workspaceRef = input.workspaceId ? `ws_${input.workspaceId}` : undefined;
+  const eventType = listed(SHARING_EVENT_TYPES, input.eventType);
+  const index = sharingIndex(eventType, actorRef);
+  return {
+    indexes: [index.length <= MAX_INDEX_BYTES ? index : sharingIndex(eventType)],
+    blobs: columns<BlobSlot, string>({
+      [COMMON_SLOTS.discriminator]: SHARING_V1_DISCRIMINATOR,
+      [COMMON_SLOTS.eventType]: eventType,
+      [COMMON_SLOTS.scope]: "actor",
+      [COMMON_SLOTS.actorId]: actorRef,
+      [COMMON_SLOTS.ownerId]: input.ownerId ? `usr_${input.ownerId}` : undefined,
+      [COMMON_SLOTS.workspaceId]: workspaceRef,
+      [COMMON_SLOTS.outcome]: optionallyListed(SHARING_OUTCOMES, input.outcome),
+      [SHARING_V1_SLOTS.grant]: optionallyListed(SHARING_GRANTS, input.grant),
+      [SHARING_V1_SLOTS.source]: optionallyListed(SHARING_SOURCES, input.source),
+      [SHARING_V1_SLOTS.stage]: optionallyListed(SHARING_STAGES, input.stage),
+      [SHARING_V1_SLOTS.reason]: optionallyListed(SHARING_REASONS, input.reason),
+      [SHARING_V1_SLOTS.gadgetRef]: workspaceRef && input.gadgetId !== undefined
+          ? `${workspaceRef}/${count(input.gadgetId)}` : undefined,
+      [SHARING_V1_SLOTS.vendorId]: input.vendorId ? word(input.vendorId) : undefined,
+      [SHARING_V1_SLOTS.resourceType]: input.resourceType ? word(input.resourceType) : undefined,
+      [SHARING_V1_SLOTS.cause]: optionallyListed(SHARING_CAUSES, input.cause),
+      [SHARING_V1_SLOTS.pass]: optionallyListed(SHARING_PASSES, input.pass),
+      [SHARING_V1_SLOTS.disposition]: optionallyListed(SHARING_DISPOSITIONS, input.disposition),
+      [SHARING_V1_SLOTS.caller]: optionallyListed(SHARING_CALLERS, input.caller),
+    }, ""),
+    doubles: columns<DoubleSlot, number>({
+      [COMMON_SLOTS.durationMs]: count(input.durationMs),
+      [COMMON_SLOTS.present]: 0,
+      [SHARING_V1_SLOTS.connectionsInScope]: count(input.connectionsInScope),
+      [SHARING_V1_SLOTS.ambientInScope]: count(input.ambientInScope),
+      [SHARING_V1_SLOTS.requirements]: count(input.requirements),
+      [SHARING_V1_SLOTS.prompts]: count(input.prompts),
+      [SHARING_V1_SLOTS.reprompts]: count(input.reprompts),
+      [SHARING_V1_SLOTS.failedConnections]: count(input.failedConnections),
+      [SHARING_V1_SLOTS.deniedObservers]: count(input.deniedObservers),
+    }, 0),
+  };
+}
+
+/**
+ * Records one sharing event to the `METRICS` Analytics Engine dataset. Like `recordActivity`, a
+ * no-op when the binding is absent, and a synchronous, fire-and-forget write whose failure is
+ * logged rather than surfaced to the caller.
+ */
+export function recordSharing(input: SharingMetricInput): void {
+  try {
+    env.METRICS?.writeDataPoint(encodeSharingPoint(input));
+  } catch (error) {
+    logger.warn("metric write failed",
+      { event: "metrics.write.failed", family: SHARING_V1_DISCRIMINATOR, error });
+  }
+}
+
 const WORD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 // A string column's value: the word given, or `invalid` for anything that is not one.
@@ -288,6 +411,11 @@ function word(value: string): string {
 // A closed column's value: the one given, or `invalid` for anything its list does not have.
 function listed(list: readonly string[], value: string): string {
   return list.includes(value) ? value : "invalid";
+}
+
+// A closed column's value as `listed` writes it, or `""` when none is given.
+function optionallyListed(list: readonly string[], value: string | undefined): string {
+  return value === undefined ? "" : listed(list, value);
 }
 
 // A numeric column's value: the count given, or 0 for anything that is not one.
