@@ -14,6 +14,8 @@ export const MAX_DOCUMENT_BYTES = 24 * 1024 * 1024;
  * editor is told it beside the document, so the two together stay under 28 MiB.
  */
 export const MAX_LAST_SAVE_BYTES = 4 * 1024 * 1024;
+/** The most characters of HTML one block may hold. */
+export const MAX_BLOCK_CHARS = 10_000_000;
 // Beyond its strings: a document's other fields, and a block's keys, version and separators.
 const DOC_EXTRA_BYTES = 256;
 const BLOCK_EXTRA_BYTES = 64;
@@ -68,10 +70,10 @@ export function fitsLastSave(entry: unknown): boolean {
   return json.length * 6 <= MAX_LAST_SAVE_BYTES || textBytes(json) <= MAX_LAST_SAVE_BYTES;
 }
 
-/** A save refused for its size: of the document it would store, or of the save it would record. */
+/** A save refused for its size: of a block, of the document it would store, or of the save it would record. */
 export class DocumentLimitError extends Error {
   override readonly name = "DocumentLimitError";
-  readonly code: "document_too_large" | "save_too_large";
+  readonly code: "document_too_large" | "block_too_large" | "save_too_large";
   constructor(code: DocumentLimitError["code"], message: string) {
     super(message);
     this.code = code;

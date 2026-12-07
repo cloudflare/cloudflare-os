@@ -5228,12 +5228,15 @@ function rebuildOutline() {
   outlineHeadings = Array.from(editor.children).filter((n) => /^H[1-3]$/.test(n.tagName) && n.textContent.trim());
   const room = (innerWidth - page.getBoundingClientRect().width) / 2;
   if (outlineHeadings.length < 2 || room < 120) { outline.classList.add("hidden"); outline.replaceChildren(); return; }
-  outline.replaceChildren(...outlineHeadings.map((h) => {
+  // Appended one by one: spread into one call, a long outline overflows the call stack.
+  const items = document.createDocumentFragment();
+  for (const h of outlineHeadings) {
     const item = el("div", { class: "ol-item", "data-level": h.tagName[1], title: h.textContent.trim() }, [el("span", { class: "ol-label" }, h.textContent.trim()), el("span", { class: "ol-dash" })]);
     item.addEventListener("mousedown", (e) => e.preventDefault());
     item.addEventListener("click", () => navigate({ block: blockId(h)! }, true));
-    return item;
-  }));
+    items.append(item);
+  }
+  outline.replaceChildren(items);
   outline.classList.remove("hidden");
   updateOutlineActive();
 }
@@ -5356,7 +5359,8 @@ const FOCUS_CSS = `
 `;
 let focusReporter: FocusReporter | null = null;
 // The caret is what the user works on: from a click, a key or an input in the editor until they
-// scroll its block out of view. A to-do item ticked is, in its place, until they scroll it away.
+// scroll its block out of view. A to-do item ticked is, in its place, until they scroll it away
+// (and through a collaborator's rewrite of its list: see replaceBlock).
 let caretFocus = false, pickedItem: HTMLElement | null = null;
 // The spot navigated to, until the user acts elsewhere; while its scroll runs, scrolling isn't theirs.
 let navigated: Anchor | null = null, navScrolling = false, navScrollTimer: number | null = null;
@@ -5368,7 +5372,8 @@ function focusSpot(): FocusSpot | null | false {
   if (selectedImage && editor.contains(selectedImage)) return describeImage(editor, selectedImage);
   const units = selectedUnits();
   if (units.length) return describeUnits(editor, units, unitsPlain(units));
-  const item = pickedItem && editor.contains(pickedItem) ? topBlockOf(pickedItem) : null;
+  if (pickedItem && !editor.contains(pickedItem)) pickedItem = null;
+  const item = pickedItem && topBlockOf(pickedItem);
   if (item) return describeTarget(targetAt(item, pickedItem!));
   const range = caretFocus ? getRange() ?? (lastRange && topBlockOf(lastRange.startContainer) ? lastRange : null) : null;
   if (range) return describeRange(editor, range);
@@ -6449,10 +6454,16 @@ function applySnapshot(doc: DocumentSnapshot) {
     pendingByBlock.clear();
     unconfirmedSave = null;
     heldWhileSaving.clear();
-    editor.replaceChildren(...(doc.blocks || []).map(parseBlock));
+    // One by one into a fragment: spread into one call, a long document overflows the call stack.
+    const blocks = document.createDocumentFragment();
+    for (const block of doc.blocks || []) blocks.append(parseBlock(block));
+    editor.replaceChildren(blocks);
     normalize();
+    // Each id's first block, as findBlock finds it, in one pass.
+    const byId = new Map<string | null, Element>();
+    for (const node of editor.children) if (!byId.has(blockId(node))) byId.set(blockId(node), node);
     for (const block of doc.blocks || []) {
-      const node = findBlock(block.id);
+      const node = byId.get(block.id);
       acknowledged.set(block.id, { html: node ? canonicalBlockHtml(node) : block.html, version: block.version });
     }
     ackOrder = (doc.blocks || []).map((b: StoredBlock) => b.id);
@@ -6616,6 +6627,34 @@ function pointAtUnits(root: Element, units: number): Point {
   };
   return walk(root) ?? endPoint(root);
 }
+// An item's own text: without its sublists, bare or wrapped.
+function itemOwnText(li: Element): string {
+  let out = "";
+  const walk = (n: Node) => {
+    for (const c of n.childNodes) {
+      if (isText(c)) out += c.data;
+      else if (isElement(c) && c.tagName !== "UL" && c.tagName !== "OL") walk(c);
+    }
+  };
+  walk(li);
+  return out.replace(/\u200B/g, "").trim();
+}
+// Puts `replacement` in the place of block `local`, and the ticked item, if `local` holds it, on
+// the same item there: the only one with its text, in both; else the only one with its content
+// (twins told apart by their subtasks; not by their ticks, which a collaborator may have swapped).
+// Never on a neighbour moved into its place, or a twin left when it was deleted: then on none.
+function replaceBlock(local: HTMLElement, replacement: HTMLElement) {
+  const picked = pickedItem && local.contains(pickedItem) ? pickedItem : null;
+  local.replaceWith(replacement);
+  if (!picked) return;
+  const only = (key: (li: Element) => string) => {
+    const wanted = key(picked);
+    const alike = (root: Element) => Array.from(root.querySelectorAll("li")).filter((li) => key(li) === wanted);
+    const before = alike(local), after = alike(replacement);
+    return before.length === 1 && after.length === 1 ? after[0]! : null;
+  };
+  pickedItem = (itemOwnText(picked) && only(itemOwnText)) || only((li) => li.innerHTML.replace(/\sdata-checked="true"/g, ""));
+}
 // Bring the server's newer version of a block (`next`, whose canonical HTML is
 // `theirs`) into the local block, which rests on `baseHtml`.
 function mergeRemoteBlock(local: HTMLElement, baseHtml: string | undefined, next: HTMLElement, theirs: string) {
@@ -6627,12 +6666,12 @@ function mergeRemoteBlock(local: HTMLElement, baseHtml: string | undefined, next
   const sel = window.getSelection();
   const ends: Point[] = sel?.rangeCount && document.activeElement === editor ? [[sel.anchorNode!, sel.anchorOffset], [sel.focusNode!, sel.focusOffset]] : [];
   const inside = ends.map(([n, o]) => local.contains(n) ? unitsBefore(local, n, o) : -1);
-  if (mine === baseHtml && !inside.some((u) => u >= 0)) { local.replaceWith(next); return; }
+  if (mine === baseHtml && !inside.some((u) => u >= 0)) { replaceBlock(local, next); return; }
   const merge = mergeBlockHtml(baseHtml, theirs, mine);
   if (merge.html !== theirs) mergedDrafts = true;
   if (merge.html === mine) return;
   const merged = merge.html === theirs ? next : parseBlock({ id: blockId(local)!, html: merge.html });
-  local.replaceWith(merged);
+  replaceBlock(local, merged);
   if (!inside.some((u) => u >= 0)) return;
   const [a, f] = ends.map((end, k) => inside[k] < 0 ? end : pointAtUnits(merged, merge.mapPosition(inside[k])));
   try { sel!.setBaseAndExtent(a[0], a[1], f[0], f[1]); } catch {}

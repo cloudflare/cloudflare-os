@@ -1114,6 +1114,8 @@ describe("focus", () => {
   const reported = (focus: GadgetFocus | null) => vi.waitFor(() => expect(host.reportFocus.mock.lastCall?.[0]).toEqual(focus));
   // Past the reporter's quiet period (150ms): an absence -- of a report, of a save -- has no event to await.
   const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+  // A collaborator rewrites the to-do list block fl.
+  const rewriteList = (html: string) => subscriber.operation({ type: "operation", senderId: "someone", revision: ++revision, title: "Doc", lastModified: 0, upserts: [{ id: "fl", html, version: revision }], deletedIds: [], order: ids() });
 
   beforeAll(() => {
     Element.prototype.animate ??= () => ({ finished: Promise.resolve(), cancel() {} }) as unknown as Animation;
@@ -1201,6 +1203,65 @@ describe("focus", () => {
       expect(scroll.mock.contexts).toEqual([item]);
       await reported(spot);
     } finally { tick(); }
+  });
+
+  // A collaborator's edit of the list puts new items on the page: the one ticked is still the spot,
+  // in its place or moved, until it is gone -- not the item that takes its place.
+  it("keeps a ticked to-do item the spot through a collaborator's rewrite of its list, until it is gone", async () => {
+    const tick = () => { const item = block("fl").children[1]!; for (const type of ["mousedown", "mouseup", "click"]) item.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 4 })); };
+    const spot = { anchor: "block/fl#item1", label: "Section › “Ship it”", context: "[x] Ship it" };
+    const rects = [
+      vi.spyOn(canvas(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600)),
+      vi.spyOn(block("fh"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 30)),
+      vi.spyOn(block("fh2"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 700, 600, 30)),
+    ];
+    try {
+      rewriteList('<ul class="checklist"><li>Buy milk</li><li data-checked="true">Ship it</li><li>Write docs</li></ul>');
+      // Ticked twice, back as it was: nothing to save.
+      tick();
+      tick();
+      await reported(spot);
+      await settle();
+      const ticked = block("fl").children[1];
+      rewriteList('<ul class="checklist"><li>Buy oat milk</li><li data-checked="true">Ship it</li><li>Write docs</li></ul>');
+      await settle();
+      // Another element now, in the same place.
+      expect(block("fl").children[1]).not.toBe(ticked);
+      expect(host.reportFocus.mock.lastCall?.[0]).toEqual(spot);
+      rewriteList('<ul class="checklist"><li data-checked="true">Ship it</li><li>Write docs</li></ul>');
+      await reported({ ...spot, anchor: "block/fl#item0" });
+      // Gone: "Write docs" is in its place now, but isn't what the user ticked.
+      rewriteList('<ul class="checklist"><li>Write docs</li></ul>');
+      await reported({ anchor: "block/fh", label: "Section" });
+      // Of two items alike, the one ticked deleted: the other is its twin, not it.
+      rewriteList('<ul class="checklist"><li data-checked="true">Follow up</li><li data-checked="true">Follow up</li></ul>');
+      tick();
+      tick();
+      await reported({ anchor: "block/fl#item1", label: "Section › “Follow up”", context: "[x] Follow up" });
+      await settle();
+      rewriteList('<ul class="checklist"><li data-checked="true">Follow up</li></ul>');
+      await reported({ anchor: "block/fh", label: "Section" });
+      // Twins whose ticks a collaborator swapped: neither is surely the one ticked.
+      rewriteList('<ul class="checklist"><li>Follow up</li><li data-checked="true">Follow up</li></ul>');
+      tick();
+      tick();
+      await reported({ anchor: "block/fl#item1", label: "Section › “Follow up”", context: "[x] Follow up" });
+      await settle();
+      rewriteList('<ul class="checklist"><li data-checked="true">Follow up</li><li>Follow up</li></ul>');
+      await reported({ anchor: "block/fh", label: "Section" });
+      // Twins told apart by their subtasks: the one ticked is followed when the two swap places.
+      rewriteList('<ul class="checklist"><li>Follow up<ul class="checklist"><li>Call Ann</li></ul></li><li>Follow up<ul class="checklist"><li>Call Bo</li></ul></li></ul>');
+      tick();
+      tick();
+      await settle();
+      const twin = host.reportFocus.mock.lastCall![0]!;
+      expect(twin).toMatchObject({ anchor: "block/fl#item1", context: expect.stringContaining("Follow up") });
+      rewriteList('<ul class="checklist"><li>Follow up<ul class="checklist"><li>Call Bo</li></ul></li><li>Follow up<ul class="checklist"><li>Call Ann</li></ul></li></ul>');
+      await reported({ ...twin, anchor: "block/fl#item0" });
+    } finally {
+      for (const rect of rects) rect.mockRestore();
+      rewriteList('<ul class="checklist"><li>Buy milk</li><li data-checked="true">Ship it</li></ul>');
+    }
   });
 
   it("reports a selection across blocks as their run, with the text selected", async () => {

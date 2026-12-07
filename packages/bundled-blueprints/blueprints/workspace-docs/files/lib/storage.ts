@@ -18,7 +18,7 @@
 // it alone writes: they are read while its document is, and carried into `doc:saves`. Loading never
 // writes. A document from before blocks (the legacy `content`/`title`/`lastModified` keys) is not
 // this module's: the server converts it and stores the result here.
-import { DocumentLimitError, documentBytes, fitsLastSave, overBudget } from "./budget.ts";
+import { DocumentLimitError, MAX_BLOCK_CHARS, documentBytes, fitsLastSave, overBudget } from "./budget.ts";
 import type { StoredBlock, StoredDocument } from "./protocol.ts";
 
 const META_KEY = "doc:meta";
@@ -138,9 +138,15 @@ export class DocumentStore {
    * new or changed, in one transaction. Blocks `next` no longer has, and chunks a block (or the
    * saves) no longer needs, are deleted. A `next` over MAX_DOCUMENT_BYTES is refused, unless it is
    * no larger than `prev`: what is already stored can still be shrunk, or kept as it is. So is a
-   * newest save over MAX_LAST_SAVE_BYTES.
+   * block over MAX_BLOCK_CHARS, unless it was stored so and doesn't grow, and a newest save over
+   * MAX_LAST_SAVE_BYTES.
    */
   async save(prev: Pick<StoredDocument, "title" | "blocks"> | null, next: StoredDocument, saves?: unknown[]): Promise<void> {
+    for (const block of next.blocks) {
+      if (block.html.length <= MAX_BLOCK_CHARS) continue;
+      const old = prev?.blocks.find((b) => b.id === block.id);
+      if (!old || block.html.length > old.html.length) throw new DocumentLimitError("block_too_large", "A block is too large to save: it holds more than 10M characters.");
+    }
     if (overBudget(next) && (!prev || documentBytes(next) > documentBytes(prev))) {
       throw new DocumentLimitError("document_too_large", "The document is too large to save: it would hold more than 24 MiB. Remove or shrink some content or images first.");
     }

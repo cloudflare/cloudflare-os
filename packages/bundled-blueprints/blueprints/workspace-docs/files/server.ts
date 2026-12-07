@@ -59,7 +59,7 @@ import {
 } from "./lib/blocks.ts";
 import { DOCX_CONTENT_TYPE, documentToDocx } from "./lib/docx.ts";
 import { expandImageRefs, htmlToMarkdown } from "./lib/markdown.ts";
-import { DocumentLimitError, fitsLastSave } from "./lib/budget.ts";
+import { DocumentLimitError, MAX_BLOCK_CHARS, fitsLastSave } from "./lib/budget.ts";
 import { DocumentStore } from "./lib/storage.ts";
 
 const DEFAULT_TITLE = "Untitled document";
@@ -208,10 +208,23 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
   async applyOperationLocked(operation: Operation): Promise<ApplyOperationResult> {
     const prev = await this.store.load();
     if (!prev) throw new Error("Document must be initialized first.");
+    // Too large to store -- a block, the document, or the record of the save: the editor is told,
+    // rather than failing, so it neither retries the same save forever nor stops editing. Nothing
+    // is stored or broadcast. Block API writes still throw.
+    try {
+      return await this.#applyOperationTo(prev, operation);
+    } catch (error) {
+      if (!(error instanceof DocumentLimitError)) throw error;
+      return { status: "rejected", revision: prev.revision, order: prev.blocks.map((b) => b.id), conflicts: [], reason: error.message };
+    }
+  }
+
+  // Private, so not an RPC method: it runs only inside the mutation queue.
+  async #applyOperationTo(prev: StoredDocument, operation: Operation): Promise<ApplyOperationResult> {
     let doc = prev;
 
     const outcome = applyVersioned<StoredBlock>(doc.blocks, {
-      upserts: sanitizeBlocks(operation.upserts || []),
+      upserts: sanitizeBlocks(operation.upserts || [], prev.blocks),
       deletes: (Array.isArray(operation.deletes) ? operation.deletes : []).map((deletion) => ({
         id: String(deletion?.id || ""),
         baseVersion: normalizeBaseVersion(deletion?.baseVersion),
@@ -283,14 +296,7 @@ export class Gadget extends DurableObject<unknown, unknown> implements GadgetStu
       const others = (await this.store.loadSaves<StoredSave>()).filter((s) => s.senderId !== operation.senderId);
       saves = [...others.slice(1 - MAX_LAST_SAVES), { senderId: operation.senderId, seq: operation.seq!, versions: accepted.map((b) => [b.id, b.version]), ...(deletedIds.length ? { deletedIds } : {}) }];
     }
-    // Too large to store: the editor is told, rather than failing, so it neither retries the same
-    // save forever nor stops editing (block API writes still throw).
-    try {
-      await this.store.save(prev, doc, saves);
-    } catch (error) {
-      if (!(error instanceof DocumentLimitError)) throw error;
-      return { status: "rejected", revision: prev.revision, order: prev.blocks.map((b) => b.id), conflicts: [], reason: error.message };
-    }
+    await this.store.save(prev, doc, saves);
 
     const event: OperationEvent = {
       type: "operation",
@@ -585,8 +591,8 @@ function cleanSettings(value: unknown): DocSettings {
 // the exports and agents can't read anything more. The editor's own HTML
 // passes through unchanged. A block over 10M characters is refused, not
 // dropped: dropped, its editor would see it never saved and send it again
-// and again.
-function sanitizeBlocks(blocks: unknown): BlockUpsert[] {
+// and again. One `prevBlocks` holds so already may still shrink, in stages.
+function sanitizeBlocks(blocks: unknown, prevBlocks?: readonly StoredBlock[]): BlockUpsert[] {
   if (!Array.isArray(blocks)) return [];
   const result: BlockUpsert[] = [];
   const seen = new Set<string>();
@@ -595,7 +601,9 @@ function sanitizeBlocks(blocks: unknown): BlockUpsert[] {
     const id = String(block?.id || "").slice(0, 100);
     const html = String(block?.html || "");
     if (!id || seen.has(id)) continue;
-    if (html.length > 1e7) throw new Error("A block is too large to save: it holds more than 10M characters.");
+    if (html.length > MAX_BLOCK_CHARS && html.length > (prevBlocks?.find((b) => b.id === id)?.html.length ?? 0)) {
+      throw new DocumentLimitError("block_too_large", "A block is too large to save: it holds more than 10M characters.");
+    }
     seen.add(id);
     result.push({ id, html: splitTopLevelHtml(stripUnsafe(html))[0], baseVersion: normalizeBaseVersion(block?.baseVersion) });
   }

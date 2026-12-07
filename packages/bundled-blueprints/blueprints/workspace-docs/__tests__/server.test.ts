@@ -78,6 +78,8 @@ function stored(map: Map<string, unknown>): StoredDocument {
   return { ...meta, blocks };
 }
 const init = { blocks: [{ id: "a", html: "<p>one</p>" }, { id: "b", html: "<p>two</p>" }], title: "Doc", senderId: "c1" };
+// A paragraph block's HTML, `chars` characters long.
+const paragraphOfLength = (chars: number) => `<p>${"x".repeat(chars - 7)}</p>`;
 
 describe("editor protocol", () => {
   it("initializes once, and lets seed content replace only the blank bootstrap", async () => {
@@ -197,13 +199,48 @@ describe("editor protocol", () => {
     expect(await gadget.applyOperation({ senderId: "c1", order: ["a", "b"] })).toEqual({ status: "unchanged", revision: 2, conflicts: [], order: ["a", "b"] });
   });
 
-  // Dropped, a block too large to store would look unsaved to its editor, which would send it forever.
+  // Dropped, a block too large to store would look unsaved to its editor, which would send it
+  // forever: it is refused, the editor told so.
   it("refuses a block too large to store, rather than dropping it", async () => {
     const { gadget, stored: map } = inMemoryGadget();
     await gadget.initializeBlocks(init);
+    const before = new Map(map);
     const huge = { id: "a", html: `<p>${"x".repeat(1e7)}</p>`, baseVersion: 1 };
-    await expect(gadget.applyOperation({ senderId: "c1", upserts: [huge] })).rejects.toThrow("too large");
-    expect(stored(map).blocks[0].html).toBe("<p>one</p>");
+    expect(await gadget.applyOperation({ senderId: "c1", upserts: [huge] }))
+      .toEqual({ status: "rejected", revision: 1, order: ["a", "b"], conflicts: [], reason: expect.stringMatching(/10M/) });
+    expect(map).toEqual(before);
+  });
+
+  // The limit is every writer's: the block API throws, before anything is stored or told.
+  it("refuses a block too large to store from the block API, and lets one stored so shrink or stay", async () => {
+    const { gadget, stored: map } = inMemoryGadget();
+    await gadget.initializeBlocks(init);
+    const before = new Map(map);
+    const { callbacks, events } = subscriber();
+    await gadget.subscribe(callbacks);
+    const huge = "x".repeat(1e7 + 1);
+    await expect(gadget.insertBlocks({ blocks: [huge] })).rejects.toThrow(DocumentLimitError);
+    await expect(gadget.updateBlock({ id: "b", text: huge })).rejects.toThrow(/10M/);
+    expect(map).toEqual(before);
+    expect(events).toEqual([]);
+
+    // One stored before the limit: other blocks can be edited around it, and it can shrink, in
+    // stages from the editor, but not grow.
+    const earlier = inMemoryGadget({
+      "doc:meta": { v: 3, revision: 1, title: "Doc", order: ["big", "b"], lastModified: 1 },
+      "b:big": { id: "big", version: 1, html: paragraphOfLength(10_000_020) },
+      "b:b": { id: "b", version: 1, html: "<p>two</p>" },
+    });
+    await earlier.ready;
+    expect(await earlier.gadget.updateBlock({ id: "b", text: "Two" })).toMatchObject({ status: "applied", revision: 2 });
+    expect(await earlier.gadget.applyOperation({ senderId: "c1", upserts: [{ id: "big", html: paragraphOfLength(10_000_010), baseVersion: 1 }] }))
+      .toMatchObject({ status: "applied", revision: 3 });
+    const [big] = stored(earlier.stored).blocks;
+    expect(big.html).toHaveLength(10_000_010);
+    expect(await earlier.gadget.applyOperation({ senderId: "c1", upserts: [{ id: "big", html: paragraphOfLength(10_000_015), baseVersion: big.version }] }))
+      .toMatchObject({ status: "rejected", revision: 3, reason: expect.stringMatching(/10M/) });
+    expect(stored(earlier.stored).blocks[0].html).toHaveLength(10_000_010);
+    expect(await earlier.gadget.updateBlock({ id: "big", text: "small" })).toMatchObject({ status: "applied", revision: 4 });
   });
 
   it("refuses an operation on a document that was never initialized", async () => {
