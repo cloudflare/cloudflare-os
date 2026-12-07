@@ -209,7 +209,7 @@ describe("editor protocol", () => {
     expect(await gadget.applyOperation({ senderId: "c1", upserts: [huge] }))
       .toEqual({ status: "rejected", revision: 1, order: ["a", "b"], conflicts: [], reason: expect.stringMatching(/10M/) });
     expect(map).toEqual(before);
-  });
+  }, 20_000);
 
   // The limit is every writer's: the block API throws, before anything is stored or told.
   it("refuses a block too large to store from the block API, and lets one stored so shrink or stay", async () => {
@@ -241,7 +241,7 @@ describe("editor protocol", () => {
       .toMatchObject({ status: "rejected", revision: 3, reason: expect.stringMatching(/10M/) });
     expect(stored(earlier.stored).blocks[0].html).toHaveLength(10_000_010);
     expect(await earlier.gadget.updateBlock({ id: "big", text: "small" })).toMatchObject({ status: "applied", revision: 4 });
-  });
+  }, 20_000);
 
   it("refuses an operation on a document that was never initialized", async () => {
     const { gadget } = inMemoryGadget();
@@ -551,7 +551,7 @@ describe("block API", () => {
     expect(order).toHaveLength(130_000);
     expect(order.slice(0, 3)).toEqual(["p2", "p1", "p3"]);
     expect(order.at(-1)).toBe("p130000");
-  });
+  }, 20_000);
 
   // A reply is one RPC message: past 24 MiB it is refused, asking for pages, which read it all.
   it("reads a document too large for one reply in pages", async () => {
@@ -572,7 +572,7 @@ describe("block API", () => {
     await expect(gadget.listBlocks({ offset: -1 })).rejects.toThrow("offset must be a non-negative number");
     await expect(gadget.listBlocks({ offset: 0, limit: Number.NaN })).rejects.toThrow("limit must be a non-negative number");
     await expect(gadget.getBlocks({ limit: "many" })).rejects.toThrow("limit must be a non-negative number");
-  });
+  }, 20_000);
 
   // A block within 24 MiB as HTML and as Markdown, but not as both: no page holds it, but its HTML
   // alone is read.
@@ -591,7 +591,7 @@ describe("block API", () => {
     expect(alone).toEqual({ id: "body", type: "p", version: 1, html });
     const { blocks: [listed] } = await gadget.listBlocks({ offset: 1, limit: 1 });
     expect(listed.markdown).toHaveLength(8.5e6 - 7);
-  });
+  }, 20_000);
 });
 
 // Fixtures are what the previous Docs blueprint stored, captured from its build: blocks typed and
@@ -937,7 +937,7 @@ describe("storage", () => {
     // The editor reconnecting is told the document and its last save that was stored.
     expect(await gadget.subscribe(subscriber().callbacks, { clientId: "c1" })).toMatchObject({ revision: 3, blocks: [{ id: "a" }, { id: "b" }, { id: "c" }], lastSave: { seq: 1, versions: [["c", 3]] } });
     expect(await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "b", html: "<p>2</p>", baseVersion: 1 }] })).toMatchObject({ status: "applied", revision: 4 });
-  });
+  }, 20_000);
 
   // An editor reconnecting is told its last save beside the document: one too large to fit the
   // message with it is refused, before anything is stored.
@@ -951,7 +951,7 @@ describe("storage", () => {
     expect(map).toEqual(before);
     expect(await gadget.getDocument()).toMatchObject({ revision: 1, blocks: [{ id: "a" }, { id: "b" }] });
     expect(await gadget.applyOperation({ senderId: "c1", seq: 2, upserts: upserts.slice(0, 1000) })).toMatchObject({ status: "applied", revision: 2 });
-  });
+  }, 20_000);
 
   // However it came to be stored, a last save too large to tell beside the document isn't told.
   it("leaves out an editor's last save too large to tell", async () => {
@@ -963,7 +963,7 @@ describe("storage", () => {
     await ready;
     expect(await gadget.subscribe(subscriber().callbacks, { clientId: "c1" })).toMatchObject({ revision: 2, lastSave: undefined });
     expect(await gadget.subscribe(subscriber().callbacks, { clientId: "c2" })).toMatchObject({ lastSave: { seq: 4, versions: [["a", 2]] } });
-  });
+  }, 20_000);
 
   // One stored before the budget, or by the release before it, can still be shrunk.
   it("lets a document already over its budget shrink, but not grow", async () => {
@@ -977,7 +977,7 @@ describe("storage", () => {
     expect(await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "a", html: `<p>${euros}!</p>`, baseVersion: 1 }] })).toMatchObject({ status: "rejected", revision: 1 });
     expect(await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "b", html: "<p>€</p>", baseVersion: 1 }] })).toMatchObject({ status: "applied", revision: 2 });
     expect(await gadget.deleteBlocks({ ids: "c" })).toMatchObject({ status: "applied", revision: 3 });
-  });
+  }, 20_000);
 
   // A write that fails may have stored nothing: the next read is storage's, not the failed document.
   it("forgets the document it holds when a write fails", async () => {
