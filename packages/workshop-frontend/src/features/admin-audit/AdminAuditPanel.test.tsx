@@ -974,7 +974,7 @@ describe('AdminAuditPanel', () => {
       expect(detail(restart, 'Via')).toBe('CLI')
     })
 
-    it('marks a write and a grant step an agent asked for through the admin connection, naming its workspace', async () => {
+    it('marks a write and a grant step asked for through the admin connection, naming its workspace', async () => {
       const admin = fakeAdmin()
       const agent = { workspaceId: 'ws-triage' }
       admin.listAdminAudit.mockResolvedValue(testPage([
@@ -985,10 +985,10 @@ describe('AdminAuditPanel', () => {
       await render(settingsWith(), admin)
 
       const kinds = logRows().map((row) => row.querySelectorAll('td')[4].textContent)
-      expect(kinds).toEqual(['Workspace writeAgent', 'Content grantAgent', 'Workspace write'])
-      expect(detail(await expand(0), 'Agent’s workspace')).toBe('ws-triage')
-      expect(detail(await expand(1), 'Agent’s workspace')).toBe('ws-triage')
-      expect(detail(await expand(2), 'Agent’s workspace')).toBeNull()
+      expect(kinds).toEqual(['Workspace writeAdmin connection', 'Content grantAdmin connection', 'Workspace write'])
+      expect(detail(await expand(0), 'Source workspace')).toBe('ws-triage')
+      expect(detail(await expand(1), 'Source workspace')).toBe('ws-triage')
+      expect(detail(await expand(2), 'Source workspace')).toBeNull()
     })
 
     it('filters by kind, which the log asks the server for as it is', async () => {

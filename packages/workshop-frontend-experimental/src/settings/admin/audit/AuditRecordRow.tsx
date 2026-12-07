@@ -114,8 +114,8 @@ export type AuditRecordRowProps = {
  * it, how the call came, and a setting change's values before and after, or a call's reason, level
  * and arguments, or a write's workspace, reason and arguments, or a grant step's workspace, request,
  * reason and what the step adds. A call into a workspace is tagged with what it exposed, a
- * write or a grant step an agent asked for through the admin connection as an agent's, its details
- * naming the agent's workspace, and a request still pending as one, its details ending with
+ * write or a grant step asked for through the admin connection as the connection's, its details
+ * naming the workspace that holds it, and a request still pending as one, its details ending with
  * `decision`. Ported from main's Audit tab,
  * which drew it as a table's row.
  */
@@ -154,7 +154,7 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
             <Tag>{KIND_NAMES[record.kind]}</Tag>
             {record.kind === 'workspace' && <ExposureTag exposed={record.exposed} />}
             {pending && <Tag className="border-kumo-info text-kumo-info">Pending</Tag>}
-            {agent && <Tag>Agent</Tag>}
+            {agent && <Tag>Admin connection</Tag>}
             {(record.kind === 'workspace' || record.kind === 'user') && record.refused && <Tag className="border-kumo-warning text-kumo-warning">Refused</Tag>}
           </span>
           <span className="text-sm wrap-anywhere text-kumo-subtle">
@@ -186,7 +186,7 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
             {record.kind === 'grant' ? <GrantDetails record={record} /> : record.kind !== 'setting' && <CallDetails record={record} />}
             <Detail term="Via">{VIA_NAMES[record.via]}</Detail>
             {/* Not a way to narrow the log: its workspace is the one a call went into. */}
-            {agent && <Detail term="Agent’s workspace"><Id>{agent.workspaceId}</Id></Detail>}
+            {agent && <Detail term="Source workspace"><Id>{agent.workspaceId}</Id></Detail>}
           </dl>
           {record.kind === 'setting' && <SettingChanges changes={record.changes} />}
           {decision}

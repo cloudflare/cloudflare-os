@@ -116,11 +116,11 @@ const WorkspaceDetail = ({ record, onFilterBy }: {
   </Detail>
 )
 
-// The workspace whose agent a write or a content request came from, through the admin connection,
-// left out for one an admin made themselves. Not a filter: the log's workspace filter is the
+// The workspace whose admin connection a write or a content request came through, left out for
+// one an admin made themselves. Not a filter: the log's workspace filter is the
 // workspace a call went into.
 const AgentDetail = ({ agent }: { agent?: AdminAgentOrigin }) => agent === undefined ? null : (
-  <Detail term="Agent’s workspace">
+  <Detail term="Source workspace">
     <span className="font-mono text-xs break-all">{agent.workspaceId}</span>
   </Detail>
 )
@@ -284,8 +284,8 @@ export const AuditLogRow = ({ record, shaded, decision, onFilterBy }: {
             {record.kind === 'workspace' && <ExposureBadge exposed={record.exposed} />}
             {pending && <Badge variant="info">Pending</Badge>}
             {(record.kind === 'write' || record.kind === 'grant') && record.agent && (
-              <span title={`From an agent in workspace ${record.agent.workspaceId}`}>
-                <Badge variant="outline">Agent</Badge>
+              <span title={`Through the admin connection of workspace ${record.agent.workspaceId}`}>
+                <Badge variant="outline">Admin connection</Badge>
               </span>
             )}
             {(record.kind === 'workspace' || record.kind === 'user') && record.refused && (
