@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { ADMIN_GRANT_ERROR_CODES, type AdminApi, type Overseer } from "@gadgets/workshop-shared/api";
 import type { Harness } from "../src/harness.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
-import { waitForIdleChat } from "../src/rpc-client.js";
+import { waitFor, waitForIdleChat } from "../src/rpc-client.js";
 import {
   addAdminConnection, adminActions, adminApiOf, agentTurn, approveContent, GRACE, HEIDI,
   isRestricted, listed, newMember, newUser, newWorkspace, OWNER, pendingActions,
@@ -81,8 +81,12 @@ it("holds a write for a person and makes it once approved, as the owner through 
   } });
   expect(await writesMade(admin, theirs.id)).toEqual([]);
 
+  // A restart ends the target owner's whole RPC session.
+  let restarted = false;
+  theirs.ws.onRpcBroken(() => { restarted = true; });
   await ws.approveAction(write!.id);
   expect(await turn.resumed()).toEqual({ write: { value: null } });
+  await waitFor("the target owner's session to end", async () => restarted || null);
   expect(await writesMade(admin, theirs.id)).toEqual([expect.objectContaining({
     method: "restartWorkspace", admin: OWNER, via: "gatekeeper", reason, agent: { workspaceId: id },
   })]);
