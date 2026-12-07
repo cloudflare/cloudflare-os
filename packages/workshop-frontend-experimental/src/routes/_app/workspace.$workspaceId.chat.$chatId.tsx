@@ -86,7 +86,10 @@ function WorkspaceChat() {
         workspaceId={workspaceId}
         request={setUp.request}
         open={setUp.open}
-        onOpenChange={(open) => setSetUp((current) => current && { ...current, open })}
+        // Only its own: one whose Add lands after the dialog was dismissed, and another request
+        // set up, leaves that one open.
+        onOpenChange={(open) => setSetUp((current) =>
+          current?.request.requestId === setUp.request.requestId ? { ...current, open } : current)}
       />
     )}
     </>
