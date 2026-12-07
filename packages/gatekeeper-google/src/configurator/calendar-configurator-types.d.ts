@@ -6,6 +6,11 @@ export type { CalendarAvailabilityMode } from "../calendar-types";
 export type CalendarConfiguratorValues = {
   calendarId?: string | null;
   availabilityMode?: CalendarAvailabilityMode | null;
+  /**
+   * A prefilled calendar the form could not keep, set only to explain why the calendar field is
+   * empty.
+   */
+  unavailableCalendarId?: string | null;
 }
 
 export interface CalendarConfiguratorRpc {

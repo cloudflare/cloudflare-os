@@ -195,7 +195,7 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "thisCalendar" });
+    expect(values).toEqual({ availabilityMode: "thisCalendar", unavailableCalendarId: "creator@example.com" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
     expect(ui.canWriteCalendar).toHaveBeenCalledExactlyOnceWith("creator@example.com");
   });
@@ -216,8 +216,153 @@ describe("Calendar configurator URLs", () => {
       ui,
     });
 
-    expect(values).toEqual({ availabilityMode: "allVisible" });
+    expect(values).toEqual({ availabilityMode: "allVisible", unavailableCalendarId: "shared@example.com" });
     expect(calendarConfigurator.isReady!({ values })).toBe(false);
+  });
+
+  // Filling in the primary calendar here would hand the agent a different calendar than it asked for.
+  it("requires a choice when an all-visible request names a calendar the recipient cannot write", async () => {
+    const ui = {
+      getPrimaryCalendarId: vi.fn(),
+      canWriteCalendar: vi.fn(async () => false),
+      listCalendars: vi.fn(),
+    } as unknown as CalendarConfiguratorRpc;
+
+    const values = await calendarConfigurator.initialValuesFromResourceUrl!({
+      resourceUrl: "https://calendar.google.com/calendar/team%40example.com/?availability=allVisible",
+      resourceUrlPattern: GOOGLE_CALENDAR_RESOURCE.urlPattern,
+      ui,
+    });
+
+    expect(values).toEqual({ availabilityMode: "allVisible", unavailableCalendarId: "team@example.com" });
+    expect(ui.getPrimaryCalendarId).not.toHaveBeenCalled();
+    expect(calendarConfigurator.isReady!({ values })).toBe(false);
+    expect(calendarConfigurator.isReady!({
+      values: { ...values, calendarId: "person@example.com" },
+    })).toBe(true);
+  });
+
+  it("asks for a replacement only until the user picks one", () => {
+    type Node = { component: unknown; props: { description?: string } };
+    const calendarDescription = (values: object) => {
+      const section = calendarConfigurator.render({
+        values, setValues: () => {}, clearFields: () => {}, ui: {} as CalendarConfiguratorRpc,
+      } as never) as unknown as { children: Node[] };
+      return section.children.find(child => child.component === "Field")!.props.description;
+    };
+    const dropped = { availabilityMode: "allVisible", unavailableCalendarId: "team@example.com" };
+
+    expect(calendarDescription(dropped)).toMatch(/couldn't be selected/);
+    expect(calendarDescription({ ...dropped, calendarId: "person@example.com" }))
+      .not.toMatch(/couldn't be selected/);
+  });
+
+  it("requires a calendar in either availability mode", () => {
+    for (const availabilityMode of ["thisCalendar", "allVisible"] as const) {
+      expect(calendarConfigurator.isReady!({ values: { availabilityMode } })).toBe(false);
+      expect(calendarConfigurator.isReady!({ values: { availabilityMode, calendarId: "primary" } })).toBe(false);
+    }
+  });
+
+  describe("choosing Anyone visible to me", () => {
+    type Values = Record<string, string | null | undefined>;
+    type Handler = (value: string | null) => void;
+    type Node = { component: unknown; props: { onChange?: Handler }; children: Node[] };
+
+    /** A form whose RadioCards and Autocomplete handlers act on `form.values`, as the runtime would. */
+    function form(initial: Values, getPrimaryCalendarId: () => Promise<string>) {
+      const ui = { getPrimaryCalendarId: vi.fn(getPrimaryCalendarId), listCalendars: vi.fn() };
+      const state = {
+        values: initial,
+        cleared: [] as string[],
+        ui,
+        handler(component: string): Handler {
+          const section = calendarConfigurator.render({
+            values: state.values,
+            setValues: (next: Values) => { state.values = { ...state.values, ...next }; },
+            clearFields: (...names: string[]) => { state.cleared.push(...names); },
+            ui: ui as unknown as CalendarConfiguratorRpc,
+          } as never) as unknown as Node;
+          const find = (node: Node): Node | undefined => node.component === component
+            ? node : node.children?.flatMap(child => typeof child === "object" ? [find(child)] : []).find(Boolean);
+          return find(section)!.props.onChange!;
+        },
+        ready: () => calendarConfigurator.isReady!({ values: state.values }),
+      };
+      return state;
+    }
+
+    /** A lookup the test answers itself. */
+    function deferred() {
+      let resolve!: (id: string) => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<string>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    }
+
+    it("fills an empty field with the primary calendar", async () => {
+      const f = form({ availabilityMode: "thisCalendar" }, async () => "person@example.com");
+
+      f.handler("RadioCards")("allVisible");
+      expect(f.ready()).toBe(false);
+      await vi.waitFor(() => expect(f.values.calendarId).toBe("person@example.com"));
+
+      expect(f.cleared).toEqual(["calendarId"]);
+      expect(f.ready()).toBe(true);
+      expect(parseResourceUrl(calendarConfigurator.resourceUrl!({
+        values: f.values, ui: f.ui as unknown as CalendarConfiguratorRpc,
+      }))).toEqual({ kind: "calendar", calendarId: "person@example.com", availabilityMode: "allVisible" });
+    });
+
+    it("keeps a calendar already chosen", () => {
+      const f = form({ availabilityMode: "thisCalendar", calendarId: "team@example.com" }, async () => "person@example.com");
+
+      f.handler("RadioCards")("allVisible");
+
+      expect(f.ui.getPrimaryCalendarId).not.toHaveBeenCalled();
+      expect(f.values).toEqual({ availabilityMode: "allVisible", calendarId: "team@example.com" });
+    });
+
+    it("keeps a pick made before the lookup answers", async () => {
+      const lookup = deferred();
+      const f = form({ availabilityMode: "thisCalendar" }, () => lookup.promise);
+
+      f.handler("RadioCards")("allVisible");
+      f.handler("Autocomplete")("team@example.com");
+      lookup.resolve("person@example.com");
+      await lookup.promise;
+      await Promise.resolve();
+
+      expect(f.values.calendarId).toBe("team@example.com");
+      expect(f.cleared).toEqual([]);
+    });
+
+    it("fills nothing once the user switches back before the lookup answers", async () => {
+      const lookup = deferred();
+      const f = form({ availabilityMode: "thisCalendar" }, () => lookup.promise);
+
+      f.handler("RadioCards")("allVisible");
+      f.handler("RadioCards")("thisCalendar");
+      lookup.resolve("person@example.com");
+      await lookup.promise;
+      await Promise.resolve();
+
+      expect(f.values).toEqual({ availabilityMode: "thisCalendar" });
+      expect(f.ready()).toBe(false);
+    });
+
+    it("leaves the field empty when the lookup fails", async () => {
+      const lookup = deferred();
+      const f = form({ availabilityMode: "thisCalendar" }, () => lookup.promise);
+
+      f.handler("RadioCards")("allVisible");
+      lookup.reject(new Error("[http=503]"));
+      await lookup.promise.catch(() => {});
+      await Promise.resolve();
+
+      expect(f.values).toEqual({ availabilityMode: "allVisible" });
+      expect(f.ready()).toBe(false);
+    });
   });
 
   it("keeps a suggested calendar when the recipient can write it", async () => {

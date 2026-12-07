@@ -2220,7 +2220,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     if (this.#availabilityMode === "thisCalendar" && people.some(id => id !== this.#calendarId)) {
       throw new Error(
           "This connection only allows availability for the bound calendar. Reconnect with " +
-          "\"All calendars visible to me\" to check other calendars' availability.");
+          "\"Anyone visible to me\" under Free/busy checks to check other calendars' availability.");
     }
 
     let availability = await this.#api.freeBusy({...opts, people});
