@@ -2877,8 +2877,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       if (disabledGatekeeperSet.has(record.vendorId)) {
         return;  // Whole gatekeeper disabled by admin.
       }
-      let credentialsValid = areCredentialsValid(record);
-      if (filter?.expiredOnly && credentialsValid) {
+      if (filter?.expiredOnly && areCredentialsValid(record)) {
         forget(record.id);
         return;
       }
@@ -2934,11 +2933,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       // Re-read the record from synchronous DO storage after the async vendor/resource lookups
       // so a recovery or deletion that occurred mid-flight isn't overwritten by stale state.
       let current = connectedAccounts.get(record.id);
-      if (current == null || (filter?.expiredOnly && areCredentialsValid(current))) {
+      let credentialsValid = current != null && areCredentialsValid(current);
+      if (current == null || (filter?.expiredOnly && credentialsValid)) {
         forget(record.id);
         return;
       }
-      credentialsValid = areCredentialsValid(current);
 
       seenIds.add(record.id);
       subscriber.add(record.id, record.description, vendorDescription,
