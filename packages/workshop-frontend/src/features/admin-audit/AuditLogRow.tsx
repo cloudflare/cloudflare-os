@@ -116,11 +116,10 @@ const WorkspaceDetail = ({ record, onFilterBy }: {
   </Detail>
 )
 
-// The workspace whose agent a write came from, through the admin connection, left out for one an
-// admin made themselves. Not a filter: the log's workspace filter is the workspace a call went
-// into.
+// The workspace whose admin connection a write came through, left out for one an admin made
+// themselves. Not a filter: the log's workspace filter is the workspace a call went into.
 const AgentDetail = ({ agent }: { agent?: AdminAgentOrigin }) => agent === undefined ? null : (
-  <Detail term="Agent’s workspace">
+  <Detail term="Source workspace">
     <span className="font-mono text-xs break-all">{agent.workspaceId}</span>
   </Detail>
 )
@@ -215,7 +214,7 @@ const GrantDetails = ({ record, decision, onFilterBy }: {
  * had one, a write record's workspace, reason and arguments, or a grant record's workspace,
  * request, reason and what its step adds: who requested it, the grant, the reason an admin gave
  * for ending it. A write record that came from an agent, through the admin connection, has an
- * Agent badge beside its kind and names the agent's workspace. A workspace access
+ * Admin connection badge beside its kind and names the agent's workspace. A workspace access
  * record's kind is followed by a badge for what the call
  * exposed, when the record says, and an access record's by its refusal. An access, a write or a
  * grant record's target user is the user the call reached: its workspace's owner, or the user
@@ -284,8 +283,8 @@ export const AuditLogRow = ({ record, shaded, decision, onFilterBy }: {
             {record.kind === 'workspace' && <ExposureBadge exposed={record.exposed} />}
             {pending && <Badge variant="info">Pending</Badge>}
             {record.kind === 'write' && record.agent && (
-              <span title={`From an agent in workspace ${record.agent.workspaceId}`}>
-                <Badge variant="outline">Agent</Badge>
+              <span title={`Through the admin connection of workspace ${record.agent.workspaceId}`}>
+                <Badge variant="outline">Admin connection</Badge>
               </span>
             )}
             {(record.kind === 'workspace' || record.kind === 'user') && record.refused && (
