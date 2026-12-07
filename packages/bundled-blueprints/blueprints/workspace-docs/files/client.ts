@@ -48,7 +48,7 @@ import {
   readFileAsDataURL,
 } from "@gadgets/bundled-blueprints/libraries/ui/client";
 import { RpcTarget } from "capnweb";
-import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, resolveAnchor, targetAt, type Anchor, type Target } from "./lib/focus.ts";
+import { describeImage, describeRange, describeTarget, describeUnits, headingInView, parseAnchor, rangeTarget, resolveAnchor, targetAt, type Anchor, type Target } from "./lib/focus.ts";
 
 // The RPC stub to this gadget's Durable Object, which main() is handed.
 let gadget: GadgetStub;
@@ -463,8 +463,9 @@ body.doc-paused .tbl-focus, body.doc-paused .image-controls { display: none !imp
 .editor img.doc-image {
   display: block; max-width: 100%; height: auto; margin: 1.1em 0;
   border-radius: 6px; outline: 1px solid var(--line); outline-offset: -1px; cursor: default;
+  transition: outline-color .16s var(--ease), outline-offset .16s var(--ease), box-shadow .2s var(--ease);
 }
-.editor img.doc-image.image-selected { outline: 2px solid var(--accent); outline-offset: 2px; }
+.editor img.doc-image.image-selected { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 16%, transparent); }
 .editor .tc-default { color: var(--text); }
 .editor .hl-default { background-color: transparent; }
 .editor [class*="hl-"] { border-radius: .2em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
@@ -679,7 +680,7 @@ html.document-export .editor img, html.document-export .editor pre, html.documen
   .editor { min-height: 0; padding: 0; font-size: calc(var(--doc-size) * .72); }
   .editor h1, .editor h2, .editor h3 { break-after: avoid-page; }
   .editor img, .editor pre, .editor blockquote { break-inside: avoid-page; }
-  .editor img.doc-image.image-selected { outline: 1px solid var(--line); outline-offset: -1px; }
+  .editor img.doc-image.image-selected { outline: 1px solid var(--line); outline-offset: -1px; box-shadow: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
@@ -3163,6 +3164,7 @@ editor.addEventListener("mousedown", (e) => {
       caretFocus = false;
       pickedItem = li as HTMLElement;
       focusReporter?.schedule();
+      queueFocusRing();
       return;
     }
   }
@@ -3215,9 +3217,14 @@ const BLOCK_CSS = `
 .bh-btn svg { display: block; }
 .bh-btn:hover, .bh-grip.open { background: var(--hover); color: var(--muted); }
 .bh-grip { width: 18px; cursor: grab; }
-.blk-box { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; border-radius: 7px; opacity: 0; transition: opacity .12s var(--ease); }
+.blk-box {
+  position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; border-radius: 7px; opacity: 0;
+  transition: opacity .12s var(--ease), transform .16s cubic-bezier(.2,.8,.2,1), width .16s cubic-bezier(.2,.8,.2,1), height .16s cubic-bezier(.2,.8,.2,1);
+}
 .blk-box.show { opacity: 1; }
+.blk-box.jump { transition: opacity .12s var(--ease); }
 .blk-box.sel { background: var(--accent-soft); }
+.blk-box.sel:not(.tbl-tint) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); }
 .blk-box.hint { background: var(--hover); }
 .blk-drop {
   position: absolute; left: 0; top: 0; z-index: 6; height: 2px; border-radius: 1px;
@@ -3359,10 +3366,20 @@ function placeBox(box: HTMLElement, units: Element[]) {
   if (!units.length) { box.classList.remove("show"); return; }
   const pr = page.getBoundingClientRect(), cb = contentBox();
   const top = unitBounds(units[0]).top, bottom = unitBounds(units[units.length - 1]).bottom;
-  box.style.transform = `translate(${Math.round(cb.left - pr.left - BOX_INSET)}px, ${Math.round(top - pr.top - 3)}px)`;
-  box.style.width = Math.round(cb.right - cb.left + 2 * BOX_INSET) + "px";
-  box.style.height = Math.round(Math.max(8, bottom - top + 6)) + "px";
-  box.classList.add("show");
+  glide(box, () => {
+    box.style.transform = `translate(${Math.round(cb.left - pr.left - BOX_INSET)}px, ${Math.round(top - pr.top - 3)}px)`;
+    box.style.width = Math.round(cb.right - cb.left + 2 * BOX_INSET) + "px";
+    box.style.height = Math.round(Math.max(8, bottom - top + 6)) + "px";
+  });
+}
+// Shows an overlay placed by `place`: gliding there from where it was shown, or -- shown afresh,
+// or a `jump` -- appearing in place (`.jump` holds back the glide for one layout).
+function glide(node: HTMLElement, place: () => void, jump = false) {
+  jump ||= !node.classList.contains("show");
+  if (jump) node.classList.add("jump");
+  place();
+  if (jump) { void node.offsetWidth; node.classList.remove("jump"); }
+  node.classList.add("show");
 }
 
 // ── Motion ───────────────────────────────────────────────────────────────
@@ -4069,6 +4086,7 @@ canvas.addEventListener("scroll", queueHover, { passive: true });
 function refreshBlockUi() {
   refreshTableUi();
   if (blockSel) paintBlockSel();
+  placeFocusRing();
   if (!hoverUnit) return;
   if (hoverUnit.isConnected && handles.classList.contains("show")) {
     showHandles(hoverUnit);
@@ -4437,7 +4455,11 @@ const TABLE_CSS = `
 .editor td > :last-child, .editor th > :last-child { margin-bottom: 0; }
 .editor.tbl-edge td, .editor.tbl-edge th { cursor: col-resize; }
 
-.tbl-focus { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; opacity: 0; border-radius: 2px; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 78%, transparent); transition: opacity .12s var(--ease), transform .1s var(--ease), width .1s var(--ease), height .1s var(--ease); }
+.tbl-focus {
+  position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; opacity: 0; border-radius: 2px;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 78%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
+  transition: opacity .12s var(--ease), transform .14s cubic-bezier(.2,.8,.2,1), width .14s cubic-bezier(.2,.8,.2,1), height .14s cubic-bezier(.2,.8,.2,1);
+}
 .tbl-focus.show { opacity: 1; }
 .tbl-focus.jump { transition: opacity .12s var(--ease); }
 .tbl-ui { position: absolute; left: 0; top: 0; z-index: 4; opacity: 0; pointer-events: none; transition: opacity .14s var(--ease); }
@@ -4978,10 +5000,11 @@ function tintTable(kind: "col" | "row") {
   const t = h.table, pr = page.getBoundingClientRect(), tr = t.getBoundingClientRect();
   const box = kind === "col" ? (() => { const cr = t.rows[h.r].cells[h.c].getBoundingClientRect(); return { l: cr.left, tp: tr.top, w: cr.width, hh: tr.height }; })()
     : (() => { const rr = t.rows[h.r].getBoundingClientRect(); return { l: tr.left, tp: rr.top, w: tr.width, hh: rr.height }; })();
-  tblTint.style.transform = `translate(${Math.round(box.l - pr.left)}px, ${Math.round(box.tp - pr.top)}px)`;
-  tblTint.style.width = Math.round(box.w) + "px";
-  tblTint.style.height = Math.round(box.hh) + "px";
-  tblTint.classList.add("show");
+  glide(tblTint, () => {
+    tblTint.style.transform = `translate(${Math.round(box.l - pr.left)}px, ${Math.round(box.tp - pr.top)}px)`;
+    tblTint.style.width = Math.round(box.w) + "px";
+    tblTint.style.height = Math.round(box.hh) + "px";
+  });
 }
 // The focus ring follows the caret from cell to cell, centred on the grid
 // lines and rounded to match the table where it meets a corner.
@@ -4994,15 +5017,13 @@ function refreshTableUi() {
     const pr = page.getBoundingClientRect(), cr = cell.getBoundingClientRect();
     const firstRow = row.rowIndex === 0, lastRow = row.rowIndex === table.rows.length - 1;
     const firstCol = cell.cellIndex === 0, lastCol = cell.cellIndex === row.cells.length - 1;
-    const jump = ringTable !== table || !tblFocus.classList.contains("show");
-    if (jump) tblFocus.classList.add("jump");
-    tblFocus.style.transform = `translate(${cr.left - 1 - pr.left}px, ${cr.top - 1 - pr.top}px)`;
-    tblFocus.style.width = cr.width + 1 + (lastCol ? 1 : 0) + "px";
-    tblFocus.style.height = cr.height + 1 + (lastRow ? 1 : 0) + "px";
-    const R = 8, q = 2;
-    tblFocus.style.borderRadius = `${firstRow && firstCol ? R : q}px ${firstRow && lastCol ? R : q}px ${lastRow && lastCol ? R : q}px ${lastRow && firstCol ? R : q}px`;
-    if (jump) { void tblFocus.offsetWidth; tblFocus.classList.remove("jump"); }
-    tblFocus.classList.add("show");
+    glide(tblFocus, () => {
+      tblFocus.style.transform = `translate(${cr.left - 1 - pr.left}px, ${cr.top - 1 - pr.top}px)`;
+      tblFocus.style.width = cr.width + 1 + (lastCol ? 1 : 0) + "px";
+      tblFocus.style.height = cr.height + 1 + (lastRow ? 1 : 0) + "px";
+      const R = 8, q = 2;
+      tblFocus.style.borderRadius = `${firstRow && firstCol ? R : q}px ${firstRow && lastCol ? R : q}px ${lastRow && lastCol ? R : q}px ${lastRow && firstCol ? R : q}px`;
+    }, ringTable !== table);
     ringTable = table;
   } else {
     tblFocus.classList.remove("show");
@@ -5323,6 +5344,7 @@ canvas.addEventListener("scroll", () => {
     if (r && (r.bottom < view.top || r.top > view.bottom)) caretFocus = false;
     const item = pickedItem?.isConnected ? pickedItem.getBoundingClientRect() : null;
     if (pickedItem && (!item || item.bottom < view.top || item.top > view.bottom)) pickedItem = null;
+    queueFocusRing();
   }
   focusReporter?.schedule(250);
 }, { passive: true });
@@ -5348,6 +5370,11 @@ for (const type of ["pointerup", "mouseup"]) window.addEventListener(type, relea
 window.addEventListener("pointercancel", released, true);
 // Not captured: an element's blur (no bubbling) is not the frame's.
 window.addEventListener("blur", released);
+// Leaving the frame -- to ask about the spot in the chat -- frames the caret's block; coming back
+// to work there clears it.
+for (const type of ["blur", "focus"]) window.addEventListener(type, queueFocusRing);
+// An image loading above the spot moves it (a load doesn't bubble).
+editor.addEventListener("load", queueFocusRing, true);
 window.addEventListener("resize", () => {
   if (selectedImage) positionImageControls();
   scheduleOutline();
@@ -5358,8 +5385,18 @@ window.addEventListener("resize", () => {
 // What the Workshop's focus chip shows, and an agent is told "this" means: a spot navigated to,
 // the picked image, the selected blocks, the caret or selection while the user works there, or
 // else the heading being read (lib/focus.ts has the anchors and the wording). Leaving the frame --
-// to type about it in the chat -- changes none of it.
+// to type about it in the chat -- changes none of it, and frames the caret's spot (see ringTarget).
 const FOCUS_CSS = `
+.focus-ring {
+  border-radius: 7px; opacity: 0;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 78%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg) 80%, transparent), 0 0 0 5px color-mix(in srgb, var(--accent) 16%, transparent);
+  transition: .16s cubic-bezier(.2,.8,.2,1); transition-property: opacity, transform, width, height;
+}
+.focus-ring.show { opacity: 1; }
+.focus-ring.jump { transition-property: opacity; }
+body.doc-paused .focus-ring { display: none; }
 .focus-flash { border-radius: 7px; background: color-mix(in srgb, var(--accent) 16%, transparent); animation: focus-flash 1.6s var(--ease) both; }
 @keyframes focus-flash { from { opacity: 0; } 15%, 55% { opacity: 1; } to { opacity: 0; } }
 `;
@@ -5390,6 +5427,7 @@ function noteCaretFocus() {
   caretFocus = true;
   navigated = pickedItem = null;
   focusReporter?.schedule();
+  queueFocusRing();
 }
 // Dictation, an IME and the browser's replacements edit without a key in the editor.
 for (const type of ["mousedown", "keydown", "beforeinput", "input", "compositionstart"]) editor.addEventListener(type, noteCaretFocus, true);
@@ -5410,22 +5448,51 @@ function navigate(anchor: Anchor, smooth: boolean, force = false): boolean {
   const heading = node === target.block && !target.end && /^H[1-3]$/.test(node.tagName);
   node.scrollIntoView({ behavior: smooth && !reducedMotion.matches ? "smooth" : "auto", block: heading ? "start" : "center" });
   flashTarget(target);
+  queueFocusRing();
   focusReporter?.report(force);
   return true;
 }
-let flash: HTMLElement | null = null;
-function flashTarget({ block, end, cell, item, image }: Target) {
-  flash?.remove();
+// Where an overlay marks `target`: around its cell, item or image, or behind its run of blocks.
+function targetRect({ block, end, cell, item, image }: Target) {
   const part = cell ?? item ?? image;
-  const rect = () => {
-    if (part) { const r = part.getBoundingClientRect(); return new DOMRect(r.left - 2, r.top - 2, r.width + 4, r.height + 4); }
-    const r = washRect(block);
-    return end ? new DOMRect(r.left, r.top, r.width, end.getBoundingClientRect().bottom + 3 - r.top) : r;
-  };
+  if (part) { const r = part.getBoundingClientRect(); return new DOMRect(r.left - 2, r.top - 2, r.width + 4, r.height + 4); }
+  const r = washRect(block);
+  return end ? new DOMRect(r.left, r.top, r.width, end.getBoundingClientRect().bottom + 3 - r.top) : r;
+}
+let flash: HTMLElement | null = null;
+function flashTarget(target: Target) {
+  flash?.remove();
+  const rect = () => targetRect(target);
   const at = rect(), n = flash = placeOnLayer(el("div", { class: "focus-flash" }), at);
   agentLayer.appendChild(n);
-  follow({ el: n, node: part ?? block, rect: at, rectFn: rect });
+  follow({ el: n, node: target.cell ?? target.item ?? target.image ?? target.block, rect: at, rectFn: rect });
   n.addEventListener("animationend", () => n.remove());
+}
+// The quiet frame the flash settles into: the spot navigated to, the to-do ticked, or -- once the
+// frame loses focus, as the user turns to the chat -- the caret's cell, item, block or run. While
+// they work in the editor it stays out of the way. A picked image or selected blocks show their own.
+const focusRing = el("div", { class: "focus-ring" });
+function ringTarget(): Target | null {
+  if (!connectedOnce || isExport) return null;
+  const target = navigated && resolveAnchor(editor, navigated);
+  if (target) return target;
+  if (selectedImage || blockSel) return null;
+  const item = pickedItem?.isConnected ? topBlockOf(pickedItem) : null;
+  if (item) return targetAt(item, pickedItem!);
+  if (!caretFocus || document.hasFocus()) return null;
+  const range = getRange() ?? lastRange;
+  return range && rangeTarget(editor, range);
+}
+function placeFocusRing() {
+  const target = ringTarget();
+  if (target) glide(focusRing, () => placeOnLayer(focusRing, targetRect(target)));
+  else focusRing.classList.remove("show");
+}
+let ringQueued = false;
+function queueFocusRing() {
+  if (ringQueued) return;
+  ringQueued = true;
+  requestAnimationFrame(() => { ringQueued = false; placeFocusRing(); });
 }
 // The host's onNavigate. The anchor comes from outside (a pasted link, an old chip), so it only
 // ever chooses what to show. Before the first snapshot it waits for it: the spot is shown before
@@ -6935,7 +7002,7 @@ function mount() {
     skeleton.remove();
     return;
   }
-  agentLayer.appendChild(agentPen);
+  agentLayer.append(focusRing, agentPen);
   page.append(selBox, hintBox, handles, dropLine, sink, tblTint, tblFocus, ...tblButtons, tblResize, agentLayer);
   document.body.appendChild(pauseWrap);
   watchConnection();

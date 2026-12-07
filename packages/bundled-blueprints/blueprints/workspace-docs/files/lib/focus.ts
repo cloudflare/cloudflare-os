@@ -280,19 +280,24 @@ export function targetAt(block: HTMLElement, node: Node): Target {
 }
 
 /**
- * A caret or selection in the editor as a focus spot: the cell, item or block it is in, or the run
+ * The spot a caret or selection in the editor is on: the cell, item or block it is in, or the run
  * of blocks it spans. A selection across cells of one table, or items of one list, is the block's.
  */
-export function describeRange(editor: Element, range: Range): FocusSpot | null {
+export function rangeTarget(editor: Element, range: Range): Target | null {
   const start = range.startContainer === editor ? editor.children[range.startOffset] ?? editor.lastElementChild : topBlock(editor, range.startContainer);
   if (!(start instanceof HTMLElement)) return null;
   const from = targetAt(start, range.startContainer);
-  if (range.collapsed) return describeTarget(from);
-  const selected = textOf(range.cloneContents());
+  if (range.collapsed) return from;
   const end = range.endContainer === editor ? editor.children[range.endOffset - 1] : topBlock(editor, range.endContainer);
-  if (end instanceof HTMLElement && end !== start) return describeTarget({ block: start, end }, selected);
+  if (end instanceof HTMLElement && end !== start) return { block: start, end };
   const to = targetAt(start, range.endContainer);
-  return describeTarget(from.cell === to.cell && from.item === to.item ? from : { block: start }, selected);
+  return from.cell === to.cell && from.item === to.item ? from : { block: start };
+}
+
+/** A caret or selection in the editor as a focus spot (see rangeTarget), with the text selected. */
+export function describeRange(editor: Element, range: Range): FocusSpot | null {
+  const target = rangeTarget(editor, range);
+  return target && describeTarget(target, range.collapsed ? undefined : textOf(range.cloneContents()));
 }
 
 /** A selected image as a focus spot (see describeTarget). */

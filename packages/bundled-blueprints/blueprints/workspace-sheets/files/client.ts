@@ -372,9 +372,9 @@ table.grid th, table.grid td { padding: 0; margin: 0; }
 /* Selection: a soft tint laid over any fill, plus a ring that glides from cell to cell. */
 .grid td.cell.sel { background-image: linear-gradient(var(--cell-sel), var(--cell-sel)); }
 .sel-range, .sel-ring { position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0; border-radius: 2px;
-  transition: opacity .12s var(--ease), transform .09s var(--ease), width .09s var(--ease), height .09s var(--ease); }
-.sel-range { z-index: 5; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent); }
-.sel-ring { z-index: 5; box-shadow: inset 0 0 0 2px var(--accent); }
+  transition: opacity .12s var(--ease), transform .13s cubic-bezier(.2,.8,.2,1), width .13s cubic-bezier(.2,.8,.2,1), height .13s cubic-bezier(.2,.8,.2,1); }
+.sel-range { z-index: 5; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent); }
+.sel-ring { z-index: 5; box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
 .sel-range.show, .sel-ring.show { opacity: 1; }
 /* Moving rows/columns: selected whole headers can be picked up; while dragging, a soft copy of
    the block follows the pointer and an accent bar marks where it lands. */
@@ -473,7 +473,7 @@ body.header-moving .move-line { display: block; }
   transition: box-shadow .16s var(--ease); }
 /* Only a just-created chart pops in; redraws (moving, editing cells, settings) stay still. */
 .chart-card.chart-new { animation: pop-in .2s var(--ease); }
-.chart-card.selected { box-shadow: 0 0 0 1.5px var(--accent), var(--shadow-pop); }
+.chart-card.selected { box-shadow: 0 0 0 1.5px var(--accent), 0 0 0 5px color-mix(in srgb, var(--accent) 16%, transparent), var(--shadow-pop); }
 .chart-card-head { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); cursor: grab; user-select: none; touch-action: none; }
 .chart-card-head:active { cursor: grabbing; }
 .chart-card-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; letter-spacing: -0.005em; }

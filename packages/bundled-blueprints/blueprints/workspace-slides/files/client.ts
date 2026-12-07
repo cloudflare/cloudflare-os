@@ -1765,22 +1765,26 @@ function renderBlockUnsafe(slide: Slide, block: Block): HTMLElement | SVGSVGElem
     wrap.style.cursor = "move";
     attachBlockInteractions(wrap, slide, block, def);
     if (selection.has(block.id)) {
-      wrap.style.outline = `2px solid ${C.orange}`;
-      wrap.style.outlineOffset = "2px";
+      ringBlock(wrap, "selected");
       wrap.style.zIndex = "5";
       // Resize handles are for a single selection.
       if (block.id === selectedBlockId && (def.resizableW || def.resizableH)) addResizeHandle(wrap, slide, block, def);
     } else {
       wrap.addEventListener("mouseenter", () => {
-        if (!selection.has(block.id) && !shellRef.root?.classList.contains("dragging"))
-          wrap.style.outline = `1px dashed ${hexA(C.orange, 0.55)}`;
+        if (!selection.has(block.id) && !shellRef.root?.classList.contains("dragging")) ringBlock(wrap, "hover");
       });
       wrap.addEventListener("mouseleave", () => {
-        if (!selection.has(block.id)) wrap.style.outline = "none";
+        if (!selection.has(block.id)) ringBlock(wrap, null);
       });
     }
   }
   return wrap;
+}
+// An edit-mode block's ring, set in place so it eases from the resting, invisible one (see
+// `.slide-frame > [data-block-id]`): crisp with a soft halo when selected, a faint dash on hover.
+function ringBlock(node: HTMLElement, ring: "selected" | "hover" | null): void {
+  node.style.outline = ring === "selected" ? `2px solid ${C.orange}` : ring ? `1px dashed ${hexA(C.orange, 0.55)}` : "";
+  node.style.boxShadow = ring === "selected" ? `0 0 0 7px ${hexA(C.orange, 0.16)}` : "";
 }
 // A full-bleed block's press targets (its drawing takes no presses): an
 // arrow's wide invisible line along it, tinted `stroke` when it should show,
@@ -2346,9 +2350,7 @@ function startMarquee(e: PointerEvent): void {
       if (q.x <= bx && q.x + q.w >= ax && q.y <= by && q.y + q.h >= ay) hits.add(it.id);
     }
     for (const it of items) {
-      if (!it.node) continue;
-      it.node.style.outline = hits.has(it.id) ? `2px solid ${C.orange}` : "none";
-      it.node.style.outlineOffset = "2px";
+      if (it.node) ringBlock(it.node, hits.has(it.id) ? "selected" : null);
     }
   };
   const onEnd = (released: boolean) => {
@@ -2672,9 +2674,10 @@ function viewPicking(): boolean {
   return !editMode && !presenting && !isSlidesExport;
 }
 // Marks the picked block on stage, in place (a redraw would drop a text
-// selection the pick came from).
+// selection the pick came from); while picking, hovering a block previews it.
 function paintPick(): void {
   for (const node of stageRef.el?.querySelectorAll(".focus-pick") ?? []) node.classList.remove("focus-pick");
+  stageRef.el?.querySelector(".slide-frame")?.classList.toggle("view-pick", viewPicking());
   if (viewPicking()) for (const id of pickedBlockIds) blockNode(id)?.classList.add("focus-pick");
 }
 function pickBlock(id: string | null): void {
@@ -3258,10 +3261,15 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 .dragging, .dragging * { user-select: none; -webkit-user-select: none; }
 
 /* ── Focus: the block picked while viewing, and where a link landed ────── */
-.slide-frame > .focus-pick:not(svg) { outline: 1.5px dashed var(--accent); outline-offset: 3px; border-radius: 4px; }
-.slide-frame > svg.focus-pick .pick-hit { stroke: color-mix(in srgb, var(--accent) 22%, transparent); }
-.slide-frame > .focus-flash:not(svg) { animation: focus-flash 1.1s var(--ease); }
-@keyframes focus-flash { from { box-shadow: 0 0 0 10px color-mix(in srgb, var(--accent) 28%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
+.slide-frame > [data-block-id]:not(svg) { outline: 1.5px dashed transparent; outline-offset: 2px; border-radius: 5px; transition: outline-color .18s var(--ease), box-shadow .22s var(--ease); }
+.slide-frame.view-pick > [data-block-id]:not(svg):not(.focus-pick):hover { outline-color: color-mix(in srgb, var(--accent) 38%, transparent); cursor: pointer; }
+.slide-frame > .focus-pick:not(svg) { outline: 1.5px dashed var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--raised) 82%, transparent), 0 0 0 5px color-mix(in srgb, var(--accent) 18%, transparent); }
+.slide-frame > svg .pick-hit { transition: stroke .18s var(--ease), filter .18s var(--ease); }
+.slide-frame.view-pick > svg:not(.focus-pick) .pick-hit:hover { stroke: color-mix(in srgb, var(--accent) 10%, transparent); }
+.slide-frame > svg.focus-pick .pick-hit { stroke: color-mix(in srgb, var(--accent) 22%, transparent); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 40%, transparent)); }
+/* Where a link landed: the pick's ring and halo ease in, rather than appearing at once. */
+.slide-frame > .focus-flash:not(svg) { animation: focus-flash .32s var(--ease); }
+@keyframes focus-flash { from { outline-color: transparent; box-shadow: 0 0 0 1px transparent, 0 0 0 5px transparent; } }
 
 /* ── Live edits (agent changes landing) ─────────────────────────────────── */
 .ag-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 6; }
@@ -6564,7 +6572,7 @@ function reveal({ slideId, blockIds }: SlideTarget): boolean {
     const box = { x, y, w: Math.max(...boxes.map((r) => r.x + r.w)) - x, h: Math.max(...boxes.map((r) => r.y + r.h)) - y };
     setZoom(panTo(zoomView, box, fitScale, vp));
   }
-  // A brief glow where the link landed (blocks only: an arrow's pick tint is enough).
+  // Where the link landed, the pick eases in (blocks only: an arrow's pick glow is enough).
   for (const id of pickedBlockIds) {
     const picked = blockNode(id);
     if (!picked || picked instanceof SVGElement) continue;

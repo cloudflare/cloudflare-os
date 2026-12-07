@@ -747,6 +747,14 @@ describe("focus", () => {
       expect(onStage("c1").style.outline).not.toContain("solid");
     });
 
+    it("gives the blocks a link selects a halo, with no viewing hover preview", async () => {
+      expect(await navigate("s2#c1,sh1")).toBe(true);
+      for (const id of ["c1", "sh1"]) expect(onStage(id).style.boxShadow).toBeTruthy();
+      expect(frame().classList).not.toContain("view-pick");
+      expect(await navigate("s2")).toBe(true);
+      expect(onStage("c1").style.boxShadow).toBe("");
+    });
+
     it("lands on the slide of a link whose blocks are gone", async () => {
       expect(await navigate("s1#gone,also-gone")).toBe(true);
       expect(focused).toEqual(s1Focus);
@@ -1134,6 +1142,15 @@ describe("focus", () => {
       await navigate("s1#t1");
       expect(document.querySelectorAll(".focus-pick")).toHaveLength(1);
       expect(document.querySelector(".slide-list .focus-pick, #printDeck .focus-pick")).toBeNull();
+    });
+
+    it("previews a pick on hover while viewing, never while presenting", async () => {
+      await navigate("s1");
+      expect(frame().classList).toContain("view-pick");
+      key("f");
+      expect(frame().classList).not.toContain("view-pick");
+      key("Escape");
+      expect(frame().classList).toContain("view-pick");
     });
 
     it("makes the pick the selection on entering edit mode, and drops it on leaving or presenting", async () => {

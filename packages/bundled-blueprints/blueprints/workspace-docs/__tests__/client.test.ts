@@ -1322,6 +1322,41 @@ describe("focus", () => {
     expect(host.reportFocus.mock.lastCall?.[0]).toEqual(spot);
   });
 
+  // Turning to the chat to ask about "this" frames it; working in the editor again clears the frame.
+  it("frames the caret's spot while the frame is away, and a spot navigated to until the user types", async () => {
+    const ring = document.querySelector<HTMLElement>(".ag-layer .focus-ring")!;
+    const framed = () => ring.classList.contains("show");
+    const away = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      select(block("fp2").firstChild!, 3);
+      window.dispatchEvent(new Event("blur"));
+      await vi.waitFor(() => expect(framed()).toBe(true));
+      window.dispatchEvent(new Event("focus"));
+      away.mockReturnValue(true);
+      await vi.waitFor(() => expect(framed()).toBe(false));
+      // The whole document selected (its bounds on the editor itself): framed as the chip names it.
+      select(editor(), 0, editor(), editor().children.length);
+      away.mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+      await vi.waitFor(() => expect(framed()).toBe(true));
+    } finally { away.mockRestore(); }
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(framed()).toBe(false));
+    expect(await navigateTo("block/fh2")).toBe(true);
+    await vi.waitFor(() => expect(framed()).toBe(true));
+    // An image above it loads, and the spot moves down: the frame follows.
+    const moved = vi.spyOn(block("fh2"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 300, 600, 30));
+    try {
+      block("fi").querySelector("img")!.dispatchEvent(new Event("load"));
+      await vi.waitFor(() => expect(ring.style.transform).toContain("297px"));
+    } finally { moved.mockRestore(); }
+    editor().dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    await vi.waitFor(() => expect(framed()).toBe(false));
+    // Back where the tests after this one expect the caret.
+    select(block("fp2").firstChild!, 3);
+    await reported({ anchor: "block/fp2", label: "Section › “Second line”", context: "Second line" });
+  });
+
   it("reports the heading being read once the caret's block is scrolled out of view", async () => {
     const rects = [
       vi.spyOn(canvas(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600)),
