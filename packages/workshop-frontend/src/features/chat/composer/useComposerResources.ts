@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { RpcStub } from "capnweb";
-import type { GatekeeperClient } from "@gadgets/workshop-shared/api";
+import type { GatekeeperClient, Overseer, WorkpieceId } from "@gadgets/workshop-shared/api";
 import type { ResourceDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { normalizeResourceUrl } from "../../../resourceMatching";
-import { rpcFailureDescription } from "../../../rpcErrors";
+import { isCuredByReplacementSession, rpcFailureDescription } from "../../../rpcErrors";
 import {
   insertComposerCapsule,
   refineComposerResourceUrl,
@@ -54,6 +54,11 @@ type UseComposerResourcesOptions = {
     accountId: number,
     url: string,
   ) => Promise<RpcStub<GatekeeperClient<any>> | null>;
+  /**
+   * The workspace's current session. A new function means a new session: a connection created
+   * just before the workspace restarted under it gets its capsule on the replacement.
+   */
+  getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>;
   getDocumentSnapshot: () => ComposerDocumentSnapshot;
   commitDocumentEdit: <T extends { document: ComposerDocument }>(
     snapshot: ComposerDocumentSnapshot,
@@ -128,8 +133,17 @@ const removeUnusedGatekeeper = async (gatekeeper: RpcStub<GatekeeperClient<any>>
   }
 };
 
+// A connection whose capsule could not be placed because the workspace restarted under it, and
+// the session it was created in.
+type PendingCapsule = {
+  gatekeeperId: WorkpieceId;
+  target: AttachTarget;
+  session: unknown;
+};
+
 export const useComposerResources = ({
   createCapsuleGatekeeper,
+  getOverseer,
   getDocumentSnapshot,
   commitDocumentEdit,
   capsuleTokenText,
@@ -146,11 +160,20 @@ export const useComposerResources = ({
   const attachTargetRef = useRef<AttachTarget | undefined>(undefined);
   const operationRef = useRef(0);
   const lastScanRef = useRef({ position: -1, text: "", documentRevision: -1 });
+  const pendingCapsuleRef = useRef<PendingCapsule | undefined>(undefined);
+  const mountedRef = useRef(false);
+  const getOverseerRef = useRef(getOverseer);
   activeUrlRef.current = activeUrl;
+  getOverseerRef.current = getOverseer;
 
-  useEffect(() => () => {
-    operationRef.current++;
-    attachTargetRef.current = undefined;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      operationRef.current++;
+      attachTargetRef.current = undefined;
+      pendingCapsuleRef.current = undefined;
+    };
   }, []);
 
   const hideUrl = () => {
@@ -210,6 +233,85 @@ export const useComposerResources = ({
     );
   }, { allowPresentationChanges: true });
 
+  // Puts a created connection's capsule where `target` says. False, reported, when the prompt
+  // changed so that it has nowhere to go.
+  const placeCapsule = (
+    target: AttachTarget,
+    capsule: Omit<ComposerCapsule, "start" | "length">,
+  ): boolean => {
+    const result = target.type === "url"
+      ? replaceUrlWithCapsule(target.source, capsule)
+      : commitDocumentEdit(target.snapshot, (document) => {
+        const position = currentPresentationPosition(target.snapshot, document, target.position);
+        return position === null ? null : insertComposerCapsule(
+          document,
+          position,
+          capsule,
+          capsuleTokenText(capsule.description, capsule.vendorId),
+        );
+      }, { allowPresentationChanges: true });
+    if (!result) {
+      onError(PROMPT_CHANGED_MESSAGE);
+      return false;
+    }
+    onSelectionRequest({ start: result.caret, end: result.caret }, result.documentRevision);
+    onConnectionCreated();
+    return true;
+  };
+
+  // Places the pending capsule once the session it was created in has been replaced. The
+  // connection is read again through the new session, since the old one's stub died with it.
+  const finishPendingCapsule = async () => {
+    const pending = pendingCapsuleRef.current;
+    if (!pending || getOverseerRef.current === pending.session) return;
+    pendingCapsuleRef.current = undefined;
+    let gatekeeper: RpcStub<GatekeeperClient<any>> | undefined;
+    try {
+      const overseer = await getOverseerRef.current();
+      gatekeeper = await overseer.getGatekeeperById(pending.gatekeeperId);
+      const [description, creationSpec] = await Promise.all([
+        gatekeeper.describe(),
+        gatekeeper.getCreationSpec(),
+      ]);
+      if (!mountedRef.current) return;
+      const vendorId = creationSpec.type === "gatekeeper" ? creationSpec.vendorId : undefined;
+      const placed = placeCapsule(
+        pending.target,
+        { gatekeeperId: pending.gatekeeperId, description, vendorId },
+      );
+      if (!placed) await removeUnusedGatekeeper(gatekeeper);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      console.error("Failed to add resource after the workspace reconnected:", error);
+      onError("Failed to add resource", rpcFailureDescription(error));
+    } finally {
+      gatekeeper?.[Symbol.dispose]();
+    }
+  };
+
+  // Keyed on `getOverseer` alone: a new function is a new session (see the option).
+  useEffect(() => {
+    void finishPendingCapsule();
+  }, [getOverseer]);
+
+  // Keeps a created connection's capsule for the replacement session, when the failure is one it
+  // cures and the connection's id is known. The connection is not removed: it will be used.
+  const deferCapsule = async (
+    error: unknown,
+    target: AttachTarget,
+    session: unknown,
+    gatekeeperId: Promise<WorkpieceId | undefined>,
+  ): Promise<boolean> => {
+    if (!isCuredByReplacementSession(error)) return false;
+    const id = await gatekeeperId;
+    if (id === undefined) return false;
+    console.debug("Adding the resource once the session is replaced:", error);
+    pendingCapsuleRef.current = { gatekeeperId: id, target, session };
+    // The session may have been replaced already, before this failure arrived.
+    void finishPendingCapsule();
+    return true;
+  };
+
   const openUrlInAttachModal = (sourceText: string, prefill: ComposerAttachModalPrefill) => {
     if (attachTargetRef.current) return;
     // A snapshot taken now, so edits made before the modal opened don't reject its capsule.
@@ -230,6 +332,7 @@ export const useComposerResources = ({
     const operation = ++operationRef.current;
     const url = normalizeResourceUrl(source.text);
     const configure = () => openUrlInAttachModal(source.text, { url, resolution });
+    const session = getOverseerRef.current;
     setIsCreatingResource(true);
     try {
       const gatekeeper = await createCapsuleGatekeeper(resolution.accountId, url);
@@ -238,28 +341,24 @@ export const useComposerResources = ({
         onError("Failed to create resource connection", undefined, configure);
         return;
       }
-      let inserted = false;
+      let kept = false;
+      const gatekeeperId = Promise.resolve(gatekeeper.getId());
       try {
-        const [gatekeeperId, description] = await Promise.all([
-          gatekeeper.getId(),
-          gatekeeper.describe(),
-        ]);
+        const [id, description] = await Promise.all([gatekeeperId, gatekeeper.describe()]);
         if (operationRef.current !== operation) return;
-        const result = replaceUrlWithCapsule(
-          source,
-          { gatekeeperId, description, vendorId: resolution.vendorId },
-        );
-        if (!result) {
-          onError(PROMPT_CHANGED_MESSAGE);
-          dismissUrl();
-          return;
-        }
-        inserted = true;
         dismissUrl();
-        onSelectionRequest({ start: result.caret, end: result.caret }, result.documentRevision);
-        onConnectionCreated();
+        kept = placeCapsule(
+          { type: "url", source },
+          { gatekeeperId: id, description, vendorId: resolution.vendorId },
+        );
+      } catch (error) {
+        if (operationRef.current !== operation) throw error;
+        kept = await deferCapsule(
+          error, { type: "url", source }, session, gatekeeperId.catch(() => undefined));
+        if (!kept) throw error;
+        dismissUrl();
       } finally {
-        if (!inserted) await removeUnusedGatekeeper(gatekeeper);
+        if (!kept) await removeUnusedGatekeeper(gatekeeper);
         gatekeeper[Symbol.dispose]();
       }
     } catch (error) {
@@ -308,43 +407,39 @@ export const useComposerResources = ({
     setAttachModal(null);
   };
 
-  const attachCreated = async (gatekeeper: RpcStub<GatekeeperClient<any>>) => {
+  /**
+   * Places the capsule for a connection the attach modal created. `knownId` is the id the modal
+   * pulled with the create; when the workspace restarts under the new connection it is what the
+   * capsule is placed with on the replacement session.
+   */
+  const attachCreated = async (
+    gatekeeper: RpcStub<GatekeeperClient<any>>,
+    knownId?: WorkpieceId,
+  ) => {
     const target = attachTargetRef.current;
-    let inserted = false;
+    const session = getOverseerRef.current;
+    let kept = false;
+    let gatekeeperId: Promise<WorkpieceId> | undefined;
     try {
       if (!target || attachTargetRef.current !== target) return;
-      const [gatekeeperId, description, creationSpec] = await Promise.all([
-        gatekeeper.getId(),
+      gatekeeperId = Promise.resolve(knownId ?? gatekeeper.getId());
+      const [id, description, creationSpec] = await Promise.all([
+        gatekeeperId,
         gatekeeper.describe(),
         gatekeeper.getCreationSpec(),
       ]);
       if (!target || attachTargetRef.current !== target) return;
       const vendorId = creationSpec.type === "gatekeeper" ? creationSpec.vendorId : undefined;
-      const capsule = { gatekeeperId, description, vendorId };
-      const result = target.type === "url"
-        ? replaceUrlWithCapsule(target.source, capsule)
-        : commitDocumentEdit(target.snapshot, (document) => {
-          const position = currentPresentationPosition(target.snapshot, document, target.position);
-          return position === null ? null : insertComposerCapsule(
-            document,
-            position,
-            capsule,
-            capsuleTokenText(description, vendorId),
-          );
-        }, { allowPresentationChanges: true });
       closeAttachModal();
-      if (!result) {
-        onError(PROMPT_CHANGED_MESSAGE);
-        return;
-      }
-      inserted = true;
-      onSelectionRequest({ start: result.caret, end: result.caret }, result.documentRevision);
-      onConnectionCreated();
+      kept = placeCapsule(target, { gatekeeperId: id, description, vendorId });
     } catch (error) {
-      if (attachTargetRef.current !== target) return;
-      throw error;
+      if (!target || attachTargetRef.current !== target) return;
+      kept = await deferCapsule(
+        error, target, session, gatekeeperId?.catch(() => undefined) ?? Promise.resolve(undefined));
+      if (!kept) throw error;
+      closeAttachModal();
     } finally {
-      if (!inserted) await removeUnusedGatekeeper(gatekeeper);
+      if (!kept) await removeUnusedGatekeeper(gatekeeper);
       gatekeeper[Symbol.dispose]();
     }
   };

@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 /* eslint-disable react/react-in-jsx-scope */
 
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { RpcStub } from "capnweb";
-import type { GatekeeperClient } from "@gadgets/workshop-shared/api";
+import {
+  createGatekeeperError,
+  GATEKEEPER_ERROR_CODES,
+  type GatekeeperClient,
+  type Overseer,
+} from "@gadgets/workshop-shared/api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerDocument, ComposerSelection } from "./composerDocument";
 import type { StoredComposerDraft } from "./draft/composerDraft";
@@ -55,6 +60,7 @@ const fakeGatekeeper = (describeResource = async () => description) => {
     stub: {
       getId: async () => 7,
       describe: describeResource,
+      getCreationSpec: async () => ({ type: "gatekeeper" as const, vendorId: "vendor" }),
       remove,
       [Symbol.dispose]: dispose,
     } as unknown as RpcStub<GatekeeperClient<any>>,
@@ -75,6 +81,19 @@ const createdGatekeeper = () => {
       remove,
       [Symbol.dispose]: dispose,
     } as unknown as RpcStub<GatekeeperClient<any>>,
+  };
+};
+
+// A session's overseer: `getGatekeeperById` hands back `gatekeeper`.
+const sessionOverseer = (gatekeeper?: RpcStub<GatekeeperClient<any>>) => {
+  const getGatekeeperById = vi.fn<(id: number) => Promise<RpcStub<GatekeeperClient<any>>>>(
+    async () => {
+      if (!gatekeeper) throw new Error("No such gatekeeper");
+      return gatekeeper;
+    });
+  return {
+    getGatekeeperById,
+    getOverseer: () => ({ getGatekeeperById }) as unknown as RpcStub<Overseer>,
   };
 };
 
@@ -105,14 +124,17 @@ describe("useComposerResources", () => {
     let controls: {
       draft: ReturnType<typeof useComposerDraft>;
       resources: ReturnType<typeof useComposerResources>;
+      replaceSession: (getOverseer: () => RpcStub<Overseer>) => void;
     };
     const Harness = () => {
+      const [getOverseer, setGetOverseer] = useState(() => sessionOverseer().getOverseer);
       const draft = useComposerDraft({
         storageKey: draftOptions.storageKey,
         logoSlot: draftOptions.logoSlot ?? "",
       });
       const resources = useComposerResources({
         createCapsuleGatekeeper,
+        getOverseer,
         getDocumentSnapshot: draft.getDocumentSnapshot,
         commitDocumentEdit: draft.commitDocumentEdit,
         capsuleTokenText: (resource) => resource.title,
@@ -120,7 +142,11 @@ describe("useComposerResources", () => {
         onSelectionRequest,
         onError,
       });
-      controls = { draft, resources };
+      controls = {
+        draft,
+        resources,
+        replaceSession: (next) => setGetOverseer(() => next),
+      };
       return null;
     };
     container = document.createElement("div");
@@ -556,5 +582,124 @@ describe("useComposerResources", () => {
 
     expect(harness.controls.resources.attachModalOpen).toBe(true);
     expect(harness.controls.resources.attachModalPrefill).toBeUndefined();
+  });
+  // Adding a connection restarts the workspace while a "build" collaborator is live, the creator's
+  // own session included, so what follows the create can fail over the dying session.
+  describe("when the workspace restarts under the new connection", () => {
+    const restartFailures: [string, () => Error][] = [
+      ["the restart refusal", () => createGatekeeperError(GATEKEEPER_ERROR_CODES.pendingRestart)],
+      ["the lost session", () => new Error("Peer closed WebSocket: 3000 RPC session was shut down by disposing the main stub")],
+    ];
+
+    it.each(restartFailures)("places the modal's capsule on the replacement session after %s", async (_name, failure) => {
+      vi.spyOn(console, "debug").mockImplementation(() => {});
+      const harness = await renderHarness(async () => null);
+      act(() => harness.controls.resources.openAttachModal(0));
+      const dying = fakeGatekeeper(async () => { throw failure(); });
+
+      await act(async () => harness.controls.resources.attachCreated(dying.stub, 7));
+
+      expect(harness.controls.resources.attachModalOpen).toBe(false);
+      expect(harness.controls.draft.document.capsules).toEqual([]);
+      expect(dying.remove).not.toHaveBeenCalled();
+      expect(dying.dispose).toHaveBeenCalledOnce();
+      expect(harness.onError).not.toHaveBeenCalled();
+
+      const replacement = createdGatekeeper();
+      const session = sessionOverseer(replacement.stub);
+      await act(async () => harness.controls.replaceSession(session.getOverseer));
+
+      expect(session.getGatekeeperById).toHaveBeenCalledWith(7);
+      expect(harness.controls.draft.document.text).toBe("Plan ");
+      expect(harness.controls.draft.document.capsules).toEqual([
+        expect.objectContaining({ start: 0, length: 4, gatekeeperId: 7, vendorId: "vendor" }),
+      ]);
+      expect(replacement.remove).not.toHaveBeenCalled();
+      expect(replacement.dispose).toHaveBeenCalledOnce();
+      expect(harness.onConnectionCreated).toHaveBeenCalledOnce();
+      expect(harness.onError).not.toHaveBeenCalled();
+    });
+
+    it("places a pasted URL's capsule on the replacement session", async () => {
+      vi.spyOn(console, "debug").mockImplementation(() => {});
+      const dying = fakeGatekeeper(async () => { throw new Error("Peer closed WebSocket"); });
+      const harness = await renderHarness(async () => dying.stub);
+      act(() => {
+        harness.controls.draft.recordEdit();
+        harness.controls.draft.replaceDocument(emptyDocument(`See ${description.url}`));
+      });
+      act(() => harness.controls.resources.scanAt(10));
+
+      await act(async () => harness.controls.resources.createCapsule(resolution));
+
+      expect(harness.onError).not.toHaveBeenCalled();
+      expect(harness.controls.resources.activeUrl).toBeNull();
+      expect(harness.controls.resources.isCreatingResource).toBe(false);
+      expect(dying.remove).not.toHaveBeenCalled();
+
+      const replacement = createdGatekeeper();
+      await act(async () =>
+        harness.controls.replaceSession(sessionOverseer(replacement.stub).getOverseer));
+
+      expect(harness.controls.draft.document.text).toBe("See Plan ");
+      expect(harness.controls.draft.document.capsules).toEqual([
+        expect.objectContaining({ start: 4, length: 4, gatekeeperId: 7 }),
+      ]);
+      expect(harness.onConnectionCreated).toHaveBeenCalledOnce();
+    });
+
+    it("finishes at once when the session was replaced before the failure arrived", async () => {
+      vi.spyOn(console, "debug").mockImplementation(() => {});
+      const harness = await renderHarness(async () => null);
+      act(() => harness.controls.resources.openAttachModal(0));
+      let fail!: () => void;
+      const dying = fakeGatekeeper(() => new Promise((_resolve, reject) => {
+        fail = () => reject(new Error("Peer closed WebSocket"));
+      }));
+      const creation = harness.controls.resources.attachCreated(dying.stub, 7);
+      const replacement = createdGatekeeper();
+      await act(async () =>
+        harness.controls.replaceSession(sessionOverseer(replacement.stub).getOverseer));
+
+      await act(async () => {
+        fail();
+        await creation;
+      });
+
+      expect(harness.controls.draft.document.capsules).toEqual([
+        expect.objectContaining({ gatekeeperId: 7 }),
+      ]);
+      expect(dying.remove).not.toHaveBeenCalled();
+    });
+
+    it("removes the connection and reports a failure the new session does not cure", async () => {
+      const harness = await renderHarness(async () => null);
+      act(() => harness.controls.resources.openAttachModal(0));
+      const refused = fakeGatekeeper(async () => { throw new Error("The vendor refused"); });
+
+      await expect(act(async () => harness.controls.resources.attachCreated(refused.stub, 7)))
+        .rejects.toThrow("The vendor refused");
+
+      expect(refused.remove).toHaveBeenCalledOnce();
+      const session = sessionOverseer(createdGatekeeper().stub);
+      await act(async () => harness.controls.replaceSession(session.getOverseer));
+      expect(session.getGatekeeperById).not.toHaveBeenCalled();
+      expect(harness.controls.draft.document.capsules).toEqual([]);
+    });
+
+    it("reports a capsule the replacement session cannot place, and keeps the connection", async () => {
+      vi.spyOn(console, "debug").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const harness = await renderHarness(async () => null);
+      act(() => harness.controls.resources.openAttachModal(0));
+      const dying = fakeGatekeeper(async () => { throw new Error("Peer closed WebSocket"); });
+      await act(async () => harness.controls.resources.attachCreated(dying.stub, 7));
+
+      await act(async () => harness.controls.replaceSession(sessionOverseer().getOverseer));
+
+      expect(harness.onError).toHaveBeenCalledWith("Failed to add resource", "No such gatekeeper");
+      expect(dying.remove).not.toHaveBeenCalled();
+      expect(harness.controls.draft.document.capsules).toEqual([]);
+    });
   });
 });
