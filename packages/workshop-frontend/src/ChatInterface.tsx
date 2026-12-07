@@ -2817,9 +2817,8 @@ function ChatInterface({
     resourceUrlPattern?: string;
     resourceTypeId?: string;
   } | null>(null);
-  // Read via this ref inside handleConnectionCreated to avoid a stale closure: that callback is
-  // passed as the `onCreated` prop to GatekeeperModal, so it would otherwise capture an outdated
-  // `connectionAccept`.
+  // The request being set up as it is now, for a denial to close its modal. Creation instead takes
+  // the request it was clicked for, which the modal may have moved on from by the time it lands.
   const connectionAcceptRef = useRef<typeof connectionAccept>(null);
   connectionAcceptRef.current = connectionAccept;
   const [processingConnections, setProcessingConnections] = useState<Set<string>>(
@@ -4829,12 +4828,19 @@ function ChatInterface({
     });
   };
 
-  // Invoked by the accept-flow GatekeeperModal once the user has connected + configured a resource.
-  // The gatekeeper is bound into no gadget; finalizing the request surfaces it to the agent as a
-  // binding in the chat's env, under the name the agent chose when it made the request (the agent
-  // wires it into a gadget itself if that gadget's code needs it).
-  const handleConnectionCreated = async (gk: RpcStub<GatekeeperClient<any>>) => {
-    const accept = connectionAcceptRef.current;
+  // Closes the accept-flow modal if it is still on this request, and not on one opened since.
+  const closeConnectionAccept = (requestId: string | undefined) =>
+    setConnectionAccept((current) => (current?.requestId === requestId ? null : current));
+
+  // Invoked by the accept-flow GatekeeperModal once the user has connected + configured a resource,
+  // with the request the modal showed when they did. The gatekeeper is bound into no gadget;
+  // finalizing the request surfaces it to the agent as a binding in the chat's env, under the name
+  // the agent chose when it made the request (the agent wires it into a gadget itself if that
+  // gadget's code needs it).
+  const handleConnectionCreated = async (
+    accept: typeof connectionAccept,
+    gk: RpcStub<GatekeeperClient<any>>,
+  ) => {
     if (!accept) {
       gk[Symbol.dispose]();
       return;
@@ -4845,7 +4851,7 @@ function ChatInterface({
       await overseer.acceptConnectionRequest(accept.requestId, {
         gatekeeperId: id,
       });
-      setConnectionAccept(null);
+      closeConnectionAccept(accept.requestId);
     } catch (err) {
       console.error("Failed to finalize connection:", err);
       toasts.add({ title: "Failed to add connection", variant: "error" });
@@ -7086,11 +7092,13 @@ function ChatInterface({
 
       {/* Accept flow for an agent connection request: pre-seeds the gatekeeper modal and, on
           creation, finalizes the request so the agent resumes. */}
+      {/* Each render's callbacks name the request shown then: a creation finishing after the
+          modal has moved on to another request still finalizes, and closes, its own. */}
       <GatekeeperModal
         open={connectionAccept !== null}
-        onClose={() => setConnectionAccept(null)}
+        onClose={() => closeConnectionAccept(connectionAccept?.requestId)}
         getOverseer={getOverseer}
-        onCreated={handleConnectionCreated}
+        onCreated={(gk) => handleConnectionCreated(connectionAccept, gk)}
         initialVendorId={connectionAccept?.vendorId}
         initialResourceUrl={connectionAccept?.resourceUrl}
         initialResourceTypeId={connectionAccept?.resourceTypeId}
