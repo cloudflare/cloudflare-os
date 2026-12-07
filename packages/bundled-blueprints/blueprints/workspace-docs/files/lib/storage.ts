@@ -125,6 +125,9 @@ export class DocumentStore {
   #staleV3 = false;
   // The senderIds whose last save is stored, the newest last, as last read or written.
   #saveOrder: string[] | null = null;
+  // How many chunks each chunked block of the cached document is stored in (an earlier CHUNK_CHARS
+  // may have cut them finer), so a save deletes those it no longer needs without reading a record.
+  readonly #blockChunks = new Map<string, number>();
 
   constructor(storage: DurableObjectStorage) {
     this.#storage = storage;
@@ -135,6 +138,7 @@ export class DocumentStore {
     return this.#doc ??= this.#read().catch((error: unknown) => {
       this.#doc = null;
       this.#saveOrder = null;
+      this.#blockChunks.clear();
       throw error;
     });
   }
@@ -205,19 +209,23 @@ export class DocumentStore {
       puts.push(...saves);
       if (this.#storedV3 ? saveOrder !== savers : saveOrder.length) puts.push([SAVE_ORDER_KEY, saveOrder]);
       if (this.#storedV3) deletes.push(...evicted);
-      // Blocks whose stored chunks from the first given on are no longer needed.
-      const rechunked: [id: string, from: number][] = [];
+      // Blocks whose stored chunks change, and how many they are in after.
+      const rechunked: [id: string, chunks: number][] = [];
       const before = new Map(this.#storedV3 ? prev?.blocks.map((b) => [b.id, b]) : undefined);
       for (const block of next.blocks) {
         const old = before.get(block.id);
         before.delete(block.id);
         if (old && old.version === block.version && old.html === block.html) continue;
         puts.push(...blockEntries(block));
-        if (old) rechunked.push([block.id, chunkCount(block.html)]);
+        const n = chunkCount(block.html), had = this.#blockChunks.get(block.id) ?? 0;
+        for (let i = n; i < had; i++) deletes.push(chunkKey(block.id, i));
+        if (n || had) rechunked.push([block.id, n]);
       }
       for (const { id } of before.values()) {
         deletes.push(blockKey(id));
-        rechunked.push([id, 0]);
+        const had = this.#blockChunks.get(id) ?? 0;
+        for (let i = 0; i < had; i++) deletes.push(chunkKey(id, i));
+        if (had) rechunked.push([id, 0]);
       }
       const stale = this.#staleV3;
       // One transaction, so a document is never left half written. Stale v3 records go first;
@@ -228,10 +236,6 @@ export class DocumentStore {
             for (const doomed of Array.from(kv.list({ prefix }), ([key]) => key)) kv.delete(doomed);
           }
         }
-        // As many chunks as the record says: an earlier CHUNK_CHARS may have cut them finer.
-        for (const [id, from] of rechunked) {
-          for (let i = from, n = kv.get<StoredBlockRecord>(blockKey(id))?.chunks ?? 0; i < n; i++) deletes.push(chunkKey(id, i));
-        }
         for (const [key, value] of puts) kv.put(key, value);
         for (const key of deletes) kv.delete(key);
       });
@@ -240,8 +244,13 @@ export class DocumentStore {
       this.#staleV3 = false;
       this.#orderChunks = orderChunks;
       this.#saveOrder = saveOrder;
+      for (const [id, n] of rechunked) {
+        if (n) this.#blockChunks.set(id, n);
+        else this.#blockChunks.delete(id);
+      }
     } catch (error) {
-      // Any failure, thrown or rejected, drops the cached copy.
+      // Any failure, thrown or rejected, drops the cached copy. The chunk counts stand: they are
+      // updated only once the transaction is in, and the next load reads them again anyway.
       this.#doc = null;
       this.#saveOrder = null;
       throw error;
@@ -259,6 +268,7 @@ export class DocumentStore {
     this.#staleV3 = !!meta && !current;
     this.#orderChunks = current ? meta.orderChunks ?? 0 : 0;
     this.#saveOrder = null;
+    this.#blockChunks.clear();
     return current ? this.#readBlocks(meta) : v2 ?? null;
   }
 
@@ -268,7 +278,9 @@ export class DocumentStore {
     const order = orderChunks ? Array.from({ length: orderChunks }, (_, n) => get<string[]>(orderKey(n))).flat() : inline ?? [];
     const blocks = order.map((id): StoredBlock => {
       const { html, chunks: n, version } = get<StoredBlockRecord>(blockKey(id));
-      return { id, version, html: n ? Array.from({ length: n }, (_, i) => get<string>(chunkKey(id, i))).join("") : html };
+      if (!n) return { id, version, html };
+      this.#blockChunks.set(id, n);
+      return { id, version, html: Array.from({ length: n }, (_, i) => get<string>(chunkKey(id, i))).join("") };
     });
     return { revision, title, blocks, lastModified };
   }

@@ -872,25 +872,68 @@ describe("storage", () => {
     expect(stored(map).blocks.map((b) => b.id)).toEqual(["p"]);
   });
 
-  // An earlier preview cut a block into 40,000-character chunks.
+  // An earlier preview cut a block into 40,000-character chunks. How many a block is in is known
+  // from loading it: a save reads no block's record.
   it("deletes every chunk a block was stored in, however finely it was cut", async () => {
     const html = long(100_000);
     const chunked = (id: string) => ({
       [`b:${id}`]: { id, version: 1, html: "", chunks: 3 },
       ...Object.fromEntries([0, 1, 2].map((i) => [`b:${id}~${i}`, html.slice(i * 40_000, (i + 1) * 40_000)])),
     });
-    const { gadget, stored: map, ready } = inMemoryGadget({
-      "doc:meta": { v: 3, revision: 1, title: "Doc", order: ["one", "two", "p"], lastModified: 1 },
+    const { gadget, stored: map, ready, reads } = inMemoryGadget({
+      "doc:meta": { v: 3, revision: 1, title: "Doc", order: ["one", "two", "three", "p"], lastModified: 1 },
       ...chunked("one"),
       ...chunked("two"),
+      ...chunked("three"),
       "b:p": { id: "p", version: 1, html: "<p>p</p>" },
     });
     await ready;
     expect((await gadget.getDocument()).blocks![0]).toEqual({ id: "one", html, version: 1 });
-    await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "one", html: long(60_000), baseVersion: 1 }], deletes: [{ id: "two", baseVersion: 1 }], order: ["one", "p"] });
+    const blockReads = () => reads.filter((key) => key.startsWith("b:"));
+    reads.length = 0;
+    const longer = long(1_500_000);
+    await gadget.applyOperation({ senderId: "c1", upserts: [
+      { id: "one", html: long(60_000), baseVersion: 1 },
+      { id: "three", html: longer, baseVersion: 1 },
+      { id: "p", html: "<p>P</p>", baseVersion: 1 },
+    ], deletes: [{ id: "two", baseVersion: 1 }], order: ["one", "three", "p"] });
+    expect(blockReads()).toEqual([]);
     expect(keysOf(map, "one")).toEqual(["b:one"]);
     expect(keysOf(map, "two")).toEqual([]);
-    expect(stored(map).blocks).toEqual([{ id: "one", html: long(60_000), version: 2 }, { id: "p", html: "<p>p</p>", version: 1 }]);
+    expect(keysOf(map, "three")).toEqual(["b:three", "b:three~0", "b:three~1"]);
+    expect(stored(map).blocks).toEqual([
+      { id: "one", html: long(60_000), version: 2 },
+      { id: "three", html: longer, version: 2 },
+      { id: "p", html: "<p>P</p>", version: 2 },
+    ]);
+    // As saves leave them: a block a save cut into chunks, the next shrinks.
+    await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "p", html: longer, baseVersion: 2 }] });
+    expect(keysOf(map, "p")).toEqual(["b:p", "b:p~0", "b:p~1"]);
+    reads.length = 0;
+    await gadget.applyOperation({ senderId: "c1", upserts: [{ id: "three", html: "<p>short</p>", baseVersion: 2 }, { id: "p", html: "<p>short</p>", baseVersion: 3 }] });
+    expect(blockReads()).toEqual([]);
+    expect(keysOf(map, "three")).toEqual(["b:three"]);
+    expect(keysOf(map, "p")).toEqual(["b:p"]);
+  }, 20_000);
+
+  // A save that fails is rolled back whole: the chunks stay as they were, and so does what the
+  // store knows of them, for a save tried again straight away.
+  it("deletes a block's chunks on a save tried again after one that failed", async () => {
+    const html = long(100_000);
+    const { gadget, stored: map, ready, failWrite } = inMemoryGadget({
+      "doc:meta": { v: 3, revision: 1, title: "Doc", order: ["one"], lastModified: 1 },
+      "b:one": { id: "one", version: 1, html: "", chunks: 3 },
+      ...Object.fromEntries([0, 1, 2].map((i) => [`b:one~${i}`, html.slice(i * 40_000, (i + 1) * 40_000)])),
+    });
+    await ready;
+    const prev = (await gadget.store.load())!;
+    const next = { ...prev, revision: 2, blocks: [{ id: "one", html: "<p>short</p>", version: 2 }] };
+    failWrite();
+    await expect(gadget.store.save(prev, next)).rejects.toThrow("storage is unavailable");
+    expect(keysOf(map, "one")).toHaveLength(4);
+    await gadget.store.save(prev, next);
+    expect(keysOf(map, "one")).toEqual(["b:one"]);
+    expect(stored(map).blocks).toEqual(next.blocks);
   });
 
   // `~` separates a chunk's number from its block's key.
