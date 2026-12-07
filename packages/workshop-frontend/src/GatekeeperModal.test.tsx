@@ -18,6 +18,8 @@ const testState = vi.hoisted(() => ({
   chatModels: null as AiChatAuthorInfo[] | null,
   /** The decision models offered, likewise. */
   decisionModels: null as AiChatAuthorInfo[] | null,
+  /** Holds every read of the models until it settles, where set. */
+  modelsRead: null as Promise<void> | null,
   authenticatedApi: null as RpcStub<AuthenticatedApi> | null,
   readinessEvents: [] as (boolean | null)[],
   ready: null as boolean | null,
@@ -153,8 +155,10 @@ function authenticatedApi({ resource = RESOURCE, otherResources = [], accountIds
     ui: { [Symbol.dispose]() {} },
   }))
   return {
-    listModels: async (kind?: ModelKind) => kind === 'decision'
-      ? testState.decisionModels ?? [DECISION_MODEL] : testState.chatModels ?? [CHAT_MODEL],
+    listModels: async (kind?: ModelKind) => {
+      await testState.modelsRead
+      return kind === 'decision' ? testState.decisionModels ?? [DECISION_MODEL] : testState.chatModels ?? [CHAT_MODEL]
+    },
     listGatekeeperVendors: async () => [{
       id: 'catalog',
       description: VENDOR,
@@ -184,6 +188,7 @@ afterEach(() => {
   testState.userId = undefined
   testState.chatModels = null
   testState.decisionModels = null
+  testState.modelsRead = null
   localStorage.clear()
   testState.readinessEvents = []
   testState.ready = null
@@ -563,6 +568,35 @@ describe('GatekeeperModal AI model request', () => {
     expect(Array.from(document.body.querySelectorAll('[role="option"]'), option => option.textContent))
       .toEqual(offered)
   })
+  // The chat's accept flow keeps the modal mounted, holding the last open's models meanwhile.
+  it('offers no model on reopening until it has read the models again', async () => {
+    testState.authenticatedApi = authenticatedApi()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    const render = (open: boolean) => act(async () => root!.render(<GatekeeperModal
+      open={open}
+      onClose={() => {}}
+      getOverseer={() => { throw new Error('not called') }}
+      onCreated={() => Promise.resolve()}
+      initialVendorId={open ? 'ai-model' : undefined}
+      initialResourceTypeId={open ? 'language' : undefined}
+    />))
+    const picker = () => document.body.querySelector('[aria-label="Select an AI model"]')
+
+    await render(true)
+    await vi.waitFor(() => expect(picker()?.textContent).toContain('Chat model'))
+    await render(false)
+    let read!: () => void
+    testState.modelsRead = new Promise(resolve => { read = resolve })
+    await render(true)
+
+    await vi.waitFor(() => expect(picker()).not.toBeNull())
+    expect(picker()?.textContent).toBe('Select an AI model')
+    await act(async () => read())
+    await vi.waitFor(() => expect(picker()?.textContent).toContain('Chat model'))
+  })
+
   it('says so where the user has no decision models', async () => {
     testState.decisionModels = []
     await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: 'decision' })

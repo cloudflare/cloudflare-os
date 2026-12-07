@@ -138,7 +138,8 @@ const SetUpAgent = ({ workspaceId, request, open, onOpenChange }: SetUpConnectio
 const SetUpModel = ({ workspaceId, request, open, onOpenChange }: SetUpConnectionProps) => {
   const { api } = useApi()
   const connection = useConnectionNotice()
-  const models = useBindableModels()
+  // Its card stays mounted when closed, and a model may have been added meanwhile.
+  const models = useBindableModels(open)
   return (
     <ChatModelDialog
       open={open}

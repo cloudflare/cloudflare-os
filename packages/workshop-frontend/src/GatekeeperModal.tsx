@@ -255,14 +255,16 @@ export default function GatekeeperModal({
   const [modelsLoaded, setModelsLoaded] = useState(false)
   // An agent's request for an AI model names the kind its gadget's code calls, whose binding the
   // other kind does not offer, so only that kind is offered; as the kernel reads it, a request
-  // naming no kind asks for a language model. Until the user picks, the first is.
+  // naming no kind asks for a language model. Until the user picks, the first is, but none until
+  // this open has read the models: the lists kept from the last open may offer one gone since.
   const requestedModelKind = initialVendorId !== AI_MODEL_CONNECTION_ID ? undefined
     : initialResourceTypeId === 'decision' ? 'decision' : 'language'
   const offeredChatModels = requestedModelKind === 'decision' ? [] : availableModels
   const offeredDecisionModels = requestedModelKind === 'language' ? [] : decisionModels
-  const modelId = [...offeredChatModels, ...offeredDecisionModels].some(model => model.id === selectedModelId)
-    ? selectedModelId
-    : (offeredChatModels[0] ?? offeredDecisionModels[0])?.id
+  const aiModelId = !modelsLoaded ? undefined
+    : [...offeredChatModels, ...offeredDecisionModels].some(model => model.id === selectedModelId)
+      ? selectedModelId
+      : (offeredChatModels[0] ?? offeredDecisionModels[0])?.id
 
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null)
   const [configuratorFrameState, setConfiguratorFrameState] = useState<ConfiguratorFrameState | null>(null)
@@ -751,14 +753,14 @@ export default function GatekeeperModal({
   }
 
   const handleCreateAiModel = async () => {
-    if (!modelId) {
+    if (!aiModelId) {
       toasts.add({ title: 'Please select an AI model', variant: 'warning' })
       return
     }
     setCreating(true)
     try {
       const overseer = await getOverseer()
-      await handOff(overseer.newAiModelGatekeeper(modelId))
+      await handOff(overseer.newAiModelGatekeeper(aiModelId))
     } catch (err) {
       console.error('Failed to create AI model gatekeeper:', err)
       toasts.add({ title: 'Failed to create AI model connection', variant: 'error' })
@@ -829,7 +831,7 @@ export default function GatekeeperModal({
 
   const canCreate = (() => {
     if (!selectedConnection) return false
-    if (selectedConnection.id === AI_MODEL_CONNECTION_ID) return Boolean(modelId)
+    if (selectedConnection.id === AI_MODEL_CONNECTION_ID) return Boolean(aiModelId)
     if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
       return Boolean(spawnerDisplayName.trim()) && !spawnerEnvError
     }
@@ -949,7 +951,7 @@ export default function GatekeeperModal({
                   <AiModelConnectionConfig
                     chatModels={offeredChatModels}
                     decisionModels={offeredDecisionModels}
-                    selectedModelId={modelId}
+                    selectedModelId={aiModelId}
                     // Only a decision model will do, and an empty picker would not say why.
                     emptyNote={modelsLoaded && requestedModelKind === 'decision' && decisionModels.length === 0
                       ? 'You have no decision models.' : undefined}

@@ -31,7 +31,11 @@ const ChatModelContent = ({ reason, models: all, only, initialModel, onBack, onA
   const [chosen, setChosen] = useState<string>()
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState<string>()
-  const modelId = chosen ?? (models?.some(({ id }) => id === initialModel) ? initialModel : models?.[0]?.id)
+  // What was chosen, while it is still offered: the models read again may have lost it, which is
+  // chosen again rather than replaced unseen.
+  const modelId = chosen !== undefined
+    ? (models?.some(({ id }) => id === chosen) ? chosen : undefined)
+    : models?.some(({ id }) => id === initialModel) ? initialModel : models?.[0]?.id
 
   const submit = async () => {
     if (!modelId || pending) return

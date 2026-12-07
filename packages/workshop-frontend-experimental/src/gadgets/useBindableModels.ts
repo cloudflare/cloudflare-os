@@ -9,15 +9,17 @@ export type BindableModel = { id: string; name: string; kind: ModelKind }
 /**
  * The models a gadget's code can be given (`listModels()`): the language models, then the decision
  * models, with the one to start on, the model the user's messages are answered by. Undefined until
- * read; none where they could not be, which the dialog says.
+ * read; none where they could not be, which the dialog says. Read again each time `open` becomes
+ * true, for a dialog that stays mounted while closed, the last read shown meanwhile.
  */
-export const useBindableModels = () => {
+export const useBindableModels = (open = true) => {
   const { api, reconnecting } = useApi()
   const [models, setModels] = useState<{ models: BindableModel[]; initial?: string }>()
 
   useEffect(() => {
-    // Over a lost connection it could only fail; the new connection's `api` reads them.
-    if (reconnecting) return
+    // Over a lost connection it could only fail; the new connection's `api` reads them. Closed,
+    // they are read once it opens.
+    if (reconnecting || !open) return
     let current = true
     Promise.all([
       api.listModels(),
@@ -42,7 +44,7 @@ export const useBindableModels = () => {
     return () => {
       current = false
     }
-  }, [api, reconnecting])
+  }, [api, reconnecting, open])
 
   return models
 }
