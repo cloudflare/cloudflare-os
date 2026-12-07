@@ -2941,8 +2941,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       credentialsValid = areCredentialsValid(current);
 
       seenIds.add(record.id);
-      subscriber.add(record.id, current.description, vendorDescription,
-          supportedResources, credentialsValid, current.vendorId).catch(unsubscribe)
+      subscriber.add(record.id, record.description, vendorDescription,
+          supportedResources, credentialsValid, record.vendorId).catch(unsubscribe)
     }
 
     let dbSubscriber = {
@@ -3180,10 +3180,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // describe() would send the user back through a reconnect that changes nothing.
     try {
       let description = await record.account.describe();
-      let current = this.storage.connectedAccounts.get(accountId);
-      if (!current) return;
-      current.description = description;
-      this.storage.connectedAccounts.put(current);
+      if (!this.storage.connectedAccounts.get(accountId)) return;
+      record.description = description;
+      this.storage.connectedAccounts.put(record);
     } catch (err) {
       logger.warn("failed to refresh the description of a restored account", {
         event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,
