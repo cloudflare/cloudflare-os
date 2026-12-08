@@ -4,6 +4,7 @@ import { displayText } from "@gadgets/configurator-ui/options";
 import { BigQueryApi, BigQueryApiError } from "./bigquery-api";
 import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery-types";
 import { GoogleCalendarApi } from "./calendar-api";
+import { GoogleTasksApi, TasksApiError, validateTaskListId } from "./tasks-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
 import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
@@ -22,6 +23,7 @@ import type {
 } from "./configurator/bigquery-configurator-types";
 import type { CalendarConfiguratorRpc } from "./configurator/calendar-configurator-types";
 import type { GmailConfiguratorRpc } from "./configurator/gmail-configurator-types";
+import type { TasksConfiguratorRpc } from "./configurator/tasks-configurator-types";
 import type {
   GoogleGroupConfiguratorAlias, GoogleGroupConfiguratorGroupCheck, GoogleGroupConfiguratorRpc,
 } from "./configurator/google-group-configurator-types";
@@ -57,6 +59,19 @@ const writeOffers = new WeakMap<object, boolean>();
 /** What a creation location picker was opened for (see GatekeeperUser.startCreationConfigurator()). */
 const creationPurposes = new WeakMap<object, CreationPurpose>();
 const calendarConfiguratorCaches = new WeakMap<object, Promise<ConfiguratorOption[]>>();
+type TasksConfiguratorCache = { credentialsId: string; options: Promise<ConfiguratorOption[]> };
+const tasksConfiguratorCaches = new WeakMap<object, TasksConfiguratorCache>();
+type TasksSnapshotGetter = (opts?: AccessTokenRequest) => Promise<{
+  token: GoogleAccessToken;
+  credentialsId: string;
+}>;
+type TasksCredentialsIdGetter = () => Promise<string | undefined>;
+const tasksSnapshotGetters = new WeakMap<object, {
+  getSnapshot: TasksSnapshotGetter;
+  getCredentialsId: TasksCredentialsIdGetter;
+}>();
+const TASKS_CONFIGURATOR_PAGE_SIZE = 1000;
+const TASKS_CONFIGURATOR_MAX_PAGES = 20;
 const groupConfiguratorCaches = new WeakMap<object, Promise<ConfiguratorOption[]>>();
 const bigQueryConfiguratorCaches = new WeakMap<object, Map<string, Promise<unknown>>>();
 const BIGQUERY_CONFIGURATOR_CACHE_MAX_ENTRIES = 200;
@@ -320,6 +335,113 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
       calendarConfiguratorCaches.set(this, options);
     }
     let resolved = await options;
+    return resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query));
+  }
+}
+
+async function tasksApiForCurrentGeneration(
+  picker: object,
+): Promise<{ api: GoogleTasksApi; credentialsId: string; assertCurrent: () => Promise<void> }> {
+  const access = tasksSnapshotGetters.get(picker)!;
+  const initial = await access.getSnapshot();
+  const credentialsId = initial.credentialsId;
+  const api = new GoogleTasksApi(async opts => {
+    if (!opts) {
+      const currentId = await access.getCredentialsId();
+      if (currentId !== credentialsId) {
+        throw new Error("Google account credentials changed; reopen the picker to continue.");
+      }
+      return initial.token.token;
+    }
+    const refreshed = await access.getSnapshot(opts);
+    if (refreshed.credentialsId !== credentialsId) {
+      throw new Error("Google account credentials changed; reopen the picker to continue.");
+    }
+    return refreshed.token.token;
+  });
+  const assertCurrent = async () => {
+    const currentId = await access.getCredentialsId();
+    if (currentId !== credentialsId) {
+      throw new Error("Google account credentials changed; reopen the picker to continue.");
+    }
+  };
+  return { api, credentialsId, assertCurrent };
+}
+
+@validateRpc()
+export class TasksConfiguratorUI extends RpcTarget implements TasksConfiguratorRpc {
+  constructor(getSnapshot: TasksSnapshotGetter, getCredentialsId: TasksCredentialsIdGetter) {
+    super();
+    tasksSnapshotGetters.set(this, { getSnapshot, getCredentialsId });
+  }
+
+  async getDefaultTaskListId(): Promise<string> {
+    const { api, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    const list = await api.getDefaultTaskList();
+    await assertCurrent();
+    return list.info.id;
+  }
+
+  async hasTaskList(listId: string): Promise<boolean> {
+    if (listId === "@default") return false;
+    let safeId: string;
+    try {
+      safeId = validateTaskListId(listId);
+    } catch {
+      return false;
+    }
+    const { api, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    try {
+      await api.getTaskList(safeId);
+      await assertCurrent();
+      return true;
+    } catch (error) {
+      if (error instanceof TasksApiError && error.isNotFound) {
+        await assertCurrent();
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  async listTaskLists(query: string): Promise<ConfiguratorOption[]> {
+    const { api, credentialsId, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    let entry = tasksConfiguratorCaches.get(this);
+    if (!entry || entry.credentialsId !== credentialsId) {
+      const options = (async () => {
+        const defaultIdPromise = api.getDefaultTaskList().then(list => list.info.id, () => undefined);
+        const lists = [];
+        const seenTokens = new Set<string>();
+        let pageToken: string | undefined;
+        for (let page = 0; page < TASKS_CONFIGURATOR_MAX_PAGES; page++) {
+          const batch = await api.listTaskLists({
+            maxResults: TASKS_CONFIGURATOR_PAGE_SIZE,
+            pageToken,
+          });
+          lists.push(...batch.items);
+          if (!batch.nextPageToken || seenTokens.has(batch.nextPageToken)) break;
+          seenTokens.add(batch.nextPageToken);
+          pageToken = batch.nextPageToken;
+        }
+        const defaultId = await defaultIdPromise;
+        await assertCurrent();
+        return lists.map(list => ({
+          value: list.info.id,
+          title: list.info.title,
+          ...(list.info.id === defaultId ? { subtitle: "Default list" } : {}),
+        }));
+      })();
+      // Don't let a transient API error or superseded credentials poison the cache.
+      options.catch(() => {
+        if (tasksConfiguratorCaches.get(this)?.options === options) {
+          tasksConfiguratorCaches.delete(this);
+        }
+      });
+      entry = { credentialsId, options };
+      tasksConfiguratorCaches.set(this, entry);
+    }
+    const resolved = await entry.options;
+    await assertCurrent();
     return resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query));
   }
 }

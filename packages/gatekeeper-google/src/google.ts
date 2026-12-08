@@ -161,6 +161,7 @@ import {
   GoogleGroupConfiguratorUI,
   DriveConfiguratorUI,
   CreationLocationConfiguratorUI,
+  TasksConfiguratorUI,
 } from "./google-configurators";
 import BIGQUERY_CONFIGURATOR_HTML from "./generated/bigquery-configurator-ui.txt";
 import CALENDAR_CONFIGURATOR_HTML from "./generated/calendar-configurator-ui.txt";
@@ -171,6 +172,7 @@ import GMAIL_CONFIGURATOR_HTML from "./generated/gmail-configurator-ui.txt";
 import GOOGLE_GROUP_CONFIGURATOR_HTML from "./generated/google-group-configurator-ui.txt";
 import DRIVE_CONFIGURATOR_HTML from "./generated/drive-configurator-ui.txt";
 import CREATION_LOCATION_CONFIGURATOR_HTML from "./generated/creation-location-configurator-ui.txt";
+import TASKS_CONFIGURATOR_HTML from "./generated/tasks-configurator-ui.txt";
 import GOOGLE_LOGO_SVG from "./google-logo.svg";
 import { obsContext } from "./observability.js";
 import { AccessTokenCache, AccessTokenRequest, ACCESS_TOKEN_EXPIRY_SAFETY_MS, type AccessTokenProvider } from "./auth-retry";
@@ -181,13 +183,18 @@ import {
   docSourceUnder, driveDocSource, getGoogleDocTypesCode, GoogleDocEditSessionImpl,
   GoogleDocReadSessionImpl, type DocFreshness, type DocSource, type GoogleDocGatekeeperImplProps,
 } from "./docs";
+import { GoogleTasksApi, TasksApiError } from "./tasks-api";
 import { inHandDocCopies, lazyDocStore, type DriveDocCopies } from "./docs-copy";
 import { ReadGate } from "./read-gate";
+import {
+  getGoogleTasksTypesCode, GoogleTasksGatekeeperImpl, parseTasksSubresource,
+  TASKS_SUBRESOURCE_NAMESPACE, type GoogleTasksGatekeeperImplProps, type TasksSubresource,
+} from "./tasks";
 import { saveFile } from "./save-file";
 import {
   BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
-  GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
+  GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE,
   RESOURCE_BY_KIND,
   SUPPORTED_RESOURCES, creatableKind, nativeFileUrl,
   DRIVE_WRITES_GRANT, grantedResourceUrlPatterns, hasDriveResourceGrant, isPrivateGrant,
@@ -211,11 +218,12 @@ import {
 import {
   DOCS_TYPES_MODULE_PREFIX, DRIVE_READ_TYPES_MODULE_PREFIX, DRIVE_TYPES_MODULE_PREFIX,
   GMAIL_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX,
-  stripTypeModulePrefix,
+  stripTypeModulePrefix, TASK_LIST_TYPES_MODULE_PREFIX,
 } from "./type-bundle";
 
 
 export { GoogleDocGatekeeperImpl } from "./docs";
+export { GoogleTasksGatekeeperImpl };
 
 let driveReadAgentTypesCode: string | undefined;
 let driveAgentTypesCode: string | undefined;
@@ -497,14 +505,14 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       url: "https://google.com",
       logo: { url: GOOGLE_LOGO_URL },
       color: "#e8f0fe",
-      tagline: "Draft replies, edit docs, sheets and slides, search Drive, manage calendars, post to Chat, and analyze data",
+      tagline: "Draft replies, edit docs, sheets and slides, search Drive, manage calendars and tasks, post to Chat, and analyze data",
       description:
           "Connect your Google account to give Cloudflare OS access to Gmail, Google Docs, Google " +
-          "Sheets, Google Slides, Google Drive, Google Calendar, Google Chat, and BigQuery. Build " +
-          "agents that triage email, draft and edit documents, spreadsheets and presentations, " +
-          "search Drive and read its Docs, Sheets, Slides, PDFs and other files, find focus time, " +
-          "schedule meetings, follow and post to Chat conversations, or run analytics queries on " +
-          "your data.",
+          "Sheets, Google Slides, Google Drive, Google Calendar, Google Tasks, Google Chat, and " +
+          "BigQuery. Build agents that triage email, draft and edit documents, spreadsheets and " +
+          "presentations, search Drive and read its Docs, Sheets, Slides, PDFs and other files, " +
+          "find focus time, schedule meetings, organize task lists, follow and post to Chat " +
+          "conversations, or run analytics queries on your data.",
       providesAuth: true,
     };
   }
@@ -565,6 +573,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       stripTypeModulePrefix(TYPES_CODE, GMAIL_TYPES_MODULE_PREFIX), getGoogleDocTypesCode(),
       getGoogleSheetsTypesCode(), getGoogleSlidesTypesCode(), CALENDAR_TYPES_CODE,
       BIGQUERY_TYPES_CODE, getDriveReadAgentTypesCode(), getDriveAgentTypesCode(), CHAT_TYPES_CODE,
+      stripTypeModulePrefix(getGoogleTasksTypesCode(), TASK_LIST_TYPES_MODULE_PREFIX),
     ].join("\n");
   }
 }
@@ -596,6 +605,7 @@ type AccountSubresource =
   | { kind: "bigQueryDataset"; dataset: BigQueryDatasetRef }
   | GmailSubresource
   | ChatSubresource
+  | TasksSubresource
   | FileSubresource;
 
 /**
@@ -616,6 +626,8 @@ function parseAccountSubresource(subresource: string): AccountSubresource {
       return parseGmailSubresource(subresource);
     case CHAT_SUBRESOURCE_NAMESPACE:
       return parseChatSubresource(subresource);
+    case TASKS_SUBRESOURCE_NAMESPACE:
+      return parseTasksSubresource(subresource);
     case DRIVE_SUBRESOURCE_NAMESPACE:
     case DOCS_SUBRESOURCE_NAMESPACE:
     case SHEETS_SUBRESOURCE_NAMESPACE:
@@ -844,6 +856,7 @@ export class UserAccount extends DurableObject<Env> {
     let calendars = new Map<string, string>();
     let datasets = new Map<string, BigQueryDatasetRef>();
     let owners = new Map<string, string>();
+    let tasksOwners = new Map<string, string>();
     let groups = new Map<string, string>();
     let conversations = new Map<string, { spaceName: string; members: boolean }>();
     let driveUnits = new Map<string, DriveUnit>();
@@ -852,6 +865,8 @@ export class UserAccount extends DurableObject<Env> {
       if (resource.kind === "bigQueryDataset") datasets.set(subresource, resource.dataset);
       else if (resource.kind === "gmailUser" || resource.kind === "chatUser") {
         owners.set(subresource, resource.subject);
+      } else if (resource.kind === "tasksUser") {
+        tasksOwners.set(subresource, resource.subject);
       } else if (resource.kind === "gmailGroup") {
         groups.set(subresource, resource.groupName);
       } else if (resource.kind === "chatSpace" || resource.kind === "chatSpaceMembers") {
@@ -926,16 +941,126 @@ export class UserAccount extends DurableObject<Env> {
       }
     }
     if (owners.size > 0) {
-      // A mailbox or a Chat account is private to its owner, so only that same Google account can
-      // read it.
+      // A mailbox, Chat account, or Google Tasks account is private to its owner, so only that
+      // same Google account can read it. Check credential generation across the profile lookup so
+      // an in-flight allow overtaken by a reconnect cannot be returned for the new account.
       let ownerIds = [...owners.keys()];
       let answers = await this.#access.cachedMany(ownerIds, ttl, async missing => {
+        let credBefore = this.#credentialsId();
         let { sub } = await getGoogleAccountProfile(getToken);
+        if (this.#credentialsId() !== credBefore) {
+          throw new Error("Google account credentials changed during observer verification.");
+        }
         return missing.map(subresource => owners.get(subresource) === sub);
       });
       ownerIds.forEach((subresource, index) => access.set(subresource, answers[index]));
     }
+    if (tasksOwners.size > 0) {
+      // Google Tasks data is private to the connected account AND requires live Tasks read access.
+      // Both UserInfo (to verify `sub`) and a lightweight `tasklists.list(maxResults=1)` probe run
+      // against the same access token and credential generation so a revoked or missing Tasks scope
+      // cannot pass on UserInfo alone. Positive answers are cached per credential generation for
+      // SUBRESOURCE_ACCESS_ALLOWED_TTL_MS (5 minutes) and denials for
+      // SUBRESOURCE_ACCESS_DENIED_TTL_MS (1 minute).
+      let tasksOwnerIds = [...tasksOwners.keys()];
+      let answers = await this.#access.cachedMany(tasksOwnerIds, ttl, async missing => {
+        let credBefore = this.#credentialsId();
+        if (!credBefore || !this.ctx.storage.kv.get<string>("refreshToken")) {
+          throw new Error(DISCONNECTED_ACCOUNT_MESSAGE);
+        }
+        let scopes = this.#recordedGrant().oauthScopes ?? [];
+        let hasTasksScope = scopes.includes("https://www.googleapis.com/auth/tasks") ||
+          scopes.includes("https://www.googleapis.com/auth/tasks.readonly");
+        if (!hasTasksScope) {
+          return missing.map(() => false);
+        }
+        let token = await getToken();
+        let probe = async () => {
+          let { sub } = await getGoogleAccountProfile(async () => token);
+          await new GoogleTasksApi(async () => token).listTaskLists({ maxResults: 1 });
+          return sub;
+        };
+        let sub: string;
+        try {
+          try {
+            sub = await probe();
+          } catch (error) {
+            if (!((error instanceof TasksApiError || error instanceof GoogleUserInfoError) && error.status === 401)) {
+              throw error;
+            }
+            if (this.#credentialsId() !== credBefore) {
+              throw new Error("Google account credentials changed during observer verification.", { cause: error });
+            }
+            token = await getToken({ forceRefresh: true, staleToken: token });
+            sub = await probe();
+          }
+        } catch (error) {
+          if (
+            error instanceof TasksApiError &&
+            error.status === 403 &&
+            isDefiniteTasksAccessDenial(error)
+          ) {
+            return missing.map(() => false);
+          }
+          throw error;
+        }
+        let credAfter = this.#credentialsId();
+        if (!credAfter || credAfter !== credBefore) {
+          throw new Error("Google account credentials changed during observer verification.");
+        }
+        let scopesAfter = this.#recordedGrant().oauthScopes ?? [];
+        let stillHasTasksScope = scopesAfter.includes("https://www.googleapis.com/auth/tasks") ||
+          scopesAfter.includes("https://www.googleapis.com/auth/tasks.readonly");
+        if (!stillHasTasksScope) {
+          return missing.map(() => false);
+        }
+        return missing.map(subresource => tasksOwners.get(subresource) === sub);
+      });
+      tasksOwnerIds.forEach((subresource, index) => access.set(subresource, answers[index]));
+    }
     return subresources.map(subresource => access.get(subresource)!);
+  }
+
+  /** Current credential generation ID, or undefined when disconnected. */
+  async getCredentialsId(): Promise<string | undefined> {
+    if (!this.ctx.storage.kv.get<string>("refreshToken")) return undefined;
+    return this.#credentialsId();
+  }
+
+  /**
+   * Atomically checks that this account is connected and holds at least one grant in
+   * `acceptedUrlPatterns`, then returns an access token paired with the credential generation
+   * (`credentialsId`) that backed it. Throws if disconnected, ungranted, or if credentials rotated
+   * while minting the token.
+   */
+  async getGrantedCredentialSnapshot(
+    acceptedUrlPatterns: string[],
+    opts?: AccessTokenRequest,
+  ): Promise<{ token: GoogleAccessToken; credentialsId: string }> {
+    let credBefore = this.#credentialsId();
+    if (!credBefore || !this.ctx.storage.kv.get<string>("refreshToken")) {
+      throw new Error(DISCONNECTED_ACCOUNT_MESSAGE);
+    }
+    let hasGrant = () => {
+      let granted = grantedResourceUrlPatterns(this.#recordedGrant());
+      return acceptedUrlPatterns.some(pattern => granted.includes(pattern));
+    };
+    if (!hasGrant()) {
+      throw new Error(
+        "This Google account has not granted access to the requested resource. Reconnect to grant it.",
+      );
+    }
+    let token = await this.getAccessToken(opts);
+    let credAfter = this.#credentialsId();
+    if (!credAfter || credAfter !== credBefore) {
+      throw new Error("Google account credentials changed while loading token.");
+    }
+    if (!hasGrant()) {
+      throw new Error(
+        "This Google account has not granted access to the requested resource. Reconnect to grant it.",
+      );
+    }
+    return { token, credentialsId: credAfter };
   }
 
   /**
@@ -1221,6 +1346,37 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         };
         return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
       }
+      case "tasksAccount":
+      case "taskList": {
+        let account = this.ctx.exports.UserAccount.get(
+          this.ctx.exports.UserAccount.idFromString(userObjectId),
+        );
+        // Enforce the exact parsed resource's recorded grant (grouped grants are independent).
+        let granted = await account.getGrantedResourceUrlPatterns();
+        if (!granted.includes(resource.urlPattern)) {
+          throw new Error(
+            `This Google account has not granted access to ${resource.title}. Reconnect to grant it.`,
+          );
+        }
+        let snap = await account.getGrantedCredentialSnapshot([resource.urlPattern]);
+        let { sub: accountSubject } = await getGoogleAccountProfile(async retry => {
+          if (!retry) return snap.token.token;
+          let next = await account.getGrantedCredentialSnapshot([resource.urlPattern], retry);
+          if (next.credentialsId !== snap.credentialsId) {
+            throw new Error("Google account credentials changed while creating binding.");
+          }
+          return next.token.token;
+        });
+        if ((await account.getCredentialsId()) !== snap.credentialsId) {
+          throw new Error("Google account credentials changed while creating binding.");
+        }
+        let props: GoogleTasksGatekeeperImplProps = {
+          userObjectId,
+          accountSubject,
+          ...(target.kind === "taskList" ? { listId: target.listId } : {}),
+        };
+        return { class: this.ctx.exports.GoogleTasksGatekeeperImpl({ props }), resource };
+      }
       case "driveAccount":
       case "driveFolder":
       case "driveFile": {
@@ -1253,13 +1409,19 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     return {
       getToken: async (opts?: AccessTokenRequest) => await account.getAccessToken(opts),
       holds: async (grant: string) => (await account.getGrantedResourceUrlPatterns()).includes(grant),
+      getTasksSnapshot: async (opts?: AccessTokenRequest) =>
+        await account.getGrantedCredentialSnapshot(
+          [GOOGLE_TASKS_RESOURCE.urlPattern, GOOGLE_TASK_LIST_RESOURCE.urlPattern],
+          opts,
+        ),
+      getCredentialsId: async () => await account.getCredentialsId(),
     };
   }
 
   async startResourceConfigurator(
       resourceUrlPattern: string): Promise<ResourceConfiguratorFrame> {
     resourceUrlPattern = resourceTypeUrlPattern(await this.getSupportedResources(), resourceUrlPattern);
-    let { getToken, holds } = this.#configuratorAccess();
+    let { getToken, holds, getTasksSnapshot, getCredentialsId } = this.#configuratorAccess();
 
     if (resourceUrlPattern === BIGQUERY_RESOURCE.urlPattern) {
       return {
@@ -1307,6 +1469,16 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       return {
         iframeHtml: CHAT_THREAD_CONFIGURATOR_HTML,
         ui: new RpcStub(new ChatThreadConfiguratorUI()),
+      };
+    }
+
+    if (
+      resourceUrlPattern === GOOGLE_TASKS_RESOURCE.urlPattern ||
+      resourceUrlPattern === GOOGLE_TASK_LIST_RESOURCE.urlPattern
+    ) {
+      return {
+        iframeHtml: TASKS_CONFIGURATOR_HTML,
+        ui: new RpcStub(new TasksConfiguratorUI(getTasksSnapshot, getCredentialsId)),
       };
     }
 
@@ -1514,6 +1686,28 @@ async function hasChatAccess(api: ChatApi, spaceName: string, members: boolean):
     }
     throw error;
   }
+}
+
+/**
+ * Whether a 403 from Google Tasks proves this account/token cannot read Tasks (missing scope or
+ * explicit denial), rather than a transient/deployment error (rate limit, quota, disabled API, or
+ * unreadable error body) that must propagate instead of poisoning the denial cache.
+ */
+function isDefiniteTasksAccessDenial(error: TasksApiError): boolean {
+  if (error.isApiDisabled) return false;
+  const indeterminate = new Set([
+    "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded",
+    "RATE_LIMIT_EXCEEDED", "USER_RATE_LIMIT_EXCEEDED", "QUOTA_EXCEEDED",
+  ]);
+  if (error.reasons.some(reason => indeterminate.has(reason))) return false;
+  if (error.reasons.some(reason =>
+    reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT" ||
+    reason === "insufficientPermissions" ||
+    reason === "forbidden"
+  )) {
+    return true;
+  }
+  return error.providerErrorRead === true && error.reasons.length === 0;
 }
 
 /**
