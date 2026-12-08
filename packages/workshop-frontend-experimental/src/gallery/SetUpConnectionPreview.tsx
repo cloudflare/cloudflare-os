@@ -42,8 +42,9 @@ const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => res
 export const SetUpConnectionPreview = () => {
   const [open, setOpen] = useState<Case>()
   const [agentOpen, setAgentOpen] = useState(false)
-  // Which model the agent asked for: one of a kind the user has, or a decision model, of which they have none.
-  const [modelAsked, setModelAsked] = useState<'language' | 'decision'>()
+  // Which model the agent asked for: one of a kind the user has, a decision model, of which they
+  // have none, or one whose kind could not be read.
+  const [modelAsked, setModelAsked] = useState<'language' | 'decision' | 'unread'>()
   const [ready, setReady] = useState(false)
   const [selected, setSelected] = useState(1)
   const [said, setSaid] = useState('Choose one to open it.')
@@ -59,6 +60,7 @@ export const SetUpConnectionPreview = () => {
       <Button onClick={() => setAgentOpen(true)}>Set up an agent</Button>
       <Button onClick={() => setModelAsked('language')}>Add a model</Button>
       <Button onClick={() => setModelAsked('decision')}>Add a decision model, with none</Button>
+      <Button onClick={() => setModelAsked('unread')}>Add a model, unreadable</Button>
       <p role="status" className="w-full text-sm text-kumo-subtle">{said}</p>
       <SetUpConnectionDialog
         open={open !== undefined}
@@ -91,7 +93,8 @@ export const SetUpConnectionPreview = () => {
           ? 'I need a decision model so the inbox gadget can tell which messages are urgent.'
           : 'I need a language model so the notes gadget can summarize each note as it is saved.'}
         models={MODELS.map((model) => ({ ...model, kind: 'language' as const }))}
-        only={modelAsked ?? 'language'}
+        only={modelAsked === 'decision' ? 'decision' : 'language'}
+        unread={modelAsked === 'unread'}
         initialModel="sonnet"
         onAdd={(modelId) => later(undefined).then(() => setSaid(`Added ${modelId}, and handed it to the agent.`))}
       />

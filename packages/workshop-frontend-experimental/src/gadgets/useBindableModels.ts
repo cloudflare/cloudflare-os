@@ -8,8 +8,9 @@ export type BindableModel = { id: string; name: string; kind: ModelKind }
 
 /**
  * The models a gadget's code can be given (`listModels()`): the language models, then the decision
- * models, with the one to start on, the model the user's messages are answered by. Undefined until
- * read; none where they could not be, which the dialog says. Read again each time `open` becomes
+ * models, with the one to start on, the model the user's messages are answered by, and the kinds
+ * that could not be read (`unread`), which are not the same as none. Undefined until read. Read
+ * again each time `open` becomes
  * true, for a dialog that stays mounted while closed, and undefined again until then: the last
  * opening's may offer a model gone since.
  */
@@ -22,34 +23,35 @@ export const useBindableModels = (open = true) => {
     setWasOpen(open)
     if (open) setOpening(opening + 1)
   }
-  const [models, setModels] = useState<{ models: BindableModel[]; initial?: string; opening: number }>()
+  const [models, setModels] = useState<{
+    models: BindableModel[]
+    initial?: string
+    unread: ModelKind[]
+    opening: number
+  }>()
 
   useEffect(() => {
     // Over a lost connection it could only fail; the new connection's `api` reads them. Closed,
     // they are read once it opens.
     if (reconnecting || !open) return
     let current = true
-    Promise.all([
-      api.listModels(),
-      // Most deployments have none, and a gadget is given a language model as well without them.
-      api.listModels('decision').catch(() => []),
+    // Each kind apart, so that one that could not be read leaves the other offered.
+    void Promise.all([
+      api.listModels().then((list) => ({ list }), () => undefined),
+      api.listModels('decision').then((list) => ({ list }), () => undefined),
       api.getPreferredModel().catch(() => null),
-    ]).then(
-      ([language, decision, preferred]) => {
-        if (!current) return
-        setModels({
-          models: [
-            ...language.map(({ id, name }) => ({ id, name, kind: 'language' as const })),
-            ...decision.map(({ id, name }) => ({ id, name, kind: 'decision' as const })),
-          ],
-          initial: defaultModelOf(language, preferred)?.id,
-          opening,
-        })
-      },
-      () => {
-        if (current) setModels({ models: [], opening })
-      },
-    )
+    ]).then(([language, decision, preferred]) => {
+      if (!current) return
+      setModels({
+        models: [
+          ...(language?.list ?? []).map(({ id, name }) => ({ id, name, kind: 'language' as const })),
+          ...(decision?.list ?? []).map(({ id, name }) => ({ id, name, kind: 'decision' as const })),
+        ],
+        initial: language && defaultModelOf(language.list, preferred)?.id,
+        unread: [...(language ? [] : ['language' as const]), ...(decision ? [] : ['decision' as const])],
+        opening,
+      })
+    })
     return () => {
       current = false
     }

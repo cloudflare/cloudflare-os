@@ -12,6 +12,8 @@ export type ChatModelDialogProps = {
   models?: readonly ModelChoice[]
   /** The one kind it may be, as the agent asked for: only those models are offered. */
   only?: ModelChoice['kind']
+  /** The models it may be could not be read, which it says, rather than that there are none. */
+  unread?: boolean
   /** The model it starts on, the user's default. */
   initialModel?: string
   /** Goes back to choosing what to connect. */
@@ -26,7 +28,7 @@ export type ChatModelDialogProps = {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const ChatModelContent = ({ reason, models: all, only, initialModel, onBack, onAdd, onDone }: Omit<ChatModelDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
+const ChatModelContent = ({ reason, models: all, only, unread = false, initialModel, onBack, onAdd, onDone }: Omit<ChatModelDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
   const models = only ? all?.filter(({ kind }) => kind === only) : all
   const [chosen, setChosen] = useState<string>()
   const [pending, setPending] = useState(false)
@@ -68,19 +70,22 @@ const ChatModelContent = ({ reason, models: all, only, initialModel, onBack, onA
           <span className="text-base/5 text-kumo-default">Model</span>
           {models === undefined
             ? <span role="status" className="appears-late text-sm text-kumo-subtle">Reading your models…</span>
+            // Opening it again reads them again.
+            : unread
+            ? <span role="status" className="text-sm text-kumo-subtle">Couldn’t read your models. Close this and open it again to retry.</span>
+            // Settings here add only language models, so they are no help with a decision model.
             : models.length === 0
-              // Settings here add only language models, so they are no help with a decision model.
-              ? <span className="text-sm text-kumo-subtle">{only === 'decision' ? 'You have no decision models.' : 'No models yet. Add one in your settings.'}</span>
-              : (
-                  <Select
-                    aria-label="Model"
-                    value={modelId ?? ''}
-                    onValueChange={setChosen}
-                    // A decision model says so: its name alone could be either.
-                    options={models.map(({ id, name, kind }) => ({ id, label: kind === 'decision' ? `${name} · decides` : name }))}
-                    searchable={models.length > 8}
-                  />
-                )}
+            ? <span className="text-sm text-kumo-subtle">{only === 'decision' ? 'You have no decision models.' : 'No models yet. Add one in your settings.'}</span>
+            : (
+                <Select
+                  aria-label="Model"
+                  value={modelId ?? ''}
+                  onValueChange={setChosen}
+                  // A decision model says so: its name alone could be either.
+                  options={models.map(({ id, name, kind }) => ({ id, label: kind === 'decision' ? `${name} · decides` : name }))}
+                  searchable={models.length > 8}
+                />
+              )}
         </div>
         {/* The agent that asked knows already. */}
         {!reason && <p className="text-sm/5 text-kumo-subtle">Say in your message what the gadget should do with it, such as “summarize each note with this”.</p>}

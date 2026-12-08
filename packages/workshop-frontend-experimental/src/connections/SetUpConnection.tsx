@@ -140,13 +140,15 @@ const SetUpModel = ({ workspaceId, request, open, onOpenChange }: SetUpConnectio
   const connection = useConnectionNotice()
   // Its card stays mounted when closed, and a model may have been added meanwhile.
   const models = useBindableModels(open)
+  const kind = request.modelKind ?? 'language'
   return (
     <ChatModelDialog
       open={open}
       onOpenChange={onOpenChange}
       reason={request.reason}
       models={models?.models}
-      only={request.modelKind ?? 'language'}
+      only={kind}
+      unread={models?.unread.includes(kind)}
       initialModel={models?.initial}
       onAdd={async (modelId) => {
         if (connection?.blocked()) return false
