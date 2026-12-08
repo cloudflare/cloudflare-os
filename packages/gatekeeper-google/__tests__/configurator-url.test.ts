@@ -34,13 +34,15 @@ import chatSpaceConfigurator from "../src/configurator/chat-space-configurator-u
 import chatThreadConfigurator from "../src/configurator/chat-thread-configurator-ui";
 import tasksConfigurator from "../src/configurator/tasks-configurator-ui";
 import type { TasksConfiguratorRpc } from "../src/configurator/tasks-configurator-types";
+import chatAppSpaceConfigurator from "../src/configurator/chat-app-space-configurator-ui";
 import {
   BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE,
-  GOOGLE_CHAT_THREAD_RESOURCE,
+  GOOGLE_CHAT_APP_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
   GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE,
   groupResourceUrl, parseResourceUrl,
 } from "../src/resources";
+import { nodes } from "./configurator-tree";
 
 // The configurators never call `ui` from these two methods; it is present only to satisfy the
 // context type, and touching it is a bug.
@@ -397,6 +399,82 @@ describe("Google Chat thread configurator URLs", () => {
   it("explains who can open a thread connection", () => {
     expect(renderedCopy(chatThreadConfigurator))
       .toContain("only if their own Google account can open its conversation");
+  });
+});
+
+const botValues = (resourceUrl: string) => chatAppSpaceConfigurator.initialValuesFromResourceUrl!({
+  resourceUrl, resourceUrlPattern: GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern, ui: noUi,
+});
+const botReady = (values: Record<string, unknown>) =>
+  chatAppSpaceConfigurator.isReady!({ values, ui: noUi } as never);
+
+describe("Google Chat bot configurator URLs", () => {
+  it("mints a URL the server parses back, with the name as typed less its edges", () => {
+    const url = configurableUrl(chatAppSpaceConfigurator, { spaceId: "AAAA1234", displayName: " Deploy Status " });
+    expect(url).toBe("https://chat.google.com/app/room/AAAA1234/Deploy%20Status");
+    expect(parseResourceUrl(url)).toEqual({ kind: "chatAppSpace", spaceId: "AAAA1234", displayName: "Deploy Status" });
+  });
+
+  it("round-trips its own URL back to the same values", () => {
+    const values = { spaceId: "AAAA1234", displayName: "Ping-Bot 2" };
+    expect(botValues(configurableUrl(chatAppSpaceConfigurator, values))).toEqual(values);
+    expect(botValues("https://chat.google.com/app/dm/AAAA1234/Ping%20Bot")).toEqual({ spaceId: "AAAA1234", displayName: "Ping Bot" });
+  });
+
+  it.for([
+    "https://chat.google.com/room/AAAA1234",
+    "https://chat.google.com/app/room/AAAA1234",
+    "https://chat.google.com/app/room/AAAA1234/%E0%A4",
+  ])("prefills nothing from %s", url => {
+    expect(botValues(url)).toEqual({});
+  });
+
+  // Ready exactly when the server would accept the URL it mints, so a name it refuses is caught
+  // in the form rather than after the user has added the connection.
+  it.for([
+    "Deploy Status", "Ping-Bot 2", "x".repeat(40), "Name ", "help", "Ask", "APPROVE", "Help-", "a*b", "",
+    "  ", "-lead", "x".repeat(41), "Ünicode",
+  ])("is ready for the name %j exactly when the server accepts it", displayName => {
+    const values = { spaceId: "AAAA1234", displayName };
+    let accepted = true;
+    try {
+      parseResourceUrl(configurableUrl(chatAppSpaceConfigurator, values));
+    } catch {
+      accepted = false;
+    }
+    expect(botReady(values)).toBe(accepted);
+  });
+
+  it("is not ready without a conversation", () => {
+    expect(botReady({ displayName: "Ping Bot" })).toBe(false);
+  });
+
+  it("warns that anyone in the conversation can prompt the gadget and see its replies", () => {
+    expect(renderedCopy(chatAppSpaceConfigurator)).toContain(
+      "Anyone in this conversation can @mention Cloudflare OS to prompt this gadget, and everyone there sees its replies.");
+  });
+
+  // The app answers only in conversations it was added to, and in the person's own DM with it.
+  it.for([
+    ["", true],
+    ["  direct  ", true],
+    ["Cloudflare", true],
+    ["bob@example.com", false],
+    ["Project", false],
+  ] as const)("offers the person's DM with the app for the search %j: %s", async ([query, offered]) => {
+    const asked: string[] = [];
+    const dm = { value: "DM1", title: "Direct message with Cloudflare OS" };
+    const space = { value: "SPACE1", title: "Project" };
+    const ui = {
+      async findAppDm() { asked.push("findAppDm"); return [dm]; },
+      async listChatSpaces(search: string) { asked.push(`listChatSpaces ${search}`); return [space]; },
+    };
+    const tree = chatAppSpaceConfigurator.render!({ values: {}, setValues() {}, ui } as never);
+    const picker = nodes(tree).find(node => node.component === "Autocomplete")!;
+
+    expect(picker.props.placeholder).toBe("Search by name, or paste a Chat URL or spaces/ID...");
+    await expect(picker.props.loadOptions(query)).resolves.toEqual(offered ? [dm, space] : [space]);
+    expect(asked).toEqual([...(offered ? ["findAppDm"] : []), `listChatSpaces ${query}`]);
   });
 });
 

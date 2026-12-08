@@ -158,6 +158,7 @@ import {
   BigQueryConfiguratorUI,
   CalendarConfiguratorUI,
   ChatAccountConfiguratorUI,
+  ChatAppSpaceConfiguratorUI,
   ChatSpaceConfiguratorUI,
   ChatThreadConfiguratorUI,
   GmailConfiguratorUI,
@@ -170,6 +171,7 @@ import BIGQUERY_CONFIGURATOR_HTML from "./generated/bigquery-configurator-ui.txt
 import CALENDAR_CONFIGURATOR_HTML from "./generated/calendar-configurator-ui.txt";
 import CHAT_ACCOUNT_CONFIGURATOR_HTML from "./generated/chat-account-configurator-ui.txt";
 import CHAT_SPACE_CONFIGURATOR_HTML from "./generated/chat-space-configurator-ui.txt";
+import CHAT_APP_SPACE_CONFIGURATOR_HTML from "./generated/chat-app-space-configurator-ui.txt";
 import CHAT_THREAD_CONFIGURATOR_HTML from "./generated/chat-thread-configurator-ui.txt";
 import GMAIL_CONFIGURATOR_HTML from "./generated/gmail-configurator-ui.txt";
 import GOOGLE_GROUP_CONFIGURATOR_HTML from "./generated/google-group-configurator-ui.txt";
@@ -197,10 +199,10 @@ import {
 import { saveFile } from "./save-file";
 import {
   BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
-  GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
+  GOOGLE_CHAT_APP_SPACE_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE,
   RESOURCE_BY_KIND,
-  SUPPORTED_RESOURCES, creatableKind, nativeFileUrl,
+  supportedResources, creatableKind, nativeFileUrl,
   DRIVE_WRITES_GRANT, grantedResourceUrlPatterns, hasDriveResourceGrant, isPrivateGrant,
   parseResourceUrl, recordedResourceUrlPatterns, type DriveAccessLevel, type RecordedResourceGrant,
 } from "./resources";
@@ -274,7 +276,7 @@ export { GmailHookController, GmailHookDriver } from "./gmail-hooks";
 export { GoogleSheetsGatekeeperImpl } from "./sheets";
 export { GoogleSlidesGatekeeperImpl } from "./slides";
 import { handlePubSubPush, type PushHooksEnv } from "./pubsub-push";
-import { handleChatAppEvent, type ChatAppEnv } from "./chat-app";
+import { chatAppConfigured, chatAppTokens, handleChatAppEvent, type ChatAppEnv } from "./chat-app";
 
 // Vendor id = GATEKEEPER_<NAME> binding suffix (lowercased).
 const VENDOR_ID = "google";
@@ -536,7 +538,8 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
     let authOnly = options?.scopes === "auth";
     let requestedResources = authOnly
         ? []
-        : requestedResourceUrlPatterns(options, SUPPORTED_RESOURCES) ?? SUPPORTED_RESOURCES.map(resource => resource.urlPattern);
+        : requestedResourceUrlPatterns(options, supportedResources(chatAppConfigured(this.env))) ??
+          supportedResources(chatAppConfigured(this.env)).map(resource => resource.urlPattern);
     let mode: OAuthFlowMode = authOnly ? "auth" : "connect";
     await this.ctx.exports.UserAccount.get(userObjectId)
         .setCallback(callback, initiationNonce, requestedResources, mode);
@@ -553,7 +556,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return SUPPORTED_RESOURCES;
+    return supportedResources(chatAppConfigured(this.env));
   }
 
   async createResource(resourceUrlPattern: string, title: string): Promise<{
@@ -1401,7 +1404,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     // A private grant is the gatekeeper's own business, never a resource the Workshop can bind.
     description.grantedResourceUrlPatterns =
       (await grantedResourcesPromise).filter(pattern => !isPrivateGrant(pattern));
-    description.grantedResourceTypeIds = getGrantedResourceTypeIds(description, SUPPORTED_RESOURCES);
+    description.grantedResourceTypeIds =
+      getGrantedResourceTypeIds(description, supportedResources(chatAppConfigured(this.env)));
     return description;
   }
 
@@ -1421,7 +1425,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return SUPPORTED_RESOURCES;
+    return supportedResources(chatAppConfigured(this.env));
   }
 
   async getGatekeeperClassFor(url: string): Promise<{
@@ -1494,6 +1498,15 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
           userObjectId,
           ...(target.kind !== "chatAccount" ? { spaceId: target.spaceId } : {}),
           ...(target.kind === "chatThread" ? { threadId: target.threadId } : {}),
+        };
+        return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
+      }
+      case "chatAppSpace": {
+        if (!chatAppConfigured(this.env)) {
+          throw new Error("The Cloudflare OS Chat app is not configured on this deployment.");
+        }
+        let props: GoogleChatGatekeeperImplProps = {
+          userObjectId, spaceId: target.spaceId, app: { displayName: target.displayName },
         };
         return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
       }
@@ -1616,6 +1629,13 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       };
     }
 
+    if (resourceUrlPattern === GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern) {
+      return {
+        iframeHtml: CHAT_APP_SPACE_CONFIGURATOR_HTML,
+        ui: new RpcStub(new ChatAppSpaceConfiguratorUI(getToken, chatAppTokens(this.env))),
+      };
+    }
+
     if (resourceUrlPattern === GOOGLE_CHAT_THREAD_RESOURCE.urlPattern) {
       return {
         iframeHtml: CHAT_THREAD_CONFIGURATOR_HTML,
@@ -1635,7 +1655,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 
     // One picker for the whole account and every type grouped with it: a folder, a file, or a Docs,
     // Sheets or Slides file.
-    let groupedWith = SUPPORTED_RESOURCES
+    let groupedWith = supportedResources(chatAppConfigured(this.env))
       .find(resource => resource.urlPattern === resourceUrlPattern)?.groupedWith;
     if (resourceUrlPattern === GOOGLE_DRIVE_RESOURCE.urlPattern ||
         groupedWith === GOOGLE_DRIVE_RESOURCE.id) {
@@ -1698,7 +1718,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   }
 
   async ensureResources(resourceUrlPatterns: string[]): Promise<{url?: string}> {
-    resourceUrlPatterns = resourceUrlPatterns.map(value => isPrivateGrant(value) ? value : resourceTypeUrlPattern(SUPPORTED_RESOURCES, value));
+    resourceUrlPatterns = resourceUrlPatterns.map(value => isPrivateGrant(value) ? value :
+      resourceTypeUrlPattern(supportedResources(chatAppConfigured(this.env)), value));
     let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
     let obj = this.ctx.exports.UserAccount.get(id);
     let granted = new Set(await obj.getGrantedResourceUrlPatterns());
