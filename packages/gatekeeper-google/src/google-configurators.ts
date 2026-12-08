@@ -3,7 +3,7 @@ import { validateRpc } from "capnweb-validate";
 import { displayText } from "@gadgets/configurator-ui/options";
 import { BigQueryApi, BigQueryApiError } from "./bigquery-api";
 import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery-types";
-import { GoogleCalendarApi } from "./calendar-api";
+import { GoogleCalendarApi, hasCalendarReadRole } from "./calendar-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
 import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
@@ -298,8 +298,8 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
     return calendarId;
   }
 
-  async canWriteCalendar(calendarId: string): Promise<boolean> {
-    return (await calendarApi(this)).canWriteCalendar(calendarId);
+  async canReadCalendar(calendarId: string): Promise<boolean> {
+    return (await calendarApi(this)).hasCalendarRole(calendarId, hasCalendarReadRole);
   }
 
   async listCalendars(query: string): Promise<ConfiguratorOption[]> {

@@ -1,10 +1,10 @@
 import { Autocomplete, Field, h, RadioCards, Section, type ConfiguratorUISpec } from "@gadgets/configurator-ui";
 import type { CalendarConfiguratorRpc, CalendarConfiguratorValues } from "./calendar-configurator-types";
 
-/** The suggested calendar if the account can write it, with `primary` resolved to a stable ID. */
-async function writableCalendarId(suggested: string, ui: CalendarConfiguratorRpc) {
+/** The suggested calendar if the account can read it, with `primary` resolved to a stable ID. */
+async function readableCalendarId(suggested: string, ui: CalendarConfiguratorRpc) {
   if (suggested === "primary") return ui.getPrimaryCalendarId();
-  return suggested && await ui.canWriteCalendar(suggested) ? suggested : undefined;
+  return suggested && await ui.canReadCalendar(suggested) ? suggested : undefined;
 }
 
 export default {
@@ -20,7 +20,7 @@ export default {
     const availabilityMode = parsed.searchParams.get("availability") === "allVisible"
       ? "allVisible" : "thisCalendar";
     // A failed lookup leaves the calendar for the user to choose, without dropping the mode.
-    const calendarId = await writableCalendarId(
+    const calendarId = await readableCalendarId(
       decodeURIComponent(parsed.pathname.split("/")[2] ?? ""), ui,
     ).catch(() => undefined);
     return { ...(calendarId ? { calendarId } : {}), availabilityMode };
@@ -35,7 +35,7 @@ export default {
   render({ values, setValues, ui }) {
     const availabilityMode = values.availabilityMode === "allVisible" ? "allVisible" : "thisCalendar";
     return <Section>
-      <Field label="Calendar" description="Choose the calendar this connection can read and manage.">
+      <Field label="Calendar" description="Choose the calendar this connection can read, and manage where you can edit it.">
         <Autocomplete
           name="calendarId"
           value={values.calendarId}

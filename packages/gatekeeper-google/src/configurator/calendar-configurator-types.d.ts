@@ -9,11 +9,11 @@ export type CalendarConfiguratorValues = {
 }
 
 export interface CalendarConfiguratorRpc {
-  /** List writable calendars matching the search query. */
+  /** List readable calendars matching the search query. */
   listCalendars(query: string): Promise<ConfiguratorOption[]>;
 
-  /** Return whether the connected account can write the exact calendar. */
-  canWriteCalendar(calendarId: string): Promise<boolean>;
+  /** Return whether the connected account can read the exact calendar. */
+  canReadCalendar(calendarId: string): Promise<boolean>;
 
   /** Resolve the connected account's primary calendar to its stable calendar ID. */
   getPrimaryCalendarId(): Promise<string>;

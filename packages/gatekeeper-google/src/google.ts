@@ -132,7 +132,8 @@ import {
 } from "./bigquery-types";
 import {
   calendarEventOverlaps, calendarEventSortKey, eventPatchToGoogle, GoogleCalendarApi,
-  GoogleCalendarApiError, hasCalendarPrivateAccessRole, MAX_FREE_BUSY_CALENDARS, validateCalendarTimeWindow,
+  GoogleCalendarApiError, hasCalendarPrivateAccessRole, hasCalendarWriteRole, MAX_FREE_BUSY_CALENDARS,
+  validateCalendarTimeWindow,
   type LiveCalendarEvent,
 } from "./calendar-api";
 import {
@@ -881,7 +882,7 @@ export class UserAccount extends DurableObject<Env> {
     freeBusyIds.forEach((subresource, index) => access.set(subresource, freeBusyAnswers[index]));
     for (let [subresource, calendarId] of calendars) {
       access.set(subresource, await this.#access.cached(subresource, ttl,
-          () => hasCalendarDetailAccess(api, calendarId)));
+          () => api.hasCalendarRole(calendarId, hasCalendarPrivateAccessRole)));
     }
     if (datasets.size > 0) {
       let bigQuery = new BigQueryApi(getToken);
@@ -1462,19 +1463,6 @@ function httpStatusFromError(error: unknown): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
-// Whether the account behind `api` holds a role on the calendar that sees private event details,
-// not merely write access (see hasCalendarPrivateAccessRole): false when the calendar isn't on the
-// account's list (404), and a throw for any other failure. A refused request (expired
-// credentials, a missing scope, a rate limit) says nothing about the account's access.
-async function hasCalendarDetailAccess(api: GoogleCalendarApi, calendarId: string): Promise<boolean> {
-  try {
-    return hasCalendarPrivateAccessRole(await api.getCalendar(calendarId));
-  } catch (error) {
-    if (httpStatusFromError(error) === 404) return false;
-    throw error;
-  }
-}
-
 /**
  * Whether `api`'s account can open a BigQuery dataset: false when BigQuery denies it (403
  * `accessDenied`, which also hides whether it exists) or doesn't hold it (404), and a throw for any
@@ -1620,10 +1608,11 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
 
   /**
    * Observers need the roles that see private event details, not merely write access; see
-   * `hasCalendarDetailAccess` and the observer notes on GoogleCalendarGatekeeperImpl.
+   * `hasCalendarPrivateAccessRole` and the observer notes on GoogleCalendarGatekeeperImpl.
    */
   async hasCalendarWriterAccess(calendarId: string): Promise<boolean> {
-    return hasCalendarDetailAccess(new GoogleCalendarApi(opts => this.#getToken(opts)), calendarId);
+    return new GoogleCalendarApi(opts => this.#getToken(opts))
+      .hasCalendarRole(calendarId, hasCalendarPrivateAccessRole);
   }
 
   async hasCalendarFreeBusyAccess(calendarId: string): Promise<boolean> {
@@ -1956,10 +1945,11 @@ export class GoogleCalendarGatekeeperImpl
     let availability = this.ctx.props.availabilityMode === "allVisible"
         ? " Availability lookup covers all calendars visible to the account."
         : " Availability lookup is limited to this calendar.";
+    let readOnly = hasCalendarWriteRole(calendar) ? "" : " The account can only read this calendar.";
     return {
       url: `https://calendar.google.com/calendar/u/0/r?cid=${encodeURIComponent(this.ctx.props.calendarId)}`,
       title: `Calendar: ${calendar.summary}`,
-      snippet: `Google Calendar: ${calendar.summary}.${availability}`,
+      snippet: `Google Calendar: ${calendar.summary}.${readOnly}${availability}`,
       suggestedBindingName: "GOOGLE_CALENDAR",
       tsType: "GoogleCalendarSession",
     };
@@ -2267,6 +2257,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     if (!event.title.trim()) throw new Error("Event title is required.");
     validateEventTimes(event.start, event.end);
     if (event.colorId !== undefined) validateColorId(event.colorId);
+    await this.#requireWriteRole();
     let action: GoogleCalendarAction = {
       type: "createEvent",
       calendarId: this.#calendarId,
@@ -2307,7 +2298,9 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     if (Object.keys(patch).length === 0) throw new Error("patch must change at least one field.");
     // Read for the verdict, which turns on who is on the event, and for the side of a start/end
     // pair the patch leaves alone.
-    let current = await this.#api.getEvent(this.#calendarId, eventId);
+    let [current] = await Promise.all([
+      this.#api.getEvent(this.#calendarId, eventId), this.#requireWriteRole(),
+    ]);
     if (patch.start !== undefined || patch.end !== undefined) {
       validateEventTimes(patch.start ?? current.start, patch.end ?? current.end);
     }
@@ -2343,6 +2336,16 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
       if (this.#receivedDespite(actionId)) return;
       this.#pendingActions.remove(actionId);
       throw error;
+    }
+  }
+
+  // Read for the refusal only, before anything is queued: Google would refuse the write anyway,
+  // but only after someone approved it.
+  async #requireWriteRole(): Promise<void> {
+    if (!hasCalendarWriteRole(await this.#api.getCalendar(this.#calendarId))) {
+      throw new Error(
+        "The connected Google account can only read this calendar, so it can't create or change " +
+        "events on it.");
     }
   }
 

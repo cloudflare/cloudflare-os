@@ -195,7 +195,8 @@ export interface GoogleCalendarSession {
   }): Promise<PersonAvailability[]>;
 
   /**
-   * Create a new event on the selected calendar.
+   * Create a new event on the selected calendar. Throws if the connected account can only read the
+   * calendar.
    *
    * The event appears in subsequent `listEvents()` calls immediately with a temporary ID. Until it
    * has been committed to Google Calendar it has no real Google event ID, so it cannot yet be
@@ -204,7 +205,8 @@ export interface GoogleCalendarSession {
   createEvent(event: CalendarEventDraft, opts?: { sendUpdates?: CalendarSendUpdates }): Promise<void>;
 
   /**
-   * Update an existing event on the selected calendar.
+   * Update an existing event on the selected calendar. Throws if the connected account can only
+   * read the calendar.
    *
    * Pass only the fields you want to change. To reschedule an event, set `start` and `end`. To
    * edit the agenda, set `description`. The change appears in subsequent `listEvents()` calls

@@ -6,7 +6,7 @@ import type { OfficeConversionResult, OfficeFileInspection } from "../../src/off
 import { GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE, GOOGLE_SLIDES_MIME_TYPE } from "../../src/drive-session";
 import { GatekeeperUserImpl, UserAccount } from "../../src/google";
 import {
-  calendarPickerRank, hasCalendarPrivateAccessRole, hasCalendarWriteRole,
+  calendarPickerRank, hasCalendarPrivateAccessRole, hasCalendarReadRole, hasCalendarWriteRole,
 } from "../../src/calendar-api";
 import {
   BigQueryConfiguratorUI, CalendarConfiguratorUI, CreationLocationConfiguratorUI, DriveConfiguratorUI,
@@ -541,7 +541,7 @@ describe("Google resource configurators", () => {
     });
   });
 
-  it("offers every calendar the account can write, including limited writers", async () => {
+  it("offers every calendar the account can read, but not free/busy-only ones", async () => {
     let getToken = vi.fn(async () => token("access-token"));
     let requestUrl: URL | undefined;
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
@@ -551,26 +551,32 @@ describe("Google resource configurators", () => {
 
     await new CalendarConfiguratorUI(getToken).listCalendars("");
 
-    expect(requestUrl?.searchParams.get("minAccessRole")).toBe("writerWithoutPrivateAccess");
+    expect(requestUrl?.searchParams.get("minAccessRole")).toBe("reader");
   });
 
-  // A limited writer can edit the calendar but not see private events, so it may be chosen as a
-  // binding target yet must not be admitted as an observer of one.
-  it("separates write access from private-event access only for limited writers", () => {
-    const calendar = (accessRole: string) => ({
-      id: "shared@example.com", summary: "Shared", accessRole,
-    } as Parameters<typeof hasCalendarWriteRole>[0]);
+  // A limited writer can edit the calendar but sees private events only as busy blocks, as a reader
+  // does: both may be chosen as a binding target, but neither admitted as an observer of one.
+  it.each([
+    ["owner", { read: true, write: true, private: true }],
+    ["writer", { read: true, write: true, private: true }],
+    ["writerWithoutPrivateAccess", { read: true, write: true, private: false }],
+    ["reader", { read: true, write: false, private: false }],
+    ["freeBusyReader", { read: false, write: false, private: false }],
+    ["none", { read: false, write: false, private: false }],
+  ])("separates reading, writing and private-event access for %s", (accessRole, expected) => {
+    const calendar = { id: "shared@example.com", summary: "Shared", accessRole } as
+      Parameters<typeof hasCalendarWriteRole>[0];
 
-    for (const role of ["owner", "writer"]) {
-      expect(hasCalendarWriteRole(calendar(role))).toBe(true);
-      expect(hasCalendarPrivateAccessRole(calendar(role))).toBe(true);
-    }
-    expect(hasCalendarWriteRole(calendar("writerWithoutPrivateAccess"))).toBe(true);
-    expect(hasCalendarPrivateAccessRole(calendar("writerWithoutPrivateAccess"))).toBe(false);
-    for (const role of ["reader", "freeBusyReader", "none"]) {
-      expect(hasCalendarWriteRole(calendar(role))).toBe(false);
-      expect(hasCalendarPrivateAccessRole(calendar(role))).toBe(false);
-    }
+    expect({
+      read: hasCalendarReadRole(calendar),
+      write: hasCalendarWriteRole(calendar),
+      private: hasCalendarPrivateAccessRole(calendar),
+    }).toEqual(expected);
+  });
+
+  it("ranks calendars the account can edit before ones it can only read", () => {
+    const calendar = (accessRole: string) =>
+      ({ id: "shared@example.com", summary: "Shared", accessRole }) as Parameters<typeof calendarPickerRank>[0];
     expect(calendarPickerRank(calendar("writerWithoutPrivateAccess")))
       .toBeLessThan(calendarPickerRank(calendar("reader")));
   });
@@ -579,7 +585,8 @@ describe("Google resource configurators", () => {
     ["owner", true],
     ["writer", true],
     ["writerWithoutPrivateAccess", true],
-    ["reader", false],
+    ["reader", true],
+    ["freeBusyReader", false],
   ] as const)("reports %s access accurately for an exact calendar", async (accessRole, expected) => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({
@@ -588,7 +595,7 @@ describe("Google resource configurators", () => {
       accessRole,
     })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("shared@example.com"))
+    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
       .resolves.toBe(expected);
   });
 
@@ -596,7 +603,7 @@ describe("Google resource configurators", () => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("not found", { status: 404 })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("private@example.com"))
+    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("private@example.com"))
       .resolves.toBe(false);
   });
 
@@ -604,7 +611,7 @@ describe("Google resource configurators", () => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 500 })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("shared@example.com"))
+    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
       .rejects.toThrow("Google Calendar API request failed: 500");
   });
 
@@ -612,7 +619,7 @@ describe("Google resource configurators", () => {
     let getToken = vi.fn(async () => token("access-token"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("rate limit", { status: 403 })));
 
-    await expect(new CalendarConfiguratorUI(getToken).canWriteCalendar("shared@example.com"))
+    await expect(new CalendarConfiguratorUI(getToken).canReadCalendar("shared@example.com"))
       .rejects.toThrow("Google Calendar API request failed: 403");
   });
 
