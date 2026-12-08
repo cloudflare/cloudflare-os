@@ -250,6 +250,11 @@ export type ChatMessageInfo = {
    */
   text: string;
   /**
+   * The question in a hook delivery addressed to this gadget, with the app mention and the
+   * gadget's `slug:` prefix removed if present. Absent from regular message reads.
+   */
+  prompt?: string;
+  /**
    * Message body in Google Chat's formatting syntax (see `ChatSpace.post()`): links as
    * `<https://example.com|label>`, mentions as `<users/{user}>`, and markup such as `*bold*`.
    * Google may leave out some formatting its UI shows. Pass it to `ChatMessage.edit()` to change
