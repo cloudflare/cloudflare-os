@@ -124,20 +124,25 @@ export function chatActionSpaceName(action: ChatAction): string {
   return action.messageName.slice(0, action.messageName.indexOf("/messages/"));
 }
 
-/** How a queued message looks while it waits to be committed. */
+/**
+ * How a queued message looks while it waits to be committed. Sent as the Chat app, it reads as its
+ * gadget wrote it, without the signature line every such message starts with: that line carries
+ * the connected person's Google name, which their gadget sees only through a read authorized for it.
+ */
 export function pendingMessageInfo(
   id: number,
   action: ChatSendMessageAction,
   self: ChatUser,
 ): ChatMessageInfo {
   const threadName = action.threadName ?? (action.startsThread ? pendingThreadName(id) : undefined);
+  const text = self.type === "app" ? action.text.slice(action.text.indexOf("\n") + 1 || action.text.length) : action.text;
   return {
     id: pendingMessageName(id),
     spaceId: action.spaceName,
     ...(threadName !== undefined ? { threadId: threadName } : {}),
     sender: self,
-    text: action.text,
-    formattedText: action.text,
+    text,
+    formattedText: text,
     mentions: [],
     createdAt: new Date(action.submittedAt),
     isReply: action.threadName !== undefined,

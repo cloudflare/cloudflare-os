@@ -158,6 +158,7 @@ import {
   BigQueryConfiguratorUI,
   CalendarConfiguratorUI,
   ChatAccountConfiguratorUI,
+  ChatAppSpaceConfiguratorUI,
   ChatSpaceConfiguratorUI,
   ChatThreadConfiguratorUI,
   GmailConfiguratorUI,
@@ -170,6 +171,7 @@ import BIGQUERY_CONFIGURATOR_HTML from "./generated/bigquery-configurator-ui.txt
 import CALENDAR_CONFIGURATOR_HTML from "./generated/calendar-configurator-ui.txt";
 import CHAT_ACCOUNT_CONFIGURATOR_HTML from "./generated/chat-account-configurator-ui.txt";
 import CHAT_SPACE_CONFIGURATOR_HTML from "./generated/chat-space-configurator-ui.txt";
+import CHAT_APP_SPACE_CONFIGURATOR_HTML from "./generated/chat-app-space-configurator-ui.txt";
 import CHAT_THREAD_CONFIGURATOR_HTML from "./generated/chat-thread-configurator-ui.txt";
 import GMAIL_CONFIGURATOR_HTML from "./generated/gmail-configurator-ui.txt";
 import GOOGLE_GROUP_CONFIGURATOR_HTML from "./generated/google-group-configurator-ui.txt";
@@ -197,10 +199,10 @@ import {
 import { saveFile } from "./save-file";
 import {
   BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
-  GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
+  GOOGLE_CHAT_APP_SPACE_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE,
   RESOURCE_BY_KIND,
-  SUPPORTED_RESOURCES, creatableKind, nativeFileUrl,
+  supportedResources, creatableKind, nativeFileUrl,
   DRIVE_WRITES_GRANT, grantedResourceUrlPatterns, hasDriveResourceGrant, isPrivateGrant,
   parseResourceUrl, recordedResourceUrlPatterns, type DriveAccessLevel, type RecordedResourceGrant,
 } from "./resources";
@@ -274,7 +276,7 @@ export { GmailHookController, GmailHookDriver } from "./gmail-hooks";
 export { GoogleSheetsGatekeeperImpl } from "./sheets";
 export { GoogleSlidesGatekeeperImpl } from "./slides";
 import { handlePubSubPush, type PushHooksEnv } from "./pubsub-push";
-import { handleChatAppEvent, type ChatAppEnv } from "./chat-app";
+import { chatAppConfigured, chatAppTokens, handleChatAppEvent, type ChatAppEnv } from "./chat-app";
 
 // Vendor id = GATEKEEPER_<NAME> binding suffix (lowercased).
 const VENDOR_ID = "google";
@@ -536,7 +538,8 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
     let authOnly = options?.scopes === "auth";
     let requestedResources = authOnly
         ? []
-        : requestedResourceUrlPatterns(options, SUPPORTED_RESOURCES) ?? SUPPORTED_RESOURCES.map(resource => resource.urlPattern);
+        : requestedResourceUrlPatterns(options, supportedResources(chatAppConfigured(this.env))) ??
+          supportedResources(chatAppConfigured(this.env)).map(resource => resource.urlPattern);
     let mode: OAuthFlowMode = authOnly ? "auth" : "connect";
     await this.ctx.exports.UserAccount.get(userObjectId)
         .setCallback(callback, initiationNonce, requestedResources, mode);
@@ -553,7 +556,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return SUPPORTED_RESOURCES;
+    return supportedResources(chatAppConfigured(this.env));
   }
 
   async createResource(resourceUrlPattern: string, title: string): Promise<{
@@ -690,6 +693,9 @@ export class UserAccount extends DurableObject<Env> {
   // The last mint that failed permanently — revoked credentials, or a scope an admin has blocked.
   #mintFailure: { error: Error; at: number } | undefined;
 
+  // Set while revoke() runs: the credentials it is revoking name no generation (see #credentialsId).
+  #revoking = false;
+
   // This account's answers about its own access to subresources, keyed by subresource and
   // partitioned by the credentials that learned them (see #credentialsId), so an answer can't
   // outlive a disconnect that left storage behind, nor survive a reconnect, which may sign in as
@@ -705,13 +711,13 @@ export class UserAccount extends DurableObject<Env> {
   // checks made together share one, and no older answer lands after a newer one.
   #eventLookups = new SingleFlight();
 
-  // Names the credentials installed now, or undefined while there are none. Every install names
-  // its credentials afresh, and revoking deletes the name with everything else, so no load that
-  // started under earlier credentials can find the same name when it finishes. Credentials
-  // installed before names existed are named on first use.
+  // Names the credentials installed now, or undefined while there are none, or while they are
+  // being revoked. Every install names its credentials afresh, and revoking deletes the name with
+  // everything else, so no load that started under earlier credentials can find the same name when
+  // it finishes. Credentials installed before names existed are named on first use.
   #credentialsId(): string | undefined {
     let kv = this.ctx.storage.kv;
-    if (!kv.get<string>("refreshToken")) return undefined;
+    if (this.#revoking || !kv.get<string>("refreshToken")) return undefined;
     let id = kv.get<string>("credentialsId");
     if (id === undefined) {
       id = crypto.randomUUID();
@@ -1101,10 +1107,15 @@ export class UserAccount extends DurableObject<Env> {
     return subresources.map(subresource => access.get(subresource)!);
   }
 
-  /** Current credential generation ID, or undefined when disconnected. */
+  /** Current credential generation ID, or undefined when disconnected or being disconnected. */
   async getCredentialsId(): Promise<string | undefined> {
     if (!this.ctx.storage.kv.get<string>("refreshToken")) return undefined;
     return this.#credentialsId();
+  }
+
+  /** Whether this account was disconnected; not while revoke() awaits Google, which may fail. */
+  async isDisconnected(): Promise<boolean> {
+    return !this.ctx.storage.kv.get<string>("refreshToken");
   }
 
   /**
@@ -1327,23 +1338,35 @@ export class UserAccount extends DurableObject<Env> {
 
   async alarm(_alarmInfo?: AlarmInvocationInfo): Promise<void> {
     await this.#credentials.run(async () => {
-      if (shouldDeleteCredentialsOnAlarm(this.ctx.storage.kv)) {
-        await this.#forgetHooks();
-        this.ctx.storage.deleteAll();
-      }
+      if (shouldDeleteCredentialsOnAlarm(this.ctx.storage.kv)) await this.#forget();
     });
   }
 
   async revoke(): Promise<void> {
     await this.#credentials.run(async () => {
-      let refreshToken = this.ctx.storage.kv.get<string>("refreshToken");
-      if (refreshToken) {
-        await revokeGoogleToken(refreshToken, AbortSignal.timeout(TOKEN_REVOKE_TIMEOUT_MS));
+      // From the start, since Google may revoke them before it answers.
+      this.#revoking = true;
+      try {
+        let refreshToken = this.ctx.storage.kv.get<string>("refreshToken");
+        if (refreshToken) {
+          await revokeGoogleToken(refreshToken, AbortSignal.timeout(TOKEN_REVOKE_TIMEOUT_MS));
+        }
+        this.ctx.storage.deleteAlarm();
+        await this.#forget();
+      } finally {
+        this.#revoking = false;
       }
-      await this.#forgetHooks();
-      this.ctx.storage.deleteAlarm();
-      this.ctx.storage.deleteAll();
     });
+  }
+
+  /**
+   * Deletes the credentials, at once so that nothing acts on them while hooks are dropped, nor
+   * after an eviction meanwhile; then everything else, once the account's hooks are dropped.
+   */
+  async #forget(): Promise<void> {
+    for (const key of ["refreshToken", "accessToken", "credentialsId"]) this.ctx.storage.kv.delete(key);
+    await this.#forgetHooks();
+    this.ctx.storage.deleteAll();
   }
 
   /**
@@ -1401,7 +1424,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     // A private grant is the gatekeeper's own business, never a resource the Workshop can bind.
     description.grantedResourceUrlPatterns =
       (await grantedResourcesPromise).filter(pattern => !isPrivateGrant(pattern));
-    description.grantedResourceTypeIds = getGrantedResourceTypeIds(description, SUPPORTED_RESOURCES);
+    description.grantedResourceTypeIds =
+      getGrantedResourceTypeIds(description, supportedResources(chatAppConfigured(this.env)));
     return description;
   }
 
@@ -1421,7 +1445,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return SUPPORTED_RESOURCES;
+    return supportedResources(chatAppConfigured(this.env));
   }
 
   async getGatekeeperClassFor(url: string): Promise<{
@@ -1497,6 +1521,18 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         };
         return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
       }
+      case "chatAppSpace": {
+        if (!chatAppConfigured(this.env)) {
+          throw new Error("The Cloudflare OS Chat app is not configured on this deployment.");
+        }
+        // Refuses an account that is disconnected or has not granted this connection.
+        await this.ctx.exports.UserAccount.get(this.ctx.exports.UserAccount.idFromString(userObjectId))
+          .getGrantedCredentialSnapshot([resource.urlPattern]);
+        let props: GoogleChatGatekeeperImplProps = {
+          userObjectId, spaceId: target.spaceId, app: { displayName: target.displayName },
+        };
+        return { class: this.ctx.exports.GoogleChatGatekeeperImpl({ props }), resource };
+      }
       case "tasksAccount":
       case "taskList": {
         let account = this.ctx.exports.UserAccount.get(
@@ -1565,6 +1601,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
           [GOOGLE_TASKS_RESOURCE.urlPattern, GOOGLE_TASK_LIST_RESOURCE.urlPattern],
           opts,
         ),
+      getChatAppToken: async (opts?: AccessTokenRequest) =>
+        (await account.getGrantedCredentialSnapshot([GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern], opts)).token,
       getCredentialsId: async () => await account.getCredentialsId(),
     };
   }
@@ -1572,7 +1610,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   async startResourceConfigurator(
       resourceUrlPattern: string): Promise<ResourceConfiguratorFrame> {
     resourceUrlPattern = resourceTypeUrlPattern(await this.getSupportedResources(), resourceUrlPattern);
-    let { getToken, holds, getTasksSnapshot, getCredentialsId } = this.#configuratorAccess();
+    let { getToken, holds, getTasksSnapshot, getChatAppToken, getCredentialsId } = this.#configuratorAccess();
 
     if (resourceUrlPattern === BIGQUERY_RESOURCE.urlPattern) {
       return {
@@ -1616,6 +1654,13 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       };
     }
 
+    if (resourceUrlPattern === GOOGLE_CHAT_APP_SPACE_RESOURCE.urlPattern) {
+      return {
+        iframeHtml: CHAT_APP_SPACE_CONFIGURATOR_HTML,
+        ui: new RpcStub(new ChatAppSpaceConfiguratorUI(getChatAppToken, chatAppTokens(this.env), getCredentialsId)),
+      };
+    }
+
     if (resourceUrlPattern === GOOGLE_CHAT_THREAD_RESOURCE.urlPattern) {
       return {
         iframeHtml: CHAT_THREAD_CONFIGURATOR_HTML,
@@ -1635,7 +1680,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 
     // One picker for the whole account and every type grouped with it: a folder, a file, or a Docs,
     // Sheets or Slides file.
-    let groupedWith = SUPPORTED_RESOURCES
+    let groupedWith = supportedResources(chatAppConfigured(this.env))
       .find(resource => resource.urlPattern === resourceUrlPattern)?.groupedWith;
     if (resourceUrlPattern === GOOGLE_DRIVE_RESOURCE.urlPattern ||
         groupedWith === GOOGLE_DRIVE_RESOURCE.id) {
@@ -1698,7 +1743,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   }
 
   async ensureResources(resourceUrlPatterns: string[]): Promise<{url?: string}> {
-    resourceUrlPatterns = resourceUrlPatterns.map(value => isPrivateGrant(value) ? value : resourceTypeUrlPattern(SUPPORTED_RESOURCES, value));
+    resourceUrlPatterns = resourceUrlPatterns.map(value => isPrivateGrant(value) ? value :
+      resourceTypeUrlPattern(supportedResources(chatAppConfigured(this.env)), value));
     let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
     let obj = this.ctx.exports.UserAccount.get(id);
     let granted = new Set(await obj.getGrantedResourceUrlPatterns());

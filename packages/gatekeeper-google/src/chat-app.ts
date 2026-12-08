@@ -120,13 +120,14 @@ type ChatAppEvent = {
     messagePayload?: { space?: ChatSpaceRaw; message?: ChatMessageRaw };
     /** `interactionAdd` when it was added by a mention, which Google also sends as a message event. */
     addedToSpacePayload?: { space?: ChatSpaceRaw; interactionAdd?: boolean };
+    removedFromSpacePayload?: { space?: ChatSpaceRaw };
   };
 };
 
 /**
- * Handle one event Google sends the Chat app: a message to it, or its being added to a
- * conversation, goes to that conversation's driver; everything else is acknowledged and ignored. A
- * 5xx makes Chat send the event again.
+ * Handle one event Google sends the Chat app: a message to it, or its being added to or removed
+ * from a conversation, goes to that conversation's driver; everything else is acknowledged and
+ * ignored. A 5xx makes Chat send the event again.
  */
 export async function handleChatAppEvent(request: Request, env: Cloudflare.Env & GoogleOAuthEnv & ChatAppEnv,
                                          exports: Cloudflare.Exports): Promise<Response> {
@@ -153,7 +154,7 @@ export async function handleChatAppEvent(request: Request, env: Cloudflare.Env &
     // Acknowledged: sending it again would only repeat it.
     return Response.json({});
   }
-  const { messagePayload, addedToSpacePayload } = chat ?? {};
+  const { messagePayload, addedToSpacePayload, removedFromSpacePayload } = chat ?? {};
   try {
     if (messagePayload?.space?.name && messagePayload.message?.name) {
       const { space, message } = messagePayload;
@@ -162,6 +163,8 @@ export async function handleChatAppEvent(request: Request, env: Cloudflare.Env &
     } else if (addedToSpacePayload?.space?.name && !addedToSpacePayload.interactionAdd) {
       await exports.ChatHookDriver.getByName(addedToSpacePayload.space.name)
         .greet(addedToSpacePayload.space, chat?.eventTime);
+    } else if (removedFromSpacePayload?.space?.name) {
+      await exports.ChatHookDriver.getByName(removedFromSpacePayload.space.name).appRemoved(chat?.eventTime);
     }
   } catch (error) {
     logger.error("failed to handle a Chat app event", { event: "chat.app.event.failed", error });

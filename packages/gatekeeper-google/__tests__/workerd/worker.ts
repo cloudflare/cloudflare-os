@@ -70,11 +70,26 @@ export class GmailHookDriver extends GoogleGmailHookDriver {
   }
 }
 
-/** The space's driver, unreachable as GmailHookDriver above is. */
+/**
+ * The space's driver, unreachable as GmailHookDriver above is, and counting the Chat app's
+ * messages it is handling, so that a test can act once one waits on another's check.
+ */
 export class ChatHookDriver extends GoogleChatHookDriver {
+  appMessagesIngesting = 0;
+
   override async forgetAccount(userObjectId: string): Promise<void> {
     if (this.ctx.storage.kv.get("test:unreachable")) throw new Error(UNREACHABLE);
     await super.forgetAccount(userObjectId);
+  }
+
+  override async ingestAppMessage(event: Parameters<GoogleChatHookDriver["ingestAppMessage"]>[0]): Promise<void> {
+    // Counted in the same turn as it starts, which runs to its first wait.
+    this.appMessagesIngesting++;
+    try {
+      await super.ingestAppMessage(event);
+    } finally {
+      this.appMessagesIngesting--;
+    }
   }
 }
 
@@ -1258,6 +1273,19 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     Object.assign(this.#hook, behavior);
   }
 
+  /** Hold the hook's next observation titled `title` until released, as a firing in flight. */
+  pauseHookObservation(title: string): void {
+    this.#hookQueue.pauseObservation(title);
+  }
+
+  waitForPausedHookObservation(): Promise<void> {
+    return this.#hookQueue.waitForPausedObservation();
+  }
+
+  releasePausedHookObservation(): void {
+    this.#hookQueue.releasePausedObservation();
+  }
+
   /** What the hook received, how many of its failures remain, and what it queued and observed. */
   readHook(): {
     received: ChatMessageInfo[]; failures: number; submissions: Array<{ actionId: number }>;
@@ -1913,7 +1941,7 @@ testChatPrototype.runChatTestOperation = async function(
   try {
     switch (operation) {
       case "space.post": {
-        const {info, message} = await space.post(first as string);
+        const {info, message} = await space.post(first as string, args[1] as Parameters<ChatSpace["post"]>[1]);
         disposeRpc(message);
         return info;
       }

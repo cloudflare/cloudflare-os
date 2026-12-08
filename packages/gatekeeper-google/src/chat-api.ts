@@ -11,7 +11,7 @@
 // domain-wide delegation, and no import mode. A caller can only ever reach what the connected
 // user could reach in the Chat UI.
 
-import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import { AccessTokenProvider, fetchWithAuthRetry, type FetchWithAuthRetryOptions } from "./auth-retry";
 import { chatButtonsFromRaw, chatCardsFromRaw } from "./chat-cards";
 import { readGoogleJson } from "./google-response";
 import type {
@@ -732,8 +732,34 @@ export type ChatSearchMessagesRequest = {
 };
 
 export class ChatApi {
-  /** `signal`, when set, ends every request this makes once it aborts. */
-  constructor(private getAccessToken: AccessTokenProvider, private signal?: AbortSignal) {}
+  /**
+   * `signal`, when set, ends every request this makes once it aborts. `checkAccess`, when set,
+   * refuses by throwing: it runs before every attempt of every request, ahead of the request's own
+   * `beforeSend`, again once a successful answer's headers arrive, and again once its body is read.
+   */
+  constructor(private getAccessToken: AccessTokenProvider, private signal?: AbortSignal,
+              private checkAccess?: () => Promise<void>) {}
+
+  async #fetch(url: string, init: RequestInit, opts: FetchWithAuthRetryOptions = {}): Promise<Response> {
+    const { checkAccess } = this;
+    if (!checkAccess) return fetchWithAuthRetry(url, init, this.getAccessToken, opts);
+    const own = opts.beforeSend;
+    const response = await fetchWithAuthRetry(url, init, this.getAccessToken, {
+      ...opts, beforeSend: async uncertain => {
+        await checkAccess();
+        await own?.(uncertain);
+      },
+    });
+    if (response.ok) {
+      try {
+        await checkAccess();
+      } catch (error) {
+        await response.body?.cancel();
+        throw error;
+      }
+    }
+    return response;
+  }
 
   async #request<T>(
     operation: string,
@@ -749,10 +775,9 @@ export class ChatApi {
     }
     const { idempotent, base = CHAT_API_BASE, beforeSend, ...rest } = init ?? {};
     let uncertain = false;
-    const response = await fetchWithAuthRetry(
+    const response = await this.#fetch(
       `${base}${path}`,
       { ...rest, headers, ...(this.signal ? { signal: this.signal } : {}) },
-      this.getAccessToken,
       {
         operation, rateLimitDelayMs: CHAT_RATE_LIMIT_DELAY_MS, onUncertainRetry: () => { uncertain = true; },
         ...(idempotent !== undefined ? { idempotent } : {}), ...(beforeSend ? { beforeSend } : {}),
@@ -760,11 +785,15 @@ export class ChatApi {
     );
     if (!response.ok) await chatApiFailure(operation, response, uncertain);
     if (response.status === 204) return undefined as T;
+    let body: T;
     try {
-      return await response.json<T>();
+      body = await response.json<T>();
     } catch {
       throw new Error(`Google Chat API ${operation} returned invalid JSON.`);
     }
+    // Nor is an answer handed back once access was lost while it was read.
+    await this.checkAccess?.();
+    return body;
   }
 
   // ── Spaces ────────────────────────────────────────────────────────
@@ -948,11 +977,12 @@ export class ChatApi {
       pageSize: String(options.pageSize ?? 50),
     });
     if (options.pageToken) params.set("pageToken", options.pageToken);
-    const response = await fetchWithAuthRetry(`${PEOPLE_API_BASE}/people:searchDirectoryPeople?${params}`,
-      { headers: { Accept: "application/json" } }, this.getAccessToken);
+    const response = await this.#fetch(`${PEOPLE_API_BASE}/people:searchDirectoryPeople?${params}`,
+      { headers: { Accept: "application/json" } });
     const body = await readGoogleJson<{ people?: DirectoryPersonRaw[]; nextPageToken?: string }>(response, {
       provider: "Google People", operation: "people.searchDirectoryPeople", maxBytes: 256 * 1024,
     });
+    await this.checkAccess?.();
     return {
       items: (body.people ?? []).flatMap(raw => directoryEntryFromRaw(raw) ?? []),
       ...(body.nextPageToken ? { nextPageToken: body.nextPageToken } : {}),
@@ -1033,11 +1063,15 @@ export class ChatApi {
    *
    * `requestId` makes the write idempotent, so a retry after a lost response returns the message
    * the first attempt created rather than posting a second one. `messageId` names the message,
-   * which can then be read by that name.
+   * which can then be read by that name. `markupSyntax` pins how Google reads `text`, which
+   * otherwise follows the Chat app's configured default (Markdown for newly created apps).
    */
   async createMessage(
     spaceName: string,
-    message: { text: string; threadName?: string; attachments?: readonly ChatAttachmentDataRef[] },
+    message: {
+      text: string; threadName?: string; attachments?: readonly ChatAttachmentDataRef[];
+      markupSyntax?: "MARKUP_SYNTAX_CHAT";
+    },
     options: {
       requestId?: string; messageId?: string; beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
     } = {},
@@ -1054,6 +1088,7 @@ export class ChatApi {
     spaceName: string,
     message: {
       text: string; threadName?: string; attachments?: readonly ChatAttachmentDataRef[]; privateMessageViewer?: string;
+      markupSyntax?: "MARKUP_SYNTAX_CHAT";
     },
     options: {
       requestId?: string; messageId?: string; beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
@@ -1084,6 +1119,7 @@ export class ChatApi {
     if (message.privateMessageViewer !== undefined) {
       body.privateMessageViewer = { name: message.privateMessageViewer };
     }
+    if (message.markupSyntax !== undefined) body.markupSyntax = message.markupSyntax;
     return await this.#request<ChatMessageRaw>(
       "messages.create",
       `/spaces/${spaceId}/messages${query ? `?${query}` : ""}`,
@@ -1104,10 +1140,11 @@ export class ChatApi {
     return updated.formattedText ?? (await this.getMessage(messageName)).formattedText;
   }
 
-  async deleteMessage(messageName: string): Promise<void> {
+  /** `beforeSend` runs before each attempt, which it refuses by throwing. */
+  async deleteMessage(messageName: string, { beforeSend }: { beforeSend?: () => Promise<void> } = {}): Promise<void> {
     const { spaceId, messageId } = chatMessageParts(messageName);
-    await this.#request<void>(
-      "messages.delete", `/spaces/${spaceId}/messages/${messageId}`, { method: "DELETE" });
+    await this.#request<void>("messages.delete", `/spaces/${spaceId}/messages/${messageId}`,
+      { method: "DELETE", ...(beforeSend ? { beforeSend } : {}) });
   }
 
   // ── Memberships ───────────────────────────────────────────────────
@@ -1154,12 +1191,25 @@ export class ChatApi {
 
   /** Returns null when the named user is not a member of the space or does not exist. */
   async getMembership(spaceName: string, user: string): Promise<ChatMembership | null> {
+    const raw = await this.#rawMembership(spaceName, user);
+    return raw && (chatMembershipFromRaw(raw) ?? null);
+  }
+
+  /**
+   * Whether `user` has joined the conversation, as Google says explicitly: a membership in any
+   * other state, or none stated, is no, as is none at all.
+   */
+  async isJoinedMember(spaceName: string, user: string): Promise<boolean> {
+    return (await this.#rawMembership(spaceName, user))?.state === "JOINED";
+  }
+
+  async #rawMembership(spaceName: string, user: string): Promise<ChatMembershipRaw | null> {
     const spaceId = chatSpaceId(spaceName);
     // A person's membership ID is their user ID.
     const member = chatUserName(user).slice("users/".length);
     try {
-      return chatMembershipFromRaw(await this.#request<ChatMembershipRaw>(
-        "members.get", `/spaces/${spaceId}/members/${encodeURIComponent(member)}`)) ?? null;
+      return await this.#request<ChatMembershipRaw>(
+        "members.get", `/spaces/${spaceId}/members/${encodeURIComponent(member)}`);
     } catch (error) {
       // 404 is "not a member".
       if (isChatUserNotFound(error)) return null;
@@ -1181,8 +1231,8 @@ export class ChatApi {
     if (byResource.size === 0) return names;
     const params = new URLSearchParams({ personFields: "names", sources: "READ_SOURCE_TYPE_PROFILE" });
     for (const resource of byResource.keys()) params.append("resourceNames", resource);
-    const response = await fetchWithAuthRetry(`${PEOPLE_API_BASE}/people:batchGet?${params}`,
-      { headers: { Accept: "application/json" } }, this.getAccessToken);
+    const response = await this.#fetch(`${PEOPLE_API_BASE}/people:batchGet?${params}`,
+      { headers: { Accept: "application/json" } });
     if (!response.ok) {
       await response.body?.cancel();
       return names;
@@ -1190,6 +1240,7 @@ export class ChatApi {
     const body = await readGoogleJson<{ responses?: unknown } | null>(response, {
       provider: "Google People", operation: "people.batchGet", maxBytes: 256 * 1024,
     });
+    await this.checkAccess?.();
     for (const entry of (Array.isArray(body?.responses) ? body.responses : []) as PersonResponseRaw[]) {
       // A profile linked to a contact can answer under a different resource name, so match each
       // response by the name that was requested.
@@ -1298,11 +1349,10 @@ export class ChatApi {
     if (!MEDIA_RESOURCE_RE.test(resourceName)) {
       throw new Error("Invalid Google Chat attachment resource name.");
     }
-    const response = await fetchWithAuthRetry(
+    const response = await this.#fetch(
       `${CHAT_API_BASE}/media/${resourceName.split("/").map(encodeURIComponent).join("/")}` +
         "?alt=media",
-      {},
-      this.getAccessToken);
+      {});
     if (!response.ok) await chatApiFailure("media.download", response);
     const declared = Number(response.headers.get("Content-Length") ?? "");
     if (Number.isFinite(declared) && declared > MAX_CHAT_DOWNLOAD_BYTES) {
@@ -1324,6 +1374,7 @@ export class ChatApi {
       }
       chunks.push(value);
     }
+    await this.checkAccess?.();
     const bytes = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) {

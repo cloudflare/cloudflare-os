@@ -633,6 +633,23 @@ describe("Chat provider error handling", () => {
     expect(await api.getMembership("spaces/AAAA", "nobody@example.com")).toBeNull();
   });
 
+  it.each([
+    { state: "JOINED", joined: true },
+    { state: "MEMBERSHIP_STATE_UNSPECIFIED", joined: false },
+    { state: undefined, joined: false },
+    { state: "INVITED", joined: false },
+  ])("takes a membership stating $state as joined only when it says JOINED", async ({ state, joined }) => {
+    const api = stubResponse(200, { name: "spaces/AAAA/members/111", ...(state ? { state } : {}) });
+    expect(await api.isJoinedMember("spaces/AAAA", "users/111")).toBe(joined);
+  });
+
+  it("takes no membership as not joined, and fails on any other refusal", async () => {
+    await expect(stubResponse(404, { error: { status: "NOT_FOUND" } }).isJoinedMember("spaces/AAAA", "users/111"))
+      .resolves.toBe(false);
+    await expect(stubResponse(403, { error: { status: "PERMISSION_DENIED" } }).isJoinedMember("spaces/AAAA", "users/111"))
+      .rejects.toThrow(/members.get failed/);
+  });
+
   it("batches People profile names, matching aliased responses by the requested name", async () => {
     const requests: string[] = [];
     vi.stubGlobal("fetch", async (input: string) => {
