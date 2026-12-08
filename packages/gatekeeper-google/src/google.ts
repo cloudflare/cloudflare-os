@@ -2021,9 +2021,11 @@ export class GoogleCalendarGatekeeperImpl
           "The event has changed in Google Calendar since this was proposed: who is on it has " +
           "changed, or this change would widen who can see it. This attempt changed nothing. " +
           "Reject this and ask the agent to read the event again.");
-        // The write below is conditional on the etag, so an event Google sent without one cannot
-        // be updated without a person.
-        if (action.autoApprovable && !oldEvent.etag) {
+        // The write below is conditional on the etag when auto-approved, so guests added since this
+        // read cannot receive it, and for any colour change, whose undo restores the colour read
+        // here. An event Google sent without one cannot be changed that way.
+        let conditional = action.autoApprovable || action.patch.colorId !== undefined;
+        if (conditional && !oldEvent.etag) {
           throw new Error(
             "Google Calendar sent this event without the version tag this change needs to apply " +
             "only to the event as it was checked. This attempt changed nothing. Reject this and " +
@@ -2041,7 +2043,7 @@ export class GoogleCalendarGatekeeperImpl
           await api.patchEvent(
             action.calendarId, action.eventId,
             eventPatchToGoogle(action.patch), action.sendUpdates,
-            action.autoApprovable ? oldEvent.etag : undefined);
+            conditional ? oldEvent.etag : undefined);
         } catch (error) {
           if (error instanceof GoogleCalendarApiError && error.status === 412) throw changedError;
           throw error;
