@@ -82,6 +82,8 @@ type GoogleCalendarEvent = {
   htmlLink?: string;
   transparency?: "opaque" | "transparent";
   visibility?: "default" | "public" | "private" | "confidential";
+  colorId?: string | null;
+  eventLabelId?: string;
   recurringEventId?: string;
   eventType?: string;
   attendeesOmitted?: boolean;
@@ -98,6 +100,7 @@ type GoogleCalendarEvent = {
  */
 export type LiveCalendarEvent = CalendarEvent & {
   eventType?: string;
+  eventLabelId?: string;
   attendeesOmitted?: boolean;
   organizer?: { self?: boolean };
   etag?: string;
@@ -144,6 +147,7 @@ export function calendarEventFromGoogle(
     ...(event.htmlLink ? { htmlLink: event.htmlLink } : {}),
     ...(event.transparency ? { transparency: event.transparency } : {}),
     ...(event.visibility ? { visibility: event.visibility } : {}),
+    ...(event.colorId ? { colorId: event.colorId } : {}),
     ...(event.recurringEventId ? { recurringEventId: event.recurringEventId } : {}),
     ...(opts?.pending ? { pending: true } : {}),
   };
@@ -162,6 +166,7 @@ export function googleEventFromDraft(event: CalendarEventDraft): Partial<GoogleC
     ...(event.attendees ? { attendees: event.attendees } : {}),
     ...(event.transparency ? { transparency: event.transparency } : {}),
     ...(event.visibility ? { visibility: event.visibility } : {}),
+    ...(event.colorId ? { colorId: event.colorId } : {}),
     ...(event.reminders ? {
       reminders: { useDefault: false, overrides: event.reminders },
     } : {}),
@@ -182,6 +187,7 @@ export function eventPatchToGoogle(patch: CalendarEventPatch): Partial<GoogleCal
   if (patch.attendees !== undefined) body.attendees = patch.attendees;
   if (patch.transparency !== undefined) body.transparency = patch.transparency;
   if (patch.visibility !== undefined) body.visibility = patch.visibility;
+  if (patch.colorId !== undefined) body.colorId = patch.colorId;
   return body;
 }
 
@@ -435,6 +441,7 @@ export class GoogleCalendarApi {
     return {
       ...calendarEventFromGoogle(event, { includeDescriptions: true }),
       ...(event.eventType ? { eventType: event.eventType } : {}),
+      ...(event.eventLabelId ? { eventLabelId: event.eventLabelId } : {}),
       ...(event.attendeesOmitted ? { attendeesOmitted: true } : {}),
       ...(event.organizer ? { organizer: { self: event.organizer.self === true } } : {}),
       ...(event.etag ? { etag: event.etag } : {}),
