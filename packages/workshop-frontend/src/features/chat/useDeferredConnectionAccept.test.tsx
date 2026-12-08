@@ -127,6 +127,32 @@ describe('useDeferredConnectionAccept', () => {
     expect(harness.callbacks.onSettled).toHaveBeenCalledOnce()
   })
 
+  it('keeps a request whose retry is in flight when a second one is handed over', async () => {
+    const card = { chatId: 4, sequence: 12 }
+    const dying = session()
+    const harness = await render(dying.stub)
+    await act(async () => harness.controls.defer({ requestId: 'r1', gatekeeperId: 7, card, session: dying.stub }))
+    let failRetry!: () => void
+    const replacement = session(() => new Promise((_resolve, reject) => {
+      failRetry = () => reject(new Error('Peer closed WebSocket'))
+    }))
+    await act(async () => harness.controls.replaceSession(replacement.stub))
+
+    // A second request's setup restarts the workspace too, before the first retry fails.
+    await act(async () => harness.controls.defer({ requestId: 'r2', gatekeeperId: 8, card, session: replacement.stub }))
+    await act(async () => failRetry())
+    expect(harness.callbacks.onSettled).not.toHaveBeenCalled()
+
+    const next = session()
+    await act(async () => harness.controls.replaceSession(next.stub))
+
+    expect(next.acceptConnectionRequest).toHaveBeenCalledWith('r1', { gatekeeperId: 7 })
+    expect(next.acceptConnectionRequest).toHaveBeenCalledWith('r2', { gatekeeperId: 8 })
+    expect(harness.callbacks.onSettled).toHaveBeenCalledWith('r1')
+    expect(harness.callbacks.onSettled).toHaveBeenCalledWith('r2')
+    expect(harness.callbacks.onError).not.toHaveBeenCalled()
+  })
+
   it('reports a reset the session survives, such as one downstream', async () => {
     const dying = session()
     const harness = await render(dying.stub)

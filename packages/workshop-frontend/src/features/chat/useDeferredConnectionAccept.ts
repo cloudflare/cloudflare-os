@@ -42,20 +42,21 @@ export const useDeferredConnectionAccept = (
   overseer: RpcStub<Overseer>,
   callbacks: Callbacks,
 ): ((request: DeferredConnectionAccept) => void) => {
-  const pendingRef = useRef<DeferredConnectionAccept | undefined>(undefined)
+  // Keyed by request: a second request can be set up while the first waits.
+  const pendingRef = useRef(new Map<string, DeferredConnectionAccept & { inFlight?: boolean }>())
   const overseerRef = useRef(overseer)
   const callbacksRef = useRef(callbacks)
   overseerRef.current = overseer
   callbacksRef.current = callbacks
 
-  const finish = async () => {
-    const pending = pendingRef.current
+  const finish = async (requestId: string) => {
+    const pending = pendingRef.current.get(requestId)
     const current = overseerRef.current
-    if (!pending || current === pending.session) return
-    pendingRef.current = undefined
+    if (!pending || pending.inFlight || current === pending.session) return
+    pending.inFlight = true
     let requeued = false
     try {
-      await current.acceptConnectionRequest(pending.requestId, { gatekeeperId: pending.gatekeeperId })
+      await current.acceptConnectionRequest(requestId, { gatekeeperId: pending.gatekeeperId })
     } catch (error) {
       requeued = isCuredByReplacementSession(error)
       if (!requeued) {
@@ -66,29 +67,29 @@ export const useDeferredConnectionAccept = (
           if (!requeued) callbacksRef.current.onError(error)
         }
       }
-      // Unless a newer request took its place, which this one then settles to.
-      if (requeued && pendingRef.current) requeued = false
-      else if (requeued) pendingRef.current = { ...pending, session: current }
     } finally {
-      if (!requeued) callbacksRef.current.onSettled(pending.requestId)
+      pending.inFlight = false
+      if (requeued) {
+        pending.session = current
+      } else {
+        pendingRef.current.delete(requestId)
+        callbacksRef.current.onSettled(requestId)
+      }
     }
     // A session published while this one failed takes the request at once.
-    if (requeued) void finish()
+    if (requeued) void finish(requestId)
   }
 
   // Keyed on `overseer` alone: a new stub is a new session.
   useEffect(() => {
-    void finish()
+    for (const requestId of pendingRef.current.keys()) void finish(requestId)
   }, [overseer])
 
   return (request) => {
-    const replaced = pendingRef.current
-    pendingRef.current = request
-    if (replaced && replaced.requestId !== request.requestId) {
-      callbacksRef.current.onSettled(replaced.requestId)
-    }
+    if (pendingRef.current.get(request.requestId)?.inFlight) return
+    pendingRef.current.set(request.requestId, { ...request })
     callbacksRef.current.onStart(request.requestId)
     // The session may have been replaced already, before the failure arrived.
-    void finish()
+    void finish(request.requestId)
   }
 }
