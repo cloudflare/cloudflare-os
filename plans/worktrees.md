@@ -669,9 +669,10 @@ container goes through the kernel instead (`WorktreeReplicator.gitPull()`, see
   so the binding's writes check it again just before appending, refusing what
   a concurrent call put in the way (a delete likewise rechecks for a gitlink
   set at its path, and the submodule operations check and append in one
-  step). A deletion beneath a path the same change set writes or deletes is
-  dropped at tree building, so a draft that deleted `a/b` and then wrote or
-  deleted `a` commits.
+  step). Deletions give way at tree building where they overlap the change
+  set's other paths, since the base can't hold both: a draft that deleted
+  `a/b` and then wrote or deleted `a` commits, and so does one that wrote and
+  deleted `a` and then wrote `a/b`.
   Commit-time tree building ("conflicting file paths") stays the backstop for
   anything write-time checks miss. Directories are never deleted
   explicitly: git has no empty directories, so deleting a directory's last file

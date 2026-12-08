@@ -1370,6 +1370,25 @@ describe("submodules", () => {
     expect(impl.gitCache.commitTree(commit)).toBe(impl.gitCache.commitTree(c1));
   }));
 
+  it("commits a submodule moved down beneath its own deleted path", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n" });
+    let { session } = await createWorktreeSession(impl, 1, c1);
+    await session.setSubmodule("lib", NEXT);
+    await session.deleteSubmodule("lib");
+    await session.setSubmodule("lib/dep", NEXT);
+    await session.writeFile("notes", "n\n");
+    await session.deleteFile("notes");
+    await session.writeFile("notes/a.md", "a\n");
+    let commit = await session.commit("moved down");
+    let { session: after } = await createWorktreeSession(impl, 1, commit);
+    expect(await after.listFiles(undefined, { recursive: true })).toEqual([
+      { path: "a.txt", kind: "file" }, { path: "lib", kind: "dir" },
+      { path: "lib/dep", kind: "submodule" }, { path: "notes", kind: "dir" },
+      { path: "notes/a.md", kind: "file" },
+    ]);
+  }));
+
   it("lets only one of two racing submodules at a path and beneath it land", () => withImpl(async impl => {
     addChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "a\n" });

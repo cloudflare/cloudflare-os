@@ -2337,14 +2337,18 @@ function splitTreePath(path: string): string[] {
 type ChangeNode = Map<string, ChangeNode | FileContent | FileEntry | null>;
 
 // Converts a flat `path -> content | null` change map into nested nodes, validating path shape:
-// a path can't be both a file and a directory. A deletion beneath a path the changes write or
-// delete is dropped, so a draft that deleted `a/b` and then wrote or deleted `a` still commits:
-// the base can't hold both, so whatever it holds beneath `a` goes with `a`'s change, or (a base
-// directory at `a`) the tree writer refuses that change.
+// a path can't be both a file and a directory. Deletions give way where they overlap other
+// changes, since the base can't hold both a file at `a` and anything beneath it:
+// - A deletion beneath a path the changes write or delete is dropped, so a draft that deleted
+//   `a/b` and then wrote or deleted `a` still commits: whatever the base holds beneath `a` goes
+//   with `a`'s change, or (a base directory at `a`) the tree writer refuses that change.
+// - A deletion of a path the changes write beneath is dropped, so a draft that wrote and
+//   deleted `a` and then wrote `a/b` commits: the base can't hold a file at `a`, or the tree
+//   writer refuses the write beneath it (and the worktree write checks refused it first).
 function buildChangeNode(changes: ReadonlyMap<string, FileContent | FileEntry | null>)
     : ChangeNode {
   let root: ChangeNode = new Map();
-  // Writes in a first pass, so each deletion can see whether one of its ancestors is written.
+  // Writes in a first pass, so each deletion can see the writes around it.
   for (let deletions of [false, true]) outer: for (let [path, content] of changes) {
     if ((content === null) !== deletions) continue;
     let segments = splitTreePath(path);
@@ -2352,9 +2356,12 @@ function buildChangeNode(changes: ReadonlyMap<string, FileContent | FileEntry | 
     for (let [i, segment] of segments.entries()) {
       let existing = node.get(segment);
       if (i === segments.length - 1) {
-        // A deletion also replaces the deletions an earlier one beneath it made.
-        if (existing !== undefined && !(content === null && existing instanceof Map &&
-            onlyDeletions(existing))) {
+        if (content === null && existing instanceof Map) {
+          // Replaces the deletions beneath it, or gives way to a write there.
+          if (onlyDeletions(existing)) node.set(segment, null);
+          continue outer;
+        }
+        if (existing !== undefined) {
           throw new TreeShapeError(`conflicting file paths at: ${path}`);
         }
         node.set(segment, content);
