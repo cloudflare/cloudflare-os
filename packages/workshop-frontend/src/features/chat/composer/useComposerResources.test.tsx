@@ -761,7 +761,7 @@ describe("useComposerResources", () => {
       expect(harness.controls.resources.attachModalOpen).toBe(true);
     });
 
-    it("closes a picker left open and refuses its setup while a capsule waits", async () => {
+    it("closes a picker left open when a capsule starts waiting", async () => {
       const createCapsuleGatekeeper = vi.fn<() => Promise<CreatedCapsuleGatekeeper | null>>(
         async () => null);
       const { harness, wait } = await modalCapsuleWaitsBesideUrl(createCapsuleGatekeeper);
@@ -769,6 +769,7 @@ describe("useComposerResources", () => {
 
       await wait();
       expect(harness.controls.resources.activeUrl).toBeNull();
+      // Its picker, still on screen until the next render, has no URL left to connect.
       await act(async () => harness.controls.resources.createCapsule(resolution));
 
       expect(createCapsuleGatekeeper).not.toHaveBeenCalled();
@@ -790,6 +791,20 @@ describe("useComposerResources", () => {
       act(() => configureAgain!());
       expect(harness.controls.resources.attachModalOpen).toBe(true);
       expect(harness.controls.resources.attachModalPrefill?.url).toBe(description.url);
+    });
+
+    it("offers the picker again at the same caret once a failed capsule settles", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { harness } = await pasteOnDyingSession();
+      act(() => harness.controls.resources.scanAt(12));
+      expect(harness.controls.resources.activeUrl).toBeNull();
+
+      await act(async () => harness.controls.replaceSession(sessionOverseer().getOverseer));
+      expect(harness.onError).toHaveBeenCalledWith("Failed to add resource", "No such gatekeeper");
+
+      act(() => harness.controls.resources.scanAt(12));
+      expect(harness.controls.resources.activeUrl).toEqual(
+        expect.objectContaining({ text: description.url }));
     });
 
     it("unblocks Send when the replacement session cannot place the capsule", async () => {

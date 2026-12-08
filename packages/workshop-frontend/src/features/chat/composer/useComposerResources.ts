@@ -221,6 +221,8 @@ export const useComposerResources = ({
   const setPendingCapsules = (pending: PendingCapsule[]) => {
     pendingCapsulesRef.current = pending;
     setAwaitingSession(pending.length > 0);
+    // Scans made while one waited offered no picker: the same caret may offer one now.
+    if (pending.length === 0) lastScanRef.current = { position: -1, text: "", documentRevision: -1 };
   };
 
   const hideUrl = () => {
@@ -408,10 +410,6 @@ export const useComposerResources = ({
   const createCapsule = async (resolution: ComposerResourceResolution) => {
     const source = activeUrlRef.current;
     if (!source) return;
-    if (pendingCapsulesRef.current.length > 0) {
-      onError(WAIT_FOR_PENDING_MESSAGE);
-      return;
-    }
     const operation = ++operationRef.current;
     const url = normalizeResourceUrl(source.text);
     const configure = () => openUrlInAttachModal(source.text, { url, resolution });
