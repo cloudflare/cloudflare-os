@@ -691,11 +691,13 @@ describe('GatekeeperModal AI model request', () => {
     await vi.waitFor(() => expect(picker()?.textContent).toContain('Chat model'))
   })
 
-  it('says so where the user has no decision models', async () => {
-    testState.decisionModels = []
-    await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: 'decision' })
+  // As in a shared workspace, where whoever accepts may have only the other kind.
+  it.each(['language', 'decision'] as const)('says so where the user has no %s models', async kind => {
+    if (kind === 'decision') testState.decisionModels = []
+    else testState.chatModels = []
+    await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: kind })
 
-    await vi.waitFor(() => expect(document.body.textContent).toContain('You have no decision models.'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain(`You have no ${kind} models.`))
     expect(document.body.querySelector('[aria-label="Select an AI model"]')).toBeNull()
   })
 })

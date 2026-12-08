@@ -8,8 +8,9 @@ export type BindableModel = { id: string; name: string; kind: ModelKind }
 
 /**
  * The models a gadget's code can be given (`listModels()`): the language models, then the decision
- * models, with the one to start on, the model the user's messages are answered by, and the kinds
- * that could not be read (`unread`), which are not the same as none. Undefined until read. Read
+ * models, with the one to start on, the model the user's messages are answered by, the kinds that
+ * could not be read (`unread`), which are not the same as none, and the connection they were read
+ * over (`api`), which a restored one replaces only once it has read them again. Undefined until read. Read
  * again each time `open` becomes
  * true, for a dialog that stays mounted while closed, and undefined again until then: the last
  * opening's may offer a model gone since.
@@ -27,6 +28,7 @@ export const useBindableModels = (open = true) => {
     models: BindableModel[]
     initial?: string
     unread: ModelKind[]
+    api: typeof api
     opening: number
   }>()
 
@@ -49,6 +51,7 @@ export const useBindableModels = (open = true) => {
         ],
         initial: language && defaultModelOf(language.list, preferred)?.id,
         unread: [...(language ? [] : ['language' as const]), ...(decision ? [] : ['decision' as const])],
+        api,
         opening,
       })
     })

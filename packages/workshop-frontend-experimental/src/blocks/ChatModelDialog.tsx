@@ -14,6 +14,11 @@ export type ChatModelDialogProps = {
   only?: ModelChoice['kind']
   /** The models it may be could not be read, which it says, rather than that there are none. */
   unread?: boolean
+  /**
+   * The models shown were read over a connection since lost, and are being read again over its
+   * replacement: they stay shown, but none is added until they are, as one may be gone since.
+   */
+  stale?: boolean
   /** The model it starts on, the user's default. */
   initialModel?: string
   /** Goes back to choosing what to connect. */
@@ -28,7 +33,7 @@ export type ChatModelDialogProps = {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const ChatModelContent = ({ reason, models: all, only, unread = false, initialModel, onBack, onAdd, onDone }: Omit<ChatModelDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
+const ChatModelContent = ({ reason, models: all, only, unread = false, stale = false, initialModel, onBack, onAdd, onDone }: Omit<ChatModelDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
   const models = only ? all?.filter(({ kind }) => kind === only) : all
   const [chosen, setChosen] = useState<string>()
   const [pending, setPending] = useState(false)
@@ -40,7 +45,7 @@ const ChatModelContent = ({ reason, models: all, only, unread = false, initialMo
     : models?.some(({ id }) => id === initialModel) ? initialModel : models?.[0]?.id
 
   const submit = async () => {
-    if (!modelId || pending) return
+    if (!modelId || pending || stale) return
     setProblem(undefined)
     setPending(true)
     try {
@@ -75,7 +80,7 @@ const ChatModelContent = ({ reason, models: all, only, unread = false, initialMo
             ? <span role="status" className="text-sm text-kumo-subtle">Couldn’t read your models. Close this and open it again to retry.</span>
             // Settings here add only language models, so they are no help with a decision model.
             : models.length === 0
-            ? <span className="text-sm text-kumo-subtle">{only === 'decision' ? 'You have no decision models.' : 'No models yet. Add one in your settings.'}</span>
+            ? <span className="text-sm text-kumo-subtle">{only === 'decision' ? 'You have no decision models.' : only === 'language' ? 'You have no language models. Add one in your settings.' : 'No models yet. Add one in your settings.'}</span>
             : (
                 <Select
                   aria-label="Model"
@@ -95,7 +100,7 @@ const ChatModelContent = ({ reason, models: all, only, unread = false, initialMo
         <div className="flex items-center justify-end gap-2">
           {onBack && <Button variant="ghost" className="me-auto" disabled={pending} onClick={onBack}>Back</Button>}
           <Dialog.Close render={(props) => <Button {...props} disabled={pending}>Cancel</Button>} />
-          <Button type="submit" variant="primary" disabled={!modelId || pending}>{pending ? 'Adding…' : 'Add'}</Button>
+          <Button type="submit" variant="primary" disabled={!modelId || pending || stale}>{pending ? 'Adding…' : 'Add'}</Button>
         </div>
       </footer>
     </form>

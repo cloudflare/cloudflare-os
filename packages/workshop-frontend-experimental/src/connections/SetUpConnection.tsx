@@ -149,6 +149,7 @@ const SetUpModel = ({ workspaceId, request, open, onOpenChange }: SetUpConnectio
       models={models?.models}
       only={kind}
       unread={models?.unread.includes(kind)}
+      stale={models !== undefined && models.api !== api}
       initialModel={models?.initial}
       onAdd={async (modelId) => {
         if (connection?.blocked()) return false

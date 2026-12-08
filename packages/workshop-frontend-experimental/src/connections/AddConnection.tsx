@@ -110,6 +110,7 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
           open={open}
           onOpenChange={onOpenChange}
           models={models?.models}
+          stale={models !== undefined && models.api !== api}
           initialModel={models?.initial}
           onBack={() => setChosen(undefined)}
           onAdd={async (modelId) => {

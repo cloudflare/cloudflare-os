@@ -1002,9 +1002,10 @@ export default function GatekeeperModal({
                     chatModels={offeredChatModels}
                     decisionModels={offeredDecisionModels}
                     selectedModelId={aiModelId}
-                    // Only a decision model will do, and an empty picker would not say why.
-                    emptyNote={modelsLoaded && requestedModelKind === 'decision' && decisionModels.length === 0
-                      ? 'You have no decision models.' : undefined}
+                    // Only a model of the kind asked for will do, and an empty picker would not say why.
+                    emptyNote={modelsLoaded && requestedModelKind !== undefined &&
+                      (requestedModelKind === 'decision' ? decisionModels : availableModels).length === 0
+                      ? `You have no ${requestedModelKind} models.` : undefined}
                     onSelectedModelIdChange={setSelectedModelId}
                     selectContainer={selectPortalContainer}
                   />
