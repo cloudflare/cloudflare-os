@@ -30,6 +30,12 @@ const ACTOR: AdminSettingActor =
     { admin: "admin", sessionId: "session", via: "cli", method: "setResourceEnabled" };
 let counter = 0;
 
+// The admin connection's row, which the admin's gatekeeper list ends with.
+const ADMIN_CONNECTION_ROW = {
+  vendorId: "deployment-admin", displayName: "Deployment admin (read-only Admin API)",
+  autoProvisions: false, enabled: true, resources: [],
+};
+
 function fixture(resources: SupportedResource[] = [CREATION], config: Partial<AdminConfig> = {}) {
   const description: VendorDescription = {
     displayName: "Example", url: "https://example.com",
@@ -153,8 +159,24 @@ describe("independent creation and connection discovery", () => {
       vendorId: "example", resources: [
         { urlPattern: EXISTING.urlPattern }, { urlPattern: CREATION.urlPattern },
       ],
-    }]);
+    }, ADMIN_CONNECTION_ROW]);
     expect(view.resourceVendors[0]).toHaveProperty("resources.length", 2);
+  });
+});
+
+describe("the admin connection's switch", () => {
+  it("is listed with the gatekeepers, last, and turns the connection off and on under its id", async () => {
+    const { inAdmin } = fixture([EXISTING]);
+    const row = async () => (await inAdmin(admin => admin.getSettings("admin"))).resourceVendors.at(-1);
+    expect(await row()).toEqual(ADMIN_CONNECTION_ROW);
+
+    await inAdmin(admin => admin.setGatekeeperMode("deployment-admin", "disabled", ACTOR));
+    expect(await row()).toEqual({ ...ADMIN_CONNECTION_ROW, enabled: false });
+    await expect(inAdmin(admin => admin.setGatekeeperMode("deployment-admin", "optional", ACTOR)))
+      .rejects.toThrow("use 'enabled' or 'disabled'");
+
+    await inAdmin(admin => admin.setGatekeeperMode("deployment-admin", "enabled", ACTOR));
+    expect(await row()).toEqual(ADMIN_CONNECTION_ROW);
   });
 });
 
@@ -378,13 +400,14 @@ describe("stable resource type IDs", () => {
     const before = await inAdmin(admin => admin.getSettings("admin"));
     expect(before.resourceVendors).toMatchObject([{
       resources: [{ resourceTypeId: "environment", enabled: false }, { urlPattern: retired, enabled: false }],
-    }]);
+    }, ADMIN_CONNECTION_ROW]);
     await inAdmin(admin => admin.setResourceEnabled("example", "environment", true, ACTOR));
     expect((await inAdmin(admin => admin.getSettings("admin"))).resourceVendors)
       .toMatchObject([{ resources: [{ resourceTypeId: "environment", enabled: false },
-        { urlPattern: retired, enabled: false }] }]);
+        { urlPattern: retired, enabled: false }] }, ADMIN_CONNECTION_ROW]);
     await inAdmin(admin => admin.setResourceEnabled("example", retired, true, ACTOR));
     expect((await inAdmin(admin => admin.getSettings("admin"))).resourceVendors)
-      .toMatchObject([{ resources: [{ resourceTypeId: "environment", enabled: true }] }]);
+      .toMatchObject([{ resources: [{ resourceTypeId: "environment", enabled: true }] },
+        ADMIN_CONNECTION_ROW]);
   });
 });

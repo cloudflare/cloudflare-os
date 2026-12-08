@@ -21,6 +21,7 @@ vi.mock('@cloudflare/kumo', async (importOriginal) => ({
 vi.mock('./features/deployment-updates/probeRouterTag', () => ({ probeRouterTag: async () => null }))
 
 import AdminPage from './AdminPage'
+import { ServerConfigRefreshContext } from './ServerConfigContext'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -76,6 +77,46 @@ it.each([
         variant: 'error',
     }]] : [])
     expect(getSettings).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => { root.unmount() })
+    container.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('turns the admin connection on and off from its row, which has no resource types to hide', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const row = { vendorId: 'deployment-admin', displayName: 'Deployment admin (read-only Admin API)',
+    enabled: false, autoProvisions: false, resources: [] } satisfies AdminResourceVendor
+  const settings: AdminSettingsView = {
+    signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, siteName: '',
+    instanceInstructions: '',
+    announcement: '', banner: { text: '', color: 'neutral' }, accentColor: '', formats: [],
+    restrictedWebFetchHosts: [], restrictedWebFetchApprovals: false,
+    adminWorkspaceAccess: { effective: 'metadata', chosen: 'metadata', max: 'metadata' },
+    adminAuditRetentionDays: { effective: 30, chosen: 30, min: 30 },
+    resourceVendors: [row],
+  }
+  const setGatekeeperMode = vi.fn<AdminApi['setGatekeeperMode']>(async () => {})
+  const refreshServerConfig = vi.fn<() => void>()
+  getAdminApi.mockResolvedValue({
+    getSettings: async () => settings, setGatekeeperMode, getUpdateStatus: async () => null,
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => { root.render(
+      <ServerConfigRefreshContext.Provider value={refreshServerConfig}><AdminPage /></ServerConfigRefreshContext.Provider>) })
+    const header = [...container.querySelectorAll<HTMLElement>('[role="button"]')]
+      .find(element => element.textContent?.includes('Deployment admin'))!
+    expect(header.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false')
+    expect(container.textContent).not.toContain('hidden while disabled')
+
+    await act(async () => { header.click() })
+    expect(setGatekeeperMode).toHaveBeenCalledWith('deployment-admin', 'enabled')
+    // The rest of the app reads the switch from the server config.
+    expect(refreshServerConfig).toHaveBeenCalledTimes(1)
   } finally {
     await act(async () => { root.unmount() })
     container.remove()

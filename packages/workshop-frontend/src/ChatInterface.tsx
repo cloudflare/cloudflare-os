@@ -2416,6 +2416,9 @@ interface ChatInterfaceProps {
   // True once the workspace has read restricted data (WorkspaceMetadata.containsRestrictedData).
   // Latched actions are never auto-approved, so the always-approve affordance is hidden.
   restricted?: boolean;
+  // Whether the user owns the workspace: only an owner who is a deployment admin is offered the
+  // admin connection.
+  ownsWorkspace?: boolean;
   selectedChatId: number | null;
   // The chat whose code the host's code view shows, when that isn't the selected chat: the
   // Workshop shows a spawned agent's chat over the chat the user works in, whose code it keeps
@@ -2654,6 +2657,7 @@ function ChatInterface({
   workspaceId,
   overseer,
   restricted,
+  ownsWorkspace = false,
   selectedChatId,
   codeChatId: codeChatIdProp,
   returnChatId,
@@ -5807,6 +5811,7 @@ function ChatInterface({
           {/* Attachments and pending resource operations belong to this workspace's composer. */}
           <ChatComposer
             key={workspaceId}
+            ownsWorkspace={ownsWorkspace}
             createCapsuleGatekeeper={(accountId, url) =>
               overseer.newGatekeeper(accountId, url)
             }
@@ -6912,6 +6917,7 @@ function ChatInterface({
                   {/* Remount all transient composer state when the conversation changes. */}
                   <ChatComposer
                     key={`${workspaceId}:${selectedChatId}`}
+                    ownsWorkspace={ownsWorkspace}
                     chatKey={selectedChatId}
                     createCapsuleGatekeeper={(accountId, url) =>
                       overseer.newGatekeeper(accountId, url)
