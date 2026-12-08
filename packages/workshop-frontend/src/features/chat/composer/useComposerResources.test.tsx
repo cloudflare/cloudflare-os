@@ -618,6 +618,28 @@ describe("useComposerResources", () => {
     return { harness, dying };
   };
 
+  // A capsule from the attach modal waits for the replacement session, with a URL in the prompt.
+  const modalCapsuleWaitsBesideUrl = async (
+    createCapsuleGatekeeper: () => Promise<CreatedCapsuleGatekeeper | null> = async () => null,
+  ) => {
+    vi.spyOn(console, "debug").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const harness = await renderHarness(createCapsuleGatekeeper);
+    act(() => {
+      harness.controls.draft.recordEdit();
+      harness.controls.draft.replaceDocument(emptyDocument(`See ${description.url}`));
+    });
+    act(() => harness.controls.resources.scanAt(10));
+    return {
+      harness,
+      wait: async () => {
+        act(() => harness.controls.resources.openAttachModal(0));
+        const dying = fakeGatekeeper(async () => { throw new Error("Peer closed WebSocket"); });
+        await act(async () => harness.controls.resources.attachCreated(dying.stub, 7));
+      },
+    };
+  };
+
   // Adding a connection restarts the workspace while a "build" collaborator is live, the creator's
   // own session included, so what follows the create can fail over the dying session.
   describe("when the workspace restarts under the new connection", () => {
@@ -737,6 +759,37 @@ describe("useComposerResources", () => {
         harness.controls.replaceSession(sessionOverseer(createdGatekeeper().stub).getOverseer));
       act(() => harness.controls.resources.openAttachModal(0));
       expect(harness.controls.resources.attachModalOpen).toBe(true);
+    });
+
+    it("closes a picker left open and refuses its setup while a capsule waits", async () => {
+      const createCapsuleGatekeeper = vi.fn<() => Promise<CreatedCapsuleGatekeeper | null>>(
+        async () => null);
+      const { harness, wait } = await modalCapsuleWaitsBesideUrl(createCapsuleGatekeeper);
+      expect(harness.controls.resources.activeUrl).not.toBeNull();
+
+      await wait();
+      expect(harness.controls.resources.activeUrl).toBeNull();
+      await act(async () => harness.controls.resources.createCapsule(resolution));
+
+      expect(createCapsuleGatekeeper).not.toHaveBeenCalled();
+    });
+
+    it("offers Configure again when it is refused while a capsule waits", async () => {
+      const { harness, wait } = await modalCapsuleWaitsBesideUrl();
+      await act(async () => harness.controls.resources.createCapsule(resolution));
+      const configure = harness.onError.mock.calls[0][2]!;
+      await wait();
+
+      act(() => configure());
+      const [title, , configureAgain] = harness.onError.mock.calls.at(-1)!;
+      expect(title).toBe("Please wait for the resource connection to finish");
+      expect(harness.controls.resources.attachModalOpen).toBe(false);
+
+      await act(async () =>
+        harness.controls.replaceSession(sessionOverseer(createdGatekeeper().stub).getOverseer));
+      act(() => configureAgain!());
+      expect(harness.controls.resources.attachModalOpen).toBe(true);
+      expect(harness.controls.resources.attachModalPrefill?.url).toBe(description.url);
     });
 
     it("unblocks Send when the replacement session cannot place the capsule", async () => {

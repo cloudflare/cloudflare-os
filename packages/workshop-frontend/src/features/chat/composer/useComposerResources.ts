@@ -379,6 +379,8 @@ export const useComposerResources = ({
     console.debug("Adding the resource once the session is replaced:", error);
     const pending = { gatekeeperId: id, target, session };
     setPendingCapsules([...pendingCapsulesRef.current, pending]);
+    // A picker still open on another URL would start a setup (see scanAt).
+    hideUrl();
     // The session may have been replaced already, before this failure arrived.
     void finishPendingCapsule(pending);
     return true;
@@ -387,7 +389,8 @@ export const useComposerResources = ({
   const openUrlInAttachModal = (sourceText: string, prefill: ComposerAttachModalPrefill) => {
     if (attachTargetRef.current) return;
     if (pendingCapsulesRef.current.length > 0) {
-      onError(WAIT_FOR_PENDING_MESSAGE);
+      // Offered again: the toast that offered it has closed.
+      onError(WAIT_FOR_PENDING_MESSAGE, undefined, () => openUrlInAttachModal(sourceText, prefill));
       return;
     }
     // A snapshot taken now, so edits made before the modal opened don't reject its capsule.
@@ -405,6 +408,10 @@ export const useComposerResources = ({
   const createCapsule = async (resolution: ComposerResourceResolution) => {
     const source = activeUrlRef.current;
     if (!source) return;
+    if (pendingCapsulesRef.current.length > 0) {
+      onError(WAIT_FOR_PENDING_MESSAGE);
+      return;
+    }
     const operation = ++operationRef.current;
     const url = normalizeResourceUrl(source.text);
     const configure = () => openUrlInAttachModal(source.text, { url, resolution });
