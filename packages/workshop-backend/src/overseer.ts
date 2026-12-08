@@ -50,7 +50,8 @@ import {
 } from "./workspace-listing.js";
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import {
-  GitCacheImpl, WorkspaceGitCache, assertNoNul, assertNotGitlink, commitIdentityForAuthor, isTreePath,
+  GitCacheImpl, WorkspaceGitCache, assertNoNul, assertNotGitlink, assertOverlayRoomAt,
+  commitIdentityForAuthor, isTreePath,
   type WholeTextReadOptions,
 } from "./git-cache";
 import {
@@ -5205,7 +5206,15 @@ class OverseerImpl implements AgentHooks {
     if (seeded === null) return "retry";
     validationContent = seeded;
 
-    // Content validation, against exactly what the change will apply to.
+    // Content validation, against exactly what the change will apply to. What the prefetch's
+    // path checks saw may have moved meanwhile -- an agent step can have set a gitlink at a
+    // path, or at a directory the change writes beneath -- so their synchronous half runs
+    // again here (see assertOverlayRoomAt), refusing a change no commit could hold.
+    for (let [key, entries] of Object.entries(transformed)) {
+      if (!worktreeBases.has(Number(key))) continue;
+      let files = validationContent.get(Number(key)) ?? new Map<string, FileContent>();
+      for (let [path] of entries) assertOverlayRoomAt(path, files);
+    }
     validateCodeChangeContent(transformed, validationContent);
 
     // Materialize the pending window first when this row must not join it:

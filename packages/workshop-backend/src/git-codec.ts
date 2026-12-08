@@ -254,8 +254,7 @@ export function encodeGitTree(entries: readonly GitTreeEntry[]): Uint8Array {
     if (!TREE_ENTRY_MODES.includes(mode)) {
       throw new Error(`cannot encode tree: unsupported entry mode ${mode}`);
     }
-    if (name === "" || name === "." || name === ".." || /[/\0]/.test(name) ||
-        !name.isWellFormed()) {
+    if (!isEncodableTreeEntryName(name)) {
       throw new Error(`cannot encode tree: invalid entry name ${JSON.stringify(name)}`);
     }
     if (names.has(name)) {
@@ -269,6 +268,15 @@ export function encodeGitTree(entries: readonly GitTreeEntry[]): Uint8Array {
   });
   encoded.sort((a, b) => compareBytes(a.sortKey, b.sortKey));
   return concatBytes(encoded.map(entry => entry.bytes));
+}
+
+/**
+ * Whether `encodeGitTree()` can write a tree entry of this name: not empty, `.` or `..`, holding
+ * no `/` or NUL, and well-formed Unicode.
+ */
+export function isEncodableTreeEntryName(name: string): boolean {
+  return name !== "" && name !== "." && name !== ".." && !/[/\0]/.test(name) &&
+      name.isWellFormed();
 }
 
 // Lexicographic order over unsigned bytes, a prefix sorting first: C's memcmp, extended to
@@ -290,10 +298,36 @@ function compareBytes(a: Uint8Array, b: Uint8Array): number {
  * one; it is for writers to refuse a name of their own choosing.
  */
 export function isReservedTreeEntryName(name: string): boolean {
-  let hfs = name.replace(/[\u200C-\u200F\u202A-\u202E\u206A-\u206F\uFEFF]/g, "");
-  let ntfs = hfs.split(":")[0].toLowerCase().replace(/[. ]+$/, "");
+  let hfs = hfsName(name);
+  let ntfs = ntfsName(hfs);
   return name.includes("\\") || hfs === "." || hfs === ".." || ntfs === ".git" ||
       /^\.?git~[1-9]$/.test(ntfs);
+}
+
+/**
+ * Whether a tree entry of this name is one git reads as `.gitmodules`: with the aliasing
+ * `isReservedTreeEntryName()` applies, and NTFS's short names for it (`gitmod~1` through
+ * `gitmod~4`, and the hashed `gi7eba~1` and its shortenings), as git's `is_ntfs_dotgitmodules()`
+ * matches them. `fsck` requires such an entry to be a blob, so it may be a file but never a
+ * directory, submodule or symlink.
+ */
+export function isGitmodulesName(name: string): boolean {
+  let ntfs = ntfsName(hfsName(name));
+  if (ntfs === ".gitmodules" || /^gitmod~[1-4]$/.test(ntfs)) return true;
+  // The hashed short name: eight characters, a prefix of "gi7eba", `~`, then digits not
+  // starting with 0.
+  let tilde = ntfs.indexOf("~");
+  return ntfs.length === 8 && tilde !== -1 && tilde <= 6 &&
+      "gi7eba".startsWith(ntfs.slice(0, tilde)) && /^[1-9][0-9]*$/.test(ntfs.slice(tilde + 1));
+}
+
+// A name as HFS+ resolves it, ignoring the characters it ignores; and as NTFS resolves that,
+// ignoring case, a `:stream` suffix and trailing dots and spaces.
+function hfsName(name: string): string {
+  return name.replace(/[\u200C-\u200F\u202A-\u202E\u206A-\u206F\uFEFF]/g, "");
+}
+function ntfsName(hfs: string): string {
+  return hfs.split(":")[0].toLowerCase().replace(/[. ]+$/, "");
 }
 
 // =======================================================================================

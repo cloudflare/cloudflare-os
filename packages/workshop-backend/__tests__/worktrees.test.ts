@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import type { RpcStub } from "capnweb";
@@ -14,6 +14,7 @@ import { buildCompactionState, chatChangeStatuses } from "../src/agent-compactio
 import { OVERSEER_STORAGE_VERSION } from "../src/storage-schema/overseer-migrations";
 import { CodePreviewManager } from "../src/code-preview";
 import { COMMIT_1, FIXTURE_OBJECTS, PACKED_OIDS, b64Bytes } from "./git-cache-fixtures";
+import { WorkspaceGitCache } from "../src/git-cache";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -438,6 +439,37 @@ describe("worktrees in the chat change stream", () => {
     // A new path passes untouched.
     expect(await attempt(4, ["notes.txt", { set: "hello\n" }]))
         .toEqual({ generation: 0, revision: 1 });
+  }));
+
+  it("refuses a client change over or beneath a gitlink an agent step set while it prefetched",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let base = await commitFiles(impl, { "x.txt": "x\n" });
+    let { id } = await createThroughBarrier(impl, 1, base);
+    await submit(impl, 1, "cli-1", { [id]: [["notes.txt", { set: "n\n" }]] },
+        [{ gadgetId: id, baseCommit: base }]);
+    let link = { commitId: "2".repeat(40) };
+    let racing = async (clientId: string, gitlinkPath: string, change: [string, FileChange]) => {
+      let check = vi.spyOn(impl.gitCache, "assertWorktreePathWritable").mockImplementationOnce(
+          async function (this: WorkspaceGitCache, ...args) {
+            await barrier(impl, 1, { changes: [{ change: { [id]: [[gitlinkPath, { setGitlink: link }]] } }] });
+            // A reader refreshes the content cache, so the submission's tail finds it current.
+            await impl.getCurrentChatContent(1, impl.storage.chatMeta.get(1)!);
+            return WorkspaceGitCache.prototype.assertWorktreePathWritable.apply(this, args);
+          });
+      try {
+        return await submit(impl, 1, clientId, { [id]: [change] });
+      } finally {
+        check.mockRestore();
+      }
+    };
+    await expect(racing("cli-2", "x.txt", ["x.txt", { remove: true }]))
+        .rejects.toThrow(/x\.txt is a submodule \(gitlink\)/);
+    await expect(racing("cli-3", "dep", ["dep/readme.txt", { set: "r\n" }]))
+        .rejects.toThrow("dep/readme.txt: dep is not a directory");
+    let content = (await impl.getCurrentChatContent(1, impl.storage.chatMeta.get(1)!)).get(id)!;
+    expect([content.get("x.txt"), content.get("dep"), content.has("dep/readme.txt")])
+        .toEqual([link, link, false]);
   }));
 
   it("rejects another chat's touches and hides the worktree from other chats",

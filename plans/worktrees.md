@@ -663,13 +663,15 @@ container goes through the kernel instead (`WorktreeReplicator.gitPull()`, see
   `commit()` or accept-time auto-commit. The same holds for a path beneath a
   non-directory (`"<path>: <ancestor> is not a directory"`), whether the base tree
   or the overlay holds it, and for a path the overlay holds files beneath (`set
-  a/b` then `set a`), and for a new name git reserves (`.git` and the names
-  filesystems alias to it, refused as the tree writer refuses them). The
-  overlay half is synchronous, so the binding's writes check it again just
-  before appending, refusing what a concurrent call put in the way (a delete
-  likewise rechecks for a gitlink set at its path).
-  A deletion beneath a path the same change set writes is dropped at tree
-  building, so a draft that deleted `a/b` and then wrote `a` commits.
+  a/b` then `set a`), and for a new name the tree writer refuses (one git
+  reserves -- `.git` and the names filesystems alias to it -- or one it can't
+  encode, with a NUL or ill-formed Unicode). The overlay half is synchronous,
+  so the binding's writes check it again just before appending, refusing what
+  a concurrent call put in the way (a delete likewise rechecks for a gitlink
+  set at its path, and the submodule operations check and append in one
+  step). A deletion beneath a path the same change set writes or deletes is
+  dropped at tree building, so a draft that deleted `a/b` and then wrote or
+  deleted `a` commits.
   Commit-time tree building ("conflicting file paths") stays the backstop for
   anything write-time checks miss. Directories are never deleted
   explicitly: git has no empty directories, so deleting a directory's last file
@@ -1077,6 +1079,9 @@ container goes through the kernel instead (`WorktreeReplicator.gitPull()`, see
   create, repin and delete gitlinks, each as one `setGitlink` or `remove` row;
   a move is a delete and a set. A gitlink may take the path of a deleted file
   and a file that of a deleted gitlink, but not a directory's, as for files.
+  A name git reads as `.gitmodules` (with its case, HFS+ and NTFS aliases,
+  short names included) must be a blob under `fsck`, so no gitlink or new
+  directory takes one; files can.
   `.gitmodules` is deliberately an ordinary file the agent edits itself: the
   kernel neither parses nor writes git config, so the pointer and its
   configuration are kept in step by the agent, not by the binding.

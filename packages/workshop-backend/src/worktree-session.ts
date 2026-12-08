@@ -43,6 +43,7 @@ import {
   UnreadableContentError, assertNotGitlink, assertOverlayRoomAt, commitIdentityForAuthor,
   type WorkspaceGitCache,
 } from "./git-cache";
+import { isGitmodulesName } from "./git-codec";
 import { formatUnifiedDiff, type WorktreeTurnAccess } from "./agent";
 import { formatGrep, scanWorkpieceForGrep } from "./grep";
 import { blobByteStream } from "./git-chunked-blob";
@@ -344,40 +345,52 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     // A child's commit belongs to another repository, so unlike a commit this workspace diffs or
     // builds on, it is checked for its shape alone and never looked up.
     validateCodeChangeSchema({ [this.worktreeId]: [[path, { setGitlink: { commitId } }]] });
-    let current = await this.#gitlinkAt(path);
-    if (current === null) throw new Error(`${path} already exists and is not a submodule`);
-    if (current !== commitId) {
-      this.turn.appendChange(this.worktreeId, path, { setGitlink: { commitId } });
+    // Git requires every `.gitmodules` entry to be a blob: `fsck`, and with it a host's push
+    // checks, refuses a tree with a gitlink of that name, at any depth.
+    let name = path.slice(path.lastIndexOf("/") + 1);
+    if (isGitmodulesName(name)) {
+      throw new Error(`${path}: git keeps the name ${JSON.stringify(name)} for the .gitmodules ` +
+          "file, so it can't be a submodule");
     }
+    await this.#atGitlink(path, current => {
+      if (current === null) throw new Error(`${path} already exists and is not a submodule`);
+      if (current !== commitId) {
+        this.turn.appendChange(this.worktreeId, path, { setGitlink: { commitId } });
+      }
+    });
   }
 
   async deleteSubmodule(path: string): Promise<void> {
-    if (typeof await this.#gitlinkAt(path) !== "string") {
-      throw new Error(`${path}: no such submodule`);
-    }
-    this.turn.appendChange(this.worktreeId, path, { remove: true });
+    await this.#atGitlink(path, current => {
+      if (typeof current !== "string") throw new Error(`${path}: no such submodule`);
+      this.turn.appendChange(this.worktreeId, path, { remove: true });
+    });
   }
 
-  // What the worktree holds at `path`: the commit a gitlink there pins, null for anything else
-  // (a file, a symlink, a directory), or undefined for nothing; throws if the path lies beneath
-  // something that is not a directory. The answer is current when it returns, so a caller may
-  // act on it without awaiting: a write or a command's re-root (WorktreeTurnAccess.reRoot)
-  // while the base was read starts the read again.
-  async #gitlinkAt(path: string): Promise<string | null | undefined> {
+  // Calls `act` with what the worktree holds at `path`: the commit a gitlink there pins, null
+  // for anything else (a file, a symlink, a directory), or undefined for nothing; throws if the
+  // path has no place in the worktree (see assertWorktreeHasPlaceFor). `act` runs in the same
+  // synchronous step as the last check, so what it appends can't race another call's: a write
+  // or a command's re-root (WorktreeTurnAccess.reRoot) while the base was read starts the read
+  // again, and nothing else can land between the answer and `act`.
+  async #atGitlink(path: string, act: (current: string | null | undefined) => void)
+      : Promise<void> {
     for (;;) {
       let base = this.#pinBase();
       let revision = this.turn.getRevision(this.worktreeId);
       let overlay = this.turn.getOverlayFiles(this.worktreeId);
       let held = overlay.get(path);
-      if (held !== undefined) return isGitlinkRef(held) ? held.commitId : null;
+      if (held !== undefined) return act(isGitlinkRef(held) ? held.commitId : null);
       // Files the session wrote beneath the path make it a directory.
-      if ([...overlay.keys()].some(overlayPath => overlayPath.startsWith(`${path}/`))) return null;
+      if ([...overlay.keys()].some(overlayPath => overlayPath.startsWith(`${path}/`))) {
+        return act(null);
+      }
       assertOverlayRoomAt(path, overlay);
-      if (this.turn.getRemovedPaths(this.worktreeId).has(path)) return undefined;
+      if (this.turn.getRemovedPaths(this.worktreeId).has(path)) return act(undefined);
       await this.host.gitCache.assertWorktreeHasPlaceFor(base, path);
       let entry = await this.host.gitCache.pathEntryAtCommit(base, path);
       if (this.#pinBase() !== base || this.turn.getRevision(this.worktreeId) !== revision) continue;
-      return entry === undefined ? undefined : entry.kind === "submodule" ? entry.oid : null;
+      return act(entry === undefined ? undefined : entry.kind === "submodule" ? entry.oid : null);
     }
   }
 

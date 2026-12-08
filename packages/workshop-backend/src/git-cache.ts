@@ -120,6 +120,8 @@ import {
   encodeGitTree,
   encodeLooseObject,
   gitObjectOid,
+  isEncodableTreeEntryName,
+  isGitmodulesName,
   isReservedTreeEntryName,
   parseGitCommit,
   parseGitCommitRefs,
@@ -631,7 +633,7 @@ export class WorkspaceGitCache {
       let path = prefix + name;
       let existing = entries.get(name);
       if (existing === undefined && child !== null && isReservedTreeEntryName(name)) {
-        throw reservedNameError(path, name);
+        throw refusedNameError(path, name);
       }
       if (child instanceof Map) {
         if (existing !== undefined && existing.mode !== "40000") {
@@ -1614,7 +1616,8 @@ export class WorkspaceGitCache {
   /**
    * Throws if the commit's tree has no place for a worktree entry at `path`: an ancestor of it
    * is not a directory, or a name it would add to the tree is one git reserves (see
-   * `isReservedTreeEntryName()`). The tree writer refuses either, so a write the check let by
+   * `isReservedTreeEntryName()`) or can't store (see `isEncodableTreeEntryName()`). The tree
+   * writer refuses each, so a write the check let by
    * would be accepted and then fail every commit of the worktree; it is refused where it is
    * made instead. A non-directory ancestor counts even if the worktree has deleted it: one
    * change set cannot make a file's path a directory (see buildChangeNode).
@@ -2244,17 +2247,25 @@ export function assertOverlayRoomAt(path: string, overlay: ReadonlyMap<string, F
 }
 
 // The commit-tree rules of the worktree write checks (see
-// WorkspaceGitCache.assertWorktreeHasPlaceFor), given what the walk to `path` found.
+// WorkspaceGitCache.assertWorktreeHasPlaceFor), given what the walk to `path` found: the
+// names it would add must be ones the tree writer writes, and the directories it would add
+// must not be named as `.gitmodules` is, which git requires to be a blob.
 function assertPlaceFor(path: string, { blockedBy, newFrom }: { blockedBy?: string, newFrom?: number })
     : void {
   if (blockedBy !== undefined) throw new Error(`${path}: ${blockedBy} is not a directory`);
-  let reserved = newFrom === undefined ? undefined
-      : path.split("/").slice(newFrom).find(isReservedTreeEntryName);
-  if (reserved !== undefined) throw reservedNameError(path, reserved);
+  if (newFrom === undefined) return;
+  let added = path.split("/").slice(newFrom);
+  let refused = added.find(name => isReservedTreeEntryName(name) || !isEncodableTreeEntryName(name));
+  if (refused !== undefined) throw refusedNameError(path, refused);
+  let gitmodules = added.slice(0, -1).find(isGitmodulesName);
+  if (gitmodules !== undefined) {
+    throw new Error(`${path}: git keeps the name ${JSON.stringify(gitmodules)} for the ` +
+        ".gitmodules file, so it can't be a directory");
+  }
 }
 
 // The tree writer's refusal of a new entry named `name` on the way to `path`.
-function reservedNameError(path: string, name: string): Error {
+function refusedNameError(path: string, name: string): Error {
   return new Error(`invalid file path: ${path} (git does not allow the name ${JSON.stringify(name)})`);
 }
 
@@ -2326,9 +2337,10 @@ function splitTreePath(path: string): string[] {
 type ChangeNode = Map<string, ChangeNode | FileContent | FileEntry | null>;
 
 // Converts a flat `path -> content | null` change map into nested nodes, validating path shape:
-// a path can't be both a file and a directory. A deletion beneath a path the changes write is
-// dropped, so a draft that deleted `a/b` and then wrote `a` still commits: whatever the base
-// holds beneath `a` goes with the write, or (a base directory) the tree writer refuses it.
+// a path can't be both a file and a directory. A deletion beneath a path the changes write or
+// delete is dropped, so a draft that deleted `a/b` and then wrote or deleted `a` still commits:
+// the base can't hold both, so whatever it holds beneath `a` goes with `a`'s change, or (a base
+// directory at `a`) the tree writer refuses that change.
 function buildChangeNode(changes: ReadonlyMap<string, FileContent | FileEntry | null>)
     : ChangeNode {
   let root: ChangeNode = new Map();
@@ -2340,7 +2352,9 @@ function buildChangeNode(changes: ReadonlyMap<string, FileContent | FileEntry | 
     for (let [i, segment] of segments.entries()) {
       let existing = node.get(segment);
       if (i === segments.length - 1) {
-        if (existing !== undefined) {
+        // A deletion also replaces the deletions an earlier one beneath it made.
+        if (existing !== undefined && !(content === null && existing instanceof Map &&
+            onlyDeletions(existing))) {
           throw new TreeShapeError(`conflicting file paths at: ${path}`);
         }
         node.set(segment, content);
@@ -2348,7 +2362,7 @@ function buildChangeNode(changes: ReadonlyMap<string, FileContent | FileEntry | 
         if (existing === undefined) {
           existing = new Map();
           node.set(segment, existing);
-        } else if (content === null && existing !== null && !(existing instanceof Map)) {
+        } else if (content === null && !(existing instanceof Map)) {
           continue outer;
         } else if (!(existing instanceof Map)) {
           throw new TreeShapeError(`conflicting file paths at: ${path}`);
@@ -2358,6 +2372,14 @@ function buildChangeNode(changes: ReadonlyMap<string, FileContent | FileEntry | 
     }
   }
   return root;
+}
+
+// Whether a change node holds nothing but deletions.
+function onlyDeletions(node: ChangeNode): boolean {
+  for (let child of node.values()) {
+    if (child !== null && !(child instanceof Map && onlyDeletions(child))) return false;
+  }
+  return true;
 }
 
 // =======================================================================================

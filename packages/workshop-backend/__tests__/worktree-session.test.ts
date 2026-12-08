@@ -1358,7 +1358,30 @@ describe("submodules", () => {
     ]);
   }));
 
-  it("refuses a new name git reserves, for files and gitlinks alike", () => withImpl(async impl => {
+  it("commits a submodule moved up and then deleted as the unchanged tree", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n" });
+    let { session } = await createWorktreeSession(impl, 1, c1);
+    await session.setSubmodule("lib/dep", NEXT);
+    await session.deleteSubmodule("lib/dep");
+    await session.setSubmodule("lib", NEXT);
+    await session.deleteSubmodule("lib");
+    let commit = await session.commit("nothing after all");
+    expect(impl.gitCache.commitTree(commit)).toBe(impl.gitCache.commitTree(c1));
+  }));
+
+  it("lets only one of two racing submodules at a path and beneath it land", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n" });
+    let { session } = await createWorktreeSession(impl, 1, c1);
+    let results = await Promise.allSettled([
+      session.setSubmodule("lib", NEXT), session.setSubmodule("lib/dep", NEXT)]);
+    expect(results.filter(result => result.status === "rejected")).toHaveLength(1);
+    await session.commit("committable");
+  }));
+
+  it("refuses a new name git reserves or can't store, for files and gitlinks alike",
+      () => withImpl(async impl => {
     addChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "a\n" });
     let { session, turn } = await createWorktreeSession(impl, 1, c1);
@@ -1366,7 +1389,26 @@ describe("submodules", () => {
     await expect(session.writeFile(".git/config", "x")).rejects.toThrow(/not allow the name "\.git"/);
     await expect(session.writeBytes("src/GIT~1", new Uint8Array([1])))
         .rejects.toThrow(/not allow the name "GIT~1"/);
+    await expect(session.setSubmodule("a\0b", NEXT)).rejects.toThrow(/not allow the name "a\\u0000b"/);
+    await expect(session.writeFile("x/\uD800", "x")).rejects.toThrow(/not allow the name/);
     expect(turn.bufferedChanges).toEqual([]);
+  }));
+
+  it("keeps .gitmodules a file: no submodule or directory takes its name", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n" });
+    let { session, turn } = await createWorktreeSession(impl, 1, c1);
+    for (let path of [".gitmodules", "sub/.GITMODULES", ".gitmodules.", "gitmod~1", "gi7eba~1",
+        "gi7e~123"]) {
+      await expect(session.setSubmodule(path, NEXT)).rejects.toThrow(/for the \.gitmodules file/);
+    }
+    await expect(session.setSubmodule(".gitmodules/dep", NEXT))
+        .rejects.toThrow(/\.gitmodules file, so it can't be a directory/);
+    await expect(session.writeFile("sub/GI7EBA~1/x", "x"))
+        .rejects.toThrow(/\.gitmodules file, so it can't be a directory/);
+    expect(turn.bufferedChanges).toEqual([]);
+    await session.writeFile(".gitmodules", '[submodule "lib"]\n\tpath = lib\n');
+    await session.setSubmodule("gi7eba~0", NEXT);  // not a short name: its digits start at 1
   }));
 
   it("refuses a path beneath something that is not a directory, for files and gitlinks alike",
