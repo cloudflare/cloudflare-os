@@ -885,17 +885,19 @@ describe('stable resource type selection', () => {
 })
 
 describe('GatekeeperModal edit mode', () => {
-  it('prefills the configurator, preselects the saved account, shows the hook notice, locks the type, and calls editMode.onSave', async () => {
+  it('prefills the configurator and binding name, preselects the saved account, shows the hook notice, locks the type, and calls editMode.onSave', async () => {
     stubResizeObserver()
     testState.ready = true
     testState.collectedUrl = 'https://catalog.example.com/items/2'
-    const onSave = vi.fn<(accountId: number, resourceUrl: string) => Promise<void>>(async () => {})
+    const onSave = vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {})
     const onClose = vi.fn<() => void>()
     const resource = { ...RESOURCE, id: 'catalog' }
     await renderModal({
       onClose,
       editMode: {
         kind: 'gatekeeper',
+        bindingName: 'CATALOG',
+        existingBindingNames: ['OTHER'],
         vendorId: 'catalog',
         resourceTypeId: 'catalog',
         resourceUrlPattern: RESOURCE.urlPattern,
@@ -915,9 +917,25 @@ describe('GatekeeperModal edit mode', () => {
     expect(document.body.textContent).toContain('This connection has 1 hook on this gadget.')
     expect(document.body.textContent).not.toContain('All connection types')
 
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    expect(nameInput.value).toBe('CATALOG')
+    // Duplicate name disables save and shows an alert.
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'OTHER')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(findSaveButton()?.disabled).toBe(true)
+    expect(document.body.textContent).toContain('already a binding named "OTHER"')
+
+    // Valid new name enables save and is forwarded to onSave.
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'MY_CATALOG')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(findSaveButton()?.disabled).toBe(false)
     await act(async () => { findSaveButton()!.click() })
 
-    expect(onSave).toHaveBeenCalledWith(2, 'https://catalog.example.com/items/2')
+    expect(onSave).toHaveBeenCalledWith(2, 'https://catalog.example.com/items/2', 'MY_CATALOG')
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -935,12 +953,13 @@ describe('GatekeeperModal edit mode', () => {
     await renderModal({
       editMode: {
         kind: 'gatekeeper',
+        bindingName: 'SERVICE',
         vendorId: 'catalog',
         resourceTypeId: 'service',
         resourceUrlPattern: service.urlPattern,
         resourceUrl: 'https://catalog.example.com/services/s1',
         accountId: 1,
-        onSave: vi.fn<(accountId: number, resourceUrl: string) => Promise<void>>(async () => {}),
+        onSave: vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {}),
       },
     }, {
       resource: catalog,
@@ -956,15 +975,44 @@ describe('GatekeeperModal edit mode', () => {
     await renderModal({
       editMode: {
         kind: 'gatekeeper',
+        bindingName: 'DISABLED',
         vendorId: 'catalog',
         resourceTypeId: 'disabled-type',
         resourceUrlPattern: 'https://catalog.example.com/disabled/:id',
         resourceUrl: 'https://catalog.example.com/disabled/1',
-        onSave: vi.fn<(accountId: number, resourceUrl: string) => Promise<void>>(async () => {}),
+        onSave: vi.fn<(accountId: number, resourceUrl: string, bindingName: string) => Promise<void>>(async () => {}),
       },
     }, { resource: { ...RESOURCE, id: 'catalog' } })
 
     expect(document.body.textContent).toContain('This connection type is no longer available.')
     expect(document.body.textContent).not.toContain('Loading connection configuration...')
+  })
+
+  it('supports bindingName-only edit mode for non-configurable bindings', async () => {
+    const onSave = vi.fn<(bindingName: string) => Promise<void>>(async () => {})
+    const onClose = vi.fn<() => void>()
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'bindingName',
+        title: 'Context Library',
+        bindingName: 'CONTEXT',
+        existingBindingNames: ['REPO'],
+        onSave,
+      },
+    })
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    expect(nameInput.value).toBe('CONTEXT')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'DOCS_CONTEXT')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement
+    await act(async () => { saveButton.click() })
+
+    expect(onSave).toHaveBeenCalledWith('DOCS_CONTEXT')
+    expect(onClose).toHaveBeenCalled()
   })
 })

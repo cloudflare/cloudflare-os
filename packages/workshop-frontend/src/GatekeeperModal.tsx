@@ -23,6 +23,7 @@ import {
   ModelKind,
   Overseer,
   WorkpieceId,
+  validateBindingName,
 } from '@gadgets/workshop-shared/api'
 import { SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
 import { ResourceConfiguratorFrame } from '@gadgets/workshop-shared/gatekeeper'
@@ -40,6 +41,8 @@ import {
 } from './gatekeeper-modal/AgentSpawnerConfigForm'
 import { AiModelConnectionConfig } from './gatekeeper-modal/AiModelConnectionConfig'
 import { AccountChooser, AccountOption } from './gatekeeper-modal/AccountChooser'
+import { ConnectionConfigField } from './gatekeeper-modal/ConnectionConfigField'
+import { isImeComposing } from './keyboardEvent'
 import { classifyMatch } from './resourceMatching'
 import { reportIssue } from './errorReporting'
 import { useSiteName } from './ServerConfigContext'
@@ -51,9 +54,19 @@ import { AuthPopupCancelledError } from './features/native-app/authPopup'
 
 /** Edit-mode payload for GatekeeperModal when editing an existing binding in place. */
 export type GatekeeperModalEditMode = {
+  /** Current binding name in gadget code (`env.<name>`), editable inside the dialog. */
+  bindingName: string
+  /** Other binding names already used on this gadget, for duplicate validation. */
+  existingBindingNames?: string[]
   /** Optional warning shown above the form (e.g. existing hooks that editing won't update). */
   notice?: string
 } & (
+  | {
+      kind: 'bindingName'
+      title: string
+      description?: string
+      onSave: (bindingName: string) => Promise<void>
+    }
   | {
       kind: 'gatekeeper'
       vendorId: string
@@ -61,13 +74,15 @@ export type GatekeeperModalEditMode = {
       resourceTypeId?: string
       resourceUrlPattern: string
       accountId?: number
-      onSave: (accountId: number, resourceUrl: string) => Promise<void>
+      onSave: (accountId: number, resourceUrl: string, bindingName: string) => Promise<void>
+      /** Fallback rename handler if the saved resource type is no longer available in the catalog. */
+      onRename?: (bindingName: string) => Promise<void>
     }
   | {
       kind: 'aiModel'
       modelId: string
       modelKind: ModelKind
-      onSave: (modelId: string) => Promise<void>
+      onSave: (modelId: string, bindingName: string) => Promise<void>
     }
   | {
       kind: 'agentSpawner'
@@ -75,9 +90,31 @@ export type GatekeeperModalEditMode = {
       modelId: string | null
       modelName?: string
       envRows: SpawnerEnvRow[]
-      onSave: (config: AgentSpawnerConfig) => Promise<void>
+      onSave: (config: AgentSpawnerConfig, bindingName: string) => Promise<void>
     }
 )
+
+function validateEditBindingName(
+  value: string,
+  original: string,
+  existing: readonly string[] | undefined,
+): string | null {
+  const trimmed = value.trim()
+  if (!trimmed) return 'Binding name cannot be empty.'
+  if (trimmed === original) return null
+  if (trimmed === 'GADGET' || trimmed === 'GIT') {
+    return `The binding name ${trimmed} is reserved.`
+  }
+  try {
+    validateBindingName(trimmed)
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err)
+  }
+  if (existing?.includes(trimmed)) {
+    return `There is already a binding named "${trimmed}".`
+  }
+  return null
+}
 
 export interface GatekeeperModalProps {
   open: boolean
@@ -289,7 +326,9 @@ export default function GatekeeperModal({
   const effectiveInitialVendorId = editMode
     ? (editMode.kind === 'gatekeeper'
       ? editMode.vendorId
-      : editMode.kind === 'aiModel' ? 'ai-model' : AGENT_SPAWNER_CONNECTION_ID)
+      : editMode.kind === 'aiModel'
+        ? 'ai-model'
+        : editMode.kind === 'agentSpawner' ? AGENT_SPAWNER_CONNECTION_ID : undefined)
     : initialVendorId
   const effectiveInitialResourceUrl = editMode?.kind === 'gatekeeper' ? editMode.resourceUrl : initialResourceUrl
   const effectiveInitialResourceTypeId = editMode?.kind === 'gatekeeper' ? editMode.resourceTypeId : initialResourceTypeId
@@ -311,6 +350,10 @@ export default function GatekeeperModal({
   const [vendorsLoaded, setVendorsLoaded] = useState(false)
 
   const [availableModels, setAvailableModels] = useState<AiChatAuthorInfo[]>([])
+  const [bindingName, setBindingName] = useState('')
+  const bindingNameError = editMode
+    ? validateEditBindingName(bindingName, editMode.bindingName, editMode.existingBindingNames)
+    : null
   const [decisionModels, setDecisionModels] = useState<AiChatAuthorInfo[]>([])
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>()
 
@@ -493,12 +536,18 @@ export default function GatekeeperModal({
     setConfiguratorError(null)
     setConfiguratorSelectionReady(null)
     setSelectedModelId(editMode?.kind === 'aiModel' ? editMode.modelId : undefined)
+    setBindingName(editMode?.bindingName ?? '')
     setSpawnerDisplayName(editMode?.kind === 'agentSpawner' ? editMode.displayName : '')
     setSpawnerModelPick(editMode?.kind === 'agentSpawner' ? { modelId: editMode.modelId } : null)
     setSpawnerEnv(
       editMode?.kind === 'agentSpawner'
         ? editMode.envRows.map(entry => ({ ...entry }))
         : (spawnerEnvCandidatesRef.current ?? []).map(entry => ({ ...entry, enabled: true })))
+
+    if (editMode?.kind === 'bindingName') {
+      setVendorsLoaded(true)
+      return () => { cancelled = true }
+    }
 
     Promise.all([authenticatedApi.listModels(), authenticatedApi.listModels('decision')])
         .then(([models, decisions]) => {
@@ -536,7 +585,7 @@ export default function GatekeeperModal({
   }, [open, authenticatedApi])
 
   useEffect(() => {
-    if (!open) return
+    if (!open || editMode?.kind === 'bindingName') return
     let cancelled = false
     const accountMap = new Map<number, AccountOption>()
 
@@ -829,15 +878,41 @@ export default function GatekeeperModal({
     onClose()
   }
 
+  const handleSaveBindingName = async () => {
+    if (!editMode || bindingNameError) return
+    const saveRename = editMode.kind === 'bindingName'
+      ? editMode.onSave
+      : editMode.kind === 'gatekeeper' ? editMode.onRename : undefined
+    if (!saveRename) return
+    setCreating(true)
+    try {
+      await saveRename(bindingName.trim())
+      onClose()
+    } catch (err) {
+      console.error('Failed to rename binding:', err)
+      toasts.add({
+        title: 'Failed to update binding name',
+        description: err instanceof Error && err.message ? err.message : undefined,
+        variant: 'error',
+      })
+    } finally {
+      setCreating(false)
+    }
+  }
+
   const handleCreateAiModel = async () => {
     if (!selectedModelId) {
       toasts.add({ title: 'Please select an AI model', variant: 'warning' })
       return
     }
+    if (editMode && bindingNameError) {
+      toasts.add({ title: bindingNameError, variant: 'warning' })
+      return
+    }
     setCreating(true)
     try {
       if (editMode?.kind === 'aiModel') {
-        await editMode.onSave(selectedModelId)
+        await editMode.onSave(selectedModelId, bindingName.trim())
         onClose()
       } else {
         const overseer = await getOverseer()
@@ -864,6 +939,10 @@ export default function GatekeeperModal({
       toasts.add({ title: spawnerEnvError, variant: 'warning' })
       return
     }
+    if (editMode && bindingNameError) {
+      toasts.add({ title: bindingNameError, variant: 'warning' })
+      return
+    }
     const config: AgentSpawnerConfig = {
       displayName: spawnerDisplayName.trim(),
       modelId: spawnerModelId,
@@ -873,7 +952,7 @@ export default function GatekeeperModal({
     setCreating(true)
     try {
       if (editMode?.kind === 'agentSpawner') {
-        await editMode.onSave(config)
+        await editMode.onSave(config, bindingName.trim())
         onClose()
       } else {
         const overseer = await getOverseer()
@@ -927,7 +1006,8 @@ export default function GatekeeperModal({
         throw new Error(`Grant access to ${resource.title} to connect it.`)
       }
       if (editMode?.kind === 'gatekeeper') {
-        await editMode.onSave(selectedAccountId, resourceUrl)
+        if (bindingNameError) throw new Error(bindingNameError)
+        await editMode.onSave(selectedAccountId, resourceUrl, bindingName.trim())
         onClose()
       } else {
         const overseer = await getOverseer()
@@ -945,7 +1025,15 @@ export default function GatekeeperModal({
     }
   }
 
+  const unavailableRenameOnly = Boolean(
+    editMode?.kind === 'gatekeeper' && vendorsLoaded && !selectedConnection && editMode.onRename,
+  )
+  const isRenameOnlyView = editMode?.kind === 'bindingName' || unavailableRenameOnly
+
   const canCreate = (() => {
+    if (editMode && bindingNameError) return false
+    if (editMode?.kind === 'bindingName') return true
+    if (unavailableRenameOnly) return bindingName.trim() !== editMode!.bindingName
     if (!selectedConnection) return false
     if (selectedConnection.id === 'ai-model') return Boolean(selectedModelId)
     if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
@@ -968,6 +1056,10 @@ export default function GatekeeperModal({
   })()
 
   const handleCreate = () => {
+    if (isRenameOnlyView) {
+      handleSaveBindingName()
+      return
+    }
     if (!selectedConnection) return
     if (selectedConnection.id === 'ai-model') {
       handleCreateAiModel()
@@ -986,6 +1078,41 @@ export default function GatekeeperModal({
       ? 'Add connection'
       : 'Create connection'
 
+  const bindingNameField = editMode && (
+    <ConnectionConfigField
+      label="Name used in code"
+      description="Referenced in gadget code as env.<name>."
+    >
+      <div className="flex items-center rounded-xl border border-kumo-line bg-kumo-base px-3 focus-within:border-kumo-ring focus-within:ring-2 focus-within:ring-kumo-ring/10">
+        <span className="select-none font-mono text-[13px] text-kumo-subtle">env.</span>
+        <input
+          value={bindingName}
+          onChange={(e) => setBindingName(e.target.value)}
+          onKeyDown={(e) => {
+            if (isRenameOnlyView && e.key === 'Enter' && !isImeComposing(e) && canCreate && !creating) {
+              e.preventDefault()
+              handleCreate()
+            }
+          }}
+          placeholder="BINDING_NAME"
+          aria-label="Name used in code"
+          aria-invalid={bindingNameError ? true : undefined}
+          autoFocus={editMode.kind === 'bindingName'}
+          autoCapitalize="characters"
+          autoComplete="off"
+          spellCheck={false}
+          disabled={creating}
+          className="h-9 min-w-0 flex-1 bg-transparent font-mono text-[13px] leading-[18px] text-kumo-default placeholder:text-kumo-inactive outline-none"
+        />
+      </div>
+      {bindingNameError && (
+        <p role="alert" className="mt-1.5 text-[12px] leading-4 text-kumo-danger">
+          {bindingNameError}
+        </p>
+      )}
+    </ConnectionConfigField>
+  )
+
   return (
     <Dialog.Root open={open} onOpenChange={(o) => { if (!o) onClose() }}>
       <Dialog
@@ -996,16 +1123,20 @@ export default function GatekeeperModal({
         <div ref={headerRef} className="shrink-0 flex items-start justify-between gap-4 border-b border-kumo-line px-5 py-4">
           <div className="min-w-0">
             <Dialog.Title className="text-[17px] leading-6 font-medium tracking-[-0.35px] text-kumo-default">
-              {selectedConnection
-                ? (editMode ? `Edit ${selectedConnection.title}` : selectedConnection.title)
-                : (editMode ? 'Edit Connection' : 'Create New Connection')}
+              {editMode?.kind === 'bindingName'
+                ? `Edit ${editMode.title}`
+                : selectedConnection
+                  ? (editMode ? `Edit ${selectedConnection.title}` : selectedConnection.title)
+                  : (editMode ? 'Edit Connection' : 'Create New Connection')}
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-              {selectedConnection
-                ? selectedConnection.description
-                : editMode
-                  ? (vendorsLoaded ? 'This connection type is no longer available.' : 'Loading connection configuration...')
-                  : 'Choose what this gadget should be able to use.'}
+              {editMode?.kind === 'bindingName'
+                ? (editMode.description ?? 'Change the name used to reference this connection in code.')
+                : selectedConnection
+                  ? selectedConnection.description
+                  : editMode
+                    ? (vendorsLoaded ? 'This connection type is no longer available.' : 'Loading connection configuration...')
+                    : 'Choose what this gadget should be able to use.'}
             </Dialog.Description>
           </div>
           <Dialog.Close
@@ -1039,6 +1170,8 @@ export default function GatekeeperModal({
               )}
 
               <div className="space-y-4">
+                {bindingNameField}
+
                 {needsAccount && (
                   <AccountChooser
                     accounts={matchingAccounts}
@@ -1110,6 +1243,15 @@ export default function GatekeeperModal({
               </div>
             </div>
           </div>
+        ) : isRenameOnlyView ? (
+          <div className="new-gatekeeper-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            {unavailableRenameOnly && (
+              <p className="mb-4 text-[13px] leading-[18px] text-kumo-subtle">
+                This connection type is no longer available. You can still rename how it is referenced in code.
+              </p>
+            )}
+            <div className="space-y-4">{bindingNameField}</div>
+          </div>
         ) : editMode ? (
           <div className="px-5 py-10 text-center text-[13px] leading-[18px] text-kumo-subtle">
             {vendorsLoaded
@@ -1169,7 +1311,7 @@ export default function GatekeeperModal({
           </div>
         )}
 
-        {selectedConnection && (
+        {(selectedConnection || isRenameOnlyView) && (
           <div ref={footerRef} className="shrink-0 flex items-center justify-between gap-3 border-t border-kumo-line px-5 py-3">
             <div />
             <div className="flex shrink-0 items-center gap-2">

@@ -2,7 +2,6 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { Dialog, Tooltip, useKumoToastManager } from '@cloudflare/kumo'
 import {
   Pencil,
-  SlidersHorizontal,
   Trash,
   Blueprint,
   Warning,
@@ -15,7 +14,7 @@ import type { SpawnerEnvRow } from './gatekeeper-modal/AgentSpawnerConfigForm'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
 import { HookToggle, hookToggleFailureToast } from './components/HookToggle'
 import { useVendorBranding } from './useVendorBranding'
-import { WorkshopButton, WorkshopIconButton, WorkshopInput } from './components/WorkshopControls'
+import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import { EmptyState } from './components/EmptyState'
 import {
   BindingCardData,
@@ -25,7 +24,6 @@ import {
 } from './components/BlueprintBindingCard'
 import { reportIssue } from './errorReporting'
 import { classifyRpcError, rpcFailureDescription } from './rpcErrors'
-import { isImeComposing } from './keyboardEvent'
 
 interface ConnectionsProps {
   overseer: RpcStub<Overseer>
@@ -53,8 +51,6 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const [hooks, setHooks] = useState<BoundHookInfo[]>([])
   const vendorBranding = useVendorBranding(authenticatedApi)
   const [loading, setLoading] = useState(true)
-  const [editingBinding, setEditingBinding] = useState<string | null>(null)
-  const [editValue, setEditValue] = useState('')
   const [isNewConnectionModalVisible, setIsNewConnectionModalVisible] = useState(false)
   const [editConnectionMode, setEditConnectionMode] = useState<GatekeeperModalEditMode | null>(null)
   const [loadingEditBinding, setLoadingEditBinding] = useState<string | null>(null)
@@ -196,41 +192,40 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     ]
   }, [gadgetInfo, bindings])
 
-  const handleEditStart = (name: string) => {
-    setEditingBinding(name)
-    setEditValue(name)
-  }
-
-  const handleEditSave = async (name: string) => {
-    const newName = editValue.trim()
-    if (!newName) {
-      toasts.add({ title: 'Binding name cannot be empty', variant: 'error' })
-      return
-    }
-    if (newName === name) {
-      setEditingBinding(null)
-      return
-    }
-
-    try {
-      await gadget.renameBinding(name, newName)
-      await loadGatekeepers()
-      onConnectionsChange?.()
-    } catch (err) {
-      console.error('Failed to rename binding:', err)
-      toasts.add({ title: 'Failed to update binding name', variant: 'error' })
-    } finally {
-      setEditingBinding(null)
-    }
-  }
-
-  const handleEditCancel = () => {
-    setEditingBinding(null)
-    setEditValue('')
-  }
-
   const handleEditConnectionStart = async (binding: GadgetBindingInfo) => {
     if (loadingEditBinding !== null) return
+    const existingBindingNames = bindings.filter(b => b.name !== binding.name).map(b => b.name)
+    const renameBinding = async (nextBindingName: string) => {
+      if (nextBindingName === binding.name) return false
+      await latestSessionRef.current.gadget.renameBinding(binding.name, nextBindingName)
+      return true
+    }
+    const saveRenameOnly = async (nextBindingName: string) => {
+      if (await renameBinding(nextBindingName)) {
+        toasts.add({ title: 'Connection updated', variant: 'success' })
+        await loadGatekeepersRef.current()
+        latestSessionRef.current.onConnectionsChange?.()
+      }
+    }
+    const openRenameOnly = (description?: string) => {
+      setEditConnectionMode({
+        kind: 'bindingName',
+        title: binding.resourceTitle || binding.name,
+        description,
+        bindingName: binding.name,
+        existingBindingNames,
+        onSave: saveRenameOnly,
+      })
+    }
+
+    if (
+      binding.chatId !== undefined ||
+      (binding.kind !== 'gatekeeper' && binding.kind !== 'aiModel' && binding.kind !== 'agentSpawner')
+    ) {
+      openRenameOnly()
+      return
+    }
+
     setLoadingEditBinding(binding.name)
     try {
       if (binding.kind === 'agentSpawner') {
@@ -255,16 +250,22 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         }
         setEditConnectionMode({
           kind: 'agentSpawner',
+          bindingName: binding.name,
+          existingBindingNames,
           displayName: spawner.config.displayName,
           modelId: spawner.config.modelId,
           modelName: spawner.modelName,
           envRows,
-          onSave: async (config) => {
+          onSave: async (config, nextBindingName) => {
             const current = latestSessionRef.current
             await current.overseer.updateAgentSpawner(binding.target, config)
-            toasts.add({ title: 'Connection updated', variant: 'success' })
-            await loadGatekeepersRef.current()
-            current.onConnectionsChange?.()
+            try {
+              await renameBinding(nextBindingName)
+              toasts.add({ title: 'Connection updated', variant: 'success' })
+            } finally {
+              await loadGatekeepersRef.current()
+              current.onConnectionsChange?.()
+            }
           },
         })
         return
@@ -280,32 +281,45 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           const currentKind = modelKind(spec.provider, spec.modelName)
           setEditConnectionMode({
             kind: 'aiModel',
+            bindingName: binding.name,
+            existingBindingNames,
             modelId: spec.modelId,
             modelKind: currentKind,
-            onSave: async (modelId) => {
-              if (modelId === spec.modelId) return
+            onSave: async (modelId, nextBindingName) => {
               const current = latestSessionRef.current
-              const created = current.overseer.newAiModelGatekeeper(modelId)
-              try {
-                const newId = await created.getId()
-                await current.gadget.rebind(binding.name, binding.target, newId)
-              } finally {
-                created[Symbol.dispose]()
+              let changed = false
+              if (modelId !== spec.modelId) {
+                const created = current.overseer.newAiModelGatekeeper(modelId)
+                try {
+                  const newId = await created.getId()
+                  await current.gadget.rebind(binding.name, binding.target, newId)
+                  changed = true
+                } finally {
+                  created[Symbol.dispose]()
+                }
               }
-              toasts.add({ title: 'Connection updated', variant: 'success' })
-              await loadGatekeepersRef.current()
-              current.onConnectionsChange?.()
+              try {
+                if (await renameBinding(nextBindingName)) changed = true
+                if (changed) toasts.add({ title: 'Connection updated', variant: 'success' })
+              } finally {
+                if (changed) {
+                  await loadGatekeepersRef.current()
+                  current.onConnectionsChange?.()
+                }
+              }
             },
           })
           return
         }
         if (spec.type !== 'gatekeeper' || !spec.resourceUrl) {
-          toasts.add({ title: 'This connection cannot be edited', variant: 'error' })
+          openRenameOnly()
           return
         }
         const hookCount = hooks.filter(h => h.gatekeeperId === binding.target).length
         setEditConnectionMode({
           kind: 'gatekeeper',
+          bindingName: binding.name,
+          existingBindingNames,
           vendorId: spec.vendorId,
           resourceUrl: spec.resourceUrl,
           resourceTypeId: spec.resourceTypeId,
@@ -316,13 +330,18 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                 notice: `This connection has ${hookCount === 1 ? '1 hook' : `${hookCount} hooks`} on this gadget. Editing this binding won’t update or remove existing hooks.`,
               }
             : {}),
-          onSave: async (nextAccountId, nextResourceUrl) => {
+          onSave: async (nextAccountId, nextResourceUrl, nextBindingName) => {
             const current = latestSessionRef.current
             await current.gadget.rebindToGatekeeper(binding.name, binding.target, nextAccountId, nextResourceUrl)
-            toasts.add({ title: 'Connection updated', variant: 'success' })
-            await loadGatekeepersRef.current()
-            current.onConnectionsChange?.()
+            try {
+              await renameBinding(nextBindingName)
+              toasts.add({ title: 'Connection updated', variant: 'success' })
+            } finally {
+              await loadGatekeepersRef.current()
+              current.onConnectionsChange?.()
+            }
           },
+          onRename: saveRenameOnly,
         })
       } finally {
         gatekeeper[Symbol.dispose]()
@@ -389,7 +408,6 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           ) : (
             <div className="overflow-hidden rounded-xl border border-kumo-line bg-kumo-base">
               {bindings.map((gk, index) => {
-                const isEditing = editingBinding === gk.name
                 const isDeleting = deleteTarget?.name === gk.name
                 // Still provisional to the open chat (see GadgetBindingInfo.chatId). Blueprint
                 // annotations are excluded, since a blueprint only ever exports permanent edges.
@@ -423,35 +441,6 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                           Cancel
                         </WorkshopButton>
                       </div>
-                    ) : isEditing ? (
-                      <div className="flex items-center gap-2">
-                        <WorkshopInput
-                          value={editValue}
-                          onChange={(e) => setEditValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (isImeComposing(e)) return
-                            if (e.key === 'Enter') handleEditSave(gk.name)
-                            if (e.key === 'Escape') handleEditCancel()
-                          }}
-                          placeholder="Binding name"
-                          aria-label="Binding name"
-                          autoFocus
-                          className="min-w-0 flex-1 font-mono"
-                        />
-                        <WorkshopButton
-                          tone="primary"
-                          className="!h-8"
-                          onClick={() => handleEditSave(gk.name)}
-                          disabled={!editValue.trim()}
-                        >
-                          Save
-                        </WorkshopButton>
-                        <WorkshopButton
-                          onClick={handleEditCancel}
-                        >
-                          Cancel
-                        </WorkshopButton>
-                      </div>
                     ) : (
                       <div className="flex items-center gap-3">
                         <GatekeeperIcon
@@ -475,21 +464,11 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                           </p>
                         </div>
                         <div className="ml-auto flex shrink-0 items-center gap-1">
-                          {!isPending && (gk.kind === 'gatekeeper' || gk.kind === 'aiModel' || gk.kind === 'agentSpawner') && (
-                            <Tooltip content="Edit connection" asChild>
-                              <WorkshopIconButton
-                                onClick={() => void handleEditConnectionStart(gk)}
-                                disabled={loadingEditBinding === gk.name}
-                                aria-label="Edit connection"
-                              >
-                                <SlidersHorizontal size={14} />
-                              </WorkshopIconButton>
-                            </Tooltip>
-                          )}
-                          <Tooltip content="Edit name used in code" asChild>
+                          <Tooltip content="Edit connection" asChild>
                             <WorkshopIconButton
-                              onClick={() => handleEditStart(gk.name)}
-                              aria-label="Edit name used in code"
+                              onClick={() => void handleEditConnectionStart(gk)}
+                              disabled={loadingEditBinding !== null}
+                              aria-label="Edit connection"
                             >
                               <Pencil size={14} />
                             </WorkshopIconButton>
