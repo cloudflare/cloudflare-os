@@ -514,6 +514,11 @@ describe("Chat response mapping", () => {
       .supportsThreads).toBe(supported);
   });
 
+  it("reports thread support for a DM with an app that keeps conversations in threads", () => {
+    expect(chatSpaceInfoFromRaw({name: "spaces/DM", spaceType: "DIRECT_MESSAGE", sessionState: "THREAD"}).supportsThreads)
+      .toBe(true);
+  });
+
   // A Drive-backed attachment has no Chat media reference, so it must never be advertised as
   // readable through this gatekeeper.
   it("marks a Drive attachment unreadable", () => {

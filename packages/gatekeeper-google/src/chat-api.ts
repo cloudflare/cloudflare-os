@@ -331,11 +331,15 @@ export type ChatSpaceRaw = {
   displayName?: string;
   spaceType?: string;
   spaceThreadingState?: string;
+  /** `THREAD` when a direct message with an app keeps each conversation in its own thread. */
+  sessionState?: string;
   spaceUri?: string;
   spaceDetails?: { description?: string };
   createTime?: string;
   lastActiveTime?: string;
   membershipCount?: { joinedDirectHumanUserCount?: number };
+  /** Whether people outside the space's Google Workspace organization may join it. */
+  externalUserAllowed?: boolean;
 };
 
 export type ChatEmojiRaw = {
@@ -362,6 +366,8 @@ export type ChatMessageRaw = {
   text?: string;
   /** `text` in Chat's markup: `<url|label>` links, `<users/{id}>` mentions, `*bold*` and so on. */
   formattedText?: string;
+  /** `text` without the mentions of the Chat app it was sent to, set on events for that app. */
+  argumentText?: string;
   thread?: { name?: string };
   space?: { name?: string };
   attachment?: ChatAttachmentRaw[];
@@ -437,6 +443,11 @@ export function chatUserFromRaw(raw: ChatUserRaw | undefined): ChatUser | undefi
   };
 }
 
+/** Whether a conversation's messages have threads: by its threading state, or a DM with an app kept in threads. */
+export const spaceSupportsThreads = (space: Pick<ChatSpaceRaw, "spaceThreadingState" | "sessionState">) =>
+  space.spaceThreadingState === "THREADED_MESSAGES" || space.spaceThreadingState === "GROUPED_MESSAGES" ||
+  space.sessionState === "THREAD";
+
 export function chatSpaceInfoFromRaw(raw: ChatSpaceRaw): ChatSpaceInfo {
   if (!raw.name) throw new Error("Google Chat returned a space with no resource name.");
   const createTime = chatTime(raw.createTime);
@@ -447,8 +458,7 @@ export function chatSpaceInfoFromRaw(raw: ChatSpaceRaw): ChatSpaceInfo {
     ...(raw.displayName ? { name: raw.displayName } : {}),
     ...(raw.spaceUri ? { url: raw.spaceUri } : {}),
     type: SPACE_TYPES[raw.spaceType ?? ""] ?? "space",
-    supportsThreads: raw.spaceThreadingState === "THREADED_MESSAGES" ||
-      raw.spaceThreadingState === "GROUPED_MESSAGES",
+    supportsThreads: spaceSupportsThreads(raw),
     ...(raw.spaceDetails?.description ? { description: raw.spaceDetails.description } : {}),
     ...(createTime ? { createdAt: createTime } : {}),
     ...(lastActiveTime ? { lastActiveAt: lastActiveTime } : {}),
@@ -722,7 +732,8 @@ export type ChatSearchMessagesRequest = {
 };
 
 export class ChatApi {
-  constructor(private getAccessToken: AccessTokenProvider) {}
+  /** `signal`, when set, ends every request this makes once it aborts. */
+  constructor(private getAccessToken: AccessTokenProvider, private signal?: AbortSignal) {}
 
   async #request<T>(
     operation: string,
@@ -740,7 +751,7 @@ export class ChatApi {
     let uncertain = false;
     const response = await fetchWithAuthRetry(
       `${base}${path}`,
-      { ...rest, headers },
+      { ...rest, headers, ...(this.signal ? { signal: this.signal } : {}) },
       this.getAccessToken,
       {
         operation, rateLimitDelayMs: CHAT_RATE_LIMIT_DELAY_MS, onUncertainRetry: () => { uncertain = true; },
@@ -801,9 +812,12 @@ export class ChatApi {
   }
 
   async getSpace(spaceName: string): Promise<ChatSpaceInfo> {
+    return chatSpaceInfoFromRaw(await this.getRawSpace(spaceName));
+  }
+
+  async getRawSpace(spaceName: string): Promise<ChatSpaceRaw> {
     const spaceId = chatSpaceId(spaceName);
-    return chatSpaceInfoFromRaw(
-      await this.#request<ChatSpaceRaw>("spaces.get", `/spaces/${spaceId}`));
+    return await this.#request<ChatSpaceRaw>("spaces.get", `/spaces/${spaceId}`);
   }
 
   /** Returns null when the connected user has no direct message with `user`. */
@@ -1028,6 +1042,23 @@ export class ChatApi {
       requestId?: string; messageId?: string; beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
     } = {},
   ): Promise<ChatMessageInfo> {
+    return chatMessageInfoFromRaw(await this.createRawMessage(spaceName, message, options));
+  }
+
+  /**
+   * `createMessage`, answering with the message as Google returned it. Only a Chat app may set
+   * `privateMessageViewer` (`users/{id}`), which shows the message to that person alone; such a
+   * message has no `ChatMessageInfo`.
+   */
+  async createRawMessage(
+    spaceName: string,
+    message: {
+      text: string; threadName?: string; attachments?: readonly ChatAttachmentDataRef[]; privateMessageViewer?: string;
+    },
+    options: {
+      requestId?: string; messageId?: string; beforeSend?: (afterUncertainAttempt: boolean) => Promise<void>;
+    } = {},
+  ): Promise<ChatMessageRaw> {
     const spaceId = chatSpaceId(spaceName);
     const params = new URLSearchParams();
     if (options.requestId) params.set("requestId", options.requestId);
@@ -1050,13 +1081,16 @@ export class ChatApi {
       }
       body.thread = { name: `spaces/${threadSpaceId}/threads/${threadId}` };
     }
-    return chatMessageInfoFromRaw(await this.#request<ChatMessageRaw>(
+    if (message.privateMessageViewer !== undefined) {
+      body.privateMessageViewer = { name: message.privateMessageViewer };
+    }
+    return await this.#request<ChatMessageRaw>(
       "messages.create",
       `/spaces/${spaceId}/messages${query ? `?${query}` : ""}`,
       {
         method: "POST", body: JSON.stringify(body), idempotent: options.requestId !== undefined,
         ...(options.beforeSend ? { beforeSend: options.beforeSend } : {}),
-      }));
+      });
   }
 
   /** Returns the text as Chat stored it, in the `formattedText` form a later read compares against. */
