@@ -532,7 +532,8 @@ describe("the reader a fold takes for worktree edit bases", () => {
       () => withImpl(async impl => {
     let { id, c1 } = await editedWorktree(impl);
     // A connection that every missing object below is recorded as pullable from.
-    impl.storage.gatekeepers.put({ id: 99, resourceTitle: "Conn", class: {} as any });
+    impl.storage.gatekeepers.put({ id: 99, resourceTitle: "Conn", class: {} as any,
+      creationSpec: { type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*" } });
     let reached = 0;
     impl.getGatekeeperFacet = () => {
       reached++;

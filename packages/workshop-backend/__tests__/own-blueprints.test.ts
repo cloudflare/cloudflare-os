@@ -297,9 +297,11 @@ it("counts bindings that cannot be collected as no binding changes, and still fl
     () => withPublisher(async ({user, client, inWorkspace}) => {
   const {id} = await (await client.getGadget(1)).createBlueprint("Starter", "A starter");
   await inWorkspace(async impl => {
-    // A connection from before blueprints, with no creation spec to describe it by.
-    impl.storage.gatekeepers.put({id: 100, resourceTitle: "Legacy", class: {} as never});
-    setBindings(impl, {LEGACY: {target: 100}});
+    // A spawner whose agents reach a resource that no longer exists, which blueprints refuse.
+    impl.storage.gatekeepers.put({id: 7, resourceTitle: "Spawner", class: {} as never,
+      creationSpec: {type: "agentSpawner", config: {displayName: "Helper", modelId: null}},
+      bindings: {GONE: {target: 999}}});
+    setBindings(impl, {HELPER: {target: 7}});
     await commit(impl, {"client.js": "two\n"});
   });
   await vi.waitFor(async () => expect(await changes(user, id)).toEqual({code: true}));

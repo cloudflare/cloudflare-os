@@ -21,6 +21,7 @@ declare module "cloudflare:workers" {
 
 const OWNER = "owner@example.com";
 const ALICE: AiChatAuthorInfo = { type: "user", id: "alice@example.com", name: "Alice" };
+const CONN_SPEC = { type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*" };
 
 let doCounter = 0;
 async function withImpl(
@@ -346,7 +347,7 @@ describe("env.GIT presence", () => {
     });
 
     // A binding named GIT from before the name was reserved still wins.
-    impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any });
+    impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
     seedGadget(impl, 101, { GIT: { target: 1 } });
     expect(impl.getEnvForLoader(101, { from: "gadget", gadgetId: 101 }).GIT)
         .toEqual({ type: "gatekeeper", id: 1 });
@@ -357,13 +358,13 @@ describe("env.GIT presence", () => {
     impl.makeBindingLoopback = (target: unknown) => target;
     expect(impl.getEnvForAgent(1, {}, "exec-1")).toEqual({ GIT: { type: "git" } });
 
-    impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any });
+    impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
     expect(impl.getEnvForAgent(1, { GIT: { type: "workpiece", id: 1 } }, "exec-1"))
         .toEqual({ GIT: { type: "gatekeeper", id: 1, executionId: "exec-1" } });
   }));
 
   it("reserves the name for new gadget bindings", () => withImpl(async impl => {
-    impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any });
+    impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
     seedGadget(impl, 100, { CONN: { target: 1 } });
     expect(() => impl.bindWorkpiece(100, "GIT", 1)).toThrow(/`GIT` is reserved/);
     expect(() => impl.renameBinding(100, "CONN", "GIT")).toThrow(/`GIT` is reserved/);
@@ -373,7 +374,7 @@ describe("env.GIT presence", () => {
       () => withImpl(async impl => {
     // A legacy gadget binding named GIT (in the default binding list), and an ambient resource
     // whose gatekeeper suggests the name.
-    impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any });
+    impl.storage.gatekeepers.put({ id: 1, resourceTitle: "Conn", class: {} as any, creationSpec: CONN_SPEC });
     impl.storage.gatekeepers.put({ id: 2, resourceTitle: "Ambient", class: {} as any,
                                    creationSpec: { type: "ambient", vendorId: "v" } });
     impl.getGatekeeperFacet = () => ({

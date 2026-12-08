@@ -371,9 +371,7 @@ answers with metadata alone, so it has neither:
    content, which is the one thing a withholding helper hangs on. A read that throws is recorded
    as an attempt exposing `"metadata"` (with the grant's id when the call ran under one), once the
    checks pass again, and the call fails with the read's error: a missing object, a gadget whose
-   code is pending, an invalid path, a commit that is not stored, a chat that does not exist. `listObserverRequirements()` throws, as the members' call does, for a legacy connection
-   (one made before connections could verify collaborators) in the scope of the grant it was asked
-   about: any such connection for `"workspace"`, and for a gadget only one the gadget reaches. A
+   code is pending, an invalid path, a commit that is not stored, a chat that does not exist. A
    malformed string argument (a commit id, a path, an attachment id) is checked inside the read,
    so it is recorded this way. A number out of range is not: `getCommitLog()`'s `depth` outside 1
    to `MAX_ADMIN_COMMIT_LOG_DEPTH`, like `listActions()`'s invalid `beforeId`, is rejected before
@@ -1249,7 +1247,7 @@ An owner's grant calls append nothing to the log.
 | A live view's call refused while the level is `"off"` (`accessOff`) | Yes, with `refused` | The admin reached the workspace or the account and asked for something. |
 | A content read refused on a view opened for metadata (`contentNotRequested`), while the level in force is below `"content"` (`contentOff`), or without a live grant (`grantRequired`) | Yes, with `refused`, exposing `"metadata"` | The admin asked a workspace for its content. That includes a call refused because the owner's account could not be asked for its grant. |
 | An open asking for content while the authoritative level is below `"content"` (`contentOff`) | Yes, titled from the directory (cut) or `""` | As for an open refused while the level is `"off"`: no workspace is reached. |
-| A live view's call whose read throws (a missing object, a pending gadget, a malformed commit id, a commit that is not stored, a chat that does not exist, a legacy connection in a grant's scope) | Yes | The admin reached the workspace or the account and asked for something; the call returned only its error. A commit id is checked inside the read, so a malformed one is a failed read. |
+| A live view's call whose read throws (a missing object, a pending gadget, a malformed commit id, a commit that is not stored, a chat that does not exist) | Yes | The admin reached the workspace or the account and asked for something; the call returned only its error. A commit id is checked inside the read, so a malformed one is a failed read. |
 | An open refused because the authoritative setting or the cap is `"off"` | Yes, titled from the directory (cut) or `""` | No workspace is reached, so its title comes from the directory. |
 | An open refused because only the workspace's KV mirror still says `"off"` | Yes | The workspace's own check refused it. |
 | An `inspectUser()` open refused because the authoritative setting or the cap is `"off"` | Yes, naming the id the admin gave | No account is reached, so the record keeps the id as given, whether or not it names an account. |
