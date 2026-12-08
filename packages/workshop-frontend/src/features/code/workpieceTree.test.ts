@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TreeNode } from '@gadgets/workshop-shared/api'
+import { submoduleMessage } from '@gadgets/workshop-shared/code-change'
 import {
   ancestorDirs, browserTreePaths, buildBrowserTree, deriveChanges, fileChangeStatus,
   mergedPathStatuses, resolveRenamePath, type BrowserNode,
@@ -153,27 +154,33 @@ describe('resolveRenamePath', () => {
 
 describe('fileChangeStatus', () => {
   it('is unknown while the review base read is in flight', () => {
-    expect(fileChangeStatus('x', undefined, true)).toBeUndefined()
+    expect(fileChangeStatus('f', 'x', undefined, true)).toBeUndefined()
   })
 
   it('treats every displayed file as added when there is no review base', () => {
-    expect(fileChangeStatus('x', undefined, false)).toBe('added')
-    expect(fileChangeStatus(null, undefined, false)).toBe('unchanged')
+    expect(fileChangeStatus('f', 'x', undefined, false)).toBe('added')
+    expect(fileChangeStatus('f', null, undefined, false)).toBe('unchanged')
   })
 
   it('compares against the review base', () => {
-    expect(fileChangeStatus({oid: '1'.repeat(40), byteLength: 3}, {kind: 'absent'}, true)).toBe('added')
-    expect(fileChangeStatus({oid: '1'.repeat(40), byteLength: 3}, {kind: 'text', text: 'old'}, true)).toBe('modified')
+    expect(fileChangeStatus('f', {oid: '1'.repeat(40), byteLength: 3}, {kind: 'absent'}, true)).toBe('added')
+    expect(fileChangeStatus('f', {oid: '1'.repeat(40), byteLength: 3}, {kind: 'text', text: 'old'}, true)).toBe('modified')
     const blob = { kind: 'blob' as const, blob: {oid: '1'.repeat(40), byteLength: 3} }
-    expect(fileChangeStatus({oid: '1'.repeat(40), byteLength: 3}, blob, true)).toBe('unchanged')
-    expect(fileChangeStatus({oid: '2'.repeat(40), byteLength: 3}, blob, true)).toBe('modified')
-    expect(fileChangeStatus('text', blob, true)).toBe('modified')
-    expect(fileChangeStatus('x', { kind: 'absent' }, true)).toBe('added')
-    expect(fileChangeStatus(null, { kind: 'absent' }, true)).toBe('unchanged')
-    expect(fileChangeStatus(null, { kind: 'text', text: 'x' }, true)).toBe('deleted')
-    expect(fileChangeStatus('y', { kind: 'text', text: 'x' }, true)).toBe('modified')
-    expect(fileChangeStatus('x', { kind: 'text', text: 'x' }, true)).toBe('unchanged')
-    expect(fileChangeStatus('x', { kind: 'unreadable', message: 'binary' }, true)).toBe('modified')
+    expect(fileChangeStatus('f', {oid: '1'.repeat(40), byteLength: 3}, blob, true)).toBe('unchanged')
+    expect(fileChangeStatus('f', {oid: '2'.repeat(40), byteLength: 3}, blob, true)).toBe('modified')
+    expect(fileChangeStatus('f', 'text', blob, true)).toBe('modified')
+    expect(fileChangeStatus('f', 'x', { kind: 'absent' }, true)).toBe('added')
+    expect(fileChangeStatus('f', null, { kind: 'absent' }, true)).toBe('unchanged')
+    expect(fileChangeStatus('f', null, { kind: 'text', text: 'x' }, true)).toBe('deleted')
+    expect(fileChangeStatus('f', 'y', { kind: 'text', text: 'x' }, true)).toBe('modified')
+    expect(fileChangeStatus('f', 'x', { kind: 'text', text: 'x' }, true)).toBe('unchanged')
+    expect(fileChangeStatus('f', 'x', { kind: 'unreadable', message: 'binary' }, true)).toBe('modified')
+  })
+
+  it('compares a submodule by the commit it pins', () => {
+    const pinned = { kind: 'unreadable' as const, message: submoduleMessage('vendor', '1'.repeat(40)) }
+    expect(fileChangeStatus('vendor', { commitId: '1'.repeat(40) }, pinned, true)).toBe('unchanged')
+    expect(fileChangeStatus('vendor', { commitId: '2'.repeat(40) }, pinned, true)).toBe('modified')
   })
 })
 
