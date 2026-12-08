@@ -108,7 +108,9 @@ import type {
   GitObjectMetadataRecord,
   GitObjectRecord,
 } from "./storage-schema/overseer-storage";
-import type { BytesRef, FileChange, FileContent } from "@gadgets/workshop-shared/code-change";
+import {
+  isGitlinkRef, submoduleMessage, type BytesRef, type FileChange, type FileContent,
+} from "@gadgets/workshop-shared/code-change";
 import {
   EMPTY_TREE_OID,
   buildPackStream,
@@ -548,11 +550,13 @@ export class WorkspaceGitCache {
    * materializes the full file map: every untouched entry -- of *any* mode, symlinks and
    * gitlinks included -- is copied through with mode and oid verbatim, and equal subtrees reuse
    * their base oids. A changed file keeps its base entry's mode (editing an executable must not
-   * clear 100755); only genuinely new files default to 100644. A change that lands on a
-   * non-regular-file entry (a directory, symlink, or gitlink) is rejected -- callers gate those
-   * paths with descriptive errors before committing -- and so is a new entry whose name git
-   * reserves. Directories emptied by deletions are pruned, as git requires. The trees along the
-   * changed paths fault in if missing, as the lazy reads' do.
+   * clear 100755); only genuinely new files default to 100644. A gitlink (`GitlinkRef`) is
+   * written as a 160000 entry naming its commit. A file and a gitlink may replace each other (a
+   * deleted submodule's path can hold a file, and vice versa); a change that lands on a
+   * directory or symlink is rejected -- callers gate those paths with descriptive errors before
+   * committing -- and so is a new entry whose name git reserves. Directories emptied by
+   * deletions are pruned, as git requires. The trees along the changed paths fault in if
+   * missing, as the lazy reads' do.
    */
   async writeChangedFilesAsCommit(
       changes: ReadonlyMap<string, FileContent | null>,
@@ -627,8 +631,7 @@ export class WorkspaceGitCache {
       let path = prefix + name;
       let existing = entries.get(name);
       if (existing === undefined && child !== null && isReservedTreeEntryName(name)) {
-        throw new Error(`invalid file path: ${path} (git does not allow the name ` +
-            `${JSON.stringify(name)})`);
+        throw reservedNameError(path, name);
       }
       if (child instanceof Map) {
         if (existing !== undefined && existing.mode !== "40000") {
@@ -647,16 +650,19 @@ export class WorkspaceGitCache {
         }
         entries.delete(name);  // deleting an absent file is a no-op
       } else {
-        if (existing !== undefined && existing.mode !== "100644" && existing.mode !== "100755") {
-          throw new TreeShapeError(`cannot write ${path}: not a regular file`);
+        let regular = existing?.mode === "100644" || existing?.mode === "100755";
+        if (existing !== undefined && !regular && existing.mode !== "160000") {
+          throw new TreeShapeError(`cannot write ${path}: not a regular file or submodule`);
         }
-        if (typeof child === "object" && "mode" in child) {
+        if (isGitlinkRef(child)) {
+          entries.set(name, { mode: "160000", name, oid: child.commitId });
+        } else if (typeof child === "object" && "mode" in child) {
           entries.set(name, { mode: child.mode, name, oid: child.oid });
-          continue;
+        } else {
+          let oid = this.#writeFileBlob(child);
+          // A changed file keeps its base entry's mode; only new files default to 100644.
+          entries.set(name, { mode: regular ? existing!.mode : "100644", name, oid });
         }
-        let oid = this.#writeFileBlob(child);
-        // A changed file keeps its base entry's mode; only new files default to 100644.
-        entries.set(name, { mode: existing?.mode ?? "100644", name, oid });
       }
     }
     if (entries.size === 0) return undefined;
@@ -664,7 +670,7 @@ export class WorkspaceGitCache {
   }
 
   // Writes a file's text as a blob, or checks that a byte reference names a held blob.
-  #writeFileBlob(content: FileContent): GitOid {
+  #writeFileBlob(content: string | BytesRef): GitOid {
     if (typeof content !== "string") {
       this.assertBlob(content.oid, content.byteLength);
       return content.oid;
@@ -1257,24 +1263,33 @@ export class WorkspaceGitCache {
   // Content reads fault eagerly: the first miss brings the tree closure and small blobs in
   // one round trip, as worktree creation does. Metadata-only OID lookups use exact-object
   // pulls instead, leaving all blobs untouched.
+  //
+  // `blockedBy` is the ancestor the walk stopped at for being something other than a directory
+  // (a file, symlink or gitlink), which the worktree write checks refuse to write beneath.
+  // `newFrom` is the index of the first of the path's segments the tree lacks, so it and every
+  // segment after it would be a new name in the tree.
   async #resolveEntryAt(commitOid: GitOid, path: string, eagerTree = true)
-      : Promise<{ tree: GitOid, entry: GitTreeEntry | undefined }> {
+      : Promise<{ tree: GitOid, entry: GitTreeEntry | undefined, blockedBy?: string,
+                  newFrom?: number }> {
     let segments = splitTreePath(path);
     let name = segments.pop()!;
     let commit = await this.ensureObject(commitOid, { type: "commit", eagerTree });
     let treeOid = parseGitCommitRefs(commit.payload, commitOid).tree;
     let referencedBy = commitOid;
-    for (let segment of segments) {
+    for (let [depth, segment] of segments.entries()) {
       let tree = await this.ensureObject(treeOid, { type: "tree", referencedBy, eagerTree });
       let entry = parseGitTree(tree.payload, treeOid).find(e => e.name === segment);
-      if (entry === undefined || entry.mode !== "40000") {
-        return { tree: treeOid, entry: undefined };
+      if (entry === undefined) return { tree: treeOid, entry: undefined, newFrom: depth };
+      if (entry.mode !== "40000") {
+        return { tree: treeOid, entry: undefined,
+                 blockedBy: segments.slice(0, depth + 1).join("/") };
       }
       referencedBy = treeOid;
       treeOid = entry.oid;
     }
     let tree = await this.ensureObject(treeOid, { type: "tree", referencedBy, eagerTree });
-    return { tree: treeOid, entry: parseGitTree(tree.payload, treeOid).find(e => e.name === name) };
+    let entry = parseGitTree(tree.payload, treeOid).find(e => e.name === name);
+    return { tree: treeOid, entry, ...(entry === undefined && { newFrom: segments.length }) };
   }
 
   /**
@@ -1573,12 +1588,17 @@ export class WorkspaceGitCache {
    * shape), so failing at the write keeps the error next to its cause instead of surfacing at
    * a far-away commit or accept. An absent path (a new file) and a regular file of either mode
    * pass -- including files whose *content* is unreadable (binary), since a whole-file write is
-   * coherent against any base. Base entries only: a conflicting shape the
-   * overlay itself creates (`set a/b` then `set a`) is caught by commit-time tree building,
-   * the backstop for everything this write-time check can't see.
+   * coherent against any base.
+   *
+   * The path must also have a place in the commit's tree (see assertWorktreeHasPlaceFor), and
+   * given the worktree's uncommitted content, room in that (see assertOverlayRoomAt).
    */
-  async assertWorktreePathWritable(commitOid: GitOid, path: string): Promise<void> {
-    let { tree, entry } = await this.#resolveEntryAt(commitOid, path);
+  async assertWorktreePathWritable(
+      commitOid: GitOid, path: string, overlay?: ReadonlyMap<string, FileContent>): Promise<void> {
+    let resolved = await this.#resolveEntryAt(commitOid, path);
+    assertPlaceFor(path, resolved);
+    if (overlay !== undefined) assertOverlayRoomAt(path, overlay);
+    let { tree, entry } = resolved;
     if (entry?.mode === "120000") {
       // The target is the blob's content; the message tells the agent everything (same as reads).
       throw new Error(symlinkMessage(path, await this.#ensureFileBlob(entry.oid, tree)));
@@ -1589,6 +1609,18 @@ export class WorkspaceGitCache {
     if (entry?.mode === "40000") {
       throw new Error(`${path} is a directory`);
     }
+  }
+
+  /**
+   * Throws if the commit's tree has no place for a worktree entry at `path`: an ancestor of it
+   * is not a directory, or a name it would add to the tree is one git reserves (see
+   * `isReservedTreeEntryName()`). The tree writer refuses either, so a write the check let by
+   * would be accepted and then fail every commit of the worktree; it is refused where it is
+   * made instead. A non-directory ancestor counts even if the worktree has deleted it: one
+   * change set cannot make a file's path a directory (see buildChangeNode).
+   */
+  async assertWorktreeHasPlaceFor(commitOid: GitOid, path: string): Promise<void> {
+    assertPlaceFor(path, await this.#resolveEntryAt(commitOid, path));
   }
 
   /**
@@ -2180,8 +2212,50 @@ function symlinkMessage(path: string, target: Uint8Array): string {
   return `${path} is a symlink to ${new TextDecoder().decode(target)}`;
 }
 
-function submoduleMessage(path: string, target: GitOid): string {
-  return `${path} is a submodule (gitlink) pointing at commit ${target}`;
+/**
+ * Throws the descriptive error if `value`, a worktree's uncommitted content at `path`, is a
+ * gitlink: the file operations refuse one there as they refuse one in a base tree.
+ */
+export function assertNotGitlink(path: string, value: FileContent | undefined)
+    : asserts value is string | BytesRef | undefined {
+  if (isGitlinkRef(value)) throw new Error(submoduleMessage(path, value.commitId));
+}
+
+/**
+ * The uncommitted half of the worktree write checks (see
+ * WorkspaceGitCache.assertWorktreePathWritable): throws if a worktree's uncommitted content
+ * (`overlay`) leaves no room for a file or gitlink at `path`. Content at an ancestor means the
+ * path lies beneath something that is not a directory, content beneath it makes it a directory,
+ * and a gitlink at it is refused as one in a base tree is. Synchronous, so a write that awaits
+ * after its checks calls it again just before appending its change, refusing what a concurrent
+ * call put in the way meanwhile. Scans the overlay's paths, which the chat touched.
+ */
+export function assertOverlayRoomAt(path: string, overlay: ReadonlyMap<string, FileContent>): void {
+  assertNotGitlink(path, overlay.get(path));
+  let segments = path.split("/");
+  for (let depth = 1; depth < segments.length; depth++) {
+    let ancestor = segments.slice(0, depth).join("/");
+    if (overlay.has(ancestor)) throw new Error(`${path}: ${ancestor} is not a directory`);
+  }
+  let prefix = `${path}/`;
+  for (let overlayPath of overlay.keys()) {
+    if (overlayPath.startsWith(prefix)) throw new Error(`${path} is a directory`);
+  }
+}
+
+// The commit-tree rules of the worktree write checks (see
+// WorkspaceGitCache.assertWorktreeHasPlaceFor), given what the walk to `path` found.
+function assertPlaceFor(path: string, { blockedBy, newFrom }: { blockedBy?: string, newFrom?: number })
+    : void {
+  if (blockedBy !== undefined) throw new Error(`${path}: ${blockedBy} is not a directory`);
+  let reserved = newFrom === undefined ? undefined
+      : path.split("/").slice(newFrom).find(isReservedTreeEntryName);
+  if (reserved !== undefined) throw reservedNameError(path, reserved);
+}
+
+// The tree writer's refusal of a new entry named `name` on the way to `path`.
+function reservedNameError(path: string, name: string): Error {
+  return new Error(`invalid file path: ${path} (git does not allow the name ${JSON.stringify(name)})`);
 }
 
 // A Git blob payload as strict text, or undefined if it is not text.
@@ -2252,11 +2326,15 @@ function splitTreePath(path: string): string[] {
 type ChangeNode = Map<string, ChangeNode | FileContent | FileEntry | null>;
 
 // Converts a flat `path -> content | null` change map into nested nodes, validating path shape:
-// a path can't be both a file and a directory.
+// a path can't be both a file and a directory. A deletion beneath a path the changes write is
+// dropped, so a draft that deleted `a/b` and then wrote `a` still commits: whatever the base
+// holds beneath `a` goes with the write, or (a base directory) the tree writer refuses it.
 function buildChangeNode(changes: ReadonlyMap<string, FileContent | FileEntry | null>)
     : ChangeNode {
   let root: ChangeNode = new Map();
-  for (let [path, content] of changes) {
+  // Writes first, so each deletion can see whether one of its ancestors is written.
+  let ordered = [...changes].sort(([, a], [, b]) => Number(a === null) - Number(b === null));
+  outer: for (let [path, content] of ordered) {
     let segments = splitTreePath(path);
     let node = root;
     for (let [i, segment] of segments.entries()) {
@@ -2270,6 +2348,8 @@ function buildChangeNode(changes: ReadonlyMap<string, FileContent | FileEntry | 
         if (existing === undefined) {
           existing = new Map();
           node.set(segment, existing);
+        } else if (content === null && existing !== null && !(existing instanceof Map)) {
+          continue outer;
         } else if (!(existing instanceof Map)) {
           throw new TreeShapeError(`conflicting file paths at: ${path}`);
         }

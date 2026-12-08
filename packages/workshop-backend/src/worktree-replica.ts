@@ -18,6 +18,7 @@
 import { RpcTarget, type RpcStub } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import type { AiChatAuthorInfo, WorkpieceId } from "@gadgets/workshop-shared/api";
+import type { GitlinkRef } from "@gadgets/workshop-shared/code-change";
 import type { GitOid, GitPullTransfer, ObservationAuthorizer } from "@gadgets/workshop-shared/gatekeeper";
 import type {
   WorktreeGitPullHints, WorktreeReplicator, WorktreeState,
@@ -36,8 +37,12 @@ import { worktreeChanges, type WorktreeSessionHost } from "./worktree-session";
 /** A file entry on one side of a tree diff, with the tree holding it (for pull hints). */
 type DiffEntry = FileEntry & { referencedBy: GitOid };
 
-/** One file path that differs between two trees: its entry on each side, absent where none. */
-type DiffChange = { from?: DiffEntry, to?: DiffEntry };
+/**
+ * One path that differs between two trees: its file entry on each side, absent where none.
+ * Where the worktree changed a submodule (Worktree.setSubmodule() and deleteSubmodule()),
+ * `gitlink` is the commit the path pins now, or null if it pins none any more.
+ */
+type DiffChange = { from?: DiffEntry, to?: DiffEntry, gitlink?: GitOid | null };
 
 // The most lines one merge splits its files' versions into, all of them together. Each line
 // becomes a string of its own, which for a file of short lines, such as a long single-column
@@ -164,13 +169,25 @@ export class WorktreeReplicas {
   // The result builds on the submitted tree, so where only it changed nothing needs writing.
   async #merge(from: GitOid, tree: GitOid, submitted: Map<string, DiffChange>, current: GitOid)
       : Promise<{ tree: GitOid, conflicts: string[] }> {
-    let changes = new Map<string, FileEntry | null>();
+    let changes = new Map<string, FileEntry | GitlinkRef | null>();
     let conflicts: string[] = [];
     let sides = [new Map<string, string>(), new Map<string, string>(), new Map<string, string>()];
     let texts: { path: string, mode: FileEntry["mode"] }[] = [];
     let lines = 0;
     for (let [path, ours] of await this.#diff(from, current)) {
       let theirs = submitted.get(path);
+      if (ours.gitlink !== undefined) {
+        // Only the worktree changes a submodule, so its entry stands, unless the command changed
+        // the path too: a pointer and a file have nothing to merge.
+        if (theirs !== undefined) {
+          throw new Error(`The command's result can't be merged with the worktree's concurrent ` +
+              `edits to ${path}, where a submodule was set or deleted. Take a new snapshot ` +
+              "and run the command again.");
+        }
+        changes.set(path, ours.gitlink !== null ? { commitId: ours.gitlink }
+            : ours.to ? fileEntry(ours.to) : null);
+        continue;
+      }
       if (theirs === undefined) {
         changes.set(path, ours.to ? fileEntry(ours.to) : null);
         continue;
@@ -258,13 +275,14 @@ export class WorktreeReplicas {
   }
 
   // The file paths that differ between trees `a` and `b`, descending only into subtrees that
-  // differ, and faulting in trees the store lacks, as reads do. A changed symlink or submodule is
-  // refused, as the file tools refuse them, and so is a new name in `b` that Git reserves (`.git`
-  // and its aliases). If `packed` is given, `b` is a submitted tree and `packed` the objects its
-  // pack held: each object `b` has that `a` lacks at the same path must be one of them, or else
-  // reachable from `a` (e.g. a file the command moved). The workspace holds other worktrees'
-  // objects too, so a submission naming one is refused, or it would hand the submitter that
-  // object's content.
+  // differ, and faulting in trees the store lacks, as reads do. A changed symlink is refused, as
+  // the file tools refuse them, and so is a new name in `b` that Git reserves (`.git` and its
+  // aliases). If `packed` is given, `b` is a submitted tree and `packed` the objects its pack
+  // held: a changed submodule is refused, since only the worktree's submodule operations change
+  // one, and each object `b` has that `a` lacks at the same path must be one of the pack's, or
+  // else reachable from `a` (e.g. a file the command moved). The workspace holds other
+  // worktrees' objects too, so a submission naming one is refused, or it would hand the
+  // submitter that object's content.
   async #diff(a: GitOid, b: GitOid, packed?: ReadonlySet<GitOid>)
       : Promise<Map<string, DiffChange>> {
     let submitted = packed !== undefined;
@@ -308,7 +326,7 @@ export class WorktreeReplicas {
               `for one (${JSON.stringify(name)}).`);
         }
         for (let entry of [x, y]) {
-          if (entry?.mode === "120000" || entry?.mode === "160000") {
+          if (entry?.mode === "120000" || (submitted && entry?.mode === "160000")) {
             throw new Error(`${path}: symlinks and submodules in a worktree can't be changed.`);
           }
         }
@@ -319,8 +337,12 @@ export class WorktreeReplicas {
         let file = (entry: typeof x, tree: GitOid | undefined): DiffEntry | undefined =>
             entry?.mode === "100644" || entry?.mode === "100755"
                 ? { mode: entry.mode, oid: entry.oid, referencedBy: tree! } : undefined;
-        let change = { from: file(x, aTree), to: file(y, bTree) };
-        if (change.from === undefined && change.to === undefined) continue;
+        let change: DiffChange = { from: file(x, aTree), to: file(y, bTree) };
+        if (x?.mode === "160000" || y?.mode === "160000") {
+          change.gitlink = y?.mode === "160000" ? y.oid : null;
+        } else if (change.from === undefined && change.to === undefined) {
+          continue;
+        }
         if (submitted && change.to !== undefined) {
           await require(change.to.oid);
           // A stored blob's type is checked without reading it (blobSize throws for another

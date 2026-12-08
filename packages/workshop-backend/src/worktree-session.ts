@@ -20,21 +20,29 @@
 // UnreadableContentError -- writeFile falls back to a whole-file `set` on it, while grep
 // reports it as a structured error entry (a "(skipped: ...)" note in the freeform format) and
 // diff likewise (a "(cannot diff ...)" note).
+//
+// Gitlinks are set and deleted by the submodule operations instead, as pointers only: a child's
+// commit is never looked up. A gitlink in the overlay obeys the same file-operation rules as
+// one in the base, and `.gitmodules` is an ordinary file.
 
 import { RpcTarget } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { structuredPatch } from "diff";
 import type {
-  DiffFile, DiffFileKind, DiffHunk, DiffLine, StructuredDiffResult, StructuredGrepResult, Worktree,
-  WorktreeFileEntry,
+  DiffFile, DiffFileKind, DiffHunk, DiffLine, DiffSubmodule, StructuredDiffResult,
+  StructuredGrepResult, Worktree, WorktreeFileEntry, WorktreeSubmoduleEntry,
 } from "./worktree-binding";
 import type { AiChatAuthorInfo, WorkpieceId } from "@gadgets/workshop-shared/api";
 import type { ReplicableWorktree, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
 import {
-  diffFiles, validateCodeChangeSchema, type BytesRef, type FileChange, type FileContent,
+  diffFiles, isGitlinkRef, validateCodeChangeSchema, type BytesRef, type FileChange,
+  type FileContent,
 } from "@gadgets/workshop-shared/code-change";
 
-import { UnreadableContentError, commitIdentityForAuthor, type WorkspaceGitCache } from "./git-cache";
+import {
+  UnreadableContentError, assertNotGitlink, assertOverlayRoomAt, commitIdentityForAuthor,
+  type WorkspaceGitCache,
+} from "./git-cache";
 import { formatUnifiedDiff, type WorktreeTurnAccess } from "./agent";
 import { formatGrep, scanWorkpieceForGrep } from "./grep";
 import { blobByteStream } from "./git-chunked-blob";
@@ -111,8 +119,8 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     // Base entries first (removed files drop out, and directories those removals hollowed out
     // prune with them -- git has no empty directories, so a directory whose files are all
     // tombstoned no longer exists, matching the tree commit() would write), then overlay paths:
-    // a touched base file keeps its base kind -- an edited executable stays "executable" --
-    // while overlay-only paths are new regular files, plus the directories their paths imply.
+    // a touched regular file keeps its executable bit, while replacement/overlay-only paths
+    // take their overlay kind, plus the directories their paths imply.
     let prefix = scope === "" ? "" : `${scope}/`;
     // Any deletion under the scope can hollow out a directory, and judging that takes the full
     // subtree, so it forces the recursive walk even for a non-recursive listing.
@@ -123,16 +131,13 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
           base, scope === "" ? undefined : scope, { recursive: recursive || removedInScope });
       for (let entry of listing) {
         if (!recursive && entry.path.slice(prefix.length).includes("/")) continue;
-        if ((entry.kind === "file" || entry.kind === "executable") &&
-            removed.has(entry.path)) {
-          continue;
-        }
+        if (entry.kind !== "dir" && removed.has(entry.path)) continue;
         entries.set(entry.path, entry.kind);
       }
       if (removedInScope) {
-        // A directory survives only if some non-directory entry under it does (symlinks and
-        // submodules always do -- they can't be deleted). Overlay additions under a pruned
-        // directory re-add it below.
+        // A directory survives only if some non-directory entry under it does (symlinks always
+        // do -- they can't be deleted). Overlay additions under a pruned directory re-add it
+        // below.
         let survivors = listing.filter(
             entry => entry.kind !== "dir" && !removed.has(entry.path));
         for (let [entryPath, kind] of entries) {
@@ -143,7 +148,7 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
         }
       }
     }
-    for (let overlayPath of overlay.keys()) {
+    for (let [overlayPath, value] of overlay) {
       if (prefix !== "" && !overlayPath.startsWith(prefix)) continue;
       let segments = overlayPath.slice(prefix.length).split("/");
       let depth = recursive ? segments.length : Math.min(segments.length, 2);
@@ -151,8 +156,12 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
         let dir = prefix + segments.slice(0, i).join("/");
         if (!entries.has(dir)) entries.set(dir, "dir");
       }
-      if ((recursive || segments.length === 1) && !entries.has(overlayPath)) {
-        entries.set(overlayPath, "file");
+      if (recursive || segments.length === 1) {
+        if (isGitlinkRef(value)) {
+          entries.set(overlayPath, "submodule");
+        } else if (entries.get(overlayPath) !== "executable") {
+          entries.set(overlayPath, "file");
+        }
       }
     }
     // Nothing at all under the scope: absent from the base (or hollowed out entirely) and no
@@ -172,9 +181,9 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     return text;
   }
 
-  async #byteValue(path: string): Promise<FileContent> {
-    const overlay = this.turn.getOverlayFiles(this.worktreeId);
-    const value = overlay.get(path);
+  async #byteValue(path: string): Promise<string | BytesRef> {
+    const value = this.turn.getOverlayFiles(this.worktreeId).get(path);
+    assertNotGitlink(path, value);
     if (value !== undefined) return value;
     if (this.turn.getRemovedPaths(this.worktreeId).has(path)) throw new Error(`${path}: no such file`);
     const base = await this.host.gitCache.fileBytesAtCommit(this.#pinBase(), path);
@@ -183,6 +192,7 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     if (!base) throw new Error(`${path}: no such file`);
     const current = this.turn.getOverlayFiles(this.worktreeId).get(path);
     if (this.turn.getRemovedPaths(this.worktreeId).has(path)) throw new Error(`${path}: no such file`);
+    assertNotGitlink(path, current);
     return current ?? base;
   }
   async readBytes(path: string, range?: {offset: number; length: number}): Promise<ReadableStream<Uint8Array>> {
@@ -204,7 +214,13 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
   async writeBytes(path: string, content: Uint8Array | ReadableStream<Uint8Array>): Promise<void> {
     let base = this.#pinBase();
     try {
-      await this.host.gitCache.assertWorktreePathWritable(base, path);
+      // Same base-entry rule as writeFile: only a still-live base entry is checked.
+      let overlay = this.turn.getOverlayFiles(this.worktreeId);
+      if (!overlay.has(path) && !this.turn.getRemovedPaths(this.worktreeId).has(path)) {
+        await this.host.gitCache.assertWorktreePathWritable(base, path, overlay);
+      } else {
+        assertOverlayRoomAt(path, overlay);
+      }
       this.#pinBase();
     } catch (err) {
       if (!(content instanceof Uint8Array)) await content.cancel(err).catch(() => {});
@@ -219,8 +235,11 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     // perhaps making the path a directory: check it again against the new base.
     for (let now = this.#pinBase(); now !== base; now = this.#pinBase()) {
       base = now;
-      await this.host.gitCache.assertWorktreePathWritable(base, path);
+      await this.host.gitCache.assertWorktreePathWritable(
+          base, path, this.turn.getOverlayFiles(this.worktreeId));
     }
+    // A concurrent call may have put something in the way meanwhile.
+    assertOverlayRoomAt(path, this.turn.getOverlayFiles(this.worktreeId));
     this.turn.appendChange(this.worktreeId, path, change);
   }
   async writeFile(path: string, text: string): Promise<void> {
@@ -235,7 +254,7 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
       // descriptive read errors (the same rule as the writeFile tool), then read the base text
       // -- faulting it into the session content, so the diffed edit below applies against it.
       // Unreadable *content* is fine: a whole-file set is coherent against any base.
-      await this.host.gitCache.assertWorktreePathWritable(base, path);
+      await this.host.gitCache.assertWorktreePathWritable(base, path, overlay);
       try {
         before = await this.turn.readFile(this.worktreeId, path);
       } catch (err) {
@@ -255,24 +274,30 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
       let one = (value: string) => new Map([[this.worktreeId, new Map([[path, value]])]]);
       change = diffFiles(one(before), one(text))[this.worktreeId][0][1];
     }
+    // A concurrent call may have put something in the way while the base text was read.
+    assertOverlayRoomAt(path, this.turn.getOverlayFiles(this.worktreeId));
     this.turn.appendChange(this.worktreeId, path, change);
   }
 
   async deleteFile(path: string): Promise<void> {
     let base = this.#pinBase();
-    if (!this.turn.getOverlayFiles(this.worktreeId).has(path)) {
+    let overlay = this.turn.getOverlayFiles(this.worktreeId);
+    assertNotGitlink(path, overlay.get(path));
+    if (!overlay.has(path)) {
       if (this.turn.getRemovedPaths(this.worktreeId).has(path)) {
         throw new Error(`${path}: no such file`);
       }
       // Same base-entry rules as writes: symlink/gitlink/directory paths throw their
       // descriptive errors (deleting a directory's last *file* prunes the directory at commit
       // instead). Unreadable content is deletable -- only the entry's shape matters.
-      await this.host.gitCache.assertWorktreePathWritable(base, path);
       if (await this.host.gitCache.pathEntryAtCommit(base, path) === undefined) {
         throw new Error(`${path}: no such file`);
       }
+      await this.host.gitCache.assertWorktreePathWritable(base, path);
       // As in writeFile: a re-root meanwhile invalidates the checks.
       if (this.#pinBase() !== base) return this.deleteFile(path);
+      // A concurrent call may have set a submodule at the path meanwhile.
+      assertNotGitlink(path, this.turn.getOverlayFiles(this.worktreeId).get(path));
     }
     this.turn.appendChange(this.worktreeId, path, { remove: true });
   }
@@ -295,6 +320,66 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     return { matches, errors };
   }
 
+  async listSubmodules(): Promise<WorktreeSubmoduleEntry[]> {
+    let base = this.#pinBase();
+    let listing = await this.host.gitCache.listCommitTreePaths(base, undefined, { recursive: true });
+    // As in writeFile: a re-root meanwhile leaves the listing describing another base.
+    if (this.#pinBase() !== base) return this.listSubmodules();
+    let overlay = this.turn.getOverlayFiles(this.worktreeId);
+    let removed = this.turn.getRemovedPaths(this.worktreeId);
+    let commits = new Map<string, string>();
+    for (let entry of listing) {
+      if (entry.kind === "submodule" && !removed.has(entry.path) && !overlay.has(entry.path)) {
+        commits.set(entry.path, entry.oid);
+      }
+    }
+    for (let [path, value] of overlay) {
+      if (isGitlinkRef(value)) commits.set(path, value.commitId);
+    }
+    return [...commits].toSorted(([a], [b]) => a < b ? -1 : 1)
+        .map(([path, commitId]) => ({ path, commitId }));
+  }
+
+  async setSubmodule(path: string, commitId: string): Promise<void> {
+    // A child's commit belongs to another repository, so unlike a commit this workspace diffs or
+    // builds on, it is checked for its shape alone and never looked up.
+    validateCodeChangeSchema({ [this.worktreeId]: [[path, { setGitlink: { commitId } }]] });
+    let current = await this.#gitlinkAt(path);
+    if (current === null) throw new Error(`${path} already exists and is not a submodule`);
+    if (current !== commitId) {
+      this.turn.appendChange(this.worktreeId, path, { setGitlink: { commitId } });
+    }
+  }
+
+  async deleteSubmodule(path: string): Promise<void> {
+    if (typeof await this.#gitlinkAt(path) !== "string") {
+      throw new Error(`${path}: no such submodule`);
+    }
+    this.turn.appendChange(this.worktreeId, path, { remove: true });
+  }
+
+  // What the worktree holds at `path`: the commit a gitlink there pins, null for anything else
+  // (a file, a symlink, a directory), or undefined for nothing; throws if the path lies beneath
+  // something that is not a directory. The answer is current when it returns, so a caller may
+  // act on it without awaiting: a write or a command's re-root (WorktreeTurnAccess.reRoot)
+  // while the base was read starts the read again.
+  async #gitlinkAt(path: string): Promise<string | null | undefined> {
+    for (;;) {
+      let base = this.#pinBase();
+      let revision = this.turn.getRevision(this.worktreeId);
+      let overlay = this.turn.getOverlayFiles(this.worktreeId);
+      let held = overlay.get(path);
+      if (held !== undefined) return isGitlinkRef(held) ? held.commitId : null;
+      // Files the session wrote beneath the path make it a directory.
+      if ([...overlay.keys()].some(overlayPath => overlayPath.startsWith(`${path}/`))) return null;
+      assertOverlayRoomAt(path, overlay);
+      if (this.turn.getRemovedPaths(this.worktreeId).has(path)) return undefined;
+      await this.host.gitCache.assertWorktreeHasPlaceFor(base, path);
+      let entry = await this.host.gitCache.pathEntryAtCommit(base, path);
+      if (this.#pinBase() !== base || this.turn.getRevision(this.worktreeId) !== revision) continue;
+      return entry === undefined ? undefined : entry.kind === "submodule" ? entry.oid : null;
+    }
+  }
 
   async commit(message: string): Promise<string> {
     // Resolved first: it may be an RPC, and the worktree state read below shouldn't go stale
@@ -329,7 +414,24 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
 
   async diff(commitId?: string): Promise<string> {
     let parts: string[] = [];
-    for (let file of await this.#changedFiles(commitId)) {
+    for (let change of await this.#changes(commitId)) {
+      if ("submodule" in change) {
+        let { path, oldCommitId, newCommitId } = change.submodule;
+        // As git renders a gitlink: its mode on addition or removal, then its commit as a
+        // one-line file.
+        if (oldCommitId === undefined || newCommitId === undefined) {
+          parts.push([`diff --git a/${path} b/${path}`,
+                      `${oldCommitId === undefined ? "new" : "deleted"} file mode 160000`]
+              .join("\n"));
+        }
+        parts.push(formatUnifiedDiff(
+            path,
+            oldCommitId === undefined ? "" : `Subproject commit ${oldCommitId}\n`,
+            newCommitId === undefined ? "" : `Subproject commit ${newCommitId}\n`,
+            oldCommitId !== undefined, newCommitId !== undefined)!);
+        continue;
+      }
+      let file = change.file;
       if (file.note !== undefined) {
         parts.push(`(cannot diff ${file.path}: ${file.note})`);
         continue;
@@ -350,8 +452,13 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
   }
 
   async structuredDiff(commitId?: string): Promise<StructuredDiffResult> {
-    let result: StructuredDiffResult = { files: [], errors: [] };
-    for (let file of await this.#changedFiles(commitId)) {
+    let result: StructuredDiffResult = { files: [], submodules: [], errors: [] };
+    for (let change of await this.#changes(commitId)) {
+      if ("submodule" in change) {
+        result.submodules.push(change.submodule);
+        continue;
+      }
+      let file = change.file;
       if (file.note !== undefined) {
         result.errors.push({ file: file.path, error: file.note });
         continue;
@@ -367,10 +474,12 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     return result;
   }
 
-  // The paths that differ between the worktree and `commitId` (default HEAD), in path order:
-  // each with its text on both sides (undefined where absent), or a note explaining why it
-  // cannot be diffed as text.
-  async #changedFiles(commitId?: string): Promise<ChangedFile[]> {
+  // What differs between the worktree and `commitId` (default HEAD), in path order: each changed
+  // file with its text on both sides (undefined where absent) or a note explaining why it cannot
+  // be diffed as text, and each changed gitlink with its commits. A path whose type changed to
+  // or from a gitlink contributes both, the removal first, as git orders them.
+  async #changes(commitId?: string)
+      : Promise<({ file: ChangedFile } | { submodule: DiffSubmodule })[]> {
     let base = this.#pinBase();
     let target = commitId !== undefined
         ? this.host.gitCache.resolveCommitId(commitId) : this.#head();
@@ -383,18 +492,16 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     for (let path of overlay.keys()) paths.add(path);
     for (let path of removed) paths.add(path);
 
-    // A side that cannot be rendered as text -- a symlink or submodule entry, or unreadable
-    // (binary) content -- contributes a note carrying its descriptive error instead
+    // A side that cannot be rendered as text -- a symlink entry, or unreadable (binary)
+    // content -- contributes a note carrying its descriptive error instead
     // of a diff. Only those expected shapes degrade to notes: the entry's kind is resolved
     // first and the text read catches exactly UnreadableContentError, so an operational
     // failure (a pull outage, a corrupt object) still fails the diff rather than silently
-    // rendering an incomplete one.
+    // rendering an incomplete one. A gitlink side carries its commit, never read.
     let readSide = async (commit: string, path: string): Promise<DiffSide> => {
       let entry = await this.host.gitCache.pathEntryAtCommit(commit, path);
       if (entry === undefined || entry.kind === "dir") return {};
-      if (entry.kind === "submodule") {
-        return { note: `${path} is a submodule (gitlink) pointing at commit ${entry.oid}` };
-      }
+      if (entry.kind === "submodule") return { gitlink: entry.oid };
       try {
         let text = await this.host.gitCache.readTextBlob(entry.oid, entry.referencedBy, path);
         // A symlink's blob is its target, so the note names it (the shape readFile throws).
@@ -406,15 +513,17 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
       }
     };
 
-    let files: ChangedFile[] = [];
+    let changes: ({ file: ChangedFile } | { submodule: DiffSubmodule })[] = [];
     for (let path of [...paths].toSorted()) {
       let oldSide = await readSide(target, path);
       let newSide: DiffSide;
-      if (overlay.has(path)) {
+      const value = overlay.get(path);
+      if (isGitlinkRef(value)) {
+        newSide = { gitlink: value.commitId };
+      } else if (value !== undefined) {
         // An overlay file keeps its base entry's mode (the one a commit would write, see
         // WorkspaceGitCache.writeChangedFilesAsCommit); a new one is a regular file.
         let baseEntry = await this.host.gitCache.pathEntryAtCommit(base, path);
-        const value = overlay.get(path);
         newSide = typeof value === "string" ? { text: value,
           kind: baseEntry?.kind === "executable" ? "executable" : "file" } : {note: "binary content changed"};
       } else if (removed.has(path)) {
@@ -422,14 +531,29 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
       } else {
         newSide = await readSide(base, path);
       }
-      if (oldSide.note !== undefined || newSide.note !== undefined) {
-        files.push({ path, note: oldSide.note ?? newSide.note });
-      } else if (oldSide.text !== newSide.text || oldSide.kind !== newSide.kind) {
-        files.push({ path, oldText: oldSide.text, newText: newSide.text,
-                     oldKind: oldSide.kind, newKind: newSide.kind });
+
+      let submodule: DiffSubmodule | undefined;
+      if (oldSide.gitlink !== newSide.gitlink) {
+        submodule = { path };
+        if (oldSide.gitlink !== undefined) submodule.oldCommitId = oldSide.gitlink;
+        if (newSide.gitlink !== undefined) submodule.newCommitId = newSide.gitlink;
       }
+      // A gitlink side holds no file, so the other side's file (if any) was added or removed.
+      let oldFile = oldSide.gitlink === undefined ? oldSide : {};
+      let newFile = newSide.gitlink === undefined ? newSide : {};
+      let file: ChangedFile | undefined;
+      if (oldFile.note !== undefined || newFile.note !== undefined) {
+        file = { path, note: oldFile.note ?? newFile.note };
+      } else if (oldFile.text !== newFile.text || oldFile.kind !== newFile.kind) {
+        file = { path, oldText: oldFile.text, newText: newFile.text,
+                 oldKind: oldFile.kind, newKind: newFile.kind };
+      }
+      let fileChange = file === undefined ? [] : [{ file }];
+      let submoduleChange = submodule === undefined ? [] : [{ submodule }];
+      changes.push(...(oldSide.gitlink !== undefined
+          ? [...submoduleChange, ...fileChange] : [...fileChange, ...submoduleChange]));
     }
-    return files;
+    return changes;
   }
 
   /**
@@ -466,8 +590,11 @@ function checkByteRange(range: {offset: number; length: number} | undefined, siz
   return {offset, length};
 }
 
-/** One side of a path being diffed: its text and kind (absent where it doesn't exist), or a note. */
-type DiffSide = { text?: string, kind?: DiffFileKind, note?: string };
+/**
+ * One side of a path being diffed: its text and kind (absent where it doesn't exist), a
+ * gitlink's commit, or a note.
+ */
+type DiffSide = { text?: string, kind?: DiffFileKind, gitlink?: string, note?: string };
 
 /** One path found to differ by WorktreeSessionImpl's diff operations. */
 type ChangedFile = {

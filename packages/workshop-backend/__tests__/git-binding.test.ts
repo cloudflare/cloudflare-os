@@ -175,6 +175,7 @@ describe("env.GIT worktrees", () => {
         { kind: "removed", text: "one", oldLineNumber: 1 },
         { kind: "added", text: "two", newLineNumber: 1 },
       ] }] }],
+      submodules: [],
       errors: [],
     });
   }));

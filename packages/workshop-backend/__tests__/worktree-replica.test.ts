@@ -1,4 +1,4 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {env, RpcStub, RpcTarget} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import type {OverseerDurableObject} from "./test-worker";
@@ -293,6 +293,9 @@ type Replicator = {
 type Binding = {
   readFile(path: string): Promise<string>;
   writeFile(path: string, text: string): Promise<void>;
+  deleteFile(path: string): Promise<void>;
+  setSubmodule(path: string, commitId: string): Promise<void>;
+  listSubmodules(): Promise<{path: string; commitId: string}[]>;
   getReplicator(): Promise<Replicator>;
 };
 type Code = (repo: Binding, replicator: Replicator, queue: Queue, executionId: string) => Promise<string | void>;
@@ -998,6 +1001,70 @@ describe("worktree commands", () => {
     await turn(impl, [[execute("command")]]);
     expect(refused).toMatch(/both a file and a directory/);
     expect(await turn(impl, [[read("b.txt")]])).toEqual(["edited\n"]);
+  }));
+
+  it("keeps a submodule the code set while a command ran, unless the command changed its path", () => withCommands(async (impl, id) => {
+    const link = "2".repeat(40);
+    let refused: unknown;
+    runCode(impl, id, {
+      command: async (repo, replicator, queue) => {
+        const snapshot = await replicator.snapshot(queue);
+        await repo.setSubmodule("lib/dep", link);
+        const command = await commandResult(impl, snapshot.tree, {"b.txt": "formatted\n"});
+        await replicator.submit(queue, snapshot.tree, command.tree, command.pack());
+        // A second command, from the same snapshot, that made a file where the submodule now is.
+        const clash = await commandResult(impl, snapshot.tree, {"lib/dep": "a file\n"});
+        refused = await replicator.submit(queue, snapshot.tree, clash.tree, clash.pack()).catch((error: Error) => error.message);
+      },
+    });
+    await turn(impl, [[execute("command")]]);
+    expect(refused).toMatch(/edits to lib\/dep, where a submodule was set or deleted/);
+    const [pin] = pins(impl);
+    expect(await impl.gitCache.pathEntryAtCommit(pin.baseCommit, "lib/dep")).toMatchObject({kind: "submodule", oid: link});
+    expect(await turn(impl, [[read("b.txt")]])).toEqual(["formatted\n"]);
+  }));
+
+  it("checks a submodule's path again when a submission re-roots the worktree meanwhile", () => withCommands(async (impl, id) => {
+    let refused: unknown, file: unknown;
+    runCode(impl, id, {
+      command: async (repo, replicator, queue) => {
+        const snapshot = await replicator.snapshot(queue);
+        const command = await commandResult(impl, snapshot.tree, {"lib/dep": "a file the command made\n"});
+        // The submission lands while setSubmodule() reads the path's entry in the base.
+        const cache = impl.gitCache;
+        const lookup = vi.spyOn(cache, "pathEntryAtCommit").mockImplementationOnce(async (commit, path) => {
+          await replicator.submit(queue, snapshot.tree, command.tree, command.pack());
+          return Object.getPrototypeOf(cache).pathEntryAtCommit.call(cache, commit, path);
+        });
+        refused = await repo.setSubmodule("lib/dep", "2".repeat(40)).catch((error: Error) => error.message);
+        lookup.mockRestore();
+        file = await repo.readFile("lib/dep");
+      },
+    });
+    await turn(impl, [[execute("command")]]);
+    expect(refused).toMatch(/lib\/dep already exists and is not a submodule/);
+    expect(file).toBe("a file the command made\n");
+  }));
+
+  it("leaves a path as the code wrote it while a read of its base text was in flight", () => withCommands(async (impl, id) => {
+    const link = "2".repeat(40);
+    let read: unknown, submodules: unknown;
+    runCode(impl, id, {
+      command: async repo => {
+        // The file becomes a submodule while readFile() fetches its text from the base.
+        const fetch = vi.spyOn(impl, "readFileAtCommit").mockImplementationOnce(async (commit, path, options) => {
+          await repo.deleteFile("b.txt");
+          await repo.setSubmodule("b.txt", link);
+          return Object.getPrototypeOf(impl).readFileAtCommit.call(impl, commit, path, options);
+        });
+        read = await repo.readFile("b.txt").catch((error: Error) => error.message);
+        fetch.mockRestore();
+        submodules = await repo.listSubmodules();
+      },
+    });
+    await turn(impl, [[execute("command")]]);
+    expect(read).toMatch(/b\.txt is a submodule/);
+    expect(submodules).toEqual([{path: "b.txt", commitId: link}]);
   }));
 
   it("refuses symlinks, .git entries and their aliases, and missing objects", () => withCommands(async (impl, id) => {

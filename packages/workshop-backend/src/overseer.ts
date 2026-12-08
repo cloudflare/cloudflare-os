@@ -21,7 +21,8 @@ import {
 } from "@gadgets/workshop-shared/api";
 import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
-  requireTextFiles, type BytesRef, type FileContent, type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
+  isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
+  type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
@@ -49,7 +50,7 @@ import {
 } from "./workspace-listing.js";
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import {
-  GitCacheImpl, WorkspaceGitCache, assertNoNul, commitIdentityForAuthor, isTreePath,
+  GitCacheImpl, WorkspaceGitCache, assertNoNul, assertNotGitlink, commitIdentityForAuthor, isTreePath,
   type WholeTextReadOptions,
 } from "./git-cache";
 import {
@@ -1085,7 +1086,7 @@ const pinnedBaseFiles = new WeakMap<BytesRef, string>();
 
 // The commit of `file` when a narrowed fold holds it as a pin's base file, undefined otherwise.
 function pinnedBaseCommit(file: FileContent): string | undefined {
-  return typeof file === "string" ? undefined : pinnedBaseFiles.get(file);
+  return typeof file === "string" || isGitlinkRef(file) ? undefined : pinnedBaseFiles.get(file);
 }
 
 // `content` restricted to `only`'s file, as a narrowed fold gives it.
@@ -3617,8 +3618,9 @@ class OverseerImpl implements AgentHooks {
 
   // AgentHooks implementation: the write side of the tree-entry modes rules (see
   // WorkspaceGitCache.assertWorktreePathWritable).
-  assertWorktreePathWritable(commit: string, path: string): Promise<void> {
-    return this.gitCache.assertWorktreePathWritable(commit, path);
+  assertWorktreePathWritable(
+      commit: string, path: string, overlay: ReadonlyMap<string, FileContent>): Promise<void> {
+    return this.gitCache.assertWorktreePathWritable(commit, path, overlay);
   }
 
   // AgentHooks implementation: the grep tool's scan (see scanWorkpieceForGrep).
@@ -3812,6 +3814,7 @@ class OverseerImpl implements AgentHooks {
     }
     const value = turn.getOverlayFiles(id).get(path);
     if (value !== undefined) {
+      if (isGitlinkRef(value)) return undefined;  // not a file, as fileOidAtCommit answers
       return typeof value === "string" ? this.gitCache.writeBlob(new TextEncoder().encode(value)).oid : value.oid;
     }
     if (turn.getRemovedPaths(id).has(path)) return undefined;
@@ -4592,11 +4595,14 @@ class OverseerImpl implements AgentHooks {
   }
 
   // All publication paths validate durable sources before ACK. No text may hold a NUL, which
-  // the git store reads back as binary; and text-only gadgets cannot acquire byte state, which
-  // their runtime cannot compile or display.
-  #validateByteChanges(change: CodeChange): void {
+  // the git store reads back as binary; and text-only gadgets cannot acquire byte or gitlink
+  // state, which their runtime cannot compile or display.
+  #validateNonTextChanges(change: CodeChange): void {
     for (const [id, entries] of Object.entries(change)) for (const [path, file] of entries) {
       assertNoNul(path, file);
+      if ("setGitlink" in file && !this.isWorktree(Number(id))) {
+        throw new Error("Submodule mutations require a worktree.");
+      }
       if (!("setBytes" in file)) continue;
       if (!this.isWorktree(Number(id))) throw new Error("Binary mutations require a worktree.");
       this.gitCache.assertBlob(file.setBytes.oid, file.setBytes.byteLength);
@@ -4666,7 +4672,7 @@ class OverseerImpl implements AgentHooks {
         });
         throw error;
       }
-      this.#validateByteChanges(change);
+      this.#validateNonTextChanges(change);
     }
 
     // The worktrees this step pins: every worktree of this chat its rows or commits touch that
@@ -4892,7 +4898,13 @@ class OverseerImpl implements AgentHooks {
     if (changedGadgets(submission.change).some(id => !this.isWorktree(id))) {
       this.assertChatMayChangeGadget(chatId);
     }
-    this.#validateByteChanges(submission.change);
+    this.#validateNonTextChanges(submission.change);
+    // Gitlinks are managed only through the Worktree binding, which keeps `.gitmodules` in step
+    // with them; no client produces one.
+    if (Object.values(submission.change).some(entries =>
+        entries.some(([, file]) => "setGitlink" in file))) {
+      throw new Error("Submodules can only be changed through a worktree binding.");
+    }
     let digest = await submissionDigest(submission);
 
     // Dedupe by (user, clientId, seq) before anything that can reject the base: a retry of an
@@ -4968,8 +4980,10 @@ class OverseerImpl implements AgentHooks {
           let base = worktreeBases.get(Number(key));
           if (base === undefined) continue;
           for (let [path, fileChange] of entries) {
-            if ("edit" in fileChange || content.get(Number(key))?.has(path)) continue;
-            await this.gitCache.assertWorktreePathWritable(base, path);
+            let held = content.get(Number(key))?.get(path);
+            assertNotGitlink(path, held);
+            if ("edit" in fileChange || held !== undefined) continue;
+            await this.gitCache.assertWorktreePathWritable(base, path, content.get(Number(key)));
           }
         }
       }
@@ -5827,7 +5841,7 @@ class OverseerImpl implements AgentHooks {
       }
       let commitId: string;
       try {
-        // Ingestion refuses NUL (#validateByteChanges); a chat may hold rows from before it did.
+        // Ingestion refuses NUL (#validateNonTextChanges); a chat may hold rows from before it did.
         for (let [path, text] of files) assertNoNul(path, {set: text});
         commitId = await this.gitCache.writeFilesAsCommit(files, {
           parents,
@@ -8294,7 +8308,7 @@ class OverseerImpl implements AgentHooks {
   }
 
   async #prepareWorkspaceAttachmentFiles(
-      chatId: number, attachments: ChatAttachmentRef[] | undefined): Promise<Map<string, FileContent>> {
+      chatId: number, attachments: ChatAttachmentRef[] | undefined): Promise<Map<string, string | BytesRef>> {
     if (!attachments?.length) return new Map();
     let used = new Set<string>();
     // Names live in chat-scoped message metadata, not the workspace-wide payload collection.
@@ -8317,7 +8331,7 @@ class OverseerImpl implements AgentHooks {
       for (const path of content.get(worktree.id)?.keys() ?? []) used.add(path.split("/")[0]);
     }
 
-    let files = new Map<string, FileContent>();
+    let files = new Map<string, string | BytesRef>();
     for (let attachment of attachments) {
       if (attachment.oid !== undefined && attachment.size > MAX_BUFFERED_BLOB_SIZE) {
         // Named by its blob, unread. As a text OT it would be held whole wherever the chat's
@@ -8335,7 +8349,7 @@ class OverseerImpl implements AgentHooks {
       // exceed the OT record budget; use the same immutable byte ingress as binary files rather
       // than accepting it on the first message but rejecting it on later messages.
       const text = decodeChatAttachmentText(attachment.mimeType, data);
-      const value: FileContent = text !== undefined && (worktree === undefined ||
+      const value: string | BytesRef = text !== undefined && (worktree === undefined ||
           codeChangeSerializedSize({[worktree.id]: [[path, {set: text}]]}) <= MAX_CODE_CHANGE_SIZE) ? text
           : attachment.oid !== undefined ? {oid: attachment.oid, byteLength: data.byteLength}
           : this.gitCache.writeBlob(data);
@@ -8387,7 +8401,7 @@ class OverseerImpl implements AgentHooks {
       this.gitCache.writeBlob(await this.getChatAttachmentData(chatId, id)).oid;
     const projected = {...attachment, oid};
     const files = attachment.workspacePath === undefined
-      ? await this.#prepareWorkspaceAttachmentFiles(chatId, [projected]) : new Map<string, FileContent>();
+      ? await this.#prepareWorkspaceAttachmentFiles(chatId, [projected]) : new Map<string, string | BytesRef>();
     const worktree = this.#scratchWorktree(chatId);
     const prepared = await this.#prepareScratchWorktree(chatId, files, message.author);
     const changes = worktree && files.size
@@ -8471,7 +8485,7 @@ class OverseerImpl implements AgentHooks {
 
   // Validate the entire batch before any subscriber sees its message or first change row.
   #prepareWorkspaceAttachmentChanges(
-      chatId: number, worktree: WorktreeRecord, files: ReadonlyMap<string, FileContent>)
+      chatId: number, worktree: WorktreeRecord, files: ReadonlyMap<string, string | BytesRef>)
       : {change: CodeChange, content: CodeContent}[] {
     const current = this.storage.gadgets.get(worktree.id);
     if (current?.type !== "worktree" || current.chatId !== chatId || current.pinBase !== worktree.pinBase) {
@@ -17850,7 +17864,8 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
                   if (base !== undefined) removed.push(path);
                 } else if (base === undefined) {
                   added.push(path);
-                } else if (base.oid !== (typeof file === "string" ? blobOid(file) : file.oid)) {
+                } else if (base.oid !== (typeof file === "string" ? blobOid(file)
+                    : isGitlinkRef(file) ? file.commitId : file.oid)) {
                   modified.push(path);
                 }
               }
@@ -17885,6 +17900,10 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
           // A pin's base file the chat leaves as it was is read as that commit's file is.
           let baseCommit = pinnedBaseCommit(file);
           if (baseCommit !== undefined) return impl.gitCache.readLocalFileAtCommit(baseCommit, path);
+          // A submodule the chat set reads as one in a commit does (see readLocalFileAtCommit).
+          if (isGitlinkRef(file)) {
+            return {kind: "unreadable", message: submoduleMessage(path, file.commitId)};
+          }
           if (typeof file !== "string") {
             // Bytes are streamed from the stored blob, never read whole.
             return {

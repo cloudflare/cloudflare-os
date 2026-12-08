@@ -2,14 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { AiChatAuthorInfo } from "@gadgets/workshop-shared/api";
-import { applyCodeChange, requireTextContent, type CodeChange, type CodeContent, type FileContent }
-  from "@gadgets/workshop-shared/code-change";
+import {
+  applyCodeChange, requireTextContent, validateCodeChangeSchema, type CodeChange,
+  type CodeContent, type FileContent,
+} from "@gadgets/workshop-shared/code-change";
 import type { GitOid, GitPullHints } from "@gadgets/workshop-shared/gatekeeper";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import { WorktreeSessionImpl, type WorktreeSessionHost } from "../src/worktree-session";
 import type { WorktreeTurnAccess } from "../src/agent";
 import { formatUnifiedDiff } from "../src/agent";
-import { WorkspaceGitCache } from "../src/git-cache";
+import { assertNotGitlink, WorkspaceGitCache } from "../src/git-cache";
 import { makeOverseerStorage } from "../src/storage-schema/overseer-storage";
 import { concatBytes, gitObjectOid } from "../src/git-codec";
 import { CHUNK_MAX_SIZE } from "../src/git-chunked-blob";
@@ -74,6 +76,7 @@ function makeTurn(impl: any, chatId: number) {
   let pins = new Map<number, string>();
   let changes: { change: CodeChange }[] = [];
   let commits: { worktreeId: number, commit: string, previousHead: string }[] = [];
+  let revisions = new Map<number, number>();
   let baseCommit = (id: number): string | undefined =>
       pins.get(id) ?? impl.getWorktreePinBase(id);
   let pin = (id: number) => {
@@ -87,6 +90,7 @@ function makeTurn(impl: any, chatId: number) {
     getRemovedPaths: id => removed.get(id) ?? new Set(),
     readFile: async (id, path) => {
       let existing = content.get(id)?.get(path);
+      assertNotGitlink(path, existing);
       if (existing !== undefined) return requireTextContent(existing);
       if (removed.get(id)?.has(path)) return undefined;
       let base = baseCommit(id);
@@ -110,12 +114,14 @@ function makeTurn(impl: any, chatId: number) {
         removed.get(id)?.delete(path);
       }
       changes.push({ change: one });
+      revisions.set(id, (revisions.get(id) ?? 0) + 1);
       pin(id);
     },
     appendCommit: (id, commit, previousHead) => {
       commits.push({ worktreeId: id, commit, previousHead });
       pin(id);
     },
+    getRevision: id => revisions.get(id) ?? 0,
   };
 
   return {
@@ -148,7 +154,7 @@ async function createWorktreeSession(impl: any, chatId: number, commitId: string
 }
 
 async function commitFiles(
-    impl: any, files: Record<string, string>, parents: string[] = []): Promise<string> {
+    impl: any, files: Record<string, FileContent>, parents: string[] = []): Promise<string> {
   return await impl.gitCache.writeFilesAsCommit(new Map(Object.entries(files)), {
     parents,
     author: { name: "Alice", email: "alice@example.com" },
@@ -947,13 +953,13 @@ describe("commit and diff", () => {
     let c1 = await commitFiles(impl, { "a.txt": "one\n" });
     let { session } = await createWorktreeSession(impl, 1, c1);
 
-    // Diff against an unrelated commit whose tree holds symlinks and submodules: those paths
-    // become notes, text paths diff normally.
+    // Diff against an unrelated commit whose tree holds symlinks and submodules: symlinks
+    // become notes, a gitlink shows its commit, text paths diff normally.
     let diff = await session.diff(COMMIT_1);
     expect(diff).toContain("(cannot diff link.md: link.md is a symlink to README.md)");
     expect(diff).toContain(
-        "(cannot diff vendored: vendored is a submodule (gitlink) pointing at commit " +
-        "1111111111111111111111111111111111111111)");
+        "diff --git a/vendored b/vendored\ndeleted file mode 160000\n" +
+        formatUnifiedDiff("vendored", `Subproject commit ${"1".repeat(40)}\n`, "", true, false));
     expect(diff).toContain("+one");   // a.txt added relative to COMMIT_1
     expect(diff).toContain("-# Fixture");  // README.md removed relative to COMMIT_1
   }));
@@ -1046,6 +1052,7 @@ describe("commit and diff", () => {
           { kind: "context", text: "7", oldLineNumber: 7, newLineNumber: 8 },
         ] }] },
       ],
+      submodules: [],
       errors: [],
     });
 
@@ -1061,7 +1068,7 @@ describe("commit and diff", () => {
 
     // After committing, HEAD matches the worktree.
     await session.commit("changes");
-    expect(await session.structuredDiff()).toEqual({ files: [], errors: [] });
+    expect(await session.structuredDiff()).toEqual({ files: [], submodules: [], errors: [] });
   }));
 
   it("structuredDiff() reports EOF-newline markers as unnumbered context",
@@ -1078,11 +1085,13 @@ describe("commit and diff", () => {
         { kind: "context", text: "\\ No newline at end of file" },
         { kind: "added", text: "one", newLineNumber: 1 },
       ] }] }],
+      submodules: [],
       errors: [],
     });
   }));
 
-  it("structuredDiff() reports special entries as errors", () => withImpl(async impl => {
+  it("structuredDiff() reports symlinks as errors and gitlinks as submodules",
+      () => withImpl(async impl => {
     addChat(impl, 1);
     await loadFixtureRepo(impl);
     let c1 = await commitFiles(impl, { "a.txt": "one\n" });
@@ -1091,16 +1100,16 @@ describe("commit and diff", () => {
     let result = await session.structuredDiff(COMMIT_1);
     expect(result.errors).toEqual(expect.arrayContaining([
       { file: "link.md", error: "link.md is a symlink to README.md" },
-      { file: "vendored", error: "vendored is a submodule (gitlink) pointing at commit " +
-                                 "1111111111111111111111111111111111111111" },
     ]));
+    expect(result.submodules).toEqual([{ path: "vendored", oldCommitId: "1".repeat(40) }]);
     expect(result.files).toContainEqual({ path: "a.txt", status: "added", newKind: "file", hunks: [
       { header: "@@ -0,0 +1,1 @@", lines: [{ kind: "added", text: "one", newLineNumber: 1 }] },
     ] });
     expect(result.files.find(file => file.path === "README.md")?.status).toBe("removed");
-    // Every path lands in exactly one of the two lists.
+    // Every path lands in exactly one of the lists.
     let errorPaths = result.errors.map(error => error.file);
-    expect(result.files.some(file => errorPaths.includes(file.path))).toBe(false);
+    expect(result.files.some(file => errorPaths.includes(file.path) || file.path === "vendored"))
+        .toBe(false);
   }));
 
   it("diffs report executable-bit changes, with or without content changes",
@@ -1142,6 +1151,7 @@ describe("commit and diff", () => {
         { path: "tool", status: "modified", oldKind: "executable", newKind: "file",
           hunks: toolHunks },
       ],
+      submodules: [],
       errors: [],
     });
     expect(await session.diff(plain)).toBe([
@@ -1178,6 +1188,255 @@ describe("commit and diff", () => {
       formatUnifiedDiff("script.sh", "#!/bin/sh\n", "", true, false),
       toolDiff,
     ].join("\n"));
+  }));
+});
+
+describe("submodules", () => {
+  const OLD = "1".repeat(40);
+  const NEXT = "2".repeat(40);
+
+  it("sets a gitlink that every operation sees, leaving .gitmodules alone",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "README.md": "hi\n" });
+    let { session, turn, id } = await createWorktreeSession(impl, 1, c1);
+
+    await session.setSubmodule("lib/dep", NEXT);
+    expect(turn.bufferedChanges.map(({ change }) => change))
+        .toEqual([{ [id]: [["lib/dep", { setGitlink: { commitId: NEXT } }]] }]);
+    expect(await session.listSubmodules()).toEqual([{ path: "lib/dep", commitId: NEXT }]);
+    expect(await session.listFiles("lib")).toEqual([{ path: "lib/dep", kind: "submodule" }]);
+
+    // File operations treat the new gitlink as they treat a committed one.
+    let message = `lib/dep is a submodule (gitlink) pointing at commit ${NEXT}`;
+    await expect(session.readFile("lib/dep")).rejects.toThrow(message);
+    await expect(session.readBytes("lib/dep")).rejects.toThrow(message);
+    await expect(session.writeFile("lib/dep", "x")).rejects.toThrow(message);
+    await expect(session.writeBytes("lib/dep", new Uint8Array([1]))).rejects.toThrow(message);
+    await expect(session.deleteFile("lib/dep")).rejects.toThrow(message);
+    expect((await session.structuredGrep(/hi/)).errors)
+        .toContainEqual({ file: "lib/dep", error: "lib/dep is a submodule" });
+
+    let result = await session.structuredDiff();
+    expect(result.submodules).toEqual([{ path: "lib/dep", newCommitId: NEXT }]);
+    expect(result.files).toEqual([]);
+    expect(await session.diff()).toBe(
+        "diff --git a/lib/dep b/lib/dep\nnew file mode 160000\n" +
+        formatUnifiedDiff("lib/dep", "", `Subproject commit ${NEXT}\n`, false, true));
+
+    let commit = await session.commit("add dep");
+    await turn.barrier();
+    expect(await impl.gitCache.pathEntryAtCommit(commit, "lib/dep"))
+        .toMatchObject({ kind: "submodule", oid: NEXT });
+    expect(await session.structuredDiff()).toEqual({ files: [], submodules: [], errors: [] });
+  }));
+
+  it("repins, deletes and moves, and lets a file and a gitlink take each other's freed path",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n", "dep": { commitId: OLD } });
+    let { session, turn, id } = await createWorktreeSession(impl, 1, c1);
+
+    // Pinning the commit already pinned records nothing.
+    await session.setSubmodule("dep", OLD);
+    expect(turn.bufferedChanges).toEqual([]);
+    await session.setSubmodule("dep", NEXT);
+    expect((await session.structuredDiff()).submodules)
+        .toEqual([{ path: "dep", oldCommitId: OLD, newCommitId: NEXT }]);
+
+    // A move is a delete and a set.
+    await session.deleteSubmodule("dep");
+    await session.setSubmodule("vendor/dep", NEXT);
+    expect((await session.structuredDiff()).submodules).toEqual([
+      { path: "dep", oldCommitId: OLD },
+      { path: "vendor/dep", newCommitId: NEXT },
+    ]);
+    await expect(session.deleteSubmodule("dep")).rejects.toThrow("dep: no such submodule");
+
+    await session.writeFile("dep", "now a file\n");
+    await session.deleteFile("a.txt");
+    await session.setSubmodule("a.txt", OLD);
+    expect(await session.listFiles(undefined, { recursive: true })).toEqual([
+      { path: "a.txt", kind: "submodule" },
+      { path: "dep", kind: "file" },
+      { path: "vendor", kind: "dir" },
+      { path: "vendor/dep", kind: "submodule" },
+    ]);
+    expect(await session.listSubmodules()).toEqual([
+      { path: "a.txt", commitId: OLD },
+      { path: "vendor/dep", commitId: NEXT },
+    ]);
+
+    // The accepted tree holds each entry with its own mode, not the one it replaced.
+    await turn.barrier();
+    await impl.mergeChanges(1, USER_META, "client-user");
+    let accepted = impl.storage.gadgets.get(id)!.pinBase;
+    expect(await impl.gitCache.pathEntryAtCommit(accepted, "a.txt"))
+        .toMatchObject({ kind: "submodule", oid: OLD });
+    expect(await impl.gitCache.pathEntryAtCommit(accepted, "dep")).toMatchObject({ kind: "file" });
+    expect(await impl.readFileAtCommit(accepted, "dep")).toBe("now a file\n");
+    expect(await impl.gitCache.pathEntryAtCommit(accepted, "vendor/dep"))
+        .toMatchObject({ kind: "submodule", oid: NEXT });
+  }));
+
+  it("refuses occupied paths and malformed arguments, buffering nothing",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n", "dir/c.txt": "c\n" });
+    let { session, turn } = await createWorktreeSession(impl, 1, c1);
+
+    await expect(session.setSubmodule("a.txt", NEXT))
+        .rejects.toThrow("a.txt already exists and is not a submodule");
+    await expect(session.setSubmodule("dir", NEXT))
+        .rejects.toThrow("dir already exists and is not a submodule");
+    await expect(session.setSubmodule("x", "abc")).rejects.toThrow(/Invalid gitlink reference/);
+    // Git's null object name, which `git fsck` rejects in a tree.
+    await expect(session.setSubmodule("x", "0".repeat(40))).rejects.toThrow(/not all zero/);
+    await expect(session.setSubmodule("x/../y", NEXT)).rejects.toThrow(/invalid file path/);
+    await expect(session.deleteSubmodule("a.txt")).rejects.toThrow("a.txt: no such submodule");
+    await expect(session.deleteSubmodule("nope")).rejects.toThrow("nope: no such submodule");
+    expect(turn.bufferedChanges).toEqual([]);
+
+    // A directory keeps its path, whether the session made it or emptied it: as for a file
+    // written there, the tree could not be committed.
+    await session.writeFile("new/x.txt", "x\n");
+    await expect(session.setSubmodule("new", NEXT))
+        .rejects.toThrow("new already exists and is not a submodule");
+    await session.deleteFile("dir/c.txt");
+    await expect(session.setSubmodule("dir", NEXT))
+        .rejects.toThrow("dir already exists and is not a submodule");
+  }));
+
+  it("checks the path again when a write lands while its base entry is read",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n" });
+    let { session } = await createWorktreeSession(impl, 1, c1);
+    let lookup = vi.spyOn(impl.gitCache, "pathEntryAtCommit").mockImplementationOnce(
+        async function (this: WorkspaceGitCache, commit: string, path: string) {
+          await session.writeFile("dep", "a file that got there first\n");
+          return WorkspaceGitCache.prototype.pathEntryAtCommit.call(this, commit, path);
+        });
+    await expect(session.setSubmodule("dep", NEXT))
+        .rejects.toThrow("dep already exists and is not a submodule");
+    lookup.mockRestore();
+    expect(await session.readFile("dep")).toBe("a file that got there first\n");
+    expect(await session.listSubmodules()).toEqual([]);
+  }));
+
+  it("refuses a deletion when a submodule took the path while its base entry was read",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n" });
+    let { session } = await createWorktreeSession(impl, 1, c1);
+    let lookup = vi.spyOn(impl.gitCache, "pathEntryAtCommit").mockImplementationOnce(
+        async function (this: WorkspaceGitCache, commit: string, path: string) {
+          await session.deleteFile("a.txt");
+          await session.setSubmodule("a.txt", NEXT);
+          return WorkspaceGitCache.prototype.pathEntryAtCommit.call(this, commit, path);
+        });
+    await expect(session.deleteFile("a.txt")).rejects.toThrow("a.txt is a submodule");
+    lookup.mockRestore();
+    expect(await session.listSubmodules()).toEqual([{ path: "a.txt", commitId: NEXT }]);
+  }));
+
+  it("commits a path written over what it deleted beneath it", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n" });
+    let { session } = await createWorktreeSession(impl, 1, c1);
+    await session.setSubmodule("vendor/dep", NEXT);
+    await session.deleteSubmodule("vendor/dep");
+    await session.setSubmodule("vendor", NEXT);
+    await session.writeFile("notes/a.md", "a\n");
+    await session.deleteFile("notes/a.md");
+    await session.writeFile("notes", "now a file\n");
+    let commit = await session.commit("moved up");
+    let { session: after } = await createWorktreeSession(impl, 1, commit);
+    expect(await after.listFiles()).toEqual([
+      { path: "a.txt", kind: "file" }, { path: "notes", kind: "file" },
+      { path: "vendor", kind: "submodule" },
+    ]);
+  }));
+
+  it("refuses a new name git reserves, for files and gitlinks alike", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n" });
+    let { session, turn } = await createWorktreeSession(impl, 1, c1);
+    await expect(session.setSubmodule(".git", NEXT)).rejects.toThrow(/git does not allow the name "\.git"/);
+    await expect(session.writeFile(".git/config", "x")).rejects.toThrow(/not allow the name "\.git"/);
+    await expect(session.writeBytes("src/GIT~1", new Uint8Array([1])))
+        .rejects.toThrow(/not allow the name "GIT~1"/);
+    expect(turn.bufferedChanges).toEqual([]);
+  }));
+
+  it("refuses a path beneath something that is not a directory, for files and gitlinks alike",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n", "dep": { commitId: OLD } });
+    let { session, turn } = await createWorktreeSession(impl, 1, c1);
+
+    // Beneath a file or a gitlink of the base: such a tree could never be committed.
+    await expect(session.setSubmodule("dep/child", NEXT))
+        .rejects.toThrow("dep/child: dep is not a directory");
+    await expect(session.writeFile("dep/child", "x")).rejects.toThrow("dep is not a directory");
+    await expect(session.writeBytes("a.txt/x", new Uint8Array([1])))
+        .rejects.toThrow("a.txt is not a directory");
+    expect(turn.bufferedChanges).toEqual([]);
+
+    // Beneath what the session itself put there.
+    await session.setSubmodule("lib", NEXT);
+    await session.writeFile("notes", "n\n");
+    await expect(session.writeFile("lib/x", "x")).rejects.toThrow("lib is not a directory");
+    await expect(session.setSubmodule("notes/inner", NEXT))
+        .rejects.toThrow("notes/inner: notes is not a directory");
+
+    // Deleting the file does not free its path for a directory until that is accepted.
+    await session.deleteFile("a.txt");
+    await expect(session.writeFile("a.txt/x", "x")).rejects.toThrow("a.txt is not a directory");
+
+    // Over what the session wrote beneath a path: the path is a directory now.
+    await session.writeFile("new/x.txt", "x\n");
+    await expect(session.writeFile("new", "n")).rejects.toThrow("new is a directory");
+    await expect(session.writeBytes("new", new Uint8Array([1]))).rejects.toThrow("new is a directory");
+    expect(turn.bufferedChanges).toHaveLength(4);
+    await session.commit("still committable");
+  }));
+
+  it("refuses a write that a concurrent call put something in the way of",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "a\n" });
+    let { session } = await createWorktreeSession(impl, 1, c1);
+    // Holds the first write after its checks pass, until `land` has appended.
+    let racing = async (write: () => Promise<void>, land: () => Promise<void>) => {
+      let { promise: held, resolve: release } = Promise.withResolvers<void>();
+      vi.spyOn(impl.gitCache, "assertWorktreePathWritable").mockImplementationOnce(
+          async function (this: WorkspaceGitCache, ...args) {
+            await WorkspaceGitCache.prototype.assertWorktreePathWritable.apply(this, args);
+            await held;
+          });
+      let pending = write();
+      await land();
+      release();
+      return pending;
+    };
+    await expect(racing(() => session.writeFile("lib/x", "x"), () => session.setSubmodule("lib", NEXT)))
+        .rejects.toThrow("lib/x: lib is not a directory");
+    await expect(racing(() => session.writeFile("m", "m"), () => session.writeFile("m/y", "y")))
+        .rejects.toThrow("m is a directory");
+    await expect(racing(() => session.writeBytes("n", new Uint8Array([1])),
+        () => session.writeFile("n/z", "z"))).rejects.toThrow("n is a directory");
+    await session.commit("still committable");
+  }));
+
+  it("rejects malformed gitlink changes and gitlinks outside worktrees", () => withImpl(async impl => {
+    expect(() => validateCodeChangeSchema({ 1: [["dep", { setGitlink: { commitId: "ABC" } }]] }))
+        .toThrow(/gitlink reference/);
+    addChat(impl, 1);
+    await expect(impl.commitAgentStep(1, AGENT, [{ type: "message", message: "step" }], {
+      changes: [{ change: { 7: [["dep", { setGitlink: { commitId: NEXT } }]] } }],
+      createdGadgets: [], createdWorktrees: [], addedBindings: [], worktreeCommits: [],
+    })).rejects.toThrow("Submodule mutations require a worktree.");
   }));
 });
 
