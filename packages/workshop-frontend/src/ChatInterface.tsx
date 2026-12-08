@@ -75,7 +75,7 @@ import {
 } from "./modelSelection";
 import {
   Overseer,
-  GatekeeperClient,
+  NewConnection,
   AiChatHistoryPage,
   AiChatMetadata,
   AiChatMessage,
@@ -2812,7 +2812,8 @@ function ChatInterface({
     new Set(),
   );
   // Connection-request (agent requestConnection) accept flow. When set, the GatekeeperModal opens
-  // pre-seeded with the agent's vendor/resource; on creation we finalize acceptConnectionRequest.
+  // pre-seeded with the agent's vendor/resource; what the user chose there is made by
+  // acceptConnectionRequest.
   const [connectionAccept, setConnectionAccept] = useState<{
     requestId: string;
     vendorId: string;
@@ -2820,8 +2821,8 @@ function ChatInterface({
     resourceUrlPattern?: string;
     resourceTypeId?: string;
   } | null>(null);
-  // Read via this ref inside handleConnectionCreated to avoid a stale closure: that callback is
-  // passed as the `onCreated` prop to GatekeeperModal, so it would otherwise capture an outdated
+  // Read via this ref inside handleConnect to avoid a stale closure: that callback is
+  // passed as the `onConnect` prop to GatekeeperModal, so it would otherwise capture an outdated
   // `connectionAccept`.
   const connectionAcceptRef = useRef<typeof connectionAccept>(null);
   connectionAcceptRef.current = connectionAccept;
@@ -4832,28 +4833,22 @@ function ChatInterface({
     });
   };
 
-  // Invoked by the accept-flow GatekeeperModal once the user has connected + configured a resource.
-  // The gatekeeper is bound into no gadget; finalizing the request surfaces it to the agent as a
-  // binding in the chat's env, under the name the agent chose when it made the request (the agent
-  // wires it into a gadget itself if that gadget's code needs it).
-  const handleConnectionCreated = async (gk: RpcStub<GatekeeperClient<any>>) => {
+  // Invoked by the accept-flow GatekeeperModal once the user has chosen and configured what to
+  // connect. Accepting the request makes it, bound into no gadget, and surfaces it to the agent as
+  // a binding in the chat's env, under the name the agent chose when it made the request (the agent
+  // wires it into a gadget itself if that gadget's code needs it). Nothing is made for a request
+  // someone else decided first.
+  const handleConnect = async (connection: NewConnection) => {
     const accept = connectionAcceptRef.current;
-    if (!accept) {
-      gk[Symbol.dispose]();
-      return;
-    }
+    if (!accept) return;
     setProcessingConnections((prev) => new Set(prev).add(accept.requestId));
     try {
-      const id = await gk.getId();
-      await overseer.acceptConnectionRequest(accept.requestId, {
-        gatekeeperId: id,
-      });
+      await overseer.acceptConnectionRequest(accept.requestId, { connection });
       setConnectionAccept(null);
     } catch (err) {
       console.error("Failed to finalize connection:", err);
       toasts.add({ title: "Failed to add connection", variant: "error" });
     } finally {
-      gk[Symbol.dispose]();
       setProcessingConnections((prev) => {
         const next = new Set(prev);
         next.delete(accept.requestId);
@@ -7157,7 +7152,7 @@ function ChatInterface({
         open={connectionAccept !== null}
         onClose={() => setConnectionAccept(null)}
         getOverseer={getOverseer}
-        onCreated={handleConnectionCreated}
+        onConnect={handleConnect}
         initialVendorId={connectionAccept?.vendorId}
         initialResourceUrl={connectionAccept?.resourceUrl}
         initialResourceTypeId={connectionAccept?.resourceTypeId}

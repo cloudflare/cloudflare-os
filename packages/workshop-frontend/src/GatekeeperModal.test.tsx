@@ -201,7 +201,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function renderModal(props: Partial<ComponentProps<typeof GatekeeperModal>> = {},
+async function renderModal(props: Partial<Omit<ComponentProps<typeof GatekeeperModal>, 'onConnect'>> = {},
   apiOptions: Parameters<typeof authenticatedApi>[0] = {}) {
   testState.authenticatedApi = authenticatedApi(apiOptions)
   container = document.createElement('div')

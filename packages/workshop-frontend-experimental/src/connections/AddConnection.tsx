@@ -98,9 +98,14 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
           open={open}
           onOpenChange={onOpenChange}
           onBack={() => setChosen(undefined)}
-          onMade={async ({ agent, setup }) => {
-            const [gatekeeperId, description] = await Promise.all([agent.getId(), agent.describe()])
-            await onAdded({ gatekeeperId, workspaceId, source: { agent: setup }, description: { ...description, title: setup.name }, vendorId: AGENT_KEY, service: AGENT_SERVICE, kind: 'Agent' })
+          onMake={async ({ overseer, config, setup }) => {
+            const agent = overseer.newAgentSpawnerGatekeeper(config)
+            try {
+              const [gatekeeperId, description] = await Promise.all([agent.getId(), agent.describe()])
+              await onAdded({ gatekeeperId, workspaceId, source: { agent: setup }, description: { ...description, title: setup.name }, vendorId: AGENT_KEY, service: AGENT_SERVICE, kind: 'Agent' })
+            } finally {
+              agent[Symbol.dispose]()
+            }
           }}
         />
       ) : !('vendorId' in chosen) ? (
