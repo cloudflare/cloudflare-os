@@ -62,6 +62,23 @@ export function participantNames(names: readonly string[], total = names.length)
   return LIST_FORMAT.format(rest > 0 ? [...shown, `${rest} more`] : shown);
 }
 
+/** Slugs a bot name may not take: the words people type to Cloudflare OS itself. */
+const RESERVED_BOT_SLUGS: readonly string[] = ["help", "ask", "approve"];
+
+/** The name a gadget answers to in a conversation: `Deploy Status` → `deploy-status`. */
+export const chatBotSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+/** Check a gadget's "Show in Chat as" name, returning it unchanged. */
+export function validateChatBotName(name: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/.test(name) || name.endsWith(" ")) {
+    throw new Error("Show in Chat as must be 1 to 40 letters, digits, spaces or hyphens.");
+  }
+  if (RESERVED_BOT_SLUGS.includes(chatBotSlug(name))) {
+    throw new Error("\"help\", \"ask\" and \"approve\" are reserved. Choose another name.");
+  }
+  return name;
+}
+
 /** The conversation's joined people and apps other than the connected user, in Chat's order. */
 async function otherParticipants(api: ChatApi, spaceName: string, selfId: string): Promise<ChatUser[]> {
   const others = new Map<string, ChatUser>();

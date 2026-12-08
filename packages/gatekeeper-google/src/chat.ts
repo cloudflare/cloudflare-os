@@ -58,8 +58,8 @@ import type {
   ChatSendOptions, ChatSpace, ChatSpaceEntry, ChatSpaceInfo, ChatSubscribeOptions, ChatUser, ChatThread,
   ChatThreadEntry, ChatThreadInfo, ChatWindow,
 } from "./chat-types";
-import type { ChatAttachmentDataRef, ChatMessageRaw } from "./chat-api";
-import type { ChatHookDelivery, ChatHookParams, ChatMessageHookTarget } from "./chat-hooks";
+import type { ChatAttachmentDataRef } from "./chat-api";
+import type { ChatHookDelivery, ChatHookMessage, ChatHookParams, ChatMessageHookTarget } from "./chat-hooks";
 import { chatHooksConfigured, type PushHooksEnv } from "./pubsub-push";
 import { getGoogleAccountProfile } from "./google-api";
 import { AccessTokenCache } from "./auth-retry";
@@ -1733,14 +1733,14 @@ class ChatHookDeliveryImpl extends RpcTarget implements ChatHookDelivery {
   }
 
   async deliver(callback: RpcStub<ChatMessageHookTarget>, approvalQueue: RpcStub<ApprovalQueue>,
-                raw: ChatMessageRaw): Promise<void> {
+                raw: ChatHookMessage): Promise<void> {
     const { spaceName, threadName } = this.params;
     const ctx: ChatContext = {
       ...await this.context(approvalQueue),
       boundSpace: spaceName,
       ...(threadName !== undefined ? { boundThread: threadName } : {}),
     };
-    const info = chatMessageInfoFromRaw(raw);
+    const info = { ...chatMessageInfoFromRaw(raw), ...(raw.prompt !== undefined ? { prompt: raw.prompt } : {}) };
     requireMessageInScope(ctx, info);
     const message = new ChatMessageImpl(ctx, info.id);
     const conversation = threadName === undefined
