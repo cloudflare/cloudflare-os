@@ -593,7 +593,7 @@ describe("Google resource configurators", () => {
   });
 
   // A limited writer can edit the calendar but sees private events only as busy blocks, as a reader
-  // does: both may be chosen as a binding target, but neither admitted as an observer of one.
+  // does: both may be chosen as a binding target, and share its reads only as a reader would.
   it.each([
     ["owner", { read: true, write: true, private: true }],
     ["writer", { read: true, write: true, private: true }],

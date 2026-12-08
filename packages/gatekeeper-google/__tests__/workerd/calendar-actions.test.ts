@@ -326,6 +326,8 @@ describe("Google Calendar on a calendar the account can only read", () => {
     for (let call of [
       await hooks().createEvent("read-only", draft),
       await hooks().updateEvent("read-only", "own", { title: "Moved" }),
+      // Known before Google is asked for an event it might not have.
+      await hooks().updateEvent("read-only", "missing", { title: "Moved" }),
     ]) {
       expect(call).toEqual({ error: expect.stringMatching(/can only read this calendar/) });
     }

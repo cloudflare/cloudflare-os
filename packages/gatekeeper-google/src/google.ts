@@ -132,8 +132,8 @@ import {
 } from "./bigquery-types";
 import {
   calendarEventOverlaps, calendarEventSortKey, eventPatchToGoogle, GoogleCalendarApi,
-  GoogleCalendarApiError, hasCalendarPrivateAccessRole, hasCalendarWriteRole, MAX_FREE_BUSY_CALENDARS,
-  validateCalendarTimeWindow,
+  GoogleCalendarApiError, hasCalendarPrivateAccessRole, hasCalendarReadRole, hasCalendarWriteRole,
+  MAX_FREE_BUSY_CALENDARS, validateCalendarTimeWindow,
   type LiveCalendarEvent,
 } from "./calendar-api";
 import {
@@ -593,7 +593,8 @@ const SUBRESOURCE_ACCESS_DENIED_TTL_MS = 15_000;
 
 /** A subresource whose access a UserAccount checks for itself (see parseAccountSubresource). */
 type AccountSubresource =
-  | { kind: "calendar" | "freeBusy"; calendarId: string }
+  | { kind: "calendar" | "events"; calendarId: string }
+  | { kind: "freeBusy"; calendarId: string }
   | { kind: "bigQueryDataset"; dataset: BigQueryDatasetRef }
   | GmailSubresource
   | ChatSubresource
@@ -842,7 +843,7 @@ export class UserAccount extends DurableObject<Env> {
         [subresource, parseAccountSubresource(subresource)] as const));
     let getToken = async (opts?: AccessTokenRequest) => (await this.getAccessToken(opts)).token;
     let freeBusy = new Map<string, string>();
-    let calendars = new Map<string, string>();
+    let calendars = new Map<string, {kind: "calendar" | "events"; calendarId: string}>();
     let datasets = new Map<string, BigQueryDatasetRef>();
     let owners = new Map<string, string>();
     let groups = new Map<string, string>();
@@ -863,7 +864,8 @@ export class UserAccount extends DurableObject<Env> {
       ) {
         driveUnits.set(subresource, resource);
       } else if ("calendarId" in resource) {
-        (resource.kind === "freeBusy" ? freeBusy : calendars).set(subresource, resource.calendarId);
+        if (resource.kind === "freeBusy") freeBusy.set(subresource, resource.calendarId);
+        else calendars.set(subresource, resource);
       } else nativeFiles.set(subresource, resource);
     }
     let api = new GoogleCalendarApi(getToken);
@@ -880,9 +882,9 @@ export class UserAccount extends DurableObject<Env> {
         api.hasFreeBusyAccess(missing.map(subresource => freeBusy.get(subresource)!)),
         {batchSize: MAX_FREE_BUSY_CALENDARS});
     freeBusyIds.forEach((subresource, index) => access.set(subresource, freeBusyAnswers[index]));
-    for (let [subresource, calendarId] of calendars) {
-      access.set(subresource, await this.#access.cached(subresource, ttl,
-          () => api.hasCalendarRole(calendarId, hasCalendarPrivateAccessRole)));
+    for (let [subresource, {kind, calendarId}] of calendars) {
+      access.set(subresource, await this.#access.cached(subresource, ttl, () => api.hasCalendarRole(
+          calendarId, kind === "events" ? hasCalendarReadRole : hasCalendarPrivateAccessRole)));
     }
     if (datasets.size > 0) {
       let bigQuery = new BigQueryApi(getToken);
@@ -1199,6 +1201,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       case "calendar": {
         let props: GoogleCalendarGatekeeperImplProps = {
           userObjectId, calendarId: target.calendarId, availabilityMode: target.availabilityMode,
+          reportsSubresources: true,
         };
         return {class: this.ctx.exports.GoogleCalendarGatekeeperImpl({props}), resource};
       }
@@ -1431,11 +1434,14 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 //     the file visible, downloadable or the folder listable), which addObserver still uses, asking
 //     Drive every time, for the bound folder or file and the units recorded before reads reported
 //     them.
-//   - Google Calendar — strategy B reporting subresources: every read reports the calendar or
-//     free/busy it returned, checked by checkSubresourceAccess, where a calendar needs the role
-//     hasCalendarWriterAccess also checks for the bound calendar at admission;
-//     hasCalendarFreeBusyAccess covers the calendars availability queries recorded before they
-//     reported them. The observer's UserAccount answers both, reusing recent answers.
+//   - Google Calendar — strategy B reporting subresources: every read reports the calendar at the
+//     detail it showed (`calendar` with private details or any event, `events` with neither) or
+//     the free/busy it returned, checked by checkSubresourceAccess for a writer's or a reader's
+//     role, or Google answering free/busy; addObserver() still asks hasCalendarReaderAccess for
+//     the bound calendar, or hasCalendarWriterAccess on a binding made before reads reported
+//     subresources, neither reusing answers. hasCalendarFreeBusyAccess covers the calendars
+//     availability queries recorded before they reported them. The observer's UserAccount answers
+//     all of them.
 //   - BigQuery — strategy C by dataset, kernel-checked: reads report each dataset whose data they
 //     reveal as a `bigquery/project/<projectId>/dataset/<datasetId>` subresource, checked by
 //     checkSubresourceAccess like Calendar's. hasDatasetAccess answers, without reusing answers,
@@ -1615,6 +1621,11 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
       .hasCalendarRole(calendarId, hasCalendarPrivateAccessRole);
   }
 
+  /** Whether the observer's account can read the calendar's events, asked live as admission needs. */
+  async hasCalendarReaderAccess(calendarId: string): Promise<boolean> {
+    return new GoogleCalendarApi(opts => this.#getToken(opts)).hasCalendarRole(calendarId, hasCalendarReadRole);
+  }
+
   async hasCalendarFreeBusyAccess(calendarId: string): Promise<boolean> {
     let [access] = await this.checkSubresourceAccess([freeBusySubresourceId(calendarId)]);
     return access;
@@ -1743,6 +1754,12 @@ export type GoogleCalendarGatekeeperImplProps = {
   userObjectId: string;
   calendarId: string;
   availabilityMode: CalendarAvailabilityMode;
+  /**
+   * Set on every binding made since each read reported what it showed, which addObserver() then
+   * need not cover beyond describe(). Absent on older bindings, whose earlier reads may have shown
+   * private event details unreported.
+   */
+  reportsSubresources?: true;
 }
 
 function pendingCalendarEventFromDraft(
@@ -1820,15 +1837,15 @@ function applyPendingCalendarActions(
   for (let {id, action} of pending) {
     if (action.type === "createEvent") {
       let event = pendingCalendarEventFromDraft(id, action, opts);
-      if (calendarEventOverlaps(event, opts.timeMin, opts.timeMax)) added.push(event);
+      if (!calendarEventOverlaps(event, opts.timeMin, opts.timeMax)) continue;
+      added.push(event);
     } else if (action.type === "updateEvent") {
       let existing = byId.get(action.eventId);
-      if (existing) {
-        applyCalendarPatchToEvent(existing, action.patch, opts);
-        existing.pending = true;
-        if (!calendarEventOverlaps(existing, opts.timeMin, opts.timeMax)) {
-          byId.delete(action.eventId);
-        }
+      if (!existing) continue;
+      applyCalendarPatchToEvent(existing, action.patch, opts);
+      existing.pending = true;
+      if (!calendarEventOverlaps(existing, opts.timeMin, opts.timeMax)) {
+        byId.delete(action.eventId);
       }
     } else {
       const _exhaustive: never = action;
@@ -1880,20 +1897,24 @@ function summarizePeople(people: string[]): string {
   return `${people.slice(0, 5).join(", ")}, and ${people.length - 5} more`;
 }
 
-// What Calendar reports as subresources, each something a read returned from Google: a calendar
-// (`calendar/calendar/<calendarId>`) for its metadata and its events, which its role on the
-// calendar decides who may see, and a calendar's free/busy information
-// (`calendar/freeBusy/<calendarId>`), which Google shares separately from, and more widely than,
-// its events ("See only free/busy").
+// What Calendar reports as subresources, each something a read returned from Google: a calendar's
+// metadata and events, as `calendar/events/<calendarId>` for metadata read by a role that hides
+// private details and for a listing showing no event, and as `calendar/calendar/<calendarId>`
+// otherwise, and a calendar's free/busy information (`calendar/freeBusy/<calendarId>`), which
+// Google shares separately from, and more widely than, its events ("See only free/busy").
 const CALENDAR_SUBRESOURCE_NAMESPACE = "calendar";
 const CALENDAR_FRAGMENT = "calendar";
+const EVENTS_FRAGMENT = "events";
 const FREE_BUSY_FRAGMENT = "freeBusy";
 
-/** The subresource ID of a calendar. */
-function calendarSubresourceId(calendarId: string): string {
+/** What a read may have shown of a calendar: private details or any event, or neither. */
+type CalendarDetail = "private" | "events";
+
+/** The subresource ID of a calendar's metadata and events, as shown at `detail`. */
+function calendarSubresourceId(calendarId: string, detail: CalendarDetail): string {
   return formatSubresourceId({
     namespace: CALENDAR_SUBRESOURCE_NAMESPACE,
-    fragments: [{name: CALENDAR_FRAGMENT, id: calendarId}],
+    fragments: [{name: detail === "private" ? CALENDAR_FRAGMENT : EVENTS_FRAGMENT, id: calendarId}],
   });
 }
 
@@ -1905,16 +1926,14 @@ function freeBusySubresourceId(calendarId: string): string {
   });
 }
 
-/**
- * The calendar a calendar or free/busy subresource names, and which of the two it is. Throws for
- * any other ID.
- */
+/** The calendar a Calendar subresource names, and which kind it is. Throws for any other ID. */
 function parseCalendarSubresource(subresource: string)
-    : {kind: "calendar" | "freeBusy", calendarId: string} {
+    : {kind: "calendar" | "events" | "freeBusy", calendarId: string} {
   let {namespace, fragments} = parseSubresourceId(subresource);
   if (namespace === CALENDAR_SUBRESOURCE_NAMESPACE && fragments.length === 1) {
     let [{name, id}] = fragments;
     if (name === CALENDAR_FRAGMENT) return {kind: "calendar", calendarId: id};
+    if (name === EVENTS_FRAGMENT) return {kind: "events", calendarId: id};
     if (name === FREE_BUSY_FRAGMENT) return {kind: "freeBusy", calendarId: id};
   }
   throw new Error("Not a Google Calendar subresource.");
@@ -2094,14 +2113,19 @@ export class GoogleCalendarGatekeeperImpl
   }
 
   // Observers: every read reports what it returned from Google as subresources, which the
-  // Workshop checks through verifyObserverAccess(): the bound calendar for its metadata, each event
-  // a listing returns, and the free/busy of each calendar an availability check read. A calendar
-  // and its events need a writer or owner role on it, since Google hides private event details
-  // from readers; free/busy needs only Google answering for the calendar. addObserver() keeps
-  // requiring that role on the bound calendar for the event reads made before reads reported
-  // subresources.
-  // TODO: Let the binding owner choose whether private events are included. A public-only mode
-  // could admit readers instead of requiring writer access from every collaborator.
+  // Workshop checks through verifyObserverAccess(): the bound calendar for its metadata and events,
+  // and the free/busy of each calendar an availability check read. Metadata reports what the
+  // connected account's role showed: the `calendar` with private details, needing a writer or
+  // owner role, or `events` without them, needing a reader's or better. A listing showing no event
+  // reports `events`, since every reader sees each event at least as busy time; any event shown
+  // reports the `calendar`, since Google hides details event by event and no role proves an
+  // observer still sees what was shown of one. Free/busy needs only Google answering for the
+  // calendar.
+  //
+  // addObserver() covers what no read reports: describe() put the calendar's name and ID in the
+  // connection's record, so every observer of a binding made since reads reported subresources
+  // must be able to read the calendar, asked live. An older binding's observers still need the
+  // writer or owner role, for the event reads it made before reads reported them.
 
   // Guards only legacy history: the foreign calendars availability checks recorded before they
   // reported them as subresources, which addObserver() keeps checking. No read records more or
@@ -2122,7 +2146,14 @@ export class GoogleCalendarGatekeeperImpl
 
   async addObserver(id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
     let verifier = user as unknown as Fetcher<GoogleVerifierApi>;
-    if (!(await verifier.hasCalendarWriterAccess(this.ctx.props.calendarId))) {
+    let {calendarId, reportsSubresources} = this.ctx.props;
+    if (reportsSubresources) {
+      if (!(await verifier.hasCalendarReaderAccess(calendarId))) {
+        throw new Error(
+          "This collaborator cannot read the bound Google Calendar, so they cannot be allowed to " +
+          "observe it.");
+      }
+    } else if (!(await verifier.hasCalendarWriterAccess(calendarId))) {
       throw new Error(
         "This collaborator does not have writer access to the bound Google Calendar, so they " +
         "cannot be allowed to observe its event details.");
@@ -2183,31 +2214,38 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
 
   async getCalendar(): Promise<GoogleCalendarInfo> {
     let calendar = await this.#api.getCalendar(this.#calendarId);
+    // Only the roles known to hide private details show less, so an unknown role is reported as
+    // strictly as can be.
+    let shown: CalendarDetail =
+      hasCalendarReadRole(calendar) && !hasCalendarPrivateAccessRole(calendar) ? "events" : "private";
     await this.#authorizeObservation({
       title: "Read Google Calendar metadata",
       description: `Read metadata for Google Calendar ${calendar.summary} (${calendar.id}).`,
-      subresources: [calendarSubresourceId(this.#calendarId)],
+      subresources: [calendarSubresourceId(this.#calendarId, shown)],
     });
     return calendar;
   }
 
   async listEvents(opts: CalendarListEventsOptions): Promise<CalendarEvent[]> {
     validateCalendarTimeWindow(opts.timeMin, opts.timeMax, 366);
-    let events = await this.#api.listEvents(this.#calendarId, opts);
-    let simulated = applyPendingCalendarActions(events, this.#pendingActions.list(), opts);
-    // Even an empty window reveals something about the calendar, so every listing reports it.
-    let subresources = [calendarSubresourceId(this.#calendarId)];
+    let listed = await this.#api.listEvents(this.#calendarId, opts);
+    let events = applyPendingCalendarActions(listed, this.#pendingActions.list(), opts);
+    // Google hides details event by event, so no role on the calendar proves an observer still sees
+    // what a listing showed of an event: one a reader saw is hidden from them once made private.
+    // A listing showing no event, pending or not, shows what every reader sees.
+    let detail: CalendarDetail = listed.length === 0 && events.length === 0 ? "events" : "private";
 
     await this.#authorizeObservation({
       title: "List Google Calendar events",
       description:
-          `List ${simulated.length} event(s) on calendar ${this.#calendarId} from ` +
+          `List ${events.length} event(s) on calendar ${this.#calendarId} from ` +
           `${opts.timeMin.toISOString()} to ${opts.timeMax.toISOString()}.` +
           (opts.includeDescriptions ? " Event descriptions are included." : ""),
-      subresources,
+      // Even an empty window reveals something about the calendar, so every listing reports it.
+      subresources: [calendarSubresourceId(this.#calendarId, detail)],
     });
 
-    return simulated;
+    return events;
   }
 
   async checkAvailability(opts: {
@@ -2296,11 +2334,16 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   ): Promise<void> {
     if (!eventId.trim()) throw new Error("eventId is required.");
     if (Object.keys(patch).length === 0) throw new Error("patch must change at least one field.");
+    await this.#requireWriteRole();
     // Read for the verdict, which turns on who is on the event, and for the side of a start/end
-    // pair the patch leaves alone.
-    let [current] = await Promise.all([
-      this.#api.getEvent(this.#calendarId, eventId), this.#requireWriteRole(),
-    ]);
+    // pair the patch leaves alone. Both reach whoever sees the action or this call's error, so the
+    // read is authorized as one showing the event's details, as a listing showing it is.
+    let current = await this.#api.getEvent(this.#calendarId, eventId);
+    await this.#authorizeObservation({
+      title: "Check Google Calendar event",
+      description: `Check event ${eventId} on calendar ${this.#calendarId} before changing it.`,
+      subresources: [calendarSubresourceId(this.#calendarId, "private")],
+    });
     if (patch.start !== undefined || patch.end !== undefined) {
       validateEventTimes(patch.start ?? current.start, patch.end ?? current.end);
     }
@@ -2339,10 +2382,11 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     }
   }
 
-  // Read for the refusal only, before anything is queued: Google would refuse the write anyway,
-  // but only after someone approved it.
+  // Read for the refusal, before anything is queued: Google would refuse the write anyway, but
+  // only after someone approved it.
   async #requireWriteRole(): Promise<void> {
-    if (!hasCalendarWriteRole(await this.#api.getCalendar(this.#calendarId))) {
+    let calendar = await this.#api.getCalendar(this.#calendarId);
+    if (!hasCalendarWriteRole(calendar)) {
       throw new Error(
         "The connected Google account can only read this calendar, so it can't create or change " +
         "events on it.");

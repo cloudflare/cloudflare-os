@@ -25,6 +25,7 @@ export interface GoogleVerifierApi extends GatekeeperUserVerifier {
   hasSpreadsheetAccess(spreadsheetId: string): Promise<boolean>;
   hasPresentationAccess(presentationId: string): Promise<boolean>;
   hasCalendarWriterAccess(calendarId: string): Promise<boolean>;
+  hasCalendarReaderAccess(calendarId: string): Promise<boolean>;
   /** As `checkSubresourceAccess`, for one calendar. */
   hasCalendarFreeBusyAccess(calendarId: string): Promise<boolean>;
   /**

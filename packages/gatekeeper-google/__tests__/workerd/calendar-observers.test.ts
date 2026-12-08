@@ -28,6 +28,7 @@ const BOUND_FREE_BUSY = "calendar/freeBusy/team%40group.calendar.google.com";
 const ALICE_FREE_BUSY = "calendar/freeBusy/alice%40example.com";
 const HOLIDAYS_FREE_BUSY = "calendar/freeBusy/en.usa%23holiday%40group.v.calendar.google.com";
 const BOUND_CALENDAR = "calendar/calendar/team%40group.calendar.google.com";
+const BOUND_EVENTS = "calendar/events/team%40group.calendar.google.com";
 const ALICE_CALENDAR = "calendar/calendar/alice%40example.com";
 const STANDUP = `${BOUND_CALENDAR}/event/standup`;
 
@@ -67,7 +68,9 @@ async function connectAccount(name: string, token: string): Promise<string> {
   return id.toString();
 }
 
-function calendarHarness(availabilityMode: GoogleCalendarGatekeeperImplProps["availabilityMode"] = "allVisible") {
+function calendarHarness(
+    availabilityMode: GoogleCalendarGatekeeperImplProps["availabilityMode"] = "allVisible",
+    marker: Pick<GoogleCalendarGatekeeperImplProps, "reportsSubresources"> = {}) {
   const backend: CalendarBackend = {
     freeBusy: {owner: id => [BOUND, ALICE, HOLIDAYS].includes(id)},
     freeBusyStatus: {},
@@ -114,8 +117,15 @@ function calendarHarness(availabilityMode: GoogleCalendarGatekeeperImplProps["av
     const role = backend.roles[token] ?? backend.shared[token];
     if (listing && role) {
       const calendarId = decodeURIComponent(listing[1]);
-      return json({summary: "Team", accessRole: role, items: calendarId === BOUND ? backend.events : []});
+      const [min, max] = ["timeMin", "timeMax"].map(name => Date.parse(url.searchParams.get(name) ?? ""));
+      const items = calendarId === BOUND
+        ? backend.events.filter(event => Date.parse(event.end.dateTime) > min && Date.parse(event.start.dateTime) < max)
+        : [];
+      return json({summary: "Team", accessRole: role, items});
     }
+    const event = url.pathname.match(/^\/calendar\/v3\/calendars\/[^/]+\/events\/([^/]+)$/);
+    const found = event && role && backend.events.find(item => item.id === decodeURIComponent(event[1]));
+    if (found) return json(found);
     return json({error: {code: 404}}, 404);
   });
 
@@ -125,7 +135,7 @@ function calendarHarness(availabilityMode: GoogleCalendarGatekeeperImplProps["av
   const facetName = `calendar-${name}`;
   const queueId = `queue-${crypto.randomUUID()}`;
   const ready = connectAccount(name, "owner").then(async userObjectId => {
-    const props: GoogleCalendarGatekeeperImplProps = {userObjectId, calendarId: BOUND, availabilityMode};
+    const props: GoogleCalendarGatekeeperImplProps = {userObjectId, calendarId: BOUND, availabilityMode, ...marker};
     await hook.calendarStartSession(facetName, id, props, queueId);
     return props;
   });
@@ -212,16 +222,47 @@ describe("Google Calendar subresources", () => {
       .toEqual([[BOUND_CALENDAR], [BOUND_CALENDAR]]);
   });
 
-  it("reports the calendar for a listing with no events, and nothing for a failed lookup", async () => {
-    const calendar = calendarHarness();
-    calendar.backend.events = [];
-    using session = await calendar.session();
+  it.each(["reader", "writerWithoutPrivateAccess"])(
+    "reports a %s's metadata without private details, but any event shown with them", async role => {
+      const calendar = calendarHarness();
+      calendar.backend.roles.owner = role;
+      using session = await calendar.session();
 
-    await session.listEvents({timeMin, timeMax});
+      await session.getCalendar();
+      // What Google shows such a role of an event now, it hides once the event is made private.
+      await session.listEvents({timeMin, timeMax});
+
+      expect((await calendar.observations()).map(observation => observation.subresources))
+        .toEqual([[BOUND_EVENTS], [BOUND_CALENDAR]]);
+    });
+
+  it("reports a listing showing no event as every reader sees it, unless an action is pending in it", async () => {
+    const calendar = calendarHarness();
+    const at = (hour: number) => ({kind: "dateTime" as const, dateTime: new Date(Date.UTC(2026, 10, 4, hour))});
+    using session = await calendar.session();
+    await session.createEvent({title: "Planning", start: at(12), end: at(13)});
+
+    await session.listEvents({timeMin: timeMax, timeMax: new Date("2026-11-05T00:00:00Z")});
+    await session.listEvents({timeMin: new Date("2026-11-05T00:00:00Z"), timeMax: new Date("2026-11-06T00:00:00Z")});
     await session.checkAvailability({people: [BOB], timeMin, timeMax});
 
+    // A failed availability lookup reports nothing.
     expect((await calendar.observations()).map(observation => observation.subresources))
-      .toEqual([[BOUND_CALENDAR], []]);
+      .toEqual([[BOUND_CALENDAR], [BOUND_EVENTS], []]);
+  });
+
+  it("reports the event a change is judged by, before any validation reveals it", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.owner = "writerWithoutPrivateAccess";
+    using session = await calendar.session();
+
+    // The end it keeps from the event is what makes this start invalid.
+    const start = {kind: "dateTime" as const, dateTime: new Date("2026-11-03T10:00:00Z")};
+    await expect(Promise.resolve(session.updateEvent("standup", {start}))).rejects.toThrow(/end must be after start/);
+    await session.updateEvent("standup", {title: "Daily standup"});
+
+    expect((await calendar.observations()).map(observation => observation.subresources))
+      .toEqual([[BOUND_CALENDAR], [BOUND_CALENDAR]]);
   });
 
   it("reports the bound calendar's free/busy on a binding limited to it", async () => {
@@ -293,6 +334,21 @@ describe("Google Calendar verifyObserverAccess", () => {
 
     await expect(calendar.verify({writer: "writer", reader: "reader"}, [BOUND_CALENDAR]))
       .resolves.toEqual({allowedObserverIds: ["writer"]});
+  });
+
+  it("checks a listing without private details by a reader's role or better", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.limited = "writerWithoutPrivateAccess";
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.roles.busy = "freeBusyReader";
+    calendar.backend.shared.colleague = "reader";
+    const observers = {owner: "owner", limited: "limited", reader: "reader", busy: "busy", colleague: "colleague", absent: "absent"};
+
+    await expect(calendar.verify(observers, [BOUND_EVENTS]))
+      .resolves.toEqual({allowedObserverIds: ["owner", "limited", "reader", "colleague"]});
+    // Answered apart from the same calendar shown with private details.
+    await expect(calendar.verify({reader: "reader"}, [BOUND_CALENDAR]))
+      .resolves.toEqual({allowedObserverIds: []});
   });
 
   it("caches each answer of a mixed verification under its own subresource", async () => {
@@ -425,7 +481,7 @@ describe("Google Calendar verifyObserverAccess", () => {
 });
 
 describe("Google Calendar addObserver", () => {
-  it("requires private-event access to the bound calendar", async () => {
+  it("requires private-event access to the bound calendar of a binding made before reads reported it", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.limited = "writerWithoutPrivateAccess";
     calendar.backend.roles.writer = "writer";
@@ -436,6 +492,18 @@ describe("Google Calendar addObserver", () => {
     await calendar.addObserver("writer", "writer");
     // Not on their list, but theirs to open in full.
     await calendar.addObserver("colleague", "colleague");
+  });
+
+  it("requires only reading the bound calendar, which describe() named, once every read reports what it showed", async () => {
+    const calendar = calendarHarness("allVisible", {reportsSubresources: true});
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.roles.busy = "freeBusyReader";
+    calendar.backend.shared.colleague = "reader";
+
+    await calendar.addObserver("reader", "reader");
+    await calendar.addObserver("colleague", "colleague");
+    await expect(calendar.addObserver("busy", "busy")).rejects.toThrow(/cannot read the bound/);
+    await expect(calendar.addObserver("absent", "absent")).rejects.toThrow(/cannot read the bound/);
   });
 
   it("still checks the free/busy of calendars recorded before reads reported them", async () => {
