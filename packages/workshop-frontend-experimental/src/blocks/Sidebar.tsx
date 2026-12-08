@@ -4,8 +4,8 @@ import {
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
-import { Avatar, Button, DropdownMenu, Markdown, useNarrowScreen } from '@gadgets/ui'
-import { ConnectButton } from '@/components/ConnectButton'
+import { Avatar, Button, DropdownMenu, Markdown, Tooltip, useNarrowScreen } from '@gadgets/ui'
+import { ConnectButton, expiredConnectionsSummary } from '@/components/ConnectButton'
 import { LogoIcon } from '@/components/LogoIcon'
 import { MaskIcon } from '@/components/MaskIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
@@ -77,7 +77,7 @@ export type SidebarProps = {
   /** The pages of their own the user's tools bring, under Automations, in the order given. */
   apps?: SidebarApp[]
   /** The page listing what is connected and what could be, and whether it is the one showing. */
-  connectionsPage?: { current: boolean; onOpen: () => void }
+  connectionsPage?: { current: boolean; onOpen: () => void; expired?: string[] }
   /**
    * The settings' page, which the user's own menu has, and whether it is the one showing. Where
    * there is room for a sidebar beside the page, `SettingsSidebar` takes this one's place while
@@ -283,8 +283,13 @@ export const Sidebar = ({
       {onSignOut && <DropdownMenu.Item icon={Logout05Icon} onSelect={onSignOut}>Sign out</DropdownMenu.Item>}
     </DropdownMenu>
   )
+  const expiredConnections = connectionsPage?.expired ?? []
   const connect = (
-    <ConnectButton onConnect={connectionsPage?.onOpen} current={connectionsPage?.current}>
+    <ConnectButton
+      onConnect={connectionsPage?.onOpen}
+      current={connectionsPage?.current}
+      expired={expiredConnections}
+    >
       {connections && connections.length > 0
         ? connections.map(({ name, logoUrl }) => <ServiceLogo key={name} name={name} src={logoUrl} bare />)
         : undefined}
@@ -325,13 +330,26 @@ export const Sidebar = ({
           {libraryButton}
           {automationsButton}
           {appButtons}
-          <Button
-            icon={PuzzleIcon}
-            aria-label="Connections"
-            aria-current={connectionsPage?.current ? 'page' : undefined}
-            onClick={connectionsPage?.onOpen}
-            className="aria-[current=page]:bg-kumo-tint"
-          />
+          <span className="relative flex">
+            <Tooltip
+              content={expiredConnections.length > 0 ? expiredConnectionsSummary(expiredConnections) : 'Connections'}
+              side="right"
+            >
+              <Button
+                icon={PuzzleIcon}
+                aria-label={expiredConnections.length > 0 ? `Connections (${expiredConnections.length} ${expiredConnections.length === 1 ? 'connection needs' : 'connections need'} reconnection)` : 'Connections'}
+                aria-current={connectionsPage?.current ? 'page' : undefined}
+                onClick={connectionsPage?.onOpen}
+                className="aria-[current=page]:bg-kumo-tint"
+              />
+            </Tooltip>
+            {expiredConnections.length > 0 && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-kumo-danger ring-2 ring-kumo-canvas"
+              />
+            )}
+          </span>
           {account}
         </footer>
       </div>
@@ -394,7 +412,11 @@ export const Sidebar = ({
         </header>
         {nav}
         <footer className="mt-3 flex flex-col items-center gap-1">
-          <ConnectButton onConnect={connectionsPage?.onOpen} current={connectionsPage?.current} />
+          <ConnectButton
+            onConnect={connectionsPage?.onOpen}
+            current={connectionsPage?.current}
+            expired={expiredConnections}
+          />
           {account}
         </footer>
       </div>

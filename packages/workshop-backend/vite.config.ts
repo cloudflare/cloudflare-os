@@ -42,9 +42,10 @@ export default {
        * matters as much: a cache hit has to leave the tree on disk, because
        * `@gadgets/integration-tests` reads it rather than rebuilding it.
        *
-       * Its two codegen prerequisites stay uncached, which is what makes this safe: they always
-       * run, so `src/generated/bundled-blueprints.ts` and the browser-runtime artifacts are current
-       * when this task's fingerprint is taken. Fingerprinting those *generated* files rather than
+       * Its codegen prerequisites stay uncached, which is what makes this safe: they always run, so
+       * `src/generated/bundled-blueprints.ts`, the browser-runtime artifacts and the admin binding's
+       * declarations (`@gadgets/api-schema#generate`) are current when this task's fingerprint is
+       * taken. Fingerprinting those *generated* files rather than
        * `BUNDLED_BLUEPRINTS_DIR` sidesteps the "env fingerprints the value, not what it points at"
        * hazard one level down -- an external blueprint edit rewrites the generated module, which is
        * a tracked input here.
@@ -57,6 +58,7 @@ export default {
         command: withTestTimeout('capnweb-validate build --out .wrangler/validate'),
         dependsOn: [
           '@gadgets/typed-storage#build', 'build:bundled-blueprints', 'build:browser-runtime',
+          '@gadgets/api-schema#generate',
         ],
         cache: {
           env: TESTS_WITH_TIMEOUT_ENV,
@@ -88,6 +90,7 @@ export default {
         ]),
         dependsOn: [
           '@gadgets/typed-storage#build', 'build:bundled-blueprints', 'build:browser-runtime',
+          '@gadgets/api-schema#generate',
         ],
       },
     },

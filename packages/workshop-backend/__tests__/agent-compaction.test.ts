@@ -438,6 +438,7 @@ describe("compaction checkpoint state", () => {
           bindingName: "DOCS",
           description: {url: "https://example.com", title: "Resource", snippet: "Resource"},
         }],
+        focus: {gadgetId: 8, gadgetTitle: "Viewed", bindingName: "VIEWED"},
       },
       {
         ...message(1, agent, "Read it"),
@@ -453,6 +454,7 @@ describe("compaction checkpoint state", () => {
     expect(state.chatBindings).toEqual([
       ["APP", {type: "workpiece", id: 1}],
       ["DOCS", {type: "workpiece", id: 7}],
+      ["VIEWED", {type: "workpiece", id: 8}],
     ]);
     expect(state.nextChangeId).toBe(1);
     expect(state.proposedChange).toBeDefined();

@@ -36,7 +36,6 @@ import {
   BlueprintOutput,
   WorkpiecesSubscriber,
   NotificationMute,
-  MessageFocus,
   AiChatMetadata,
   SNAPSHOT_SHARING_ERROR_CODES,
   getSnapshotSharingErrorCode,
@@ -82,12 +81,15 @@ import { reportVisibleChat } from './features/notifications/visibleChat'
 import { WorkspaceNotificationsMenu } from './features/notifications/WorkspaceNotificationsMenu'
 import { logRpcFailure } from './rpcErrors'
 import TopBarNotice from './TopBarNotice'
+import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import { WorkspaceStorageBanner } from './features/workspace-storage/WorkspaceStorageBanner'
 import { WorkspaceStorageIndicator } from './features/workspace-storage/WorkspaceStorageIndicator'
 import { WorkshopButton, WorkshopIconButton, WorkshopInput } from './components/WorkshopControls'
 import { useActionEntries, useActions } from './useActions'
 import { ConnectionPreviewPane } from './features/connection-preview/ConnectionPreviewPane'
-import { previewKey, previewOffers, type ConnectionPreview } from './features/connection-preview/connectionPreview'
+import {
+  itemFocusOf, previewAt, previewKey, previewOffers, type ConnectionPreview,
+} from './features/connection-preview/connectionPreview'
 import { ClosedPreviewsMenu } from './features/connection-preview/ClosedPreviewsMenu'
 import { useAutoOpenConnectionPreview } from './features/connection-preview/useAutoOpenConnectionPreview'
 import { usePendingConnectionPreviews } from './features/connection-preview/usePendingConnectionPreviews'
@@ -100,6 +102,7 @@ import { reportIssue } from './errorReporting'
 import GadgetExportMenu from './GadgetExportMenu'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from './components/menuStyles'
 import { isImeComposing } from './keyboardEvent'
+import type { TitledFocus } from './features/gadget-focus/paneFocus'
 import { useFocusUrl, withWorkpiece } from './features/gadget-focus/useFocusUrl'
 import { usePaneFocus } from './features/gadget-focus/usePaneFocus'
 import { ChatTokenIndex } from './features/chat/agents/chatTokenIndex'
@@ -1081,13 +1084,34 @@ export default function GadgetEditor() {
   })
   const singlePane = useSyncExternalStore(subscribeToSinglePaneLayout, isSinglePaneLayout, () => false)
   const {
-    uiFocus: gadgetFocus, paneFocus, onFocusOpened, onWorkpieceSelected, onWorkspaceChange: forgetPaneFocus,
+    uiFocus: gadgetFocus, paneFocus: gadgetPaneFocus, latestOfferId: gadgetLatestOffer, onFocusOpened,
+    onWorkpieceSelected, onWorkspaceChange: forgetPaneFocus,
   } = usePaneFocus({
     uiFocus: focusUrl,
     gadget: selectedGadgetSummary,
     pane: !showFullEditor ? null : showingActivity ? 'activity' : 'workpiece',
     singlePane,
   })
+  // A connection's preview is drawn in a gadget's place, in the activity pane's, and is offered
+  // as one: by its connection, which is what the agent knows.
+  const previewFocus = usePreviewFocus(id)
+  const previewPane = usePaneFocus({
+    uiFocus: connectionPreview ? previewFocus.focusOf(connectionPreview) : undefined,
+    gadget: connectionPreview ? {
+      id: connectionPreview.gatekeeperId,
+      title: connectionPreview.connectionTitle ?? connectionPreview.title,
+    } : undefined,
+    pane: !showFullEditor ? null : showingActivity ? 'workpiece' : 'activity',
+    singlePane,
+    picks: true,
+    // The item, named as the preview is: by the item's name, or by its connection's once a sent
+    // message's chip reopens it.
+    item: connectionPreview ? itemFocusOf(connectionPreview) : undefined,
+  })
+  const forgetPreviewFocus = previewPane.onWorkspaceChange
+  const paneFocus = previewPane.paneFocus ?? gadgetPaneFocus
+  // A message sent turns down the offers either pane has made, whether one is shown or not.
+  const latestFocusOffer = Math.max(gadgetLatestOffer, previewPane.latestOfferId)
 
   const openActivity = useCallback((initialView: ActivityView) => {
     setWorkspaceTransitionEnabled(true)
@@ -1102,6 +1126,12 @@ export default function GadgetEditor() {
     openActivity(activityView)
     setConnectionPreview(preview)
   }, [openActivity, activityView])
+  // The user's own opening of a preview asks for its focus again, as picking a gadget does.
+  const offerPreviewFocus = previewPane.onWorkpieceSelected
+  const pickConnectionPreview = useCallback((preview: ConnectionPreview) => {
+    openConnectionPreview(preview)
+    offerPreviewFocus()
+  }, [openConnectionPreview, offerPreviewFocus])
 
   // One asking for each stay in a workspace, where a connection's number means one connection.
   const offersPreview = useMemo(
@@ -1120,7 +1150,6 @@ export default function GadgetEditor() {
   const shownPreview = showingActivity && connectionPreview ? previewKey(connectionPreview) : undefined
   const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview)
   const closedPreviews = pendingPreviews.filter(preview => previewKey(preview) !== shownPreview)
-  const previewFocus = usePreviewFocus(id)
 
   const closeWorkspacePane = useCallback(() => {
     if (!showingActivity) {
@@ -1282,8 +1311,9 @@ export default function GadgetEditor() {
     setUserNavigatedToList(false)
     setGadgetToDelete(null)
     forgetPaneFocus()
+    forgetPreviewFocus()
     setResetWorkspaceId(id)
-  }, [id, forgetPaneFocus])
+  }, [id, forgetPaneFocus, forgetPreviewFocus])
 
   // ?showChat (a notification's "Open task") asks to see the chat, not merely select it: full-screen
   // preview covers it, and on a phone so does the pane. Declared after the reset above, so arriving
@@ -1697,11 +1727,39 @@ export default function GadgetEditor() {
     })
   }, [id, navigate, isAgentActive, setWorkspaceVisibility, workpieces, handleTabSelect, onWorkpieceSelected])
 
+  // The workspace shown, for an answer that comes after it may have changed.
+  const workspaceRef = useRef(id)
+  workspaceRef.current = id
+  // How many focus chips have been opened, for an answer that comes after a later one was.
+  const focusOpens = useRef(0)
+
+  // The preview a sent message's focus chip was on, at its spot.
+  const openPreviewFocus = async (focus: TitledFocus) => {
+    // Not reached yet, which is not the preview gone.
+    if (!overseerStub) return
+    const opened = focusOpens.current
+    const preview = await previewAt(
+      focus, connectionPreview ? [connectionPreview, ...pendingPreviews] : pendingPreviews,
+      () => offersPreview(overseerStub, { gatekeeperId: focus.gadgetId }),
+    ).catch(() => undefined)
+    // The answer is of the workspace asked, and another numbers its connections from the same
+    // start; and the pane is the last chip's to send.
+    if (workspaceRef.current !== id || focusOpens.current !== opened) return
+    if (!preview) {
+      toasts.add({ title: 'That is no longer available', variant: 'info' })
+      return
+    }
+    openConnectionPreview(preview)
+    if (focus.spot) previewFocus.send(preview, focus.spot.anchor)
+    previewPane.onFocusOpened(focus)
+  }
+
   // A sent message's focus chip. The gadget may since have been deleted, or be a draft this chat
-  // can't show, and then there is nothing to open.
-  const handleOpenFocus = (focus: MessageFocus) => {
+  // can't show, and then there is nothing to open. Anything else it names is a connection.
+  const handleOpenFocus = (focus: TitledFocus) => {
+    focusOpens.current++
     if (!visibleGadgets.some(g => g.id === focus.gadgetId)) {
-      toasts.add({ title: 'That gadget is no longer available', variant: 'info' })
+      void openPreviewFocus(focus)
       return
     }
     if (isAgentActive) userPickedWorkpieceThisTurnRef.current = true
@@ -2037,7 +2095,7 @@ export default function GadgetEditor() {
             restricted={metadata?.containsRestrictedData === true}
           />
 
-          <ClosedPreviewsMenu previews={closedPreviews} onOpen={openConnectionPreview} />
+          <ClosedPreviewsMenu previews={closedPreviews} onOpen={pickConnectionPreview} />
 
           {showReconnecting && <ReconnectingChip />}
 
@@ -2110,6 +2168,7 @@ export default function GadgetEditor() {
               saveScope={gadgetSaveScope}
             />
           </span>
+          <ExpiredGatekeepersButton />
           <UserMenu />
         </div>
       </div>
@@ -2307,6 +2366,7 @@ export default function GadgetEditor() {
                   workspaceId={id}
                   overseer={overseer.stub}
                   restricted={metadata?.containsRestrictedData === true}
+                  ownsWorkspace={metadata !== null && !metadata.owner}
                   selectedChatId={shownChatId}
                   codeChatId={paneChatId}
                   returnChatId={agentChatId !== null ? workingChatId : null}
@@ -2335,12 +2395,13 @@ export default function GadgetEditor() {
                   onAgentActiveChange={handleAgentActiveChange}
                   autoApproval={autoApproval}
                   onViewActivity={openActivity}
-                  connectionPreviews={{ offered: pendingPreviews, onOpen: openConnectionPreview }}
+                  connectionPreviews={{ offered: pendingPreviews, onOpen: pickConnectionPreview }}
                   onAnyChatProposedChangesChange={setAnyChatProposedWorkpieces}
                   onSelectedChatProposedChangesChange={setSelectedChatProposedWorkpieces}
                   onOpenGadget={handleSelectWorkpiece}
                   outputOfWorkpiece={outputOfWorkpiece}
                   paneFocus={paneFocus}
+                  latestFocusOffer={latestFocusOffer}
                   onOpenFocus={handleOpenFocus}
                 />
               </div>
@@ -2504,13 +2565,13 @@ export default function GadgetEditor() {
                 <div className="flex min-w-0 flex-1 items-center overflow-hidden">{previewLabel}</div>
               </div>
             )}
-            {panePreview && overseer && (
+            {panePreview && overseer && previewPane.uiFocus && (
               <div className="min-h-0 flex-1">
                 <ConnectionPreviewPane
                   key={`${previewKey(panePreview)} ${previewsCreated}`}
                   overseer={overseer.stub}
                   preview={panePreview}
-                  focus={previewFocus(panePreview)}
+                  focus={previewPane.uiFocus}
                   onCreated={created => {
                     setConnectionPreview(created)
                     setPreviewsCreated(count => count + 1)
@@ -2603,6 +2664,7 @@ export default function GadgetEditor() {
                   onConnectionsChange={() => setUiReloadTrigger(t => t + 1)}
                   isVisible={activeTab === 'connections'}
                   onHasGatekeepersChange={setHasBindings}
+                  ownsWorkspace={metadata !== null && !metadata.owner}
                 />
               ) : (
                 <NoGadgetPlaceholder height="100%" />

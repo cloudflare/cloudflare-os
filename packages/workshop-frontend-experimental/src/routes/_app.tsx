@@ -56,6 +56,7 @@ import { chatTitle } from '@/workspaces/chatList'
 import { chatsPaused, joinedWorkspaces, workspaceTitle } from '@/workspaces/workspaceList'
 import { ObserverAccessProvider, usePageAccessQuestion } from '@/connections/ObserverAccessProvider'
 import { sidebarConnections } from '@/connections/sidebarConnections'
+import { useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
@@ -141,8 +142,9 @@ const AppFrame = () => {
   // Whether the deployment's own settings are listed after the user's.
   const admin = useIsAdmin()
   // The logos on the sidebar's connect button, once the services are read.
-  const { state: connectionsState } = useConnections()
+  const { state: connectionsState, accountsSnapshot } = useConnections()
   const connectionLogos = connectionsState.status === 'ready' ? sidebarConnections(connectionsState.connections) : undefined
+  const { expired: expiredAccounts, notice: expiredNotice, dismissNotice: dismissExpiredNotice } = useExpiredAccounts(accountsSnapshot)
   const gatekeeperApps = useGatekeeperApps()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
@@ -552,6 +554,7 @@ const AppFrame = () => {
       }))}
       connectionsPage={{
         current: connectionsPage !== undefined,
+        expired: expiredAccounts.map((a) => a.vendor.displayName || a.vendorId),
         onOpen: () => {
           leaveSidebar()
           void navigate({ to: '/connections' })
@@ -575,20 +578,47 @@ const AppFrame = () => {
     chatPage?.params.workspaceId === inWorkspace && chatPage.params.chatId === inChat)
   const island: ConnectionIslandState | undefined = connectionState.status !== 'hidden'
     ? connectionState
-    : taskNotice && {
-        status: 'notified',
-        kind: taskNotice.kind === 'taskCompleted' ? 'finished' : 'approval',
-        title: taskNotice.chatTitle,
-        onOpen: () => {
-          dismissNotice(taskNotice.id)
-          leaveSidebar()
-          void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: taskNotice.workspaceId, chatId: taskNotice.chatId }, state: { chatTitle: taskNotice.chatTitle } })
-        },
-      }
+    : taskNotice
+      ? {
+          status: 'notified',
+          kind: taskNotice.kind === 'taskCompleted' ? 'finished' : 'approval',
+          title: taskNotice.chatTitle,
+          onOpen: () => {
+            dismissNotice(taskNotice.id)
+            leaveSidebar()
+            void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: taskNotice.workspaceId, chatId: taskNotice.chatId }, state: { chatTitle: taskNotice.chatTitle } })
+          },
+        }
+      : expiredNotice?.kind === 'expired'
+        ? {
+            status: 'expired',
+            name: (() => {
+              const vendor = expiredNotice.account.vendor.displayName || expiredNotice.account.vendorId
+              const account = expiredNotice.account.description.displayName ?? expiredNotice.account.description.uniqueName
+              return account ? `${vendor} (${account})` : vendor
+            })(),
+            onReconnect: () => {
+              const id = expiredNotice.account.id
+              dismissExpiredNotice()
+              leaveSidebar()
+              void navigate({ to: '/connections', search: { open: `account:${id}` } })
+            },
+          }
+        : expiredNotice?.kind === 'reconnected'
+          ? { status: 'reconnected', name: expiredNotice.account.vendor.displayName || expiredNotice.account.vendorId }
+          : undefined
   const status = (
     <ConnectionIsland
       state={island}
-      onDismiss={connectionState.status !== 'hidden' || !taskNotice ? connection.dismiss : () => dismissNotice(taskNotice.id)}
+      onDismiss={
+        connectionState.status !== 'hidden'
+          ? connection.dismiss
+          : taskNotice
+            ? () => dismissNotice(taskNotice.id)
+            : expiredNotice
+              ? dismissExpiredNotice
+              : connection.dismiss
+      }
     />
   )
   // A browser notification clicked opens its chat in the tab last used.

@@ -85,9 +85,11 @@ const applyStateAction = <T,>(value: T, action: SetStateAction<T>): T =>
 export const ChatComposer = ({
   createCapsuleGatekeeper,
   getOverseer,
+  ownsWorkspace,
   onSend,
   focusOffer,
   onFocusOfferUsed,
+  latestFocusOffer,
   isAgentActive,
   models,
   selectedModel,
@@ -122,6 +124,8 @@ export const ChatComposer = ({
    * to support lazy provisional-gadget creation on the Home page.
    */
   getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>;
+  /** Whether the user owns the workspace, for the attach modal (see GatekeeperModal's). */
+  ownsWorkspace?: boolean;
   onSend: (
     message: string | SlashCommandRequest,
     modelId: string | null,
@@ -137,6 +141,11 @@ export const ChatComposer = ({
    * with one message at most, so stop offering it: a follow-up on the same topic doesn't need it.
    */
   onFocusOfferUsed?: (offerId: number) => void;
+  /**
+   * The last focus offer made, offered here or not: a message sent turns down each made up to it,
+   * which a pane shown again would offer anew. `focusOffer`'s when not given.
+   */
+  latestFocusOffer?: number;
   isAgentActive: boolean;
   models: AiChatAuthorInfo[];
   selectedModel: SelectedModel;
@@ -594,9 +603,11 @@ export const ChatComposer = ({
         focus: offeredFocus && typeof message === "string" ? messageFocusOf(offeredFocus.focus) : undefined,
       });
       clearSentAttachments(attachmentsSnapshot);
-      // The offer was this message's, sent or dismissed; one that arrived meanwhile still stands.
-      // A slash command never carries the focus (its chip is hidden), so it leaves the offer be.
-      if (focusOffer && typeof message === "string") onFocusOfferUsed?.(focusOffer.offerId);
+      // The offers made by the time it was sent were this message's, sent or dismissed; one that
+      // arrived meanwhile still stands. A slash command never carries the focus (its chip is
+      // hidden), so it leaves the offers be.
+      const spent = latestFocusOffer ?? focusOffer?.offerId;
+      if (spent !== undefined && typeof message === "string") onFocusOfferUsed?.(spent);
       if (!completeDraftSend(draftSend)) return;
       replaceComposerDocument({ text: "", capsules: [], formats: [], command: null });
     } finally {
@@ -1186,6 +1197,7 @@ export const ChatComposer = ({
         initialResourceTypeId={attachModalPrefill?.resolution.resourceTypeId}
         initialResourceUrlPattern={attachModalPrefill?.resolution.resourceUrlPattern}
         initialAccountId={attachModalPrefill?.resolution.accountId}
+        ownsWorkspace={ownsWorkspace}
       />
     </div>
   );

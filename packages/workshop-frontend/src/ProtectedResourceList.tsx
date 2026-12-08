@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
-import type { ObserverBindingNeed, ObserverBindingPathStep } from '@gadgets/workshop-shared/api'
+import { ShieldCheck } from '@phosphor-icons/react'
+import { ADMIN_CONNECTION_ID, type ObserverBindingNeed, type ObserverBindingPathStep } from '@gadgets/workshop-shared/api'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
 import type { VendorBranding } from './useVendorBranding'
 
@@ -99,22 +100,33 @@ export const ProtectedResourceList = ({
         }
 
         const { vendorId, resourceTitle, resourceUrl } = branch.requirement
+        // The admin connection asks no account: it admits only deployment admins.
+        const admin = vendorId === ADMIN_CONNECTION_ID
+        const detail = admin ? 'Only deployment admins can open what you share' : resourceUrl
         return (
           <li key={key} className="flex min-w-0 items-center gap-3 rounded-xl px-2 py-2">
-            <GatekeeperIcon
-              vendorId={vendorId}
-              fallbackText={resourceTitle}
-              {...vendorBranding.get(vendorId)}
-              size={20}
-              className="h-10 w-10 rounded-xl"
-            />
+            {admin
+              ? (
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kumo-tint text-kumo-default">
+                    <ShieldCheck size={20} weight="duotone" />
+                  </div>
+                )
+              : (
+                  <GatekeeperIcon
+                    vendorId={vendorId}
+                    fallbackText={resourceTitle}
+                    {...vendorBranding.get(vendorId)}
+                    size={20}
+                    className="h-10 w-10 rounded-xl"
+                  />
+                )}
             <div className="min-w-0 flex-1">
               <p className="truncate text-[14px] leading-5 font-medium tracking-[-0.25px] text-kumo-default">
                 {resourceTitle}
               </p>
-              {resourceUrl && (
+              {detail && (
                 <p className="truncate text-[12px] leading-4 tracking-[-0.15px] text-kumo-subtle">
-                  {resourceUrl}
+                  {detail}
                 </p>
               )}
             </div>

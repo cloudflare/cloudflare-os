@@ -14,6 +14,7 @@ import { WorkshopButton } from './components/WorkshopControls'
 import UserMenu from './components/UserMenu'
 import { GadgetPresence } from './components/GadgetPresence'
 import TopBarNotice from './TopBarNotice'
+import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import GadgetExportMenu from './GadgetExportMenu'
 import { GadgetSnapshotStatus } from './GadgetSnapshotStatus'
 import { GadgetSnapshotCard } from './GadgetSnapshotCard'
@@ -126,6 +127,7 @@ export default function GadgetUseView({
               currentUserId={currentUserId}
             />
           </span>
+          <ExpiredGatekeepersButton />
           <UserMenu />
         </div>
       </div>

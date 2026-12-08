@@ -20,6 +20,7 @@ import { EmptyState } from './components/EmptyState'
 import {
   BindingCardData,
   BlueprintBindingCard,
+  inBlueprints,
   loadBindingCardData,
 } from './components/BlueprintBindingCard'
 import { reportIssue } from './errorReporting'
@@ -37,13 +38,15 @@ interface ConnectionsProps {
   onConnectionsChange?: () => void
   isVisible?: boolean
   onHasGatekeepersChange?: (hasGatekeepers: boolean) => void
+  // Whether the user owns the workspace (see GatekeeperModal's ownsWorkspace).
+  ownsWorkspace?: boolean
 }
 
 /**
  * Auto-approval rules live in Activity because they apply across the workspace, while this view is
  * scoped to one gadget.
  */
-export default function Connections({ overseer, gadget, chatId, authenticatedApi, onConnectionsChange, isVisible, onHasGatekeepersChange }: ConnectionsProps) {
+export default function Connections({ overseer, gadget, chatId, authenticatedApi, onConnectionsChange, isVisible, onHasGatekeepersChange, ownsWorkspace }: ConnectionsProps) {
   const [bindings, setBindings] = useState<GadgetBindingInfo[]>([])
   // Identity of the gadget this tab is showing, needed to offer it to agent spawners.
   const [gadgetInfo, setGadgetInfo] = useState<{ id: WorkpieceId; title: string } | null>(null)
@@ -623,6 +626,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         getOverseer={() => overseer}
         spawnerEnvCandidates={spawnerEnvCandidates}
         editMode={editConnectionMode ?? undefined}
+        ownsWorkspace={ownsWorkspace}
         onCreated={async (gk, gatekeeperId) => {
           gk[Symbol.dispose]()
           try {
@@ -743,6 +747,10 @@ function BlueprintAnnotationModal({
               <div className="text-[13px] text-kumo-subtle">{loadError}</div>
             ) : !data ? (
               <div className="py-2 text-center text-[13px] text-kumo-subtle">Loading...</div>
+            ) : !inBlueprints(data.creationSpec) ? (
+              <div className="text-[13px] text-kumo-subtle">
+                Blueprints leave this connection out, so it has no blueprint settings.
+              </div>
             ) : (
               <>
                 <BlueprintBindingCard
@@ -772,7 +780,7 @@ function BlueprintAnnotationModal({
               <WorkshopButton
                 tone="primary"
                 onClick={handleSave}
-                disabled={saving || !data}
+                disabled={saving || !data || !inBlueprints(data.creationSpec)}
               >
                 {saving ? 'Saving...' : 'Save'}
               </WorkshopButton>

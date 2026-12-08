@@ -8,12 +8,14 @@ import {
   Database,
   MagnifyingGlass,
   Robot,
+  ShieldCheck,
   Sparkle,
   Warning,
   X,
 } from '@phosphor-icons/react'
 import { RpcPromise, RpcStub } from 'capnweb'
 import {
+  ADMIN_CONNECTION_ID,
   AGENT_SPAWNER_CONNECTION_ID,
   AgentSpawnerConfig,
   AiChatAuthorInfo,
@@ -25,6 +27,7 @@ import {
 import { SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
 import { ResourceConfiguratorFrame } from '@gadgets/workshop-shared/gatekeeper'
 import { useAuthenticatedApi } from './AuthContext'
+import { useRefreshServerConfig, useServerConfig } from './ServerConfigContext'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import ResourceConfiguratorHost from './ResourceConfiguratorHost'
 import { disposeConfiguratorFrame } from './disposeConfiguratorFrame'
@@ -121,11 +124,17 @@ export interface GatekeeperModalProps {
    * it is not a valid account of `initialVendorId` that supports that connection.
    */
   initialAccountId?: number
+  /**
+   * Whether the user owns the workspace the connection is for. Only an owner who is a deployment
+   * admin is offered the admin connection, which reads the Admin API as them.
+   */
+  ownsWorkspace?: boolean
 }
 
 type ConnectionTypeId =
   | 'ai-model'
   | typeof AGENT_SPAWNER_CONNECTION_ID
+  | typeof ADMIN_CONNECTION_ID
   | `resource:${string}:${string}`
 
 type ConnectionType = {
@@ -172,7 +181,20 @@ type ConfiguratorFrameState = {
   resourceUrlPattern: string
 }
 
-function platformConnectionTypes(siteName: string): ConnectionType[] {
+// What the admin connection is, as the picker offers it.
+const ADMIN_CONNECTION: ConnectionType = {
+  id: ADMIN_CONNECTION_ID,
+  groupKey: 'platform:deployment-admin',
+  groupLabel: 'Deployment admin',
+  title: 'Deployment admin',
+  vendor: 'Admin API',
+  description: "Let agents, and the code of any gadget it is bound to, read this deployment's " +
+    'settings, users, workspaces and admin audit log, as you. While the workspace holds it, only ' +
+    'deployment admins can open the workspace.',
+  icon: ShieldCheck,
+}
+
+function platformConnectionTypes(siteName: string, offersAdmin: boolean): ConnectionType[] {
   return [
   {
     id: 'ai-model',
@@ -196,6 +218,7 @@ function platformConnectionTypes(siteName: string): ConnectionType[] {
     accent: '#f2f0ff',
     iconColor: '#7c3aed',
   },
+  ...(offersAdmin ? [ADMIN_CONNECTION] : []),
   ]
 }
 
@@ -261,6 +284,7 @@ function accountSupportsConnection(account: AccountOption, connection: Connectio
 export default function GatekeeperModal({
   open, onClose, getOverseer, onCreated, editMode, spawnerEnvCandidates,
   initialVendorId, initialResourceUrl, initialResourceTypeId, initialResourceUrlPattern, initialAccountId,
+  ownsWorkspace = false,
 }: GatekeeperModalProps) {
   const effectiveInitialVendorId = editMode
     ? (editMode.kind === 'gatekeeper'
@@ -271,7 +295,7 @@ export default function GatekeeperModal({
   const effectiveInitialResourceTypeId = editMode?.kind === 'gatekeeper' ? editMode.resourceTypeId : initialResourceTypeId
   const effectiveInitialResourceUrlPattern = editMode?.kind === 'gatekeeper' ? editMode.resourceUrlPattern : initialResourceUrlPattern
   const effectiveInitialAccountId = editMode?.kind === 'gatekeeper' ? editMode.accountId : initialAccountId
-  const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
+  const { authenticatedApi, currentUser, isCurrentUserConfirmed, isAdmin } = useAuthenticatedApi()
   const userId = isCurrentUserConfirmed ? currentUser?.id : undefined
   const toasts = useKumoToastManager()
 
@@ -343,10 +367,20 @@ export default function GatekeeperModal({
   }, [])
 
   const siteName = useSiteName()
+  // Offered only while the deployment has it turned on (ServerConfig.adminConnectionEnabled),
+  // which is read again as the picker opens for a user it could be offered to, since an admin may
+  // have changed it since the page loaded. A config not yet read, or from a backend without it,
+  // offers none.
+  const adminConnectionEnabled = useServerConfig()?.adminConnectionEnabled === true
+  const refreshServerConfig = useRefreshServerConfig()
+  useEffect(() => {
+    if (open && isAdmin && ownsWorkspace) refreshServerConfig()
+  }, [open, isAdmin, ownsWorkspace, refreshServerConfig])
+  const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled
   const allConnections = useMemo(() => [
-    ...platformConnectionTypes(siteName),
+    ...platformConnectionTypes(siteName, offersAdmin),
     ...vendors.flatMap(connectionsForVendor),
-  ], [siteName, vendors])
+  ], [siteName, offersAdmin, vendors])
 
   const selectedConnection = useMemo(
     () => allConnections.find(connection => connection.id === selectedConnectionId) ?? null,
@@ -857,6 +891,19 @@ export default function GatekeeperModal({
     }
   }
 
+  const handleCreateAdmin = async () => {
+    setCreating(true)
+    try {
+      const overseer = await getOverseer()
+      await handOff(overseer.newAdminGatekeeper())
+    } catch (err) {
+      console.error('Failed to create the admin connection:', err)
+      toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to add the admin connection', variant: 'error' })
+    } finally {
+      setCreating(false)
+    }
+  }
+
   const handleCreateResourceConnection = async () => {
     if (creating) return
     if (!selectedConnection || selectedAccountId === null) return
@@ -904,6 +951,7 @@ export default function GatekeeperModal({
     if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
       return Boolean(spawnerDisplayName.trim()) && !spawnerEnvError
     }
+    if (selectedConnection.id === ADMIN_CONNECTION_ID) return true
     if (selectedConnection.resourceUrlPattern) {
       const resourceUrlPattern = configuratorResourceUrlPattern
       return Boolean(
@@ -925,6 +973,8 @@ export default function GatekeeperModal({
       handleCreateAiModel()
     } else if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
       handleCreateAgentSpawner()
+    } else if (selectedConnection.id === ADMIN_CONNECTION_ID) {
+      handleCreateAdmin()
     } else if (selectedConnection.resourceUrlPattern) {
       handleCreateResourceConnection()
     }

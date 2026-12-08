@@ -16,12 +16,14 @@ export type ConnectionIslandState =
       /** The device has no network. */
       offline: boolean
     }
-  | { status: 'reconnected' }
+  | { status: 'reconnected'; name?: string }
   /**
    * One of the viewer's tasks finished, or waits for their approval, in the chat of this title,
    * which `onOpen` goes to. Only while the connection has nothing to say.
    */
   | { status: 'notified'; kind: 'finished' | 'approval'; title: string; onOpen: () => void }
+  /** A connected service's credentials expired during the current session. */
+  | { status: 'expired'; name: string; onReconnect: () => void }
 
 export type ConnectionIslandProps = {
   /** What there is to say; left out, it goes. */
@@ -140,11 +142,14 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
   }, [width, reduced])
 
   const label = state.status === 'notified' ? `${state.title}\n${state.kind}`
-    : state.status === 'reconnected' ? 'Reconnected'
-      : state.offline ? 'You’re offline'
-        : state.long ? 'Can’t reach the server'
-          : 'Reconnecting…'
+    : state.status === 'expired' ? `${state.name}\nexpired`
+      : state.status === 'reconnected' ? (state.name ? `${state.name} reconnected` : 'Reconnected')
+        : state.offline ? 'You’re offline'
+          : state.long ? 'Can’t reach the server'
+            : 'Reconnecting…'
   const notified = state.status === 'notified' ? state : undefined
+  const expired = state.status === 'expired' ? state : undefined
+  const hasAction = notified !== undefined || expired !== undefined
 
   const geometry = {
     '--island-from-x': `${target / 2}px`,
@@ -201,7 +206,7 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
           surface springs to another wording's width, the mascot moves only with its edge, and the
           wording is uncovered or covered by it.
         */}
-        <div ref={content} className={cn('connection-island-items absolute top-0 left-0 flex h-11 w-max items-center gap-2 ps-2.5 text-base font-medium', notified ? 'pe-2' : 'pe-5')}>
+        <div ref={content} className={cn('connection-island-items absolute top-0 left-0 flex h-11 w-max max-w-[calc(100vw-1rem)] items-center gap-2 ps-2.5 text-base font-medium', hasAction ? 'pe-2' : 'pe-5')}>
           {/* Its drawing has room around it: at 32px wide the cloud itself is some 25px tall. */}
           <Mascot emotion={emotion} color="island" onShake={knock} className="w-8 shrink-0" />
           {/* Each wording blurs in over the last, in the same place, which leaves out of the way. */}
@@ -212,31 +217,38 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
               animate={{ opacity: 1, filter: 'blur(0px)' }}
               exit={{ opacity: 0, filter: 'blur(3px)' }}
               transition={reduced ? INSTANT : { duration: 0.2 }}
-              className="whitespace-nowrap"
+              className="min-w-0 whitespace-nowrap"
             >
               {notified
                 ? (
-                    <span className="flex items-center">
+                    <span className="flex min-w-0 items-center">
                       {/* A long title gives way, so that what happened is always said. */}
-                      <span className="max-w-48 truncate">{notified.title || 'A chat'}</span>
-                      &nbsp;{notified.kind === 'finished' ? 'is done' : 'needs your approval'}
+                      <span className="min-w-0 max-w-48 truncate">{notified.title || 'A chat'}</span>
+                      <span className="shrink-0">&nbsp;{notified.kind === 'finished' ? 'is done' : 'needs your approval'}</span>
                     </span>
                   )
-                : (
-                    // Swept while it is trying, as the mascot thinks; still once it cannot.
-                    <ShimmerText active={state.status === 'reconnecting' && !state.long && !state.offline}>{label}</ShimmerText>
-                  )}
+                : expired
+                  ? (
+                      <span className="flex min-w-0 items-center">
+                        <span className="min-w-0 max-w-48 truncate">{expired.name}</span>
+                        <span className="shrink-0">&nbsp;disconnected</span>
+                      </span>
+                    )
+                  : (
+                      // Swept while it is trying, as the mascot thinks; still once it cannot.
+                      <ShimmerText active={state.status === 'reconnecting' && !state.long && !state.offline}>{label}</ShimmerText>
+                    )}
             </motion.span>
           </AnimatePresence>
-          {notified && (
+          {hasAction && (
             <button
               type="button"
-              onClick={notified.onOpen}
+              onClick={notified ? notified.onOpen : expired!.onReconnect}
               // A press on it is not the start of a swipe.
               onPointerDownCapture={(event) => event.stopPropagation()}
               className="h-7 shrink-0 cursor-pointer rounded-full bg-(--text-color-kumo-inverse) px-3 text-sm font-medium text-(--color-island) outline-none hover:opacity-85 focus-visible:ring-2 focus-visible:ring-kumo-focus"
             >
-              Open
+              {notified ? 'Open' : 'Reconnect'}
             </button>
           )}
         </div>
@@ -262,6 +274,7 @@ const useEmotion = (state: ConnectionIslandState): MascotEmotion => {
     return () => clearTimeout(timer)
   }, [alarms])
   if (state.status === 'notified') return state.kind === 'finished' ? 'happy' : 'idle'
+  if (state.status === 'expired') return 'sad'
   if (state.status === 'reconnected') return 'happy'
   if (alarms !== settled) return 'error'
   return state.offline || state.long ? 'sad' : 'thinking'
