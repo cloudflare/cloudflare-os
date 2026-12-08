@@ -51,8 +51,8 @@ describe("resource declarations", () => {
 
   it("advertises one batched Calendar connection for scheduling", () => {
     expect(GOOGLE_CALENDAR_RESOURCE.description).toBe(
-      "Read one selected calendar, and manage it where your account can edit it. For scheduling " +
-      "across people, request one connection using " +
+      "Read one selected calendar, a colleague's included, and manage it where your account can " +
+      "edit it. For scheduling across people, request one connection using " +
       "https://calendar.google.com/calendar/primary/?availability=allVisible, then call " +
       "checkAvailability once with up to 50 attendee email addresses. Do not request each " +
       "attendee's calendar.",

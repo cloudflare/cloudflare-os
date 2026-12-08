@@ -42,8 +42,10 @@ type CalendarBackend = {
   freeBusy: Record<string, (calendarId: string) => boolean | string>;
   /** HTTP status a token's free/busy queries fail with. */
   freeBusyStatus: Record<string, number>;
-  /** Each token's role on every calendar; absent when none is on the account's list. */
+  /** Each token's role on every calendar on its list; absent when none is on it. */
   roles: Record<string, string>;
+  /** Each token's role on every calendar shared with it but not on its list. */
+  shared: Record<string, string>;
   /** HTTP status a token's calendar lookups fail with. */
   roleStatus: Record<string, number>;
   /** The events Google lists on the bound calendar. */
@@ -70,6 +72,7 @@ function calendarHarness(availabilityMode: GoogleCalendarGatekeeperImplProps["av
     freeBusy: {owner: id => [BOUND, ALICE, HOLIDAYS].includes(id)},
     freeBusyStatus: {},
     roles: {owner: "owner"},
+    shared: {},
     roleStatus: {},
     events: [
       {id: "standup", summary: "Standup", start: {dateTime: "2026-11-03T09:00:00Z"}, end: {dateTime: "2026-11-03T09:15:00Z"}},
@@ -107,8 +110,11 @@ function calendarHarness(availabilityMode: GoogleCalendarGatekeeperImplProps["av
         ? json({id: calendarId, summary: "Team", accessRole: role})
         : json({error: {code: 404}}, 404);
     }
-    if (url.pathname === `/calendar/v3/calendars/${encodeURIComponent(BOUND)}/events`) {
-      return json({items: backend.events});
+    const listing = url.pathname.match(/^\/calendar\/v3\/calendars\/([^/]+)\/events$/);
+    const role = backend.roles[token] ?? backend.shared[token];
+    if (listing && role) {
+      const calendarId = decodeURIComponent(listing[1]);
+      return json({summary: "Team", accessRole: role, items: calendarId === BOUND ? backend.events : []});
     }
     return json({error: {code: 404}}, 404);
   });
@@ -280,6 +286,15 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.queries).toEqual([]);
   });
 
+  it("checks the observer's role on a calendar shared with them that isn't on their list", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.shared.writer = "writer";
+    calendar.backend.shared.reader = "reader";
+
+    await expect(calendar.verify({writer: "writer", reader: "reader"}, [BOUND_CALENDAR]))
+      .resolves.toEqual({allowedObserverIds: ["writer"]});
+  });
+
   it("caches each answer of a mixed verification under its own subresource", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.alice = "reader";
@@ -414,10 +429,13 @@ describe("Google Calendar addObserver", () => {
     const calendar = calendarHarness();
     calendar.backend.roles.limited = "writerWithoutPrivateAccess";
     calendar.backend.roles.writer = "writer";
+    calendar.backend.shared.colleague = "owner";
 
     await expect(calendar.addObserver("limited", "limited")).rejects.toThrow(/writer access/);
     await expect(calendar.addObserver("absent", "absent")).rejects.toThrow(/writer access/);
     await calendar.addObserver("writer", "writer");
+    // Not on their list, but theirs to open in full.
+    await calendar.addObserver("colleague", "colleague");
   });
 
   it("still checks the free/busy of calendars recorded before reads reported them", async () => {

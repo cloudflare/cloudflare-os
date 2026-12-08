@@ -554,6 +554,44 @@ describe("Google resource configurators", () => {
     expect(requestUrl?.searchParams.get("minAccessRole")).toBe("reader");
   });
 
+  it("opens a calendar typed in by its ID, even one not on the account's list", async () => {
+    let getToken = vi.fn(async () => token("access-token"));
+    let roles: Record<string, string> = { "reader@example.com": "reader", "busy@example.com": "freeBusyReader" };
+    let requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      let url = new URL(input instanceof Request ? input.url : input);
+      requests.push(url.pathname);
+      if (url.pathname === "/calendar/v3/users/me/calendarList") {
+        return Response.json({ items: [{ id: "team@example.com", summary: "Team", accessRole: "owner" }] });
+      }
+      let listed = url.pathname.match(/^\/calendar\/v3\/calendars\/([^/]+)\/events$/);
+      let calendarId = listed && decodeURIComponent(listed[1]);
+      if (calendarId?.endsWith("@example.co")) return new Response("rate limit", { status: 403 });
+      let role = calendarId && roles[calendarId];
+      return role
+        ? Response.json({ summary: "Colleague", accessRole: role })
+        : new Response("Not Found", { status: 404 });
+    }));
+    let ui = new CalendarConfiguratorUI(getToken);
+    let team = { value: "team@example.com", title: "Team", subtitle: "team@example.com", meta: "owner" };
+
+    await expect(ui.listCalendars(" reader@example.com ")).resolves.toEqual([{
+      value: "reader@example.com", title: "Colleague", subtitle: "reader@example.com", meta: "reader",
+    }]);
+    await expect(ui.canReadCalendar("reader@example.com")).resolves.toBe(true);
+    // Free/busy alone, or no access at all, offers nothing to connect.
+    await expect(ui.listCalendars("busy@example.com")).resolves.toEqual([]);
+    await expect(ui.listCalendars("nobody@example.com")).resolves.toEqual([]);
+    // A failed lookup keeps what the list matched, and fails the search only when that is nothing.
+    await expect(ui.listCalendars("team@example.co")).resolves.toEqual([team]);
+    await expect(ui.listCalendars("someone@example.co")).rejects.toThrow();
+    // A search naming no complete calendar ID asks Google nothing more.
+    requests.length = 0;
+    await expect(ui.listCalendars("team@")).resolves.toEqual([team]);
+    await expect(ui.listCalendars("planning")).resolves.toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
   // A limited writer can edit the calendar but sees private events only as busy blocks, as a reader
   // does: both may be chosen as a binding target, but neither admitted as an observer of one.
   it.each([

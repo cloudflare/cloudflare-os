@@ -137,8 +137,8 @@ export const GOOGLE_CALENDAR_RESOURCE: SupportedResource = {
   urlPattern: "https://calendar.google.com/calendar/:calendarId/*",
   title: "Google Calendar",
   description:
-      "Read one selected calendar, and manage it where your account can edit it. For scheduling " +
-      "across people, request one connection using " +
+      "Read one selected calendar, a colleague's included, and manage it where your account can " +
+      "edit it. For scheduling across people, request one connection using " +
       "https://calendar.google.com/calendar/primary/?availability=allVisible, then call " +
       "checkAvailability once with up to 50 attendee email addresses. Do not request each " +
       "attendee's calendar.",

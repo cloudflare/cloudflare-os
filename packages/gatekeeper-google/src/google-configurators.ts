@@ -4,6 +4,7 @@ import { displayText } from "@gadgets/configurator-ui/options";
 import { BigQueryApi, BigQueryApiError } from "./bigquery-api";
 import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery-types";
 import { GoogleCalendarApi, hasCalendarReadRole } from "./calendar-api";
+import type { GoogleCalendarInfo } from "./calendar-types";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
 import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
@@ -305,23 +306,36 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
   async listCalendars(query: string): Promise<ConfiguratorOption[]> {
     let options = calendarConfiguratorCaches.get(this);
     if (!options) {
-      options = (async () => {
-        let api = await calendarApi(this);
-        let calendars = await api.listCalendars({ maxResults: 250 });
-        return calendars.map(calendar => ({
-          value: calendar.id,
-          title: calendar.summary,
-          subtitle: calendar.primary ? "Primary calendar" : calendar.id,
-          meta: calendar.accessRole,
-        }));
-      })();
+      options = calendarApi(this)
+        .then(api => api.listCalendars({ maxResults: 250 }))
+        .then(calendars => calendars.map(calendarOption));
       // Don't let a transient API error poison the cache permanently.
       options.catch(() => calendarConfiguratorCaches.delete(this));
       calendarConfiguratorCaches.set(this, options);
     }
     let resolved = await options;
-    return resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query));
+    let matches = resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query));
+    // A complete calendar ID or email address typed in names a calendar to open even when it isn't
+    // on the account's list, as a colleague's usually isn't. A failed lookup hides no list match.
+    let calendarId = query.trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(calendarId) || resolved.some(option => option.value === calendarId)) {
+      return matches;
+    }
+    let calendar = await (await calendarApi(this)).findCalendar(calendarId).catch(error => {
+      if (matches.length > 0) return undefined;
+      throw error;
+    });
+    return calendar && hasCalendarReadRole(calendar) ? [...matches, calendarOption(calendar)] : matches;
   }
+}
+
+function calendarOption(calendar: GoogleCalendarInfo): ConfiguratorOption {
+  return {
+    value: calendar.id,
+    title: calendar.summary,
+    subtitle: calendar.primary ? "Primary calendar" : calendar.id,
+    meta: calendar.accessRole,
+  };
 }
 
 type BigQueryNodeRef = { kind: BigQueryNodeKind; projectId: string; datasetId?: string; tableId?: string };

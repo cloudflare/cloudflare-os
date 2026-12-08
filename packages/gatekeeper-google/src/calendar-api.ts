@@ -285,10 +285,21 @@ export class GoogleCalendarApi {
       .slice(0, cap);
   }
 
+  /**
+   * The calendar as the connected account sees it: its entry on the account's list or, for one
+   * shared with the account but not on its list (a colleague's, say), what listing its events says
+   * of it, which never marks it `primary`. Throws a 404 when the account can't open it either way.
+   */
   async getCalendar(calendarId: string): Promise<GoogleCalendarInfo> {
-    let cal = await this.#fetch<GoogleCalendarInfo>(
-      `/users/me/calendarList/${encodeCalendarId(calendarId)}`,
-    );
+    let id = encodeCalendarId(calendarId);
+    let cal = await this.#fetch<GoogleCalendarInfo>(`/users/me/calendarList/${id}`).catch(async error => {
+      if (!(error instanceof GoogleCalendarApiError && error.status === 404)) throw error;
+      return {
+        id: calendarId,
+        ...await this.#fetch<Omit<GoogleCalendarInfo, "id">>(
+          `/calendars/${id}/events?maxResults=1&fields=summary,description,timeZone,accessRole`),
+      };
+    });
     return {
       id: cal.id,
       summary: cal.summary ?? cal.id,
@@ -300,18 +311,21 @@ export class GoogleCalendarApi {
   }
 
   /**
-   * Whether the connected account's role on the calendar `allows`: false when the calendar is not
-   * on the account's list (404). Any other failure is rethrown, so a transient error is not
-   * mistaken for missing access.
+   * The calendar as getCalendar() reads it, or undefined when the account can't open it (404). Any
+   * other failure is rethrown, so a transient error is not mistaken for missing access.
    */
+  async findCalendar(calendarId: string): Promise<GoogleCalendarInfo | undefined> {
+    return this.getCalendar(calendarId).catch(error => {
+      if (error instanceof GoogleCalendarApiError && error.status === 404) return undefined;
+      throw error;
+    });
+  }
+
+  /** Whether the connected account's role on the calendar `allows`: false when it can't open it. */
   async hasCalendarRole(
       calendarId: string, allows: (calendar: GoogleCalendarInfo) => boolean): Promise<boolean> {
-    try {
-      return allows(await this.getCalendar(calendarId));
-    } catch (error) {
-      if (error instanceof GoogleCalendarApiError && error.status === 404) return false;
-      throw error;
-    }
+    let calendar = await this.findCalendar(calendarId);
+    return calendar !== undefined && allows(calendar);
   }
 
   /** Lists all events in the window, paginating fully. */
