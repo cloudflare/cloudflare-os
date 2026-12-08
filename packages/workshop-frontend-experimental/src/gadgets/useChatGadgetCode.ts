@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FileAtCommit } from '@gadgets/workshop-shared/api'
-import type { FileChange, FileContent } from '@gadgets/workshop-shared/code-change'
+import { isGitlinkRef, type FileChange, type FileContent } from '@gadgets/workshop-shared/code-change'
 import type { GadgetChatCode } from '@/chat/code/ChatCode'
 import { useApi } from '@/rpc/ApiContext'
 import { chatFileContent, chatFileList, needsBase, presentPaths } from './chatCodeFiles'
@@ -28,10 +28,11 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const contentOf = (read: FileAtCommit | undefined): FileContent | undefined =>
   read?.kind === 'text' ? read.text : read?.kind === 'blob' ? read.blob : undefined
 const readable = (kind: CodeFile['kind']) => kind === 'file' || kind === 'executable'
+const SUBMODULE = 'It’s another project’s code, kept apart, so there’s nothing here to show.'
 
 const stateOf = (file: CodeFile, read: FileAtCommit | undefined, change: FileChange | undefined): CodeFileState => {
   if (file.kind === 'symlink') return { status: 'other', message: 'It’s a link to another file, so there’s nothing in it to show.' }
-  if (file.kind === 'submodule') return { status: 'other', message: 'It’s another project’s code, kept apart, so there’s nothing here to show.' }
+  if (file.kind === 'submodule') return { status: 'other', message: SUBMODULE }
   if (read?.kind === 'unreadable' && needsBase(change)) return { status: 'other', message: read.message }
   let content: FileContent | undefined
   try {
@@ -40,6 +41,8 @@ const stateOf = (file: CodeFile, read: FileAtCommit | undefined, change: FileCha
     return { status: 'failed', message: 'The chat’s change to it doesn’t fit it.' }
   }
   if (content === undefined) return file.change === 'removed' ? { status: 'text', text: '' } : { status: 'failed', message: 'It isn’t in the chat’s version of the code.' }
+  // A submodule the chat set, which the listing still has as whatever was there before.
+  if (isGitlinkRef(content)) return { status: 'other', message: SUBMODULE }
   return typeof content === 'string' ? { status: 'text', text: content } : { status: 'other', message: 'It isn’t text, so there’s nothing in it to show.' }
 }
 

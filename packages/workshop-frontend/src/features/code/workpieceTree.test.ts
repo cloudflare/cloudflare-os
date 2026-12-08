@@ -89,6 +89,14 @@ describe('buildBrowserTree', () => {
     expect(tree.leaves.get('bin/run')).toBe('executable')
   })
 
+  it('follows the chat across a submodule: a gitlink it set, and a file that replaced one', () => {
+    const tree = buildBrowserTree(
+      BASE, ['README.md', 'deps/lib', 'vendor'], new Set(), new Set(['README.md', 'deps/lib']))
+    expect(tree.leaves.get('README.md')).toBe('submodule')
+    expect(tree.leaves.get('deps/lib')).toBe('submodule')
+    expect(tree.leaves.get('vendor')).toBe('file')
+  })
+
   it('a present path wins over a removal of the same path', () => {
     // The caller keeps these disjoint, but a set beats a tombstone if they ever overlap.
     const tree = buildBrowserTree(BASE, ['README.md'], new Set(['README.md']))
