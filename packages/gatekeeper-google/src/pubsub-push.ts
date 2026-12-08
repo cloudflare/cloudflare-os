@@ -33,7 +33,8 @@ export function gmailHooksConfigured(env: PushHooksEnv): boolean {
   return !!env.PUBSUB_GMAIL_TOPIC && !!env.PUBSUB_PUSH_SERVICE_ACCOUNT;
 }
 
-const GOOGLE_JWKS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
+/** Google's signing keys for the OIDC tokens it sends with pushes and Chat app events. */
+export const GOOGLE_JWKS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 
 type PubSubPush = {
   message: { attributes?: Record<string, string>; data?: string };

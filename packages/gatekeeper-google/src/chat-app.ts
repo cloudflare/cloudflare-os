@@ -1,0 +1,145 @@
+// The deployment's one Google Chat app ("Cloudflare OS"): its own service-account credentials, and
+// the endpoint, `POST {BASE_URL}/chat/events`, where Google sends it the conversation events of a
+// Google Workspace add-on. Each event goes to the `ChatHookDriver` of its space. Nothing here
+// happens unless the deployment sets both the app's key and its Cloud project number.
+
+import { SignJWT, importPKCS8, jwtVerify } from "jose";
+import type { AccessTokenProvider } from "./auth-retry";
+import type { ChatMessageRaw, ChatSpaceRaw, ChatUserRaw } from "./chat-api";
+import type { ChatUser } from "./chat-types";
+import { getBaseUrl, type GoogleOAuthEnv } from "./oauth";
+import { obsContext } from "./observability";
+import { GOOGLE_JWKS } from "./pubsub-push";
+
+const logger = obsContext.createLogger({ component: "gatekeeper.google.chat-app", vendorId: "google" });
+
+/** Deployment settings for the Chat app; with either missing, the app is off. */
+export type ChatAppEnv = {
+  /** The JSON key of the service account the app acts as (a secret). */
+  CHAT_APP_SERVICE_ACCOUNT_JSON?: string;
+  /** The number of the Cloud project the Chat app is configured in, which names the account Google sends its events as. */
+  CHAT_APP_PROJECT_NUMBER?: string;
+};
+
+/** Whether this deployment has configured the Chat app, without which its endpoint answers 404. */
+export function chatAppConfigured(env: ChatAppEnv): boolean {
+  return !!env.CHAT_APP_SERVICE_ACCOUNT_JSON && !!env.CHAT_APP_PROJECT_NUMBER;
+}
+
+/** The Chat app, as a message's sender. */
+export const CHAT_APP_USER: ChatUser = { id: "users/app", name: "Cloudflare OS", type: "app" };
+
+const TOKEN_URL = "https://oauth2.googleapis.com/token";
+/** A token is minted afresh once it is this close to expiring. */
+const TOKEN_EXPIRY_SAFETY_MS = 60_000;
+
+/** The app's last token, shared by everything in this isolate that acts as the app. */
+let cached: { email: string; token: string; expiresAt: number } | undefined;
+
+/** Access tokens for acting as the Chat app, minted from its service-account key. */
+export function chatAppTokens(env: ChatAppEnv): AccessTokenProvider {
+  let key: { client_email: string; private_key: string } | undefined;
+  return async opts => {
+    key ??= parseServiceAccountKey(env.CHAT_APP_SERVICE_ACCOUNT_JSON);
+    if (cached && cached.email === key.client_email && Date.now() < cached.expiresAt - TOKEN_EXPIRY_SAFETY_MS &&
+        !opts?.forceRefresh && opts?.staleToken !== cached.token) {
+      return cached.token;
+    }
+    const minted = await mintAppToken(key);
+    cached = minted;
+    return minted.token;
+  };
+}
+
+function parseServiceAccountKey(json: string | undefined): { client_email: string; private_key: string } {
+  let key: { client_email?: unknown; private_key?: unknown } | undefined;
+  try {
+    key = JSON.parse(json ?? "");
+  } catch {
+    // Reported below.
+  }
+  if (typeof key?.client_email !== "string" || typeof key.private_key !== "string") {
+    throw new Error("CHAT_APP_SERVICE_ACCOUNT_JSON is not a service-account key.");
+  }
+  return { client_email: key.client_email, private_key: key.private_key };
+}
+
+/** Exchange a self-signed assertion for a token (OAuth 2.0 JWT bearer grant). */
+async function mintAppToken(key: { client_email: string; private_key: string }) {
+  const assertion = await new SignJWT({ scope: "https://www.googleapis.com/auth/chat.bot" })
+    .setProtectedHeader({ alg: "RS256" })
+    .setIssuer(key.client_email)
+    .setAudience(TOKEN_URL)
+    .setIssuedAt()
+    .setExpirationTime("1h")
+    .sign(await importPKCS8(key.private_key, "RS256"));
+  const response = await fetch(TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
+  });
+  const body = response.ok
+    ? await response.json<{ access_token?: string; expires_in?: number }>().catch(() => undefined)
+    : undefined;
+  if (!body?.access_token || typeof body.expires_in !== "number") {
+    throw new Error("Google refused the Chat app's service account.");
+  }
+  return { email: key.client_email, token: body.access_token, expiresAt: Date.now() + body.expires_in * 1000 };
+}
+
+/** The part of a Google Workspace add-on event for Chat that the app acts on. */
+type ChatAppEvent = {
+  chat?: {
+    user?: ChatUserRaw;
+    /** When the event happened. */
+    eventTime?: string;
+    messagePayload?: { space?: ChatSpaceRaw; message?: ChatMessageRaw };
+    addedToSpacePayload?: { space?: ChatSpaceRaw };
+  };
+};
+
+/**
+ * Handle one event Google sends the Chat app: a message to it, or its being added to a
+ * conversation, goes to that conversation's driver; everything else is acknowledged and ignored. A
+ * 5xx makes Chat send the event again.
+ */
+export async function handleChatAppEvent(request: Request, env: Cloudflare.Env & GoogleOAuthEnv & ChatAppEnv,
+                                         exports: Cloudflare.Exports): Promise<Response> {
+  if (!chatAppConfigured(env)) return new Response("Not Found", { status: 404 });
+  try {
+    const token = /^Bearer (\S+)$/.exec(request.headers.get("Authorization") ?? "")?.[1] ?? "";
+    const { payload } = await jwtVerify(token, GOOGLE_JWKS, {
+      issuer: ["https://accounts.google.com", "accounts.google.com"],
+      audience: `${getBaseUrl(env)}/chat/events`,
+    });
+    if (payload.email !== `service-${env.CHAT_APP_PROJECT_NUMBER}@gcp-sa-gsuiteaddons.iam.gserviceaccount.com` ||
+        payload.email_verified !== true) {
+      throw new Error("Unexpected Chat app event identity");
+    }
+  } catch {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
+  let chat: ChatAppEvent["chat"];
+  try {
+    chat = (await request.json<ChatAppEvent | null>())?.chat;
+  } catch {
+    // Acknowledged: sending it again would only repeat it.
+    return Response.json({});
+  }
+  const { messagePayload, addedToSpacePayload } = chat ?? {};
+  try {
+    if (messagePayload?.space?.name && messagePayload.message?.name) {
+      const { space, message } = messagePayload;
+      await exports.ChatHookDriver.getByName(messagePayload.space.name)
+        .ingestAppMessage({ space, message, user: chat?.user });
+    } else if (addedToSpacePayload?.space?.name) {
+      await exports.ChatHookDriver.getByName(addedToSpacePayload.space.name)
+        .greet(addedToSpacePayload.space, chat?.eventTime);
+    }
+  } catch (error) {
+    logger.error("failed to handle a Chat app event", { event: "chat.app.event.failed", error });
+    return new Response("Internal Server Error", { status: 500 });
+  }
+  return Response.json({});
+}

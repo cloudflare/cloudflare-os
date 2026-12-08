@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import capnwebValidate from "capnweb-validate/vite";
 import { kCurrentWorker } from "miniflare";
@@ -6,6 +7,10 @@ import deployed from "./cloudflare.config.ts";
 import { textModules } from "./vitest.text-modules.ts";
 
 const { compatibilityDate, compatibilityFlags } = deployed.worker;
+
+/** The Chat app's service-account key: a fresh RSA key, since the token endpoint is mocked. */
+const CHAT_APP_PRIVATE_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
+  .export({ type: "pkcs8", format: "pem" }) as string;
 
 /**
  * Workerd coverage for Google resource configurators and the Gmail, Chat, Calendar and BigQuery
@@ -35,6 +40,10 @@ export default defineConfig({
           CLIENT_ID: "test-client", CLIENT_SECRET: "test-secret",
           PUBSUB_CHAT_TOPIC: "projects/test/topics/chat", PUBSUB_GMAIL_TOPIC: "projects/test/topics/gmail",
           PUBSUB_PUSH_SERVICE_ACCOUNT: "push@test.iam.gserviceaccount.com",
+          CHAT_APP_PROJECT_NUMBER: "1234567890",
+          CHAT_APP_SERVICE_ACCOUNT_JSON: JSON.stringify({
+            client_email: "bot@test.iam.gserviceaccount.com", private_key: CHAT_APP_PRIVATE_KEY,
+          }),
         },
         durableObjects: {
           BigQueryGatekeeperImpl: {className: "BigQueryGatekeeperImpl", useSQLite: true},
@@ -61,6 +70,7 @@ export default defineConfig({
       "__tests__/workerd/bigquery-observers.test.ts",
       "__tests__/workerd/calendar-observers.test.ts",
       "__tests__/workerd/chat-actions.test.ts",
+      "__tests__/workerd/chat-app.test.ts",
       "__tests__/workerd/chat-hooks.test.ts",
       "__tests__/workerd/chat-observers.test.ts",
       "__tests__/workerd/configurators.test.ts",
