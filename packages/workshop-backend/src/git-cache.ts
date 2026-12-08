@@ -2332,9 +2332,9 @@ type ChangeNode = Map<string, ChangeNode | FileContent | FileEntry | null>;
 function buildChangeNode(changes: ReadonlyMap<string, FileContent | FileEntry | null>)
     : ChangeNode {
   let root: ChangeNode = new Map();
-  // Writes first, so each deletion can see whether one of its ancestors is written.
-  let ordered = [...changes].sort(([, a], [, b]) => Number(a === null) - Number(b === null));
-  outer: for (let [path, content] of ordered) {
+  // Writes in a first pass, so each deletion can see whether one of its ancestors is written.
+  for (let deletions of [false, true]) outer: for (let [path, content] of changes) {
+    if ((content === null) !== deletions) continue;
     let segments = splitTreePath(path);
     let node = root;
     for (let [i, segment] of segments.entries()) {
