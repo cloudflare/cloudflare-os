@@ -1875,6 +1875,17 @@ function validateEventTimes(start: CalendarTime, end: CalendarTime): void {
   if (!(endMs > startMs)) throw new Error("Event end must be after start.");
 }
 
+// A colour must be one of Google's event palette IDs, or null to reset it. An event with a custom
+// label has no palette ID to read back, so a colour change to it could not be undone.
+function validateColorId(colorId: unknown, current?: LiveCalendarEvent): void {
+  if (current?.eventLabelId) {
+    throw new Error("This event has a custom Google Calendar label, which colorId cannot change.");
+  }
+  if (colorId !== null && (typeof colorId !== "string" || !/^(?:[1-9]|1[01])$/.test(colorId))) {
+    throw new Error('colorId must be "1" to "11", or null to reset it.');
+  }
+}
+
 function summarizePeople(people: string[]): string {
   if (people.length <= 5) return people.join(", ");
   return `${people.slice(0, 5).join(", ")}, and ${people.length - 5} more`;
@@ -2001,6 +2012,8 @@ export class GoogleCalendarGatekeeperImpl
       }
       case "updateEvent": {
         let oldEvent = await api.getEvent(action.calendarId, action.eventId);
+        // A label added in Google since it was proposed would leave the undo nothing to restore.
+        if (action.patch.colorId !== undefined) validateColorId(action.patch.colorId, oldEvent);
         // Whoever approved it, it was approved as reaching nobody, or as an invitation; with guests
         // added or removed or its visibility narrowed in Google since, applying it would now email
         // people under a kind the user may not trust, or expose the event.
@@ -2251,6 +2264,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   ): Promise<void> {
     if (!event.title.trim()) throw new Error("Event title is required.");
     validateEventTimes(event.start, event.end);
+    if (event.colorId !== undefined) validateColorId(event.colorId);
     let action: GoogleCalendarAction = {
       type: "createEvent",
       calendarId: this.#calendarId,
@@ -2295,6 +2309,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     if (patch.start !== undefined || patch.end !== undefined) {
       validateEventTimes(patch.start ?? current.start, patch.end ?? current.end);
     }
+    if (patch.colorId !== undefined) validateColorId(patch.colorId, current);
     let verdict = updateEventVerdict(
       simulatedCalendarEvent(current, this.#pendingActions.list()), patch);
     let action: GoogleCalendarAction = {

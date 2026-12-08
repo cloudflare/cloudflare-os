@@ -83,6 +83,7 @@ type GoogleCalendarEvent = {
   transparency?: "opaque" | "transparent";
   visibility?: "default" | "public" | "private" | "confidential";
   colorId?: string | null;
+  eventLabelId?: string;
   recurringEventId?: string;
   eventType?: string;
   attendeesOmitted?: boolean;
@@ -99,6 +100,7 @@ type GoogleCalendarEvent = {
  */
 export type LiveCalendarEvent = CalendarEvent & {
   eventType?: string;
+  eventLabelId?: string;
   attendeesOmitted?: boolean;
   organizer?: { self?: boolean };
   etag?: string;
@@ -439,6 +441,7 @@ export class GoogleCalendarApi {
     return {
       ...calendarEventFromGoogle(event, { includeDescriptions: true }),
       ...(event.eventType ? { eventType: event.eventType } : {}),
+      ...(event.eventLabelId ? { eventLabelId: event.eventLabelId } : {}),
       ...(event.attendeesOmitted ? { attendeesOmitted: true } : {}),
       ...(event.organizer ? { organizer: { self: event.organizer.self === true } } : {}),
       ...(event.etag ? { etag: event.etag } : {}),

@@ -84,7 +84,8 @@ export type CalendarEvent = {
   visibility?: "default" | "public" | "private" | "confidential";
   /**
    * The event's colour, `"1"` to `"11"`: Lavender, Sage, Grape, Flamingo, Banana, Tangerine,
-   * Peacock, Graphite, Blueberry, Basil, Tomato. Absent when it has the calendar's colour.
+   * Peacock, Graphite, Blueberry, Basil, Tomato. Absent when the event has no palette colour: it
+   * shows the calendar's colour, or a custom label's, which `updateEvent()` refuses to change.
    */
   colorId?: string;
   /** Whether this event is part of a recurring series. */
