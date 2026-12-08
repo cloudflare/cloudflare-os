@@ -1368,8 +1368,8 @@ export interface AuthenticatedApi extends RpcTarget {
    *
    * connectAccount() connects one, giving a connected account, and Overseer.newGatekeeper() then
    * makes one of that account's resources (a GitHub repository, an MCP server's endpoint) a
-   * gatekeeper in a workspace; that is also how a workspace answers an agent's connection request
-   * (see Overseer.acceptConnectionRequest()). Ambient gatekeepers need no connecting: see
+   * gatekeeper in a workspace; Overseer.acceptConnectionRequest() makes one the same way to answer
+   * an agent's connection request. Ambient gatekeepers need no connecting: see
    * listAddableGatekeepers().
    */
   listGatekeeperVendors(filter?: GatekeeperVendorFilter): Promise<GatekeeperVendorInfo[]>;
@@ -4971,6 +4971,20 @@ export type AgentSpawnerInfo = {
 export const ADMIN_CONNECTION_ID = "deployment-admin";
 
 /**
+ * A connection for Overseer.acceptConnectionRequest() to make. Each kind is made as the Overseer
+ * method named beside it makes one, from the same arguments.
+ */
+export type NewConnection =
+  /** A resource of one of the user's connected accounts: Overseer.newGatekeeper(). */
+  | {type: "gatekeeper", accountId: number, resourceUrl: string}
+  /** An AI model: Overseer.newAiModelGatekeeper(). */
+  | {type: "aiModel", modelId: string}
+  /** An agent spawner: Overseer.newAgentSpawnerGatekeeper(). */
+  | {type: "agentSpawner", config: AgentSpawnerConfig}
+  /** The admin connection: Overseer.newAdminGatekeeper(). */
+  | {type: "admin"};
+
+/**
  * Interface to a workspace's Overseer, used to display the Gadget Workshop shell UI around that
  * workspace. Workspace-level concerns live here: the gadget registry, committed code (git
  * commits in the workspace's shared object store, each gadget's head recorded in
@@ -5215,8 +5229,8 @@ export interface Overseer extends RpcTarget {
    * let the user choose one.
    *
    * The new gatekeeper is a workspace-level workpiece; it is not bound into any gadget's `env` by
-   * default. Use GadgetClient.bind() / bindWithSuggestedName() to expose it to a gadget, or pass
-   * its id to acceptConnectionRequest() to hand it to the agent that asked for it.
+   * default. Use GadgetClient.bind() / bindWithSuggestedName() to expose it to a gadget. To make
+   * one for an agent that asked for it, give acceptConnectionRequest() what to make instead.
    */
   newGatekeeper(accountId: number, resourceUrl: string): Promise<GatekeeperClient<any> | null>;
 
@@ -5339,14 +5353,17 @@ export interface Overseer extends RpcTarget {
   listPreApprovableActions(): Promise<PreApprovableAction[]>;
 
   /**
-   * Accept an agent's pending connection request (a "connectionRequest" chat message). The caller
-   * is responsible for having actually created the gatekeeper (via newGatekeeper()) and passes the
-   * resulting gatekeeper id. The gatekeeper is surfaced to the agent as a named binding in the
-   * chat's env, under the name the agent chose when it made the request (see
-   * `connectionRequest.bindingName`). This marks the request accepted, updates the inline card,
-   * and resumes the agent so it can use the resource.
+   * Accept an agent's pending connection request (a "connectionRequest" chat message) with a
+   * connection: one the workspace has, by `gatekeeperId`, or a new one, made for it from
+   * `connection`. A new one is made only while the request is pending, and removed again if the
+   * request is decided while it is being made, so an accept that loses to another person's
+   * leaves no connection behind; making one first with newGatekeeper() would. The gatekeeper is
+   * surfaced to the agent as a named binding in the chat's env, under the name the agent chose
+   * when it made the request (see `connectionRequest.bindingName`). This marks the request
+   * accepted, updates the inline card, and resumes the agent so it can use the resource.
    */
-  acceptConnectionRequest(requestId: string, result: {gatekeeperId: WorkpieceId}): Promise<void>;
+  acceptConnectionRequest(requestId: string,
+      result: {gatekeeperId: WorkpieceId} | {connection: NewConnection}): Promise<void>;
 
   /**
    * Deny an agent's pending connection request. Updates the inline card. Does NOT resume the agent:

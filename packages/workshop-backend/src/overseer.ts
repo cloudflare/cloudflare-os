@@ -133,7 +133,7 @@ import { collectSlashCommands, invokeSlashCommand } from "./slash-commands";
 import { createWorkshopLogger, obsContext } from "./observability";
 import { traceAgentTurn, traceToolApproval } from "./agent-tracing";
 import { isLoopLimitError, retryOnDoReset, shouldRetryAfterReset, wrapDoStubForTelemetry } from "./do-retry";
-import type { CreationApproval, GadgetExportFormat } from "@gadgets/workshop-shared/api";
+import type { CreationApproval, GadgetExportFormat, NewConnection } from "@gadgets/workshop-shared/api";
 import {
   assertChatAttachmentSize,
   CHAT_ATTACHMENT_SIGNATURE_BYTES,
@@ -6749,7 +6749,7 @@ class OverseerImpl implements AgentHooks {
   async addGatekeeper(
       cls: GatekeeperClass, creationSpec: GatekeeperCreationSpec, actorUserId: string,
       joinAs?: SessionHolder, bindings?: Record<string, BindingRecord>,
-      createdBy?: AiChatAuthorInfo): Promise<GatekeeperClient<any>> {
+      createdBy?: AiChatAuthorInfo): Promise<GatekeeperClientImpl<any>> {
     let id = this.allocateWorkpieceId();
     let gatekeeperRecord: GatekeeperRecord = {
       id,
@@ -14321,7 +14321,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async newGatekeeper(accountId: number, resourceUrl: string)
-      : Promise<GatekeeperClient<any> | null> {
+      : Promise<GatekeeperClientImpl<any>> {
     let {class: cls, vendorId, typeUrlPattern, resourceTypeId} =
         await this.#clientUser.getGatekeeperClassFor(accountId, resourceUrl);
     let creationSpec: GatekeeperCreationSpec = {
@@ -14338,7 +14338,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return result;
   }
 
-  async newAiModelGatekeeper(modelId: string): Promise<GatekeeperClient<any>> {
+  async newAiModelGatekeeper(modelId: string): Promise<GatekeeperClientImpl<any>> {
     let chatMeta = await retryOnDoReset(
         () => this.#clientUser.getChatContext(modelId), this.impl.logger);
     let props: AiModelGatekeeperProps = {
@@ -14366,7 +14366,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async newAgentSpawnerGatekeeper({env, ...config}: AgentSpawnerConfig)
-      : Promise<GatekeeperClient<any>> {
+      : Promise<GatekeeperClientImpl<any>> {
     for (let [name, target] of Object.entries(env)) {
       this.impl.validateSpawnerBinding(name, target);
     }
@@ -14403,7 +14403,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // The one place the admin connection is added. Its reads are made as the owner, so only an
   // owner who is a deployment admin may add it; the facet checks again at every read. None is
   // added while the deployment has it turned off (see adminConnectionEnabled()).
-  async newAdminGatekeeper(): Promise<GatekeeperClient<any>> {
+  async newAdminGatekeeper(): Promise<GatekeeperClientImpl<any>> {
     if (!this.isOwner || !isDeploymentAdmin(this.impl.env, this.clientProfileId)) {
       throw new Error("Only a workspace owner who is a deployment admin can add the admin " +
           "connection.");
@@ -14729,27 +14729,51 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
 
+  // Makes `connection` as the method for its kind does, and returns its id. The client that
+  // method returns is let go of at once: held, it would count toward #hasCollaboratorSession.
+  async #newConnection(connection: NewConnection): Promise<WorkpieceId> {
+    using gatekeeper = await (
+        connection.type === "gatekeeper"
+            ? this.newGatekeeper(connection.accountId, connection.resourceUrl)
+        : connection.type === "aiModel" ? this.newAiModelGatekeeper(connection.modelId)
+        : connection.type === "agentSpawner" ? this.newAgentSpawnerGatekeeper(connection.config)
+        : this.newAdminGatekeeper());
+    return await gatekeeper.getId();
+  }
+
   async acceptConnectionRequest(
-      requestId: string, result: {gatekeeperId: number}): Promise<void> {
+      requestId: string, result: {gatekeeperId: number} | {connection: NewConnection})
+      : Promise<void> {
     let msg = this.#findConnectionRequest(requestId);
     if (msg.state !== "pending") {
       throw new Error(`Connection request is not pending: ${requestId}`);
     }
-    if (!this.impl.storage.activeAgents.get(msg.chatId)) {
-      // Main discarded the original authority of paused turns. Adopt the explicit approver,
-      // matching its old behavior; new pauses already retain their original execution row.
-      let profile = await this.#getClientProfile();
+    // Main discarded the original authority of paused turns. Adopt the explicit approver,
+    // matching its old behavior; new pauses already retain their original execution row.
+    let adopted = this.impl.storage.activeAgents.get(msg.chatId)
+        ? undefined : await this.#getClientProfile();
+    // A connection is made for the request only once the request was seen pending, above, and is
+    // removed again if the request was decided (or its chat deleted) while it was being made: an
+    // accept that loses to another, or to a deny, leaves no connection behind.
+    let gatekeeperId = "connection" in result
+        ? await this.#newConnection(result.connection) : result.gatekeeperId;
+    try {
       msg = this.#findConnectionRequest(requestId);
       if (msg.state !== "pending") {
         throw new Error(`Connection request is not pending: ${requestId}`);
       }
-      this.impl.rememberDecisionInitiator(msg.chatId, this.#clientUser.id.toString(), profile);
+    } catch (error) {
+      if ("connection" in result) this.impl.removeGatekeeper(gatekeeperId);
+      throw error;
+    }
+    if (adopted) {
+      this.impl.rememberDecisionInitiator(msg.chatId, this.#clientUser.id.toString(), adopted);
     }
 
     msg.state = "accepted";
     // The gatekeeper is surfaced to the agent as a named binding in the chat's env, under the
     // name recorded on the request (see the connectionRequest history case in agent.ts).
-    msg.gatekeeperId = result.gatekeeperId;
+    msg.gatekeeperId = gatekeeperId;
     // Bump the timestamp so clients that were offline during the decision still receive the
     // mutated card on reconnect (the catch-up scan is ordered by timestamp).
     msg.timestamp = this.impl.getChatTimestamp();
@@ -15779,7 +15803,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
       : Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind }>> {
     this.#deny();
   }
-  async acceptConnectionRequest(_requestId: string, _result: {gatekeeperId: number}): Promise<void> { this.#deny(); }
+  async acceptConnectionRequest(
+      _requestId: string, _result: {gatekeeperId: number} | {connection: NewConnection})
+      : Promise<void> { this.#deny(); }
   async denyConnectionRequest(_requestId: string): Promise<void>  { this.#deny(); }
   async approveWebFetchRequest(_requestId: string): Promise<void> { this.#deny(); }
   async denyWebFetchRequest(_requestId: string): Promise<void> { this.#deny(); }

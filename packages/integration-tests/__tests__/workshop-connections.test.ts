@@ -188,11 +188,13 @@ it.concurrent("an agent spawner request is granted, and the bindings the agent g
       { state: "pending", vendorId: "agent-spawner", bindingName: "TRIAGE" });
 
   await withOwnerWorkspace(harness.url, session.username, async ws => {
-    using spawner = await ws.newAgentSpawnerGatekeeper(
-        { displayName: "Triage", modelId: SCRIPTED_MODEL_ID, env: {} });
-    await ws.acceptConnectionRequest(pending.requestId, { gatekeeperId: await spawner.getId() });
+    await ws.acceptConnectionRequest(pending.requestId, { connection: {
+      type: "agentSpawner", config: { displayName: "Triage", modelId: SCRIPTED_MODEL_ID, env: {} },
+    } });
     await waitFor("the resumed turn", async () => model.requests.length === 5 || null);
     await waitForIdleChat(ws, pending.chatId);
+    const [made] = await ws.listAgentSpawners();
+    using spawner = await ws.getGatekeeperById(made.id);
 
     // newAgentSpawnerGatekeeper types its session as `any`, as connectToGadget does a gadget's.
     using binding = await spawner.openSession() as RpcStub<Spawner>;
@@ -214,6 +216,82 @@ it.concurrent("an agent spawner request is granted, and the bindings the agent g
       `DESK: \\"Desk\\" (proposed in this chat`);
   expect(JSON.stringify(model.requests[6])).toContain(`There is no binding named \\"DESK\\"`);
   expect(JSON.stringify(model.requests[8])).toContain("Binding: env.DESK");
+  expect(model.remainingSteps()).toBe(0);
+});
+
+it.concurrent("an accept that loses to another accept, or to a deny, leaves no connection behind",
+    async () => {
+  const thingUrl = (name: string) => `https://gadgets-test.example/things/race-${name}`;
+  const RACED = { ...REQUEST, resourceUrl: thingUrl("asked"), bindingName: "RACED_THING" };
+  const DENIED = { ...REQUEST, resourceUrl: thingUrl("asked-denied"), bindingName: "DENIED_THING" };
+  const model = models.script([{ toolCalls: [
+    { id: "raced", name: "requestConnection", arguments: RACED },
+    { id: "denied", name: "requestConnection", arguments: DENIED },
+  ] }]);
+  await using session = await openSession(model, "connectionrace");
+
+  const turn = await session.runTurn("Connect both things.");
+  expect(turn.outcome).toEqual({ status: "completed" });
+  const raced = connectionCardFor(turn.history, RACED.bindingName);
+  const denied = connectionCardFor(turn.history, DENIED.bindingName);
+  const { chatId } = raced;
+
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    const accountId = session.connectedAccount(TEST_VENDOR_ID).id;
+    const thing = (name: string) =>
+      ({ connection: { type: "gatekeeper" as const, accountId, resourceUrl: thingUrl(name) } });
+    // Workpiece ids are handed out in order, so the ids between two connections made here are
+    // those of the connections each accept below makes, kept or not.
+    const madeId = async (name: string) => {
+      using made = await ws.newGatekeeper(accountId, thingUrl(name));
+      if (!made) throw new Error(`Failed to create ${name}`);
+      return await made.getId();
+    };
+    // Starts an accept whose connection stays half made until release(), once it has its id.
+    const heldAccept = async (requestId: string, name: string) => {
+      const resourceUrl = thingUrl(name);
+      await testControl(harness, "hold-next-describe", { resourceUrl });
+      const accept = Promise.resolve(ws.acceptConnectionRequest(requestId, thing(name)));
+      accept.catch(() => {});  // Awaited by the caller, after release().
+      await waitFor(`${name} to be half made`, async () =>
+        (await testControl<{ parked: boolean }>(harness, "describe-parked", { resourceUrl })).parked || null);
+      return {
+        accept,
+        release: () => testControl(harness, "release-describe", { resourceUrl }),
+      };
+    };
+
+    const firstId = await madeId("before");
+    // Two people accept the same request at once: each sees it pending, and makes a connection.
+    const first = await heldAccept(raced.requestId, "first");
+    await ws.acceptConnectionRequest(raced.requestId, thing("second"));
+    await first.release();
+    await expect(first.accept).rejects.toThrow(/not pending/);
+    // An accept after the decision makes nothing.
+    await expect(ws.acceptConnectionRequest(raced.requestId, thing("late")))
+        .rejects.toThrow(/not pending/);
+    // A deny that lands while an accept is making its connection wins.
+    const overtaken = await heldAccept(denied.requestId, "overtaken");
+    await ws.denyConnectionRequest(denied.requestId);
+    await overtaken.release();
+    await expect(overtaken.accept).rejects.toThrow(/not pending/);
+    const lastId = await madeId("after");
+
+    const history = await loadAllChatHistory(before => ws.getChatHistory(chatId, before));
+    expect(connectionCardFor(history, RACED.bindingName))
+        .toMatchObject({ state: "accepted", gatekeeperId: firstId + 2 });
+    expect(connectionCardFor(history, DENIED.bindingName)).toMatchObject({ state: "denied" });
+    // Between them: the first accept's connection, the second's, and the overtaken one's.
+    expect(lastId).toBe(firstId + 4);
+    using kept = await ws.getGatekeeperById(firstId + 2);
+    expect(await kept.describe()).toMatchObject({ url: thingUrl("second") });
+    for (const lost of [firstId + 1, firstId + 3]) {
+      await expect(ws.getGatekeeperById(lost)).rejects.toThrow(/No such gatekeeper/);
+    }
+  });
+
+  // A denied request leaves the turn ended.
+  expect(model.requests).toHaveLength(1);
   expect(model.remainingSteps()).toBe(0);
 });
 
