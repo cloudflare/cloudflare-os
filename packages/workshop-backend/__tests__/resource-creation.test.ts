@@ -305,11 +305,11 @@ describe("agent resource discovery", () => {
     });
   });
 
-  // On an AI Gateway deployment, a model of a provider it routes is one the gateway offers, and a
-  // model a user adds by its ID is a language model: a decision model comes from the gateway or not
-  // at all. A request no one could fill is refused at once, so that the agent carries on.
+  // On an AI Gateway deployment that lets no one use models of their own, a kind the gateway offers
+  // none of could never be accepted, so the agent hears so at once and carries on. Where users may,
+  // a builder's saved model could be of any kind, so nothing is refused.
   it.each([
-    { providers: "anthropic", userModelsEnabled: true, decision: false },
+    { providers: "anthropic", userModelsEnabled: true, decision: true },
     { providers: "anthropic", userModelsEnabled: false, decision: false },
     { providers: "anthropic,cloudflare", userModelsEnabled: false, decision: true },
   ])("asks for a decision model only where the gateway offers one: $providers, users add " +

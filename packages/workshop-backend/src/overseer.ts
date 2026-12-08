@@ -11751,13 +11751,13 @@ class OverseerImpl implements AgentHooks {
   }
 
   // The kinds of AI model an AI_MODEL_CONNECTION_ID request could be accepted with: any, except on
-  // an AI Gateway deployment. There a model of a provider the gateway routes is one it offers, so
-  // only those kinds can be picked, along with a language model where users may add their own (a
-  // model added by its ID is taken for one).
+  // an AI Gateway deployment that lets no one use models of their own, where only the kinds the
+  // gateway offers. Where users may, any builder's saved model may be of any kind, which only the
+  // accept form, reading the accepting builder's models, can tell.
   async #requestableModelKinds(): Promise<typeof AI_MODEL_KINDS> {
     let models = await getGatewayModels(this.env);
-    return AI_MODEL_KINDS.filter(({kind}) => !models || models.list(kind).length > 0 ||
-        (models.userModels && kind === "language"));
+    return AI_MODEL_KINDS.filter(({kind}) =>
+        !models || models.userModels || models.list(kind).length > 0);
   }
 
   // Holds a connection or web fetch request until the agent loop records it with the step's
