@@ -309,6 +309,51 @@ it('opens a single edit dialog with binding name for every binding kind', async 
   expect(modal.props?.editMode).toMatchObject({ kind: 'bindingName', bindingName: 'DRAFT', title: 'Draft Repo' })
 })
 
+it('cancels an in-flight edit lookup when Connect resource opens the Add dialog', async () => {
+  let resolveSpec!: (spec: unknown) => void
+  const specPromise = new Promise(resolve => { resolveSpec = resolve })
+  const overseer = {
+    listHooks: async () => [],
+    enableHook: vi.fn<(id: number) => Promise<void>>(),
+    disableHook: vi.fn<(id: number) => Promise<void>>(),
+    getGatekeeperById: () => ({
+      getCreationSpec: () => specPromise,
+      getCreatedAccountId: async () => 4,
+      [Symbol.dispose]() {},
+    }),
+    [Symbol.dispose]: () => {},
+  }
+  const gadget = {
+    getId: async () => 3,
+    getTitle: async () => 'Triage',
+    listBindings: async () => [
+      { name: 'REPO', target: 10, resourceTitle: 'a/b', vendorId: 'github', kind: 'gatekeeper' },
+    ],
+  }
+
+  await renderConnections(overseer as never, { gadget })
+  const editButton = document.querySelector<HTMLButtonElement>('button[aria-label="Edit connection"]')!
+  const addButton = [...document.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.trim() === 'Connect resource')!
+
+  // Start edit lookup, then open Add before the lookup settles.
+  await act(async () => { editButton.click() })
+  await act(async () => { addButton.click() })
+  expect(modal.props?.open).toBe(true)
+  expect(modal.props?.editMode).toBeUndefined()
+
+  // Resolving the superseded lookup must not switch the open Add dialog into Edit mode.
+  await act(async () => {
+    resolveSpec({
+      type: 'gatekeeper', vendorId: 'github', resourceUrl: 'https://github.com/a/b',
+      resourceTypeId: 'repo', typeUrlPattern: 'https://github.com/:owner/:repo',
+    })
+    await Promise.resolve()
+  })
+  expect(modal.props?.open).toBe(true)
+  expect(modal.props?.editMode).toBeUndefined()
+})
+
 it('unbinds the admin connection from the gadget by name when its binding is deleted, removing no connection', async () => {
   const removed: number[] = []
   const unbind = vi.fn<(name: string) => Promise<void>>(async () => {})

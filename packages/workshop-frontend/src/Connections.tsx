@@ -40,6 +40,11 @@ interface ConnectionsProps {
   ownsWorkspace?: boolean
 }
 
+type ConnectionModalState =
+  | { kind: 'closed' }
+  | { kind: 'add' }
+  | { kind: 'edit'; mode: GatekeeperModalEditMode }
+
 /**
  * Auto-approval rules live in Activity because they apply across the workspace, while this view is
  * scoped to one gadget.
@@ -51,8 +56,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const [hooks, setHooks] = useState<BoundHookInfo[]>([])
   const vendorBranding = useVendorBranding(authenticatedApi)
   const [loading, setLoading] = useState(true)
-  const [isNewConnectionModalVisible, setIsNewConnectionModalVisible] = useState(false)
-  const [editConnectionMode, setEditConnectionMode] = useState<GatekeeperModalEditMode | null>(null)
+  const [modalState, setModalState] = useState<ConnectionModalState>({ kind: 'closed' })
+  const modalRequestSeq = useRef(0)
   const [loadingEditBinding, setLoadingEditBinding] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; resourceTitle: string } | null>(null)
   const [deleteHookTarget, setDeleteHookTarget] = useState<{ id: number; title: string } | null>(null)
@@ -192,8 +197,25 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     ]
   }, [gadgetInfo, bindings])
 
+  const openAddModal = () => {
+    modalRequestSeq.current++
+    setLoadingEditBinding(null)
+    setModalState({ kind: 'add' })
+  }
+
+  const closeModal = () => {
+    modalRequestSeq.current++
+    setLoadingEditBinding(null)
+    setModalState({ kind: 'closed' })
+  }
+
   const handleEditConnectionStart = async (binding: GadgetBindingInfo) => {
     if (loadingEditBinding !== null) return
+    const seq = ++modalRequestSeq.current
+    const isCurrent = () => seq === modalRequestSeq.current
+    const openEditModal = (mode: GatekeeperModalEditMode) => {
+      if (isCurrent()) setModalState({ kind: 'edit', mode })
+    }
     const existingBindingNames = bindings.filter(b => b.name !== binding.name).map(b => b.name)
     const renameBinding = async (nextBindingName: string) => {
       if (nextBindingName === binding.name) return false
@@ -208,7 +230,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
       }
     }
     const openRenameOnly = (description?: string) => {
-      setEditConnectionMode({
+      openEditModal({
         kind: 'bindingName',
         title: binding.resourceTitle || binding.name,
         description,
@@ -230,6 +252,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     try {
       if (binding.kind === 'agentSpawner') {
         const spawners = await overseer.listAgentSpawners(chatId)
+        if (!isCurrent()) return
         const spawner = spawners.find(s => s.id === binding.target)
         if (!spawner) {
           toasts.add({ title: 'Agent spawner not found', variant: 'error' })
@@ -248,7 +271,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           envRows.push({ ...candidate, enabled: false })
           present.add(candidate.target)
         }
-        setEditConnectionMode({
+        openEditModal({
           kind: 'agentSpawner',
           bindingName: binding.name,
           existingBindingNames,
@@ -277,9 +300,10 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           gatekeeper.getCreationSpec(),
           binding.kind === 'gatekeeper' ? gatekeeper.getCreatedAccountId().catch(() => null) : Promise.resolve(null),
         ])
+        if (!isCurrent()) return
         if (spec.type === 'aiModel') {
           const currentKind = modelKind(spec.provider, spec.modelName)
-          setEditConnectionMode({
+          openEditModal({
             kind: 'aiModel',
             bindingName: binding.name,
             existingBindingNames,
@@ -316,7 +340,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           return
         }
         const hookCount = hooks.filter(h => h.gatekeeperId === binding.target).length
-        setEditConnectionMode({
+        openEditModal({
           kind: 'gatekeeper',
           bindingName: binding.name,
           existingBindingNames,
@@ -347,6 +371,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         gatekeeper[Symbol.dispose]()
       }
     } catch (err) {
+      if (!isCurrent()) return
       console.error('Failed to load connection for editing:', err)
       toasts.add({
         title: 'Failed to edit connection',
@@ -354,7 +379,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         variant: 'error',
       })
     } finally {
-      setLoadingEditBinding(null)
+      if (isCurrent()) setLoadingEditBinding(null)
     }
   }
 
@@ -387,7 +412,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
             </div>
             <WorkshopButton
               tone="primary"
-              onClick={() => setIsNewConnectionModalVisible(true)}
+              onClick={openAddModal}
               className="self-start"
             >
               Connect resource
@@ -403,7 +428,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
               title="No connected resources"
               description="Connect Google Docs, GitHub, Google Sheets, and other services so this gadget can safely use external data."
               actionLabel="Connect resource"
-              onAction={() => setIsNewConnectionModalVisible(true)}
+              onAction={openAddModal}
             />
           ) : (
             <div className="overflow-hidden rounded-xl border border-kumo-line bg-kumo-base">
@@ -597,14 +622,12 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
       </div>
 
       <GatekeeperModal
-        open={isNewConnectionModalVisible || editConnectionMode !== null}
-        onClose={() => {
-          setIsNewConnectionModalVisible(false)
-          setEditConnectionMode(null)
-        }}
+        key={modalState.kind === 'edit' ? `edit:${modalState.mode.bindingName}` : 'add'}
+        open={modalState.kind !== 'closed'}
+        onClose={closeModal}
         getOverseer={() => overseer}
         spawnerEnvCandidates={spawnerEnvCandidates}
-        editMode={editConnectionMode ?? undefined}
+        editMode={modalState.kind === 'edit' ? modalState.mode : undefined}
         ownsWorkspace={ownsWorkspace}
         onCreated={async (gk, gatekeeperId) => {
           gk[Symbol.dispose]()
