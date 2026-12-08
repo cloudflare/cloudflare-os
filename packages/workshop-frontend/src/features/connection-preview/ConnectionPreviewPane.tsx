@@ -8,7 +8,7 @@ import { IncompleteDescriptionNotice, isDescriptionIncomplete } from '../../comp
 import GadgetUI, { type GadgetUIFocus, type GadgetUiSource } from '../../GadgetUI'
 import { useActions } from '../../useActions'
 import { useResolveAction } from '../../useResolveAction'
-import { branchChatId, canApproveAlone, chatBranchPending, unsavedConnections } from '../approvals/pendingChangeGroups'
+import { awaitsSave, branchChatId, canApproveAlone, unsavedConnections } from '../approvals/pendingChangeGroups'
 import { ChangeFields, ChangeProse } from './ChangeDetail'
 import { itemOf, previewOf, type ConnectionPreview } from './connectionPreview'
 import { useNewActionEntries } from './useNewActionEntries'
@@ -21,7 +21,7 @@ type ConnectionPreviewPaneProps = {
   preview: ConnectionPreview
   /**
    * The chat the pane is shown beside, or null for none: the changes waiting here are that chat's
-   * (see chatBranchPending). While it is `forked`, the frame reads on its branch, which shows them.
+   * and those no chat made. While it is `forked`, the frame reads on its branch, which shows them.
    */
   chat: { id: number, forked: boolean } | null
   /** Where the frame is sent as it starts, and what hears where the reader goes (`usePreviewFocus`). */
@@ -110,12 +110,15 @@ export const ConnectionPreviewPane = (
   useEffect(() => () => window.clearTimeout(refreshTimer.current), [])
 
   const { pending, status } = useActions(overseer)
-  // What the buttons take: the chat's changes to the connection and, ahead of them, those no chat
-  // made, oldest first, the order the connection applies them in. Of a connection that reaches
-  // several items, that is more than the frame draws, which the count says.
-  const changes = chatBranchPending(pending, chat?.id ?? null).filter(
+  // What the buttons take: the chat's changes to the connection and those no chat made, oldest
+  // first, the order the connection applies them in. Those no chat made are listed whether or not
+  // the chat has a change there, so one that an Apply left behind is still offered. Of a
+  // connection that reaches several items, that is more than the frame draws, which the count says.
+  const unsaved = unsavedConnections(pending)
+  const changes = pending.filter(
     (entry): entry is Extract<ActionLogEntry, { type: 'action' }> =>
-      entry.type === 'action' && entry.gatekeeperId === gatekeeperId)
+      entry.type === 'action' && entry.gatekeeperId === gatekeeperId && !awaitsSave(entry, unsaved) &&
+      (branchChatId(entry) === undefined || branchChatId(entry) === chat?.id))
   // The card describes the oldest the frame draws.
   const next = changes.find(drawn)
   const several = changes.length > 1
@@ -124,7 +127,7 @@ export const ConnectionPreviewPane = (
   // discards the rest. It is saved from here only once its chat has accepted it.
   const creation = changes.find(entry => entry.creation)
   const appliable = creation
-    ? canApproveAlone(creation, unsavedConnections(pending))
+    ? canApproveAlone(creation, unsaved)
     : changes.every(entry => entry.applyError?.retryable !== false)
 
   // The change whose card is opened, so the next one starts closed.

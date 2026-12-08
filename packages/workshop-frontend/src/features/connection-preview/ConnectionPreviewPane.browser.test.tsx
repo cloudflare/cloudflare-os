@@ -337,12 +337,18 @@ it('shows the open chat its own changes, on its branch once it is forked, and no
 
 it('applies the chat\'s newest change though one no chat made is newer, which that approval would leave out', async () => {
   await page.viewport(1100, 800)
-  const { resolved } = renderPane(
+  const { resolved, emit } = renderPane(
     [action(1, { chatId: 4 }), action(2)], undefined, { chat: { id: 4, forked: true } })
 
   await expect.element(page.getByText('2 changes waiting')).toBeVisible()
   await page.getByRole('button', { name: 'Apply all' }).click()
   await expect.poll(() => resolved).toEqual(['approve 1'])
+
+  // A connection that applies in the order they were made leaves the newer one, which is still
+  // offered though the chat has no change left there.
+  emit(action(1, { chatId: 4, state: 'approved' }))
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await expect.poll(() => resolved).toEqual(['approve 1', 'approve 2'])
 })
 
 it('reads outside any chat beside a chat that is not forked', async () => {
