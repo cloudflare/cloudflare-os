@@ -367,12 +367,13 @@ export class GadgetSettings {
    * (`rebind`), which keeps its blueprint annotation and is refused if the binding changed since
    * it was read. The old connection stays in the workspace, as one taken away does.
    */
-  changeModel = async (name: string, modelId: string) => {
+  changeModel = async (name: string, modelId: string, expectedTarget?: number) => {
     const binding = this.#listed().find((each) => each.name === name)
-    if (!binding) throw new Error(`It no longer has env.${name}.`)
-    if (binding.modelId === modelId) return
+    const expected = expectedTarget ?? binding?.target
+    if (expected === undefined) throw new Error(`It no longer has env.${name}.`)
+    if (binding?.target === expected && binding.modelId === modelId) return
     const target = await this.#newModel(modelId)
-    await this.#with((gadget) => gadget.rebind(name, binding.target, target))
+    await this.#with((gadget) => gadget.rebind(name, expected, target))
     this.#readBindings(this.#run)
   }
 

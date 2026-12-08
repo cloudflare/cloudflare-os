@@ -290,8 +290,12 @@ export const ConnectResource = ({
   const [ready, setReady] = useState(false)
   // A creation of a kind without a form needs nothing more than the account.
   const formless = create !== undefined && kind !== undefined && !kind.creationConfigurator
-  // Only once the kind is known, as whether it has a creation form is.
-  const accountId = open && usable && !needsGrant && (resolvedPattern || resourceTypeId) && !formless && (!(create || save) || kind) ? usable.id : undefined
+  // When editing a saved binding, the deployment admin may have disabled this resource type (or
+  // its vendor). Once the catalog has loaded without a match, show a terminal unavailable state
+  // instead of starting a configurator whose save will fail or prompting to connect an account.
+  const unavailable = lockResourceType && state.status === 'ready' && kind === undefined
+  // Only once the kind is known, as whether it has a creation form or is still enabled is.
+  const accountId = open && usable && !needsGrant && (resolvedPattern || resourceTypeId) && !formless && (!(create || save || lockResourceType) || kind) ? usable.id : undefined
   const purpose = save ? 'save' : create ? 'create' : 'connect'
   // Prefer the stable type ID whenever the kind advertises one; fall back to the pattern.
   const typeId = kind ? getResourceTypeId(kind) : (resourceTypeId ?? resolvedPattern)
@@ -335,6 +339,7 @@ export const ConnectResource = ({
       resource={resource ?? kind?.title}
       reason={reason}
       notice={notice}
+      unavailable={unavailable ? 'This connection type is no longer available.' : undefined}
       onBack={onBack}
       accounts={accounts?.map((account) => ({
         id: account.id,

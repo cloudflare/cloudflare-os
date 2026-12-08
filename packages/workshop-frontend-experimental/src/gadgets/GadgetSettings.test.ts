@@ -250,6 +250,11 @@ describe('GadgetSettings', () => {
     await settings.changeModel('LLM', 'sonnet')
     expect(gadget.rebind).toHaveBeenCalledWith('LLM', 5, 41)
 
+    // When an explicit expectedTarget is captured at dialog open, passing it preserves the CAS
+    // check even if another tab already refreshed the binding to a newer target.
+    await settings.changeModel('LLM', 'opus', 2)
+    expect(gadget.rebind).toHaveBeenCalledWith('LLM', 2, 42)
+
     // What the server refuses, such as a binding changed meanwhile, is said as it said it.
     gadget.rebind.mockRejectedValueOnce(new Error('The binding LLM has changed since it was read.'))
     await expect(settings.changeModel('LLM', 'opus')).rejects.toThrow('changed since it was read')

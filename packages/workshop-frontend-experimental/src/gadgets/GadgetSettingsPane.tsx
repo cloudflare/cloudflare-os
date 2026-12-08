@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { agentKeyOf, attentionWords } from '@/automations/agents'
 import { useWorkspaceAgents } from '@/automations/useWorkspaceAgents'
@@ -87,6 +87,8 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
   const [problem, setProblem] = useState<string>()
   // The service connection currently being edited, kept while closing so the dialog doesn't blank.
   const [serviceEdit, setServiceEdit] = useState<{ open: boolean; info?: ServiceBindingEditInfo }>({ open: false })
+  // Sequence counter to ignore superseded readServiceEditInfo() responses if the user clicks Edit again or closes.
+  const serviceEditSeq = useRef(0)
   // What its agents want of the user, as the workspace's Agents tab says it, by spawner: an agent
   // is found by any of its spawners' ids.
   const { state: agentsState } = useWorkspaceAgents(workspaceId)
@@ -149,14 +151,25 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
         }}
         models={models ?? {}}
         // Said in the dialog, which stays open under why. Over a lost connection nothing is tried.
-        onChangeModel={async (name, modelId) => {
+        onChangeModel={async (name, modelId, expectedTarget) => {
           if (connection?.blocked()) return false
-          await settings.changeModel(name, modelId)
+          await settings.changeModel(name, modelId, expectedTarget)
         }}
-        onEditService={(binding) => attempt(`edit ${binding.resourceTitle || binding.name}`, async () => {
-          const info = await settings.readServiceEditInfo(binding.name)
-          setServiceEdit({ open: true, info })
-        })}
+        onEditService={(binding) => {
+          const seq = ++serviceEditSeq.current
+          setProblem(undefined)
+          if (connection?.blocked()) return
+          settings.readServiceEditInfo(binding.name).then(
+            (info) => {
+              if (seq === serviceEditSeq.current) setServiceEdit({ open: true, info })
+            },
+            (error: unknown) => {
+              if (seq === serviceEditSeq.current) {
+                setProblem(`Couldn’t edit ${binding.resourceTitle || binding.name}: ${messageOf(error)}`)
+              }
+            },
+          )
+        }}
         onUpdateAgent={async (spawnerId, setup) => {
           if (connection?.blocked()) return false
           await settings.updateAgent(spawnerId, setup)
@@ -182,8 +195,12 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
       {exports.dialogs}
       {serviceEdit.info && (
         <ConnectResource
+          key={`${serviceEdit.info.binding.name}:${serviceEdit.info.binding.target}`}
           open={serviceEdit.open}
-          onOpenChange={(open) => setServiceEdit((current) => ({ ...current, open }))}
+          onOpenChange={(open) => {
+            if (!open) serviceEditSeq.current++
+            setServiceEdit((current) => ({ ...current, open }))
+          }}
           vendorId={serviceEdit.info.vendorId}
           name={services.get(serviceEdit.info.vendorId)?.name ?? serviceEdit.info.vendorId}
           logoUrl={services.get(serviceEdit.info.vendorId)?.logoUrl}
