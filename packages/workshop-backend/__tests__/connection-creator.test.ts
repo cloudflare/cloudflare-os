@@ -15,6 +15,7 @@ import type {
 } from "@gadgets/workshop-shared/api";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
+import { ADMIN_CONFIG_KEY } from "../src/storage-schema/blueprints-kv.js";
 // Load the whole backend (the pool's `main`) up front, so its slow load does not count against the
 // first test's timeout.
 import "./test-worker.js";
@@ -159,6 +160,54 @@ describe("a connection made in a member's session", () => {
     await create(client);
 
     expect(onlyRecord(impl)).toMatchObject({ creationSpec, createdBy: COLLABORATOR });
+  }));
+});
+
+describe("the admin connection", () => {
+  // The pool's ADMINS names neither member, so each case says who is a deployment admin. It binds
+  // no BLUEPRINTS namespace either, where the admin config's mirror lives: `config` is what it holds.
+  function admins(impl: any, ...profileIds: string[]): void {
+    deployment(impl, profileIds, {});
+  }
+  function deployment(impl: any, profileIds: string[], config: object): void {
+    impl.env = { ...impl.env, ADMINS: profileIds, BLUEPRINTS: {
+      get: async (key: string) => key === ADMIN_CONFIG_KEY ? JSON.stringify(config) : null,
+    } };
+  }
+  const ONLY_ADMIN_OWNER =
+      "Only a workspace owner who is a deployment admin can add the admin connection.";
+
+  it("is made in the owner's session while the owner is a deployment admin", () =>
+      withClient(OWNER_USER_ID, async (impl, client) => {
+    admins(impl, OWNER.id);
+    await client.newAdminGatekeeper();
+
+    expect(onlyRecord(impl)).toMatchObject({ creationSpec: { type: "admin" }, createdBy: OWNER });
+  }));
+
+  it("is refused to an owner who is no deployment admin", () =>
+      withClient(OWNER_USER_ID, async (impl, client) => {
+    admins(impl, COLLABORATOR.id);
+    await expect(client.newAdminGatekeeper()).rejects.toThrow(ONLY_ADMIN_OWNER);
+
+    expect([...impl.storage.gatekeepers.list()]).toEqual([]);
+  }));
+
+  it("is refused while the deployment has the admin connection turned off", () =>
+      withClient(OWNER_USER_ID, async (impl, client) => {
+    deployment(impl, [OWNER.id], { disabledGatekeepers: ["deployment-admin"] });
+    await expect(client.newAdminGatekeeper())
+        .rejects.toThrow("The admin connection is turned off for this deployment.");
+
+    expect([...impl.storage.gatekeepers.list()]).toEqual([]);
+  }));
+
+  it("is refused to a collaborator, though they are a deployment admin", () =>
+      withClient(COLLABORATOR_USER_ID, async (impl, client) => {
+    admins(impl, COLLABORATOR.id, OWNER.id);
+    await expect(client.newAdminGatekeeper()).rejects.toThrow(ONLY_ADMIN_OWNER);
+
+    expect([...impl.storage.gatekeepers.list()]).toEqual([]);
   }));
 });
 

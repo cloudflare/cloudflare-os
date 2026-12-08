@@ -115,7 +115,9 @@ it('lists a file a change names at once, while its folder is still being asked',
     ],
   })
 
-  expect(previews).toEqual([{ gatekeeperId: DOC, item: 'file', title: 'Notes', iconUrl: undefined }])
+  expect(previews).toEqual([
+    { gatekeeperId: DOC, item: 'file', title: 'Notes', connectionTitle: 'Folder', iconUrl: undefined },
+  ])
 })
 
 it('asks a connection again after a lookup that failed, and no more once it has answered', async () => {

@@ -93,3 +93,18 @@ it('lets a long context be scrolled to its end, since all of it is sent', async 
   description.scrollTop = description.scrollHeight
   expect(description.scrollTop + description.clientHeight).toBeGreaterThanOrEqual(description.scrollHeight - 1)
 })
+
+it('shows which cells of a row are empty, by the tabs between them', async () => {
+  // Where the number starts in the context shown for `row`.
+  const startOf = async (row: string) => {
+    renderChip({ ...FOCUS, spot: { ...FOCUS.spot, context: row } })
+    await userEvent.click(chip())
+    const range = document.createRange()
+    range.setStart(page.getByText(/^West/).element().firstChild!, row.indexOf('42'))
+    const { left } = range.getBoundingClientRect()
+    root!.unmount()
+    container!.remove()
+    return left
+  }
+  expect(await startOf('West\t\t42')).toBeGreaterThan(await startOf('West\t42\t'))
+})

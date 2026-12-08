@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH,
   SNAPSHOT_SHARING_ERROR_CODES,
@@ -28,7 +28,8 @@ import { keyString } from "@gadgets/typed-storage";
 import type { ListOptions } from "@gadgets/typed-storage";
 import {
   actionBranch, actionLastChangedKey, branchOf, chatChangeClientKey, chatKey, chatKeyPrefix,
-  chatListingSpawnerKey, connectionVendorId, makeOverseerStorage, STAGING_KEY,
+  chatListingSpawnerKey, connectionVendorId, makeOverseerStorage, observerVerifierSource,
+  STAGING_KEY,
   type ActionRecord, type ActiveAgentRecord, type ApplyError, type AgentSpawnerBindingProps,
   type AutoApproveTagRecord,
   type AiChatAgentContext, type BindingRecord,
@@ -78,7 +79,7 @@ import { GadgetExportsImpl } from "./exports-session";
 import { scanWorkpieceForGrep, type GrepScan } from "./grep";
 import WORKTREE_BINDING_TYPES from "./worktree-binding.txt";
 import EXPORTS_BINDING_TYPES from "./exports-binding.txt";
-import { deploymentOutputForBlueprint, FormatOffer, listFormatOffers, readAdminConfig } from "./admin-config";
+import { adminConnectionEnabled, deploymentOutputForBlueprint, FormatOffer, listFormatOffers, readAdminConfig } from "./admin-config";
 import { canonicalJson } from "./canonical-json.js";
 import {
   adminCommitLogDepth, adminWorkspaceWritesEnabled, assertAdminViewLive, cutAdminAuditText, redactAdminAuditArgs, validateAdminAccessReason, withholdActionContent,
@@ -95,6 +96,7 @@ import {
   chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
 } from "./agent-compaction";
 import type { CachedRequest } from "./ai-models";
+import { ADMIN_CONNECTION_OFF, type AdminGatekeeperProps } from "./admin-gatekeeper";
 import { ChatCacheWarmer } from "./chat-cache-warming";
 import { ambientGatekeeperMode } from "./provisioning-policy";
 import {
@@ -556,14 +558,16 @@ function assertBindingNameFree(
   if (existing) throw new Error(`There is already a binding named "${name}".`);
 }
 
-function observerVendorId(record: GatekeeperRecord): string | null {
+// What verifies a collaborator observing through `record` (observerVerifierSource()), null for a
+// connection that verifies nobody. Throws for a legacy record, which can verify no one.
+function observerSource(record: GatekeeperRecord): {vendorId: string} | "kernel" | null {
   if (!record.creationSpec) {
     throw new Error(
         "This workspace has a legacy connection that cannot verify collaborators' access. Its " +
         "owner must remove the connection before the workspace can be shared, or start a new " +
         "workspace.");
   }
-  return connectionVendorId(record) ?? null;
+  return observerVerifierSource(record) ?? null;
 }
 
 // Human-readable title for an observer binding -- what the user sees both in the config modal and in
@@ -572,10 +576,13 @@ function observerBindingTitle(record: GatekeeperRecord): string {
   return record.resourceTitle || "Connection";
 }
 
+// The need for a connection whose collaborators choose an account of its vendor, or, for the
+// connection whose verifier the Workshop mints, the need ADMIN_CONNECTION_ID names.
 function observerBindingNeed(record: GatekeeperRecord): ObserverBindingNeed {
   return {
     gatekeeperId: record.id,
-    vendorId: observerVendorId(record)!,
+    vendorId: observerVerifierSource(record) === "kernel"
+      ? ADMIN_CONNECTION_ID : connectionVendorId(record)!,
     resourceTitle: observerBindingTitle(record),
     resourceUrl: record.resourceUrl,
     resourceTypeId: record.creationSpec?.type === "gatekeeper"
@@ -607,6 +614,7 @@ function connectionTypeFromCreationSpec(
     case "gatekeeper": return "gatekeeper";
     case "aiModel": return "ai_model";
     case "agentSpawner": return "agent_spawner";
+    case "admin": return "admin";
     case "ambient": return undefined;   // auto-provided, not a user-initiated connection
     case undefined: return undefined;
   }
@@ -2249,7 +2257,8 @@ class OverseerImpl implements AgentHooks {
   // notifications) read through action `readers.throughActionId` may be handed to `userId`'s User
   // DO: the owner always; a collaborator while "build", with an account chosen for every in-scope
   // gatekeeper, each verified by a workspace admission and then against every requirement recorded
-  // through that action (see ObserverAccountChoice.verifiedThroughActionId). One behind
+  // through that action (see ObserverAccountChoice.verifiedThroughActionId), and while the
+  // workspace holds the admin connection, a deployment admin now. One behind
   // waits for the profile's check in flight, or starts one through the latest action, then judges
   // again, so concurrent publishes share one set of calls and a record changed meanwhile is judged
   // as it now stands. False, calling nothing, for a legacy connection, an unconfigured gatekeeper,
@@ -2271,7 +2280,13 @@ class OverseerImpl implements AgentHooks {
         if (!choice || choice.denied || choice.verifiedThroughActionId === undefined) return false;
         if (choice.verifiedThroughActionId < readers.throughActionId) behind = true;
       }
-      if (!behind) return true;
+      // The admin connection, the one the Workshop verifies itself, admits deployment admins only
+      // (AdminGatekeeper.verifyObserverAccess()): its watermark says what was verified, not that
+      // the collaborator still is one, so that is checked locally at every handoff.
+      if (!behind) {
+        return gatekeepers.every(gk => observerVerifierSource(gk) !== "kernel") ||
+            isDeploymentAdmin(this.env, profileId);
+      }
       let check = this.#backgroundChecks.get(profileId);
       if (!check) {
         check = this.#checkInBackground(
@@ -2329,7 +2344,10 @@ class OverseerImpl implements AgentHooks {
         let allowed = true;
         if (batch.subresources.length > 0) {
           let user = this.wrapUserDo(this.users.get(this.users.idFromName(profileId)));
-          let verifier = await boundedUserUpdate(user.getVerifier(accountId, observerVendorId(gk)!));
+          let source = observerSource(gk);
+          let verifier = source === "kernel"
+              ? await this.observerLedger.verifierFor(gk, user, profileId, null)
+              : await boundedUserUpdate(user.getVerifier(accountId!, source!.vendorId));
           allowed = !!verifier && await boundedUserUpdate(this.observerLedger.allowsAccess(
               verifier, observer.observerId, gk, batch.subresources),
               "This service's access check timed out.");
@@ -2376,7 +2394,10 @@ class OverseerImpl implements AgentHooks {
       let choice = choices[gk.id];
       if (choice && !choice.denied && choice.verifiedThroughActionId !== undefined) return [];
       let reason: ChatAccessRequirement["reason"] = !choice ? "notChosen" : choice.denied ? "denied" : "unverified";
-      return [{gatekeeperId: gk.id, vendorId: observerVendorId(gk)!, reason}];
+      // ADMIN_CONNECTION_ID names the one connection whose verifier the Workshop mints.
+      let source = observerSource(gk);
+      let vendorId = source === "kernel" ? ADMIN_CONNECTION_ID : source!.vendorId;
+      return [{gatekeeperId: gk.id, vendorId, reason}];
     });
   }
 
@@ -7738,11 +7759,12 @@ class OverseerImpl implements AgentHooks {
       throw error;
     }
 
-    // A new account-requiring connection is in every "build" collaborator's verification scope
-    // immediately -- a live build session can getGatekeeperById() and openSession() on it with no
-    // observer check -- so sever those sessions. It is in no gadget's scope until some gadget
-    // binds it, which restarts then. A vendorless spec (aiModel/agentSpawner) is in nobody's
-    // scope (#inScopeGatekeepers skips it), so it widens nothing at creation -- including an
+    // A new connection that verifies collaborators (account-requiring, or one whose verifier the
+    // Workshop mints) is in every "build" collaborator's verification scope immediately -- a live
+    // build session can getGatekeeperById() and openSession() on it with no observer check -- so
+    // sever those sessions. It is in no gadget's scope until some gadget binds it, which restarts
+    // then. A spec that verifies nobody (aiModel/agentSpawner) is in nobody's scope
+    // (#inScopeGatekeepers skips it), so it widens nothing at creation -- including an
     // agentSpawner's env targets: an unbound spawner is unreachable and its env names
     // pre-existing records, so those enter a gadget's scope only when it binds the spawner,
     // which the transitive bind/promotion/hook diffs pick up (#gadgetReach).
@@ -7752,7 +7774,7 @@ class OverseerImpl implements AgentHooks {
     // the reset's response-delivery delay, and nothing else stops them reaching the new id in that
     // window. Publish, restart-check, and mark share one synchronous block, so no request can
     // interleave between the record appearing and the block taking effect.
-    if (creationSpec && "vendorId" in creationSpec) {
+    if (observerVerifierSource(gatekeeperRecord)) {
       if (this.#restartIfSessionsAffected(
           "Gadget restarted because a new connection was added.", "build")) {
         this.#gatekeepersPendingRestart.add(id);
@@ -8464,7 +8486,7 @@ class OverseerImpl implements AgentHooks {
   //
   // Unlike admission (#inScopeGatekeepers), historical producers alone do not block: their recorded
   // requirements protect data a gadget's state retains, not a route for new observations. Uses
-  // gatekeeperVendorId because observerVendorId throws on a legacy record without creationSpec.
+  // gatekeeperVendorId because observerSource throws on a legacy record without creationSpec.
   async #enforceExcludeObservers(gatekeeperId: number, observerIds: string[]): Promise<void> {
     let sharing = await this.getSharingManager();
     let vendorless = !gatekeeperVendorId(this.storage.gatekeepers.get(gatekeeperId));
@@ -9315,7 +9337,8 @@ class OverseerImpl implements AgentHooks {
   // openGatekeeperSession (the chokepoint every gatekeeper session passes through), the
   // slash-command invoke in #prepareChatMessage, GadgetClientImpl.bindWithSuggestedName (the
   // latter two take a client-supplied gatekeeper id and reach the connection outside
-  // openGatekeeperSession), startHook (the inbound delivery route, whose arming enable may itself
+  // openGatekeeperSession), #stampFocus (which reads the connection's title for a
+  // client-supplied id), startHook (the inbound delivery route, whose arming enable may itself
   // be the widening that scheduled the restart), ObserverLedger.authorizeObservation, and
   // GatekeeperClientImpl.getUiBundle (which asks a client minted before the block for its code).
   assertGatekeeperUsable(id: number): void {
@@ -9543,8 +9566,8 @@ class OverseerImpl implements AgentHooks {
         let gk = this.storage.gatekeepers.get(id);
         // A reachable legacy record (no creationSpec) counts even though it has no vendor to
         // verify against: nobody CAN be verified against it, so it becoming reachable must
-        // restart and quarantine -- fresh gadget opens then fail closed via observerVendorId().
-        return gk && (!gk.creationSpec || gatekeeperVendorId(gk));
+        // restart and quarantine -- fresh gadget opens then fail closed via observerSource().
+        return gk && (!gk.creationSpec || observerVerifierSource(gk));
       });
       if (newGadgets.size === 0 && newConnections.length === 0) continue;
       gadgets.add(gadgetId);
@@ -9734,28 +9757,34 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Checks a client-supplied focus (see ChatMessageOptions.focus) and stamps it with the gadget's
-  // current title. Like a capsule, it may name only a gadget of the workspace (not a worktree or
-  // a gatekeeper, nor a gadget still pending in another chat). capnweb-validate has checked its
-  // shape but not its lengths, and passes extra properties through, so the result is rebuilt
-  // from the declared fields.
+  // Checks a client-supplied focus (see ChatMessageOptions.focus) and stamps it with the current
+  // title of what it names. Like a capsule, it may name a gadget of the workspace or a connection,
+  // whose UI stands where a gadget's would (not a worktree, nor a gadget still pending in another
+  // chat). capnweb-validate has checked its shape but not its lengths, and passes extra properties
+  // through, so the result is rebuilt from the declared fields.
   #stampFocus(chatId: number, focus: MessageFocus | undefined)
       : StampedMessageFocus | undefined {
     if (!focus) return undefined;
     let {gadgetId, spot} = focus;
     let gadget = this.storage.gadgets.get(gadgetId);
-    if (!gadget || gadget.type === "worktree" ||
-        (gadget.pending && gadget.pending.chatId !== chatId)) {
-      throw new Error(`Chat message is focused on ${gadgetId}, which is not a gadget in this ` +
-          `workspace.`);
+    let connection = this.storage.gatekeepers.get(gadgetId);
+    // The id is client-supplied, and the title of a connection blocked pending a restart is not
+    // for a session the reset is about to sever.
+    if (connection) this.assertGatekeeperUsable(gadgetId);
+    let gadgetTitle = connection ? connection.resourceTitle || "(title unavailable)"
+        : gadget && gadget.type !== "worktree" &&
+          (!gadget.pending || gadget.pending.chatId === chatId) ? gadget.title : undefined;
+    if (gadgetTitle === undefined) {
+      throw new Error(`Chat message is focused on ${gadgetId}, which is not a gadget or a ` +
+          `connection in this workspace.`);
     }
-    if (!spot) return {gadgetId, gadgetTitle: gadget.title};
+    if (!spot) return {gadgetId, gadgetTitle};
     let {anchor, label, context} = spot;
     if (anchor.length > MAX_FOCUS_ANCHOR_LENGTH || label.length > MAX_FOCUS_LABEL_LENGTH ||
         (context?.length ?? 0) > MAX_FOCUS_CONTEXT_LENGTH) {
       throw new Error("Chat message's focus is longer than the GadgetFocus limits allow.");
     }
-    return {gadgetId, gadgetTitle: gadget.title,
+    return {gadgetId, gadgetTitle,
             spot: context === undefined ? {anchor, label} : {anchor, label, context}};
   }
 
@@ -10033,17 +10062,23 @@ class OverseerImpl implements AgentHooks {
   }
 
   // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
-  // so the log keeps the order the model saw.
-  takeSteers(chatId: number): Steer[] {
+  // so the log keeps the order the model saw. A steer focused on what the running turn holds no
+  // binding for (`holds`) is not read by it, nor is any after it: bindings are named as a turn
+  // starts (see prepareChatBindings), so they wait for this one to end, as steers it never read
+  // (see #finishAgentTurn).
+  takeSteers(chatId: number, holds: (id: WorkpieceId) => boolean): Steer[] {
     let meta = this.storage.chatMeta.get(chatId);
-    return meta?.queuedSteers ? this.#logQueuedSteers(meta, true) : [];
+    if (!meta?.queuedSteers) return [];
+    let waiting = meta.queuedSteers.findIndex(({focus}) => focus && !holds(focus.gadgetId));
+    return waiting === 0 ? [] : this.#logQueuedSteers(meta, true, waiting < 0 ? undefined : waiting);
   }
 
-  // Moves the chat's queued steers into its log as user messages, `steered` unless they prompt a
-  // turn, then writes `meta` without them. Subscribers thus get the messages before the metadata,
-  // as subscribeToChat's catch-up delivers them.
-  #logQueuedSteers(meta: StoredChatMetadata, steered: boolean): Steer[] {
-    let steers = (meta.queuedSteers ?? []).map(({text, author, focus}) => {
+  // Moves the chat's queued steers, or the first `count` of them, into its log as user messages,
+  // `steered` unless they prompt a turn, then writes `meta` without them. Subscribers thus get
+  // the messages before the metadata, as subscribeToChat's catch-up delivers them.
+  #logQueuedSteers(meta: StoredChatMetadata, steered: boolean, count?: number): Steer[] {
+    let queued = meta.queuedSteers ?? [];
+    let steers = queued.slice(0, count).map(({text, author, focus}) => {
       this.storage.chats.put({
         chatId: meta.id,
         sequence: this.nextChatSequence(meta.id),
@@ -10056,7 +10091,8 @@ class OverseerImpl implements AgentHooks {
       });
       return {text, focus};
     });
-    delete meta.queuedSteers;
+    if (steers.length < queued.length) meta.queuedSteers = queued.slice(steers.length);
+    else delete meta.queuedSteers;
     meta.lastActive = this.getChatTimestamp();
     this.storage.chatMeta.put(meta);
     return steers;
@@ -10885,11 +10921,11 @@ class OverseerImpl implements AgentHooks {
 
   // Every binding name currently claimed in the given chat's scope: the seed layer (or, for a
   // chat that hasn't been seeded yet, the prospective seed it would take -- see
-  // prepareChatBindings) and the names recorded on log messages (pasted resources, live
-  // connection requests, created gadgets, the arguments of delivered agent calls). Every name is
-  // stamped on its message when it is claimed, so this is a plain scan. Callers that already
-  // hold the chat's messages may pass them to skip the listing. Always includes the automatic
-  // env.GIT's name, so no new chat binding takes (and shadows) it.
+  // prepareChatBindings) and the names recorded on log messages (pasted resources, what a message
+  // was focused on, live connection requests, created gadgets, the arguments of delivered agent
+  // calls). Every name is stamped on its message when it is claimed, so this is a plain scan.
+  // Callers that already hold the chat's messages may pass them to skip the listing. Always
+  // includes the automatic env.GIT's name, so no new chat binding takes (and shadows) it.
   chatScopeNames(chatId: number, chatMessages?: Iterable<AiChatMessage>): Set<string> {
     let context = this.getChatAgentContext(chatId);
     let taken: Set<string>;
@@ -10914,6 +10950,7 @@ class OverseerImpl implements AgentHooks {
         for (let capsule of msg.capsules ?? []) {
           if (capsule.bindingName !== undefined) taken.add(capsule.bindingName);
         }
+        if (msg.focus?.bindingName !== undefined) taken.add(msg.focus.bindingName);
         for (let call of msg.toolCalls ?? []) {
           if ((call.toolName === "createGadget" || call.toolName === "createWorktree" ||
                call.toolName === "createExternalResource") &&
@@ -11025,10 +11062,11 @@ class OverseerImpl implements AgentHooks {
   //     into the seed map, each named by its gatekeeper's suggested binding name. A regular chat
   //     then takes in each ambient resource the workspace gains later, on its next turn.
   //   - Persisted messages that introduced resources but carry no binding name yet -- pasted
-  //     resources, plus connection requests from before agents named their own -- are named
-  //     (via the quick model when configured, else the gatekeeper's suggested name) and stamped,
-  //     so history replay always sees named resources. Stamped = permanent; a crash before
-  //     stamping just means naming reruns next turn.
+  //     resources, what a message was focused on where the chat holds no binding for it, plus
+  //     connection requests from before agents named their own -- are named (via the quick model
+  //     when configured, else the gatekeeper's suggested name) and stamped, so history replay
+  //     always sees named resources. Stamped = permanent; a crash before stamping just means
+  //     naming reruns next turn.
   async prepareChatBindings(chatId: number, chatMessages: AiChatMessage[])
       : Promise<SeedBindingInfo[]> {
     let context = this.getChatAgentContext(chatId);
@@ -11148,6 +11186,13 @@ class OverseerImpl implements AgentHooks {
             anythingToName = true;
           }
         }
+        let {focus} = msg;
+        if (focus?.bindingName !== undefined) {
+          taken.add(focus.bindingName);
+          if (!nameByTarget.has(focus.gadgetId)) nameByTarget.set(focus.gadgetId, focus.bindingName);
+        } else if (focus && !nameByTarget.has(focus.gadgetId)) {
+          anythingToName = true;
+        }
         for (let call of msg.toolCalls ?? []) {
           if (call.toolName === "createGadget") {
             taken.add(call.input.bindingName);
@@ -11196,8 +11241,8 @@ class OverseerImpl implements AgentHooks {
     // A regular chat also takes in each ambient resource the workspace gained after the chat
     // started (e.g. the owner turned on Web Search), deduped against every name in its scope. The
     // system prompt keeps the list the chat started with; the agent learns of the new resource from
-    // a "catalogChange" message instead (see agent.ts). A spawned chat's env stays its spawner's
-    // (see #gadgetReach).
+    // a "catalogChange" message instead (see agent.ts). A spawned chat takes in none (see
+    // #gadgetReach).
     if (!context.spawnerConfig) {
       let known = new Set(ambientIds);
       let gained = [...this.storage.gatekeepers.list()]
@@ -11222,8 +11267,9 @@ class OverseerImpl implements AgentHooks {
       let quick = await this.#getNamingQuickModel();
 
       // Name one resource: reuse the target's existing name in scope when there is one, else ask
-      // the quick model, else fall back to the gatekeeper's suggested binding name (suffixed to
-      // uniqueness). Never fails -- worst case the generic fallback names it RESOURCE_<n>.
+      // the quick model, else fall back to the gadget's own binding name or the gatekeeper's
+      // suggested one (suffixed to uniqueness). Never fails -- worst case the generic fallback
+      // names it RESOURCE_<n>.
       let nameFor = async (target: WorkpieceId | undefined, subject: string)
           : Promise<string> => {
         if (target !== undefined) {
@@ -11232,7 +11278,8 @@ class OverseerImpl implements AgentHooks {
         }
         let name = quick ? await this.generateBindingName(subject, taken, quick) : undefined;
         if (name === undefined) {
-          let suggested: string | undefined;
+          let suggested =
+              target === undefined ? undefined : this.storage.gadgets.get(target)?.bindingName;
           if (target !== undefined && this.storage.gatekeepers.get(target)) {
             try {
               suggested =
@@ -11255,6 +11302,13 @@ class OverseerImpl implements AgentHooks {
             if (capsule.bindingName !== undefined) continue;
             capsule.bindingName =
                 await nameFor(capsule.gatekeeperId, capsule.description.title);
+            stamped = true;
+          }
+          // Designation is authorization: what the sender pointed at is bound like what they
+          // pasted, unless the chat holds it already.
+          let {focus} = msg;
+          if (focus && focus.bindingName === undefined && !nameByTarget.has(focus.gadgetId)) {
+            focus.bindingName = await nameFor(focus.gadgetId, focus.gadgetTitle);
             stamped = true;
           }
         } else if (msg.type === "connectionRequest" &&
@@ -11417,7 +11471,8 @@ class OverseerImpl implements AgentHooks {
       // Singleton gatekeepers (e.g. the Context Library) are auto-provided to every gadget, not
       // user-configured, so they're excluded from blueprints (re-added automatically on open). This
       // also covers an ambient capsule the agent promoted to a named binding via setGadgetBinding.
-      if (gk.creationSpec?.type === "ambient") continue;
+      // The admin connection is left out too: it is this deployment's, and its owner's to add.
+      if (gk.creationSpec?.type === "ambient" || gk.creationSpec?.type === "admin") continue;
 
       // Annotation is optional. When absent, the binding is included with an empty
       // description and no resource suggestion. Legacy records may carry an `included:
@@ -11508,6 +11563,8 @@ class OverseerImpl implements AgentHooks {
               `Remove it from the spawner's configuration first.`);
         }
         let targetSpec = targetGk.creationSpec;
+        // Left out as the gadget's own binding to it is (above): an installed spawner gets none.
+        if (targetSpec?.type === "admin") continue;
         if (targetSpec?.type === "gatekeeper" || targetSpec?.type === "aiModel") {
           // Synthesize a spawner-only binding, named after the spawner env name (suffixed if an
           // edge already claims it), described from the target's own creation spec.
@@ -13013,7 +13070,8 @@ class OverseerImpl implements AgentHooks {
   // restricts spawned agents to describeBinding/executeCode), and connection requests are created
   // only by the former, so no accepted request can ever add a connection to a spawned chat beyond
   // the spawner's bindings. If spawned agents ever gain either tool, this closure must learn about
-  // it too.
+  // it too. What the chat's own user pastes into it or sends it a focus on is bound past that
+  // ceiling (see prepareChatBindings), and is not in this closure.
   #gadgetReach(gadgetId: WorkpieceId, hooks = this.#enabledHookConnections(),
                edges?: Map<WorkpieceId, ObserverReachEdge[]>): GadgetReach {
     let reach: GadgetReach = {gadgetIds: new Set(), gatekeeperIds: new Set()};
@@ -13083,7 +13141,7 @@ class OverseerImpl implements AgentHooks {
   //     through which a gadget it reaches recorded requirements, whose data that gadget's state
   //     may hold whether or not it still binds the connection.
   //
-  // The scope filter runs before observerVendorId(), which throws on a legacy record with no
+  // The scope filter runs before observerSource(), which throws on a legacy record with no
   // creationSpec: an unrelated legacy connection outside the caller's scope must not block their
   // open, since nothing they can reach needs verification against it. An in-scope one still
   // throws, fail-closed (and "build" scope is everything, so it always throws there).
@@ -13103,7 +13161,7 @@ class OverseerImpl implements AgentHooks {
     let result: GatekeeperRecord[] = [];
     for (let gk of this.storage.gatekeepers.list()) {
       if (ids && !ids.has(gk.id)) continue;
-      if (!observerVendorId(gk)) continue;
+      if (!observerSource(gk)) continue;
       result.push(gk);
     }
     // A simulated resource has no account behind it to verify anyone against. Approving its
@@ -13400,7 +13458,7 @@ class OverseerImpl implements AgentHooks {
       this.storage.observers.put(record);
     }
     let {observerId} = record;
-    let accountChoices: {[gatekeeperId: number]: number} = Object.fromEntries(
+    let accountChoices: {[gatekeeperId: number]: number | null} = Object.fromEntries(
         Object.entries(record.accountChoices).map(([id, choice]) => [id, choice.accountId]));
 
     // Failures from the previous pass, keyed by gatekeeper id: an already-configured binding whose
@@ -13442,8 +13500,13 @@ class OverseerImpl implements AgentHooks {
         //    bindings use the collaborator's matching provided account automatically; unlike an
         //    ordinary connection, there is no meaningful account choice when one already exists.
         //    On a re-prompt, leave a failed ambient binding uncovered so the client can explain the
-        //    failure rather than silently retrying the same account.
+        //    failure rather than silently retrying the same account. A connection whose verifier
+        //    the Workshop mints has no account to choose, so it is covered at once, with null.
         let uncovered = inScope.filter(gk => !(gk.id in accountChoices));
+        for (let gk of uncovered) {
+          if (observerVerifierSource(gk) === "kernel") accountChoices[gk.id] = null;
+        }
+        uncovered = uncovered.filter(gk => !(gk.id in accountChoices));
         let ambientNeeds = uncovered.flatMap(gk => {
           let spec = gk.creationSpec;
           return spec?.type === "ambient" && !passFailures.has(gk.id)
@@ -13519,20 +13582,26 @@ class OverseerImpl implements AgentHooks {
         //    once. `denials` holds the definitive ones: the account gone, or refused access by
         //    addObserver() or verifyObserverAccess(). An addObserver() throw is taken as a refusal,
         //    since gatekeepers don't tell one from an outage; the next admission clears the mark.
+        //    A connection whose verifier the Workshop mints refuses for good: no account choice
+        //    can repair it, so its refusals are kept apart, by gatekeeper id.
         let failures = new Map<number, ObserverBindingFailure>();
         let denials = new Set<number>();
+        let refused = new Map<number, string>();
 
         await Promise.all(inScope.map(async gk => {
           // Removed while this open awaited: step 6 re-runs the pass without it.
           if (!this.storage.gatekeepers.get(gk.id)) return;
           let accountId = accountChoices[gk.id];
-          let vendorId = observerVendorId(gk);
-          if (!vendorId) {
+          let source = observerSource(gk);
+          if (!source) {
             throw new Error("An observer account was requested for a non-gatekeeper binding.");
           }
+          let vendorId = source === "kernel" ? undefined : source.vendorId;
 
           try {
-            let verifier = await clientUser.getVerifier(accountId, vendorId);
+            let verifier = source === "kernel"
+                ? await this.observerLedger.verifierFor(gk, clientUser, profileId, null)
+                : await clientUser.getVerifier(accountId!, source.vendorId);
             if (!verifier) {
               denials.add(gk.id);
               throw new Error("This account is no longer connected.");
@@ -13561,11 +13630,13 @@ class OverseerImpl implements AgentHooks {
             }
           } catch (err) {
             // Either a settled denial or an operational failure (expired credentials, upstream
-            // outage). Treat every failure as repairable and let the user try again.
-            failures.set(gk.id, {accountId, reason: stringifyError(err)});
+            // outage). Treat every failure of an account as repairable and let the user try again.
+            if (source === "kernel") refused.set(gk.id, stringifyError(err));
+            else failures.set(gk.id, {accountId: accountId!, reason: stringifyError(err)});
             this.logger.warn("observer verification failed", {
               event: "gatekeeper.observer.verify.failed",
-              gatekeeperId: gk.id, vendorId, accountId, observerId, error: err,
+              gatekeeperId: gk.id, vendorId, accountId: accountId ?? undefined, observerId,
+              error: err,
             });
           }
         }));
@@ -13591,21 +13662,38 @@ class OverseerImpl implements AgentHooks {
           continue;
         }
 
-        if (failures.size > 0) {
-          // A definitive denial of a choice admitted to background reads (one with a watermark)
-          // also ends them (see #denyBackgroundReads): later observations of what it was refused
-          // record nothing new to check. The choice is as this pass verified it (step 6), so a
-          // concurrent admission's newer verification stands; a background check's progress,
-          // which verified only what was recorded since, does not.
+        // A definitive denial of a choice admitted to background reads (one with a watermark) also
+        // ends them (see #denyBackgroundReads): later observations of what it was refused record
+        // nothing new to check. The choice is as this pass verified it (step 6), so a concurrent
+        // admission's newer verification stands; a background check's progress, which verified
+        // only what was recorded since, does not.
+        let endBackgroundReads = () => {
           for (let id of denials) {
             let current = this.storage.observers.get(profileId);
             let choice = current?.accountChoices[id];
+            let accountId = refused.has(id) ? null : failures.get(id)?.accountId;
             if (current?.observerId === observerId && choice && !choice.denied &&
-                choice.verifiedThroughActionId !== undefined &&
-                choice.accountId === failures.get(id)!.accountId) {
+                choice.verifiedThroughActionId !== undefined && choice.accountId === accountId) {
               this.#denyBackgroundReads(current, id);
             }
           }
+        };
+
+        if (refused.size > 0) {
+          // Terminal at once, naming no account: there is none to choose again.
+          endBackgroundReads();
+          let lines = inScope.filter(gk => refused.has(gk.id))
+              .map(gk => `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!)}`);
+          if (failures.size > 0) {
+            lines.push(await this.#describeObserverFailures(clientUser, inScope, failures));
+          }
+          throw new Error(
+              "This workspace could not confirm that you are permitted to observe all of the data it " +
+              "has accessed:\n" + lines.join("\n"));
+        }
+
+        if (failures.size > 0) {
+          endBackgroundReads();
           // This pass's own denials undo nothing it checked.
           choicesSeen = readChoices(scope);
 
@@ -15372,6 +15460,28 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return result;
   }
 
+  // The one place the admin connection is added. Its reads are made as the owner, so only an
+  // owner who is a deployment admin may add it; the facet checks again at every read. None is
+  // added while the deployment has it turned off (see adminConnectionEnabled()).
+  async newAdminGatekeeper(): Promise<GatekeeperClient<any>> {
+    if (!this.isOwner || !isDeploymentAdmin(this.impl.env, this.clientProfileId)) {
+      throw new Error("Only a workspace owner who is a deployment admin can add the admin " +
+          "connection.");
+    }
+    if (!adminConnectionEnabled(await readAdminConfig(this.impl.env))) {
+      throw new Error(ADMIN_CONNECTION_OFF);
+    }
+    let props: AdminGatekeeperProps = {
+      userId: this.clientProfileId, workspaceId: this.impl.ctx.id.toString(),
+    };
+    let result = await this.impl.addGatekeeper(
+        this.impl.ctx.exports.AdminGatekeeper({props}), {type: "admin"},
+        this.clientUserId, this.#mintedCapabilityHolder(), undefined,
+        await this.#getClientProfile());
+    await this.recordConnectionCreated(result, "admin");
+    return result;
+  }
+
   async listAgentSpawners(chatId?: number): Promise<AgentSpawnerInfo[]> {
     let storage = this.impl.storage;
     // The gadgets the chat sees: permanent ones, and its own provisional ones.
@@ -16699,6 +16809,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async newAgentSpawnerGatekeeper(_config: AgentSpawnerConfig): Promise<GatekeeperClient<any>> {
     this.#deny();
   }
+  async newAdminGatekeeper(): Promise<GatekeeperClient<any>> {
+    this.#deny();
+  }
   async listAgentSpawners(_chatId?: number): Promise<AgentSpawnerInfo[]> { this.#deny(); }
   // Pending actions are queried eagerly for the badge; resolved history is demand-loaded. Return
   // an empty terminal page so this speculative read does not fail for "use" collaborators.
@@ -16918,7 +17031,7 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
       // deployment-wide row and so refuse every investigation of this workspace.
       workspaceTitle: cutAdminAuditText(impl.storage.title.get(), MAX_ADMIN_AUDIT_ARG_LENGTH),
       method,
-      args: redactAdminAuditArgs(args),
+      args: redactAdminAuditArgs(args, this.#terms.via),
       reason: this.#reason,
       access: refused ? "off" : "metadata",
       ...(refused ? {refused} : {}),
@@ -17171,7 +17284,8 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
   // id, the handle connections know the collaborator by. A profile the collaborator table lacks
   // is made of the id alone, as a share link's creator's is. Choices come in connection id
   // order, as an object lists integer keys, and one outlives its connection, which then gives it
-  // no vendor. The listing is read to its end before the connections are read.
+  // no vendor. A connection whose verifier the Workshop mints has no account chosen, so its null
+  // entry is left out. The listing is read to its end before the connections are read.
   async listObservers(): Promise<AdminObserver[]> {
     return this.#call("listObservers", {}, async () => {
       let storage = this.#impl.storage;
@@ -17179,11 +17293,12 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
       return [...storage.observers.list()].map((record): AdminObserver => ({
         profile: sharing.getCreatorProfile(record.profileId) ??
             {type: "user", id: record.profileId, name: record.profileId},
-        accountChoices: Object.entries(record.accountChoices).map(([id, {accountId}]) => ({
-          gatekeeperId: Number(id),
-          accountId,
-          vendorId: gatekeeperVendorId(storage.gatekeepers.get(Number(id))),
-        })),
+        accountChoices: Object.entries(record.accountChoices).flatMap(([id, {accountId}]) =>
+          accountId === null ? [] : [{
+            gatekeeperId: Number(id),
+            accountId,
+            vendorId: gatekeeperVendorId(storage.gatekeepers.get(Number(id))),
+          }]),
       }));
     });
   }
@@ -17253,7 +17368,7 @@ async function runAdminWrite(impl: OverseerImpl, action: AdminWriteAction, args:
       // A stop drops the chat's queued steers, which the client that stops puts in its draft. No
       // client stops this turn, so they are logged first, as when a turn fails: they stay in the
       // chat as their senders' messages, and the agent reads them when it next runs.
-      impl.takeSteers(chatId);
+      impl.takeSteers(chatId, () => true);
       impl.cancelAgent(chatId);
       return;
 

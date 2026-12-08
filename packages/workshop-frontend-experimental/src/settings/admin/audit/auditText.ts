@@ -31,7 +31,7 @@ export const KIND_NAMES: Record<AdminAuditKind, string> = {
 }
 
 /** How an admin's calls reached the deployment. */
-export const VIA_NAMES: Record<AdminVia, string> = { api: 'API', cli: 'CLI' }
+export const VIA_NAMES: Record<AdminVia, string> = { api: 'API', cli: 'CLI', gatekeeper: 'Admin gatekeeper' }
 
 // The settings kept as lists of entries with ids, whose change with no key is a change of order.
 const ORDERED_SETTING_NAMES = new Map([

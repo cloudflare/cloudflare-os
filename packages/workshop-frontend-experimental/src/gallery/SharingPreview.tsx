@@ -9,6 +9,7 @@ import type {
   UserDirectoryRecord,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
+import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { Building06Icon, UserGroupIcon } from '@/components/icons'
 import { AccessMenu, Banner, Button, ListGroup, MemberListItem, ShareNote } from '@gadgets/ui'
 import { ConfirmAccessForm, type ConfirmAccessRow } from '@/blocks/ConfirmAccessForm'
@@ -82,7 +83,7 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       return meta
     }),
     listCollaborators: () => later(() => structuredClone(people)),
-    listObserverRequirements: () => later(() => [{ gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget' }, { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com' }]),
+    listObserverRequirements: () => later(() => [{ gatekeeperId: 3, vendorId: 'google', resourceTitle: 'Q3 budget' }, { gatekeeperId: 4, vendorId: 'gitlab', resourceTitle: 'All repositories', resourceUrl: 'https://gitlab.com' }, { gatekeeperId: 5, vendorId: ADMIN_CONNECTION_ID, resourceTitle: 'Deployment admin' }]),
     addCollaborator: (username: string, grant: CollaboratorGrant) => later(() => {
       const found = DIRECTORY.find(({ id }) => id === username.trim().toLowerCase())
       if (!found) return null

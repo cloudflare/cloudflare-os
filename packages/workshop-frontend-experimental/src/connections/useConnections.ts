@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { useApi } from '@/rpc/ApiContext'
 import { ConnectedAccounts } from './ConnectedAccounts'
@@ -28,20 +28,32 @@ export type ConnectionsState =
  * `reloadAddable` reads again which services can be added as they are, which the backend tells of
  * no change to: one of them is on offer again once its account is disconnected.
  */
-export const useConnections = (): { state: ConnectionsState; reloadAddable: () => void } => {
+export type AccountsSnapshot = {
+  accounts: ConnectedAccount[]
+  /** Increments for each fresh client subscription, distinguishing a new baseline from live updates. */
+  generation: number
+}
+
+export const useConnections = (): {
+  state: ConnectionsState
+  accountsSnapshot: AccountsSnapshot | undefined
+  reloadAddable: () => void
+} => {
   const { api, reconnecting } = useApi()
   const [vendors, setVendors] = useState<GatekeeperVendorInfo[]>()
   const [addable, setAddable] = useState<GatekeeperVendorInfo[]>([])
   const [addableAsked, setAddableAsked] = useState(false)
-  const [accounts, setAccounts] = useState<ConnectedAccount[]>()
+  const [accountsSnapshot, setAccountsSnapshot] = useState<AccountsSnapshot>()
   const [problem, setProblem] = useState<string>()
   // Bumped to ask again after a failure.
   const [attempt, setAttempt] = useState(0)
+  const generationRef = useRef(0)
 
   useEffect(() => {
     // Over a lost connection it could only fail; the new connection's `api` reads it.
     if (reconnecting) return
     let cancelled = false
+    const generation = ++generationRef.current
     const fail = (error: unknown) => {
       if (!cancelled) setProblem(error instanceof Error ? error.message : String(error))
     }
@@ -59,7 +71,7 @@ export const useConnections = (): { state: ConnectionsState; reloadAddable: () =
     // The user's own, not a workspace's, so no workspace restarting breaks it; the backend puts it
     // back itself after a restart of its own, and tells of every account again.
     const subscription = api.subscribeConnectedAccounts(new ConnectedAccounts((next) => {
-      if (!cancelled) setAccounts(next)
+      if (!cancelled) setAccountsSnapshot({ accounts: next, generation })
     }))
     subscription.catch(fail)
     return () => {
@@ -71,6 +83,7 @@ export const useConnections = (): { state: ConnectionsState; reloadAddable: () =
   const reloadAddable = () => {
     api.listAddableGatekeepers().then(setAddable, () => {})
   }
+  const accounts = accountsSnapshot?.accounts
   // What was read stays up when reading it again fails, as over a connection that then drops.
   // The same until what it is read from changes, for whoever is drawn again far more often, as a chat is.
   const state = useMemo((): ConnectionsState => {
@@ -82,5 +95,5 @@ export const useConnections = (): { state: ConnectionsState; reloadAddable: () =
     }
     return { status: 'failed', message: problem, retry }
   }, [vendors, addable, accounts, addableAsked, problem])
-  return { state, reloadAddable }
+  return { state, accountsSnapshot, reloadAddable }
 }

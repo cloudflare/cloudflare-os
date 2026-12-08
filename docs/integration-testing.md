@@ -92,6 +92,20 @@ tracks Context source/config edits for watch reruns while excluding its generate
 
 Run just these cases with `pnpm --filter @gadgets/integration-tests test:run __tests__/context-sharing.test.ts`.
 
+### The admin connection
+
+`__tests__/admin-gatekeeper.test.ts` runs the Workshop alone, on a deployment with three admins, and
+drives it through the public RPC API and scripted agent turns whose code uses the built-in admin
+connection. It covers who can add the connection, how each read is observed and audited, what an
+agent is refused, who the observer check lets open a workspace that holds it, a spawned agent
+holding it through its spawner, and what demoting the owner or a collaborator does. Nothing of the connection or of
+the Admin API is faked.
+
+`__tests__/admin-gatekeeper-harness.ts` holds what the suite uses. The connection is added with
+`newAdminGatekeeper()`, as the picker adds it. Its scripted model (`turnModels()`) finds a turn's
+steps by a marker in the message that starts the turn, not by the order requests arrive in. Run it
+alone with `pnpm --filter @gadgets/integration-tests test:run __tests__/admin-gatekeeper.test.ts`.
+
 ### Storage isolation is by convention, because the alternative is worse
 
 `server.reset()` exists, and measuring it settles the question: **~3 s per call**, which is more than

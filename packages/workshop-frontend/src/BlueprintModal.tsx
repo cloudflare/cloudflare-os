@@ -8,6 +8,7 @@ import { copyToClipboard } from './clipboard'
 import {
   BindingCardData,
   BlueprintBindingCard,
+  inBlueprints,
   loadBindingCardData,
 } from './components/BlueprintBindingCard'
 
@@ -113,7 +114,7 @@ export default function BlueprintModal({ open, onClose, overseer, gadget, metada
       // still-provisional additions.
       const list = await gadget.listBindings()
       const loaded = await Promise.all(list.map((b) => loadBindingCardData(gadget, b)))
-      setBindings(loaded.filter((b): b is BindingCardData => b !== null))
+      setBindings(loaded.filter((b): b is BindingCardData => b !== null && inBlueprints(b.creationSpec)))
     } catch (err) {
       console.error('Failed to load bindings:', err)
       setBindingsError('Could not load connections.')

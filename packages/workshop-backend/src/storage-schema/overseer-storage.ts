@@ -102,6 +102,20 @@ export function connectionVendorId(record: GatekeeperRecord | undefined): string
 }
 
 /**
+ * What verifies a collaborator who observes through a connection: an account of the connection's
+ * vendor, which the collaborator chooses; "kernel" for a built-in connection that verifies who the
+ * collaborator is, with a verifier the Workshop mints and no account chosen (see
+ * KernelObserverVerifier); undefined for a connection that verifies nobody (aiModel/agentSpawner)
+ * and for a legacy record with no creationSpec.
+ */
+export function observerVerifierSource(record: GatekeeperRecord | undefined)
+    : {vendorId: string} | "kernel" | undefined {
+  if (record?.creationSpec?.type === "admin") return "kernel";
+  let vendorId = connectionVendorId(record);
+  return vendorId === undefined ? undefined : {vendorId};
+}
+
+/**
  * A stored blueprint annotation. Those written while the UI still offered an exclusion control
  * may carry `included: false`, which keeps the binding out of blueprints. Nothing writes the
  * flag anymore, but old binding edges still hold it and collectBindingMetadata honors it.
@@ -1261,8 +1275,12 @@ export type ObserverRecord = {
 
 /** One gatekeeper's entry in ObserverRecord.accountChoices. */
 export type ObserverAccountChoice = {
-  /** A ConnectedAccountRecord in THIS user's own User DO. */
-  accountId: number;
+  /**
+   * A ConnectedAccountRecord in THIS user's own User DO: their provider account, which the
+   * provider checks them with. Null for the admin connection, which has no provider and so no
+   * account: the Workshop checks the user itself (observerVerifierSource() is "kernel").
+   */
+  accountId: number | null;
   /**
    * The highest action id whose observer requirements were checked against `accountId`, so
    * background reads (chat heads and unread previews; see OverseerImpl.mayReadChatState)

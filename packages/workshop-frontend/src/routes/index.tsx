@@ -215,6 +215,8 @@ export function HomePageContent({ prompt }: HomeSearch) {
         <ChatComposer
           createCapsuleGatekeeper={createCapsuleGatekeeper}
           getOverseer={getOverseer}
+          // The Home composer creates a workspace of the user's own.
+          ownsWorkspace
           onSend={handleSend}
           isAgentActive={false}
           models={models}

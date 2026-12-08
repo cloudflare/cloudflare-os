@@ -1180,6 +1180,8 @@ testGmailPrototype.runTestOperation = async function(
     return await session.listLabels();
   case "session.getMailboxAddress":
     return await session.getMailboxAddress();
+  case "session.listSendAsAddresses":
+    return await session.listSendAsAddresses();
   case "session.send":
     return await session.send(id as string[], value as string, extra as string, options as GmailComposeOptions);
   case "session.sendCaptureFailure":

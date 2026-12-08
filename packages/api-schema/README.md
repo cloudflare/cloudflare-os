@@ -125,11 +125,13 @@ which `@gadgets/api-cli`'s `build` and `test` and the integration tests depend o
 interface or to its `src/app-api.ts` needs no step of its own, and nothing to commit.
 
 Each generation writes this directory and `packages/api-cli/generated/`, `pnpm cf-os api`'s command
-table and its copy of the agent declarations, removes the `gatekeeper-apps/` files of a gatekeeper
-that no longer declares an app UI, and records in `generated/.inputs.json` a SHA-256 of every file
-it read and wrote. `--if-stale` generates only when one of those differs or is gone, or a gatekeeper
-package is new; checking costs a read of each file, and no TypeScript is loaded unless it
-generates. It prints nothing on stdout, so `pnpm cf-os`'s stdout is the CLI's.
+table and its copy of the agent declarations, writes
+`packages/workshop-backend/src/generated/admin-binding.txt`, the declarations of `AdminBinding` (the
+Admin API's reads, which the backend's admin connection serves; its `build:worker` and `test:run`
+generate first), removes the `gatekeeper-apps/` files of a gatekeeper that no longer declares an
+app UI, and records in `generated/.inputs.json` a SHA-256 of every file it read and wrote.
+`--if-stale` generates only when one of those differs or is gone, or a gatekeeper package is new;
+checking costs a read of each file, and no TypeScript is loaded unless it generates. It prints nothing on stdout, so `pnpm cf-os`'s stdout is the CLI's.
 
 ```sh
 pnpm api-schema:generate
@@ -155,6 +157,6 @@ everything else goes to stderr. A method the CLI cannot represent fails either, 
 
 `scripts/generate.ts` is the only product-specific file: it names `api.ts` and its tsconfig, the
 entry `PublicApi`, the constant `SERVICE_SALT`, the agent root `AuthenticatedApi` and the
-credential methods an agent never calls, and finds the gatekeeper app UIs by their `src/app-api.ts`.
-It also renders the CLI's files, through `packages/api-cli/generator/emit.ts`, and it is still the
-only part that writes to disk.
+credential methods an agent never calls, and the admin connection's `AdminBinding`, and finds the
+gatekeeper app UIs by their `src/app-api.ts`. It also renders the CLI's files, through
+`packages/api-cli/generator/emit.ts`, and it is still the only part that writes to disk.

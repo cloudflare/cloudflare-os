@@ -468,14 +468,14 @@ const ProtectedResources = ({ gadget, resources, onBack }: { gadget: boolean; re
         People you add must verify access to these resources before they can use this {gadget ? 'gadget' : 'workspace'}.
       </p>
       <ListGroup label="Protected resources">
-        {resources.map(({ key, title, url, service }) => {
+        {resources.map(({ key, title, url, service, detail }) => {
           const href = webUrl(url)
           const row = (
             <>
               <ServiceLogo name={service.name} src={service.logoUrl} color={service.color} small />
               <span className="flex min-w-0 flex-1 flex-col leading-snug">
                 <span className="truncate font-medium text-kumo-default">{title}</span>
-                <span className="truncate text-kumo-subtle">{service.name}</span>
+                <span className="truncate text-kumo-subtle">{detail ?? service.name}</span>
               </span>
             </>
           )

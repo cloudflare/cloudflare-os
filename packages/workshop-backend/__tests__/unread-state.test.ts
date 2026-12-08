@@ -1988,6 +1988,27 @@ describe("source authorization and removal", () => {
     expect((await reader.getUnreadSummary()).unreadMessageCount).toBe(2);
   });
 
+  it("counts a verified admission to a connection whose verifier the Workshop mints", async () => {
+    const fixture = await setup(); const {reader, profile} = await addReader(fixture);
+    await withImpl(fixture.workspace, async impl => {
+      impl.storage.gatekeepers.put({id: 7, resourceTitle: "Deployment admin", class: {} as never,
+        creationSpec: {type: "admin"}});
+      const mayRead = async () => impl.mayReadChatState(reader.id.toString(), profile.id,
+          impl.chatStateReaders(await impl.getSharingManager()));
+      // A reservation has verified nothing; a verified admission covers it with no account.
+      impl.storage.observers.put({profileId: profile.id, observerId: "obs-reader", accountChoices: {}});
+      expect(await mayRead()).toBe(false);
+      impl.storage.observers.put({profileId: profile.id, observerId: "obs-reader", accountChoices: {
+        7: {accountId: null, verifiedThroughActionId: impl.storage.nextActionId.get() - 1},
+      }});
+      // It admits deployment admins only, checked at every handoff.
+      impl.env = {...impl.env, ADMINS: [profile.id]};
+      expect(await mayRead()).toBe(true);
+      impl.env = {...impl.env, ADMINS: []};
+      expect(await mayRead()).toBe(false);
+    });
+  });
+
   it("drops a failed recipient when they are no longer a collaborator", async () => {
     const fixture = await setup(); const {reader, profile} = await addReader(fixture);
     await withImpl(fixture.workspace, async impl => {

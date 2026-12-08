@@ -82,6 +82,12 @@ export type CalendarEvent = {
   transparency?: "opaque" | "transparent";
   /** Event visibility, if set. */
   visibility?: "default" | "public" | "private" | "confidential";
+  /**
+   * The event's colour, `"1"` to `"11"`: Lavender, Sage, Grape, Flamingo, Banana, Tangerine,
+   * Peacock, Graphite, Blueberry, Basil, Tomato. Absent when the event has no palette colour: it
+   * shows the calendar's colour, or a custom label's, which `updateEvent()` refuses to change.
+   */
+  colorId?: string;
   /** Whether this event is part of a recurring series. */
   recurringEventId?: string;
   /** True for events that have been submitted but not yet committed to Google Calendar. */
@@ -99,6 +105,8 @@ export type CalendarEventDraft = {
   reminders?: CalendarReminder[];
   transparency?: "opaque" | "transparent";
   visibility?: "default" | "public" | "private" | "confidential";
+  /** As `CalendarEvent.colorId`. */
+  colorId?: string;
 };
 
 /** Options for listing events on the selected calendar. */
@@ -146,6 +154,8 @@ export type CalendarEventPatch = {
   attendees?: { email: string; displayName?: string; optional?: boolean }[];
   transparency?: "opaque" | "transparent";
   visibility?: "default" | "public" | "private" | "confidential";
+  /** As `CalendarEvent.colorId`; `null` gives the event the calendar's colour again. */
+  colorId?: string | null;
 };
 
 /** Session interface for one selected Google Calendar. */

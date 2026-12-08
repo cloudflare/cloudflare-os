@@ -403,6 +403,21 @@ export type SlideThumbnail = {
  * element takes from its placeholder or theme; `getSlideThumbnail()` shows the slide whole.
  * `getPresentation()` lists the masters and layouts, with their backgrounds and the theme's
  * colours, but not their elements.
+ *
+ * A `<user-focus>` on this presentation says which slide the user was at, which is the one
+ * they had picked an element or selected text on, or else last clicked on or were viewing: its
+ * `anchor` is the slide's `id`, then `#` and the `id` of the element they had picked, which
+ * `getSlides()` lists unless it is the layout's or the master's. Find the slide by that `id`, not
+ * by the `label`, which numbers it as the user saw it. Its body is that element's text, or the text
+ * they had selected. A shape's text is as `getSlides()` gives it, a line for each paragraph and
+ * none of the bullets Slides draws before list items, but with `\n` too where a line break within
+ * a paragraph is `\u000b` there. A body that starts with the line
+ * `(shown with changes not yet approved)` reads as the changes still awaiting approval leave it,
+ * so the presentation may not hold it.
+ * The slide or element may be one a change awaiting approval deletes. A read and write session's
+ * `getSlides()` shows the changes applied, so it lists no such element and fails for such a
+ * slide: look for its IDs in `getPendingChanges()`, which lists the change that deletes it. A
+ * read-only session's reads show the presentation as saved.
  */
 export interface GooglePresentationReadSession {
   /** Return presentation metadata and a summary of every slide. */
