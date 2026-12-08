@@ -718,33 +718,25 @@ describe("useComposerResources", () => {
       expect(harness.controls.resources.isCreatingResource).toBe(false);
     });
 
-    it("settles every capsule that waits for the replacement session, dropping none silently", async () => {
-      vi.spyOn(console, "debug").mockImplementation(() => {});
-      const harness = await renderHarness(async () => null);
-      for (const id of [7, 8]) {
-        act(() => harness.controls.resources.openAttachModal(0));
-        const dying = fakeGatekeeper(async () => { throw new Error("Peer closed WebSocket"); });
-        await act(async () => harness.controls.resources.attachCreated(dying.stub, id));
-      }
+    it("starts no other setup while a capsule waits", async () => {
+      const { harness } = await pasteOnDyingSession();
+      act(() => {
+        harness.controls.draft.recordEdit();
+        harness.controls.draft.replaceDocument(
+          emptyDocument(`See ${description.url} and https://example.com/other`));
+      });
 
-      const replacements = new Map([[7, createdGatekeeper()], [8, createdGatekeeper()]]);
-      const getGatekeeperById = vi.fn<(id: number) => Promise<RpcStub<GatekeeperClient<any>>>>(
-        async (id) => replacements.get(id)!.stub);
-      await act(async () => harness.controls.replaceSession(
-        () => ({ getGatekeeperById }) as unknown as RpcStub<Overseer>));
+      act(() => harness.controls.resources.scanAt(40));
+      expect(harness.controls.resources.activeUrl).toBeNull();
+      act(() => harness.controls.resources.openAttachModal(0));
+      expect(harness.controls.resources.attachModalOpen).toBe(false);
+      expect(harness.onError).toHaveBeenCalledWith(
+        "Please wait for the resource connection to finish");
 
-      expect(getGatekeeperById).toHaveBeenCalledWith(7);
-      expect(getGatekeeperById).toHaveBeenCalledWith(8);
-      expect(harness.onConnectionCreated).toHaveBeenCalledTimes(1);
-      // The connection in the draft is kept; only the one with nowhere to go is removed.
-      expect(harness.controls.draft.document.capsules).toEqual([
-        expect.objectContaining({ gatekeeperId: 7 }),
-      ]);
-      expect(replacements.get(7)!.remove).not.toHaveBeenCalled();
-      expect(replacements.get(8)!.remove).toHaveBeenCalledOnce();
-      // Both were made at the caret's first position; the second finds the prompt changed under it.
-      expect(harness.onError).toHaveBeenCalledWith("The prompt changed before the resource could be added");
-      expect(harness.controls.resources.isCreatingResource).toBe(false);
+      await act(async () =>
+        harness.controls.replaceSession(sessionOverseer(createdGatekeeper().stub).getOverseer));
+      act(() => harness.controls.resources.openAttachModal(0));
+      expect(harness.controls.resources.attachModalOpen).toBe(true);
     });
 
     it("unblocks Send when the replacement session cannot place the capsule", async () => {

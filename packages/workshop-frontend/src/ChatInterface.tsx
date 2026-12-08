@@ -2848,6 +2848,8 @@ function ChatInterface({
   // pre-seeded with the agent's vendor/resource; on creation we finalize acceptConnectionRequest.
   const [connectionAccept, setConnectionAccept] = useState<{
     requestId: string;
+    /** Where the request's card is: the modal outlives a switch to another chat. */
+    card: { chatId: number; sequence: number };
     vendorId: string;
     resourceUrl?: string;
     resourceUrlPattern?: string;
@@ -5002,6 +5004,7 @@ function ChatInterface({
   const handleAcceptConnection = (msg: AiChatMessage & { type: "connectionRequest" }) => {
     setConnectionAccept({
       requestId: msg.requestId,
+      card: { chatId: msg.chatId, sequence: msg.sequence },
       vendorId: msg.vendorId,
       resourceUrl: msg.resourceUrl,
       resourceUrlPattern: msg.resourceUrlPattern,
@@ -5050,15 +5053,9 @@ function ChatInterface({
         return next;
       });
     }
-    if (!deferred) return;
-    const card = currentMessages.find((msg) =>
-      msg.type === "connectionRequest" && msg.requestId === accept.requestId);
-    deferConnectionAccept({
-      requestId: accept.requestId,
-      gatekeeperId,
-      card: card && { chatId: card.chatId, sequence: card.sequence },
-      session,
-    });
+    if (deferred) {
+      deferConnectionAccept({ requestId: accept.requestId, gatekeeperId, card: accept.card, session });
+    }
   };
 
   const handleDenyConnection = async (requestId: string) => {

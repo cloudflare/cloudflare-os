@@ -76,6 +76,7 @@ type AttachTarget =
   | { type: "url"; source: ActiveResourceUrl };
 
 const PROMPT_CHANGED_MESSAGE = "The prompt changed before the resource could be added";
+const WAIT_FOR_PENDING_MESSAGE = "Please wait for the resource connection to finish";
 
 type UseComposerResourcesOptions = {
   /** Creates a pasted URL's connection; see newCapsuleGatekeeper(). */
@@ -171,7 +172,7 @@ const removeUnusedGatekeeper = async (gatekeeper: RpcStub<GatekeeperClient<any>>
 
 // A connection whose capsule could not be placed because the workspace restarted under it, and
 // the session that last failed to place it. `inFlight` while a session is placing it. Each one
-// settles on its own: a second connection can be added while the first waits.
+// settles on its own, though no new setup starts while one waits (see openAttachModal).
 type PendingCapsule = {
   gatekeeperId: WorkpieceId;
   target: AttachTarget;
@@ -252,11 +253,9 @@ export const useComposerResources = ({
       const isCapsule = document.capsules.some((capsule) =>
         start >= capsule.start && end <= capsule.start + capsule.length);
       if (isCapsule) break;
-      // A URL whose capsule waits for the replacement session offers no picker: picking again
-      // would make it a second connection.
-      const waiting = pendingCapsulesRef.current.some(({ target }) =>
-        target.type === "url" && currentResourceUrl(target.source, document)?.start === start);
-      if (waiting) break;
+      // While a capsule waits for the replacement session no URL offers a picker: placing it
+      // edits the prompt, which would reject another's placement.
+      if (pendingCapsulesRef.current.length > 0) break;
 
       const previous = activeUrlRef.current;
       if (previous?.text === match[0] && previous.start === start && previous.end === end &&
@@ -387,6 +386,10 @@ export const useComposerResources = ({
 
   const openUrlInAttachModal = (sourceText: string, prefill: ComposerAttachModalPrefill) => {
     if (attachTargetRef.current) return;
+    if (pendingCapsulesRef.current.length > 0) {
+      onError(WAIT_FOR_PENDING_MESSAGE);
+      return;
+    }
     // A snapshot taken now, so edits made before the modal opened don't reject its capsule.
     const snapshot = getDocumentSnapshot();
     const url = findResourceUrl(sourceText, snapshot.document);
@@ -468,6 +471,10 @@ export const useComposerResources = ({
   };
 
   const openAttachModal = (position: number) => {
+    if (pendingCapsulesRef.current.length > 0) {
+      onError(WAIT_FOR_PENDING_MESSAGE);
+      return;
+    }
     const snapshot = getDocumentSnapshot();
     if (position < 0 || position > snapshot.document.text.length) {
       return;
