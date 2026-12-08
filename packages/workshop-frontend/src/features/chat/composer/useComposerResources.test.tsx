@@ -126,6 +126,7 @@ describe("useComposerResources", () => {
     const onSelectionRequest = vi.fn<(
       selection: ComposerSelection,
       documentRevision: number,
+      options?: { ifFocused?: boolean },
     ) => void>();
     const onConnectionCreated = vi.fn<() => void>();
     const onError = vi.fn<(title: string, description?: string, configure?: () => void) => void>();
@@ -197,8 +198,7 @@ describe("useComposerResources", () => {
     expect(harness.onConnectionCreated).toHaveBeenCalledOnce();
     expect(harness.onSelectionRequest).toHaveBeenCalledWith(
       { start: 5, end: 5 },
-      expect.any(Number),
-    );
+      expect.any(Number), undefined);
   });
 
   it("sends the URL with its query and reports the gatekeeper's refusal", async () => {
@@ -506,8 +506,7 @@ describe("useComposerResources", () => {
     expect(harness.onConnectionCreated).toHaveBeenCalledOnce();
     expect(harness.onSelectionRequest).toHaveBeenCalledWith(
       { start: 9, end: 9 },
-      expect.any(Number),
-    );
+      expect.any(Number), undefined);
     expect(harness.onError).toHaveBeenCalledOnce();
   });
 
@@ -698,6 +697,9 @@ describe("useComposerResources", () => {
       ]);
       expect(harness.controls.resources.isCreatingResource).toBe(false);
       expect(harness.onConnectionCreated).toHaveBeenCalledOnce();
+      // The user may be typing elsewhere by now: the caret moves only if the composer has focus.
+      expect(harness.onSelectionRequest).toHaveBeenCalledWith(
+        { start: 9, end: 9 }, expect.any(Number), { ifFocused: true });
     });
 
     it("offers no picker on the URL whose capsule is waiting", async () => {

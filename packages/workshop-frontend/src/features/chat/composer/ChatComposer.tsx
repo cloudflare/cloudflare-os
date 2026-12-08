@@ -310,11 +310,12 @@ export const ChatComposer = ({
       (vendorId && vendorBranding.get(vendorId)?.logoUrl ? CAPSULE_LOGO_SLOT : "") +
       description.title,
     onConnectionCreated: () => connectionCreatedRef.current(),
-    onSelectionRequest: (selection, documentRevision) => {
+    onSelectionRequest: (selection, documentRevision, options) => {
       requestAnimationFrame(() => {
         if (getDocumentSnapshot().documentRevision !== documentRevision) return;
         const textarea = composerTextareaRef.current;
         if (!textarea) return;
+        if (options?.ifFocused && document.activeElement !== textarea) return;
         textarea.focus();
         textarea.setSelectionRange(selection.start, selection.end);
         syncPickerCaret(selection.end);

@@ -104,7 +104,15 @@ type UseComposerResourcesOptions = {
   ) => CommittedTransition<T>;
   capsuleTokenText: (description: ResourceDescription, vendorId?: string) => string;
   onConnectionCreated: () => void;
-  onSelectionRequest: (selection: ComposerSelection, documentRevision: number) => void;
+  /**
+   * Puts the caret after an edit. `ifFocused` when the user may have moved on since asking (a
+   * capsule placed once the session was replaced): the caret moves only if the composer has focus.
+   */
+  onSelectionRequest: (
+    selection: ComposerSelection,
+    documentRevision: number,
+    options?: { ifFocused?: boolean },
+  ) => void;
   /**
    * Reports a failure. `configure` is offered when a URL could not be connected directly: it opens
    * the attach modal on that URL, whose capsule then replaces it.
@@ -290,6 +298,7 @@ export const useComposerResources = ({
   const placeCapsule = (
     target: AttachTarget,
     capsule: Omit<ComposerCapsule, "start" | "length">,
+    selection?: { ifFocused?: boolean },
   ): boolean => {
     const result = target.type === "url"
       ? replaceUrlWithCapsule(target.source, capsule)
@@ -306,7 +315,8 @@ export const useComposerResources = ({
       onError(PROMPT_CHANGED_MESSAGE);
       return false;
     }
-    onSelectionRequest({ start: result.caret, end: result.caret }, result.documentRevision);
+    onSelectionRequest(
+      { start: result.caret, end: result.caret }, result.documentRevision, selection);
     onConnectionCreated();
     return true;
   };
@@ -331,9 +341,11 @@ export const useComposerResources = ({
       ]);
       if (!mountedRef.current) return;
       const vendorId = creationSpec.type === "gatekeeper" ? creationSpec.vendorId : undefined;
+      // The attach modal or picker closed long ago: the user may be typing elsewhere.
       const placed = placeCapsule(
         pending.target,
         { gatekeeperId: pending.gatekeeperId, description, vendorId },
+        { ifFocused: true },
       );
       if (!placed) await removeUnusedGatekeeper(gatekeeper);
     } catch (error) {
