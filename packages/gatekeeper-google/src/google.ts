@@ -1772,6 +1772,7 @@ function pendingCalendarEventFromDraft(
     ...(action.event.attendees ? {attendees: action.event.attendees} : {}),
     ...(action.event.transparency ? {transparency: action.event.transparency} : {}),
     ...(action.event.visibility ? {visibility: action.event.visibility} : {}),
+    ...(action.event.colorId ? {colorId: action.event.colorId} : {}),
     pending: true,
   };
 }
@@ -1789,6 +1790,7 @@ function applyCalendarPatchToEvent(
   if (patch.location !== undefined) event.location = patch.location;
   if (patch.transparency !== undefined) event.transparency = patch.transparency;
   if (patch.visibility !== undefined) event.visibility = patch.visibility;
+  if (patch.colorId !== undefined) event.colorId = patch.colorId ?? undefined;
   if (patch.description !== undefined && opts.includeDescriptions) {
     event.description = patch.description;
   }
@@ -1807,6 +1809,7 @@ function priorCalendarPatch(oldEvent: CalendarEvent, patch: CalendarEventPatch):
   if (patch.description !== undefined) previous.description = oldEvent.description ?? "";
   if (patch.transparency !== undefined) previous.transparency = oldEvent.transparency ?? "opaque";
   if (patch.visibility !== undefined) previous.visibility = oldEvent.visibility ?? "default";
+  if (patch.colorId !== undefined) previous.colorId = oldEvent.colorId ?? null;
   if (patch.attendees !== undefined) {
     previous.attendees = (oldEvent.attendees ?? []).map(a => ({
       email: a.email,
