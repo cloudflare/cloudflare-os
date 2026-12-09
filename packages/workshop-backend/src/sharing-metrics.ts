@@ -41,7 +41,8 @@ type ConnectionFailure = {
  * snapshot. Its steps report what they reach (`stage`, `grant`, refuse(), and for observer
  * verification scoping(), scoped() and verifiedPass()); track() records it when it ends, unless
  * `actorId` turns out to be the workspace's owner, with a `connection.failed` point for each
- * connection that failed one of its passes: `refused` if it failed the last, `repaired` if not.
+ * connection that failed one of its passes: `refused` if it still failed when the open was
+ * refused, `repaired` if not.
  */
 export class SharingOpen {
   /** How far the open has got. */
@@ -119,18 +120,19 @@ export class SharingOpen {
   #end(refusal?: {error: unknown}): void {
     try {
       if (this.actorId === this.host.ownerId) return;
-      // Those still failing first: what refused the open takes the cap's slots before the rest.
-      let failures = [...this.#failures.values()]
-          .toSorted((a, b) => Number(b.failing) - Number(a.failing));
+      let reason = refusal ? this.#reason ?? this.#refusalReason(refusal.error) : undefined;
       this.#record({
         eventType: "open", source: this.details.source, stage: this.stage,
-        outcome: refusal ? "refused" : "admitted",
-        reason: refusal
-          ? this.#reason ?? this.#refusalReason(refusal.error, failures[0]?.failing ?? false)
-          : undefined,
+        outcome: refusal ? "refused" : "admitted", reason,
         durationMs: Date.now() - this.#startedAt,
         connectionsInScope: this.#connectionsInScope,
       });
+      // A connection still failing refused the open, unless something else the open could not
+      // classify ended it first: then its failure is stale, and is left out. Those that refused
+      // it come first, taking the cap's slots before the rest.
+      let failures = [...this.#failures.values()]
+          .filter(failure => !failure.failing || reason !== "error")
+          .toSorted((a, b) => Number(b.failing) - Number(a.failing));
       for (let {connection, cause, failing} of failures.slice(0, MAX_FAILURE_POINTS)) {
         this.#record({
           eventType: "connection.failed", cause, disposition: failing ? "refused" : "repaired",
@@ -150,9 +152,8 @@ export class SharingOpen {
     });
   }
 
-  // Why the open was refused with `error`: its code says, or else how far it got. `failedLast` is
-  // whether verification ended on a pass with failures.
-  #refusalReason(error: unknown, failedLast: boolean): SharingReason {
+  // Why the open was refused with `error`: its code says, or else how far it got.
+  #refusalReason(error: unknown): SharingReason {
     switch (getOpenWorkspaceErrorCode(error)) {
       case OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound: return "not_found";
       case OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied: return "access_denied";
@@ -166,10 +167,9 @@ export class SharingOpen {
     if (getSnapshotSharingErrorCode(error) === SNAPSHOT_SHARING_ERROR_CODES.disabled) {
       return "snapshots_disabled";
     }
-    // Selecting what to verify fails only for a legacy connection (see #inScopeGatekeepers), and
-    // an open whose last verification pass failed is refused over those failures.
+    // Selecting what to verify fails only for a legacy connection (see #inScopeGatekeepers). A
+    // refusal over failed verification is marked where it is thrown (see refuse()).
     if (this.stage === "scope") return "legacy_connection";
-    if (this.stage === "verify" && failedLast) return "verify_failed";
     return "error";
   }
 }

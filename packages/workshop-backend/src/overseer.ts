@@ -13964,6 +13964,7 @@ class OverseerImpl implements AgentHooks {
           if (failures.size > 0) {
             lines.push(await this.#describeObserverFailures(clientUser, inScope, failures));
           }
+          open?.refuse("verify_failed");
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
               "has accessed:\n" + lines.join("\n"));
@@ -13993,6 +13994,7 @@ class OverseerImpl implements AgentHooks {
 
           // Terminal. Name each failed connection and account so the user knows what to fix, rather
           // than reporting an anonymous refusal.
+          open?.refuse("verify_failed");
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
               "has accessed:\n" +
@@ -17320,9 +17322,18 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
     });
   }
 
+  // Clients ask this before opening a gadget, and open nothing if it throws, so a refusal here is
+  // recorded as a refused `sharing/v1` `open` of the gadget. An answer is not: the open that
+  // follows it is recorded.
   async isViewOnly(id: WorkpieceId): Promise<boolean> {
     let mode = await this.impl.gadgetOpenMode(this.clientProfileId, id);
-    if (!mode) throw new Error(`No such gadget: ${id}`);
+    if (!mode) {
+      let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
+      await open.track(async () => {
+        open.refuse("no_gadget_access");
+        throw new Error(`No such gadget: ${id}`);
+      });
+    }
     return mode === "view";
   }
 
