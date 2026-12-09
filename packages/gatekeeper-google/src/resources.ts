@@ -10,7 +10,7 @@ import { findResourceType } from "@gadgets/workshop-shared/gatekeeper";
 import type { AvatarImage, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import type { CalendarAvailabilityMode } from "./calendar-types";
 import { validateChatSpaceId, validateChatThreadId } from "./chat-api";
-import { validateGroupMemberAddress } from "./cloud-identity-api";
+import { groupPageUrl, validateGroupMemberAddress } from "./cloud-identity-api";
 import { validateGmailLabelName, validateGmailQueryForGrouping } from "./gmail-validate";
 
 /** Host serving the synthetic BigQuery resource URLs. */
@@ -928,10 +928,7 @@ function parseGroupsUrl(parsed: URL): ResourceTarget {
  * as {@link parseResourceUrl} reads it back.
  */
 export function groupResourceUrl(address: string, outsideSenders = false): string {
-  validateGroupMemberAddress(address);
-  let at = address.lastIndexOf("@");
-  return `https://groups.google.com/a/${encodeURIComponent(address.slice(at + 1))}/g/` +
-    encodeURIComponent(address.slice(0, at)) + (outsideSenders ? GROUP_OUTSIDE_SENDERS : "");
+  return groupPageUrl(address) + (outsideSenders ? GROUP_OUTSIDE_SENDERS : "");
 }
 
 function parseDocsUrl(parsed: URL): ResourceTarget {
