@@ -2274,10 +2274,17 @@ export class GoogleCalendarGatekeeperImpl
     if (events.length === 0) return verifyGoogleSubresourceAccess(observers, required(new Set()));
     // Whoever passes as though no event were still shared needs none looked up. Only a shortcut:
     // an answer Google won't give here may not be one the check below needs.
-    let allowed = await verifyGoogleSubresourceAccess(observers, required(new Set()))
-        .then(({allowedObserverIds}) => allowedObserverIds, (): string[] => []);
+    let shortcut = await verifyGoogleSubresourceAccess(observers, required(new Set())).catch(() => undefined);
+    let allowed = shortcut?.allowedObserverIds ?? [];
     let rest = observers.filter(({id}) => !allowed.includes(id));
     if (rest.length === 0) return {allowedObserverIds: allowed};
+    // Nor whoever fails even as though every event still were: no answer could let them in. Unless
+    // the shortcut failed, as a writer it couldn't answer for may still pass once events are known.
+    if (shortcut) {
+      let {allowedObserverIds: possible} = await verifyGoogleSubresourceAccess(rest, required(new Set(events)));
+      rest = rest.filter(({id}) => possible.includes(id));
+      if (rest.length === 0) return {allowedObserverIds: allowed};
+    }
     let account = this.ctx.exports.UserAccount.get(
         this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
     let answers = await account.checkSubresourceAccess(events);

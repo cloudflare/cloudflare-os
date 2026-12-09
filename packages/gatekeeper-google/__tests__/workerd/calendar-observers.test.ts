@@ -493,6 +493,15 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.eventLookups).toEqual([]);
   });
 
+  it("looks up no event for observers who can't read the calendar, whatever the events answer", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.busy = "freeBusyReader";
+
+    await expect(calendar.verify({busy: "busy", absent: "absent"}, [BOUND_EVENTS, STANDUP_EVENT, RETRO_EVENT]))
+      .resolves.toEqual({allowedObserverIds: []});
+    expect(calendar.backend.eventLookups).toEqual([]);
+  });
+
   it("stops looking up a calendar's events once one of them is no longer shared with readers", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
