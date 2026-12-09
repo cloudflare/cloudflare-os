@@ -286,6 +286,7 @@ describe("through the facet", () => {
       session.writeWorkspace(TARGET, "restartWorkspace", {chatId: 3}, REASON),
       session.writeWorkspace(workspaceId, "restartWorkspace", {}, REASON),
       session.writeWorkspace(workspaceId.toUpperCase(), "restartWorkspace", {}, REASON),
+      session.writeWorkspace("Roadmap", "restartWorkspace", {}, REASON),
     ]) {
       expect(await rejection(refused)).toBeInstanceOf(TypeError);
     }

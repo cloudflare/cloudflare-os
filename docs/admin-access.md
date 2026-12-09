@@ -900,16 +900,16 @@ for any admin.
 **What it queues.** `writeWorkspace()` takes `AdminApi`'s parameters and resolves to nothing: it
 queues an action on the connection's facet (`admin-gatekeeper-actions.ts`, the kit's
 `defineActions` over an `ActionJournal` in the facet's storage) and reads nothing, so it marks
-nothing restricted. Before anything is queued the session checks the arguments as the Admin API
-would (`adminWriteArgs()`, `validateAdminAccessReason()`), refuses a write to the connection's own
-workspace, and requires the owner to be an admin and the connection on. The write may not be
-approved by a rule (`autoApprovable: false`: write-gatekeeper rule 4); it awaits its decision, so
-the agent's turn pauses on its card, and is claimed before it applies, so it never runs twice.
-Applying opens an `AdminApiImpl` as the owner, through the connection (`AdminCaller`
-`{via: "gatekeeper", workspaceId}`), once the owner is still an admin and the connection still on,
-else the action stays pending, and makes the one call. A refusal the Admin API makes before it
-writes anything (`TERMINAL_REFUSALS`) fails the action for good; a demoted owner leaves it
-pending; anything else is an outcome nobody knows, never run again.
+nothing restricted. Before anything is queued the session checks the workspace id's form and the
+arguments as the Admin API would (`adminWriteArgs()`, `validateAdminAccessReason()`), refuses a
+write to the connection's own workspace, and requires the owner to be an admin and the connection
+on. The write may not be approved by a rule (`autoApprovable: false`: write-gatekeeper rule 4);
+it awaits its decision, so the agent's turn pauses on its card, and is claimed before it applies,
+so it never runs twice. Applying opens an `AdminApiImpl` as the owner, through the connection
+(`AdminCaller` `{via: "gatekeeper", workspaceId}`), once the owner is still an admin and the
+connection still on, else the action stays pending, and makes the one call. A refusal the Admin
+API makes before it writes anything (`TERMINAL_REFUSALS`) fails the action for good; a demoted
+owner leaves it pending; anything else is an outcome nobody knows, never run again.
 
 The write's record carries `via: "gatekeeper"`, the agent's workspace (`agent`) and the agent's
 reason, which the person who approved the card read.
