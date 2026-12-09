@@ -326,6 +326,9 @@ it('opens a single edit dialog with binding name for every binding kind', async 
   })
   const agentEdit = modal.props?.editMode
   if (agentEdit?.kind !== 'agentSpawner') throw new Error('expected agentSpawner editMode')
+  // Provisional draft bindings from the current chat must not be offered as live spawner env candidates.
+  expect(agentEdit.envRows.map(r => r.target)).not.toContain(14)
+  expect(agentEdit.envRows.map(r => r.target)).toEqual(expect.arrayContaining([3, 10, 11, 13]))
   await act(async () => agentEdit.onSave({
     displayName: 'Helper', modelId: 'm1', env: { REPO: 10 },
   }, 'HELPER_RENAMED'))

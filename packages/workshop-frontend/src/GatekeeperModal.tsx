@@ -1185,7 +1185,7 @@ export default function GatekeeperModal({
   )
 
   return (
-    <Dialog.Root open={open} onOpenChange={(o) => { if (!o) onClose() }}>
+    <Dialog.Root open={open} onOpenChange={(o) => { if (!o && !creating) onClose() }}>
       <Dialog
         className="responsive-dialog !z-[1000] !top-[clamp(28px,10vh,96px)] !flex !max-h-[calc((100vh_-_clamp(28px,10vh,96px)_-_28px)_*_0.9)] !w-[min(760px,calc(100vw-32px))] !-translate-y-0 flex-col overflow-hidden bg-kumo-base p-0"
         style={dialogMinHeight > 0 ? { minHeight: `${dialogMinHeight}px` } : undefined}
@@ -1211,8 +1211,9 @@ export default function GatekeeperModal({
             </Dialog.Description>
           </div>
           <Dialog.Close
+            disabled={creating}
             render={(props) => (
-              <WorkshopIconButton {...props} aria-label="Close">
+              <WorkshopIconButton {...props} disabled={creating} aria-label="Close">
                 <X size={16} />
               </WorkshopIconButton>
             )}

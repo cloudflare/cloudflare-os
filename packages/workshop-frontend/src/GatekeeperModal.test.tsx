@@ -1225,4 +1225,41 @@ describe('GatekeeperModal edit mode', () => {
     expect(onSave).toHaveBeenCalledWith('collaborator-private-model', 'CHAT_LLM')
     expect(onClose).toHaveBeenCalled()
   })
+
+  it('prevents dismissing the modal via Close or Escape while an edit save is in flight', async () => {
+    let finishSave!: () => void
+    const onSave = vi.fn<(bindingName: string) => Promise<void>>(
+      () => new Promise<void>((resolve) => { finishSave = resolve }),
+    )
+    const onClose = vi.fn<() => void>()
+    await renderModal({
+      onClose,
+      editMode: {
+        kind: 'bindingName',
+        title: 'Context Library',
+        bindingName: 'CONTEXT',
+        onSave,
+      },
+    })
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'CTX')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveButton = Array.from(document.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('Save changes')) as HTMLButtonElement
+    await act(async () => { saveButton.click() })
+
+    const closeButton = document.body.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!
+    expect(closeButton.disabled).toBe(true)
+    await act(async () => {
+      closeButton.click()
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onClose).not.toHaveBeenCalled()
+
+    await act(async () => { finishSave() })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })

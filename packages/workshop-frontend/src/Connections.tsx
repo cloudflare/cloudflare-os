@@ -282,9 +282,27 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         }))
         const initialEnv = spawnerEnvFromRows(envRows)
         const present = new Set(envRows.map(r => r.target))
-        for (const candidate of spawnerEnvCandidates) {
-          if (candidate.target === binding.target || present.has(candidate.target)) continue
-          envRows.push({ ...candidate, enabled: false })
+        if (gadgetInfo && !present.has(gadgetInfo.id)) {
+          envRows.push({
+            target: gadgetInfo.id,
+            targetTitle: `${gadgetInfo.title} (this gadget)`,
+            name: 'GADGET',
+            enabled: false,
+          })
+          present.add(gadgetInfo.id)
+        }
+        // Only offer accepted gadget bindings as candidates for an accepted live spawner so a
+        // provisional draft binding from the open chat cannot leak into accepted spawner edges.
+        for (const candidate of bindings) {
+          if (candidate.target === binding.target || candidate.chatId !== undefined || present.has(candidate.target)) {
+            continue
+          }
+          envRows.push({
+            target: candidate.target,
+            targetTitle: candidate.resourceTitle || candidate.name,
+            name: candidate.name,
+            enabled: false,
+          })
           present.add(candidate.target)
         }
         let currentBindingName = binding.name
