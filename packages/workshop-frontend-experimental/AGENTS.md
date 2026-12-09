@@ -1009,7 +1009,8 @@ main has none. The gallery draws every part over a fake capability (`gallery/adm
 ### Thinking
 
 Preferences' Thinking, under Chat (`prefs/thinkingDisplay.ts`, kept on this device and read by
-`useThinkingDisplay`; defined once in `usePreferenceSettings`, so ⌘K sets it too), is how a chat shows what the assistant is doing: Hidden, Collapsed or
+`useThinkingDisplay`; defined once in `usePreferenceSettings`, so ⌘K sets it too, and set as well from
+the composer's model menu, below), is how a chat shows what the assistant is doing: Hidden, Collapsed or
 Expanded. What was kept as on or off before is read as Expanded or Collapsed. Collapsed or Expanded,
 the steps are shown while the assistant works, and how a reply came about is shown above each reply:
 Collapsed, each step ("Thought", a tool it ran) is one line to open, and Expanded, each is open. Putting
@@ -1019,6 +1020,15 @@ setting changed since wins for what is happening. Hidden, there is only the stat
 reply's words, until the status or the reply's brain button is clicked, which open them as Collapsed has
 them.
 Developer mode sets it to Expanded once, when it is switched on (`writeDevMode`).
+
+### The composer's model menu
+
+Every composer, a new chat's and a chat's, has before its send button the model that answers, with a
+brain before its name (`ComposerModelPicker`), once the user's models are read. It opens a menu of two
+submenus: Model, the models to choose from (a field narrows them once there are nine or more), and
+Thinking, its three options. Choosing a model is choosing it in the settings (`setPreferred`, which tells
+`useDefaultModel`), so it is the model for every chat from the next message; choosing how thinking is
+shown is the Thinking setting.
 
 ### Developer mode
 
