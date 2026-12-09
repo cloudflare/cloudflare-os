@@ -12,7 +12,7 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
  * models is said as what the gadget may use ("Lets “Tip Jar” use Claude Haiku").
  */
 export const keepChangeLines = (
-  { changes }: KeepAsk,
+  { changes, actions }: KeepAsk,
   titleOf: (gadgetId: number) => string | undefined,
   /** What a binding reaches, by the title people know it by, where it is known (`useBindingTitles`). */
   resourceOf: (gadgetId: number, binding: string) => BindingReach | undefined = () => undefined,
@@ -35,6 +35,8 @@ export const keepChangeLines = (
     }),
     ...changes.updates.map(({ gadgetId }) => `Updates ${name(gadgetId)} to its template’s latest version`),
   ]
+  // Keeping applies the actions waiting in the chat, which each card above also asks about.
+  if (actions > 0) lines.push(`Carries out ${plural(actions, 'action', 'actions')} waiting on your OK`)
   if (changes.mainline) lines.push('Brings in changes kept elsewhere since this chat began')
   if (changes.conflicts.length) lines.push(`Leaves ${plural(changes.conflicts.length, 'file', 'files')} with conflicts to fix`)
   // The same line twice says nothing more, as for two resources of one name.

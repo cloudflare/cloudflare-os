@@ -3,7 +3,7 @@ import type { ProposedChanges } from './proposedChanges'
 import { keepChangeLines, keepReason } from './keepChanges'
 
 const none: ProposedChanges = { created: [], edited: [], bindings: [], updates: [], mainline: false, conflicts: [], files: {} }
-const ask = (changes: Partial<ProposedChanges>) => ({ changes: { ...none, ...changes }, sending: false, epoch: undefined })
+const ask = (changes: Partial<ProposedChanges>, actions = 0) => ({ changes: { ...none, ...changes }, actions, sending: false, epoch: undefined })
 const titles = new Map([[3, 'Tip Jar'], [20, 'Joke'], [21, 'Paul Pierce']])
 const titleOf = (id: number) => titles.get(id)
 
@@ -48,6 +48,12 @@ describe('keepChangeLines', () => {
   it('counts the files left with conflicts', () => {
     expect(keepChangeLines(ask({ mainline: true, conflicts: ['a.ts', 'b.ts'] }), titleOf))
       .toEqual(['Brings in changes kept elsewhere since this chat began', 'Leaves 2 files with conflicts to fix'])
+  })
+
+  it('counts the actions keeping carries out, with or without code', () => {
+    expect(keepChangeLines(ask({}, 1), titleOf)).toEqual(['Carries out 1 action waiting on your OK'])
+    expect(keepChangeLines(ask({ bindings: [{ gadgetId: 3, name: 'JOKE_WRITER', target: 20 }] }, 3), titleOf))
+      .toEqual(['Connects “Tip Jar” to “Joke”', 'Carries out 3 actions waiting on your OK'])
   })
 })
 

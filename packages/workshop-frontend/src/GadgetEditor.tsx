@@ -55,6 +55,7 @@ import GadgetUI from './GadgetUI'
 import GadgetUseView from './GadgetUseView'
 import Connections from './Connections'
 import Activity, { type ActivityView } from './Activity'
+import type { ChatWithChanges } from './features/approvals/chatsWithChanges'
 import { useAutoApprovalChannel } from './features/approvals/autoApprovalChannel'
 import { CountBadge } from './components/CountBadge'
 import ActivityNotifications from './ActivityNotifications'
@@ -671,6 +672,8 @@ export default function GadgetEditor() {
   // base and the current epoch's recorded changes, plumbed from the chat subscription into the
   // code view, which layers them over the per-pin commit-derived doc base.
   const [chatChanges, setChatChanges] = useState<ChatCodeChanges | undefined>(undefined)
+  // For the Activity page's review tab.
+  const [chatsWithChanges, setChatsWithChanges] = useState<readonly ChatWithChanges[]>([])
   // The selected chat's live (unmaterialized) change row stream, stable per chat; the code view
   // subscribes to it rather than reading rows through renders (see ChatLiveChangeRows).
   const [liveRows, setLiveRows] = useState<ChatLiveChangeRows | undefined>(undefined)
@@ -699,6 +702,8 @@ export default function GadgetEditor() {
   // AiChatMetadata.proposedChangeWorkpieces): drives per-gadget draft previews below.
   const [selectedChatProposedWorkpieces, setSelectedChatProposedWorkpieces] =
     useState<readonly WorkpieceId[]>([])
+  // Whether the selected chat is forked, which puts a connection's preview on its branch.
+  const [selectedChatForked, setSelectedChatForked] = useState(false)
   const selectedChatId = urlChatId
   const chatListReady = chatCount !== null
   const singleInitialChat = chatCount === 1 && hasChatZero
@@ -967,7 +972,8 @@ export default function GadgetEditor() {
   // Show the selected chat's draft only when it proposes changes to the *selected* gadget: a
   // chat that touched some other gadget would otherwise run this one as a needlessly separate
   // chat-scoped instance with identical code (the backend applies the same per-gadget rule in
-  // getGadgetFacetFetcher).
+  // getGadgetFacetFetcher). The list is of the gadgets that run on the chat's branch
+  // (AiChatMetadata.branchGadgets), by the same rule as the backend's.
   const previewChatId =
     workingChatId !== null && selectedGadgetId !== null &&
         selectedChatProposedWorkpieces.includes(selectedGadgetId)
@@ -1144,11 +1150,11 @@ export default function GadgetEditor() {
     if (connectionPreview?.gatekeeperId !== discarded) return
     if (showingActivity) closeWorkspacePane()
     setConnectionPreview(null)
-  })
+  }, workingChatId)
 
   // A preview that is closed while its connection has changes waiting can be opened again.
   const shownPreview = showingActivity && connectionPreview ? previewKey(connectionPreview) : undefined
-  const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview)
+  const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview, workingChatId)
   const closedPreviews = pendingPreviews.filter(preview => previewKey(preview) !== shownPreview)
 
   const closeWorkspacePane = useCallback(() => {
@@ -1290,6 +1296,7 @@ export default function GadgetEditor() {
 
   useEffect(() => {
     setChatChanges(undefined)
+    setChatsWithChanges([])
     setLiveRows(undefined)
     setStreamingActiveFileState(null)
     setHasCode(null)
@@ -1297,6 +1304,7 @@ export default function GadgetEditor() {
     setHasChatZero(false)
     setAnyChatProposedWorkpieces([])
     setSelectedChatProposedWorkpieces([])
+    setSelectedChatForked(false)
     setWorkspaceView(getStoredWorkspaceView(id))
     selectedWorkpieceIdRef.current = null
     setConnectionPreview(null)
@@ -1699,12 +1707,13 @@ export default function GadgetEditor() {
       navigate, id])
 
   // ── workpiece picker handlers ───────────────────────────────────────────────────
-  const handleSelectWorkpiece = useCallback((workpieceId: WorkpieceId) => {
+  // Opens `tab`, by default the workpiece's app, or a worktree's code since that is all it has.
+  const openWorkpiece = useCallback((workpieceId: WorkpieceId, tab?: RightTab) => {
     if (isAgentActive) userPickedWorkpieceThisTurnRef.current = true
     const picked = workpieces.get(workpieceId)
     // Picking a workpiece is a deliberate move to its view, so the turn must not pull the tab
-    // back. A worktree has only Code.
-    handleTabSelect(picked?.type === 'worktree' ? 'code' : 'app')
+    // back.
+    handleTabSelect(tab ?? (picked?.type === 'worktree' ? 'code' : 'app'))
     setWorkspaceVisibility('open', workpieceId)
     // Picking the gadget is a return to it, so the composer offers it again. A deleted one's card
     // leaves another selected, which the user hasn't picked.
@@ -1726,6 +1735,12 @@ export default function GadgetEditor() {
       }),
     })
   }, [id, navigate, isAgentActive, setWorkspaceVisibility, workpieces, handleTabSelect, onWorkpieceSelected])
+  const handleSelectWorkpiece = useCallback(
+    (workpieceId: WorkpieceId) => openWorkpiece(workpieceId), [openWorkpiece])
+  const handleOpenWorkpieceCode = useCallback(
+    (workpieceId: WorkpieceId) => openWorkpiece(workpieceId, 'code'), [openWorkpiece])
+  const workpieceOf = useCallback(
+    (workpieceId: WorkpieceId) => workpieces.get(workpieceId), [workpieces])
 
   // The workspace shown, for an answer that comes after it may have changed.
   const workspaceRef = useRef(id)
@@ -2366,6 +2381,7 @@ export default function GadgetEditor() {
                   workspaceId={id}
                   overseer={overseer.stub}
                   restricted={metadata?.containsRestrictedData === true}
+                  modeReadOnly={isUseOnly}
                   ownsWorkspace={metadata !== null && !metadata.owner}
                   selectedChatId={shownChatId}
                   codeChatId={paneChatId}
@@ -2397,8 +2413,12 @@ export default function GadgetEditor() {
                   onViewActivity={openActivity}
                   connectionPreviews={{ offered: pendingPreviews, onOpen: pickConnectionPreview }}
                   onAnyChatProposedChangesChange={setAnyChatProposedWorkpieces}
+                  onChatsWithChangesChange={setChatsWithChanges}
                   onSelectedChatProposedChangesChange={setSelectedChatProposedWorkpieces}
+                  onSelectedChatForkedChange={setSelectedChatForked}
                   onOpenGadget={handleSelectWorkpiece}
+                  onOpenWorkpieceCode={handleOpenWorkpieceCode}
+                  workpieceOf={workpieceOf}
                   outputOfWorkpiece={outputOfWorkpiece}
                   paneFocus={paneFocus}
                   latestFocusOffer={latestFocusOffer}
@@ -2571,6 +2591,7 @@ export default function GadgetEditor() {
                   key={`${previewKey(panePreview)} ${previewsCreated}`}
                   overseer={overseer.stub}
                   preview={panePreview}
+                  chat={workingChatId === null ? null : { id: workingChatId, forked: selectedChatForked }}
                   focus={previewPane.uiFocus}
                   onCreated={created => {
                     setConnectionPreview(created)
@@ -2590,6 +2611,12 @@ export default function GadgetEditor() {
                   view={activityView}
                   onViewChange={setActivityView}
                   autoApproval={autoApproval}
+                  chats={chatsWithChanges}
+                  onOpenChat={chatId => {
+                    navigateToChat(chatId)
+                    // The chat is where its changes are accepted; on a phone the pane hides it.
+                    if (isSinglePaneLayout()) setWorkspaceVisibility('closed')
+                  }}
                 />
               </div>
             )}

@@ -989,7 +989,8 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
 - Audit: what admins did this week, the log a page at a time under a filter menu (`ListToolbar`'s
   kind), which lasts for the visit as the address names only the part, and how far an admin may
   inspect and how long records are kept. A backend older than the log says so
-  (`auditSettingsOf`).
+  (`auditSettingsOf`). A pending content access request is approved, denied or withdrawn in its
+  record's details (`RequestDecision`), and what came of it is said above the log, as there are no toasts.
 - Updates: the release, Check now and the way to the deploy flow, after the backend is told the
   router's tag (`updates/probeRouterTag.ts`). A deployment the deploy flow did not install is not
   updated from here, which is all that is said. `UpdateNotice` tells an admin of a newer release

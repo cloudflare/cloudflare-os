@@ -58,8 +58,9 @@
 // Over this store sit the gatekeeper-facing semantics:
 //
 // - `GitCacheImpl` is the per-gatekeeper `GitCache` RPC stub (workshop-shared/gatekeeper.ts).
-//   Every stub is scoped to the gatekeeper it was minted for; the stub passed to `applyAction()`
-//   is additionally bound to the applying action, which is what enables `buildPack()`.
+//   Every stub is scoped to the gatekeeper it was minted for; the stub passed to `applyActions()`
+//   or `applyAction()` is additionally bound to the applying actions, which is what enables
+//   `buildPack()`.
 // - `gitObjectMetadata` records, per oid, which gatekeepers' remotes provably possess the object
 //   (`onRemote`), which merely claim to (`pullableFrom`), and which queued actions plan to push
 //   it (`pendingPush`). The two source sets differ in evidentiary grade: `onRemote` is entered
@@ -94,6 +95,7 @@ import {
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   READ_FILES_RESPONSE_BUDGET,
+  type AdminFileContent,
   type AiChatAuthorInfo,
   type CommitIdentity,
   type CommitInfo,
@@ -930,7 +932,8 @@ export class WorkspaceGitCache {
   /**
    * The read behind `GitCache.get()` (and, via `statForGatekeeper()`, `has()`/`stat()`), the
    * gatekeeper's scoped view: answers exactly
-   * `onRemote(G) ∪ pendingPush(G)` for gatekeeper G and null for everything else. A pendingPush
+   * `onRemote(G) ∪ pendingPush(G)` for gatekeeper G and null for everything else, where
+   * `visible`, when given, limits pendingPush(G) to the marks of the actions it accepts. A pendingPush
    * object that is locally absent is pulled through from its recorded sources on demand (that
    * is what lets G simulate a queued cross-remote push); an absent onRemote object is not
    * pulled -- G's own remote has it, and null tells G to ask its remote itself.
@@ -939,9 +942,10 @@ export class WorkspaceGitCache {
    * including a legacy inline blob over MAX_BUFFERED_BLOB_SIZE (at most 8 MB), which
    * `GitCache.get()` streams by size: it is inflated once, not again by a reader.
    */
-  async readForGatekeeper(gatekeeperId: WorkpieceId, oid: GitOid, hints?: GitPullHints)
+  async readForGatekeeper(gatekeeperId: WorkpieceId, oid: GitOid, hints?: GitPullHints,
+                          visible?: (actionId: number) => boolean)
       : Promise<GatekeeperObject | null> {
-    if (!await this.#heldForGatekeeper(gatekeeperId, oid, hints)) return null;
+    if (!await this.#heldForGatekeeper(gatekeeperId, oid, hints, visible)) return null;
     let object = this.#readLocalShallow(oid);
     if (object === undefined) return null;
     if (object.payload === undefined) return { type: "blob", reader: this.openLocalBlob(oid)! };
@@ -952,21 +956,24 @@ export class WorkspaceGitCache {
    * `GitCache.stat()`/`has()`: `readForGatekeeper()`'s view, answering type and size without
    * reading the object whole (a chunked blob's come from its index row).
    */
-  async statForGatekeeper(gatekeeperId: WorkpieceId, oid: GitOid)
+  async statForGatekeeper(gatekeeperId: WorkpieceId, oid: GitOid,
+                          visible?: (actionId: number) => boolean)
       : Promise<{ type: GitObjectType, size: number } | null> {
-    return await this.#heldForGatekeeper(gatekeeperId, oid)
+    return await this.#heldForGatekeeper(gatekeeperId, oid, undefined, visible)
         ? this.#statLocal(oid) ?? null : null;
   }
 
   // Whether an object is in the gatekeeper's view and held, after pulling it through if it is
   // a pendingPush object (see readForGatekeeper).
-  async #heldForGatekeeper(gatekeeperId: WorkpieceId, oid: GitOid, hints?: GitPullHints)
+  async #heldForGatekeeper(gatekeeperId: WorkpieceId, oid: GitOid, hints?: GitPullHints,
+                           visible?: (actionId: number) => boolean)
       : Promise<boolean> {
     validateGitOid(oid);
     let meta = this.storage.gitObjectMetadata.get(oid);
     if (meta === undefined) return false;
     let onRemote = meta.onRemote.includes(gatekeeperId);
-    let pendingPush = meta.pendingPush.some(p => p.gatekeeperId === gatekeeperId);
+    let pendingPush = meta.pendingPush.some(
+        p => p.gatekeeperId === gatekeeperId && (visible?.(p.actionId) ?? true));
     if (!onRemote && !pendingPush) return false;
 
     if (!this.hasLocalObject(oid) && pendingPush) {
@@ -1408,6 +1415,38 @@ export class WorkspaceGitCache {
               : { name: entry.name, kind };
         });
     return walk(parseGitCommitRefs(this.#requireHeld(commitOid, "commit"), commitOid).tree);
+  }
+
+  /**
+   * One file of a commit, as an admin's content read returns it (see AdminFileContent): "absent"
+   * for a path naming nothing or a directory, "unreadable" for a submodule or a symlink, "stream"
+   * for a regular file over MAX_BUFFERED_BLOB_SIZE or one that is not text, else "text". Read only
+   * from objects this store holds: never pulls. The blob is read whole only when it is at most
+   * MAX_BUFFERED_BLOB_SIZE; a stream reads it as the caller pulls, and a symlink whose blob is
+   * over that size is named without its target. Throws for an invalid path and when an object
+   * along the path, or the file's or the symlink's blob, is missing.
+   */
+  readLocalFileAtCommit(commitOid: GitOid, path: string): AdminFileContent {
+    let entry = this.#localEntryAt(commitOid, path);
+    if (entry === undefined || entry.mode === "40000") return { kind: "absent" };
+    if (entry.mode === "160000") {
+      return { kind: "unreadable", message: submoduleMessage(path, entry.oid) };
+    }
+    let reader = this.openLocalBlob(entry.oid);
+    if (reader === undefined) {
+      throw new Error(`The blob ${entry.oid} is not in the workspace's git store.`);
+    }
+    if (entry.mode === "120000") {
+      // The target is the link's blob, and a tree can name a blob of any size as a link.
+      let message = reader.size > MAX_BUFFERED_BLOB_SIZE
+          ? `${path} is a symlink` : symlinkMessage(path, reader.read(0, reader.size));
+      return { kind: "unreadable", message };
+    }
+    let text = reader.size > MAX_BUFFERED_BLOB_SIZE
+        ? undefined : blobText(reader.read(0, reader.size));
+    return text === undefined
+        ? { kind: "stream", byteLength: reader.size, content: blobByteStream(reader) }
+        : { kind: "text", text };
   }
 
   /**
@@ -1891,18 +1930,19 @@ export class WorkspaceGitCache {
   }
 
   /**
-   * `GitCache.buildPack()`: composes the undeltified packfile carrying the applying action's
-   * full pending-push closure. Completes the closure first: any marked object absent from the
-   * store is faulted in from its recorded sources (batched by type), and a faulted tree's
+   * `GitCache.buildPack()`: composes the undeltified packfile carrying the applying actions'
+   * full pending-push closures, each object once. Completes them first: any marked object absent
+   * from the store is faulted in from its recorded sources (batched by type), and a faulted tree's
    * arrival propagates marks to its children, which may fault in turn -- repeating until no
    * marked object is absent. A mid-stream provenance loss fails the apply with the "reconnect"
    * error from the pull delegate.
    */
-  async buildPackForAction(gatekeeperId: WorkpieceId, actionId: number)
+  async buildPackForActions(gatekeeperId: WorkpieceId, actionIds: number[])
       : Promise<ReadableStream<Uint8Array>> {
+    let marked = () => [...new Map(actionIds.flatMap(actionId => this.#recordsMarkedFor(actionId))
+        .map(mark => [mark.oid, mark])).values()];
     for (;;) {
-      let missing = this.#recordsMarkedFor(actionId)
-          .filter(mark => !this.hasLocalObject(mark.oid));
+      let missing = marked().filter(mark => !this.hasLocalObject(mark.oid));
       if (missing.length === 0) break;
       // One batched fetch per expected type (a fetch's hints carry a single type).
       let byType = new Map<GitObjectType, GitOid[]>();
@@ -1919,7 +1959,7 @@ export class WorkspaceGitCache {
       // rather than silently not delivering, so this terminates.
     }
 
-    const marks = this.#recordsMarkedFor(actionId), cache = this;
+    const marks = marked(), cache = this;
     async function* objects(): AsyncGenerator<PackEntrySource> {
       for (const mark of marks) yield await cache.packEntry(mark.oid, { type: mark.type });
     }
@@ -2049,20 +2089,24 @@ export class WorkspaceGitCache {
  * The `GitCache` stub handed to gatekeepers (see workshop-shared/gatekeeper.ts for the
  * interface contract). Minted per gatekeeper -- the identity scopes both metadata attribution
  * (put/advertise record this gatekeeper as the source) and the read view. The overseer
- * additionally binds the stub passed to `applyAction()` to the applying action, which is what
- * makes `buildPack()` available; session-scoped stubs (from
- * `ObservationAuthorizer.getGitCache()`) have no action and `buildPack()` throws.
+ * additionally binds an apply-time stub to the actions it applies, `applying`, which is what
+ * makes `buildPack()` available: the action passed to `applyAction()`, by its kernel ID, or the
+ * list passed to `applyActions()`, from the gatekeeper's action numbers to kernel IDs.
+ * Session-scoped stubs (from `ObservationAuthorizer.getGitCache()`) have none and `buildPack()`
+ * throws. `visible`, when given, limits the read view's queued pushes to those of the pending
+ * actions it accepts, by kernel ID.
  */
 @validateRpc()
 export class GitCacheImpl extends RpcTarget implements GitCache {
   constructor(private cache: WorkspaceGitCache, private gatekeeperId: WorkpieceId,
-              private actionId?: number) {
+              private applying?: number | Map<number, number>,
+              private visible?: (actionId: number) => boolean) {
     super();
   }
 
   async get(id: GitOid, hints?: GitPullHints)
       : Promise<{ type: GitObjectType, content: Uint8Array | ReadableStream<Uint8Array> } | null> {
-    let object = await this.cache.readForGatekeeper(this.gatekeeperId, id, hints);
+    let object = await this.cache.readForGatekeeper(this.gatekeeperId, id, hints, this.visible);
     if (object === null) return null;
     // A Uint8Array iff at most MAX_BUFFERED_BLOB_SIZE, as the interface promises. Over it is a
     // chunked blob's reader, or, rarely, a whole legacy inline blob or the tree of a very large
@@ -2076,11 +2120,11 @@ export class GitCacheImpl extends RpcTarget implements GitCache {
   }
 
   async has(id: GitOid): Promise<boolean> {
-    return await this.cache.statForGatekeeper(this.gatekeeperId, id) !== null;
+    return await this.cache.statForGatekeeper(this.gatekeeperId, id, this.visible) !== null;
   }
 
   async stat(id: GitOid): Promise<{ type: GitObjectType, size: number } | null> {
-    return await this.cache.statForGatekeeper(this.gatekeeperId, id);
+    return await this.cache.statForGatekeeper(this.gatekeeperId, id, this.visible);
   }
 
   async put(type: GitObjectType, content: Uint8Array): Promise<GitOid> {
@@ -2091,13 +2135,24 @@ export class GitCacheImpl extends RpcTarget implements GitCache {
     this.cache.advertiseCommit(this.gatekeeperId, commitId);
   }
 
-  async buildPack(): Promise<ReadableStream<Uint8Array>> {
-    if (this.actionId === undefined) {
+  async buildPack(actions?: number[]): Promise<ReadableStream<Uint8Array>> {
+    let applying = this.applying;
+    if (applying === undefined) {
       throw new Error(
           "buildPack() is only available on the action-scoped GitCache stub passed to " +
-          "applyAction(); a session-time stub has no action.");
+          "applyActions() or applyAction(); a session-time stub has no action.");
     }
-    return this.cache.buildPackForAction(this.gatekeeperId, this.actionId);
+    if (typeof applying === "number") {
+      return this.cache.buildPackForActions(this.gatekeeperId, [applying]);
+    }
+    if (actions === undefined) {
+      throw new Error("buildPack() on the stub passed to applyActions() needs the actions to pack.");
+    }
+    return this.cache.buildPackForActions(this.gatekeeperId, actions.map(action => {
+      let id = applying.get(action);
+      if (id === undefined) throw new Error(`Action ${action} is not among those being applied.`);
+      return id;
+    }));
   }
 
   async consumePack(pack: ReadableStream<Uint8Array>): Promise<GitOid[]> {
@@ -2180,16 +2235,16 @@ export function assertNoNul(path: string, change: FileChange): void {
   }
 }
 
+/** Whether `path` can name a tree entry: `/`-separated segments, none empty, `.` or `..`. */
+export function isTreePath(path: string): boolean {
+  return path.split("/").every(segment => segment !== "" && segment !== "." && segment !== "..");
+}
+
 // Splits and validates a file path, for reads and writes alike: no empty segments, no "." or
 // "..". (Writes also refuse the names git reserves; see #rebuildTree.)
 function splitTreePath(path: string): string[] {
-  let segments = path.split("/");
-  for (let segment of segments) {
-    if (segment === "" || segment === "." || segment === "..") {
-      throw new Error(`invalid file path: ${path}`);
-    }
-  }
-  return segments;
+  if (!isTreePath(path)) throw new Error(`invalid file path: ${path}`);
+  return path.split("/");
 }
 
 // A parsed-but-unwritten change set: new file contents or entries (or null = delete) at the

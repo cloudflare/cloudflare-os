@@ -2,17 +2,21 @@ import { useEffect, useReducer, useRef, useState } from 'react'
 import type { RpcStub } from 'capnweb'
 import type { Overseer } from '@gadgets/workshop-shared/api'
 import { useActions } from '../../useActions'
+import { chatBranchPending } from '../approvals/pendingChangeGroups'
 import {
   previewKey, previewOf, type ConnectionPreview, type OffersPreview, type PreviewOffer,
 } from './connectionPreview'
 
-/** The previews of what has changes waiting, oldest change first: one for each connection, or each item of one. */
+/**
+ * The previews of what has changes waiting in chat `chatId`, or outside any chat for null (see
+ * chatBranchPending), oldest change first: one for each connection, or each item of one.
+ */
 export const usePendingConnectionPreviews = (
-  overseer: RpcStub<Overseer> | null, offersPreview: OffersPreview,
+  overseer: RpcStub<Overseer> | null, offersPreview: OffersPreview, chatId: number | null,
 ): ConnectionPreview[] => {
   const { pending } = useActions(overseer)
   const waiting = new Map<string, ConnectionPreview>()
-  for (const entry of pending) {
+  for (const entry of chatBranchPending(pending, chatId)) {
     if (entry.type !== 'action' || entry.gatekeeperId === undefined) continue
     const preview = previewOf(entry.gatekeeperId, entry)
     if (!waiting.has(previewKey(preview))) waiting.set(previewKey(preview), preview)

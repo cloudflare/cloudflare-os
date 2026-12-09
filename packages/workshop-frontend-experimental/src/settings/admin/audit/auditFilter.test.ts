@@ -4,7 +4,10 @@ import type {
   AdminSettingRecord,
   AdminUserAccessRecord,
 } from '@gadgets/workshop-shared/api'
-import { AUDIT_METHOD_GROUPS, filterKey, isFiltered, targetUserOf } from './auditFilter'
+import {
+  AUDIT_METHOD_GROUPS, filterKey, isFiltered, targetUserOf, withContentReads, withoutUnmatchedPending,
+  withPendingRequests,
+} from './auditFilter'
 
 const AT = new Date('2026-10-21T09:15:00Z')
 
@@ -20,7 +23,9 @@ const workspaceRecord = (patch: Partial<AdminAccessRecord> = {}): AdminAccessRec
   method: 'describe',
   args: {},
   reason: 'Agent stuck',
+  requested: 'metadata',
   access: 'metadata',
+  exposed: 'metadata',
   ...patch,
 })
 
@@ -81,5 +86,47 @@ describe('isFiltered and filterKey', () => {
   it('tells filters apart, but not a filter left unset from one never set', () => {
     expect(filterKey({ admin: 'ada' })).not.toBe(filterKey({ owner: 'ada' }))
     expect(filterKey({ admin: undefined })).toBe(filterKey({}))
+  })
+
+  it('tells apart what calls exposed and Pending requests only', () => {
+    expect(filterKey({ exposed: 'content' })).not.toBe(filterKey({}))
+    expect(filterKey({ pending: true })).not.toBe(filterKey({}))
+  })
+})
+
+describe('withPendingRequests', () => {
+  it('drops what no request’s record has, and keeps the rest', () => {
+    expect(withPendingRequests({ admin: 'ada', kind: 'write', method: 'stopAgent', exposed: 'content' }))
+      .toEqual({ admin: 'ada', pending: true })
+  })
+
+  it('keeps the kind and the action of a request’s record', () => {
+    expect(withPendingRequests({ kind: 'grant', method: 'requestContentAccess' }))
+      .toEqual({ kind: 'grant', method: 'requestContentAccess', pending: true })
+  })
+})
+
+describe('withoutUnmatchedPending', () => {
+  it('drops Pending requests only once another choice rules out every request', () => {
+    expect(withoutUnmatchedPending({ pending: true, exposed: 'metadata' })).toEqual({ exposed: 'metadata', pending: undefined })
+    expect(withoutUnmatchedPending({ pending: true, kind: 'workspace' })).toEqual({ kind: 'workspace', pending: undefined })
+    expect(withoutUnmatchedPending({ pending: true, method: 'describe' })).toEqual({ method: 'describe', pending: undefined })
+  })
+
+  it('keeps it beside what a request’s record has', () => {
+    const filter = { pending: true, kind: 'grant', method: 'requestContentAccess', admin: 'ada' } as const
+    expect(withoutUnmatchedPending(filter)).toBe(filter)
+  })
+})
+
+describe('withContentReads', () => {
+  it('drops a kind no content read has, the action and Pending requests only', () => {
+    expect(withContentReads({ owner: 'grace', kind: 'grant', method: 'requestContentAccess', pending: true }))
+      .toEqual({ owner: 'grace', exposed: 'content' })
+  })
+
+  // listFiles is a workspace's own method, and never returns content.
+  it('keeps a workspace call’s kind, but not a workspace method', () => {
+    expect(withContentReads({ kind: 'workspace', method: 'listFiles' })).toEqual({ kind: 'workspace', exposed: 'content' })
   })
 })

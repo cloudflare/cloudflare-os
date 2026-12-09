@@ -11,8 +11,8 @@ const NO_VENDORS: ReadonlyMap<number, string> = new Map()
  * connection, for its logo.
  *
  * Two reads with very different costs. The rule list is a storage read in the workspace, and it is
- * all a bulk run depends on. The vendors come from the auto-approval catalog, which starts every
- * gatekeeper a gadget binds and fails whole if any one of them does. So the catalog is read once
+ * all the rule controls depend on. The vendors come from the auto-approval catalog, which starts
+ * every gatekeeper a gadget binds and fails whole if any one of them does. So the catalog is read once
  * per workspace connection, only once there is a tray to show, and its failure costs only logos: a
  * connection with no known vendor shows its resource title's initial.
  */

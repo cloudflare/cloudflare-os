@@ -18,13 +18,14 @@ import {
   ADMIN_ACCESS_ERROR_CODES, createAdminAccessError,
   type ActionHistoryFilter, type ActionHistoryPage, type AdminAuditPage, type AdminAuditQuery,
   type AdminAuditStats, type AdminAuditStatsQuery, type AdminAutoApproval, type AdminBinding,
-  type AdminChatState, type AdminGatekeeperInfo, type AdminInspectOptions,
+  type AdminChatState, type AdminFileContent, type AdminGatekeeperInfo, type AdminInspectOptions,
   type AdminObserver, type AdminPendingChange, type AdminSettingsView, type AdminUserBlueprint,
   type AdminUserConnectedAccount, type AdminUserDescription, type AdminUserDiagnostics,
   type AdminUserModels, type AdminUserPage, type AdminUserQuery, type AdminUserSessions,
   type AdminUserView, type AdminUserWorkspace, type AdminWorkspaceDescription,
   type AdminWorkspaceDiagnostics, type AdminWorkspacePage, type AdminWorkspaceQuery,
-  type AdminWorkspaceView, type AiChatMetadata, type BlueprintGadgetSummary, type ChatAttachmentInfo,
+  type AdminWorkspaceInspectOptions, type AdminWorkspaceView, type AiChatHistoryPage,
+  type AiChatMetadata, type BlueprintGadgetSummary, type ChatAttachmentInfo,
   type CollaboratorGrant,
   type CommitInfo, type ObserverBindingNeed, type ShareLinkInfo, type TreeNode, type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
@@ -274,7 +275,8 @@ class AdminReads extends RpcTarget implements AdminBinding {
   }
 
   // The agent's reason is held to the Admin API's rules, and recorded in the workspace only.
-  async inspectWorkspace(workspaceId: string, reason: string, options?: AdminInspectOptions)
+  async inspectWorkspace(workspaceId: string, reason: string,
+      options?: AdminWorkspaceInspectOptions)
       : Promise<RpcStub<AdminWorkspaceView>> {
     reason = validateAdminAccessReason(reason);
     // No later than the view's own, which the Admin API sets once it is asked.
@@ -350,6 +352,11 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
     return this.#read("list chats", "List the workspace's chats", {}, view => view.listChats());
   }
 
+  getChat(chatId: number, beforeSequence?: number): Promise<AiChatHistoryPage> {
+    return this.#read("read a chat", "Read a page of a chat's messages", {Chat: chatId,
+        "Before sequence": beforeSequence}, view => view.getChat(chatId, beforeSequence));
+  }
+
   getChatState(chatId: number): Promise<AdminChatState> {
     return this.#read("read a chat's state", "Read a chat's agent turn and pending actions",
         {Chat: chatId}, view => view.getChatState(chatId));
@@ -358,6 +365,11 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
   listChatAttachments(chatId: number): Promise<ChatAttachmentInfo[]> {
     return this.#read("list a chat's attachments", "List a chat's attachments, without their bytes",
         {Chat: chatId}, view => view.listChatAttachments(chatId));
+  }
+
+  readChatAttachment(chatId: number, id: string): Promise<ReadableStream<Uint8Array>> {
+    return this.#read("read a chat attachment", "Read the bytes of a chat's attachment",
+        {Chat: chatId, Attachment: id}, view => view.readChatAttachment(chatId, id));
   }
 
   listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter})
@@ -371,6 +383,12 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
         {Gadget: gadgetId}, view => view.listFiles(gadgetId));
   }
 
+  readFile(gadgetId: WorkpieceId, path: string): Promise<AdminFileContent> {
+    return this.#read<AdminFileContent>("read a gadget's file",
+        "Read a file at a gadget's committed head", {Gadget: gadgetId, Path: path},
+        view => view.readFile(gadgetId, path));
+  }
+
   getCommitLog(fromCommit: string, depth?: number): Promise<CommitInfo[]> {
     return this.#read("read a commit log", "Read the history of a stored commit",
         {Commit: fromCommit, Depth: depth}, view => view.getCommitLog(fromCommit, depth));
@@ -379,6 +397,11 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
   listFilesAtCommit(commitId: string): Promise<TreeNode[]> {
     return this.#read("list files at a commit", "List the files at a stored commit",
         {Commit: commitId}, view => view.listFilesAtCommit(commitId));
+  }
+
+  readFileAtCommit(commitId: string, path: string): Promise<AdminFileContent> {
+    return this.#read<AdminFileContent>("read a file at a commit", "Read a file at a stored commit",
+        {Commit: commitId, Path: path}, view => view.readFileAtCommit(commitId, path));
   }
 
   listChangedPaths(fromCommit: string, toCommit: string): Promise<string[]> {
@@ -390,6 +413,14 @@ class AdminWorkspaceReads extends RpcTarget implements AdminWorkspaceView {
     return this.#read("list a chat's pending changes",
         "List the paths a chat's unaccepted changes add, modify and remove", {Chat: chatId},
         view => view.listPendingChanges(chatId));
+  }
+
+  readPendingFile(chatId: number, gadgetId: WorkpieceId, path: string)
+      : Promise<AdminFileContent> {
+    return this.#read<AdminFileContent>("read a chat's pending file",
+        "Read a file as a chat's unaccepted changes leave it",
+        {Chat: chatId, Gadget: gadgetId, Path: path},
+        view => view.readPendingFile(chatId, gadgetId, path));
   }
 
   listGatekeepers(): Promise<AdminGatekeeperInfo[]> {

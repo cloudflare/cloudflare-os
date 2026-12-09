@@ -10,7 +10,8 @@ import { useNewActionEntries } from './useNewActionEntries'
  * named only by a change to it, so its preview opens when one is queued. Work from before the
  * workspace was first opened does not count; work done while it was left, or while its connection
  * was lost, is delivered on the return and does. A preview that was dismissed stays closed.
- * A read by the preview itself is no work on its connection.
+ * A read by the preview itself is no work on its connection, and neither is another chat's
+ * (`chatId` is the one open, or null): its preview would show that chat's changes, not this one's.
  * Connections and log entries are numbered within a workspace, so another workspace starts afresh.
  * `onDiscarded` hears of a draft that will not be created, whose connection is gone with it.
  *
@@ -22,11 +23,14 @@ export const useAutoOpenConnectionPreview = (
   onOpen: (preview: ConnectionPreview) => void,
   offersPreview: OffersPreview,
   onDiscarded: (gatekeeperId: WorkpieceId) => void,
+  chatId: number | null,
 ) => {
   const onOpenRef = useRef(onOpen)
   onOpenRef.current = onOpen
   const onDiscardedRef = useRef(onDiscarded)
   onDiscardedRef.current = onDiscarded
+  const chatIdRef = useRef(chatId)
+  chatIdRef.current = chatId
   const seen = useRef(seenIn(workspaceId))
   if (seen.current.workspaceId !== workspaceId) seen.current = seenIn(workspaceId)
 
@@ -44,6 +48,7 @@ export const useAutoOpenConnectionPreview = (
       onDiscardedRef.current(gatekeeperId)
     }
     if (dismissed.has(key)) return
+    if (entry.chatId !== undefined && entry.chatId !== chatIdRef.current) return
     // An entry is delivered again when it changes, and a change resolved is not one queued.
     if (entries.has(entry.id)) return
     entries.add(entry.id)
