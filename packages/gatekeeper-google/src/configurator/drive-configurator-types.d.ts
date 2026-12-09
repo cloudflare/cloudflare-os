@@ -19,9 +19,9 @@ export type DriveNodeAncestor = Pick<DriveNode, "id" | "title" | "listable" | "a
 export type DriveNode = {
   /**
    * `folder:<id>` for a folder or a shared drive's root; `doc:<id>`, `sheets:<id>` or `slides:<id>`
-   * for a native Google file of that kind or an Office file that converts into one; `file:<id>` for
-   * any other file, or for a file named by a Drive file link; or `shared-drives` / `shared-with-me` /
-   * `recent` for a grouping, which is not a resource.
+   * for a native Google file of that kind or an Office file that converts into one; `form:<id>` for
+   * a Google Form; `file:<id>` for any other file, or for a file named by a Drive file link; or
+   * `shared-drives` / `shared-with-me` / `recent` for a grouping, which is not a resource.
    */
   id: string;
   title: string;

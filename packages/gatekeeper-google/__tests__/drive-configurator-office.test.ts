@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE,
-  GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE, OFFICE_IMPORT_GRANT, parseResourceUrl,
+  GOOGLE_FORM_RESOURCE, GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE, OFFICE_IMPORT_GRANT, parseResourceUrl,
 } from "../src/resources";
 import { nodes, text } from "./configurator-tree";
 
@@ -619,6 +619,7 @@ describe("the Drive picker on a Drive card account without an editable type's gr
 
     frame.action()!.onClick();
     // Synchronously, so the click's activation still lets Workshop open the pop-up.
+    // The editable types alone: a form type the card also lacks is asked for from a form.
     expect(frame.ensureResources).toHaveBeenCalledWith([GOOGLE_SHEETS_RESOURCE.urlPattern, GOOGLE_SLIDES_RESOURCE.urlPattern]);
     // Held while Google's window is open, so a second click opens no second window.
     expect(frame.action()!.disabled).toBe(true);
@@ -653,5 +654,87 @@ describe("the Drive picker on a Drive card account without an editable type's gr
     }]);
     expect(frame.action()).toBeUndefined();
     expect(frame.ready()).toBe(true);
+  });
+});
+
+// A form is never an Office upload, so it connects as it is, with no check or conversion.
+describe("a Google Form", () => {
+  const DRIVE_TYPES = [GOOGLE_DRIVE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE]
+    .map(resource => resource.urlPattern);
+
+  it("connects as a Google Form, unchecked", async () => {
+    const frame = await open();
+    frame.choose("form:form-1");
+
+    expect(frame.ready()).toBe(true);
+    expect(frame.ui.inspectFile).not.toHaveBeenCalled();
+    expect(frame.notices()).toEqual([]);
+    expect(frame.url()).toBe("https://docs.google.com/forms/d/form-1/edit");
+    expect(parseResourceUrl(frame.url())).toEqual({ kind: "form", formId: "form-1" });
+  });
+
+  it("connects as a Drive file on a card without the form type, offering to ask for it", async () => {
+    const frame = await open([...DRIVE_TYPES, GOOGLE_DOC_RESOURCE.urlPattern,
+      GOOGLE_SHEETS_RESOURCE.urlPattern, GOOGLE_SLIDES_RESOURCE.urlPattern]);
+    frame.choose("form:form-1");
+
+    expect(frame.ready()).toBe(true);
+    expect(parseResourceUrl(frame.url())).toEqual({ kind: "driveFile", fileId: "form-1" });
+    expect(frame.notices()).toEqual([{
+      tone: undefined,
+      text: "Connects as a Drive file, so its questions and responses can't be read. " +
+        "To read them, allow access to Google Forms and choose it again.",
+    }]);
+    frame.action()!.onClick();
+    expect(frame.ensureResources).toHaveBeenCalledWith([GOOGLE_FORM_RESOURCE.urlPattern]);
+
+    // Only the form type, though the card lacks the editors' types too.
+    const lacking = await open(DRIVE_TYPES);
+    lacking.choose("form:form-1");
+    lacking.action()!.onClick();
+    expect(lacking.ensureResources).toHaveBeenCalledWith([GOOGLE_FORM_RESOURCE.urlPattern]);
+  });
+
+  // A blueprint binding that takes Drive files alone has nothing to ask for.
+  it("only says so where the card offers nothing more", async () => {
+    const frame = await open([GOOGLE_DRIVE_FILE_RESOURCE.urlPattern]);
+    frame.choose("form:form-1");
+    expect(parseResourceUrl(frame.url())).toEqual({ kind: "driveFile", fileId: "form-1" });
+    expect(frame.notices()).toEqual([{
+      tone: undefined, text: "Connects as a Drive file, so its questions and responses can't be read.",
+    }]);
+    expect(frame.action()).toBeUndefined();
+  });
+
+  it("is pre-filled from the form's editor link, and refuses the respondents' one", async () => {
+    const frame = await open();
+    expect(await frame.prefill("https://docs.google.com/forms/d/form-1/edit")).toEqual({ target: "form:form-1" });
+    expect(frame.url()).toBe("https://docs.google.com/forms/d/form-1/edit");
+
+    for (const link of ["https://docs.google.com/forms/d/e/1FAIpQL-x/viewform", "https://docs.google.com/forms/d/e/"]) {
+      const respondents = await open();
+      expect(await respondents.prefill(link), link).toEqual({});
+    }
+  });
+
+  // An admin who leaves the form type off the card says nothing of the editable types.
+  it("keeps what asking for the form type came to apart from the editable types", async () => {
+    const frame = await open([...DRIVE_TYPES, GOOGLE_DOC_RESOURCE.urlPattern]);
+    frame.ensureResources.mockResolvedValue(true);
+    frame.choose("form:form-1");
+    frame.action()!.onClick();
+    await settle();
+    expect(frame.notices()).toEqual([{
+      tone: undefined, text: "Connects as a Drive file, so its questions and responses can't be read.",
+    }]);
+
+    frame.choose("sheets:native-1");
+    expect(frame.notices()).toEqual([{
+      tone: undefined,
+      text: "Connects as a Drive file, whose content can be read but not edited: editing it takes " +
+        "Read and write access. To connect it as a Google Sheets file on its own instead, allow " +
+        "editing and choose it again.",
+    }]);
+    expect(frame.action()?.label).toBe("Allow editing");
   });
 });

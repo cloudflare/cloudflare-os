@@ -6,6 +6,7 @@ import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery
 import { GoogleCalendarApi } from "./calendar-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
+import { GOOGLE_FORM_MIME_TYPE } from "./forms-api";
 import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
 import { CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup } from "./cloud-identity-api";
 import {
@@ -622,8 +623,8 @@ const MAX_DRIVE_PATH_DEPTH = 20;
 const DRIVE_BROWSE_DISABLED =
   "Browsing Drive requires the Google Drive API to be enabled for this OAuth project.";
 
-type DriveNodeKind = "folder" | "file" | OfficeKind;
-const DRIVE_NODE_ID = new RegExp(`^(folder|file|${Object.keys(OFFICE_KINDS).join("|")}):(.+)$`, "s");
+type DriveNodeKind = "folder" | "file" | "form" | OfficeKind;
+const DRIVE_NODE_ID = new RegExp(`^(folder|file|form|${Object.keys(OFFICE_KINDS).join("|")}):(.+)$`, "s");
 
 /** The Drive file a folder or file node names. Groupings and the root name none. */
 function parseDriveNodeId(id: string): { kind: DriveNodeKind; fileId: string } | undefined {
@@ -639,7 +640,8 @@ async function myDriveId(drive: DriveApi): Promise<string> {
 /**
  * The picker's node for a listed file. A shortcut stands for its target, as read into `targets`, and
  * outlives it: one whose target is gone, trashed or out of reach is left out. A native Docs, Sheets
- * or Slides file, or an Office file one converts, is named by that kind, which it connects as.
+ * or Slides file, or an Office file one converts, is named by that kind, which it connects as, and
+ * a Google Form as a form.
  */
 function driveFileNode(
   file: DriveFile, detail?: string, targets?: ReadonlyMap<string, DriveScopeNode | undefined>,
@@ -664,8 +666,9 @@ function driveFileNode(
     return { id: `folder:${id}`, kind: "folder", listable, ...file.capabilities?.canAddChildren && { addable: true }, ...shown };
   }
   let size = file.size === undefined ? NaN : Number(file.size);
+  let kind = mimeType === GOOGLE_FORM_MIME_TYPE ? "form" : editorKind(mimeType) ?? "file";
   return {
-    id: `${editorKind(mimeType) ?? "file"}:${id}`, kind: "file", ...(mimeType ? { mimeType } : {}), ...shown,
+    id: `${kind}:${id}`, kind: "file", ...(mimeType ? { mimeType } : {}), ...shown,
     ...(Number.isSafeInteger(size) && size >= 0 ? { size } : {}),
   };
 }
@@ -717,8 +720,9 @@ async function drivePath(drive: DriveApi, file: DriveFile): Promise<DriveNodeAnc
 }
 
 /**
- * What a pasted Drive, Docs, Sheets or Slides link names, read as a resource URL is once the index
- * a browser signed in to several accounts adds (`/u/1/`) is dropped, or undefined for anything else.
+ * What a pasted Drive, Docs, Sheets, Slides or Forms link names, read as a resource URL is once the
+ * index a browser signed in to several accounts adds (`/u/1/`) is dropped, or undefined for
+ * anything else.
  */
 function linkedDriveTarget(text: string): ResourceTarget | undefined {
   let url = URL.parse(text.trim());
@@ -743,6 +747,7 @@ function linkedDriveNodeId(text: string): string | undefined {
     case "doc": return `doc:${target.documentId}`;
     case "sheets": return `sheets:${target.spreadsheetId}`;
     case "slides": return `slides:${target.presentationId}`;
+    case "form": return `form:${target.formId}`;
     default: return undefined;
   }
 }

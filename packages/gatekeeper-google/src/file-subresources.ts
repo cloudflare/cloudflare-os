@@ -1,4 +1,4 @@
-// The subresource IDs Google Drive, Docs, Sheets and Slides reads report, shared by those
+// The subresource IDs Google Drive, Docs, Sheets, Slides and Forms reads report, shared by those
 // gatekeepers and by the UserAccount that checks an observer against them.
 //
 // Each names the file a read returned data from, as the API that read it names that file:
@@ -14,6 +14,9 @@
 //     `slides/presentation/<presentationId>`: a native file's metadata or content, which an
 //     observer's own account may see when that API opens the file for it. Google shares a file as a
 //     whole, so one ID covers every tab, worksheet or slide.
+//   - `forms/form/<formId>`: a Google Form's questions and its responses, which an observer's own
+//     account may see when the Forms API both opens the form and lists its responses for it. Only
+//     a form's editors can do either; one who can only respond can do neither.
 //
 // Imports neither google.ts nor the gatekeeper modules that report these IDs.
 
@@ -28,17 +31,19 @@ export const DOCS_SUBRESOURCE_NAMESPACE = "docs";
 export const SHEETS_SUBRESOURCE_NAMESPACE = "sheets";
 /** The namespace of the Google Slides subresource IDs. */
 export const SLIDES_SUBRESOURCE_NAMESPACE = "slides";
+/** The namespace of the Google Forms subresource IDs. */
+export const FORMS_SUBRESOURCE_NAMESPACE = "forms";
 
-/** A native file: what a Docs, Sheets or Slides read reads, as that API names the file. */
+/** A native file: what a Docs, Sheets, Slides or Forms read reads, as that API names the file. */
 export type NativeFileSubresource = {
-  kind: "document" | "spreadsheet" | "presentation";
+  kind: "document" | "spreadsheet" | "presentation" | "form";
   fileId: string;
 };
 
 /** What Drive itself answers for: a file's metadata, a listable folder, or a file's content. */
 export type DriveUnit = DriveObservation | { kind: "content"; fileId: string };
 
-/** What a Drive, Docs, Sheets or Slides subresource ID names: a Drive unit, or a native file. */
+/** What a Drive, Docs, Sheets, Slides or Forms subresource ID names: a Drive unit, or a native file. */
 export type FileSubresource = DriveUnit | NativeFileSubresource;
 
 /** The namespace and fragment name each kind of file subresource is spelled with. */
@@ -49,6 +54,7 @@ const SPELLINGS: Record<FileSubresource["kind"], { namespace: string; name: stri
   document: { namespace: DOCS_SUBRESOURCE_NAMESPACE, name: "document" },
   spreadsheet: { namespace: SHEETS_SUBRESOURCE_NAMESPACE, name: "spreadsheet" },
   presentation: { namespace: SLIDES_SUBRESOURCE_NAMESPACE, name: "presentation" },
+  form: { namespace: FORMS_SUBRESOURCE_NAMESPACE, name: "form" },
 };
 
 const KINDS = Object.keys(SPELLINGS) as FileSubresource["kind"][];
@@ -73,7 +79,7 @@ export function parseFileSubresource(id: string): FileSubresource {
       SPELLINGS[candidate].namespace === namespace && SPELLINGS[candidate].name === name);
     if (kind) return { kind, fileId };
   }
-  throw new Error("Not a Google Drive, Docs, Sheets or Slides subresource ID.");
+  throw new Error("Not a Google Drive, Docs, Sheets, Slides or Forms subresource ID.");
 }
 
 /**

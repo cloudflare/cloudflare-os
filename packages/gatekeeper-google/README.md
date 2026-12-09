@@ -8,7 +8,7 @@ This package provides Google OAuth integration for Gadgets. It serves two purpos
   which becomes the user's identity.
   The sign-in grant is transient (discarded right after the email is read).
 - **Connections:** when a user connects Google (or signs in and later connects it), the scopes for
-  the selected resources (Gmail, Docs, Sheets, Slides, Drive, Calendar, or BigQuery — see below) are requested
+  the selected resources (Gmail, Docs, Sheets, Slides, Forms, Drive, Calendar, or BigQuery — see below) are requested
   so gadgets can access those APIs on the user's behalf.
 
 A single Google OAuth client is used for both. Set it up as follows.
@@ -29,7 +29,7 @@ If you're running this project locally and want to use Google API integrations, 
 
 ### Step 2: Enable Required APIs
 
-You'll need to enable the Google APIs that you want to use. Currently supported: Gmail, Google Docs, Google Sheets, Google Slides, Google Drive, Google Calendar, Google Chat, and BigQuery.
+You'll need to enable the Google APIs that you want to use. Currently supported: Gmail, Google Docs, Google Sheets, Google Slides, Google Forms, Google Drive, Google Calendar, Google Chat, and BigQuery.
 
 1. In the left sidebar, go to **APIs & Services** > **Library** (or [click here](https://console.cloud.google.com/apis/library))
 2. Search for "Gmail API"
@@ -53,11 +53,12 @@ You'll need to enable the Google APIs that you want to use. Currently supported:
 20. Go back to the Library, search for "BigQuery API"
 21. Click on **BigQuery API** in the results
 22. Click **Enable**
-23. To offer **Google Group** connections (mail addressed to a group, shareable with its members), enable **Cloud Identity API**. Without it, that card reports the API is off, and everything else works.
-24. For Chat, enable **Google Chat API**, plus **People API** so direct messages and group chats can be named when Chat omits a participant's name, and so a whole-account Chat connection can search the organization's directory and confirm that everyone in a conversation it starts belongs to the organization.
-25. On the Google Chat API's **Configuration** tab, set an app name, avatar URL, and description, turn off **Interactive features**, and click **Save**. Reads work without this, but Google refuses every Chat send, edit, and reaction until a Chat app is configured.
+23. Go back to the Library, search for "Google Forms API", click on **Google Forms API** in the results, and click **Enable**. Without it, a Google Form connection fails to read the form.
+24. To offer **Google Group** connections (mail addressed to a group, shareable with its members), enable **Cloud Identity API**. Without it, that card reports the API is off, and everything else works.
+25. For Chat, enable **Google Chat API**, plus **People API** so direct messages and group chats can be named when Chat omits a participant's name, and so a whole-account Chat connection can search the organization's directory and confirm that everyone in a conversation it starts belongs to the organization.
+26. On the Google Chat API's **Configuration** tab, set an app name, avatar URL, and description, turn off **Interactive features**, and click **Save**. Reads work without this, but Google refuses every Chat send, edit, and reaction until a Chat app is configured.
 
-The Google Drive API powers the Drive resource picker, which also chooses Docs, Sheets and Slides files, Drive discovery, and Drive scope checks. Native document, spreadsheet, or presentation content opened from a Drive binding is read through the Google Docs, Google Sheets, or Google Slides API. Direct Google Doc reads and edits still go through the Docs API, direct spreadsheet reads and edits go through the Sheets API, and direct presentation reads and edits go through the Slides API.
+The Google Drive API powers the Drive resource picker, which also chooses Docs, Sheets and Slides files and Google Forms, Drive discovery, and Drive scope checks. A Google Form's questions and responses are read through the Google Forms API. Native document, spreadsheet, or presentation content opened from a Drive binding is read through the Google Docs, Google Sheets, or Google Slides API. Direct Google Doc reads and edits still go through the Docs API, direct spreadsheet reads and edits go through the Sheets API, and direct presentation reads and edits go through the Slides API.
 
 ### Step 3: Configure the OAuth Consent Screen
 
@@ -77,13 +78,13 @@ scopes (`openid`, `userinfo.email`, `userinfo.profile`). **Connecting** Google f
 requests scopes per connect card, not all at once: connecting a Gmail mailbox asks only for the
 Gmail scopes, a calendar only for the Calendar scopes, and so on (identity is always included).
 A card asks for every type on it together, so connecting anything from the Google Drive card (all
-of Drive, a folder, a file, a Doc, a spreadsheet or a presentation) asks for all of their scopes.
+of Drive, a folder, a file, a Doc, a spreadsheet, a presentation or a form) asks for all of their scopes.
 Across all resource types, the gatekeeper can request:
 
 - `openid`, `userinfo.profile`, and `userinfo.email` to identify the connected account.
 - `gmail.modify` for Gmail thread reads, organization, replies, forwards, and sending. This single scope already includes label access and sending.
 - `documents` for direct Google Docs reads, edits, comments, and creation; `documents.readonly` for native Docs opened from account-wide, folder, or exact-file Drive bindings. Appending and replacing text in a bound Doc, in table cells too, can be auto-approved ("Document edits"), and so can every table change ("Table changes"): adding and deleting tables, rows and columns, restyling cells, sizing columns and rows, and merging and splitting cells, which the Doc's version history undoes. So can adding a tab ("New document tabs") and its comment writes ("Google Doc comments"), which go through the Docs API under this scope (see [Google Doc comments](#google-doc-comments)).
-- `drive.metadata.readonly` so the Drive picker can browse to a Doc, spreadsheet or presentation connected on its own, and so a bound Doc can read whether the connected account may comment on it. Google classifies this as a restricted scope. Docs, Sheets and Slides share the Google Drive connect card with the Drive resources, and the Workshop asks for every type on a card together, so connecting any of them also asks for the other types' scopes, `drive.readonly` among them.
+- `drive.metadata.readonly` so the Drive picker can browse to a Doc, spreadsheet, presentation or form connected on its own, and so a bound Doc can read whether the connected account may comment on it. Google classifies this as a restricted scope. Docs, Sheets, Slides and Forms share the Google Drive connect card with the Drive resources, and the Workshop asks for every type on a card together, so connecting any of them also asks for the other types' scopes, `drive.readonly` among them.
 - `drive.readonly` for account-wide, folder, and exact-file Drive bindings: the Drive picker, discovery, file metadata, folder descendant proofs, native-file scope checks, downloading a PDF to read its text with `readPdf()`, and downloading any other file's bytes with `readFile()`. Google classifies this as a restricted scope too, so every Drive resource here needs restricted-scope verification.
 - `drive.readonly` and `drive.file` for the Office import grant (`https://docs.google.com/import`), which converts an Office file into a Google Docs, Sheets or Slides copy (see [Office files](#office-files)). Only the connect dialog's **Convert** button asks for it, by incremental consent, the first time an account converts a file, unless its scopes already include both (full `drive` covers them); using a copy made before reads only metadata and asks for nothing. Once asked for, it is part of the account's recorded grants, so a reconnect asks for it again; held only through other grants' scopes, it is not recorded and lapses with them. `drive.readonly` lets the gatekeeper see a source file this OAuth client did not create, which `drive.file` alone cannot, and `drive.file` lets it create the copy. The grant is private to the gatekeeper: it is not a resource, so it is never offered on connect, listed, bound, or shown among an account's granted resources, and admins cannot turn it off separately from Docs, Sheets and Slides. Once held, `drive.readonly` lets the account's token read any Drive file, so bindings stay limited by the gatekeeper's code rather than by the token. A verified OAuth app must add both scopes to its consent screen, and `drive.readonly` is a restricted scope.
 - `drive.readonly` for the shared-drives grant (`https://drive.google.com/drive/shared-drives`), which lets the Drive picker list the shared drives the account belongs to, since Drive's `drives.list` accepts no narrower scope. Only the picker's **Allow access** button asks for it, by incremental consent, the first time an account without `drive.readonly` opens Shared drives; once asked for, it is recorded, so a reconnect asks for it again. It is private to the gatekeeper as the Office import grant is. An account whose scopes already include `drive.readonly`, as a Drive resource type's or the Office import grant's do, holds it without being asked, but has not recorded it, so a reconnect does not ask for it and it lapses with those scopes.
@@ -94,6 +95,7 @@ Across all resource types, the gatekeeper can request:
 - `spreadsheets` to read metadata, bounded cell ranges and their formatting from directly selected spreadsheets, edit their values, sheets, rows, columns and formatting with approval, and create spreadsheets. The switch from `spreadsheets.readonly` retracted every existing Sheets grant, including one derived from `drive.readonly`: owners re-consent the next time they connect a spreadsheet, and collaborators observing an existing Sheets binding are asked to grant read-write `spreadsheets` the next time they open its workspace. A `spreadsheets` grant covers the Drive resources' `spreadsheets.readonly`.
 - `spreadsheets.readonly` to read native Sheets opened from account-wide, folder, or exact-file Drive bindings.
 - `presentations` to read, edit, and create directly selected presentations, and to render slide thumbnails; `presentations.readonly` to read and render native Slides opened from account-wide, folder, or exact-file Drive bindings. Google counts each thumbnail as an expensive read, limited to 60 a minute per user and 300 per project.
+- `forms.body` and `forms.responses.readonly` to read a directly selected Google Form's questions and settings, and the responses submitted to it. The form is only read, but the scope is the read-write `forms.body` rather than `forms.body.readonly`, so that edits can be added to the same resource later without retracting every Google Form grant. Only a form's editors can read its responses, so an account connects only forms it can edit. Full `drive` covers both scopes; `drive.readonly` covers neither, since the Forms API never reads responses under it, so a Drive binding cannot read a form.
 - `calendar.calendarlist.readonly` so the resource picker can list calendars.
 - `calendar.events` to read and manage the selected calendar. Creating or changing an event nobody else is on can be auto-approved ("Add and change calendar events"). A change waits for approval when it would make the event public or otherwise widen who can see it, or when the event is an out-of-office, focus-time or other special event. Anything Google would tell attendees about, meaning an event that has or gains attendees, one organized by someone else, or one whose guest list Google hides, is "Send event invitations and updates", a separate kind a user may also opt into auto-approving, whatever `sendUpdates` is; the same visibility and special-event holds apply to it. An auto-approvable change is checked again when it applies, and fails without changing anything if the event has gained or lost guests, so that it would now fall under the other kind, or the change would now widen its visibility; the write is conditional on the version it checked, so a change made in between also fails it.
 - `calendar.events.freebusy` to check availability, which `calendar.events` does not cover. Adding it retracted every existing Calendar grant that lacks a whole-calendar scope: owners re-consent the next time they connect a calendar, and an existing binding checks availability only after its account reconnects or grants Calendar again.
@@ -154,12 +156,12 @@ User — see Step 4.)
 2. Create or open a gadget.
 3. Navigate to the **Connections** tab.
 4. Click **+ New Connection**.
-5. Choose a Google resource type: Gmail, Google Doc, Google Spreadsheet, Google Slides Presentation, Google Drive, Google Calendar, or BigQuery.
+5. Choose a Google resource type: Gmail, Google Doc, Google Spreadsheet, Google Slides Presentation, Google Form, Google Drive, Google Calendar, or BigQuery.
 6. If prompted, connect a Google account.
 7. You should be redirected to Google's consent screen in a new tab.
 8. The consent screen acts extra-scary since this is an "unverified" test app.
 9. After granting access, the tab closes, and you're back to Gadgets.
-10. Use the picker to choose the mailbox scope, project, dataset, or table to connect, or for Google Drive, the whole of Drive, a folder, a file, or a document, spreadsheet or presentation to edit.
+10. Use the picker to choose the mailbox scope, project, dataset, or table to connect, or for Google Drive, the whole of Drive, a folder, a file, a document, spreadsheet or presentation to edit, or a form to read.
 11. Create the connection. Ask the agent what it can do, or ask it to write a gadget using the new binding.
 
 You can also see your connected accounts and add and remove them in the settings (accessed through the account menu in the upper-right).
@@ -1887,6 +1889,27 @@ a picture, the change is marked as having an unknown outcome and never retried.
 Google returns a presentation's revision only to an account that can edit it, so a view-only
 account can read a presentation but every change to it fails. A queued change is stored in one
 Durable Object value, so each is capped at 100 KiB.
+
+## Google Forms reads
+
+A Google Form connection is read-only: `getForm()` returns the form's title, description, quiz and
+email-collection settings, publish state, linked response spreadsheet, and every item in order,
+with each question's type, options, section jumps and quiz grading. `listResponses()` pages through
+the responses 100 at a time, each answer labelled with its question's title as the form reads now
+(`"<grid title> [<row title>]"` for a grid row), and `submittedAfter` narrows it to responses last
+submitted after a moment, which is how a gadget reads only new or edited ones. `getResponse()`
+reads one. Images on a form come back with their alt text only: the address Google serves an image
+at is a temporary link to it, so it is never returned.
+
+A form is connected by its editors' link, `https://docs.google.com/forms/d/<formId>/edit`. The link
+respondents fill it in at, `/forms/d/e/<id>/viewform`, names it by another ID the Forms API does not
+take, so it is refused with the editors' link to use instead. In the Drive picker a form connects as
+a Google Form; on an account whose Drive card was granted before Forms existed, it connects as a
+Drive file, which cannot read it, and the picker offers **Allow access** to grant Forms first.
+
+Every read reports the form as `forms/form/<formId>`. A collaborator can see what a gadget read from
+it only when their own Google account can open the form and list its responses in the Forms API,
+which in practice means its editors; one who can only respond can do neither.
 
 ## Google Sheets edits
 

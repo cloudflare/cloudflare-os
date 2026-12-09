@@ -21,9 +21,10 @@ export class SharedApprovalQueue {
   #references = 0;
 
   /**
-   * `subresources`, when given, replace each observation's own dependencies: the binding is
-   * private to the connected account, so checking individual resources adds no sharing authority.
-   * Without them, an observation reports only its own.
+   * `subresources`, when given, replace each observation's own dependencies, for a binding whose
+   * every read depends on the same resources: one private to the connected account, where checking
+   * individual resources adds no sharing authority, or one bound to a single shared resource, such
+   * as a Google Form. Without them, an observation reports only its own.
    */
   constructor(stub: RpcStub<ApprovalQueue>, subresources?: readonly string[]) {
     this.#stub = stub;
