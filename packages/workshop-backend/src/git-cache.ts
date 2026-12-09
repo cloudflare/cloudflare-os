@@ -1395,7 +1395,9 @@ export class WorkspaceGitCache {
       if (entry === undefined || entry.kind === "dir") {
         out.push([path, { kind: "absent" }]);
       } else if (entry.kind === "submodule") {
-        out.push([path, { kind: "unreadable", message: submoduleMessage(path, entry.oid) }]);
+        out.push([path, {
+          kind: "unreadable", message: submoduleMessage(path, entry.oid), commitId: entry.oid,
+        }]);
       } else {
         // Local by now (ensureBlobs), so this opens the blob, never faults.
         let reader = await this.openBlob(entry.oid, entry.referencedBy);
@@ -1447,7 +1449,9 @@ export class WorkspaceGitCache {
     let entry = this.#localEntryAt(commitOid, path);
     if (entry === undefined || entry.mode === "40000") return { kind: "absent" };
     if (entry.mode === "160000") {
-      return { kind: "unreadable", message: submoduleMessage(path, entry.oid) };
+      return {
+        kind: "unreadable", message: submoduleMessage(path, entry.oid), commitId: entry.oid,
+      };
     }
     let reader = this.openLocalBlob(entry.oid);
     if (reader === undefined) {
@@ -2208,9 +2212,9 @@ function addUnique<T>(array: T[], value: T): boolean {
   return true;
 }
 
-// The path-flavored descriptions of the three entry shapes that have no readable text. Shared
-// by the throwing reads (the message is the error) and readFilesAtCommit (it is the
-// `unreadable` entry), so both surfaces say the same thing.
+// A symlink's path-flavored description. Shared by the throwing reads (the message is the
+// error) and readFilesAtCommit (it is the `unreadable` entry), so both surfaces say the same
+// thing.
 function symlinkMessage(path: string, target: Uint8Array): string {
   return `${path} is a symlink to ${new TextDecoder().decode(target)}`;
 }

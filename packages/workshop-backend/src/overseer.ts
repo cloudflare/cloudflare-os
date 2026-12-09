@@ -17911,7 +17911,8 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
           if (baseCommit !== undefined) return impl.gitCache.readLocalFileAtCommit(baseCommit, path);
           // A submodule the chat set reads as one in a commit does (see readLocalFileAtCommit).
           if (isGitlinkRef(file)) {
-            return {kind: "unreadable", message: submoduleMessage(path, file.commitId)};
+            let {commitId} = file;
+            return {kind: "unreadable", message: submoduleMessage(path, commitId), commitId};
           }
           if (typeof file !== "string") {
             // Bytes are streamed from the stored blob, never read whole.

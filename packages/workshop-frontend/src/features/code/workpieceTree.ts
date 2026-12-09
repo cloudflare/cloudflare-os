@@ -1,6 +1,6 @@
 import type { TreeNode } from '@gadgets/workshop-shared/api'
 import type { CommitFile } from './commitFileStore'
-import { isGitlinkRef, submoduleMessage, type FileContent } from '@gadgets/workshop-shared/code-change'
+import { isGitlinkRef, type FileContent } from '@gadgets/workshop-shared/code-change'
 
 // The displayed shape of a workpiece's files: the content base's tree (Overseer.listTree(), see
 // TreeNode) with the chat's overlay folded in. Pure derivations, kept apart from the view so the
@@ -189,7 +189,6 @@ export function resolveRenamePath(path: string, name: string): string | null {
  * review base's commit, which is unchanged.
  */
 export function fileChangeStatus(
-  path: string,
   displayed: FileContent | null,
   original: CommitFile | undefined,
   hasReviewBase: boolean,
@@ -204,7 +203,7 @@ export function fileChangeStatus(
   if (original.kind === 'blob' && typeof displayed !== 'string' && 'oid' in displayed &&
       displayed.oid === original.blob.oid) return 'unchanged'
   if (original.kind === 'unreadable' && isGitlinkRef(displayed) &&
-      original.message === submoduleMessage(path, displayed.commitId)) return 'unchanged'
+      displayed.commitId === original.commitId) return 'unchanged'
   return 'modified'
 }
 
@@ -271,7 +270,7 @@ export function deriveChanges(
     const text = displayed(path)
     const status = text === undefined
       ? merged.get(path)
-      : fileChangeStatus(path, text, originals.get(path), hasReviewBase)
+      : fileChangeStatus(text, originals.get(path), hasReviewBase)
     if (status === undefined) {
       if (text === null) changes.push({ path, status: 'pending' })
       continue
