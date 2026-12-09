@@ -138,9 +138,7 @@ import type {
 } from "./agent-spawner-binding";
 import { recordAnalytics } from "./analytics";
 import { reportIssue } from "@gadgets/observability/error-reporting";
-import {
-  SharingMetrics, type SharingOpen, type VerificationFailureCause, type WithheldCause,
-} from "./sharing-metrics";
+import { SharingOpen, type VerificationFailureCause } from "./sharing-metrics";
 import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from "./analytics";
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
 import { normalizeAgentCatalog } from "./agent-catalog";
@@ -1151,9 +1149,6 @@ class OverseerImpl implements AgentHooks {
   // observer-ledger.ts). Every connection also keeps the addObserver/excludeObservers protocol
   // below.
   readonly observerLedger: ObserverLedger;
-
-  // This workspace's `sharing/v1` metrics.
-  readonly sharingMetrics: SharingMetrics;
 
   // Per-chat in-memory state for running agents.
   #liveChats = new Map<number, LiveChatContext>();
@@ -2413,7 +2408,7 @@ class OverseerImpl implements AgentHooks {
           return;
         }
         if (!allowed) {
-          this.#denyBackgroundReads(current, gk.id, "background_check");
+          this.#denyBackgroundReads(current, gk.id);
           return;
         }
         this.storage.observers.put({...current, accountChoices: {...current.accountChoices,
@@ -2425,16 +2420,12 @@ class OverseerImpl implements AgentHooks {
   // Marks `current`'s choice for `gatekeeperId` `denied`, so neither background publish admits
   // them until a workspace admission re-verifies it. Their account keeps the chat state it holds
   // of this workspace and is told an open is required (see #chatAccessRequired()), by the write.
-  // `cause` is what denied it: a background check, an admission, or the collaborator no longer
-  // reaching the connection (#enforceExcludeObservers).
-  #denyBackgroundReads(current: ObserverRecord, gatekeeperId: number,
-                       cause: WithheldCause): void {
+  #denyBackgroundReads(current: ObserverRecord, gatekeeperId: number): void {
     this.storage.observers.put({...current, accountChoices: {...current.accountChoices,
       [gatekeeperId]: {...current.accountChoices[gatekeeperId]!, denied: true}}});
     this.logger.warn("background reads withheld from a collaborator", {
       event: "observer.background.withheld", gatekeeperId, observerId: current.observerId,
     });
-    this.sharingMetrics.withheld(current.profileId, gatekeeperId, cause);
   }
 
   // The in-scope connections for which "build" collaborator `profileId` must confirm an account,
@@ -2709,7 +2700,6 @@ class OverseerImpl implements AgentHooks {
     this.directories = this.ctx.exports.UserDirectoryDurableObject;
     this.ownerId = this.storage.deleting.get() ? undefined : this.storage.ownerId.get();
     this.observerLedger = new ObserverLedger(this);
-    this.sharingMetrics = new SharingMetrics(this);
 
     // Run any pending storage migration (see storage-schema/overseer-migrations.ts) before
     // anything else can touch storage. This must happen in the constructor (not just open())
@@ -8675,7 +8665,7 @@ class OverseerImpl implements AgentHooks {
     });
     for (let observer of unreached) {
       let choice = observer.accountChoices[gatekeeperId];
-      if (choice && !choice.denied) this.#denyBackgroundReads(observer, gatekeeperId, "unreached");
+      if (choice && !choice.denied) this.#denyBackgroundReads(observer, gatekeeperId);
       removals.push(this.#removeObserverFromGatekeepers(observer.observerId, [gatekeeperId]));
     }
     await Promise.all(removals);
@@ -14401,8 +14391,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
              notifyClosed: NativeRpcStub<() => void>,
              shareKey?: string,
              configureObservers?: RpcStub<ObserverConfigCallback>): Promise<Overseer> {
-    let open = this.impl.sharingMetrics.open(
-        userId, "workspace", {source: shareKey ? "share_key" : "direct"});
+    let open = new SharingOpen(
+        this.impl, userId, "workspace", {source: shareKey ? "share_key" : "direct"});
     return await open.track(async () => {
       if (this.impl.storage.deleting.get()) {
         throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
@@ -17322,7 +17312,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>> {
     let clientUser = this.impl.users.get(this.impl.users.idFromString(this.clientUserId));
-    let open = this.impl.sharingMetrics.open(this.clientUserId, "gadget", {gadgetId: id});
+    let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
     return await open.track(async (): Promise<RpcStub<GadgetClient>> => {
       if (!await this.impl.authorizeGadget(
           this.clientProfileId, clientUser, id, configureObservers, open)) {
@@ -17346,7 +17336,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // is a refresh once the grant is no longer a view alone. Each call is recorded as a
   // `sharing/v1` `open` of the snapshot.
   async getGadgetSnapshot(id: WorkpieceId): Promise<RpcStub<GadgetSnapshotClient>> {
-    let open = this.impl.sharingMetrics.open(this.clientUserId, "snapshot", {gadgetId: id});
+    let open = new SharingOpen(this.impl, this.clientUserId, "snapshot", {gadgetId: id});
     return await open.track(async (): Promise<RpcStub<GadgetSnapshotClient>> => {
       await this.impl.requireSnapshotSharing();
       let mayOpen = async () => await this.impl.gadgetOpenMode(this.clientProfileId, id) === "view";

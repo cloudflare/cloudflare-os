@@ -10,7 +10,6 @@ import { OverseerDurableObject } from "../src/overseer.js";
 import { makeOverseerStorage, type ActionRecord } from "../src/storage-schema/overseer-storage.js";
 import { makeMockStorage } from "./mock-storage.js";
 import {SessionWatchers} from "../src/session-watchers";
-import { SharingMetrics } from "../src/sharing-metrics.js";
 
 /**
  * The production schema over mock storage, so the action suites (auto-approval drain, pending
@@ -99,13 +98,6 @@ export async function openFakeOverseer(
       joinOutputsFanout: () => () => {},
       ensureObserver: async () => {},
       recordGadgetAnalytics: () => {},
-      // An open names its opener by the user id it is given, so nothing here resolves a
-      // profile's.
-      sharingMetrics: new SharingMetrics({
-        ctx: { id: { toString: () => "workspace-id" } }, ownerId,
-        storage: { gatekeepers: { get: () => undefined } },
-        users: { idFromName: () => { throw new Error("not a real namespace"); } },
-      }),
       wrapUserDo: (stub: unknown) => stub,
       // What open() consults for a non-owner's access: the permission-graph lookup and (for
       // "build") observer verification in one. The sharing manager is reached to redeem a share

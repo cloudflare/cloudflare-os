@@ -28,7 +28,6 @@ import {
   observerRequirementSubresource, observerVerifierSource, type GatekeeperCaller,
   type GatekeeperRecord, type ObserverContext, type ObserverRecord, type OverseerStorage,
 } from "./storage-schema/overseer-storage";
-import type { SharingMetrics } from "./sharing-metrics";
 import { accessIncludesLiveGadget, type SharingManager } from "./sharing";
 import type { UserDurableObject } from "./user";
 import type { WorkshopLogger } from "./observability";
@@ -148,9 +147,6 @@ export interface ObserverLedgerHost {
    * minted into one, or an admission in flight.
    */
   liveCollaborators(): string[];
-
-  /** The workspace's `sharing/v1` metrics. */
-  readonly sharingMetrics: SharingMetrics;
 }
 
 /** Props of a KernelObserverVerifier. */
@@ -304,8 +300,6 @@ export class ObserverLedger {
         this.host.logger.warn("observer check refused an observation", {
           event: "observer.ledger.observation.refused", gatekeeperId, error,
         });
-        this.host.sharingMetrics.observationRefused(
-            caller.from, connection, audience.length, "check_error");
         throw new Error(OBSERVATION_REFUSED, {cause: error});
       }
       if (denied.length > 0) {
@@ -314,8 +308,6 @@ export class ObserverLedger {
             event: "observer.ledger.observation.refused", gatekeeperId, observerId,
           });
         }
-        this.host.sharingMetrics.observationRefused(
-            caller.from, connection, denied.length, "denied");
         throw new Error(OBSERVATION_REFUSED);
       }
       checked = new Set(audience.map(observer => observer.key));

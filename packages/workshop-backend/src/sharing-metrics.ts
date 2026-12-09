@@ -1,12 +1,12 @@
-// A workspace's `sharing/v1` metrics (see @gadgets/observability/metrics): how collaborators fare
-// opening what is shared with them, and the reads sharing holds back. The Overseer reports each
-// open's progress through SharingOpen as it goes; everything its points say -- the reason for a
-// refusal, the counts, the failed connections -- is worked out here once the open ends. Recording
-// is best-effort: nothing here can change how an open ends.
+// The `sharing/v1` metrics of a workspace's opens (see @gadgets/observability/metrics): how
+// collaborators fare opening what is shared with them. The Overseer reports each open's progress
+// through SharingOpen as it goes; everything its points say -- the reason for a refusal, the
+// counts, the failed connections -- is worked out here once the open ends. Recording is
+// best-effort: nothing here can change how an open ends.
 
 import {
-  recordSharing, type SharingCaller, type SharingCause, type SharingGrant, type SharingMetricInput,
-  type SharingReason, type SharingSource, type SharingStage,
+  recordSharing, type SharingCause, type SharingGrant, type SharingMetricInput, type SharingReason,
+  type SharingSource, type SharingStage,
 } from "@gadgets/observability/metrics";
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, OPEN_WORKSPACE_ERROR_CODES, SNAPSHOT_SHARING_ERROR_CODES,
@@ -15,9 +15,7 @@ import {
 import type { ObserverScope } from "./observer-ledger";
 import { createWorkshopLogger } from "./observability";
 import type { UnredeemedShareKey } from "./sharing";
-import {
-  connectionVendorId, type GatekeeperRecord, type OverseerStorage,
-} from "./storage-schema/overseer-storage";
+import { connectionVendorId, type GatekeeperRecord } from "./storage-schema/overseer-storage";
 
 const logger = createWorkshopLogger("workshop.sharing-metrics");
 
@@ -25,101 +23,38 @@ const logger = createWorkshopLogger("workshop.sharing-metrics");
 // 250 points per invocation, shared with everything else the invocation records.
 const MAX_FAILURE_POINTS = 32;
 
-/** What SharingMetrics reads of its workspace (OverseerImpl). */
-export interface SharingMetricsHost {
+/** The workspace an open is of (OverseerImpl). */
+export interface SharingOpenHost {
   readonly ctx: {readonly id: {toString(): string}};
   readonly ownerId?: string;
-  readonly storage: {readonly gatekeepers: Pick<OverseerStorage["gatekeepers"], "get">};
-  readonly users: Pick<DurableObjectNamespace, "idFromName">;
 }
-
-type SharingEvent = Omit<SharingMetricInput, "ownerId" | "workspaceId">;
 
 /** The step of observer verification at which a connection failed. */
-export type VerificationFailureCause = Extract<SharingCause, "account_gone" | "account_invalid" |
-    "add_observer_threw" | "requirements_denied" | "requirements_check_failed">;
-
-/** What withheld a collaborator's background reads. */
-export type WithheldCause = Extract<SharingCause, "background_check" | "admission" | "unreached">;
-
-/** Records a workspace's `sharing/v1` events. */
-export class SharingMetrics {
-  constructor(private host: SharingMetricsHost) {}
-
-  /**
-   * Begins an open of `grant` by user `actorId` (a hex User DO id), recorded once it ends (see
-   * SharingOpen.track()) unless `actorId` turns out to be the workspace's owner.
-   */
-  open(actorId: string, grant: SharingGrant,
-       details: {source?: SharingSource, gadgetId?: number} = {}): SharingOpen {
-    return new SharingOpen(this, actorId, grant, details);
-  }
-
-  /** Records that background reads through connection `gatekeeperId` were withheld. */
-  withheld(profileId: string, gatekeeperId: number, cause: WithheldCause): void {
-    bestEffort(() => {
-      let connection = this.host.storage.gatekeepers.get(gatekeeperId);
-      this.record({
-        eventType: "background.withheld", cause, actorId: this.actorOf(profileId),
-        ...(connection && connectionFields(connection)),
-      });
-    });
-  }
-
-  /** Records that `connection` refused a read by `caller`, `deniedObservers` of its audience denied. */
-  observationRefused(caller: SharingCaller, connection: GatekeeperRecord, deniedObservers: number,
-                     cause: Extract<SharingCause, "denied" | "check_error">): void {
-    bestEffort(() => this.record({
-      eventType: "observation.refused", cause, caller, deniedObservers,
-      ...connectionFields(connection),
-    }));
-  }
-
-  /** The hex User DO id of `profileId`. */
-  actorOf(profileId: string): string {
-    return this.host.users.idFromName(profileId).toString();
-  }
-
-  get ownerId(): string | undefined {
-    return this.host.ownerId;
-  }
-
-  record(event: SharingEvent): void {
-    recordSharing({...event, ownerId: this.host.ownerId, workspaceId: this.host.ctx.id.toString()});
-  }
-}
-
-// Runs `collect`, logging rather than throwing what it throws.
-function bestEffort(collect: () => void): void {
-  try {
-    collect();
-  } catch (error) {
-    logger.warn("failed to record a sharing metric", {event: "sharing.metrics.failed", error});
-  }
-}
+export type VerificationFailureCause = SharingCause;
 
 type ConnectionFailure = {connection: GatekeeperRecord, cause: VerificationFailureCause};
 
 /**
- * One open in progress: of a workspace, a gadget or a snapshot. Its steps report what they reach
- * (`stage`, `grant`, refuse(), and for observer verification scoping(), scoped(), prompted() and
- * failedPass()); track() records it when it ends.
+ * One open in progress, by user `actorId` (a hex User DO id): of a workspace, a gadget or a
+ * snapshot. Its steps report what they reach (`stage`, `grant`, refuse(), and for observer
+ * verification scoping(), scoped(), prompted() and failedPass()); track() records it when it
+ * ends, unless `actorId` turns out to be the workspace's owner.
  */
 export class SharingOpen {
   /** How far the open has got. */
   stage: SharingStage;
   #startedAt = Date.now();
   #reason?: SharingReason;
-  #scope?: ObserverScope;
-  #prompts = 0;
+  // The connections, not ambient ones, that observer verification last set out to verify.
+  #connectionsInScope = 0;
   // Each verification pass the open acted on that had failures, in order; all but the last were
   // put to the collaborator again (see prompted()).
   #failedPasses: ConnectionFailure[][] = [];
   // Whether the last failed pass was put to the collaborator again.
   #reprompted = false;
 
-  constructor(private metrics: SharingMetrics, private actorId: string, public grant: SharingGrant,
-              private details: {source?: SharingSource, gadgetId?: number}) {
+  constructor(private host: SharingOpenHost, private actorId: string, public grant: SharingGrant,
+              private details: {source?: SharingSource, gadgetId?: number} = {}) {
     this.stage = grant === "workspace" ? "lookup" : "access";
   }
 
@@ -160,12 +95,12 @@ export class SharingOpen {
   /** Observer verification will verify `scope`. */
   scoped(scope: ObserverScope): void {
     this.stage = "verify";
-    this.#scope = scope;
+    this.#connectionsInScope =
+        scope.gatekeepers.filter(gk => gk.creationSpec?.type !== "ambient").length;
   }
 
   /** The collaborator was asked to choose accounts. */
   prompted(): void {
-    this.#prompts++;
     if (this.#failedPasses.length > 0) this.#reprompted = true;
   }
 
@@ -179,39 +114,43 @@ export class SharingOpen {
     this.#reprompted = false;
   }
 
+  // Records the open, refused with `refusal` if given. Logs rather than throws what that throws.
   #end(refusal?: {error: unknown}): void {
-    bestEffort(() => {
-      if (this.actorId === this.metrics.ownerId) return;
-      let base = {actorId: this.actorId, grant: this.grant, gadgetId: this.details.gadgetId};
-      let gatekeepers = this.#scope?.gatekeepers ?? [];
-      let ambientInScope = gatekeepers.filter(gk => gk.creationSpec?.type === "ambient").length;
-      let requirements = 0;
-      for (let ids of this.#scope?.requirements.values() ?? []) requirements += ids.length;
+    try {
+      if (this.actorId === this.host.ownerId) return;
       // The last failed pass, unless it was put to the collaborator again: the one that ended
       // verification. Every earlier one was put to them again.
       let terminal = this.#reprompted ? undefined : this.#failedPasses.at(-1);
-      this.metrics.record({
-        ...base, eventType: "open", source: this.details.source, stage: this.stage,
+      this.#record({
+        eventType: "open", source: this.details.source, stage: this.stage,
         outcome: refusal ? "refused" : "admitted",
         reason: refusal ? this.#reason ?? this.#refusalReason(refusal.error, !!terminal) : undefined,
         durationMs: Date.now() - this.#startedAt,
-        connectionsInScope: gatekeepers.length - ambientInScope, ambientInScope, requirements,
-        prompts: this.#prompts, reprompts: this.#failedPasses.length - (terminal ? 1 : 0),
-        failedConnections: terminal?.length ?? 0,
+        connectionsInScope: this.#connectionsInScope,
+        reprompts: this.#failedPasses.length - (terminal ? 1 : 0),
       });
 
       let written = 0;
       for (let [index, pass] of this.#failedPasses.entries()) {
         for (let {connection, cause} of pass) {
           if (written++ >= MAX_FAILURE_POINTS) return;
-          this.metrics.record({
-            ...base, eventType: "connection.failed", cause,
-            pass: index > 0 ? "reprompt" : "initial",
+          this.#record({
+            eventType: "connection.failed", cause, pass: index > 0 ? "reprompt" : "initial",
             disposition: pass === terminal ? "refused" : "reprompted",
             ...connectionFields(connection),
           });
         }
       }
+    } catch (error) {
+      logger.warn("failed to record a sharing metric", {event: "sharing.metrics.failed", error});
+    }
+  }
+
+  #record(event: Omit<SharingMetricInput,
+      "actorId" | "ownerId" | "workspaceId" | "grant" | "gadgetId">): void {
+    recordSharing({
+      ...event, actorId: this.actorId, ownerId: this.host.ownerId,
+      workspaceId: this.host.ctx.id.toString(), grant: this.grant, gadgetId: this.details.gadgetId,
     });
   }
 
