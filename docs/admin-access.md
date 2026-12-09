@@ -1042,9 +1042,10 @@ write: the level does (see [Asking for content without the owner](#asking-for-co
 All four are variables of the backend Worker (`workshop-backend`):
 
 - **Locally** (`pnpm run-local`, `pnpm dev-server`): set them in the shell or in the root
-  `.dev.vars`; `scripts/run-dev-server.ts` passes all four through to the backend, for example
-  `ADMIN_WORKSPACE_ACCESS_MAX=content pnpm dev-server` or
-  `ADMIN_WORKSPACE_WRITES=on pnpm dev-server`. A local instance has one admin, `admin`, and an
+  `.dev.vars`; `scripts/run-dev-server.ts` passes all four through to the backend. The cap is
+  `content` there unless the shell or `.dev.vars` sets it (the shell wins when both do), as in a
+  preview, and writes stay off unless the shell or `.dev.vars` sets `ADMIN_WORKSPACE_WRITES` to
+  `on`. A local instance has one admin, `admin`, and an
   approval of content access needs two: `ADMINS` in the shell (comma-separated usernames)
   replaces that list, so `ADMINS=admin,grace pnpm dev-server` gives a second admin. That is for
   local development only; no deployment path reads the shell's `ADMINS`.
