@@ -1,5 +1,4 @@
-import { useState } from 'react'
-import { Navigate, createFileRoute, useRouter } from '@tanstack/react-router'
+import { Navigate, createFileRoute } from '@tanstack/react-router'
 import { useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
 import { MyFeedbackPane } from '@/feedbackReports/MyFeedbackPane'
 import { useServerConfig } from '@/rpc/serverConfig'
@@ -14,11 +13,8 @@ export const Route = createFileRoute('/_app/feedback')({
 
 function Feedback() {
   const { report } = Route.useSearch()
-  const router = useRouter()
-  // Taken as the page opens: opening a report moves the page to another history entry.
-  const [reportFrom] = useState(() => router.state.location.state.reportFrom ?? {})
   const loading = useServerConfig() === undefined
   // Where feedback reports are hidden the page goes home, once the config says so.
   if (!useFeedbackReportsShown()) return loading ? null : <Navigate to="/" replace />
-  return <MyFeedbackPane reportId={report} reportFrom={reportFrom} />
+  return <MyFeedbackPane reportId={report} />
 }

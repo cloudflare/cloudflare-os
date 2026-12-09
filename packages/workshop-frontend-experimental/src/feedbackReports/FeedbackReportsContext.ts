@@ -1,8 +1,12 @@
 import { createContext, useContext } from 'react'
 import type { ReportFeedbackContext } from './reportContext'
 
-/** Opens the app's one Report feedback dialog, filed from `context`. */
-export type ReportFeedback = (context: ReportFeedbackContext) => void
+/**
+ * Opens the app's one Report feedback dialog, filed from `context`. `onLeave` is called before it
+ * goes to the Feedback page, for what opened it to put itself away then, such as a narrow screen's
+ * sidebar, which stays while it is open so that focus can go back to the menu.
+ */
+export type ReportFeedback = (context: ReportFeedbackContext, onLeave?: () => void) => void
 
 /**
  * How many of the user's feedback reports hold an admin's reply they have not seen, and the way to

@@ -68,7 +68,7 @@ import { sidebarConnections } from '@/connections/sidebarConnections'
 import { useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
-import { useFeedbackReportCount, useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
+import { useFeedbackReportCount, useFeedbackReportsShown, useReportFeedback } from '@/feedbackReports/FeedbackReportsContext'
 import { FeedbackReportsProvider } from '@/feedbackReports/FeedbackReportsProvider'
 import { reportAccessOf } from '@/feedbackReports/reportContext'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
@@ -170,6 +170,7 @@ const AppFrame = () => {
   const gatekeeperApps = useGatekeeperApps()
   const feedbackCount = useFeedbackReportCount()
   const feedbackShown = useFeedbackReportsShown()
+  const reportFeedback = useReportFeedback()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
   const workspacePage = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
@@ -658,11 +659,8 @@ const AppFrame = () => {
       feedbackPage={feedbackShown ? {
         current: feedbackPage !== undefined,
         unseen: feedbackCount.count,
-        onOpen: () => {
-          leaveSidebar()
-          // The page's Report feedback files from where the menu was opened.
-          void navigate({ to: '/feedback', state: { reportFrom: reportContext } })
-        },
+        // The sidebar stays behind the dialog until it goes to a page: focus goes back to its menu.
+        onOpen: () => reportFeedback(reportContext, leaveSidebar),
       } : undefined}
       onSignOut={signOut}
       // Only where this page was served for the cookie the old UI's menu sets: where this app is all

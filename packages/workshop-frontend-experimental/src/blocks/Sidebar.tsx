@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import {
-  AppWindowIcon, ArrowLeftRightIcon, LibrariesIcon, FlashIcon, Folder02Icon, LifebuoyIcon, Logout05Icon, PuzzleIcon,
+  AppWindowIcon, ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -88,9 +88,9 @@ export type SidebarProps = {
    */
   settingsPage?: { current: boolean; onOpen: () => void }
   /**
-   * Feedback, the page of the user's feedback reports and where they file one, which the user's own menu
-   * has after the settings, and how many of them hold a reply they have not seen (`unseen`), which
-   * marks the menu's button.
+   * Feedback, which the user's own menu has after the settings: `onOpen` opens Report feedback
+   * where the menu is, `current` is set while the page of the user's feedback reports shows, and
+   * `unseen` is how many of them hold a reply they have not seen, which marks the menu's button.
    */
   feedbackPage?: { current: boolean; onOpen: () => void; unseen?: number }
   /** Signs the user out: the user's own menu has it after the settings, when given. */
@@ -298,7 +298,7 @@ export const Sidebar = ({
     >
       <DropdownMenu.Item icon={Settings01Icon} onSelect={settingsPage?.onOpen}>Settings</DropdownMenu.Item>
       {feedbackPage && (
-        <DropdownMenu.Item icon={LifebuoyIcon} onSelect={feedbackPage.onOpen} description={unseen > 0 ? `${unseen} with a new reply` : undefined}>
+        <DropdownMenu.Item icon={Bug01Icon} onSelect={feedbackPage.onOpen} description={unseen > 0 ? `${unseen} with a new reply` : undefined}>
           Feedback
         </DropdownMenu.Item>
       )}

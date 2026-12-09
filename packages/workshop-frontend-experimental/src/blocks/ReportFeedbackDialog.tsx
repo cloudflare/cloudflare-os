@@ -6,11 +6,13 @@ import { ADMIN_GRANT_LIFETIME_SECONDS, MAX_FEEDBACK_REPORT_IMAGES, MAX_FEEDBACK_
 import { Banner, Button, Dialog, LinkButton, Select, TextField } from '@gadgets/ui'
 import { useUnsentWork } from '@/hooks/unsentWork'
 import { canCaptureTab, captureTab } from './captureTab'
-import { FEEDBACK_PRIORITY_NAMES } from './feedbackLabels'
+import { FEEDBACK_PILLS_ROOM, FeedbackReportPills, type FeedbackPillReport } from './FeedbackReportPills'
 import { REPORT_IMAGE_ACCEPT } from './reportImage'
 import { useReportImages } from './useReportImages'
 
 const GRANT_HOURS = ADMIN_GRANT_LIFETIME_SECONDS / 3600
+
+const FEEDBACK_LINK = 'font-medium text-kumo-default underline underline-offset-2'
 
 // How close to the bound the text gets before its length is shown.
 const COUNTER_FROM = MAX_FEEDBACK_REPORT_TEXT_LENGTH - 200
@@ -68,6 +70,10 @@ export type ReportFeedbackDialogProps = {
   onOpenFeedback?: () => void
   /** Feedback's address, so that it can be opened in another tab, as it is while there is a draft to keep. */
   feedbackHref?: string
+  /** How many of the reporter's reports hold a reply they have not seen, said beside Feedback. */
+  unseen?: number
+  /** The reporter's earlier reports about the workspace, as pills. Absent outside a workspace. */
+  recent?: ReportRecent
   /** What the report is about, where it names a workspace (see aboutText()). */
   about?: string
 }
@@ -94,7 +100,7 @@ const Header = ({ title, description, busy }: { title: string; description: Reac
 )
 
 // What the dialog holds while it is open: whoever opens it mounts it anew for each report.
-const ReportFeedbackContent = ({ offers, onSubmit, onOpenFeedback, feedbackHref, about, onClose, hiddenForCapture }: Omit<ReportFeedbackDialogProps, 'open' | 'onOpenChange'> & {
+const ReportFeedbackContent = ({ access, onSubmit, onOpenFeedback, feedbackHref, unseen = 0, recent, about, onClose, hiddenForCapture }: Omit<ReportFeedbackDialogProps, 'open' | 'onOpenChange'> & {
   onClose: () => void
   /** True while the dialog is out of sight for a capture, which no key press may close. */
   hiddenForCapture: { current: boolean }
@@ -129,6 +135,8 @@ const ReportFeedbackContent = ({ offers, onSubmit, onOpenFeedback, feedbackHref,
   const over = trimmed.length > MAX_FEEDBACK_REPORT_TEXT_LENGTH
   const drafting = phase.step === 'draft'
   const busy = phase.step === 'sending'
+  // What a link out of the dialog would lose: it then opens in another tab, and the dialog stays.
+  const unsent = drafting && (trimmed !== '' || images.images.length > 0 || images.adding || capturing)
   // A draft, or a report being sent, is not lost to a reload the page makes by itself.
   useUnsentWork(busy || (drafting && (trimmed !== '' || images.images.length > 0)))
 
@@ -268,6 +276,18 @@ const ReportFeedbackContent = ({ offers, onSubmit, onOpenFeedback, feedbackHref,
   }
 
   const problems = captureProblem === undefined ? images.problems : [...images.problems, captureProblem]
+  // A read that failed is said quietly, in the row's place: it holds up nothing.
+  const recentRow = recent?.state === 'loading' ? <div className={FEEDBACK_PILLS_ROOM} />
+    : recent?.state === 'failed' ? <p className={`flex items-center text-sm text-kumo-subtle ${FEEDBACK_PILLS_ROOM}`}>Couldn’t load your earlier feedback about this workspace.</p>
+      : recent?.state === 'listed' && recent.reports.length > 0 && (
+        <FeedbackReportPills label="Your feedback about this workspace" reports={recent.reports} hrefOf={recent.hrefOf}
+          onOpen={(id) => { onClose(); recent.onOpen(id) }} opens={busy ? 'nowhere' : unsent ? 'newTab' : 'here'} />
+      )
+  // Not a link while the report is sent: what goes with it is said here once it is filed.
+  const feedback = !onOpenFeedback || busy ? 'Feedback'
+    : !unsent ? <LinkButton href={feedbackHref} onClick={() => { onClose(); onOpenFeedback() }} className={FEEDBACK_LINK}>Feedback</LinkButton>
+      : feedbackHref === undefined ? 'Feedback'
+        : <a href={feedbackHref} target="_blank" rel="noopener noreferrer" className={FEEDBACK_LINK}>Feedback</a>
   const allWorkspacesLabel = 'Let admins read the content of all my workspaces'
   return (
     <div
@@ -299,15 +319,15 @@ const ReportFeedbackContent = ({ offers, onSubmit, onOpenFeedback, feedbackHref,
         <Header title="Report feedback" busy={busy} description={(
           <>
             Tell this deployment’s admins what went wrong or what could be better. They answer in{' '}
-            {/* Not while it is sent: what goes with the report is said here once it is filed. */}
-            {onOpenFeedback && !busy
-              ? <LinkButton href={feedbackHref} onClick={() => { onClose(); onOpenFeedback() }} className="font-medium text-kumo-default underline underline-offset-2">Feedback</LinkButton>
-              : 'Feedback'}.
+            {feedback}{unseen > 0 && ` (${unseen} with a new reply)`}.
           </>
         )} />
         <div className="flex min-h-0 flex-col gap-5 overflow-y-auto px-6 pb-1">
-          {about !== undefined && (
-            <p className="truncate text-sm text-kumo-subtle">About: <span className="text-kumo-default">{about}</span></p>
+          {(about !== undefined || recentRow) && (
+            <div className="flex flex-col gap-2">
+              {about !== undefined && <p className="truncate text-sm text-kumo-subtle">About: <span className="text-kumo-default">{about}</span></p>}
+              {recentRow}
+            </div>
           )}
           <div className="flex flex-col gap-1.5">
             <TextField label="Your feedback" autoFocus rows={4} disabled={busy} value={text} onValueChange={setText} invalid={over} />

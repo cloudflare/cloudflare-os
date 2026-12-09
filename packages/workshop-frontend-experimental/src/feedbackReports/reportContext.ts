@@ -37,14 +37,6 @@ export type ReportFeedbackContext = {
   gadgetId?: WorkpieceId
 }
 
-declare module '@tanstack/react-router' {
-  interface HistoryState {
-    /** Where the user was when they opened Feedback from their own menu: what a report filed from
-     * that page is about. */
-    reportFrom?: ReportFeedbackContext
-  }
-}
-
 /** What a report is filed about, as the dialog names it: the workspace, then what was open in it. */
 export const aboutText = ({ workspace, chatId, gadgetId }: ReportFeedbackContext): string | undefined =>
   workspace && [

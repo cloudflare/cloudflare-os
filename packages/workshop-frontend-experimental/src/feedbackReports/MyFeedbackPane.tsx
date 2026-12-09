@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
-import type { FeedbackReportGrant, OwnFeedbackReport } from '@gadgets/workshop-shared/api'
-import { ArrowLeft01Icon, Bug01Icon, LifebuoyIcon } from '@/components/icons'
+import type { FeedbackReportGrant } from '@gadgets/workshop-shared/api'
+import { ArrowLeft01Icon, Bug01Icon } from '@/components/icons'
 import { FeedbackGrant, type FeedbackGrantChange } from '@/blocks/FeedbackGrant'
 import { FeedbackReplyBox } from '@/blocks/FeedbackReplyBox'
 import { FeedbackReportRow } from '@/blocks/FeedbackReportRow'
@@ -15,7 +15,6 @@ import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
 import { changeGrant } from './grantChanges'
 import { useReportFeedback } from './FeedbackReportsContext'
-import type { ReportFeedbackContext } from './reportContext'
 import { useMyFeedback } from './useMyFeedback'
 
 const NOTE = 'px-5 text-base text-kumo-subtle'
@@ -28,12 +27,7 @@ const NOTE = 'px-5 text-base text-kumo-subtle'
  * report marks it seen. Where there is room the list and the report are side by side; on a
  * narrow screen one at a time, with the way back to the list.
  */
-export const MyFeedbackPane = ({ reportId, reportFrom = {} }: {
-  reportId?: string
-  /** Where the user was when they opened the page from their own menu, which a report filed from
-   * here is about. */
-  reportFrom?: ReportFeedbackContext
-}) => {
+export const MyFeedbackPane = ({ reportId }: { reportId?: string }) => {
   const { api } = useApi()
   const reportFeedback = useReportFeedback()
   const feedback = useMyFeedback(reportId)
@@ -58,6 +52,23 @@ export const MyFeedbackPane = ({ reportId, reportFrom = {} }: {
     moved.current = false
     ;(reportId === undefined ? listing : detail).current?.focus()
   }, [reportId])
+
+  // Try again goes with its problem once the read answers, when the list's does: focus then goes to
+  // the part it read, or to Try again if the read failed once more, unless it was taken elsewhere.
+  // The part pressed, with what it showed then: a report's problem stays shown until it is read.
+  const retried = useRef<{ part: 'list' | 'report'; from: unknown }>(undefined)
+  const listTryAgain = useRef<HTMLButtonElement>(null)
+  const reportTryAgain = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (retried.current === undefined) return
+    const { part, from } = retried.current
+    const shown = part === 'list' ? list : open
+    if (shown === undefined || shown === from) return
+    retried.current = undefined
+    if (document.activeElement !== null && document.activeElement !== document.body) return
+    if ('problem' in shown) (part === 'list' ? listTryAgain : reportTryAgain).current?.focus()
+    else (part === 'list' ? listing : detail).current?.focus()
+  }, [list, open])
 
   const reports = list !== undefined && 'reports' in list ? list.reports : []
   const accountLive = accountGrant !== null && accountGrant.revokedAt === undefined && accountGrant.expiresAt.getTime() > Date.now()
@@ -89,12 +100,12 @@ export const MyFeedbackPane = ({ reportId, reportFrom = {} }: {
       {list !== undefined && 'problem' in list && (
         <div role="alert" className="flex flex-col items-start gap-2 px-5 text-base text-kumo-danger">
           <p>{list.problem}</p>
-          <Button onClick={feedback.retry}>Try again</Button>
+          <Button ref={listTryAgain} onClick={() => { retried.current = { part: 'list', from: list }; feedback.retry() }}>Try again</Button>
         </div>
       )}
       {list !== undefined && 'reports' in list && reports.length === 0 && (
-        <EmptyState icon={LifebuoyIcon} size="section" title="You’ve sent no feedback"
-          description="When something goes wrong, choose Report feedback here or in a workspace’s menu. Your report and the admins’ replies are then here." />
+        <EmptyState icon={Bug01Icon} size="section" title="You’ve sent no feedback"
+          description="When something goes wrong or could be better, choose Report feedback here or in a workspace’s menu. Your feedback and the admins’ replies are then here." />
       )}
       {reports.length > 0 && (
         <ListGroup label="Your feedback reports">
@@ -120,7 +131,7 @@ export const MyFeedbackPane = ({ reportId, reportFrom = {} }: {
       {open !== undefined && 'problem' in open && (
         <div className="flex flex-col items-start gap-2 px-5 text-base text-kumo-danger">
           <p role="alert">{open.problem}</p>
-          <Button onClick={feedback.openAgain}>Try again</Button>
+          <Button ref={reportTryAgain} onClick={() => { retried.current = { part: 'report', from: open }; feedback.openAgain() }}>Try again</Button>
         </div>
       )}
       {open !== undefined && 'report' in open && (
@@ -153,13 +164,13 @@ export const MyFeedbackPane = ({ reportId, reportFrom = {} }: {
       <>
         <HeaderBubble>
           <h1 ref={heading} tabIndex={-1} className="outline-none flex h-(--control-size) items-center gap-2 rounded-full bg-kumo-base pr-(--control-pad) pl-(--control-pad-icon) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line [&>svg]:size-[1.125em]">
-            <LifebuoyIcon aria-hidden="true" />
+            <Bug01Icon aria-hidden="true" />
             Feedback
           </h1>
         </HeaderBubble>
         <div className="ms-auto flex items-center gap-1.5">
           <HeaderBubble origin="end">
-            <Button icon={Bug01Icon} onClick={() => reportFeedback(reportFrom)}>Report feedback</Button>
+            <Button icon={Bug01Icon} onClick={() => reportFeedback({})}>Report feedback</Button>
           </HeaderBubble>
         </div>
       </>
