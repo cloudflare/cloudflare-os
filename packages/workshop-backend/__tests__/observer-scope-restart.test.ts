@@ -849,6 +849,35 @@ describe("updating an agent spawner in place", () => {
     let described = await impl.describeGatekeeper("AGENT", record, 1);
     expect(described).toContain("Title: New Agent\n");
   }));
+
+  it("is a no-op without bumping bound gadget versions when config and accepted env are unchanged",
+      () => withImpl(async impl => {
+    seedVendorlessGatekeeper(impl, 2);
+    seedGadget(impl, 100);
+    seedSpawner(impl, 10, {
+      displayName: "Agent",
+      modelId: "m1",
+      creatorUserId: "alice",
+      bindings: {
+        DRAFT: { target: 2, pending: { chatId: 7 } },
+        MODEL: { target: 2 },
+      },
+    });
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.AGENT = { target: 10 };
+    impl.storage.gadgets.put(gadget);
+
+    let bumped: WorkpieceId[][] = [];
+    impl.bumpVersion = (ids: WorkpieceId[]) => { bumped.push(ids); };
+    let aborted: string[] = [];
+    impl.ctx.facets.abort = (name: string) => { aborted.push(name); };
+
+    impl.updateAgentSpawner(10, { displayName: "Agent", modelId: "m1" },
+        { MODEL: 2 }, { modelChanged: false, modelProvider: "anthropic", modelName: "claude-old", actorUserId: "bob" });
+
+    expect(bumped).toEqual([]);
+    expect(aborted).toEqual([]);
+  }));
 });
 
 // An enabled hook is a live write channel into the gadget it wakes -- the one its record names,

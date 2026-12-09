@@ -308,7 +308,9 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
             // mutating the spawner, and a workspace restart from widened scopes can't drop it.
             let renamedThisSave = false
             if (nameChanged) {
-              await current.gadget.renameBinding(currentBindingName, nextBindingName)
+              // Use same-target rebind so a concurrent replacement of this binding fails before
+              // mutating either the replacement binding or the original spawner.
+              await current.gadget.rebind(currentBindingName, binding.target, binding.target, nextBindingName)
               currentBindingName = nextBindingName
               renamedThisSave = true
             }

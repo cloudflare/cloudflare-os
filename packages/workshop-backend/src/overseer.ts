@@ -3450,8 +3450,22 @@ class OverseerImpl implements AgentHooks {
       newBindings[name] = {target};
     }
 
-    let reachesBefore = this.#gadgetReaches();
     let displayNameChanged = config.displayName !== record.creationSpec.config.displayName;
+    let modelChanged = options.modelChanged || config.modelId !== record.creationSpec.config.modelId;
+    let existingAccepted = Object.entries(record.bindings ?? {}).filter(([, edge]) => !edge.pending);
+    let envEntries = Object.entries(env);
+    let envChanged = existingAccepted.length !== envEntries.length ||
+        envEntries.some(([name, target]) => {
+          let existing = record.bindings && Object.prototype.hasOwnProperty.call(record.bindings, name)
+              ? record.bindings[name] : undefined;
+          return !existing || Boolean(existing.pending) || existing.target !== target;
+        });
+    if (!displayNameChanged && !modelChanged && !envChanged &&
+        record.resourceTitle === config.displayName) {
+      return;
+    }
+
+    let reachesBefore = this.#gadgetReaches();
     record.creationSpec = {
       type: "agentSpawner",
       config,
@@ -3460,11 +3474,11 @@ class OverseerImpl implements AgentHooks {
     };
     record.resourceTitle = config.displayName;
     record.bindings = newBindings;
-    if (options.modelChanged && config.modelId !== null) {
+    if (modelChanged && config.modelId !== null) {
       record.creatorUserId = options.actorUserId;
     }
 
-    let shouldRemint = options.modelChanged ||
+    let shouldRemint = modelChanged ||
         (displayNameChanged && record.creatorUserId !== undefined);
     if (shouldRemint) {
       let props: AgentSpawnerBindingProps = {

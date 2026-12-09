@@ -315,6 +315,7 @@ it('opens a single edit dialog with binding name for every binding kind', async 
   expect(reconnectedRename).not.toHaveBeenCalled()
 
   // 3. Agent spawner edit pre-populates existing env + candidates, skips updateAgentSpawner on name-only saves, and calls updateAgentSpawner on config changes.
+  rebind.mockClear()
   await act(async () => { editButtons[2].click() })
   expect(modal.props?.editMode).toMatchObject({
     kind: 'agentSpawner',
@@ -329,12 +330,14 @@ it('opens a single edit dialog with binding name for every binding kind', async 
     displayName: 'Helper', modelId: 'm1', env: { REPO: 10 },
   }, 'HELPER_RENAMED'))
   expect(updateAgentSpawner).not.toHaveBeenCalled()
-  expect(reconnectedRename).toHaveBeenCalledWith('HELPER', 'HELPER_RENAMED')
-  reconnectedRename.mockClear()
+  expect(rebind).toHaveBeenCalledWith('HELPER', 12, 12, 'HELPER_RENAMED')
+  expect(reconnectedRename).not.toHaveBeenCalled()
+  rebind.mockClear()
   await act(async () => agentEdit.onSave({
     displayName: 'Helper v2', modelId: 'm1', env: { REPO: 10 },
   }, 'HELPER_RENAMED'))
   expect(updateAgentSpawner).toHaveBeenCalledWith(12, { displayName: 'Helper v2', modelId: 'm1', env: { REPO: 10 } })
+  expect(rebind).not.toHaveBeenCalled()
   expect(reconnectedRename).not.toHaveBeenCalled()
 
   // 4. Ambient and draft bindings open bindingName-only edit mode and rename via gadget.renameBinding.
