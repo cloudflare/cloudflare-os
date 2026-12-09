@@ -68,7 +68,7 @@ import { sidebarConnections } from '@/connections/sidebarConnections'
 import { useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
-import { useFeedbackReportCount } from '@/feedbackReports/FeedbackReportsContext'
+import { useFeedbackReportCount, useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
 import { FeedbackReportsProvider } from '@/feedbackReports/FeedbackReportsProvider'
 import { reportAccessOf } from '@/feedbackReports/reportContext'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
@@ -169,6 +169,7 @@ const AppFrame = () => {
   const { expired: expiredAccounts, notice: expiredNotice, dismissNotice: dismissExpiredNotice } = useExpiredAccounts(accountsSnapshot)
   const gatekeeperApps = useGatekeeperApps()
   const feedbackCount = useFeedbackReportCount()
+  const feedbackShown = useFeedbackReportsShown()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
   const workspacePage = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
@@ -565,7 +566,7 @@ const AppFrame = () => {
   // sidebar is beneath the page and the parts are the page itself.
   const settingsSidebar = (collapsed: boolean) => (
     <SettingsSidebar
-      groups={settingsNavGroups((section) => router.buildLocation({ to: '/settings', search: { section } }).href, admin)}
+      groups={settingsNavGroups((section) => router.buildLocation({ to: '/settings', search: { section } }).href, admin, feedbackShown)}
       current={settingsPage?.search.section ?? FIRST_SECTION}
       // In place, so that going back leaves the settings rather than going through their parts.
       onSelect={(section) => {
@@ -654,7 +655,7 @@ const AppFrame = () => {
         },
       }}
       settingsPage={{ current: inSettings, onOpen: openSettingsPage }}
-      feedbackPage={{
+      feedbackPage={feedbackShown ? {
         current: feedbackPage !== undefined,
         unseen: feedbackCount.count,
         onOpen: () => {
@@ -662,7 +663,7 @@ const AppFrame = () => {
           // The page's Report feedback files from where the menu was opened.
           void navigate({ to: '/feedback', state: { reportFrom: reportContext } })
         },
-      }}
+      } : undefined}
       onSignOut={signOut}
       // Only where this page was served for the cookie the old UI's menu sets: where this app is all
       // a host serves (the dev server), clearing it would only reload this app.

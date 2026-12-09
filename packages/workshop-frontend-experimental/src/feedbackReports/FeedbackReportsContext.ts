@@ -11,15 +11,24 @@ export type ReportFeedback = (context: ReportFeedbackContext) => void
  */
 export type FeedbackReportCount = { count: number; reads: number; refresh: () => void }
 
-type FeedbackReportsValue = { report: ReportFeedback; count: FeedbackReportCount }
+type FeedbackReportsValue = { report: ReportFeedback; count: FeedbackReportCount; shown: boolean }
 
 export const FeedbackReportsContext = createContext<FeedbackReportsValue>({
   report: () => {},
   count: { count: 0, reads: 0, refresh: () => {} },
+  shown: false,
 })
 
 /** Opens the Report feedback dialog. Outside a `FeedbackReportsProvider` it does nothing. */
 export const useReportFeedback = (): ReportFeedback => useContext(FeedbackReportsContext).report
+
+/**
+ * Whether the feedback report UI shows (Report feedback, Feedback and the admins' Reports): only while the
+ * deployment takes reports (`ServerConfig.feedbackReports`, so not while the config loads) and the
+ * user's `feedback-reports` flag is on, which it is by default. Outside a `FeedbackReportsProvider` it
+ * does not.
+ */
+export const useFeedbackReportsShown = (): boolean => useContext(FeedbackReportsContext).shown
 
 /** The count of reports with an unseen reply. Outside a `FeedbackReportsProvider` it is none. */
 export const useFeedbackReportCount = (): FeedbackReportCount => useContext(FeedbackReportsContext).count

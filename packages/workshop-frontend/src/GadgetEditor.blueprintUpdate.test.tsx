@@ -162,6 +162,8 @@ vi.mock('./useWorkspaceOpen', () => ({
 }))
 vi.mock('./useActions', () => ({ useActions: () => ({ pending: [] }), useActionEntries: () => {} }))
 vi.mock('./errorReporting', () => ({ reportIssue: () => {} }))
+// Feedback reports on, as the deployment and the user's flag say (see useFeedbackReportsShown()).
+vi.mock('./features/feedback-reports/useFeedbackReportsShown', () => ({ useFeedbackReportsShown: () => true }))
 vi.mock('./features/blueprint-updates/useBlueprintUpdateAvailable', () => ({
   useBlueprintUpdateAvailable: () => false,
 }))

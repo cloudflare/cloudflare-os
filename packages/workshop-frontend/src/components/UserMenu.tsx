@@ -3,6 +3,7 @@ import { Badge, DropdownMenu } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from '../AuthContext'
 import type { ReportFeedbackContext } from '../features/feedback-reports/ReportFeedbackHost'
 import { useFeedbackReportCountRefresh } from '../features/feedback-reports/useFeedbackReportCount'
+import { useFeedbackReportsShown } from '../features/feedback-reports/useFeedbackReportsShown'
 import { useAvatar } from '../useAvatar'
 import { useUiFeatureFlag } from '../FeatureFlagsContext'
 import { switchToNextUi } from '../features/ui-variant/switchToNextUi'
@@ -23,7 +24,8 @@ export default function UserMenu({ report }: {
   const offerNextUi = nextUi.enabled && !inNativeApp()
 
   const avatarUrl = useAvatar(authenticatedApi, currentUser?.id)
-  // How many of the user's feedback reports hold a reply they have not seen.
+  // How many of the user's feedback reports hold a reply they have not seen: 0 while Feedback is hidden.
+  const feedbackShown = useFeedbackReportsShown()
   const unseen = useFeedbackReportCountRefresh()
   const label = unseen > 0
     ? `Open profile menu, ${unseen} feedback ${unseen === 1 ? 'report' : 'reports'} with a new reply`
@@ -84,22 +86,24 @@ export default function UserMenu({ report }: {
             Try the new design
           </DropdownMenu.Item>
         )}
-        <DropdownMenu.Item
-          // The page's Report feedback files from where the menu was opened.
-          onClick={() => navigate({ to: '/feedback', state: { reportFrom: report ?? {} } })}
-          className={MENU_ITEM}
-        >
-          Feedback
-          {unseen > 0 && (
-            <span
-              role="img"
-              className="ml-auto inline-flex shrink-0"
-              aria-label={`${unseen} ${unseen === 1 ? 'report has' : 'reports have'} a new reply`}
-            >
-              <Badge variant="blue">{unseen}</Badge>
-            </span>
-          )}
-        </DropdownMenu.Item>
+        {feedbackShown && (
+          <DropdownMenu.Item
+            // The page's Report feedback files from where the menu was opened.
+            onClick={() => navigate({ to: '/feedback', state: { reportFrom: report ?? {} } })}
+            className={MENU_ITEM}
+          >
+            Feedback
+            {unseen > 0 && (
+              <span
+                role="img"
+                className="ml-auto inline-flex shrink-0"
+                aria-label={`${unseen} ${unseen === 1 ? 'report has' : 'reports have'} a new reply`}
+              >
+                <Badge variant="blue">{unseen}</Badge>
+              </span>
+            )}
+          </DropdownMenu.Item>
+        )}
         <DropdownMenu.Separator />
         <DropdownMenu.Item
           variant="danger"

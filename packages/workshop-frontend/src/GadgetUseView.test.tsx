@@ -18,6 +18,8 @@ vi.mock('./components/UserMenu', () => ({
   },
 }))
 vi.mock('./components/GadgetPresence', () => ({ GadgetPresence: () => null }))
+// Feedback reports on, as the deployment and the user's flag say (see useFeedbackReportsShown()).
+vi.mock('./features/feedback-reports/useFeedbackReportsShown', () => ({ useFeedbackReportsShown: () => true }))
 vi.mock('./components/SiteLogo', () => ({ default: () => null }))
 vi.mock('./GadgetExportMenu', () => ({ default: () => null }))
 vi.mock('./GadgetUI', () => ({ default: () => null }))

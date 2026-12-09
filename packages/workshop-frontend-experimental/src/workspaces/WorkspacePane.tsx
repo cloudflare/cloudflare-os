@@ -40,7 +40,8 @@ import { attentionCount, attentionOf } from './activity/overview'
 import { useWorkspaceActivity } from './activity/useWorkspaceActivity'
 import { WorkspaceHistory } from './activity/WorkspaceHistory'
 import { removalOf } from './workspaceRemoval'
-import { useReportFeedback } from '@/feedbackReports/FeedbackReportsContext'
+import { useFeedbackReportsShown, useReportFeedback } from '@/feedbackReports/FeedbackReportsContext'
+import { reportAccessOf } from '@/feedbackReports/reportContext'
 import { useWorkspaceSummaries } from './WorkspaceSummariesContext'
 import { useWorkspaceChats } from './useWorkspaceChats'
 
@@ -148,6 +149,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   const metadata = shared?.metadata ?? workspace
   const removal = metadata && removalOf(metadata)
   const reportFeedback = useReportFeedback()
+  const feedbackShown = useFeedbackReportsShown()
   const removeWorkspace = useRemoveWorkspace()
 
   const agents = useWorkspaceAgents(workspaceId)
@@ -294,7 +296,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
               title={title ?? ''}
               onMarkRead={markRead}
               ids={devMode ? [{ title: 'Workspace ID', value: workspaceId }] : undefined}
-              onReportFeedback={() => reportFeedback({ workspace: { id: workspaceId, owned: removal === 'delete', title } })}
+              onReportFeedback={feedbackShown ? () => reportFeedback({ workspace: { id: workspaceId, access: reportAccessOf(metadata), title } }) : undefined}
               removal={removal && {
                 kind: removal,
                 others: standing ? everyone.length - 1 : undefined,

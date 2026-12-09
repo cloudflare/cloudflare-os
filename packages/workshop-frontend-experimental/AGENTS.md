@@ -2364,6 +2364,9 @@ deployment lets content be read, and a workspace's only to its owner (`reportOff
 captured from the tab (`captureTab`), picked, pasted or dropped, and one over the bound is
 re-encoded (`reportImage`).
 
+All of it, the admins' Reports part included, shows only while `useFeedbackReportsShown()` says the
+deployment and the user's `feedback-reports` flag allow it (see docs/feedback-reports.md).
+
 Feedback (`/feedback`, as the old app has it, `?report=` the one open) is in the user's own menu
 after the settings, which says how many reports hold a reply not yet seen, as a dot on the menu's
 button does; the provider reads that count on each connection, each minute the page is in sight,

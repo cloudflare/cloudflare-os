@@ -46,6 +46,8 @@ vi.mock('../AuthContext', () => ({
 }))
 vi.mock('../features/notifications/UnreadStateBridge', () => ({ useUnreadState: () => null }))
 vi.mock('../features/notifications/UnreadBadge', () => ({ UnreadBadge: () => null }))
+// Feedback reports on, as the deployment and the user's flag say (see useFeedbackReportsShown()).
+vi.mock('../features/feedback-reports/useFeedbackReportsShown', () => ({ useFeedbackReportsShown: () => true }))
 vi.mock('../features/notifications/WorkspaceNotificationsMenu', () => ({
   WorkspaceNotificationsMenu: () => null,
 }))

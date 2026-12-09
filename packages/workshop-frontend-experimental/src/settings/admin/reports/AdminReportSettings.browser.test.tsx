@@ -8,6 +8,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AdminFeedbackReport, AdminFeedbackReportQuery, AdminSettingsView, FeedbackReportEntry, FeedbackReportPriority } from '@gadgets/workshop-shared/api'
 import { AdminCapabilityProvider, type AdminCapability } from '../AdminContext'
 import { AdminReportSettings } from '../AdminReportSettings'
+
+// Feedback reports shown, as the deployment and the user's flag say (see useFeedbackReportsShown()).
+vi.mock('@/feedbackReports/FeedbackReportsContext', async (original) => ({
+  ...(await original<typeof import('@/feedbackReports/FeedbackReportsContext')>()),
+  useFeedbackReportsShown: () => true,
+}))
 import '@/styles.css'
 
 let container: HTMLDivElement

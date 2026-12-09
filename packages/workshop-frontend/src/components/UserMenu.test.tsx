@@ -11,8 +11,8 @@ const mocks = vi.hoisted(() => ({
   // Replaced before each test: the count is kept with the session that read it, so a fresh
   // session starts each test without the last one's count.
   authenticatedApi: { getUnseenFeedbackReportCount: (): Promise<number> => Promise.resolve(0) },
-  // Whether the `workshop-frontend-experimental` flag is on for the user.
-  nextUi: false,
+  serverConfig: null as unknown,
+  flags: {} as Record<string, boolean>,
 }))
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mocks.navigate }))
@@ -41,8 +41,10 @@ vi.mock('../AuthContext', () => ({
   }),
 }))
 vi.mock('../useAvatar', () => ({ useAvatar: () => null }))
+vi.mock('../ServerConfigContext', () => ({ useServerConfig: () => mocks.serverConfig }))
+// Each flag by its name, as `flags` says: off, but for feedback reports, unless a test says so.
 vi.mock('../FeatureFlagsContext', () => ({
-  useUiFeatureFlag: () => ({ enabled: mocks.nextUi, loading: false }),
+  useUiFeatureFlag: (name: string) => ({ enabled: mocks.flags[name] ?? name === 'feedback-reports' }),
 }))
 
 import UserMenu from './UserMenu'
@@ -61,11 +63,12 @@ let container: HTMLDivElement
 let root: Root | undefined
 
 beforeEach(() => {
-  mocks.nextUi = false
   mocks.navigate.mockReset()
   mocks.openReport.mockReset()
   getCount.mockReset().mockResolvedValue(0)
   mocks.authenticatedApi = { getUnseenFeedbackReportCount: getCount }
+  mocks.serverConfig = { feedbackReports: true }
+  mocks.flags = {}
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
 })
@@ -241,6 +244,24 @@ describe('UserMenu, the count of new replies', () => {
   })
 })
 
+describe('UserMenu, while feedback reports are hidden', () => {
+  it.each([
+    ['the deployment takes none', () => { mocks.serverConfig = {} }],
+    ['the user’s feedback-reports flag is off', () => { mocks.flags = { 'feedback-reports': false } }],
+    ['the server config is still loading', () => { mocks.serverConfig = null }],
+  ])('has no Feedback item, count or mark, and reads no count, while %s', async (_while, hide) => {
+    hide()
+    getCount.mockResolvedValue(2)
+    await act(async () => { root!.render(<UserMenu />) })
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+
+    expect(items()).toEqual(['Profile', 'Providers', 'Sign out'])
+    expect(dot()).toBeNull()
+    expect(trigger().getAttribute('aria-label')).toBe('Open profile menu')
+    expect(getCount).not.toHaveBeenCalled()
+  })
+})
+
 describe('UserMenu, the new design', () => {
   const NEW_DESIGN = 'Try the new design'
   const itemNames = async () => {
@@ -249,7 +270,7 @@ describe('UserMenu, the new design', () => {
   }
 
   it('offers the new design in a browser to a user the flag is on for', async () => {
-    mocks.nextUi = true
+    mocks.flags = { 'workshop-frontend-experimental': true }
     expect(await itemNames()).toContain(NEW_DESIGN)
   })
 
@@ -258,7 +279,7 @@ describe('UserMenu, the new design', () => {
   })
 
   it('does not offer the new design inside the native app, which it does not support', async () => {
-    mocks.nextUi = true
+    mocks.flags = { 'workshop-frontend-experimental': true }
     vi.stubGlobal('cloudflareOSNative', {
       version: 1, isAvailable: () => true, loginReady: () => {}, returnToInstalls: () => {},
     })

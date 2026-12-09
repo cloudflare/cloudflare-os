@@ -76,12 +76,14 @@ export const ADMIN_GROUP: SectionGroup = {
 
 /**
  * The parts as the ways to them list them (`SettingsSidebar`, `SettingsMenu`), each with its
- * address where `href` gives one.
+ * address where `href` gives one. Reports is left out unless `reports` (see useFeedbackReportsShown).
  */
-export const settingsNavGroups = (href?: (section: SettingsSection) => string, admin = false) =>
+export const settingsNavGroups = (href?: (section: SettingsSection) => string, admin = false, reports = true) =>
   (admin ? [SETTINGS_GROUP, ADMIN_GROUP] : [SETTINGS_GROUP]).map(({ label, sections }) => ({
     label,
-    items: sections.map((section) => ({ ...section, href: href?.(section.id) })),
+    items: sections
+      .filter((section) => reports || section.id !== 'admin-reports')
+      .map((section) => ({ ...section, href: href?.(section.id) })),
   }))
 
 export const sectionInfo = (id: SettingsSection): SectionInfo =>

@@ -22,6 +22,8 @@ const mock = vi.hoisted(() => ({
   openReport: vi.fn<(context: unknown, opener: HTMLElement | null) => void>(),
 }));
 vi.mock("../../features/feedback-reports/ReportFeedbackHost", () => ({ useReportFeedback: () => mock.openReport }));
+// Feedback reports on, as the deployment and the user's flag say (see useFeedbackReportsShown()).
+vi.mock("../../features/feedback-reports/useFeedbackReportsShown", () => ({ useFeedbackReportsShown: () => true }));
 vi.mock("../../AuthContext", () => ({
   useAuthenticatedApi: () => ({ authenticatedApi: { setWorkspaceNotificationMute: mock.setMute } }),
 }));

@@ -3,6 +3,7 @@ import type { RpcStub } from 'capnweb'
 import type { AuthenticatedApi } from '@gadgets/workshop-shared/api'
 import { useAuthenticatedApi } from '../../AuthContext'
 import { logRpcFailure } from '../../rpcErrors'
+import { useFeedbackReportsShown } from './useFeedbackReportsShown'
 
 const REFRESH_INTERVAL_MS = 60_000
 
@@ -54,12 +55,15 @@ export const useFeedbackReportCount = (): { count: number; read: number; refresh
 
 /**
  * The count, kept read while the caller is mounted: when it mounts, when the window regains focus,
- * and every minute while the document is visible. Several callers read the one count.
+ * and every minute while the document is visible. Several callers read the one count. 0, and never
+ * read, while feedback reports are not shown (see useFeedbackReportsShown()).
  */
 export const useFeedbackReportCountRefresh = (): number => {
   const { count, refresh } = useFeedbackReportCount()
+  const shown = useFeedbackReportsShown()
 
   useEffect(() => {
+    if (!shown) return
     refresh()
     const refreshWhileVisible = () => {
       if (document.visibilityState === 'visible') refresh()
@@ -70,7 +74,7 @@ export const useFeedbackReportCountRefresh = (): number => {
       window.removeEventListener('focus', refresh)
       clearInterval(timer)
     }
-  }, [refresh])
+  }, [refresh, shown])
 
-  return count
+  return shown ? count : 0
 }
