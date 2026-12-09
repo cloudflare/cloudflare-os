@@ -511,6 +511,26 @@ describe("worktrees in the chat change stream", () => {
         .toEqual([link, link, false]);
   }));
 
+  it("drops a queued client edit to a file an agent step made a gitlink, keeping its other edits",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let base = await commitFiles(impl, { "notes.txt": "n\n", "vendor": "v\n" });
+    let { id } = await createThroughBarrier(impl, 1, base);
+    await submit(impl, 1, "cli-1", { [id]: [["other.txt", { set: "o\n" }]] },
+        [{ gadgetId: id, baseCommit: base }]);
+    let queuedAt = codeBaseOf(impl, 1);
+    let link = { commitId: "2".repeat(40) };
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["vendor", { setGitlink: link }]] } }] });
+    // The client's batch, made before the agent step landed.
+    await impl.submitCodeChange(1, {
+      generation: queuedAt.generation, revision: queuedAt.revision, clientId: "cli-2", seq: 1,
+      change: { [id]: [...editChange(id, "notes.txt", "n\n", "n!\n")[id],
+                       ...editChange(id, "vendor", "v\n", "v!\n")[id]] },
+    }, USER, "user-do");
+    let content = (await impl.getCurrentChatContent(1, impl.storage.chatMeta.get(1)!)).get(id)!;
+    expect([content.get("notes.txt"), content.get("vendor")]).toEqual(["n!\n", link]);
+  }));
+
   it("rejects another chat's touches and hides the worktree from other chats",
       () => withImpl(async impl => {
     addChat(impl, 1);

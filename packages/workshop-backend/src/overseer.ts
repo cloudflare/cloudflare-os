@@ -5007,9 +5007,12 @@ class OverseerImpl implements AgentHooks {
           if (base === undefined) continue;
           let files = content.get(id) ?? new Map<string, FileContent>();
           for (let [path, fileChange] of entries) {
+            // An edit is checked after its transform, which drops it if a concurrent change
+            // replaced the file, say with a gitlink, and keeps the rest of the batch.
+            if ("edit" in fileChange) continue;
             let held = files.get(path);
             assertNotGitlink(path, held);
-            if ("edit" in fileChange || held !== undefined) continue;
+            if (held !== undefined) continue;
             await this.gitCache.assertWorktreePathWritable(
                 base, path, files, () => removedByChat(id, path));
           }
