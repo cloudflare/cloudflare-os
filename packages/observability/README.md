@@ -207,7 +207,7 @@ them. The reasons, by the stage they stop an open at:
 |---|---|---|
 | `lookup` | `not_found` | the workspace does not exist, is another user's that was never set up, or is deleted or being deleted. Once a deleted workspace's storage is gone, no owner is left to compare the opener with, so this then includes owners opening their own |
 | `redeem` | `share_links_disabled` | the workspace takes only collaborators its owner adds |
-| `access` | `key_unknown`, `link_revoked`, `grant_gone` | the share key opened with matches no link, its link is revoked, or none of the gadgets its link grants can still be shared; and the opener has no other access |
+| `access` | `key_unknown`, `link_revoked`, `grant_gone` | the share key opened with matches no link, its link is revoked, or none of the gadgets its link grants can still be shared; and the opener has no other access. Revoking a link keeps its original key but deletes the copies made of it, so a revoked copy counts as `key_unknown`: `link_revoked` is not every opening of a revoked link |
 | `access` | `access_denied` | the opener has no access, and no share key explains why |
 | `access` | `no_gadget_access`, `view_only` | a gadget's open, or a "use" collaborator's check of whether they may only view it (`isViewOnly()`, which clients ask before opening), that the opener's access does not include; or a live open of a gadget it includes only as a snapshot |
 | `access` | `snapshots_disabled` | a snapshot's open while the deployment forbids snapshots |
