@@ -88,7 +88,7 @@ export type SettingsOverseer = {
   /** Lists bound hooks in the workspace, to warn when editing a connection that has hooks. */
   listHooks(): Promise<BoundHookInfo[]>
   /** A connection to one of the user's models, made in the workspace and bound to nothing yet. */
-  newAiModelGatekeeper(modelId: string): { getId(): Promise<number> } & Disposable
+  newAiModelGatekeeper(modelId: string): { getId(): Promise<number>; remove(): Promise<void> } & Disposable
   subscribeToWorkpieces(subscriber: WorkpiecesSubscriber & RpcTarget): Promise<Disposable>
   /** Calls `callback` once the workspace can no longer be reached through this, such as when it restarted. */
   onRpcBroken(callback: (error: unknown) => void): void
@@ -372,8 +372,17 @@ export class GadgetSettings {
     const expected = expectedTarget ?? binding?.target
     if (expected === undefined) throw new Error(`It no longer has env.${name}.`)
     if (binding?.target === expected && binding.modelId === modelId) return
-    const target = await this.#newModel(modelId)
-    await this.#with((gadget) => gadget.rebind(name, expected, target))
+    if (!this.#overseer) throw new Error('The gadget is still loading.')
+    const gatekeeper = this.#overseer.newAiModelGatekeeper(modelId)
+    try {
+      const target = await gatekeeper.getId()
+      await this.#with((gadget) => gadget.rebind(name, expected, target))
+    } catch (error) {
+      await gatekeeper.remove().catch(() => {})
+      throw error
+    } finally {
+      gatekeeper[Symbol.dispose]()
+    }
     this.#readBindings(this.#run)
   }
 
@@ -432,17 +441,6 @@ export class GadgetSettings {
   #listed() {
     const current = this.#snapshot
     return current.status === 'ready' && current.bindings.status === 'ready' ? current.bindings.items : []
-  }
-
-  // A new connection to the model, as its id, which is pipelined on the asking.
-  async #newModel(modelId: string) {
-    if (!this.#overseer) throw new Error('The gadget is still loading.')
-    const gatekeeper = this.#overseer.newAiModelGatekeeper(modelId)
-    try {
-      return await gatekeeper.getId()
-    } finally {
-      gatekeeper[Symbol.dispose]()
-    }
   }
 
   #with<T>(call: (gadget: SettingsGadget) => Promise<T>) {

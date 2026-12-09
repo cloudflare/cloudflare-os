@@ -216,7 +216,11 @@ it('opens a single edit dialog with binding name for every binding kind', async 
   const rebind = vi.fn<GadgetClient['rebind']>(async () => {})
   const renameBinding = vi.fn<GadgetClient['renameBinding']>(async () => {})
   const updateAgentSpawner = vi.fn<(id: number, config: unknown) => Promise<void>>(async () => {})
-  const newAiModelGatekeeper = vi.fn<(modelId: string) => { getId: () => Promise<number>; [Symbol.dispose]: () => void }>(() => ({ getId: async () => 99, [Symbol.dispose]() {} }))
+  const newAiModelGatekeeper = vi.fn<(modelId: string) => { getId: () => Promise<number>; remove: () => Promise<void>; [Symbol.dispose]: () => void }>(() => ({
+    getId: async () => 99,
+    remove: vi.fn<() => Promise<void>>(async () => {}),
+    [Symbol.dispose]() {},
+  }))
   const getGatekeeperById = vi.fn<(id: number) => unknown>((id: number) => ({
     getCreationSpec: async () => (id === 10
       ? { type: 'gatekeeper', vendorId: 'github', resourceUrl: 'https://github.com/a/b', resourceTypeId: 'repo', typeUrlPattern: 'https://github.com/:owner/:repo' }
@@ -439,6 +443,59 @@ it('preserves retryable expectedTarget when an atomic rebind+rename rejects on a
   expect(rebindToGatekeeper).toHaveBeenNthCalledWith(1, 'REPO', 10, 4, 'https://github.com/a/c', 'DRAFT_NAME')
   expect(rebindToGatekeeper).toHaveBeenNthCalledWith(2, 'REPO', 10, 4, 'https://github.com/a/c', 'MAIN_REPO')
   expect(renameBinding).not.toHaveBeenCalled()
+})
+
+it('removes the newly created AI model gatekeeper when rebind rejects on a name conflict', async () => {
+  const remove = vi.fn<() => Promise<void>>(async () => {})
+  const dispose = vi.fn<() => void>()
+  const newAiModelGatekeeper = vi.fn<(modelId: string) => { getId: () => Promise<number>; remove: () => Promise<void>; [Symbol.dispose]: () => void }>(() => ({
+    getId: async () => 99,
+    remove,
+    [Symbol.dispose]: dispose,
+  }))
+  const rebind = vi.fn<GadgetClient['rebind']>()
+    .mockRejectedValueOnce(new Error('There is already a binding named "DRAFT_NAME".'))
+  const overseer = {
+    listHooks: async () => [],
+    enableHook: vi.fn<(id: number) => Promise<void>>(),
+    disableHook: vi.fn<(id: number) => Promise<void>>(),
+    getGatekeeperById: () => ({
+      getCreationSpec: async () => ({
+        type: 'aiModel', modelId: 'm1', provider: 'anthropic', modelName: 'claude-sonnet-4-6',
+      }),
+      getCreatedAccountId: async () => null,
+      [Symbol.dispose]() {},
+    }),
+    newAiModelGatekeeper,
+    subscribeToActions: async () => ({ [Symbol.dispose]: () => {} }),
+    listActions: async () => ({ entries: [] }),
+    [Symbol.dispose]: () => {},
+  }
+  const gadget = {
+    getId: async () => 3,
+    getTitle: async () => 'Triage',
+    listBindings: async () => [
+      { name: 'LLM', target: 11, resourceTitle: 'Claude', kind: 'aiModel' },
+    ],
+    rebind,
+    renameBinding: vi.fn<GadgetClient['renameBinding']>(async () => {}),
+  }
+
+  await renderConnections(overseer as never, { gadget })
+  const editButton = document.querySelector<HTMLButtonElement>('button[aria-label="Edit connection"]')!
+  await act(async () => { editButton.click() })
+  const modelEdit = modal.props?.editMode
+  if (modelEdit?.kind !== 'aiModel') throw new Error('expected aiModel editMode')
+
+  await act(async () => {
+    await expect(modelEdit.onSave('m2', 'DRAFT_NAME'))
+      .rejects.toThrow(/already a binding named "DRAFT_NAME"/)
+  })
+
+  expect(newAiModelGatekeeper).toHaveBeenCalledWith('m2')
+  expect(rebind).toHaveBeenCalledWith('LLM', 11, 99, 'DRAFT_NAME')
+  expect(remove).toHaveBeenCalledTimes(1)
+  expect(dispose).toHaveBeenCalledTimes(1)
 })
 
 describe('a connection whose resource is unsaved', () => {

@@ -9273,14 +9273,14 @@ export interface GadgetClient extends WorkpieceClient {
   /**
    * Create a new external-resource gatekeeper for `resourceUrl` through the calling user's
    * connected account `accountId` and point the accepted binding `name` at it in one step,
-   * keeping its blueprint annotation (and optionally renaming it to `newName` in the same write).
-   * Doing both on the server avoids the restart race where creating a vendor connection in a
-   * shared workspace severs the session before a follow-up `rebind()` or `renameBinding()`
-   * arrives. If `expectedTarget` was already created by the calling user with the same
-   * `accountId` and `resourceUrl`, skips minting a new gatekeeper and still applies `newName` if
-   * given. Throws without creating a gatekeeper if the binding is missing, pending, no longer
-   * points at `expectedTarget`, or if `newName` is invalid, reserved, or already bound. Existing
-   * hooks on `expectedTarget` are left untouched, as with unbind().
+   * keeping its blueprint annotation. If `newName` is provided and differs from `name`, also
+   * updates the binding's name in the same write. Doing this on the server avoids the restart
+   * race where creating a vendor connection in a shared workspace severs the session before a
+   * follow-up `rebind()` arrives. If `expectedTarget` was already created by the calling user
+   * with the same `accountId` and `resourceUrl`, skips minting a new gatekeeper and still applies
+   * `newName` if given. Throws without creating a gatekeeper if the binding is missing, pending,
+   * no longer points at `expectedTarget`, or if `newName` is invalid, reserved, or already bound.
+   * Existing hooks on `expectedTarget` are left untouched, as with unbind().
    */
   rebindToGatekeeper(name: string, expectedTarget: WorkpieceId, accountId: number,
       resourceUrl: string, newName?: string): Promise<void>;

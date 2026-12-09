@@ -38,7 +38,7 @@ const fakeWorkspace = ({ subscribe }: { subscribe?: () => Promise<Disposable> } 
     [Symbol.dispose]: vi.fn<() => void>(),
   }
   const gatekeepers: Array<{ id: number; dispose: () => void }> = []
-  const minted: Array<{ modelId: string; dispose: () => void }> = []
+  const minted: Array<{ modelId: string; remove: () => Promise<void>; dispose: () => void }> = []
   const overseer: SettingsOverseer = {
     getGadget: vi.fn<SettingsOverseer['getGadget']>(() => gadget),
     getGatekeeperById: vi.fn<SettingsOverseer['getGatekeeperById']>((id) => {
@@ -54,9 +54,10 @@ const fakeWorkspace = ({ subscribe }: { subscribe?: () => Promise<Disposable> } 
     updateAgentSpawner: vi.fn<SettingsOverseer['updateAgentSpawner']>(async () => {}),
     listHooks: vi.fn<SettingsOverseer['listHooks']>(async () => []),
     newAiModelGatekeeper: vi.fn<SettingsOverseer['newAiModelGatekeeper']>((modelId) => {
+      const remove = vi.fn<() => Promise<void>>(async () => {})
       const dispose = vi.fn<() => void>()
-      minted.push({ modelId, dispose })
-      return { getId: async () => 40 + minted.length, [Symbol.dispose]: dispose }
+      minted.push({ modelId, remove, dispose })
+      return { getId: async () => 40 + minted.length, remove, [Symbol.dispose]: dispose }
     }),
     subscribeToWorkpieces: vi.fn<SettingsOverseer['subscribeToWorkpieces']>(subscribe ?? (async (given) => {
       subscriber = given
@@ -255,9 +256,14 @@ describe('GadgetSettings', () => {
     await settings.changeModel('LLM', 'opus', 2)
     expect(gadget.rebind).toHaveBeenCalledWith('LLM', 2, 42)
 
-    // What the server refuses, such as a binding changed meanwhile, is said as it said it.
+    // What the server refuses, such as a binding changed meanwhile, is said as it said it,
+    // and the newly minted model connection is removed rather than left orphaned.
     gadget.rebind.mockRejectedValueOnce(new Error('The binding LLM has changed since it was read.'))
     await expect(settings.changeModel('LLM', 'opus')).rejects.toThrow('changed since it was read')
+    expect(minted[0].remove).not.toHaveBeenCalled()
+    expect(minted[1].remove).not.toHaveBeenCalled()
+    expect(minted[2].remove).toHaveBeenCalledTimes(1)
+    expect(minted[2].dispose).toHaveBeenCalledTimes(1)
     await expect(settings.changeModel('NOPE', 'opus')).rejects.toThrow('It no longer has env.NOPE.')
   })
 

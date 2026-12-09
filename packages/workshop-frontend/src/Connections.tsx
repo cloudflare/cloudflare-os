@@ -352,6 +352,9 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                 try {
                   const newId = await created.getId()
                   await current.gadget.rebind(binding.name, binding.target, newId, renamed)
+                } catch (err) {
+                  await created.remove().catch(() => {})
+                  throw err
                 } finally {
                   created[Symbol.dispose]()
                 }
