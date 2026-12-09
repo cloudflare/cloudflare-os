@@ -169,13 +169,13 @@ activity. A point holds closed words, counts and the actor, owner and workspace 
 title, URL, account or error message; a value outside its list, or a vendor or resource type that
 is not a word, is written as `invalid`. Each point is written once, to its actor, under the index
 `sharing|<eventType>|usr_<actor>`. An open's points are written when it ends, its `open` point
-first and then at most 32 `connection.failed` points, so they stay within Analytics Engine's 250
-points per invocation.
+first and then at most 32 `connection.failed` points, those that refused it first, so they stay
+within Analytics Engine's 250 points per invocation.
 
 | Event type | One point for |
 |---|---|
 | `open` | each attempt by someone other than its owner to open a workspace, and each "use" collaborator's attempt to open one of its gadgets, live or as a snapshot, admitted or refused |
-| `connection.failed` | each connection that failed the last verification pass of a refused open |
+| `connection.failed` | each connection that failed a verification pass of an open, once, with the cause of its latest failure |
 
 | Column | Slot | Holds |
 |---|---|---|
@@ -193,10 +193,10 @@ points per invocation.
 | `vendorId` | `blob13` | the connection's vendor |
 | `resourceType` | `blob14` | the connection's resource type id (`drive`, `drive-folder`, `drive-file`, …), `ambient` for an auto-provided singleton, or `legacy` for a record naming none |
 | `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike), `requirements_denied` or `requirements_check_failed` |
+| `disposition` | `blob16` | what became of a `connection.failed`: `refused` if it still failed when the open was refused, `repaired` if it passed a later pass (or left the open's scope) |
 | `durationMs` | `double1` | an open's milliseconds, including the time its collaborator spent choosing accounts |
 | `present` | `double2` | 0 |
 | `connectionsInScope` | `double3` | the connections the open verified the collaborator against, not ambient ones |
-| `failedPasses` | `double4` | how many of the open's verification passes had failures; an admitted open with any was repaired |
 
 An open stopped before `scope` has 0 in `connectionsInScope`, so read it from points whose
 `stage` is `verify`, where a 0 means there was nothing to verify. The reasons, by the stage they
@@ -245,20 +245,21 @@ The connections that refused opens, by vendor and resource type:
 SELECT
   blob13 AS vendor, blob14 AS resource_type, blob15 AS cause, SUM(_sample_interval) AS refusals
 FROM gadgets_metrics_v1
-WHERE blob1 = 'sharing/v1' AND blob2 = 'connection.failed'
+WHERE blob1 = 'sharing/v1' AND blob2 = 'connection.failed' AND blob16 = 'refused'
   AND timestamp > NOW() - INTERVAL '7' DAY
 GROUP BY vendor, resource_type, cause
 ORDER BY refusals DESC
 ```
 
-Of the opens whose verification failed at least once, the share the collaborator repaired:
+Of the connections that failed verification, the share their collaborator repaired before the
+open ended, by vendor, resource type and cause:
 
 ```sql
 SELECT
-  blob8 AS grant,
-  SUM(IF(blob7 = 'admitted', _sample_interval, 0)) / SUM(_sample_interval) AS repaired_rate
+  blob13 AS vendor, blob14 AS resource_type, blob15 AS cause,
+  SUM(IF(blob16 = 'repaired', _sample_interval, 0)) / SUM(_sample_interval) AS repaired_rate
 FROM gadgets_metrics_v1
-WHERE blob1 = 'sharing/v1' AND blob2 = 'open' AND double4 > 0
+WHERE blob1 = 'sharing/v1' AND blob2 = 'connection.failed'
   AND timestamp > NOW() - INTERVAL '7' DAY
-GROUP BY grant
+GROUP BY vendor, resource_type, cause
 ```
