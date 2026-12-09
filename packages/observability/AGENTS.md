@@ -41,5 +41,5 @@ no-secrets rules as log fields.
 
 Usage metrics go to the optional `METRICS` Analytics Engine dataset through
 `@gadgets/observability/metrics`, whose column layout (`metrics-schema.ts`) is also what dashboards
-query; Workshop product events reach it through `recordAnalytics`, and shared opens, connection
-failures and the reads sharing holds back through `recordSharing` (`sharing/v1`; see README).
+query; Workshop product events reach it through `recordAnalytics`, and shared opens and their
+connection failures through `recordSharing` (`sharing/v1`; see README).

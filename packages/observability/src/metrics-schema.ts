@@ -139,8 +139,8 @@ export function subserviceIndex(service?: string, operation?: string, outcome?: 
 
 /**
  * Family-specific columns of `sharing/v1`, after the common ones: how collaborators fare opening
- * what is shared with them, and the reads sharing holds back. Every string column holds a closed
- * word, never anything of a user's; a column an event does not use is `""`, a count 0.
+ * what is shared with them. Every string column holds a closed word, never anything of a user's;
+ * a column an event does not use is `""`, a count 0.
  */
 export const SHARING_V1_SLOTS = {
   /** What an `open` was for, from `SHARING_GRANTS`. */
@@ -160,28 +160,16 @@ export const SHARING_V1_SLOTS = {
    * `ambient` for an auto-provided singleton, or `legacy` for a record that names no type.
    */
   resourceType: "blob14",
-  /** Why a connection failed, background reads were withheld or a read refused: `SHARING_CAUSES`. */
+  /** Why a connection failed verification, from `SHARING_CAUSES`. */
   cause: "blob15",
   /** Which account prompt of its open a connection failed in: `SHARING_PASSES`. */
   pass: "blob16",
   /** What a connection's failure led to, from `SHARING_DISPOSITIONS`. */
   disposition: "blob17",
-  /** What made a refused read, from `SHARING_CALLERS`. */
-  caller: "blob18",
   /** The connections the open had to verify the collaborator against, not ambient ones. */
   connectionsInScope: "double3",
-  /** The ambient connections the open had to verify the collaborator against. */
-  ambientInScope: "double4",
-  /** The subresource IDs earlier reads recorded through the connections in scope. */
-  requirements: "double5",
-  /** How many times the open asked the collaborator to choose accounts. */
-  prompts: "double6",
-  /** How many of those asked again about connections that had just failed. */
-  reprompts: "double7",
-  /** The connections that failed in the open's last verification pass. */
-  failedConnections: "double8",
-  /** The collaborators a refused read was refused for. */
-  deniedObservers: "double9",
+  /** How many times the open asked again about connections that had just failed. */
+  reprompts: "double4",
 } as const satisfies Record<string, BlobSlot | DoubleSlot>;
 
 /** The blob1 value of every `sharing/v1` point. */
@@ -193,16 +181,8 @@ export const SHARING_V1_DISCRIMINATOR = "sharing/v1";
  * - `open`: one attempt by someone other than its owner to open a workspace, or a use
  *   collaborator's attempt to open one of its gadgets, admitted or refused.
  * - `connection.failed`: a connection whose verification failed in an open's pass.
- * - `background.withheld`: a collaborator's chat state withheld for a connection, until they open
- *   the workspace again.
- * - `observation.refused`: a read refused because a collaborator's access to it was not confirmed.
  */
-export const SHARING_EVENT_TYPES = [
-  "open",
-  "connection.failed",
-  "background.withheld",
-  "observation.refused",
-] as const;
+export const SHARING_EVENT_TYPES = ["open", "connection.failed"] as const;
 
 /** A sharing event recorded as `sharing/v1`. */
 export type SharingEventType = (typeof SHARING_EVENT_TYPES)[number];
@@ -260,21 +240,16 @@ export const SHARING_REASONS = [
 /** Why a `sharing/v1` `open` was refused. */
 export type SharingReason = (typeof SHARING_REASONS)[number];
 
-/** Why a connection failed, a background read was withheld, or a read was refused. */
+/** The step of observer verification at which a connection failed. */
 export const SHARING_CAUSES = [
   "account_gone",
   "account_invalid",
   "add_observer_threw",
   "requirements_denied",
   "requirements_check_failed",
-  "background_check",
-  "admission",
-  "unreached",
-  "denied",
-  "check_error",
 ] as const;
 
-/** Why a `sharing/v1` connection failed, background read was withheld or read was refused. */
+/** Why a `sharing/v1` connection failed verification. */
 export type SharingCause = (typeof SHARING_CAUSES)[number];
 
 /** Whether a connection failed before any repair, or after the open asked again. */
@@ -288,12 +263,6 @@ export const SHARING_DISPOSITIONS = ["reprompted", "refused"] as const;
 
 /** What a `sharing/v1` `connection.failed` led to. */
 export type SharingDisposition = (typeof SHARING_DISPOSITIONS)[number];
-
-/** What made a refused read: `GatekeeperCaller.from`. */
-export const SHARING_CALLERS = ["agent", "gadget", "user", "hook"] as const;
-
-/** What made a `sharing/v1` `observation.refused` read. */
-export type SharingCaller = (typeof SHARING_CALLERS)[number];
 
 /**
  * The index of a `sharing/v1` point: `sharing|<eventType>|<actorRef>`, or as much of it as is

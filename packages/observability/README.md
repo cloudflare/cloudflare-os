@@ -163,29 +163,26 @@ ORDER BY requests DESC
 
 ## Sharing
 
-A third family, `sharing/v1`, records how collaborators fare opening what is shared with them,
-and the reads sharing holds back. The Workshop backend writes it through `recordSharing()`
-whenever `METRICS` is bound, as it does activity. A point holds closed words, counts and the
-actor, owner and workspace ids, never a title, URL, account or error message; a value outside its
-list, or a vendor or resource type that is not a word, is written as `invalid`. Each point is
-written once, to its actor, under the index `sharing|<eventType>|usr_<actor>`, so a rare event
-type keeps an index of its own. An open's points are written when it ends, its `open` point
-first and then at most 32 `connection.failed` points, so they stay within Analytics Engine's
-250 points per invocation.
+A third family, `sharing/v1`, records how collaborators fare opening what is shared with them.
+The Workshop backend writes it through `recordSharing()` whenever `METRICS` is bound, as it does
+activity. A point holds closed words, counts and the actor, owner and workspace ids, never a
+title, URL, account or error message; a value outside its list, or a vendor or resource type that
+is not a word, is written as `invalid`. Each point is written once, to its actor, under the index
+`sharing|<eventType>|usr_<actor>`. An open's points are written when it ends, its `open` point
+first and then at most 32 `connection.failed` points, so they stay within Analytics Engine's 250
+points per invocation.
 
 | Event type | One point for |
 |---|---|
 | `open` | each attempt by someone other than its owner to open a workspace, and each "use" collaborator's attempt to open one of its gadgets, live or as a snapshot, admitted or refused |
 | `connection.failed` | each connection that failed verification in a pass the open acted on: one it asked about again, or one that refused it |
-| `background.withheld` | each connection for which a collaborator's chat state is withheld until they open the workspace again |
-| `observation.refused` | each read refused because a collaborator's access to it could not be confirmed |
 
 | Column | Slot | Holds |
 |---|---|---|
 | `discriminator` | `blob1` | `sharing/v1` |
 | `eventType` | `blob2` | the event type |
 | `scope` | `blob3` | `actor` |
-| `actorId` | `blob4` | the collaborator, or `sys_unattributed` for `observation.refused` |
+| `actorId` | `blob4` | the collaborator |
 | `ownerId`, `workspaceId` | `blob5`, `blob6` | the workspace and its owner |
 | `outcome` | `blob7` | `open`: `admitted` or `refused`; empty otherwise |
 | `grant` | `blob8` | what an open was for: `workspace` (a "build" collaborator, or anyone refused before their access was known), `shell` (a "use" collaborator's workspace, which verifies nothing), `gadget`, or `snapshot` |
@@ -195,23 +192,17 @@ first and then at most 32 `connection.failed` points, so they stay within Analyt
 | `gadgetRef` | `blob12` | `ws_<workspace>/<gadget>` for a gadget's or snapshot's open and its connections |
 | `vendorId` | `blob13` | the connection's vendor |
 | `resourceType` | `blob14` | the connection's resource type id (`drive`, `drive-folder`, `drive-file`, …), `ambient` for an auto-provided singleton, or `legacy` for a record naming none |
-| `cause` | `blob15` | `connection.failed`: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike), `requirements_denied` or `requirements_check_failed`; `background.withheld`: `background_check`, `admission` or `unreached` (the collaborator no longer reaches the connection); `observation.refused`: `denied` or `check_error` |
+| `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike), `requirements_denied` or `requirements_check_failed` |
 | `pass` | `blob16` | `initial`, or `reprompt` once the open asked again about connections that had failed |
 | `disposition` | `blob17` | what a `connection.failed` led to: `reprompted` or `refused` |
-| `caller` | `blob18` | what made a refused read: `agent`, `gadget`, `user` or `hook` |
 | `durationMs` | `double1` | an open's milliseconds, including the time its collaborator spent choosing accounts |
 | `present` | `double2` | 0 |
 | `connectionsInScope` | `double3` | the connections the open verified the collaborator against, not ambient ones |
-| `ambientInScope` | `double4` | the ambient connections it verified them against |
-| `requirements` | `double5` | the subresource ids earlier reads recorded through the connections in scope |
-| `prompts` | `double6` | how many times the open asked the collaborator to choose accounts |
-| `reprompts` | `double7` | how many of those asked again after a failure |
-| `failedConnections` | `double8` | the connections that failed in the open's last pass |
-| `deniedObservers` | `double9` | the collaborators a refused read was refused for |
+| `reprompts` | `double4` | how many times the open asked again about connections that had failed |
 
-An open stopped before `scope` has 0 in `connectionsInScope`, `ambientInScope` and
-`requirements`, so read those counts from points whose `stage` is `verify`, where a 0 means there
-was nothing to verify. The reasons, by the stage they stop an open at:
+An open stopped before `scope` has 0 in `connectionsInScope`, so read it from points whose
+`stage` is `verify`, where a 0 means there was nothing to verify. The reasons, by the stage they
+stop an open at:
 
 | Stage | Reason | Why |
 |---|---|---|

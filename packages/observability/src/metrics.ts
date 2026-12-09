@@ -9,7 +9,6 @@ import {
   type BlobSlot,
   type DoubleSlot,
   type MetricScope,
-  SHARING_CALLERS,
   SHARING_CAUSES,
   SHARING_DISPOSITIONS,
   SHARING_EVENT_TYPES,
@@ -22,7 +21,6 @@ import {
   SHARING_V1_DISCRIMINATOR,
   SHARING_V1_SLOTS,
   sharingIndex,
-  type SharingCaller,
   type SharingCause,
   type SharingDisposition,
   type SharingEventType,
@@ -327,16 +325,10 @@ export type SharingMetricInput = {
   cause?: SharingCause;
   pass?: SharingPass;
   disposition?: SharingDisposition;
-  caller?: SharingCaller;
   /** Milliseconds an `open` took, including any time its collaborator spent choosing accounts. */
   durationMs?: number;
   connectionsInScope?: number;
-  ambientInScope?: number;
-  requirements?: number;
-  prompts?: number;
   reprompts?: number;
-  failedConnections?: number;
-  deniedObservers?: number;
 };
 
 /**
@@ -371,18 +363,12 @@ export function encodeSharingPoint(input: SharingMetricInput): AnalyticsEngineDa
       [SHARING_V1_SLOTS.cause]: optionallyListed(SHARING_CAUSES, input.cause),
       [SHARING_V1_SLOTS.pass]: optionallyListed(SHARING_PASSES, input.pass),
       [SHARING_V1_SLOTS.disposition]: optionallyListed(SHARING_DISPOSITIONS, input.disposition),
-      [SHARING_V1_SLOTS.caller]: optionallyListed(SHARING_CALLERS, input.caller),
     }, ""),
     doubles: columns<DoubleSlot, number>({
       [COMMON_SLOTS.durationMs]: count(input.durationMs),
       [COMMON_SLOTS.present]: 0,
       [SHARING_V1_SLOTS.connectionsInScope]: count(input.connectionsInScope),
-      [SHARING_V1_SLOTS.ambientInScope]: count(input.ambientInScope),
-      [SHARING_V1_SLOTS.requirements]: count(input.requirements),
-      [SHARING_V1_SLOTS.prompts]: count(input.prompts),
       [SHARING_V1_SLOTS.reprompts]: count(input.reprompts),
-      [SHARING_V1_SLOTS.failedConnections]: count(input.failedConnections),
-      [SHARING_V1_SLOTS.deniedObservers]: count(input.deniedObservers),
     }, 0),
   };
 }

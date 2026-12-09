@@ -452,11 +452,7 @@ const OPEN: SharingMetricInput = {
   reason: "verify_failed",
   durationMs: 1500,
   connectionsInScope: 2,
-  ambientInScope: 1,
-  requirements: 30,
-  prompts: 2,
   reprompts: 1,
-  failedConnections: 1,
 };
 
 describe("sharing/v1 schema", () => {
@@ -473,9 +469,9 @@ describe("encodeSharingPoint", () => {
       blobs: [
         "sharing/v1", "open", "actor", `usr_${ACTOR}`, `usr_${OWNER}`, `ws_${WORKSPACE}`,
         "refused", "gadget", "", "verify", "verify_failed", `ws_${WORKSPACE}/7`, "", "", "", "",
-        "", "",
+        "",
       ],
-      doubles: [1500, 0, 2, 1, 30, 2, 1, 1, 0],
+      doubles: [1500, 0, 2, 1],
     });
   });
 
@@ -498,19 +494,17 @@ describe("encodeSharingPoint", () => {
     const point = encodeSharingPoint({
       eventType: "opened" as never, reason: "Your account can't access some data" as never,
       vendorId: "https://drive.google.com/drive/folders/1aBcD", resourceType: "someone@example.com",
-      caller: "owner" as never,
     });
     expect(column(point, COMMON_SLOTS.eventType)).toBe("invalid");
     expect(column(point, SHARING_V1_SLOTS.reason)).toBe("invalid");
     expect(column(point, SHARING_V1_SLOTS.vendorId)).toBe("invalid");
     expect(column(point, SHARING_V1_SLOTS.resourceType)).toBe("invalid");
-    expect(column(point, SHARING_V1_SLOTS.caller)).toBe("invalid");
     expect(point.indexes).toEqual([`sharing|invalid|${UNATTRIBUTED_ACTOR}`]);
   });
 
   it("keeps the longest event type's index within Analytics Engine's limit", () => {
     const [index] =
-        encodeSharingPoint({ eventType: "observation.refused", actorId: ACTOR }).indexes!;
+        encodeSharingPoint({ eventType: "connection.failed", actorId: ACTOR }).indexes!;
     expect(new TextEncoder().encode(index as string).length).toBeLessThanOrEqual(96);
   });
 
