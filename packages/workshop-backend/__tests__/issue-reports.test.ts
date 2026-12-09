@@ -101,6 +101,54 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("the store while ISSUE_REPORTS is off", () => {
+  it("refuses every report method, and a new grant link, but still notes a grant's change",
+      async () => {
+    let { run, count } = store();
+    let report = await run(reports => reports.submit(ADA, input(), false));
+    let grant: IssueReportGrant =
+        { id: "g-1", scope: "account", expiresAt: new Date(Date.now() + HOUR_MS) };
+    await run(reports => reports.noteGrant(ADA.id, grant, report.id));
+    await run(async reports => {
+      (reports as unknown as { env: Cloudflare.Env }).env =
+          { ...env, ISSUE_REPORTS: "off" } as Cloudflare.Env;
+      let cancelled = false;
+      let image = new ReadableStream<Uint8Array>({ cancel: () => { cancelled = true; } });
+      let calls: [string, () => unknown][] = [
+        ["submit", () => reports.submit(ADA, input(), false)],
+        ["addImage", () => reports.addImage(ADA.id, report.id, image, 8)],
+        ["listOwn", () => reports.listOwn(ADA.id)],
+        ["getOwn", () => reports.getOwn(ADA.id, report.id)],
+        ["readOwnImage", () => reports.readOwnImage(ADA.id, report.id, "image")],
+        ["reply", () => reports.reply(ADA, report.id, "Still broken.")],
+        ["unseenCount", () => reports.unseenCount(ADA.id)],
+        ["markSeen", () => reports.markSeen(ADA.id, report.id)],
+        ["checkGrantLink", () => reports.checkGrantLink(ADA.id, report.id, { scope: "account" })],
+        ["noteGrant with a report", () => reports.noteGrant(ADA.id, grant, report.id)],
+        ["list", () => reports.list({ limit: 10 })],
+        ["get", () => reports.get(report.id)],
+        ["readImage", () => reports.readImage(report.id, "image")],
+        ["addEntry", () => reports.addEntry(GRACE, "cli", report.id, "Looking.", "public")],
+        ["setStatus", () => reports.setStatus(GRACE, "cli", report.id, "closed")],
+        ["claim", () => reports.claim(GRACE, "cli", report.id)],
+        ["release", () => reports.release(GRACE, "cli", report.id)],
+        ["setLinks", () => reports.setLinks(report.id, [])],
+      ];
+      for (let [name, call] of calls) {
+        expect(await refusal(call), name).toBe(ISSUE_REPORT_ERROR_CODES.off);
+      }
+      // A refused upload's stream is cancelled, as any refused upload's is.
+      await vi.waitFor(() => expect(cancelled).toBe(true));
+      // Ending a grant goes on reaching the copies reports keep.
+      reports.noteGrant(ADA.id, { ...grant, endedAt: new Date() });
+      (reports as unknown as { env: Cloudflare.Env }).env = env;
+    });
+    expect(await count("reports")).toBe(1);
+    expect((await run(reports => reports.get(report.id))).grant)
+        .toMatchObject({ id: "g-1", endedAt: expect.any(Date) });
+  });
+});
+
 describe("filing an issue report", () => {
   it("stamps the report and returns it new and seen", async () => {
     let { run } = store();

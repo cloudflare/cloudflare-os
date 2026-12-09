@@ -91,6 +91,8 @@ export default defineConfig({
           PUBLIC_BASE_URL: 'https://workshop.example/',
           // The deployment admin of the admin-view suites.
           ADMINS: ['deployment-admin@example.test'],
+          // Issue reports on, as `pnpm dev-server` has them; a suite turns them off in its env.
+          ISSUE_REPORTS: 'on',
           ...process.env.FAST_CHECK_SEED ? { FAST_CHECK_SEED: process.env.FAST_CHECK_SEED } : {},
         },
         // The overseer loads gadget code through this, so a test can run a real gadget facet.

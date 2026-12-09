@@ -8,7 +8,7 @@ import { getAuthGatekeeperAllowlist, isPasswordAuthEnabled } from "./auth/config
 import { isCloudflareLimitsEnabled } from "./ai-gateway-billing/config.js";
 import { getAuthVendorBinding } from "./auth/auth-vendors.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
-import { adminAccessPolicy } from "./admin-access.js";
+import { adminAccessPolicy, issueReportsEnabled } from "./admin-access.js";
 import { siteLogoImage } from "./site-logo.js";
 
 const logger = createWorkshopLogger("workshop.deployment.config");
@@ -72,6 +72,7 @@ export async function getServerConfig(env: Cloudflare.Env): Promise<ServerConfig
     // All a member's client learns of the admin access settings: whether a content grant can be
     // given. The level, its bound and the retention stay with the admins.
     ...(adminAccessPolicy(config, env).access === "content" && { adminContentGrants: true }),
+    ...(issueReportsEnabled(env) && { issueReports: true }),
     backendVersion: backendVersion(env),
   };
 }

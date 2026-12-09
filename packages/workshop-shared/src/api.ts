@@ -1697,6 +1697,9 @@ export interface AuthenticatedApi extends RpcTarget {
   ): Promise<GatekeeperUserSelection | null>;
 
   // --- Issue reports ---
+  //
+  // Each is refused `off` (ISSUE_REPORT_ERROR_CODES) while the deployment does not take issue
+  // reports (see ServerConfig.issueReports), before it reads or stores a report.
 
   /**
    * File an issue report for the deployment's admins: what went wrong, a priority and where the
@@ -1779,7 +1782,8 @@ export interface AuthenticatedApi extends RpcTarget {
    * one's end to that long from now, any number of times. `reportId` links an issue report the
    * caller filed, as for Overseer.grantAdminAccess(); one grant can be linked to several
    * reports. A report that names a workspace the caller does not own is refused
-   * (ISSUE_REPORT_ERROR_CODES.notFound): the grant would not cover it. A workspace learns of the
+   * (ISSUE_REPORT_ERROR_CODES.notFound): the grant would not cover it, and a `reportId` while
+   * the deployment does not take issue reports is refused `off`. A workspace learns of the
    * grant when an admin next asks it for content. Refused `contentOff`
    * (ADMIN_ACCESS_ERROR_CODES) as that method is.
    */
@@ -2038,8 +2042,9 @@ export type AdminSettingsView = {
     min: number;
   };
   /** How many days an issue report is kept (see AdminApi.setIssueReportRetentionDays):
-   * `effective`. */
-  issueReportRetentionDays: {
+   * `effective`. Absent while the deployment does not take issue reports (see
+   * ServerConfig.issueReports). */
+  issueReportRetentionDays?: {
     /** The retention enforced: the higher of `chosen` and `min`. */
     effective: number;
     /** The retention an admin set, DEFAULT_ISSUE_REPORT_RETENTION_DAYS until one does. */
@@ -3056,8 +3061,11 @@ export const DEFAULT_ISSUE_REPORT_RETENTION_DAYS = 90;
 /** The longest retention an admin may set for issue reports, in days: ten years. */
 export const MAX_ISSUE_REPORT_RETENTION_DAYS = 3650;
 
-/** Stable error codes attached to expected refusals of the issue report methods. */
+/** Stable error codes attached to expected refusals of the issue report methods. `off` is what
+ * each of them is refused with while the deployment's ISSUE_REPORTS environment variable is not
+ * "on" (see ServerConfig.issueReports). */
 export const ISSUE_REPORT_ERROR_CODES = {
+  off: "ISSUE_REPORTS_OFF",
   notFound: "ISSUE_REPORT_NOT_FOUND",
   contextNotFound: "ISSUE_REPORT_CONTEXT_NOT_FOUND",
   closed: "ISSUE_REPORT_CLOSED",
@@ -3077,6 +3085,9 @@ export type IssueReportErrorCode =
     typeof ISSUE_REPORT_ERROR_CODES[keyof typeof ISSUE_REPORT_ERROR_CODES];
 
 const issueReportErrors = codedErrorFamily<IssueReportErrorCode>({
+  [ISSUE_REPORT_ERROR_CODES.off]:
+      "Issue reports are turned off on this deployment. Only its ISSUE_REPORTS environment " +
+      "variable can turn them on.",
   [ISSUE_REPORT_ERROR_CODES.notFound]: "No such issue report.",
   [ISSUE_REPORT_ERROR_CODES.contextNotFound]:
       "This report names a workspace, chat or gadget you cannot open.",
@@ -3782,7 +3793,8 @@ export interface AdminApi {
    * about a day, and by longer only while its images cannot be deleted from their bucket.
    * Throws unless `days` is a whole number from the deployment's minimum
    * (AdminSettingsView.issueReportRetentionDays.min, set by its ISSUE_REPORT_RETENTION_MIN_DAYS
-   * environment variable) to MAX_ISSUE_REPORT_RETENTION_DAYS.
+   * environment variable) to MAX_ISSUE_REPORT_RETENTION_DAYS. Refused `off`
+   * (ISSUE_REPORT_ERROR_CODES) while the deployment does not take issue reports.
    */
   setIssueReportRetentionDays(days: number): Promise<void>;
 
@@ -3880,9 +3892,10 @@ export interface AdminApi {
 
   // --- Issue reports ---
   //
-  // Each re-checks that the caller is still a deployment admin (refused `notAdmin`). None is
-  // recorded in the admin audit log: a report is written to admins, and its thread is its own
-  // record of who did what, when and how.
+  // Each re-checks that the caller is still a deployment admin (refused `notAdmin`), and each but
+  // whoami() is refused `off` (ISSUE_REPORT_ERROR_CODES) while the deployment does not take issue
+  // reports (see ServerConfig.issueReports). None is recorded in the admin audit log: a report
+  // is written to admins, and its thread is its own record of who did what, when and how.
 
   /** The calling admin as issue reports name them: the `id` a thread entry they wrote carries
    * as its author's and a report they hold as its assignee's, with their display name as it
@@ -4737,6 +4750,13 @@ export type ServerConfig = {
    * while this is absent is refused.
    */
   adminContentGrants?: true;
+
+  /**
+   * Present while the deployment takes issue reports: its ISSUE_REPORTS environment variable is
+   * "on". The server decides: while this is absent every issue report method is refused
+   * (ISSUE_REPORT_ERROR_CODES.off).
+   */
+  issueReports?: true;
 
   /**
    * The version id of the backend answering this connection, or undefined where it has none.
@@ -6079,7 +6099,8 @@ export interface Overseer extends RpcTarget {
    * grant, and the grant keeps it as its last report. A report that is not the caller's, names
    * another workspace or shows a live grant other than this one is refused
    * (ISSUE_REPORT_ERROR_CODES.notFound), and no grant is given or renewed; a report whose grant
-   * has ended can be given another.
+   * has ended can be given another. A `reportId` is refused `off` while the deployment does not
+   * take issue reports (see ServerConfig.issueReports).
    *
    * Refused `contentOff` (ADMIN_ACCESS_ERROR_CODES) while the deployment does not allow content
    * to be read (see ServerConfig.adminContentGrants).

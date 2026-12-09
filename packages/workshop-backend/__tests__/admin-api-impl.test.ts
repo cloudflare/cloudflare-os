@@ -4,8 +4,8 @@ import { runInDurableObject } from "cloudflare:test";
 import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES,
   ADMIN_LIST_MAX_LIMIT, DEFAULT_ADMIN_VIEW_LIFETIME_SECONDS, MAX_ADMIN_AUDIT_ARG_LENGTH,
-  UNRESOLVED_GATEKEEPER_TARGET, createAdminAccessError, createAdminGrantError,
-  getAdminAccessErrorCode, getAdminGrantErrorCode, type AdminAccessRecord, type AdminContentRequest,
+  ISSUE_REPORT_ERROR_CODES, UNRESOLVED_GATEKEEPER_TARGET, createAdminAccessError,
+  createAdminGrantError, getAdminAccessErrorCode, getAdminGrantErrorCode, getIssueReportErrorCode, type AdminAccessRecord, type AdminContentRequest,
   type AdminUserAccessRecord, type AdminVia,
 } from "@gadgets/workshop-shared/api";
 import type { AdminWorkspaceViewTerms } from "../src/admin-access.js";
@@ -29,7 +29,8 @@ type Call = { target: string; method: string; args: unknown[] };
 type Handler = (...args: any[]) => unknown;
 
 /**
- * An AdminApiImpl over fake namespaces, with ADMINS listing ADMIN and `vars` beside it. `calls`
+ * An AdminApiImpl over fake namespaces, with ADMINS listing ADMIN, issue reports on (ISSUE_REPORTS)
+ * and `vars` over them. `calls`
  * lists every namespace and stub call made after the capability was minted, in order; a stub
  * method answers from `handlers[target][method]`, else with undefined. The AdminSettings stub
  * answers committedAdminConfig() with `config` over the defaults. `waitUntil` is the execution
@@ -78,7 +79,8 @@ function deployment(options: {
       },
     },
   } } as unknown as ExecutionContext;
-  const deploymentEnv = { ADMINS: [ADMIN], ...options.vars } as unknown as Cloudflare.Env;
+  const deploymentEnv =
+      { ADMINS: [ADMIN], ISSUE_REPORTS: "on", ...options.vars } as unknown as Cloudflare.Env;
   const mint = (adminUserId = ADMIN, via: AdminVia = "cli") => {
     const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId, via);
     calls.length = 0;
@@ -1131,7 +1133,8 @@ describe("AdminApiImpl issue reports", () => {
     setLinks: undefined,
     readImage: IMAGE,
   };
-  const reportDeployment = (whoamiIfExists: () => unknown = () => PROFILE) => deployment({
+  const reportDeployment = (whoamiIfExists: () => unknown = () => PROFILE, vars = {}) => deployment({
+    vars,
     handlers: {
       user: { whoamiIfExists },
       report: Object.fromEntries(
@@ -1221,6 +1224,22 @@ describe("AdminApiImpl issue reports", () => {
       expect(await rejection(api.listIssueReports({ limit }))).toBeInstanceOf(TypeError);
     }
     expect(callsTo("report", "list")).toHaveLength(2);
+  });
+
+  it.each([["unset", undefined], ["off", "off"], ["invalid", "true"]])(
+      "refuses each method but whoami() while ISSUE_REPORTS is %s, before reading anything",
+      async (_name, value) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { mint, calls } = reportDeployment(() => PROFILE, { ISSUE_REPORTS: value });
+    const api = mint();
+    for (let [name, invoke] of methods) {
+      expect(getIssueReportErrorCode(await rejection(invoke(api))), name)
+          .toBe(ISSUE_REPORT_ERROR_CODES.off);
+    }
+    expect(calls).toStrictEqual([]);
+    // Who the caller is reads no report.
+    expect(await api.whoami()).toStrictEqual({ id: ADMIN, name: "Ada Admin" });
+    vi.restoreAllMocks();
   });
 
   it("refuses each method to a caller who is no longer a deployment admin", async () => {

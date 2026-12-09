@@ -295,10 +295,11 @@ test("the backend is told the router's origin and its admin bounds, and no more"
   // These are the only values the backend needs that are safe to write into a config Wrangler
   // will print; its admins and Access pair are uploaded as secrets instead (below).
   assert.deepEqual(Object.keys(vars),
-      ["PUBLIC_BASE_URL", "ADMIN_WORKSPACE_WRITES", "ADMIN_WORKSPACE_ACCESS_MAX"]);
+      ["PUBLIC_BASE_URL", "ADMIN_WORKSPACE_WRITES", "ADMIN_WORKSPACE_ACCESS_MAX", "ISSUE_REPORTS"]);
   assert.equal(vars.PUBLIC_BASE_URL, BASE_URL);
   assert.equal(vars.ADMIN_WORKSPACE_WRITES, "on");
   assert.equal(vars.ADMIN_WORKSPACE_ACCESS_MAX, "content");
+  assert.equal(vars.ISSUE_REPORTS, "on");
   // The baseline every preview branches from is deployed from the top-level vars: writes and
   // content stay off there, so they end with the preview.
   const baseline = configs.get("workshop-backend")!.vars;

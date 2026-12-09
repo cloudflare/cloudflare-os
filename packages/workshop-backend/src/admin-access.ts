@@ -8,7 +8,8 @@
 // is the reason authentication config stays in auth/config.ts rather than in AdminConfig.
 //
 // Whether admins may change a workspace at all is a third bound read from the environment
-// (adminWorkspaceWritesEnabled()): a switch, with no admin setting under it.
+// (adminWorkspaceWritesEnabled()): a switch, with no admin setting under it. Whether the
+// deployment takes issue reports (issueReportsEnabled()) is a switch read the same way.
 
 import { createHash } from "node:crypto";
 import {
@@ -35,11 +36,11 @@ const logger = createWorkshopLogger("workshop.admin.access");
 
 // --- The environment's bounds ---
 
-// The raw values already reported as invalid (a retention floor's by its variable's name), so that
-// each is logged once per isolate rather than on every request that reads it.
+// The raw values already reported as invalid (a retention floor's and a switch's by its variable's
+// name), so that each is logged once per isolate rather than on every request that reads it.
 const reportedInvalidAccessMax = new Set<unknown>();
 const reportedInvalidRetentionMin = new Map<string, Set<unknown>>();
-const reportedInvalidWrites = new Set<unknown>();
+const reportedInvalidSwitches = new Map<string, Set<unknown>>();
 
 // Never String(raw) of a value that is neither a string nor a number: that throws for a JSON
 // binding whose toString is not a function.
@@ -108,27 +109,43 @@ export function minIssueReportRetentionDays(env: Cloudflare.Env): number {
       DEFAULT_ISSUE_REPORT_RETENTION_DAYS, MAX_ISSUE_REPORT_RETENTION_DAYS);
 }
 
-/** Whether ADMIN_WORKSPACE_WRITES lets admins change workspaces: only the string "on", in any case
- * and trimmed. Unset, blank and "off" are off. Any other value misconfigures a security bound, so
- * it is off too, logged as an error (once per isolate per value, never the value itself). A bound
- * of its own: neither ADMIN_WORKSPACE_ACCESS_MAX nor the level admins chose holds a write back. */
-export function adminWorkspaceWritesEnabled(env: Cloudflare.Env): boolean {
-  let raw: unknown = env.ADMIN_WORKSPACE_WRITES;
+// A switch read from the variable `name`: on for the string "on" alone, in any case and trimmed.
+// Unset, blank and "off" are off. Anything else is off too, logged as an error once per isolate
+// per variable and value (never the value itself), saying that `what` is off.
+function switchOn(name: string, raw: unknown, what: string): boolean {
   // Never String(raw): that reads a JSON binding of ["on"] as "on" and of [] as blank, and throws
   // for an object whose toString is not a function.
   let value = typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
   if (raw === undefined || raw === null || value === "") return false;
   if (value === "on") return true;
 
-  // This turns on a privileged surface, so only its one documented value does: "true", "1" and a
-  // typo of "on" all leave writes off.
-  if (value !== "off" && !reportedInvalidWrites.has(raw)) {
-    reportedInvalidWrites.add(raw);
-    logger.error(
-        "ADMIN_WORKSPACE_WRITES is not on or off, so admin writes to workspaces are off",
+  // A switch turns a surface on, so only its one documented value does: "true", "1" and a typo
+  // of "on" all leave it off.
+  let reported = reportedInvalidSwitches.get(name);
+  if (!reported) reportedInvalidSwitches.set(name, reported = new Set());
+  if (value !== "off" && !reported.has(raw)) {
+    reported.add(raw);
+    logger.error(`${name} is not on or off, so ${what} off`,
         { event: "admin.access.config.invalid" });
   }
   return false;
+}
+
+/** Whether ADMIN_WORKSPACE_WRITES lets admins change workspaces: only the string "on", in any case
+ * and trimmed. Unset, blank and "off" are off. Any other value misconfigures a security bound, so
+ * it is off too, logged as an error (once per isolate per value, never the value itself). A bound
+ * of its own: neither ADMIN_WORKSPACE_ACCESS_MAX nor the level admins chose holds a write back. */
+export function adminWorkspaceWritesEnabled(env: Cloudflare.Env): boolean {
+  return switchOn("ADMIN_WORKSPACE_WRITES", env.ADMIN_WORKSPACE_WRITES,
+      "admin writes to workspaces are");
+}
+
+/** Whether ISSUE_REPORTS lets the deployment take issue reports: parsed exactly as
+ * adminWorkspaceWritesEnabled() parses its variable, so off unless it is "on". While it is off
+ * every issue-report method refuses `ISSUE_REPORT_ERROR_CODES.off` and ServerConfig has no
+ * `issueReports`; the reports already kept are still deleted when their retention runs out. */
+export function issueReportsEnabled(env: Cloudflare.Env): boolean {
+  return switchOn("ISSUE_REPORTS", env.ISSUE_REPORTS, "issue reports are");
 }
 
 /** The lower of two access levels (ADMIN_WORKSPACE_ACCESS_LEVELS lists them in order). */

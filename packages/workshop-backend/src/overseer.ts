@@ -92,7 +92,7 @@ import {
   adminContentRefusal, adminWorkspaceWritesEnabled, assertAdminViewLive, auditOwnerId,
   blueprintHoldsContent, chatHoldsContent, chatPageHoldsContent, chatStateHoldsContent,
   commitHoldsContent, creationHoldsContent, cutAdminAuditText, fileHoldsContent,
-  hookHoldsContent, namedUser, redactAdminAuditArgs,
+  hookHoldsContent, issueReportsEnabled, namedUser, redactAdminAuditArgs,
   validateAdminAccessReason, withholdActionContent, withholdBlueprintContent,
   withholdChatContent, withholdChatStateContent, withholdCommitContent, withholdCreationContent,
   withholdHookContent, workpieceHoldsContent,
@@ -15849,7 +15849,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   // Tells the reports `grant` was given with, if any, what the grant says now. The change is
   // already stored, so a failure is logged and never thrown: the reports' copy stays behind
-  // until revokeAdminAccess() is called again, or the ended grant is replaced.
+  // until revokeAdminAccess() is called again, or the ended grant is replaced. It tells them while
+  // issue reports are off too, which the store takes, so that a report shows the grant's true end
+  // once they are back on.
   async #syncReportGrant(grant: AdminAccessGrant): Promise<void> {
     if (grant.reportId === undefined) return;
     try {
@@ -15874,6 +15876,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let owner = await this.#getClientProfile();
     let reportId = options?.reportId;
     if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
+    // As the account-wide grant does: a report's switch is said first.
+    if (reportId !== undefined && !issueReportsEnabled(this.impl.env)) {
+      throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.off);
+    }
     if (policy.access !== "content") {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
     }

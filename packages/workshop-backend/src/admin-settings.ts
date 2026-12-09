@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminIssueReport, AdminIssueReportPage, AdminIssueReportQuery, IssueReportEntry, IssueReportStatus, MAX_ISSUE_REPORT_RETENTION_DAYS, AiChatAuthorInfo, IssueReportClaimOptions, NamedUser } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminIssueReport, AdminIssueReportPage, AdminIssueReportQuery, IssueReportEntry, IssueReportStatus, MAX_ISSUE_REPORT_RETENTION_DAYS, AiChatAuthorInfo, IssueReportClaimOptions, NamedUser, ISSUE_REPORT_ERROR_CODES, createIssueReportError } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -21,7 +21,7 @@ import type { UserDirectoryDurableObject } from './user-directory.js';
 import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
 import type { IssueReportsDurableObject } from './issue-reports.js';
-import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minIssueReportRetentionDays, namedUser } from './admin-access.js';
+import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, issueReportsEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minIssueReportRetentionDays, namedUser } from './admin-access.js';
 import { isDeploymentAdmin, sameDeploymentAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
@@ -608,11 +608,13 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
         chosen: config.adminAuditRetentionDays,
         min: minAdminAuditRetentionDays(this.env),
       },
-      issueReportRetentionDays: {
-        effective: policy.issueReportRetentionDays,
-        chosen: config.issueReportRetentionDays,
-        min: minIssueReportRetentionDays(this.env),
-      },
+      ...(issueReportsEnabled(this.env) && {
+        issueReportRetentionDays: {
+          effective: policy.issueReportRetentionDays,
+          chosen: config.issueReportRetentionDays,
+          min: minIssueReportRetentionDays(this.env),
+        },
+      }),
     };
   }
 
@@ -652,9 +654,10 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   /**
    * Set how many days admins choose to keep issue reports for, recording the change `actor`
    * makes. Throws unless a whole number from the minimum ISSUE_REPORT_RETENTION_MIN_DAYS sets to
-   * MAX_ISSUE_REPORT_RETENTION_DAYS.
+   * MAX_ISSUE_REPORT_RETENTION_DAYS. Refused `off` while the deployment takes no issue reports.
    */
   async setIssueReportRetentionDays(days: number, actor: AdminSettingActor): Promise<void> {
+    if (!issueReportsEnabled(this.env)) throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.off);
     let min = minIssueReportRetentionDays(this.env);
     if (!Number.isInteger(days) || days < min || days > MAX_ISSUE_REPORT_RETENTION_DAYS) {
       throw new Error(`The issue report retention must be a whole number of days from ${min}, ` +
@@ -2160,52 +2163,59 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     return namedUser(await this.#profile());
   }
 
+  // The deployment's issue reports, refused `off` while it takes none: every method here but
+  // whoami() reaches them through this, before it reads a profile or a report.
+  #reports(): DurableObjectStub<IssueReportsDurableObject> {
+    if (!issueReportsEnabled(this.env)) throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.off);
+    return this.issueReports.getByName("");
+  }
+
   async listIssueReports(options: AdminIssueReportQuery = {}): Promise<AdminIssueReportPage> {
     this.#requireAdmin();
     let limit = adminListLimit(options.limit);
     let { status, priority, reporter, workspace, assignee, unassigned, cursor } = options;
-    return await this.issueReports.getByName("").list(
+    return await this.#reports().list(
         { status, priority, reporter, workspace, assignee, unassigned, cursor, limit });
   }
 
   async getIssueReport(reportId: string)
       : Promise<AdminIssueReport & { entries: IssueReportEntry[] }> {
     this.#requireAdmin();
-    return await this.issueReports.getByName("").get(reportId);
+    return await this.#reports().get(reportId);
   }
 
   async addIssueReportEntry(reportId: string, text: string,
       visibility: IssueReportEntry["visibility"]): Promise<IssueReportEntry> {
     this.#requireAdmin();
-    return await this.issueReports.getByName("").addEntry(
+    return await this.#reports().addEntry(
         await this.#profile(), this.via, reportId, text, visibility);
   }
 
   async setIssueReportStatus(reportId: string, status: IssueReportStatus): Promise<void> {
     this.#requireAdmin();
-    await this.issueReports.getByName("").setStatus(
+    await this.#reports().setStatus(
         await this.#profile(), this.via, reportId, status);
   }
 
   async claimIssueReport(reportId: string, options: IssueReportClaimOptions = {}): Promise<void> {
     this.#requireAdmin();
-    await this.issueReports.getByName("").claim(
+    await this.#reports().claim(
         await this.#profile(), this.via, reportId, options.takeOverFrom);
   }
 
   async releaseIssueReport(reportId: string): Promise<void> {
     this.#requireAdmin();
-    await this.issueReports.getByName("").release(await this.#profile(), this.via, reportId);
+    await this.#reports().release(await this.#profile(), this.via, reportId);
   }
 
   async setIssueReportLinks(reportId: string, links: string[]): Promise<void> {
     this.#requireAdmin();
-    await this.issueReports.getByName("").setLinks(reportId, links);
+    await this.#reports().setLinks(reportId, links);
   }
 
   async readIssueReportImage(reportId: string, imageId: string)
       : Promise<ReadableStream<Uint8Array>> {
     this.#requireAdmin();
-    return await this.issueReports.getByName("").readImage(reportId, imageId);
+    return await this.#reports().readImage(reportId, imageId);
   }
 }

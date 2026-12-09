@@ -760,6 +760,29 @@ describe("the account-wide grant given with an issue report", () => {
         .toStrictEqual({ id: fresh.id, scope: "account", expiresAt: fresh.expiresAt });
   }));
 
+  it("is refused while issue reports are off, and still tells the store of a renewal and an end",
+      () => withAccount(async account => {
+    let store = reportStore(account);
+    let home = await store.file();
+    let grant = await account.user.grantAccountAdminAccess(home);
+    setEnv(account, { ISSUE_REPORTS: "off" });
+    store.calls.length = 0;
+
+    expect(await reportRefusalOf(account.user.grantAccountAdminAccess(home)))
+        .toBe(ISSUE_REPORT_ERROR_CODES.off);
+    expect(raw(account)).toStrictEqual(grant);
+
+    // The grant names the report, and its copy takes the renewal and the end, so that the report
+    // shows them once reports are back on.
+    expect(await account.user.grantAccountAdminAccess()).toMatchObject({ id: grant.id, reportId: home });
+    await account.user.revokeAccountAdminAccess();
+    let ended = raw(account) as AdminAccessGrant;
+    expect(ended).toMatchObject({ id: grant.id, revokedAt: expect.any(Date) });
+    expect(store.calls).toStrictEqual(["noteGrant", "noteGrant"]);
+    expect(await store.shown(home)).toStrictEqual(
+        { id: grant.id, scope: "account", expiresAt: ended.expiresAt, endedAt: ended.revokedAt });
+  }));
+
   it("calls the store not at all for a grant given with no report",
       () => withAccount(async account => {
     let store = reportStore(account);

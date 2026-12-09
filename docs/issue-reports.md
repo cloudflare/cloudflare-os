@@ -20,9 +20,39 @@ The API is documented on `AuthenticatedApi` and `AdminApi` in
 | The admins' methods (`AdminApiImpl`) and the retention setting | `packages/workshop-backend/src/admin-settings.ts` |
 | Whether a reporter can open what a report names (`issueReportContext`) | `packages/workshop-backend/src/overseer.ts` |
 | Recognising an image from its first bytes (`imageMimeTypeOf`) | `packages/workshop-backend/src/chat-attachment-validation.ts` |
-| The retention floor (`minIssueReportRetentionDays`), a user as a report names them (`namedUser`) | `packages/workshop-backend/src/admin-access.ts` |
+| The switch (`issueReportsEnabled`), the retention floor (`minIssueReportRetentionDays`), a user as a report names them (`namedUser`) | `packages/workshop-backend/src/admin-access.ts` |
 | Report issue, its dialog and the Issues page | `packages/workshop-frontend/src/features/issue-reports/` |
 | The admin panel's Reports tab | `packages/workshop-frontend/src/features/admin-reports/` |
+
+## Turning it on
+
+Issue reports are off unless the backend Worker's `ISSUE_REPORTS` is `on`, in any case and
+trimmed (`issueReportsEnabled()`, which reads it as `adminWorkspaceWritesEnabled()` reads
+`ADMIN_WORKSPACE_WRITES`). Unset, blank and `off` are off; any other value is off too, logged as
+an error once per isolate and never with the value.
+
+- **While it is off** every report method, the reporter's and the admins', is refused
+  `ISSUE_REPORTS_OFF` before a report is read or stored, and so is a grant given with a
+  `reportId`, before the grant is stored. The store asks the switch too, in its own
+  environment, so a session whose Worker still runs the earlier one after a redeploy is refused
+  there. A grant renewed or ended without one still tells the store, which updates the copy its
+  reports show, so that they show the grant's true end once the switch is back on; it links and
+  stores nothing new. `ServerConfig.issueReports` is absent and `getSettings()` leaves out
+  `issueReportRetentionDays`.
+- **What keeps running** is the store, with its migration, and its daily run, which goes on
+  deleting reports and their images as their retention runs out. Turning the switch off deletes
+  nothing, and turning it on again shows the reports still kept.
+
+Where it is set:
+
+- **`pnpm dev-server` and `pnpm run-local`**: on, unless `ISSUE_REPORTS=off pnpm dev-server`.
+- **The tests** (the backend's vitest pool and the integration harness): on, unless a suite sets
+  it off.
+- **Pull request previews** (`scripts/preview/staging-config.ts`): on.
+- **Your own `wrangler deploy` or workerd config**: the backend Worker's `vars`.
+- **Deploy tools that write the backend's variables themselves** (the online deploy flow and the
+  deployment starter's `cf-os deploy`): off until the tool passes `ISSUE_REPORTS=on` for the
+  instance, since a value set in the Cloudflare dashboard lasts only until the next deploy.
 
 ## What a report holds
 
@@ -541,6 +571,7 @@ Expected refusals carry a code from `ISSUE_REPORT_ERROR_CODES` (read with
 
 | Code | When |
 | --- | --- |
+| `ISSUE_REPORTS_OFF` | The deployment's `ISSUE_REPORTS` is not `on` (see [Turning it on](#turning-it-on)). |
 | `ISSUE_REPORT_NOT_FOUND` | No such report, or one that is not the caller's; an image that is not stored in it; an upload to a report past its retention; a report that cannot be linked to the grant being given. |
 | `ISSUE_REPORT_CONTEXT_NOT_FOUND` | The report names a workspace, chat or gadget its reporter cannot open. |
 | `ISSUE_REPORT_CLOSED` | A reply or an image for a closed report. |
@@ -587,9 +618,15 @@ Unit suites, in `packages/workshop-backend/__tests__/`:
   report from the grant's side (see [admin-access.md](admin-access.md#tests)).
 - `admin-api-impl.test.ts` covers `whoami()`, and a claim and a release passed to the store
   with the caller and the holder a take-over names.
+- The switch: `admin-access.test.ts` reads `ISSUE_REPORTS` and `ServerConfig.issueReports`;
+  `admin-api-impl.test.ts` and `admin-settings-audit.test.ts` refuse the admins' methods and the
+  retention while it is off, before anything is read, and leave the retention out of
+  `getSettings()`; the two grant suites refuse a `reportId` and renew and end a grant without
+  the store.
 
 The integration suite, `packages/integration-tests/__tests__/workshop-issue-reports.test.ts`,
-follows a report from filing to closing with images, through both APIs.
+follows a report from filing to closing with images, through both APIs, and refuses every
+method of both, keeping the report, after a redeploy that turns `ISSUE_REPORTS` off.
 
 Frontend suites, in `packages/workshop-frontend/src/`:
 

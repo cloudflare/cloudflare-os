@@ -13,7 +13,7 @@ import {
   type NamedUser, type OwnIssueReport, type OwnIssueReportPage,
 } from "@gadgets/workshop-shared/api";
 import { DurableObject } from "cloudflare:workers";
-import { adminAccessPolicy, adminListLimit, auditOwnerId, namedUser } from "./admin-access.js";
+import { adminAccessPolicy, adminListLimit, auditOwnerId, issueReportsEnabled, namedUser } from "./admin-access.js";
 import { imageMimeTypeOf } from "./chat-attachment-validation.js";
 import { createWorkshopLogger } from "./observability";
 
@@ -333,6 +333,13 @@ function fewerBytesThanDeclared(): TypeError {
  * read.
  */
 export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
+  // Refused `off` while the deployment takes no issue reports: every report method asks, so a
+  // session whose Worker still runs with the switch on cannot reach the store either. The alarm
+  // does not, and goes on deleting what retention has made due.
+  #requireOn(): void {
+    if (!issueReportsEnabled(this.env)) throw createIssueReportError(ISSUE_REPORT_ERROR_CODES.off);
+  }
+
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     let sql = ctx.storage.sql;
@@ -438,6 +445,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async submit(reporter: Pick<AiChatAuthorInfo, "id" | "name">, input: IssueReportInput,
       ownsWorkspace: boolean): Promise<OwnIssueReport> {
+    this.#requireOn();
     let user = namedUser(reporter);
     let text = writtenText(input.text);
     if (!ISSUE_REPORT_PRIORITIES.includes(input.priority)) {
@@ -491,6 +499,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
     let reader = image.getReader();
     let row: PendingImage;
     try {
+      this.#requireOn();
       // 1. The length, before any row. Nothing shorter than a signature is an image.
       if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
         throw new TypeError("An image's byteLength must be a whole number.");
@@ -648,6 +657,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    * number counts every report the deployment was sent, so it is never handed to a reporter or
    * taken from one. Throws for a cursor that is not the id of a report `reporterId` filed. */
   listOwn(reporterId: string, cursor?: string): OwnIssueReportPage {
+    this.#requireOn();
     let reporter = auditOwnerId(reporterId);
     let before: number | undefined;
     if (cursor !== undefined) {
@@ -664,6 +674,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
   /** A report `reporterId` filed, with its public thread, oldest entry first, each entry as the
    * reporter reads it: an admin's without the admin's id. `notFound` for any other report. */
   getOwn(reporterId: string, reportId: string): OwnIssueReport & { entries: IssueReportEntry[] } {
+    this.#requireOn();
     let row = this.#ownReport(reporterId, reportId);
     return { ...ownReportOf(row), entries: this.#entries(row.seq, "reporter") };
   }
@@ -672,6 +683,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    * `notFound` for any other report, and for an image that is not stored in it. */
   async readOwnImage(reporterId: string, reportId: string, imageId: string)
       : Promise<ReadableStream<Uint8Array>> {
+    this.#requireOn();
     return this.#openImage(this.#storedImage(this.#ownReport(reporterId, reportId), imageId));
   }
 
@@ -685,6 +697,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    */
   reply(reporter: Pick<AiChatAuthorInfo, "id" | "name">, reportId: string, text: string)
       : IssueReportEntry {
+    this.#requireOn();
     let user = namedUser(reporter);
     let body = writtenText(text);
     let report = this.#ownReport(user.id, reportId);
@@ -710,6 +723,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
   /** How many of the reporter's reports hold a public entry an admin wrote that they have not
    * marked seen. An admins-only entry and a bare change of status change nothing here. */
   unseenCount(reporterId: string): number {
+    this.#requireOn();
     return this.ctx.storage.sql.exec<{ count: number }>(
       "SELECT COUNT(*) AS count FROM reports WHERE reporter_id = ? AND last_admin_public > seen",
       auditOwnerId(reporterId)).one().count;
@@ -718,6 +732,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
   /** Marks what a report `reporterId` filed holds now as seen. `notFound` for any other report,
    * of which nothing is written: the one statement names the report and its reporter. */
   markSeen(reporterId: string, reportId: string): void {
+    this.#requireOn();
     let marked = this.ctx.storage.sql.exec(
       "UPDATE reports SET seen = last_admin_public WHERE id = ? AND reporter_id = ? RETURNING seq",
       reportId, auditOwnerId(reporterId)).toArray();
@@ -735,6 +750,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    * for a report that cannot show it.
    */
   checkGrantLink(ownerId: string, reportId: string, link: GrantLink): void {
+    this.#requireOn();
     this.#linkableReport(auditOwnerId(ownerId), reportId, link);
   }
 
@@ -760,6 +776,8 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
     let sql = this.ctx.storage.sql;
     let expiresAt = grant.expiresAt.getTime();
     let endedAt = grant.endedAt?.getTime() ?? null;
+    // A new link is refused while reports are off; an update of the copies reports keep is not.
+    if (reportId !== undefined) this.#requireOn();
     if (reportId === undefined) {
       sql.exec("UPDATE grants SET expires_at = ?, ended_at = ? WHERE id = ? AND owner_id = ?",
           expiresAt, endedAt, grant.id, owner);
@@ -820,6 +838,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    * caller. Throws for a malformed cursor or a filter over 1000 characters. The reporter and
    * assignee filters take an id as a report shows it or whole. */
   list(query: Omit<AdminIssueReportQuery, "limit"> & { limit: number }): AdminIssueReportPage {
+    this.#requireOn();
     let limit = adminListLimit(query.limit);
     for (let filter of [query.reporter, query.workspace, query.assignee]) {
       if (filter !== undefined && filter.length > MAX_FILTER_LENGTH) {
@@ -863,6 +882,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
   /** One report with its whole thread, admins-only entries included, oldest entry first.
    * `notFound` for an id that names none. */
   get(reportId: string): AdminIssueReport & { entries: IssueReportEntry[] } {
+    this.#requireOn();
     let row = this.#report("r.id = ?", reportId);
     if (row === undefined) throw notFound();
     return { ...adminReportOf(row), entries: this.#entries(row.seq, "admins") };
@@ -871,6 +891,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
   /** The bytes of an image of any report, as a stream: the admins' read. The caller has checked
    * that it serves an admin. `notFound` for an image that is not stored in that report. */
   async readImage(reportId: string, imageId: string): Promise<ReadableStream<Uint8Array>> {
+    this.#requireOn();
     return this.#openImage(this.#storedImage(this.#reportSeq(reportId), imageId));
   }
 
@@ -883,6 +904,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    */
   addEntry(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
       text: string, visibility: IssueReportEntry["visibility"]): IssueReportEntry {
+    this.#requireOn();
     let author = namedUser(admin);
     let body = writtenText(text);
     if (visibility !== "public" && visibility !== "admins") {
@@ -905,6 +927,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    */
   setStatus(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
       status: IssueReportStatus): void {
+    this.#requireOn();
     let author = namedUser(admin);
     if (!ISSUE_REPORT_STATUSES.includes(status)) throw new TypeError("Invalid status.");
     let report = this.#reportSeq(reportId);
@@ -926,6 +949,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    */
   claim(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
       takeOverFrom?: string): void {
+    this.#requireOn();
     let holder = namedUser(admin);
     let report = this.#reportSeq(reportId);
     if (report.assignee_id === holder.id) return;
@@ -941,6 +965,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
    * report another admin holds.
    */
   release(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string): void {
+    this.#requireOn();
     let holder = namedUser(admin);
     let report = this.#reportSeq(reportId);
     if (report.assignee_id === null) return;
@@ -959,6 +984,7 @@ export class IssueReportsDurableObject extends DurableObject<Cloudflare.Env> {
   /** Replaces a report's links with `links` as reportLinks() keeps them. Throws (TypeError) for
    * links that are not ones; refused `notFound`. */
   setLinks(reportId: string, links: string[]): void {
+    this.#requireOn();
     let kept = JSON.stringify(reportLinks(links));
     let changed = this.ctx.storage.sql.exec(
         "UPDATE reports SET links = ? WHERE id = ? RETURNING seq", kept, reportId).toArray();

@@ -38,6 +38,10 @@ declare global {
       // variable for the reason the two above are, and a bound of its own, which
       // ADMIN_WORKSPACE_ACCESS_MAX does not limit.
       ADMIN_WORKSPACE_WRITES?: string;
+      // Whether the deployment takes issue reports (see docs/issue-reports.md): "on" enables
+      // them, and unset, blank, "off" or anything else leaves them off. An environment variable,
+      // like ADMIN_WORKSPACE_WRITES, so that each deployment turns the feature on itself.
+      ISSUE_REPORTS?: string;
       // The fewest days an issue report is kept from its filing, whatever admins choose: a
       // positive whole number. 90 when unset, blank or invalid. An environment variable for the
       // same reason.
