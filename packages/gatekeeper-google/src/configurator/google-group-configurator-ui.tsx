@@ -286,7 +286,9 @@ export default {
           onChange={next => setValues({ senders: next === "anyone" ? "anyone" : null })}
         />
       </Field>}
-      {included.map(part => <Fragment key={part.value}>{accessNotice(context, part)}</Fragment>)}
+      {includes(values, "mail") && accessNotice(context, PARTS[0])}
+      {includes(values, "calendar") && accessNotice(context, PARTS[1])}
+      {includes(values, "drive") && accessNotice(context, PARTS[2])}
       {group && canRead(values) ? groupNotices(context, group) : null}
     </Section>;
   },

@@ -863,7 +863,7 @@ describe("A Google Group connection with the group's events and files", () => {
     ];
     using session = await group.session();
     const listed: string[] = [];
-    using cursor = await session.listFiles() as Cursor<{id: string}> & Disposable;
+    using cursor = await session.listFiles() as unknown as Cursor<{id: string}> & Disposable;
     for (let page = await cursor.next(); page !== null; page = await cursor.next()) listed.push(...page.map(file => file.id));
     expect(listed).toEqual(["f1", "f3"]);
     const read = async (id: string) => new TextDecoder().decode((await session.readFile(id)).content);
