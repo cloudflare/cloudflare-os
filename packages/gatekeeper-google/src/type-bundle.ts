@@ -31,6 +31,7 @@ export const GROUPS_TYPES_MODULE_PREFIX = 'import type { RpcTarget } from "cloud
 
 /** Module-only prefix of the Google Group connection's declaration, which builds on Gmail's and Groups'. */
 export const GOOGLE_GROUP_TYPES_MODULE_PREFIX =
+  'import type { RpcTarget } from "cloudflare:workers";\n' +
   'import type { GmailGroupSession } from "./types";\n' +
   'import type { GoogleGroup } from "./groups-types";\n\n';
 

@@ -112,6 +112,16 @@ const MAILBOX: Message[] = [
   ]},
 ];
 
+/** A file in the owner's Drive: how the group can reach it, and what its owner restricts. */
+type DriveFake = {
+  id: string; name: string; mimeType: string; content: string;
+  /** The group's role on it, as Drive's `in readers` and `in writers` search finds it. */
+  group?: "reader" | "writer";
+  /** Whether readers, or editors too, may not download it. */
+  restrictedForReaders?: boolean;
+  restrictedForWriters?: boolean;
+};
+
 type Backend = {
   /** Direct members; anyone else is not one. */
   members: Set<string>;
@@ -138,6 +148,10 @@ type Backend = {
   groupHiddenFrom?: "owner" | "observer";
   /** Whether the owner's token may look a member up, as the group's details' `findMember` does. */
   ownerLookups?: boolean;
+  /** The owner's calendar's events, as Google Calendar returns them. */
+  events: object[];
+  /** Files in the owner's Drive, with how the group can reach each. */
+  files: DriveFake[];
   /** Which tokens lack the scope Cloud Identity needs. */
   scopeInsufficient?: "owner" | "observer";
   /** Whether Google has verified the observer's address. */
@@ -150,10 +164,10 @@ type Backend = {
 
 function makeHarness(
     serving: ServingClass, binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> = {},
-    options: {mail?: false} = {}) {
+    options: {mail?: false; calendar?: true; drive?: true} = {}) {
   const backend: Backend = {
     members: new Set(), groupAddress: GROUP, groupCreated: "2020-01-01T00:00:00Z", groupAliases: [], identityRequests: 0, accountRequests: 0,
-    extra: [], threads: new Map(), observerVerified: true, queries: [], attachmentReads: 0,
+    extra: [], threads: new Map(), observerVerified: true, queries: [], attachmentReads: 0, events: [], files: [],
   };
   const mailbox = () => [...MAILBOX, ...backend.extra];
   const base64Url = (text: string) => btoa(text).replaceAll("+", "-").replaceAll("/", "_");
@@ -233,6 +247,43 @@ function makeHarness(
           : json({error: {code: 404}}, 404);
       }
     }
+    if (url.href.startsWith("https://www.googleapis.com/calendar/v3/calendars/primary/events?")) {
+      return json({items: backend.events});
+    }
+    if (url.hostname === "www.googleapis.com" && url.pathname.startsWith("/drive/v3/files")) {
+      // Drive's search for what the group can reach, as the owner: `in readers or in writers`, or
+      // `in writers` alone, optionally narrowed to one name.
+      const q = url.searchParams.get("q") ?? "";
+      if (url.pathname === "/drive/v3/files") {
+        const writers = q.includes(`'${GROUP}' in writers`) && !q.includes("in readers");
+        const reachable = q.includes(`'${GROUP}' in`);
+        const name = /name = '([^']*)'/.exec(q)?.[1];
+        return json({files: backend.files
+          .filter(file => !reachable || (writers ? file.group === "writer" : file.group !== undefined))
+          .filter(file => name === undefined || file.name === name)
+          .map(({id, name: fileName, mimeType, content}) => ({
+            id, name: fileName, mimeType, size: String(content.length), modifiedTime: "2026-01-01T00:00:00Z",
+            capabilities: {canDownload: true},
+          }))});
+      }
+      const match = /^\/drive\/v3\/files\/(\w+)(\/export)?$/.exec(url.pathname);
+      const file = match && backend.files.find(candidate => candidate.id === match[1]);
+      if (!file) return json({error: {code: 404}}, 404);
+      if (match![2] || url.searchParams.get("alt") === "media") {
+        return new Response(file.content, {status: url.searchParams.get("alt") === "media" ? 206 : 200, headers: {
+          "Content-Range": `bytes 0-${file.content.length - 1}/${file.content.length}`,
+        }});
+      }
+      if (url.searchParams.get("fields")?.startsWith("copyRequiresWriterPermission")) {
+        return json({downloadRestrictions: {effectiveDownloadRestrictionWithContext: {
+          restrictedForReaders: file.restrictedForReaders === true, restrictedForWriters: file.restrictedForWriters === true,
+        }}});
+      }
+      return json({
+        id: file.id, name: file.name, mimeType: file.mimeType, size: String(file.content.length),
+        modifiedTime: "2026-01-01T00:00:00Z", capabilities: {canDownload: true},
+      });
+    }
     if (url.hostname === "gmail.googleapis.com") {
       const path = url.pathname.slice("/gmail/v1/users/me".length);
       if (path === "/messages") {
@@ -280,6 +331,7 @@ function makeHarness(
   const groupProps: GoogleGroupGatekeeperImplProps = {
     userObjectId, groupAddress: GROUP,
     ...(binding.groupOutsideSenders ? {outsideSenders: true} : {}), ...(options.mail === false ? {mail: false} : {}),
+    ...(options.calendar ? {calendar: true} : {}), ...(options.drive ? {drive: true} : {}),
   };
   const queueId = `queue-${crypto.randomUUID()}`;
   const observerId = testEnv.UserAccount.idFromName(`${name}-observer`);
@@ -729,5 +781,120 @@ describe("A Google Group connection without its mail", () => {
 
   it("answers no hook stub", async () => {
     await expect(harness().screen("a1")).rejects.toThrow("leaves out the group's mail");
+  });
+
+  it("refuses the group's events and files, which it doesn't include either", async () => {
+    using session = await harness().session();
+    await expect(Promise.resolve(session.listEvents({timeMin: new Date("2026-03-01"), timeMax: new Date("2026-03-31")})))
+      .rejects.toThrow("leaves out the group's events");
+    await expect(Promise.resolve(session.listFiles())).rejects.toThrow("leaves out the group's Drive files");
+  });
+});
+
+/** What a read of the group's events or files reports, and a direct member's own account is checked against. */
+const MEMBERSHIP_SUBRESOURCE = "groups/member/0abc123";
+
+describe("A Google Group connection with the group's events and files", () => {
+  const harness = () => makeHarness("GoogleGroupGatekeeperImpl", {}, {calendar: true, drive: true});
+  const MARCH = {timeMin: new Date("2026-03-01T00:00:00Z"), timeMax: new Date("2026-03-31T00:00:00Z")};
+  const at = (dateTime: string) => ({dateTime});
+
+  it("lists only the events the group itself is invited to, as a member sees them", async () => {
+    const group = harness();
+    group.backend.events = [
+      {
+        id: "e1", summary: "Standup", start: at("2026-03-02T09:00:00Z"), end: at("2026-03-02T09:15:00Z"),
+        attendees: [{email: "Team@Example.com"}, {email: OWNER, self: true, responseStatus: "accepted", comment: "on my way"}],
+        description: "Notes", hangoutLink: "https://meet.google.com/abc", organizer: {email: "Lead@example.com", displayName: "Lead"},
+        reminders: {useDefault: false}, colorId: "5",
+      },
+      // The owner and someone else alone: not the group's, though the owner is in it.
+      {id: "e2", summary: "1:1", start: at("2026-03-03T09:00:00Z"), end: at("2026-03-03T10:00:00Z"),
+        attendees: [{email: OWNER}, {email: "boss@example.com"}]},
+      // Its guests may not see each other, so neither may the group's members.
+      {id: "e3", summary: "All hands", start: at("2026-03-04T09:00:00Z"), end: at("2026-03-04T10:00:00Z"),
+        attendees: [{email: GROUP}, {email: "secret-guest@example.org"}], guestsCanSeeOtherGuests: false},
+      // Google cut its guest list short, so whether the group is on it can't be told.
+      {id: "e4", summary: "Big", start: at("2026-03-05T09:00:00Z"), end: at("2026-03-05T10:00:00Z"),
+        attendees: [{email: GROUP}], attendeesOmitted: true},
+    ];
+    using session = await group.session();
+    const events = await session.listEvents(MARCH);
+    expect(events).toEqual([{
+      id: "e1", title: "Standup", status: "confirmed",
+      start: {kind: "dateTime", dateTime: new Date("2026-03-02T09:00:00Z")},
+      end: {kind: "dateTime", dateTime: new Date("2026-03-02T09:15:00Z")},
+      organizer: {email: "lead@example.com", name: "Lead"},
+      guests: [{email: GROUP}, {email: OWNER, responseStatus: "accepted"}],
+      meetLink: "https://meet.google.com/abc",
+    }, {
+      id: "e3", title: "All hands", status: "confirmed",
+      start: {kind: "dateTime", dateTime: new Date("2026-03-04T09:00:00Z")},
+      end: {kind: "dateTime", dateTime: new Date("2026-03-04T10:00:00Z")},
+    }]);
+    expect((await session.listEvents({...MARCH, includeDescriptions: true}))[0]).toMatchObject({description: "Notes"});
+    const observations = await group.observations() as Array<{subresources?: string[]}>;
+    expect(observations.map(observation => observation.subresources)).toEqual([
+      [MEMBERSHIP_SUBRESOURCE], [MEMBERSHIP_SUBRESOURCE],
+    ]);
+  });
+
+  it("refuses a window that isn't one, or is longer than a year", async () => {
+    using session = await harness().session();
+    await expect(Promise.resolve(session.listEvents({timeMin: MARCH.timeMax, timeMax: MARCH.timeMin})))
+      .rejects.toThrow("timeMax must be after timeMin");
+    await expect(Promise.resolve(session.listEvents({timeMin: new Date("2025-01-01"), timeMax: new Date("2026-06-01")})))
+      .rejects.toThrow("at most a year at a time");
+  });
+
+  it("admits to the group's events and files a direct member alone", async () => {
+    const group = harness();
+    group.backend.members.add(MEMBER);
+    expect(await group.admits([MEMBERSHIP_SUBRESOURCE])).toBe(true);
+    expect(await harness().admits([MEMBERSHIP_SUBRESOURCE])).toBe(false);
+  });
+
+  it("lists the files shared with the group, and reads one only while it still is", async () => {
+    const group = harness();
+    group.backend.files = [
+      {id: "f1", name: "plan.txt", mimeType: "text/plain", content: "the plan", group: "reader"},
+      {id: "f2", name: "private.txt", mimeType: "text/plain", content: "mine alone"},
+      {id: "f3", name: "budget.txt", mimeType: "text/plain", content: "numbers", group: "writer"},
+    ];
+    using session = await group.session();
+    const listed: string[] = [];
+    using cursor = await session.listFiles() as Cursor<{id: string}> & Disposable;
+    for (let page = await cursor.next(); page !== null; page = await cursor.next()) listed.push(...page.map(file => file.id));
+    expect(listed).toEqual(["f1", "f3"]);
+    const read = async (id: string) => new TextDecoder().decode((await session.readFile(id)).content);
+    expect(await read("f1")).toBe("the plan");
+    expect(await session.getFile("f3")).toMatchObject({id: "f3", name: "budget.txt"});
+    await expect(read("f2")).rejects.toThrow("This isn't a file shared with the group.");
+    await expect(read("nonexistent")).rejects.toThrow("This isn't a file shared with the group.");
+    group.backend.files[0].group = undefined;
+    await expect(read("f1")).rejects.toThrow("This isn't a file shared with the group.");
+    const observations = await group.observations() as Array<{subresources?: string[]}>;
+    expect(observations.length).toBe(3);
+    for (const observation of observations) expect(observation.subresources).toEqual([MEMBERSHIP_SUBRESOURCE]);
+  });
+
+  // A file's owner can stop its readers downloading it, but its editors only with a stricter setting.
+  it("reads a file's content only where a reader in the group could download it", async () => {
+    const group = harness();
+    group.backend.files = [
+      {id: "f1", name: "locked.txt", mimeType: "text/plain", content: "locked", group: "reader", restrictedForReaders: true},
+      {id: "f3", name: "editable.txt", mimeType: "text/plain", content: "editable", group: "writer", restrictedForReaders: true},
+    ];
+    using session = await group.session();
+    await expect(Promise.resolve(session.readFile("f1"))).rejects.toThrow("doesn't let the group's members download it");
+    expect(new TextDecoder().decode((await session.readFile("f3")).content)).toBe("editable");
+  });
+
+  it("describes the parts it includes", async () => {
+    expect(await harness().describe()).toMatchObject({
+      url: "https://groups.google.com/a/example.com/g/team?calendar=on&drive=on",
+      snippet: `The details and members of ${GROUP}, the mail sent to it, the events it's invited to, ` +
+        "the Drive files shared with it, readable by the group's members",
+    });
   });
 });

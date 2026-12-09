@@ -6,12 +6,16 @@ export type GoogleGroupConfiguratorValues = {
   group?: string | null;
   /**
    * What the connection includes beyond the group's details and members, comma-separated: `mail`
-   * for the mail sent to it. Absent, as on a new connection, means mail.
+   * for the mail sent to it, `calendar` for the events it is invited to, `drive` for the files
+   * shared with it. Absent, as on a new connection, means mail.
    */
   include?: string | null;
   /** `anyone` when the group takes mail from outside the organization; otherwise it doesn't. */
   senders?: string | null;
 }
+
+/** A part of a group the connection can include, each read with an access of the owner's own. */
+export type GoogleGroupConfiguratorPart = "mail" | "calendar" | "drive";
 
 /** What the connection checks of a group before it is connected. */
 export type GoogleGroupConfiguratorCheckOptions = {
@@ -43,8 +47,11 @@ export type GoogleGroupConfiguratorGroupCheck = {
 export type GoogleGroupConfiguratorAlias = { aliasOf: string };
 
 export interface GoogleGroupConfiguratorRpc {
-  /** Whether the account lets this app read its mail, which the group's mail is read from. */
-  canReadMail(): Promise<boolean>;
+  /**
+   * Whether the account lets this app read what `part` is read from: its mail, its calendar's
+   * events or its Drive.
+   */
+  canRead(part: GoogleGroupConfiguratorPart): Promise<boolean>;
   /**
    * The groups with a mailbox that the account belongs to directly, matching the search query, by
    * address. Rejects, in words to show, when Google won't list them.

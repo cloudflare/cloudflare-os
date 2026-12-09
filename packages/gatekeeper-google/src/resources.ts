@@ -51,9 +51,12 @@ export const GOOGLE_GROUP_RESOURCE: SupportedResource = {
   urlPattern: "https://groups.google.com/a/:domain/g/:name",
   title: "Google Group",
   description:
-      "Read one Google Group you're in: its details and members, and the mail sent to it, from " +
-      "your own inbox. Can be shared with the group's members. For the group name@example.com, " +
-      "request https://groups.google.com/a/example.com/g/name, or with ?mail=off to leave its mail out.",
+      "Read one Google Group you're in: its details and members, the mail sent to it, from your " +
+      "own inbox, and, as you choose, the events it's invited to and the Drive files shared with " +
+      "it. Can be shared with the group's members. For the group name@example.com, request " +
+      "https://groups.google.com/a/example.com/g/name, adding ?mail=off to leave its mail out, " +
+      "calendar=on for its events and drive=on for its files, in that order " +
+      "(?mail=off&calendar=on&drive=on).",
   grantable: true,
 };
 
@@ -540,6 +543,20 @@ export const DRIVE_WRITES_GRANT = "https://drive.google.com/drive/writes";
  */
 export const GROUP_MAIL_GRANT = "https://groups.google.com/mail";
 
+/**
+ * The grant a Google Group connection that includes the group's calendar reads the owner's
+ * events with: `calendar.events.readonly`. Private, as {@link GROUP_MAIL_GRANT} is, and asked for
+ * only by the Google Group dialog; an owner holding a Google Calendar grant holds it already.
+ */
+export const GROUP_CALENDAR_GRANT = "https://groups.google.com/calendar";
+
+/**
+ * The grant a Google Group connection that includes the group's Drive files reads them with:
+ * `drive.readonly`. Private, as {@link GROUP_MAIL_GRANT} is, and asked for only by the Google
+ * Group dialog; an owner holding a Google Drive grant holds it already.
+ */
+export const GROUP_DRIVE_GRANT = "https://groups.google.com/drive";
+
 /** Grants requested and recorded like resources, but never bindable or shown to the Workshop. */
 const PRIVATE_GRANT_SCOPES: {urlPattern: string, scopes: string[]}[] = [
   { urlPattern: OFFICE_IMPORT_GRANT, scopes: [DRIVE_READONLY_SCOPE, DRIVE_FILE_SCOPE] },
@@ -547,6 +564,8 @@ const PRIVATE_GRANT_SCOPES: {urlPattern: string, scopes: string[]}[] = [
   { urlPattern: CREATED_FILES_GRANT, scopes: [DRIVE_FILE_SCOPE] },
   { urlPattern: DRIVE_WRITES_GRANT, scopes: [DRIVE_READWRITE_SCOPE] },
   { urlPattern: GROUP_MAIL_GRANT, scopes: ["https://www.googleapis.com/auth/gmail.readonly"] },
+  { urlPattern: GROUP_CALENDAR_GRANT, scopes: ["https://www.googleapis.com/auth/calendar.events.readonly"] },
+  { urlPattern: GROUP_DRIVE_GRANT, scopes: [DRIVE_READONLY_SCOPE] },
 ];
 
 /** Every grant's scopes, resources first: what consent asks for and what coverage is checked on. */
@@ -644,6 +663,10 @@ const SCOPE_COVERED_BY: Record<string, readonly string[]> = {
   [DRIVE_FILE_SCOPE]: [DRIVE_READWRITE_SCOPE],
   "https://www.googleapis.com/auth/calendar.events.freebusy": [
     "https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/calendar.readonly",
+  ],
+  "https://www.googleapis.com/auth/calendar.events.readonly": [
+    "https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/calendar.readonly",
   ],
   "https://www.googleapis.com/auth/chat.spaces.readonly": [
     "https://www.googleapis.com/auth/chat.spaces",
@@ -937,6 +960,10 @@ export type GroupConnectionParts = {
   outsideSenders?: true;
   /** The connection doesn't include the group's mail, which it otherwise does. */
   mail?: false;
+  /** The connection includes the events the group is invited to, from the owner's calendar. */
+  calendar?: true;
+  /** The connection includes the Drive files shared with the group, from the owner's Drive. */
+  drive?: true;
 };
 
 /**
@@ -946,6 +973,8 @@ export type GroupConnectionParts = {
 const GROUP_URL_PARTS: { term: string; set(parts: GroupConnectionParts): void; has(parts: GroupConnectionParts): boolean }[] = [
   { term: "senders=anyone", set: parts => { parts.outsideSenders = true; }, has: parts => parts.outsideSenders === true },
   { term: "mail=off", set: parts => { parts.mail = false; }, has: parts => parts.mail === false },
+  { term: "calendar=on", set: parts => { parts.calendar = true; }, has: parts => parts.calendar === true },
+  { term: "drive=on", set: parts => { parts.drive = true; }, has: parts => parts.drive === true },
 ];
 
 /**

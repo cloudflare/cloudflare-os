@@ -12,20 +12,33 @@
 //   - The mail sent to it, unless the connection's URL leaves mail out, read live from the
 //     owner's mailbox (gmail-group.ts, `plans/gmail-group-sharing.md`): `gmail/group/<id>`, which
 //     an observer may read when their own account is a direct member.
+//   - The events it is invited to, when the URL includes them, read from the owner's calendar
+//     (google-group-calendar.ts), and the Drive files shared with it, when the URL includes those,
+//     read from the owner's Drive (google-group-drive.ts): `groups/member/<id>`, which, as the
+//     mail, a direct member may read.
 
-import {RpcStub, RpcTarget} from "cloudflare:workers";
+import {RpcStub} from "cloudflare:workers";
 import {validateRpc} from "capnweb-validate";
 import {parseSubresourceId} from "@gadgets/gatekeeper-kit/subresource-ids";
 import type {
   ApprovalQueue, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type {AccountPin} from "./account-pin";
+import {GoogleCalendarApi} from "./calendar-api";
 import {CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup} from "./cloud-identity-api";
 import type {RpcCursor} from "./shared-approval-queue";
 import {GMAIL_PDF, pdfConverter, type PdfConverter} from "./drive-pdf";
 import {GmailApi, type GmailAttachmentSnapshot} from "./google-api";
 import {verifyGoogleSubresourceAccess} from "./google-verifier-types";
-import type {GoogleGroupSession} from "./google-group-types";
+import {listGroupEvents, type GroupCalendarContext} from "./google-group-calendar";
+import {
+  exportGroupFile, getGroupFile, listGroupFiles, readGroupFile, type GroupDriveContext,
+} from "./google-group-drive";
+import type {
+  GoogleGroupSession, GroupCalendarEvent, GroupCalendarListOptions, GroupDriveContent,
+  GroupDriveExportFormat, GroupDriveFile, GroupDriveListOptions,
+} from "./google-group-types";
+import {DriveApi} from "./drive-api";
 import {
   GmailGroupGone, GmailGroupHookDelivery, GmailGroupSessionImpl, GmailGroupState, type GmailGroupContext,
   type GmailGroupReadContext,
@@ -34,11 +47,13 @@ import type {GmailHookDelivery, GmailHookParams, GmailMessageHookTarget} from ".
 import {
   GMAIL_SUBRESOURCE_NAMESPACE, gmailGroupSubresourceId, parseGmailSubresource,
 } from "./gmail-subresources";
-import {GoogleGroupImpl, GROUPS_SUBRESOURCE_NAMESPACE, parseGroupsSubresource} from "./groups-directory";
+import {
+  GoogleGroupImpl, GROUPS_SUBRESOURCE_NAMESPACE, groupsSubresourceId, parseGroupsSubresource,
+} from "./groups-directory";
 import type {Cursor, GoogleGroupInfo, GoogleGroupMember} from "./groups-types";
 import {gmailHooksConfigured, type PushHooksEnv} from "./pubsub-push";
 import {groupResourceUrl} from "./resources";
-import {SharedApprovalQueue} from "./shared-approval-queue";
+import {ApprovalQueueRpcTarget, SharedApprovalQueue} from "./shared-approval-queue";
 import {
   GMAIL_TYPES_MODULE_PREFIX, GOOGLE_GROUP_TYPES_MODULE_PREFIX, GROUPS_TYPES_MODULE_PREFIX,
   stripTypeModulePrefix,
@@ -57,6 +72,10 @@ const GROUP_REVALIDATE_MS = 5_000;
 
 const NO_MAIL =
   "This Google Group connection leaves out the group's mail. Connect the group again with its mail to read it.";
+const NO_CALENDAR =
+  "This Google Group connection leaves out the group's events. Connect the group again with its calendar to read them.";
+const NO_DRIVE =
+  "This Google Group connection leaves out the group's Drive files. Connect the group again with its Drive to read them.";
 
 let googleGroupTypesCode: string | undefined;
 
@@ -89,6 +108,10 @@ export type GoogleGroupParts = {
   mail: boolean;
   /** With `mail`: the group takes mail from outside its domain (see gmail-group-admission.ts). */
   outsideSenders: boolean;
+  /** The events the group is invited to. */
+  calendar: boolean;
+  /** The Drive files shared with the group. */
+  drive: boolean;
 };
 
 /** What the Durable Object serving a Google Group connection gives it. */
@@ -106,24 +129,32 @@ export type GoogleGroupHost = {
   suggestedBindingName: string;
 };
 
+/** What a Google Group session reads beyond the group's details and members, for the parts it includes. */
+type GoogleGroupSessionParts = {
+  mail?: GmailGroupSessionImpl;
+  calendar?: GroupCalendarContext;
+  drive?: GroupDriveContext;
+};
+
 /**
- * A Google Group connection's session: the group's details and members, and its mail unless the
- * connection leaves it out.
+ * A Google Group connection's session: the group's details and members, and what else the
+ * connection includes. Holds the session's own queue, which the group's details, its events and
+ * its files are read through, each reporting what it depends on.
  */
 @validateRpc()
-export class GoogleGroupSessionImpl extends RpcTarget implements GoogleGroupSession {
+export class GoogleGroupSessionImpl extends ApprovalQueueRpcTarget implements GoogleGroupSession {
   #group: GoogleGroupImpl;
-  #mail: GmailGroupSessionImpl | undefined;
+  #parts: GoogleGroupSessionParts;
 
-  constructor(group: GoogleGroupImpl, mail: GmailGroupSessionImpl | undefined) {
-    super();
+  constructor(queue: SharedApprovalQueue, group: GoogleGroupImpl, parts: GoogleGroupSessionParts) {
+    super(queue);
     this.#group = group;
-    this.#mail = mail;
+    this.#parts = parts;
   }
 
   #requireMail(): GmailGroupSessionImpl {
-    if (!this.#mail) throw new Error(NO_MAIL);
-    return this.#mail;
+    if (!this.#parts.mail) throw new Error(NO_MAIL);
+    return this.#parts.mail;
   }
 
   getInfo(): Promise<GoogleGroupInfo> {
@@ -162,9 +193,36 @@ export class GoogleGroupSessionImpl extends RpcTarget implements GoogleGroupSess
     await this.#requireMail().subscribeNewMessages(hook);
   }
 
+  async listEvents(options: GroupCalendarListOptions): Promise<GroupCalendarEvent[]> {
+    if (!this.#parts.calendar) throw new Error(NO_CALENDAR);
+    return await listGroupEvents(this.#parts.calendar, options);
+  }
+
+  #requireDrive(): GroupDriveContext {
+    if (!this.#parts.drive) throw new Error(NO_DRIVE);
+    return this.#parts.drive;
+  }
+
+  async listFiles(options?: GroupDriveListOptions): Promise<Cursor<GroupDriveFile>> {
+    return listGroupFiles(this.#requireDrive(), options);
+  }
+
+  async getFile(id: string): Promise<GroupDriveFile> {
+    return await getGroupFile(this.#requireDrive(), id);
+  }
+
+  async readFile(id: string): Promise<GroupDriveContent> {
+    return await readGroupFile(this.#requireDrive(), id);
+  }
+
+  async exportFile(id: string, format: GroupDriveExportFormat): Promise<GroupDriveContent> {
+    return await exportGroupFile(this.#requireDrive(), id, format);
+  }
+
   [Symbol.dispose](): void {
     this.#group[Symbol.dispose]();
-    this.#mail?.[Symbol.dispose]();
+    this.#parts.mail?.[Symbol.dispose]();
+    super[Symbol.dispose]();
   }
 }
 
@@ -181,14 +239,19 @@ export class GoogleGroupBinding {
     const url = groupResourceUrl(address, {
       ...(parts.mail ? {} : {mail: false as const}),
       ...(parts.mail && parts.outsideSenders ? {outsideSenders: true as const} : {}),
+      ...(parts.calendar ? {calendar: true as const} : {}),
+      ...(parts.drive ? {drive: true as const} : {}),
     });
-    const mail = parts.mail
-      ? `, and the mail sent to it${parts.outsideSenders ? ", from outside the organization included" : ""}`
-      : "";
+    const included = [
+      ...(parts.mail ? [`the mail sent to it${parts.outsideSenders ? ", from outside the organization included" : ""}`] : []),
+      ...(parts.calendar ? ["the events it's invited to"] : []),
+      ...(parts.drive ? ["the Drive files shared with it"] : []),
+    ];
     return {
       url,
       title: `Google Group: ${address}`,
-      snippet: `The details and members of ${address}${mail}, readable by the group's members`,
+      snippet: `The details and members of ${address}${included.map(part => `, ${part}`).join("")}, ` +
+        "readable by the group's members",
       suggestedBindingName: this.#host.suggestedBindingName,
       tsType: "GoogleGroupSession",
       ...(parts.mail ? {hookTsType: "GmailGroupMessageHook"} : {}),
@@ -201,12 +264,22 @@ export class GoogleGroupBinding {
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<GoogleGroupSessionImpl> {
     const read = await this.#groupReadContext();
+    const {parts} = this.#host;
+    // Every read but the mail's goes through this queue, each reporting what it depends on.
+    const queue = new SharedApprovalQueue(approvalQueue.dup());
     const group = new GoogleGroupImpl(
-      {api: new CloudIdentityApi(this.#token), queue: new SharedApprovalQueue(approvalQueue.dup())},
-      {id: read.group.name, email: read.group.address});
-    const mail = this.#host.parts.mail
-      ? new GmailGroupSessionImpl(this.#groupContext(read, approvalQueue)) : undefined;
-    return new GoogleGroupSessionImpl(group, mail);
+      {api: new CloudIdentityApi(this.#token), queue}, {id: read.group.name, email: read.group.address});
+    const membership = groupsSubresourceId({kind: "groupsMember", groupName: read.group.name});
+    return new GoogleGroupSessionImpl(queue, group, {
+      ...(parts.mail ? {mail: new GmailGroupSessionImpl(this.#groupContext(read, approvalQueue))} : {}),
+      ...(parts.calendar ? {calendar: {
+        calendar: new GoogleCalendarApi(this.#token), queue, group: read.group, revalidate: read.revalidate,
+        subresource: membership,
+      }} : {}),
+      ...(parts.drive ? {drive: {
+        drive: new DriveApi(this.#token), queue, group: read.group, subresource: membership,
+      }} : {}),
+    });
   }
 
   restore(params: GmailHookParams): GmailHookDelivery {

@@ -870,7 +870,7 @@ export class UserAccount extends DurableObject<Env> {
       if (resource.kind === "bigQueryDataset") datasets.set(subresource, resource.dataset);
       else if (resource.kind === "gmailUser" || resource.kind === "chatUser" || resource.kind === "groupsUser") {
         owners.set(subresource, resource.subject);
-      } else if (resource.kind === "gmailGroup") {
+      } else if (resource.kind === "gmailGroup" || resource.kind === "groupsMember") {
         groups.set(subresource, resource.groupName);
       } else if (resource.kind === "groupsGroup" || resource.kind === "groupsMembers") {
         directory.set(subresource,
@@ -1451,8 +1451,9 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 //     account as a `gmail/user/<sub>` subresource, which checkSubresourceAccess grants only to that
 //     same Google account. addObserver still always throws, for reads made before they reported it.
 //   - Google Group — strategy B by part, kernel-checked: mail reads report the group as
-//     `gmail/group/<groupId>`, which checkSubresourceAccess grants only to an account that is a
-//     direct member of it, as Cloud Identity answers that account's own token (see
+//     `gmail/group/<groupId>`, and reads of the events it is invited to and the files shared with
+//     it as `groups/member/<groupId>`, which checkSubresourceAccess grants only to an account that
+//     is a direct member of it, as Cloud Identity answers that account's own token (see
 //     hasGoogleGroupMembership); reads of its details report `groups/group/<groupId>`, and of its
 //     members `groups/members/<groupId>`, granted to an account that can see the group, or list
 //     its members (see hasGroupDirectoryAccess). A whole-account Google Groups binding reports the

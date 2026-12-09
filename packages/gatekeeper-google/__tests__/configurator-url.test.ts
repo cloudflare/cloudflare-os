@@ -146,6 +146,17 @@ describe("Google Group configurator URLs", () => {
     expect(groupValues(url)).toEqual({ group: "team@example.com", include: "" });
   });
 
+  it.for([
+    ["mail,calendar,drive", { calendar: true, drive: true }],
+    ["calendar", { mail: false, calendar: true }],
+    ["drive", { mail: false, drive: true }],
+  ] as const)("mints and reads back a connection including %s as the server does", ([include, parts]) => {
+    const url = configurableUrl(googleGroupConfigurator, { group: "team@example.com", include });
+    expect(url).toBe(groupResourceUrl("team@example.com", parts));
+    expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", ...parts });
+    expect(groupValues(url)).toEqual({ group: "team@example.com", include });
+  });
+
   // The dialog only prefills from a pasted page, and then mints the one spelling the server binds.
   it("prefills from a pasted Google Groups page in any case, and mints the canonical URL", () => {
     const pasted = "https://groups.google.com/a/Example.com/g/Team/";

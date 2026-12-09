@@ -24,7 +24,7 @@ import type { CalendarConfiguratorRpc } from "./configurator/calendar-configurat
 import type { GmailConfiguratorRpc } from "./configurator/gmail-configurator-types";
 import type {
   GoogleGroupConfiguratorAlias, GoogleGroupConfiguratorCheckOptions, GoogleGroupConfiguratorGroupCheck,
-  GoogleGroupConfiguratorRpc,
+  GoogleGroupConfiguratorPart, GoogleGroupConfiguratorRpc,
 } from "./configurator/google-group-configurator-types";
 import type { GroupsAccountConfiguratorRpc } from "./configurator/groups-account-configurator-types";
 import type { ConfiguratorOption } from "./configurator/configurator-option";
@@ -42,7 +42,8 @@ import type {
 } from "./configurator/drive-configurator-types";
 import type { CreationLocationConfiguratorRpc, CreationPurpose } from "./configurator/creation-location-configurator-types";
 import {
-  BIGQUERY_HOST, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GROUP_MAIL_GRANT, OFFICE_IMPORT_GRANT,
+  BIGQUERY_HOST, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GROUP_CALENDAR_GRANT,
+  GROUP_DRIVE_GRANT, GROUP_MAIL_GRANT, OFFICE_IMPORT_GRANT,
   parseResourceUrl, SHARED_DRIVES_GRANT, type ResourceTarget,
 } from "./resources";
 
@@ -204,9 +205,14 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
     this.#holds = holds;
   }
 
-  async canReadMail(): Promise<boolean> {
-    // The Gmail Mailbox grant's scopes read mail too.
-    return await this.#holds(GROUP_MAIL_GRANT) || await this.#holds(GMAIL_RESOURCE.urlPattern);
+  async canRead(part: GoogleGroupConfiguratorPart): Promise<boolean> {
+    switch (part) {
+      // The Gmail Mailbox grant's scopes read mail too.
+      case "mail": return await this.#holds(GROUP_MAIL_GRANT) || await this.#holds(GMAIL_RESOURCE.urlPattern);
+      // Held through a Google Calendar or Google Drive grant too, whose scopes cover these.
+      case "calendar": return await this.#holds(GROUP_CALENDAR_GRANT);
+      case "drive": return await this.#holds(GROUP_DRIVE_GRANT);
+    }
   }
 
   async listGroups(query: string): Promise<ConfiguratorOption[]> {

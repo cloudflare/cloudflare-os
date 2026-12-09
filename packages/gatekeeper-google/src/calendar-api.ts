@@ -63,13 +63,17 @@ export function calendarPickerRank(calendar: GoogleCalendarInfo): number {
   return CALENDAR_ACCESS_ROLE_RANK[calendar.accessRole ?? ""] ?? 6;
 }
 
-type GoogleCalendarTime = {
+/** A date or time as Google Calendar's API writes one. */
+export type GoogleCalendarTimeRaw = {
   date?: string;
   dateTime?: string;
   timeZone?: string;
 };
 
-type GoogleCalendarEvent = {
+type GoogleCalendarTime = GoogleCalendarTimeRaw;
+
+/** An event as Google Calendar's API returns it, as far as this gatekeeper reads one. */
+export type GoogleCalendarEventRaw = {
   id: string;
   summary?: string;
   description?: string;
@@ -87,9 +91,15 @@ type GoogleCalendarEvent = {
   recurringEventId?: string;
   eventType?: string;
   attendeesOmitted?: boolean;
-  organizer?: { self?: boolean };
+  /** Whether guests other than the organizer may see who else is invited. Google's default is true. */
+  guestsCanSeeOtherGuests?: boolean;
+  /** The event's Google Meet link, when it has one. */
+  hangoutLink?: string;
+  organizer?: { self?: boolean; email?: string; displayName?: string };
   etag?: string;
 };
+
+type GoogleCalendarEvent = GoogleCalendarEventRaw;
 
 /**
  * An event as one read reports it, with the fields that decide whether changing it reaches anyone
@@ -310,7 +320,16 @@ export class GoogleCalendarApi {
 
   /** Lists all events in the window, paginating fully. */
   async listEvents(calendarId: string, opts: CalendarListEventsOptions): Promise<CalendarEvent[]> {
-    let events: CalendarEvent[] = [];
+    return (await this.listRawEvents(calendarId, opts)).map(event => calendarEventFromGoogle(event, {
+      includeDescriptions: opts.includeDescriptions,
+    }));
+  }
+
+  /** Lists all events in the window as Google returns them, paginating fully, in start order. */
+  async listRawEvents(
+    calendarId: string, opts: Pick<CalendarListEventsOptions, "timeMin" | "timeMax">,
+  ): Promise<GoogleCalendarEventRaw[]> {
+    let events: GoogleCalendarEventRaw[] = [];
     let pageToken: string | undefined;
 
     do {
@@ -330,11 +349,7 @@ export class GoogleCalendarApi {
         throw new Error(
           "Too many events in the requested window. Narrow timeMin/timeMax and try again.");
       }
-      for (let event of items) {
-        events.push(calendarEventFromGoogle(event, {
-          includeDescriptions: opts.includeDescriptions,
-        }));
-      }
+      events.push(...items);
       pageToken = body.nextPageToken;
     } while (pageToken);
 
