@@ -248,9 +248,10 @@ function getGoogleDriveTypesCode(write: boolean): string {
   ].join("\n");
 }
 
+import type {GmailGatekeeperImplProps} from "./gmail";
 import {
-  GMAIL_SUBRESOURCE_NAMESPACE, parseGmailSubresource, type GmailGatekeeperImplProps, type GmailSubresource,
-} from "./gmail";
+  GMAIL_SUBRESOURCE_NAMESPACE, parseGmailSubresource, type GmailSubresource,
+} from "./gmail-subresources";
 import {
   CHAT_SUBRESOURCE_NAMESPACE, parseChatSubresource, type ChatSubresource, type GoogleChatGatekeeperImplProps,
 } from "./chat";
