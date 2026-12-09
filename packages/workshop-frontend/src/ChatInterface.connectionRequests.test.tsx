@@ -54,7 +54,8 @@ const setup = async () => {
   const server = makeOverseer();
   const accept = vi.fn<(requestId: string, result: {gatekeeperId: number}) => Promise<void>>(
       async () => {});
-  const chat: AiChatMetadata = {id: CHAT, title: "Chat", started: new Date(0), lastActive: new Date(0)};
+  const chat: AiChatMetadata =
+      {id: CHAT, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0)};
   Object.assign(server.overseer, {
     listChats: async () => [chat],
     listModels: async () => [],
@@ -69,7 +70,8 @@ const setup = async () => {
       selectedChatId={CHAT} onNavigateToChat={() => {}} onOpenFocus={() => {}}
       pendingConsoleLogCount={0} consoleLogPreview="" consoleLogSeverity="info"
       onConsumeConsoleLogs={() => ""} onDiscardConsoleLogs={() => {}}
-      onOpenGadget={() => {}} outputOfWorkpiece={() => undefined} />,
+      onOpenGadget={() => {}} onOpenWorkpieceCode={() => {}} workpieceOf={() => undefined}
+      outputOfWorkpiece={() => undefined} />,
   );
   return {accept};
 };
