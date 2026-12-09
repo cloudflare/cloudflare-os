@@ -4996,7 +4996,7 @@ function ChatInterface({
   // connect. Accepting the request makes it, bound into no gadget, and surfaces it to the agent as
   // a binding in the chat's env, under the name the agent chose when it made the request (the agent
   // wires it into a gadget itself if that gadget's code needs it). Nothing is made for a request
-  // someone else decided first.
+  // someone else decided first. A failure is the modal's to show: it stays open, with the reason.
   const handleConnect = async (connection: NewConnection) => {
     const accept = connectionAcceptRef.current;
     if (!accept) return;
@@ -5004,9 +5004,6 @@ function ChatInterface({
     try {
       await overseer.acceptConnectionRequest(accept.requestId, { connection });
       setConnectionAccept(null);
-    } catch (err) {
-      console.error("Failed to finalize connection:", err);
-      toasts.add({ title: "Failed to add connection", variant: "error" });
     } finally {
       setProcessingConnections((prev) => {
         const next = new Set(prev);

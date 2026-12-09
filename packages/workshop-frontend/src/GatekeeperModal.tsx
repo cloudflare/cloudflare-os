@@ -103,14 +103,19 @@ export type GatekeeperModalProps = {
        * Makes the connection chosen, which the modal then neither makes nor hands to `onCreated`:
        * an agent's connection request is accepted with what to make
        * (Overseer.acceptConnectionRequest()), so that nothing is made for a request someone else
-       * decides first. The modal awaits it as it does `onCreated`.
+       * decides first. The modal awaits it as it does `onCreated`; if it rejects, the modal stays
+       * open and reports the failure as it does one to make the connection. The admin connection
+       * is not offered.
        */
       onConnect: (connection: NewConnection) => Promise<void>
     }
 )
 
+/** What the user chose to connect: the admin connection is made only here, never for a request. */
+type ChosenConnection = NewConnection | { type: 'admin' }
+
 /** Makes `connection` with the Overseer method for its kind. */
-const newConnection = (overseer: RpcStub<Overseer>, connection: NewConnection): RpcPromise<GatekeeperClient<any>> => {
+const newConnection = (overseer: RpcStub<Overseer>, connection: ChosenConnection): RpcPromise<GatekeeperClient<any>> => {
   switch (connection.type) {
     // Typed nullable, but never null: the overseer throws instead.
     case 'gatekeeper': return overseer.newGatekeeper(connection.accountId, connection.resourceUrl) as RpcPromise<GatekeeperClient<any>>
@@ -363,7 +368,7 @@ export default function GatekeeperModal({
   useEffect(() => {
     if (open && isAdmin && ownsWorkspace) refreshServerConfig()
   }, [open, isAdmin, ownsWorkspace, refreshServerConfig])
-  const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled
+  const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled && !onConnect
   const allConnections = useMemo(() => [
     ...platformConnectionTypes(siteName, offersAdmin),
     ...vendors.flatMap(connectionsForVendor),
@@ -781,8 +786,9 @@ export default function GatekeeperModal({
   // pulled with it: creating a vendor connection restarts the workspace about 100 ms after it
   // commits whenever a "build" collaborator is live, and a separate getId() round trip from a
   // distant client arrives after that.
-  const handOff = async (connection: NewConnection) => {
+  const handOff = async (connection: ChosenConnection) => {
     if (onConnect) {
+      if (connection.type === 'admin') throw new Error('The admin connection cannot answer a request.')
       await onConnect(connection)
     } else {
       const created = newConnection(await getOverseer(), connection)
