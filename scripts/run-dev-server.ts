@@ -633,6 +633,10 @@ for (const gk of gatekeepers) {
     if (process.env[name] !== undefined) config.vars[name] = process.env[name];
   }
   config.vars.ISSUE_REPORTS ??= "on";
+  // The cap at its most, as in a preview, so that a grant (and one given with a report) can be
+  // tried locally once the dev admin chooses Content; `ADMIN_WORKSPACE_ACCESS_MAX=metadata` keeps
+  // the deployments' default.
+  config.vars.ADMIN_WORKSPACE_ACCESS_MAX ??= "content";
 
   // Account connect flows post their completion ticket to the Workshop *origin* named here (see
   // packages/workshop-backend/src/connect-handoff.ts), so the backend refuses to complete one without
