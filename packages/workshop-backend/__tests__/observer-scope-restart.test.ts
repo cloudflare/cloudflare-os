@@ -650,6 +650,51 @@ describe("rebinding a binding", () => {
     expect(impl.storage.gadgets.get(100).bindings.LLM.target).toBe(1);
   }));
 
+  it("atomically rebinds and renames a binding, preserving its annotation",
+      () => withImpl(async impl => {
+    seedBound(impl);
+    impl.rebindWorkpiece(100, "LLM", 1, 2, "CHAT_LLM");
+
+    let bindings = impl.storage.gadgets.get(100).bindings;
+    expect(bindings.LLM).toBeUndefined();
+    expect(bindings.CHAT_LLM).toEqual({
+      target: 2,
+      blueprintAnnotation: { title: "Writer", description: "Writes the summary" },
+    });
+  }));
+
+  it("renames in place without changing target when target === expectedTarget",
+      () => withImpl(async (impl, restarts) => {
+    seedBound(impl);
+    joinSession(impl, "build");
+    impl.rebindWorkpiece(100, "LLM", 1, 1, "CHAT_LLM");
+
+    let bindings = impl.storage.gadgets.get(100).bindings;
+    expect(bindings.LLM).toBeUndefined();
+    expect(bindings.CHAT_LLM).toEqual({
+      target: 1,
+      blueprintAnnotation: { title: "Writer", description: "Writes the summary" },
+    });
+    expect(restarts).toEqual([]);
+  }));
+
+  it("rejects atomic rebind+rename when newName collides with a pending chat binding, changing nothing",
+      () => withImpl(async (impl, restarts) => {
+    seedBound(impl);
+    let gadget = impl.storage.gadgets.get(100);
+    gadget.bindings.TAKEN = { target: 3, pending: 42 };
+    impl.storage.gadgets.put(gadget);
+
+    expect(() => impl.assertCanRebind(100, "LLM", 1, "TAKEN")).toThrow(/already a binding named "TAKEN"/);
+    expect(() => impl.rebindWorkpiece(100, "LLM", 1, 2, "TAKEN")).toThrow(/already a binding named "TAKEN"/);
+    expect(() => impl.rebindWorkpiece(100, "LLM", 1, 2, "GADGET")).toThrow(/reserved/);
+
+    let after = impl.storage.gadgets.get(100).bindings;
+    expect(after.LLM.target).toBe(1);
+    expect(after.TAKEN).toEqual({ target: 3, pending: 42 });
+    expect(restarts).toEqual([]);
+  }));
+
   it("leaves hooks on the old target untouched when rebinding, matching unbind()",
       () => withImpl(async impl => {
     seedBound(impl);

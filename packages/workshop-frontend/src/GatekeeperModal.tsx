@@ -81,6 +81,7 @@ export type GatekeeperModalEditMode = {
   | {
       kind: 'aiModel'
       modelId: string
+      modelName?: string
       modelKind: ModelKind
       onSave: (modelId: string, bindingName: string) => Promise<void>
     }
@@ -358,6 +359,8 @@ export default function GatekeeperModal({
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>()
 
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null)
+  const [accountEdited, setAccountEdited] = useState(false)
+  const pendingConnectAccountIdsRef = useRef<Set<number> | null>(null)
   const [configuratorFrameState, setConfiguratorFrameState] = useState<ConfiguratorFrameState | null>(null)
   const [configuratorLoading, setConfiguratorLoading] = useState(false)
   const [configuratorError, setConfiguratorError] = useState<string | null>(null)
@@ -522,6 +525,7 @@ export default function GatekeeperModal({
     let cancelled = false
 
     pendingInitialAccountIdRef.current = effectiveInitialAccountId ?? null
+    pendingConnectAccountIdsRef.current = null
     setSelectedConnectionId(null)
     setSearchText('')
     setExpandedGroups(new Set())
@@ -531,6 +535,7 @@ export default function GatekeeperModal({
     setVendors([])
     setVendorsLoaded(false)
     setSelectedAccountId(null)
+    setAccountEdited(false)
     updateConfiguratorFrameState(null)
     setConfiguratorLoading(false)
     setConfiguratorError(null)
@@ -555,8 +560,9 @@ export default function GatekeeperModal({
       setAvailableModels(models)
       setDecisionModels(decisions)
       if (editMode?.kind === 'aiModel') {
-        const pool = editMode.modelKind === 'decision' ? decisions : models
-        setSelectedModelId(pool.some(m => m.id === editMode.modelId) ? editMode.modelId : pool[0]?.id)
+        // Keep the binding's current model selected even if it isn't in this viewer's list (e.g.
+        // a collaborator's private BYOK model) so a name-only edit never silently swaps models.
+        setSelectedModelId(prev => prev ?? editMode.modelId)
       } else {
         setSelectedModelId((models[0] ?? decisions[0])?.id)
       }
@@ -615,6 +621,8 @@ export default function GatekeeperModal({
 
   useEffect(() => {
     setSelectedAccountId(null)
+    setAccountEdited(false)
+    pendingConnectAccountIdsRef.current = null
     updateConfiguratorFrameState(null)
     setConfiguratorLoading(false)
     setConfiguratorError(null)
@@ -731,6 +739,17 @@ export default function GatekeeperModal({
 
   useEffect(() => {
     if (!selectedConnection?.vendorId) return
+    if (pendingConnectAccountIdsRef.current) {
+      const added = matchingAccounts.find(account =>
+        account.credentialsValid && !pendingConnectAccountIdsRef.current!.has(account.id))
+      if (added) {
+        pendingConnectAccountIdsRef.current = null
+        pendingInitialAccountIdRef.current = null
+        setSelectedAccountId(added.id)
+        setAccountEdited(true)
+        return
+      }
+    }
     const initialAccount = selectedConnection.vendorId === effectiveInitialVendorId
       ? matchingAccounts.find(account =>
         account.id === pendingInitialAccountIdRef.current && account.credentialsValid)
@@ -738,14 +757,24 @@ export default function GatekeeperModal({
     if (initialAccount) {
       pendingInitialAccountIdRef.current = null
       setSelectedAccountId(initialAccount.id)
+      if (editMode?.kind === 'gatekeeper' && initialAccount.id !== editMode.accountId) {
+        setAccountEdited(true)
+      }
       return
     }
     const currentIsValid = selectedAccountId !== null
       && matchingAccounts.some(account => account.id === selectedAccountId && account.credentialsValid)
     if (currentIsValid) return
+    // In gatekeeper edit mode, don't fall back to an arbitrary account of the viewer's: if the
+    // binding is legacy, owned by another member, or its account expired, leave no account
+    // selected so name-only edits don't silently rebind under the viewer's account.
+    if (editMode?.kind === 'gatekeeper') {
+      setSelectedAccountId(null)
+      return
+    }
     const firstValidAccount = matchingAccounts.find(account => account.credentialsValid)
     setSelectedAccountId(firstValidAccount?.id ?? null)
-  }, [selectedConnection, matchingAccounts, selectedAccountId, effectiveInitialVendorId])
+  }, [selectedConnection, matchingAccounts, selectedAccountId, effectiveInitialVendorId, editMode])
 
   useEffect(() => {
     const resourceUrlPattern = configuratorResourceUrlPattern
@@ -796,11 +825,14 @@ export default function GatekeeperModal({
 
   const handleSelectAccount = (accountId: number) => {
     pendingInitialAccountIdRef.current = null
+    pendingConnectAccountIdsRef.current = null
     setSelectedAccountId(accountId)
+    setAccountEdited(true)
   }
 
   const handleSelectConnection = (connection: ConnectionType) => {
     pendingInitialAccountIdRef.current = null
+    pendingConnectAccountIdsRef.current = null
     setSelectedConnectionId(connection.id)
     if (!connection.vendorId) return
     const firstValidAccount = accounts.find(account => account.credentialsValid && accountSupportsConnection(account, connection))
@@ -810,10 +842,12 @@ export default function GatekeeperModal({
 
   const handleConnectAccount = async (vendorId: string, resourceTypeIds?: string[]) => {
     setConnectingVendor(vendorId)
+    pendingConnectAccountIdsRef.current = new Set(matchingAccounts.map(account => account.id))
     try {
       const outcome = await openConnectWindow(await authenticatedApi.connectAccount(vendorId, resourceTypeIds), authenticatedApi)
       toasts.add({ title: outcome === 'connected' ? 'Account connected.' : 'Complete the account connection in the pop-up window.', variant: 'success' })
     } catch (error) {
+      pendingConnectAccountIdsRef.current = null
       if (error instanceof AuthPopupCancelledError) return
       console.error('Failed to initiate connection:', error)
       reportIssue('gatekeeper.connect-start', error, { gatekeeperVendorId: vendorId })
@@ -849,10 +883,14 @@ export default function GatekeeperModal({
 
   const handleReconnectAccount = async (accountId: number) => {
     setReconnectingAccountId(accountId)
+    pendingInitialAccountIdRef.current = accountId
     try {
       const outcome = await openConnectWindow(await authenticatedApi.reconnectAccount(accountId), authenticatedApi)
       toasts.add({ title: outcome === 'connected' ? 'Account reconnected.' : 'Complete the account reconnect in the pop-up window.', variant: 'success' })
     } catch (error) {
+      if (pendingInitialAccountIdRef.current === accountId) {
+        pendingInitialAccountIdRef.current = null
+      }
       if (error instanceof AuthPopupCancelledError) return
       console.error('Failed to initiate reconnect:', error)
       reportIssue('gatekeeper.reconnect-start', error, {
@@ -983,8 +1021,36 @@ export default function GatekeeperModal({
     }
   }
 
+  const unavailableRenameOnly = Boolean(
+    editMode?.kind === 'gatekeeper' && vendorsLoaded && !selectedConnection && editMode.onRename,
+  )
+  const isRenameOnlyView = editMode?.kind === 'bindingName' || unavailableRenameOnly
+  const bindingNameTrimmed = bindingName.trim()
+  const bindingNameChanged = editMode !== undefined && bindingNameTrimmed !== editMode.bindingName
+  const canReplaceGatekeeper = Boolean(
+    selectedAccountId !== null &&
+    configuratorResourceUrlPattern &&
+    configuratorFrameState?.frame &&
+    configuratorFrameState.accountId === selectedAccountId &&
+    configuratorFrameState.resourceUrlPattern === configuratorResourceUrlPattern &&
+    configuratorSelectionReady === true &&
+    !awaitingGrant,
+  )
+  const canRenameGatekeeperOnly = Boolean(
+    editMode?.kind === 'gatekeeper' &&
+    editMode.onRename &&
+    bindingNameChanged &&
+    !accountEdited,
+  )
+
   const handleCreateResourceConnection = async () => {
     if (creating) return
+    if (editMode?.kind === 'gatekeeper' && !canReplaceGatekeeper) {
+      if (canRenameGatekeeperOnly) {
+        await handleSaveBindingName()
+      }
+      return
+    }
     if (!selectedConnection || selectedAccountId === null) return
     const resourceUrlPattern = configuratorResourceUrlPattern
     if (!resourceUrlPattern) return
@@ -1007,7 +1073,7 @@ export default function GatekeeperModal({
       }
       if (editMode?.kind === 'gatekeeper') {
         if (bindingNameError) throw new Error(bindingNameError)
-        await editMode.onSave(selectedAccountId, resourceUrl, bindingName.trim())
+        await editMode.onSave(selectedAccountId, resourceUrl, bindingNameTrimmed)
         onClose()
       } else {
         const overseer = await getOverseer()
@@ -1025,15 +1091,10 @@ export default function GatekeeperModal({
     }
   }
 
-  const unavailableRenameOnly = Boolean(
-    editMode?.kind === 'gatekeeper' && vendorsLoaded && !selectedConnection && editMode.onRename,
-  )
-  const isRenameOnlyView = editMode?.kind === 'bindingName' || unavailableRenameOnly
-
   const canCreate = (() => {
     if (editMode && bindingNameError) return false
     if (editMode?.kind === 'bindingName') return true
-    if (unavailableRenameOnly) return bindingName.trim() !== editMode!.bindingName
+    if (unavailableRenameOnly) return bindingNameChanged
     if (!selectedConnection) return false
     if (selectedConnection.id === 'ai-model') return Boolean(selectedModelId)
     if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
@@ -1041,16 +1102,7 @@ export default function GatekeeperModal({
     }
     if (selectedConnection.id === ADMIN_CONNECTION_ID) return true
     if (selectedConnection.resourceUrlPattern) {
-      const resourceUrlPattern = configuratorResourceUrlPattern
-      return Boolean(
-        selectedAccountId !== null &&
-        resourceUrlPattern &&
-        configuratorFrameState?.frame &&
-        configuratorFrameState.accountId === selectedAccountId &&
-        configuratorFrameState.resourceUrlPattern === resourceUrlPattern &&
-        configuratorSelectionReady === true &&
-        !awaitingGrant,
-      )
+      return canReplaceGatekeeper || canRenameGatekeeperOnly
     }
     return false
   })()
@@ -1218,6 +1270,9 @@ export default function GatekeeperModal({
                   <AiModelConnectionConfig
                     chatModels={editMode?.kind === 'aiModel' && editMode.modelKind === 'decision' ? [] : availableModels}
                     decisionModels={editMode?.kind === 'aiModel' && editMode.modelKind === 'language' ? [] : decisionModels}
+                    currentModelFallback={editMode?.kind === 'aiModel'
+                      ? { id: editMode.modelId, label: editMode.modelName ? `${editMode.modelName} (current)` : 'Current model' }
+                      : undefined}
                     selectedModelId={selectedModelId}
                     onSelectedModelIdChange={setSelectedModelId}
                     selectContainer={selectPortalContainer}

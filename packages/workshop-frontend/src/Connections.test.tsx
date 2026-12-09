@@ -277,10 +277,10 @@ it('opens a single edit dialog with binding name for every binding kind', async 
   if (serviceEdit?.kind !== 'gatekeeper') throw new Error('expected gatekeeper editMode')
   // Saving unchanged values still calls rebindToGatekeeper so the server checks expectedTarget.
   await act(async () => serviceEdit.onSave(4, 'https://github.com/a/b', 'REPO'))
-  expect(rebindToGatekeeper).toHaveBeenCalledWith('REPO', 10, 4, 'https://github.com/a/b')
+  expect(rebindToGatekeeper).toHaveBeenCalledWith('REPO', 10, 4, 'https://github.com/a/b', undefined)
   expect(renameBinding).not.toHaveBeenCalled()
   rebindToGatekeeper.mockClear()
-  // Simulate a reconnect replacing the gadget stub while the modal stays open, plus renaming.
+  // Simulate a reconnect replacing the gadget stub while the modal stays open, plus atomic rename.
   const reconnectedRebind = vi.fn<GadgetClient['rebindToGatekeeper']>(async () => {})
   const reconnectedRename = vi.fn<GadgetClient['renameBinding']>(async () => {})
   await renderConnections(overseer as never, {
@@ -288,20 +288,29 @@ it('opens a single edit dialog with binding name for every binding kind', async 
   })
   await act(async () => serviceEdit.onSave(4, 'https://github.com/a/c', 'MAIN_REPO'))
   expect(rebindToGatekeeper).not.toHaveBeenCalled()
-  expect(reconnectedRebind).toHaveBeenCalledWith('REPO', 10, 4, 'https://github.com/a/c')
-  expect(reconnectedRename).toHaveBeenCalledWith('REPO', 'MAIN_REPO')
+  expect(reconnectedRebind).toHaveBeenCalledWith('REPO', 10, 4, 'https://github.com/a/c', 'MAIN_REPO')
+  expect(reconnectedRename).not.toHaveBeenCalled()
 
-  // 2. AI model edit creates replacement model gatekeeper, calls rebind, and renames if changed.
+  // 2. AI model edit creates replacement model gatekeeper and commits target + rename atomically.
   await act(async () => { editButtons[1].click() })
-  expect(modal.props?.editMode).toMatchObject({ kind: 'aiModel', bindingName: 'LLM', modelId: 'm1', modelKind: 'language' })
+  expect(modal.props?.editMode).toMatchObject({
+    kind: 'aiModel', bindingName: 'LLM', modelId: 'm1', modelName: 'claude-sonnet-4-6', modelKind: 'language',
+  })
   const modelEdit = modal.props?.editMode
   if (modelEdit?.kind !== 'aiModel') throw new Error('expected aiModel editMode')
+  // Name-only model edit renames without minting a replacement model gatekeeper.
+  await act(async () => modelEdit.onSave('m1', 'MODEL_ONLY_RENAME'))
+  expect(newAiModelGatekeeper).not.toHaveBeenCalled()
+  expect(rebind).not.toHaveBeenCalled()
+  expect(reconnectedRename).toHaveBeenCalledWith('LLM', 'MODEL_ONLY_RENAME')
+  reconnectedRename.mockClear()
+  // Model + name change uses one atomic rebind call.
   await act(async () => modelEdit.onSave('m2', 'CHAT_LLM'))
   expect(newAiModelGatekeeper).toHaveBeenCalledWith('m2')
-  expect(rebind).toHaveBeenCalledWith('LLM', 11, 99)
-  expect(reconnectedRename).toHaveBeenCalledWith('LLM', 'CHAT_LLM')
+  expect(rebind).toHaveBeenCalledWith('LLM', 11, 99, 'CHAT_LLM')
+  expect(reconnectedRename).not.toHaveBeenCalled()
 
-  // 3. Agent spawner edit pre-populates existing env + candidates and calls updateAgentSpawner.
+  // 3. Agent spawner edit pre-populates existing env + candidates, skips updateAgentSpawner on name-only saves, and calls updateAgentSpawner on config changes.
   await act(async () => { editButtons[2].click() })
   expect(modal.props?.editMode).toMatchObject({
     kind: 'agentSpawner',
@@ -313,9 +322,16 @@ it('opens a single edit dialog with binding name for every binding kind', async 
   const agentEdit = modal.props?.editMode
   if (agentEdit?.kind !== 'agentSpawner') throw new Error('expected agentSpawner editMode')
   await act(async () => agentEdit.onSave({
+    displayName: 'Helper', modelId: 'm1', env: { REPO: 10 },
+  }, 'HELPER_RENAMED'))
+  expect(updateAgentSpawner).not.toHaveBeenCalled()
+  expect(reconnectedRename).toHaveBeenCalledWith('HELPER', 'HELPER_RENAMED')
+  reconnectedRename.mockClear()
+  await act(async () => agentEdit.onSave({
     displayName: 'Helper v2', modelId: 'm1', env: { REPO: 10 },
-  }, 'HELPER'))
+  }, 'HELPER_RENAMED'))
   expect(updateAgentSpawner).toHaveBeenCalledWith(12, { displayName: 'Helper v2', modelId: 'm1', env: { REPO: 10 } })
+  expect(reconnectedRename).not.toHaveBeenCalled()
 
   // 4. Ambient and draft bindings open bindingName-only edit mode and rename via gadget.renameBinding.
   await act(async () => { editButtons[3].click() })
@@ -374,6 +390,55 @@ it('cancels an in-flight edit lookup when Connect resource opens the Add dialog'
   })
   expect(modal.props?.open).toBe(true)
   expect(modal.props?.editMode).toBeUndefined()
+})
+
+it('preserves retryable expectedTarget when an atomic rebind+rename rejects on a name conflict', async () => {
+  const rebindToGatekeeper = vi.fn<GadgetClient['rebindToGatekeeper']>()
+    .mockRejectedValueOnce(new Error('There is already a binding named "DRAFT_NAME".'))
+    .mockResolvedValueOnce(undefined)
+  const renameBinding = vi.fn<GadgetClient['renameBinding']>(async () => {})
+  const overseer = {
+    listHooks: async () => [],
+    enableHook: vi.fn<(id: number) => Promise<void>>(),
+    disableHook: vi.fn<(id: number) => Promise<void>>(),
+    getGatekeeperById: () => ({
+      getCreationSpec: async () => ({
+        type: 'gatekeeper', vendorId: 'github', resourceUrl: 'https://github.com/a/b',
+        resourceTypeId: 'repo', typeUrlPattern: 'https://github.com/:owner/:repo',
+      }),
+      getCreatedAccountId: async () => 4,
+      [Symbol.dispose]() {},
+    }),
+    subscribeToActions: async () => ({ [Symbol.dispose]: () => {} }),
+    listActions: async () => ({ entries: [] }),
+    [Symbol.dispose]: () => {},
+  }
+  const gadget = {
+    getId: async () => 3,
+    getTitle: async () => 'Triage',
+    listBindings: async () => [
+      { name: 'REPO', target: 10, resourceTitle: 'a/b', vendorId: 'github', kind: 'gatekeeper' },
+    ],
+    rebindToGatekeeper,
+    renameBinding,
+  }
+
+  await renderConnections(overseer as never, { gadget })
+  const editButton = document.querySelector<HTMLButtonElement>('button[aria-label="Edit connection"]')!
+  await act(async () => { editButton.click() })
+  const serviceEdit = modal.props?.editMode
+  if (serviceEdit?.kind !== 'gatekeeper') throw new Error('expected gatekeeper editMode')
+
+  await act(async () => {
+    await expect(serviceEdit.onSave(4, 'https://github.com/a/c', 'DRAFT_NAME'))
+      .rejects.toThrow(/already a binding named "DRAFT_NAME"/)
+  })
+  // Retrying with a non-conflicting name still passes the original expectedTarget cleanly.
+  await act(async () => serviceEdit.onSave(4, 'https://github.com/a/c', 'MAIN_REPO'))
+
+  expect(rebindToGatekeeper).toHaveBeenNthCalledWith(1, 'REPO', 10, 4, 'https://github.com/a/c', 'DRAFT_NAME')
+  expect(rebindToGatekeeper).toHaveBeenNthCalledWith(2, 'REPO', 10, 4, 'https://github.com/a/c', 'MAIN_REPO')
+  expect(renameBinding).not.toHaveBeenCalled()
 })
 
 describe('a connection whose resource is unsaved', () => {

@@ -10,7 +10,7 @@ import {
 import { RpcStub } from 'capnweb'
 import { Overseer, GadgetClient, GadgetBindingInfo, BoundHookInfo, AuthenticatedApi, WorkpieceId, GATEKEEPER_ERROR_CODES, getGatekeeperErrorCode, modelKind } from '@gadgets/workshop-shared/api'
 import GatekeeperModal, { type GatekeeperModalEditMode } from './GatekeeperModal'
-import type { SpawnerEnvRow } from './gatekeeper-modal/AgentSpawnerConfigForm'
+import { spawnerEnvFromRows, type SpawnerEnvRow } from './gatekeeper-modal/AgentSpawnerConfigForm'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
 import { HookToggle, hookToggleFailureToast } from './components/HookToggle'
 import { useVendorBranding } from './useVendorBranding'
@@ -47,6 +47,12 @@ type ConnectionModalState =
   | { kind: 'closed' }
   | { kind: 'add' }
   | { kind: 'edit'; mode: GatekeeperModalEditMode }
+
+function sameSpawnerEnv(a: Record<string, WorkpieceId>, b: Record<string, WorkpieceId>): boolean {
+  const aKeys = Object.keys(a)
+  const bKeys = Object.keys(b)
+  return aKeys.length === bKeys.length && aKeys.every(key => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key])
+}
 
 /**
  * Auto-approval rules live in Activity because they apply across the workspace, while this view is
@@ -274,12 +280,14 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           enabled: true,
           ...(entry.chatId !== undefined ? { pending: true } : {}),
         }))
+        const initialEnv = spawnerEnvFromRows(envRows)
         const present = new Set(envRows.map(r => r.target))
         for (const candidate of spawnerEnvCandidates) {
           if (candidate.target === binding.target || present.has(candidate.target)) continue
           envRows.push({ ...candidate, enabled: false })
           present.add(candidate.target)
         }
+        let currentBindingName = binding.name
         openEditModal({
           kind: 'agentSpawner',
           bindingName: binding.name,
@@ -290,13 +298,30 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           envRows,
           onSave: async (config, nextBindingName) => {
             const current = latestSessionRef.current
-            await current.overseer.updateAgentSpawner(binding.target, config)
+            const configChanged =
+              config.displayName !== spawner.config.displayName ||
+              config.modelId !== spawner.config.modelId ||
+              !sameSpawnerEnv(config.env, initialEnv)
+            const nameChanged = nextBindingName !== currentBindingName
+            if (!configChanged && !nameChanged) return
+            // Rename before updating the spawner so a destination-name collision fails before
+            // mutating the spawner, and a workspace restart from widened scopes can't drop it.
+            let renamedThisSave = false
+            if (nameChanged) {
+              await current.gadget.renameBinding(currentBindingName, nextBindingName)
+              currentBindingName = nextBindingName
+              renamedThisSave = true
+            }
             try {
-              await renameBinding(nextBindingName)
+              if (configChanged) {
+                await current.overseer.updateAgentSpawner(binding.target, config)
+              }
               toasts.add({ title: 'Connection updated', variant: 'success' })
             } finally {
-              await loadGatekeepersRef.current()
-              current.onConnectionsChange?.()
+              if (renamedThisSave || configChanged) {
+                await loadGatekeepersRef.current()
+                current.onConnectionsChange?.()
+              }
             }
           },
         })
@@ -317,28 +342,27 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
             bindingName: binding.name,
             existingBindingNames,
             modelId: spec.modelId,
+            modelName: spec.modelName,
             modelKind: currentKind,
             onSave: async (modelId, nextBindingName) => {
               const current = latestSessionRef.current
-              let changed = false
+              const renamed = nextBindingName !== binding.name ? nextBindingName : undefined
               if (modelId !== spec.modelId) {
                 const created = current.overseer.newAiModelGatekeeper(modelId)
                 try {
                   const newId = await created.getId()
-                  await current.gadget.rebind(binding.name, binding.target, newId)
-                  changed = true
+                  await current.gadget.rebind(binding.name, binding.target, newId, renamed)
                 } finally {
                   created[Symbol.dispose]()
                 }
-              }
-              try {
-                if (await renameBinding(nextBindingName)) changed = true
-                if (changed) toasts.add({ title: 'Connection updated', variant: 'success' })
-              } finally {
-                if (changed) {
-                  await loadGatekeepersRef.current()
-                  current.onConnectionsChange?.()
-                }
+                toasts.add({ title: 'Connection updated', variant: 'success' })
+                await loadGatekeepersRef.current()
+                current.onConnectionsChange?.()
+              } else if (renamed) {
+                await current.gadget.renameBinding(binding.name, renamed)
+                toasts.add({ title: 'Connection updated', variant: 'success' })
+                await loadGatekeepersRef.current()
+                current.onConnectionsChange?.()
               }
             },
           })
@@ -365,14 +389,17 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
             : {}),
           onSave: async (nextAccountId, nextResourceUrl, nextBindingName) => {
             const current = latestSessionRef.current
-            await current.gadget.rebindToGatekeeper(binding.name, binding.target, nextAccountId, nextResourceUrl)
-            try {
-              await renameBinding(nextBindingName)
-              toasts.add({ title: 'Connection updated', variant: 'success' })
-            } finally {
-              await loadGatekeepersRef.current()
-              current.onConnectionsChange?.()
-            }
+            const renamed = nextBindingName !== binding.name ? nextBindingName : undefined
+            await current.gadget.rebindToGatekeeper(
+              binding.name,
+              binding.target,
+              nextAccountId,
+              nextResourceUrl,
+              renamed,
+            )
+            toasts.add({ title: 'Connection updated', variant: 'success' })
+            await loadGatekeepersRef.current()
+            current.onConnectionsChange?.()
           },
           onRename: saveRenameOnly,
         })

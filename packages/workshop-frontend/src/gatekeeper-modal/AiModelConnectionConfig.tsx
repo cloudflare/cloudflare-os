@@ -6,6 +6,8 @@ import { ConnectionConfigField } from './ConnectionConfigField'
 export interface AiModelConnectionConfigProps {
   chatModels: AiChatAuthorInfo[]
   decisionModels: AiChatAuthorInfo[]
+  /** Fallback option when the binding's current model isn't in the viewer's available model list. */
+  currentModelFallback?: { id: string; label: string }
   selectedModelId: string | undefined
   onSelectedModelIdChange: (id: string | undefined) => void
   selectContainer?: PortalContainer
@@ -14,10 +16,15 @@ export interface AiModelConnectionConfigProps {
 export function AiModelConnectionConfig({
   chatModels,
   decisionModels,
+  currentModelFallback,
   selectedModelId,
   onSelectedModelIdChange,
   selectContainer,
 }: AiModelConnectionConfigProps) {
+  const knownModels = [...chatModels, ...decisionModels]
+  const showFallback = Boolean(
+    currentModelFallback && !knownModels.some(model => model.id === currentModelFallback.id),
+  )
   const groups = [
     { label: 'Language models', models: chatModels },
     { label: 'Decision models', models: decisionModels },
@@ -36,8 +43,18 @@ export function AiModelConnectionConfig({
           placeholder="Select an AI model"
           value={selectedModelId}
           onValueChange={(v) => onSelectedModelIdChange(v as string | undefined)}
-          renderValue={(id) => [...chatModels, ...decisionModels].find((m) => m.id === id)?.name ?? id}
+          renderValue={(id) =>
+            knownModels.find((m) => m.id === id)?.name
+              ?? (currentModelFallback?.id === id ? currentModelFallback.label : id)}
         >
+          {showFallback && currentModelFallback && (
+            <>
+              <Select.Option value={currentModelFallback.id}>
+                {currentModelFallback.label}
+              </Select.Option>
+              {groups.length > 0 && <Select.Separator />}
+            </>
+          )}
           {groups.map((group, index) => (
             <Fragment key={group.label}>
               {index > 0 && <Select.Separator />}

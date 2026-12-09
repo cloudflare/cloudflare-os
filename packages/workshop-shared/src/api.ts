@@ -9258,27 +9258,32 @@ export interface GadgetClient extends WorkpieceClient {
   renameBinding(oldName: string, newName: string): Promise<void>;
 
   /**
-   * Point the binding `name` at another gatekeeper, `target`, in one step, keeping its name and
-   * blueprint annotation, as when a model binding is changed to another model. Throws, changing
+   * Point the binding `name` at another gatekeeper, `target`, in one step, keeping its blueprint
+   * annotation, as when a model binding is changed to another model. If `newName` is provided and
+   * differs from `name`, also renames the binding atomically in the same write. Throws, changing
    * nothing, unless the binding is accepted (not proposed by a chat) and still points at
    * `expectedTarget`, as read from listBindings(), so that a change made meanwhile is not
-   * overwritten; or if `target` could not be bound (see bind()). The old gatekeeper and any hooks
-   * bound through it survive, as with unbind().
+   * overwritten; if `newName` is invalid, reserved, or already bound in this gadget (including by
+   * a pending chat binding); or if `target` could not be bound (see bind()). The old gatekeeper
+   * and any hooks bound through it survive, as with unbind().
    */
-  rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId): Promise<void>;
+  rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId,
+      newName?: string): Promise<void>;
 
   /**
    * Create a new external-resource gatekeeper for `resourceUrl` through the calling user's
    * connected account `accountId` and point the accepted binding `name` at it in one step,
-   * keeping its name and blueprint annotation. Doing both on the server avoids the restart race
-   * where creating a vendor connection in a shared workspace severs the session before a follow-up
-   * `rebind()` arrives. Does nothing if `expectedTarget` was already created by the calling user
-   * with the same `accountId` and `resourceUrl`. Throws without creating a gatekeeper if the
-   * binding is missing, pending, or no longer points at `expectedTarget`. Existing hooks on
-   * `expectedTarget` are left untouched, as with unbind().
+   * keeping its blueprint annotation (and optionally renaming it to `newName` in the same write).
+   * Doing both on the server avoids the restart race where creating a vendor connection in a
+   * shared workspace severs the session before a follow-up `rebind()` or `renameBinding()`
+   * arrives. If `expectedTarget` was already created by the calling user with the same
+   * `accountId` and `resourceUrl`, skips minting a new gatekeeper and still applies `newName` if
+   * given. Throws without creating a gatekeeper if the binding is missing, pending, no longer
+   * points at `expectedTarget`, or if `newName` is invalid, reserved, or already bound. Existing
+   * hooks on `expectedTarget` are left untouched, as with unbind().
    */
   rebindToGatekeeper(name: string, expectedTarget: WorkpieceId, accountId: number,
-      resourceUrl: string): Promise<void>;
+      resourceUrl: string, newName?: string): Promise<void>;
 
   /**
    * Get the blueprint annotation for the named binding, if one has been set. Annotations live on

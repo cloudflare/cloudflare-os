@@ -3319,12 +3319,7 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Rename a binding edge atomically, preserving edge metadata and restarting the gadget once.
-  renameBinding(gadgetId: WorkpieceId, oldName: string, newName: string): void {
-    let gadget = this.getGadgetRecord(gadgetId);
-    let edge = gadget.bindings[oldName];
-    if (!edge) {
-      throw new Error(`No such binding: ${oldName}`);
-    }
+  #assertValidNewBindingName(gadget: GadgetRecord, oldName: string, newName: string): void {
     if (oldName === newName) return;
     validateBindingName(newName);
     if (newName === "GADGET" || newName === GIT_BINDING_NAME) {
@@ -3333,6 +3328,16 @@ class OverseerImpl implements AgentHooks {
     if (gadget.bindings[newName]) {
       throw new Error(`There is already a binding named "${newName}".`);
     }
+  }
+
+  renameBinding(gadgetId: WorkpieceId, oldName: string, newName: string): void {
+    let gadget = this.getGadgetRecord(gadgetId);
+    let edge = gadget.bindings[oldName];
+    if (!edge) {
+      throw new Error(`No such binding: ${oldName}`);
+    }
+    if (oldName === newName) return;
+    this.#assertValidNewBindingName(gadget, oldName, newName);
 
     delete gadget.bindings[oldName];
     gadget.bindings[newName] = edge;
@@ -3340,8 +3345,10 @@ class OverseerImpl implements AgentHooks {
     this.bumpVersion([gadgetId]);
   }
 
-  // Throws unless `name` is an accepted binding on `gadgetId` still pointing at `expectedTarget`.
-  assertCanRebind(gadgetId: WorkpieceId, name: string, expectedTarget: WorkpieceId): void {
+  // Throws unless `name` is an accepted binding on `gadgetId` still pointing at `expectedTarget`
+  // (and `newName`, when provided, is a valid unused destination name on this gadget).
+  assertCanRebind(gadgetId: WorkpieceId, name: string, expectedTarget: WorkpieceId,
+                  newName?: string): void {
     let gadget = this.getGadgetRecord(gadgetId);
     let edge = gadget.bindings[name];
     if (!edge || edge.pending) {
@@ -3350,33 +3357,47 @@ class OverseerImpl implements AgentHooks {
     if (edge.target !== expectedTarget) {
       throw new Error(`The binding ${name} has changed since it was read.`);
     }
+    if (newName !== undefined) {
+      this.#assertValidNewBindingName(gadget, name, newName);
+    }
   }
 
-  // Point the accepted binding edge `name` at `target` in one step, if it still points at
-  // `expectedTarget`, keeping the rest of the edge (its blueprint annotation). Existing hooks on
-  // `expectedTarget` are left untouched, as with unbindWorkpiece(). Restarts sessions only where
-  // the new target widens a gadget's reach, as bindWorkpiece does.
+  // Point the accepted binding edge `name` at `target` in one step (optionally renaming it to
+  // `newName` in the same write), if it still points at `expectedTarget`, keeping the rest of the
+  // edge (its blueprint annotation). Existing hooks on `expectedTarget` are left untouched, as
+  // with unbindWorkpiece(). Restarts sessions only where the new target widens a gadget's reach,
+  // as bindWorkpiece does.
   rebindWorkpiece(gadgetId: WorkpieceId, name: string, expectedTarget: WorkpieceId,
-                  target: WorkpieceId): void {
-    this.assertCanRebind(gadgetId, name, expectedTarget);
+                  target: WorkpieceId, newName?: string): void {
+    this.assertCanRebind(gadgetId, name, expectedTarget, newName);
     let gadget = this.getGadgetRecord(gadgetId);
     let edge = gadget.bindings[name];
     this.#requireBindableTarget(target);
-    if (target === expectedTarget) return;
-    let currentSpec = this.storage.gatekeepers.get(expectedTarget)?.creationSpec;
-    let nextSpec = this.storage.gatekeepers.get(target)?.creationSpec;
-    if (currentSpec?.type === "aiModel" && nextSpec?.type === "aiModel" &&
-        modelKind(currentSpec.provider, currentSpec.modelName) !==
-        modelKind(nextSpec.provider, nextSpec.modelName)) {
-      throw new Error("Cannot replace a model binding with a model of a different kind.");
+    let destName = newName ?? name;
+    let renaming = destName !== name;
+    let changingTarget = target !== expectedTarget;
+    if (!changingTarget && !renaming) return;
+    if (changingTarget) {
+      let currentSpec = this.storage.gatekeepers.get(expectedTarget)?.creationSpec;
+      let nextSpec = this.storage.gatekeepers.get(target)?.creationSpec;
+      if (currentSpec?.type === "aiModel" && nextSpec?.type === "aiModel" &&
+          modelKind(currentSpec.provider, currentSpec.modelName) !==
+          modelKind(nextSpec.provider, nextSpec.modelName)) {
+        throw new Error("Cannot replace a model binding with a model of a different kind.");
+      }
     }
 
-    let reachesBefore = this.#gadgetReaches();
-    gadget.bindings[name] = {...edge, target};
+    let reachesBefore = changingTarget ? this.#gadgetReaches() : null;
+    if (renaming) {
+      delete gadget.bindings[name];
+    }
+    gadget.bindings[destName] = {...edge, target};
     this.storage.gadgets.put(gadget);
     this.bumpVersion([gadgetId]);
-    this.#restartIfGadgetScopesWidened(
-        reachesBefore, "Gadget restarted because a connection was bound to a gadget.");
+    if (reachesBefore) {
+      this.#restartIfGadgetScopesWidened(
+          reachesBefore, "Gadget restarted because a connection was bound to a gadget.");
+    }
   }
 
   // Update an existing agent spawner in place, preserving its workpiece ID so past runs stay
@@ -18359,28 +18380,33 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     this.impl.renameBinding(this.id, oldName, newName);
   }
 
-  async rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId): Promise<void> {
-    this.impl.rebindWorkpiece(this.id, name, expectedTarget, target);
+  async rebind(name: string, expectedTarget: WorkpieceId, target: WorkpieceId,
+      newName?: string): Promise<void> {
+    this.impl.rebindWorkpiece(this.id, name, expectedTarget, target, newName);
   }
 
   async rebindToGatekeeper(name: string, expectedTarget: WorkpieceId, accountId: number,
-      resourceUrl: string): Promise<void> {
-    this.impl.assertCanRebind(this.id, name, expectedTarget);
-    // No-op if the existing gatekeeper already belongs to this user's same account and configured
-    // URL. Compare `creationSpec.resourceUrl` (not `record.resourceUrl`, which comes from
-    // `describe()` and may strip access modifiers such as Google Drive's `?access=write`).
+      resourceUrl: string, newName?: string): Promise<void> {
+    this.impl.assertCanRebind(this.id, name, expectedTarget, newName);
+    // No-op target swap if the existing gatekeeper already belongs to this user's same account
+    // and configured URL (still applying `newName` if requested). Compare
+    // `creationSpec.resourceUrl` (not `record.resourceUrl`, which comes from `describe()` and may
+    // strip access modifiers such as Google Drive's `?access=write`).
     let current = this.impl.storage.gatekeepers.get(expectedTarget);
     if (current?.creationSpec?.type === "gatekeeper" &&
         current.creatorUserId === this.clientUserId &&
         current.createdAccountId === accountId &&
         current.creationSpec.resourceUrl === resourceUrl) {
+      if (newName !== undefined && newName !== name) {
+        this.impl.rebindWorkpiece(this.id, name, expectedTarget, expectedTarget, newName);
+      }
       return;
     }
     let {class: cls, vendorId, typeUrlPattern, resourceTypeId} =
         await this.#clientUser.getGatekeeperClassFor(accountId, resourceUrl);
-    this.impl.assertCanRebind(this.id, name, expectedTarget);
+    this.impl.assertCanRebind(this.id, name, expectedTarget, newName);
     let profile = await retryOnDoReset(() => this.#clientUser.whoami(), this.impl.logger);
-    this.impl.assertCanRebind(this.id, name, expectedTarget);
+    this.impl.assertCanRebind(this.id, name, expectedTarget, newName);
 
     let creationSpec: GatekeeperCreationSpec = {
       type: "gatekeeper",
@@ -18394,7 +18420,7 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
       creatorUserId: this.clientUserId,
       createdAccountId: accountId,
       afterPublish: id => {
-        this.impl.rebindWorkpiece(this.id, name, expectedTarget, id);
+        this.impl.rebindWorkpiece(this.id, name, expectedTarget, id, newName);
       },
     });
     this.impl.recordGadgetAnalytics({
@@ -18619,10 +18645,10 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
   async bindWithSuggestedName(_target: WorkpieceId): Promise<string> { this.#deny(); }
   async unbind(_name: string): Promise<void> { this.#deny(); }
   async renameBinding(_oldName: string, _newName: string): Promise<void> { this.#deny(); }
-  async rebind(_name: string, _expectedTarget: WorkpieceId, _target: WorkpieceId)
-      : Promise<void> { this.#deny(); }
+  async rebind(_name: string, _expectedTarget: WorkpieceId, _target: WorkpieceId,
+      _newName?: string): Promise<void> { this.#deny(); }
   async rebindToGatekeeper(_name: string, _expectedTarget: WorkpieceId, _accountId: number,
-      _resourceUrl: string): Promise<void> { this.#deny(); }
+      _resourceUrl: string, _newName?: string): Promise<void> { this.#deny(); }
   async getBlueprintAnnotation(_name: string): Promise<BlueprintBindingAnnotation | null> {
     this.#deny();
   }
