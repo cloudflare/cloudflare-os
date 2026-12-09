@@ -86,6 +86,9 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
     (ws: RpcStub<Overseer>) => unknown> = {
   setTitle: ws => ws.setTitle("Title"),
   deleteSelf: ws => ws.deleteSelf(),
+  getAdminGrant: ws => ws.getAdminGrant(),
+  grantAdminAccess: ws => ws.grantAdminAccess(),
+  revokeAdminAccess: ws => ws.revokeAdminAccess(),
   createGadget: ws => ws.createGadget("App"),
   listTree: ws => ws.listTree(COMMIT),
   listChangedPaths: ws => ws.listChangedPaths(COMMIT, COMMIT),

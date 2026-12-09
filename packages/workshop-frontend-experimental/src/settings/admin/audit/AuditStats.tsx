@@ -23,13 +23,20 @@ export type AuditStatsProps = {
   stats: AdminAuditStats
   /** One of the most active admins was chosen, to see only what they did. */
   onFilterByAdmin: (admin: string) => void
+  /** The count of content reads was chosen, to see only those. */
+  onShowContentReads: () => void
 }
+
+// A narrowing in what is said, underlined faintly, as a link is.
+const NARROW_TO = 'cursor-pointer text-left wrap-anywhere text-kumo-default underline decoration-kumo-line underline-offset-2 hover:decoration-current'
 
 /**
  * What the audit log holds for the last days, on two surfaces: how many actions there were, and on
- * each UTC day, then the admins who did the most, each of whom narrows the log to them when chosen.
+ * each UTC day, with how many read a workspace's content, which narrows the log to those reads when
+ * chosen, then the admins who did the most, each of whom narrows the log to them when chosen. A
+ * backend whose statistics do not count content reads has the count left out.
  */
-export const AuditStats = ({ stats, onFilterByAdmin }: AuditStatsProps) => (
+export const AuditStats = ({ stats, onFilterByAdmin, onShowContentReads }: AuditStatsProps) => (
   // Side by side where the part is wide enough for both.
   <div className="@container">
     <div className="grid items-start gap-3 @2xl:grid-cols-2">
@@ -37,6 +44,13 @@ export const AuditStats = ({ stats, onFilterByAdmin }: AuditStatsProps) => (
         <p className="border-b border-kumo-line py-4 text-kumo-subtle">
           <span className="text-2xl font-medium text-kumo-default tabular-nums">{NUMBER.format(stats.totalEvents)}</span>
           {' '}{stats.totalEvents === 1 ? 'action' : 'actions'} in the last {stats.days} days, by UTC day
+          {typeof stats.contentReads === 'number' && (
+            <span className="mt-1 block text-sm">
+              <button type="button" aria-label={`${NUMBER.format(stats.contentReads)} ${stats.contentReads === 1 ? 'content read' : 'content reads'}: show only content reads`} onClick={onShowContentReads} className={NARROW_TO}>
+                {NUMBER.format(stats.contentReads)} {stats.contentReads === 1 ? 'content read' : 'content reads'}
+              </button>
+            </span>
+          )}
         </p>
         <ul aria-label="Actions by day" className="flex flex-col">
           {stats.byDay.map(({ day, count }) => (
@@ -56,7 +70,7 @@ export const AuditStats = ({ stats, onFilterByAdmin }: AuditStatsProps) => (
                       type="button"
                       aria-label={`Show only ${admin}’s activity`}
                       onClick={() => onFilterByAdmin(admin)}
-                      className="cursor-pointer text-left wrap-anywhere text-kumo-default underline decoration-kumo-line underline-offset-2 hover:decoration-current"
+                      className={NARROW_TO}
                     >
                       {admin}
                     </button>
