@@ -30,6 +30,7 @@ const HOLIDAYS_FREE_BUSY = "calendar/freeBusy/en.usa%23holiday%40group.v.calenda
 const BIRTHDAYS = "addressbook#contacts@group.v.calendar.google.com";
 const BOUND_CALENDAR = "calendar/calendar/team%40group.calendar.google.com";
 const BOUND_EVENTS = "calendar/events/team%40group.calendar.google.com";
+const BOUND_OWNER = "calendar/owner/team%40group.calendar.google.com";
 const ALICE_CALENDAR = "calendar/calendar/alice%40example.com";
 const STANDUP = `${BOUND_CALENDAR}/event/standup`;
 const STANDUP_EVENT = `${BOUND_EVENTS}/event/standup`;
@@ -54,6 +55,8 @@ type CalendarBackend = {
   roleStatus: Record<string, number>;
   /** HTTP status a token's event lookups fail with, Google's prose quoting the event. */
   eventStatus: Record<string, number>;
+  /** Tokens whose own primary calendar every calendar is. */
+  primary?: string[];
   /** The events Google lists on the bound calendar, as a role with private access sees them. */
   events: Array<{
     id: string; summary: string; start: {dateTime: string}; end: {dateTime: string};
@@ -128,7 +131,7 @@ function calendarHarness(
       if (status) return json({error: {code: status}}, status);
       const role = backend.roles[token];
       return role
-        ? json({id: calendarId, summary: "Team", accessRole: role})
+        ? json({id: calendarId, summary: "Team", accessRole: role, ...(backend.primary?.includes(token) ? {primary: true} : {})})
         : json({error: {code: 404}}, 404);
     }
     const listing = url.pathname.match(/^\/calendar\/v3\/calendars\/([^/]+)\/events$/);
@@ -276,8 +279,6 @@ describe("Google Calendar subresources", () => {
     ["an event whose guest list its organizer hid", {guestsCanSeeOtherGuests: false}],
     // Google hides some private events from readers entirely, one marked free among them.
     ["an untitled private event", {visibility: "private", summary: ""}],
-    // Google shows readers only its name and time, and editors more.
-    ["an event Gmail added", {eventType: "fromGmail"}],
   ])("reports the calendar for %s shown in full", async (_, hidden) => {
     const calendar = calendarHarness();
     Object.assign(calendar.backend.events[0], hidden);
@@ -287,6 +288,22 @@ describe("Google Calendar subresources", () => {
 
     expect((await calendar.observations()).map(observation => observation.subresources))
       .toEqual([[BOUND_CALENDAR]]);
+  });
+
+  it("reports what Gmail added as its owner's alone, which no one else who can edit the calendar passes", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.events[0].eventType = "fromGmail";
+    calendar.backend.roles.assistant = "owner";
+    calendar.backend.roles.self = "owner";
+    calendar.backend.primary = ["self"];
+    using session = await calendar.session();
+
+    await session.listEvents({timeMin, timeMax});
+
+    expect((await calendar.observations()).map(observation => observation.subresources)).toEqual([[BOUND_OWNER]]);
+    // Google shows "Only me" events, its default for Gmail's, to no one but the calendar's own account.
+    await expect(calendar.verify({assistant: "assistant", self: "self"}, [BOUND_OWNER]))
+      .resolves.toEqual({allowedObserverIds: ["self"]});
   });
 
   it.each(["reader", "writerWithoutPrivateAccess"])(
@@ -319,7 +336,7 @@ describe("Google Calendar subresources", () => {
       .toEqual([[BOUND_EVENTS], [BOUND_EVENTS], []]);
   });
 
-  it("reports the calendar for a listing a pending change moved an event out of, a draft taking its place", async () => {
+  it("reports what Google showed of the events a pending change moves out, and nothing of the draft in their place", async () => {
     const calendar = calendarHarness();
     using session = await calendar.session();
     await session.updateEvent("standup", {
@@ -336,7 +353,7 @@ describe("Google Calendar subresources", () => {
 
     expect(listed.map(event => [event.title, event.pending === true])).toEqual([["Planning", true], ["Retro", false]]);
     expect((await calendar.observations()).map(observation => observation.subresources))
-      .toEqual([[BOUND_EVENTS, STANDUP_EVENT], [BOUND_CALENDAR]]);
+      .toEqual([[BOUND_EVENTS, STANDUP_EVENT], [BOUND_EVENTS, STANDUP_EVENT, RETRO_EVENT]]);
   });
 
   it("reports the event a change is judged by, before any validation reveals it", async () => {
@@ -349,12 +366,12 @@ describe("Google Calendar subresources", () => {
     const start = {kind: "dateTime" as const, dateTime: new Date("2026-11-03T10:00:00Z")};
     await expect(Promise.resolve(session.updateEvent("standup", {start}))).rejects.toThrow(/end must be after start/);
     await session.updateEvent("standup", {title: "Daily standup"});
-    // The private retro shows only its time; the standup now has a change pending.
+    // The private retro shows only its time; the standup's pending change is the caller's own.
     await session.updateEvent("retro", {title: "Retrospective"});
     await session.updateEvent("standup", {location: "Room 4"});
 
     expect((await calendar.observations()).map(observation => observation.subresources))
-      .toEqual([[BOUND_EVENTS, STANDUP_EVENT], [BOUND_EVENTS, STANDUP_EVENT], [BOUND_EVENTS], [BOUND_CALENDAR]]);
+      .toEqual([[BOUND_EVENTS, STANDUP_EVENT], [BOUND_EVENTS, STANDUP_EVENT], [BOUND_EVENTS], [BOUND_EVENTS, STANDUP_EVENT]]);
   });
 
   it("reports the bound calendar's free/busy on a binding limited to it", async () => {

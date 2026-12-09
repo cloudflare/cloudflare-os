@@ -112,16 +112,18 @@ type GoogleCalendarEvent = {
  * `busy` for a private event's time, as Google showed it to a role without private access;
  * `readers` for an event Google shows every reader for as long as it stays shared with them (see
  * sharedWithReaders), even an untitled one, which Google hides from readers once it is private
- * and marked free; `private` for anything else, a private event's details or a guest list its
- * organizer hid.
+ * and marked free; `owner` for the details of an event Gmail added, which Google by default ("Only
+ * me") shows only the calendar's owner, and the API doesn't say when; `private` for anything else,
+ * a private event's details or a guest list its organizer hid.
  */
-export type EventSharing = "busy" | "readers" | "private";
+export type EventSharing = "busy" | "readers" | "owner" | "private";
 
 /**
  * Whether Google shows every reader of the calendar the event's details, its guests included:
  * those of a private event (or, in Google's older word, a confidential one) only to roles with
  * private access and its guests, a guest list its organizer hid only to them, and an event Gmail
- * added (a reservation, say) beyond its name and time only to those who can edit the calendar.
+ * added (a reservation, say) to no reader beyond its name and time, and often to nobody but the
+ * calendar's owner.
  */
 function sharedWithReaders(
     event: Pick<GoogleCalendarEvent, "visibility" | "guestsCanSeeOtherGuests" | "eventType">): boolean {
@@ -134,6 +136,7 @@ function eventSharing(event: GoogleCalendarEvent, role: CalendarRole, includeDes
   if (sharedWithReaders(event)) return "readers";
   let details = event.summary || event.location || event.attendees?.length ||
     (includeDescriptions && event.description);
+  if (details && event.eventType === "fromGmail") return "owner";
   return !details && hasCalendarReadRole(role) && !hasCalendarPrivateAccessRole(role) ? "busy" : "private";
 }
 
