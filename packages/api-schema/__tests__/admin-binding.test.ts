@@ -37,15 +37,19 @@ function holds(shape: ApiShape, matches: (shape: ApiShape) => boolean, seen = ne
 
 const isCapability = (shape: ApiShape) => shape.kind === "stub" || shape.kind === "function";
 
+/** The call the binding queues as an action instead of making it. */
+const QUEUED = ["writeWorkspace"];
+
 describe("AdminBinding", () => {
-  test("is the Admin API's seven reads, reaching the two views and nothing else", () => {
+  test("is the Admin API's nine reads and a queued call, reaching the two views and nothing else", () => {
     const methods = (service: string) => schema.services[service]!.methods.map((method) => method.name);
     expect(schema.entry).toBe("AdminBinding");
     expect(Object.keys(schema.services).toSorted())
       .toEqual(["AdminBinding", "AdminUserView", "AdminWorkspaceView"]);
     expect(methods("AdminBinding")).toEqual([
-      "getAdminAuditStats", "getSettings", "inspectUser", "inspectWorkspace", "listAdminAudit",
-      "listUsers", "listWorkspaces",
+      "getAdminAuditStats", "getContentAccessRequest", "getSettings", "inspectUser",
+      "inspectWorkspace", "listAdminAudit", "listContentAccessRequests", "listUsers",
+      "listWorkspaces", "writeWorkspace",
     ]);
     expect(methods("AdminWorkspaceView")).toEqual([
       "describe", "getChat", "getChatState", "getCommitLog", "getDiagnostics", "listActions",
@@ -60,10 +64,22 @@ describe("AdminBinding", () => {
     ]);
   });
 
-  test("keeps each method's signature and doc as AdminApi declares it", () => {
+  test("keeps each read's signature and doc as AdminApi declares it", () => {
     const api = extractSchema(API_SOURCE).services.AdminApi!;
     for (const method of schema.services.AdminBinding!.methods) {
+      if (QUEUED.includes(method.name)) continue;
       expect(method, method.name).toEqual(api.methods.find((candidate) => candidate.name === method.name));
+    }
+  });
+
+  test("takes each queued call's parameters as AdminApi does, and returns nothing", () => {
+    const api = extractSchema(API_SOURCE).services.AdminApi!;
+    for (const name of QUEUED) {
+      const method = schema.services.AdminBinding!.methods.find((candidate) => candidate.name === name)!;
+      const declared = api.methods.find((candidate) => candidate.name === name)!;
+      expect(method.params, name).toEqual(declared.params);
+      expect(method.returns, name).toEqual({ kind: "void" });
+      expect(method.doc, name).not.toEqual(declared.doc);
     }
   });
 
@@ -101,7 +117,8 @@ describe("AdminBinding", () => {
     expect(written).toMatch(/^\/\*\*\n \* This deployment's Admin API as the admin connection serves it/);
     expect(written).toMatch(/^export interface AdminBinding \{$/m);
     expect(written).not.toMatch(/^export interface AdminApi \{$/m);
-    expect(written).not.toMatch(/^\s+(setSiteName|writeWorkspace)\(/m);
+    expect(written).not.toMatch(/^\s+(setSiteName|approveContentAccess)\(/m);
+    expect(written).toMatch(/^\s+writeWorkspace\(/m);
     expect(renderApiSchema(extractSchema(API_SOURCE)).map((file) => file.path)).not.toContain(ADMIN_BINDING_PATH);
   });
 });
