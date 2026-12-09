@@ -32,14 +32,16 @@ export interface SharingOpenHost {
 /** The step of observer verification at which a connection failed. */
 export type VerificationFailureCause = SharingCause;
 
-type ConnectionFailure = {connection: GatekeeperRecord, cause: VerificationFailureCause};
+type ConnectionFailure = {
+  connection: GatekeeperRecord, cause: VerificationFailureCause, failing: boolean,
+};
 
 /**
  * One open in progress, by user `actorId` (a hex User DO id): of a workspace, a gadget or a
  * snapshot. Its steps report what they reach (`stage`, `grant`, refuse(), and for observer
  * verification scoping(), scoped() and verifiedPass()); track() records it when it ends, unless
- * `actorId` turns out to be the workspace's owner. A refused open's `connection.failed` points
- * are the failures of its last verification pass.
+ * `actorId` turns out to be the workspace's owner, with a `connection.failed` point for each
+ * connection that failed one of its passes: `refused` if it failed the last, `repaired` if not.
  */
 export class SharingOpen {
   /** How far the open has got. */
@@ -48,10 +50,9 @@ export class SharingOpen {
   #reason?: SharingReason;
   // The connections, not ambient ones, that observer verification last set out to verify.
   #connectionsInScope = 0;
-  // How many verification passes the open acted on had failures, and the failures of the last
-  // pass, which a refused open is refused over (see verifiedPass()).
-  #failedPasses = 0;
-  #lastFailures: ConnectionFailure[] = [];
+  // Each connection that failed a verification pass the open acted on, by id: the cause of its
+  // latest failure, and whether it failed the latest pass (see verifiedPass()).
+  #failures = new Map<number, ConnectionFailure>();
 
   constructor(private host: SharingOpenHost, private actorId: string, public grant: SharingGrant,
               private details: {source?: SharingSource, gadgetId?: number} = {}) {
@@ -105,29 +106,36 @@ export class SharingOpen {
    */
   verifiedPass(connections: readonly GatekeeperRecord[],
                failures: ReadonlyMap<number, {cause: VerificationFailureCause}>): void {
-    this.#lastFailures = connections.flatMap(connection => {
+    for (let failure of this.#failures.values()) failure.failing = false;
+    for (let connection of connections) {
       let failure = failures.get(connection.id);
-      return failure ? [{connection, cause: failure.cause}] : [];
-    });
-    if (this.#lastFailures.length > 0) this.#failedPasses++;
+      if (failure) {
+        this.#failures.set(connection.id, {connection, cause: failure.cause, failing: true});
+      }
+    }
   }
 
   // Records the open, refused with `refusal` if given. Logs rather than throws what that throws.
   #end(refusal?: {error: unknown}): void {
     try {
       if (this.actorId === this.host.ownerId) return;
+      // Those still failing first: what refused the open takes the cap's slots before the rest.
+      let failures = [...this.#failures.values()]
+          .toSorted((a, b) => Number(b.failing) - Number(a.failing));
       this.#record({
         eventType: "open", source: this.details.source, stage: this.stage,
         outcome: refusal ? "refused" : "admitted",
         reason: refusal
-          ? this.#reason ?? this.#refusalReason(refusal.error, this.#lastFailures.length > 0)
+          ? this.#reason ?? this.#refusalReason(refusal.error, failures[0]?.failing ?? false)
           : undefined,
         durationMs: Date.now() - this.#startedAt,
-        connectionsInScope: this.#connectionsInScope, failedPasses: this.#failedPasses,
+        connectionsInScope: this.#connectionsInScope,
       });
-      if (!refusal) return;
-      for (let {connection, cause} of this.#lastFailures.slice(0, MAX_FAILURE_POINTS)) {
-        this.#record({eventType: "connection.failed", cause, ...connectionFields(connection)});
+      for (let {connection, cause, failing} of failures.slice(0, MAX_FAILURE_POINTS)) {
+        this.#record({
+          eventType: "connection.failed", cause, disposition: failing ? "refused" : "repaired",
+          ...connectionFields(connection),
+        });
       }
     } catch (error) {
       logger.warn("failed to record a sharing metric", {event: "sharing.metrics.failed", error});
