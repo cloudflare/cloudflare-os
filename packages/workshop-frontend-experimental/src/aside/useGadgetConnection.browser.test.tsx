@@ -19,6 +19,7 @@ vi.mock('./GadgetConnection', () => ({
     start() {}
     stop() {}
     reconnect() {}
+    showWith() {}
     subscribe = () => () => {}
     snapshot = { ui: { status: 'loading' }, people: [] }
     getSnapshot = () => this.snapshot

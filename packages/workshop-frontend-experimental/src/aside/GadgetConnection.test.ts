@@ -41,7 +41,7 @@ afterEach(() => {
   roots.length = 0
 })
 
-const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' }), waitsOnViewer, viewOnly }: { bundle?: Promise<UiBundle | null>; waitsOnViewer?: () => boolean; viewOnly?: boolean } = {}) => {
+const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' }), waitsOnViewer, viewOnly, branched = [] }: { bundle?: Promise<UiBundle | null>; waitsOnViewer?: () => boolean; viewOnly?: boolean; branched?: number[] } = {}) => {
   const disposed: string[] = []
   const servers: { [Symbol.dispose]: () => void }[] = []
   const lease = (name: string) => ({ [Symbol.dispose]: () => disposed.push(name) })
@@ -67,6 +67,8 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' 
     getGadget: vi.fn<GadgetOverseer['getGadget']>(() => gadget),
     getGadgetSnapshot: vi.fn<GadgetOverseer['getGadgetSnapshot']>(() => ({ ...gadget, getRefreshedAt: async () => new Date(5), refresh: async () => new Date(9) })),
     isViewOnly: vi.fn<GadgetOverseer['isViewOnly']>(async () => viewOnly === true),
+    // The chats named in `branched` have the gadget on their branch.
+    getChatMetadata: vi.fn<GadgetOverseer['getChatMetadata']>(async (id) => ({ ...chat(0), id, branchGadgets: branched.includes(id) ? [41] : undefined })),
     subscribeToPresence: async (subscriber) => {
       presence = subscriber as unknown as PresenceSubscriber
       return lease('presence')
@@ -82,7 +84,7 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' 
     ...breakable('overseer'),
   }
   const onEscape = vi.fn<() => void>()
-  const onConsoleLog = vi.fn<(log: ConsoleLogEvent) => void>()
+  const onConsoleLog = vi.fn<(log: ConsoleLogEvent, chatId: number | undefined) => void>()
   const onPointerAt = vi.fn<(y: number) => void>()
   // Asked whether it is view only only where the test says what it is.
   const mayBeViewOnly = viewOnly === undefined ? undefined : () => true
@@ -322,6 +324,62 @@ describe('GadgetConnection', () => {
     await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
     workpieces().entry(head('b'))
     await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(3))
+    connection.stop()
+  })
+
+  it('keeps its page, still connected, shown with another chat or none that shows the gadget the same', async () => {
+    const { connection, gadget, frame, links, disposed, onConsoleLog } = setUp()
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    handshake(frame)
+    await vi.waitFor(() => expect(links()).toHaveLength(1))
+    const statuses: string[] = []
+    connection.subscribe(() => statuses.push(connection.getSnapshot().ui.status))
+
+    connection.showWith(5)
+    connection.showWith(undefined)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(gadget.getUiBundle).toHaveBeenCalledTimes(1)
+    expect(gadget.connectToGadget).toHaveBeenCalledTimes(1)
+    expect(statuses).toEqual([])
+    expect(disposed).not.toContain('server 0')
+    // What its page logs goes to the chat it is shown with now: none.
+    const root = links()[0]! as unknown as { reportConsole(level: unknown, message: unknown): void }
+    root.reportConsole('log', ['hi'])
+    expect(onConsoleLog.mock.calls[0]![1]).toBeUndefined()
+    connection.stop()
+  })
+
+  it('loads it again quietly, the page shown staying, where the other chat has the gadget on its branch', async () => {
+    const { connection, gadget } = setUp({ branched: [5] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    const statuses: string[] = []
+    connection.subscribe(() => statuses.push(connection.getSnapshot().ui.status))
+
+    connection.showWith(5)
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenLastCalledWith(5))
+    await vi.waitFor(() => expect(statuses).toEqual(['ready']))
+    const ui = connection.getSnapshot().ui
+    expect(ui.status === 'ready' && ui.load).toBe(2)
+    connection.stop()
+  })
+
+  it('loads it again once the chat a page kept from it was loaded with comes to have the gadget on its branch', async () => {
+    const { connection, gadget, chats } = setUp()
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    connection.showWith(5)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(gadget.getUiBundle).toHaveBeenCalledTimes(1)
+
+    // A chat neither was loaded with changes nothing.
+    chats().metadata({ ...chat(0), id: 9, branchGadgets: [41] })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(gadget.getUiBundle).toHaveBeenCalledTimes(1)
+
+    chats().metadata({ ...chat(0), branchGadgets: [41] })
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenLastCalledWith(5))
     connection.stop()
   })
 

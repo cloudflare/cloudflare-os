@@ -1701,7 +1701,11 @@ gadget shows that chat's proposed changes; anywhere else, as it is kept, so that
 it again. It is loaded again when its code changes: a
 change to its files in that chat, the chat's changes being accepted or thrown away, or its head
 moving. A burst of edits loads it once, and the page shown stays until the new one replaces it. Only
-the one shown is connected: going to another tab and back starts it over. Its page's
+the one shown is connected: going to another tab and back starts it over. Gone to another chat, or
+a page with none, with the same gadget beside it, the page stays as it is, still connected, where
+neither chat has it on its branch (`AiChatMetadata.branchGadgets`), as it is the same gadget there
+(`GadgetConnection.showWith`); otherwise it is loaded again, the page shown staying until the new
+one replaces it. What a page kept that way logs goes to the chat it is beside now. Its page's
 `host.openAgentChat(token)` goes to that run's chat (`aside/agentChat.ts`, looked up among the
 workspace's runs), with the gadget kept beside it but on a narrow screen, for whoever builds in its
 workspace and only while the gadget is in sight, not behind its code or settings, when asked and
