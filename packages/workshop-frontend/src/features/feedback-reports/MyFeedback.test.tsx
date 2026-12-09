@@ -48,7 +48,6 @@ vi.mock('./ReportFeedbackHost', async (original) => ({
 import { formatFullTimestamp } from '../../utils/formatTimestamp'
 import { ADMIN_FEEDBACK_STATUS_NAMES, FEEDBACK_STATUS_NAMES, reporterReads } from './feedbackLabels'
 import { MyFeedback } from './MyFeedback'
-import type { ReportFeedbackContext } from './ReportFeedbackHost'
 import { useFeedbackReportCount } from './useFeedbackReportCount'
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -273,7 +272,7 @@ const CountReader = () => {
 }
 
 // The page at /feedback, under a router that reads `report` from the URL as the route does.
-const renderPage = async (api: FakeApi, url = '/feedback', reportFrom?: ReportFeedbackContext) => {
+const renderPage = async (api: FakeApi, url = '/feedback') => {
   mocks.authenticatedApi = api
   const rootRoute = createRootRoute({ component: () => <><CountReader /><Outlet /></> })
   const feedback = createRoute({
@@ -283,7 +282,7 @@ const renderPage = async (api: FakeApi, url = '/feedback', reportFrom?: ReportFe
       report: typeof search.report === 'string' ? search.report : undefined,
     }),
     component: function Feedback() {
-      return <MyFeedback reportId={feedback.useSearch().report} reportFrom={reportFrom} />
+      return <MyFeedback reportId={feedback.useSearch().report} />
     },
   })
   const workspace = createRoute({ getParentRoute: () => rootRoute, path: '/workspace/$id', component: () => null })
@@ -471,15 +470,12 @@ describe('the list', () => {
     expect(text()).toContain('choose Report feedback here or in a workspace’s menu')
   })
 
-  it.each([
-    ['where the account menu was opened', { workspace: { id: 'w1', owned: true, title: 'Plans' }, chatId: 7 }],
-    ['the home page, when the page was reached another way', undefined],
-  ])('files a report from %s with its Report feedback', async (_where, reportFrom) => {
+  it('files a general report, about no workspace, with its Report feedback', async () => {
     mocks.openReport.mockReset()
-    await renderPage(fakeApi(), '/feedback', reportFrom)
+    await renderPage(fakeApi())
     await click(button('Report feedback'))
 
-    expect(mocks.openReport.mock.calls).toEqual([[reportFrom ?? {}, button('Report feedback')]])
+    expect(mocks.openReport.mock.calls).toEqual([[{}, button('Report feedback')]])
   })
 
   it('says that the reports could not be loaded, and loads them on another try', async () => {

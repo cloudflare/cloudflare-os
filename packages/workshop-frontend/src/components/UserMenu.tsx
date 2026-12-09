@@ -1,7 +1,8 @@
+import { useRef } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Badge, DropdownMenu } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from '../AuthContext'
-import type { ReportFeedbackContext } from '../features/feedback-reports/ReportFeedbackHost'
+import { useReportFeedback, type ReportFeedbackContext } from '../features/feedback-reports/ReportFeedbackHost'
 import { useFeedbackReportCountRefresh } from '../features/feedback-reports/useFeedbackReportCount'
 import { useFeedbackReportsShown } from '../features/feedback-reports/useFeedbackReportsShown'
 import { useAvatar } from '../useAvatar'
@@ -11,8 +12,8 @@ import { inNativeApp } from '../features/native-app/nativeApp'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from './menuStyles'
 
 export default function UserMenu({ report }: {
-  /** Where the menu is, which a report filed from the Feedback page it opens is about. Absent
-   * outside a workspace. */
+  /** Where the menu is, which a report filed from its Feedback item is about. Absent outside a
+   * workspace. */
   report?: ReportFeedbackContext
 }) {
   const { authenticatedApi, logout, currentUser, isAdmin } = useAuthenticatedApi()
@@ -31,6 +32,10 @@ export default function UserMenu({ report }: {
     ? `Open profile menu, ${unseen} feedback ${unseen === 1 ? 'report' : 'reports'} with a new reply`
     : 'Open profile menu'
 
+  const reportFeedback = useReportFeedback()
+  // Takes focus when the Report feedback dialog closes: the menu's item is gone by then.
+  const trigger = useRef<HTMLButtonElement>(null)
+
   const initials = currentUser?.name
     ? currentUser.name.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()
     : 'U'
@@ -40,6 +45,7 @@ export default function UserMenu({ report }: {
       <DropdownMenu.Trigger
         render={
           <button
+            ref={trigger}
             className="relative flex h-11 w-11 cursor-pointer items-center justify-center rounded-full md:h-7 md:w-7"
             title={label}
             aria-label={label}
@@ -88,8 +94,7 @@ export default function UserMenu({ report }: {
         )}
         {feedbackShown && (
           <DropdownMenu.Item
-            // The page's Report feedback files from where the menu was opened.
-            onClick={() => navigate({ to: '/feedback', state: { reportFrom: report ?? {} } })}
+            onClick={() => reportFeedback(report ?? {}, trigger.current)}
             className={MENU_ITEM}
           >
             Feedback

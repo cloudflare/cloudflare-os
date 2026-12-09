@@ -38,6 +38,20 @@ export const FEEDBACK_STATUS_NAMES: Record<FeedbackReportStatus, string> = {
   closed: 'Closed',
 }
 
+/** The badge each status of a feedback report is shown in, as its reporter reads it: "Waiting on
+ * you" is the one that asks its reader to do something. */
+export const FEEDBACK_STATUS_VARIANTS: Record<FeedbackReportStatus, 'outline' | 'warning' | 'neutral'> = {
+  new: 'outline',
+  investigating: 'outline',
+  answered: 'outline',
+  waitingOnReporter: 'warning',
+  withAdmin: 'outline',
+  fixSuggested: 'outline',
+  fixInProgress: 'outline',
+  fixProposed: 'outline',
+  closed: 'neutral',
+}
+
 /** What each status of a feedback report is called, as the admins read it. */
 export const ADMIN_FEEDBACK_STATUS_NAMES: Record<FeedbackReportStatus, string> = {
   ...FEEDBACK_STATUS_NAMES,
@@ -65,3 +79,6 @@ export const ASSIGNMENT_LINES: Record<FeedbackReportAssignment, string> = {
   takenOver: 'took this report over',
   released: 'released this report',
 }
+
+/** A report is listed by the first line of what its reporter wrote. */
+export const firstLine = (text: string) => text.trim().split('\n', 1)[0]

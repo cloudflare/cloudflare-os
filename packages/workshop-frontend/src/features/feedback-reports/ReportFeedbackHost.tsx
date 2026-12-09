@@ -44,14 +44,6 @@ export const reportAppVersion = (backendVersion: string | undefined): string | u
   return parts.length > 0 ? parts.join(' @ ') : undefined
 }
 
-declare module '@tanstack/react-router' {
-  interface HistoryState {
-    /** Where the user was when they opened Feedback from their account menu: what a report filed
-     * from that page is about. */
-    reportFrom?: ReportFeedbackContext
-  }
-}
-
 type OpenReportFeedback = (context: ReportFeedbackContext, opener: HTMLElement | null) => void
 
 const ReportFeedbackOpener = createContext<OpenReportFeedback>(() => {})

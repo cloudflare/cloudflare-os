@@ -534,14 +534,14 @@ not in the audit log either; the report's copy of it is where admins see it.
 
 ## The Workshop
 
-- **Report feedback** is one component (`features/feedback-reports/`), offered on the Feedback page,
-  in the editor's phone menu and in a workspace's row menu. Opened from a workspace, it carries the
-  workspace, the open chat and the open gadget as the report's context; the use-only view of a
-  gadget carries the workspace and that gadget. The Feedback page's Report feedback files from where
-  the user menu that opened the page was (the editor's top bar included), and from the home page
-  when the page was reached another way. A chat or gadget that is gone by the time the report is
-  sent (refused `contextNotFound`) does not hold the report back: the dialog files it again for the
-  workspace alone.
+- **Report feedback** is one component (`features/feedback-reports/`), offered in the user's own
+  menu (Feedback, which carries the count and marks the avatar), on the Feedback page, in the
+  editor's phone menu and in a workspace's row menu. Each opens the dialog at once. Opened from
+  a workspace, it carries the workspace, the open chat and the open gadget as the report's context;
+  the use-only view of a gadget carries the workspace and that gadget. The Feedback page's Report
+  feedback is a general report, about no workspace. A chat or gadget that is gone by the time the
+  report is sent (refused `contextNotFound`) does not hold the report back: the dialog files it
+  again for the workspace alone.
 - **The dialog** names what the report is about (the workspace's title, then its open chat or
   gadget) and links to Feedback, with the count of reports holding a new reply, as plain text on
   that page. It asks for the feedback and images. It asks for no priority: that is the admins'.
@@ -580,11 +580,10 @@ not in the audit log either; the report's copy of it is where admins see it.
   stopped with no picture, and a press whose prompt is still unanswered is withdrawn when the
   dialog closes or goes away. Where the browser has no screen capture the button is
   absent, and nothing is captured without the press and the browser's prompt.
-- **Feedback** (`/feedback`, in the user's own menu, which carries the count and marks the avatar):
-  the reporter's reports with their statuses as a reporter reads them ("With the admins" for a
-  fix that is suggested or in progress, "Fix in review" for one that is proposed), the public
-  thread where they reply,
-  the images they sent, and the grants they gave, each with Renew and End access. A workspace's
+- **Feedback** (`/feedback`): the reporter's reports with their statuses as a reporter reads
+  them ("With the admins" for a fix that is suggested or in progress, "Fix in review" for one
+  that is proposed), the public thread where they reply, the images they sent, and the grants
+  they gave, each with Renew and End access. A workspace's
   grant is the same on every report that shows it, so End access on one ends it on all of them,
   and the page says so: the account-wide grant stays until it is ended too. Renew and End read
   the workspace's grant first and change nothing unless it is the one the report shows; Renew of
@@ -616,8 +615,8 @@ not in the audit log either; the report's copy of it is where admins see it.
     the list again, so that the admin returns to the list the server gives for those filters.
 
 The reworked frontend (`packages/workshop-frontend-experimental`, see its `AGENTS.md`) has Report
-feedback too, with the same dialog, on the Feedback page, a workspace's more menu on the Workspaces
-page and a workspace's Settings tab, Feedback at the same address, in the user's own menu, and
+feedback too, with the same dialog, in the user's own menu, on the Feedback page, a workspace's
+more menu on the Workspaces page and a workspace's Settings tab, Feedback at the same address, and
 the Reports tab as the Reports part of an admin's settings (`/settings?section=admin-reports`).
 
 ## Error codes
@@ -690,13 +689,18 @@ Frontend suites, in `packages/workshop-frontend/src/`:
 - `features/feedback-reports/`: the dialog (`ReportFeedbackDialog.test.tsx`, and its browser test,
   which drives the capture with a faked `getDisplayMedia`), the capture and the re-encoding
   (`captureTab.test.ts`, `reportImage.test.ts`), the images shown (`FeedbackImages.test.tsx`),
-  Feedback and what it calls each status (`MyFeedback.test.tsx`, `MyFeedback.browser.test.tsx`), and
-  the one dialog every Report feedback item opens (`ReportFeedbackHost.test.tsx`).
-- `components/UserMenu.test.tsx`: the user menu's Feedback item and where it carries, the count
-  the menu carries and the mark on the avatar, and when the count is read; none of it, and no
-  read, while feedback reports are hidden, as `ReportFeedbackHost.test.tsx` has no Report feedback
-  item then. The new design's `FeedbackReportsProvider.test.tsx` and `settingsSections.test.ts` hold
-  the same for its count and its Reports part.
+  Feedback and what it calls each status (`MyFeedback.test.tsx`, `MyFeedback.browser.test.tsx`), what
+  the dialog gives admins in each of its five cases and the pills of the reporter's feedback
+  about the workspace, read only inside one (the dialog's two suites, `feedbackAbout.test.ts`,
+  `reportWorkspaceAccess.test.ts`), and the one dialog every Report feedback item opens
+  (`ReportFeedbackHost.test.tsx`).
+- `components/UserMenu.test.tsx`: the user menu's Feedback item, which opens the dialog from
+  where the menu is, the count the menu carries and the mark on the avatar, and when the count
+  is read; none of it, and no read, while feedback reports are hidden, as
+  `ReportFeedbackHost.test.tsx` has no Report feedback item then. The new design's
+  `FeedbackReportsProvider.test.tsx` and `settingsSections.test.ts` hold the same for its count,
+  its pills and its Reports part; `reportContext.test.ts` and `fileFeedbackReport.test.ts` hold
+  what its dialog gives and asks for, and `FeedbackReportPills.browser.test.tsx` the row.
 - `features/admin-reports/`: the Reports tab (`AdminReportsPanel.test.tsx` and its browser
   test), the priority set and cleared, the assignee's controls, the take-over dialog, which asks
   again once the holder changed, the list loaded again once the open report crosses its

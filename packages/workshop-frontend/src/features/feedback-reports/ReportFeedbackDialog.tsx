@@ -16,8 +16,8 @@ import { useServerConfig } from '../../ServerConfigContext'
 import { useComposerAttachmentDrop } from '../chat/composer/attachments/useComposerAttachmentDrop'
 import { canCaptureTab, captureTab } from './captureTab'
 import { feedbackFailure } from './feedbackFailure'
-import { isPlainClick } from './plainClick'
-import { FEEDBACK_PRIORITY_NAMES } from './feedbackLabels'
+import { FeedbackPills } from './FeedbackPills'
+import { leavingLinkProps } from './plainClick'
 import { REPORT_IMAGE_ACCEPT } from './reportImage'
 import { feedbackReportContext, reportAppVersion, type ReportFeedbackContext } from './ReportFeedbackHost'
 import { useFeedbackReportCount } from './useFeedbackReportCount'
@@ -58,15 +58,20 @@ const aboutText = ({ workspace, chatId, gadgetId }: ReportFeedbackContext): stri
     gadgetId !== undefined && 'its gadget',
   ].filter(Boolean).join(', ')
 
-const DIALOG_CLASS =
+// Below the header, as tall as the window lets it be.
+const FEEDBACK_DIALOG_CLASS =
   'responsive-dialog !z-[1000] !top-[clamp(24px,10vh,80px)] !flex !max-h-[calc(100vh-clamp(24px,10vh,80px)-24px)] !w-[min(520px,calc(100vw-32px))] !-translate-y-0 flex-col overflow-hidden bg-kumo-base p-0'
 
 /**
- * Where a user files a feedback report for the deployment's admins: what went wrong, a priority,
- * up to MAX_FEEDBACK_REPORT_IMAGES images, and whether admins may read content to look into it.
- * The report is filed first and stays filed: its images and the grant follow one at a time, and
- * whichever of them fails is named beside the confirmation. Rendered by ReportFeedbackProvider
- * alone, mounted while it should be open; `onClosed` is called once it has closed.
+ * Where a user files a feedback report for the deployment's admins: what went wrong, up to
+ * MAX_FEEDBACK_REPORT_IMAGES images, and what admins may read to look into it. A report about a
+ * workspace its reporter owns or can edit lets admins read that workspace's content, the one
+ * choice an editor has; its owner chooses between that and all of their workspaces, and a
+ * reporter outside a workspace can tick all of theirs. Inside a workspace the dialog shows the
+ * reports already filed about it (FeedbackPills). The report is filed first and stays filed: its
+ * images and the grant follow one at a time, and whichever of them fails is named beside the
+ * confirmation. Rendered by ReportFeedbackProvider alone, mounted while it should be open;
+ * `onClosed` is called once it has closed.
  */
 export const ReportFeedbackDialog = ({ context, onClosed }: {
   context: ReportFeedbackContext
@@ -76,7 +81,7 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
   const serverConfig = useServerConfig()
   // On the Feedback page the dialog's mentions of it are no links: the reporter is there already.
   const onFeedback = useRouterState({ select: (s) => s.location.pathname === '/feedback' })
-  const { refresh: refreshCount } = useFeedbackReportCount()
+  const { count: unseen, refresh: refreshCount } = useFeedbackReportCount()
   const [open, setOpen] = useState(true)
   const [text, setText] = useState('')
   // Whether the reporter lets admins read every workspace they own.
@@ -268,6 +273,10 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
 
   const busy = phase.step === 'sending'
   const problems = captureProblem === null ? images.problems : [...images.problems, captureProblem]
+  // A link to Feedback leaves a draft where it is: it opens in another tab while there is one.
+  const keepsDraft = trimmed !== '' || images.images.length > 0 || images.adding || capturing
+  const leaving = leavingLinkProps(keepsDraft, () => setOpen(false))
+  const feedbackName = unseen > 0 ? `Feedback (${unseen} with a new reply)` : 'Feedback'
 
   return (
     <Dialog.Root
@@ -280,7 +289,7 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
       }}
       onOpenChangeComplete={(next) => { if (!next) onClosed() }}
     >
-      <Dialog className={DIALOG_CLASS} size="lg">
+      <Dialog className={FEEDBACK_DIALOG_CLASS} size="lg">
         <div
           ref={content}
           className="flex min-h-0 flex-1 flex-col"
@@ -298,10 +307,8 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
               <Dialog.Description className="mt-1 text-[12px] font-normal leading-4 tracking-[-0.2px] text-kumo-subtle">
                 Tell this deployment’s admins what went wrong or what could be better. They answer in{' '}
                 {/* Not while it is sent: what goes with the report is said here once it is filed. */}
-                {onFeedback || busy ? 'Feedback' : (
-                  <Link to="/feedback" onClick={(event) => { if (isPlainClick(event)) setOpen(false) }} className="text-kumo-brand underline">
-                    Feedback
-                  </Link>
+                {onFeedback || busy ? feedbackName : (
+                  <Link to="/feedback" {...leaving} className="text-kumo-brand underline">{feedbackName}</Link>
                 )}.
               </Dialog.Description>
             </div>
@@ -319,7 +326,7 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
                 <p ref={focusOnMount} tabIndex={-1} role="status"
                   className="text-sm text-kumo-default focus:outline-none">
                   <span className="font-medium">Feedback sent.</span>{' '}
-                  <Link to="/feedback" onClick={(event) => { if (isPlainClick(event)) setOpen(false) }}
+                  <Link to="/feedback" {...leavingLinkProps(false, () => setOpen(false))}
                     className="text-kumo-brand underline">
                     Follow it in Feedback
                   </Link>
@@ -345,6 +352,10 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
                   <p className="truncate text-sm text-kumo-subtle">
                     About: <span className="text-kumo-default">{aboutText(context)}</span>
                   </p>
+                )}
+                {context.workspace !== undefined && (
+                  <FeedbackPills workspaceId={context.workspace.id} plain={busy} keepsDraft={keepsDraft}
+                    onLeave={() => setOpen(false)} />
                 )}
                 <div className="grid gap-2">
                   <InputArea

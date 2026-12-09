@@ -41,6 +41,9 @@ vi.mock('../AuthContext', () => ({
   }),
 }))
 vi.mock('../useAvatar', () => ({ useAvatar: () => null }))
+vi.mock('../features/feedback-reports/ReportFeedbackHost', () => ({
+  useReportFeedback: () => mocks.openReport,
+}))
 vi.mock('../ServerConfigContext', () => ({ useServerConfig: () => mocks.serverConfig }))
 // Each flag by its name, as `flags` says: off, but for feedback reports, unless a test says so.
 vi.mock('../FeatureFlagsContext', () => ({
@@ -100,19 +103,24 @@ describe('UserMenu, Feedback', () => {
     expect(items()).toEqual(['Profile', 'Providers', 'Feedback', 'Sign out'])
   })
 
-  it('opens Feedback carrying where its host says it is, for a report filed from there', async () => {
-    const report = { workspace: { id: 'w1', owned: true, title: 'Plans' }, chatId: 7, gadgetId: 3 }
+  it('opens the Report feedback dialog about where its host says it is, to give its trigger focus back', async () => {
+    const report: ReportFeedbackContext =
+      { workspace: { id: 'w1', access: 'owner', title: 'Plans' }, chatId: 7, gadgetId: 3 }
     await act(async () => { root!.render(<UserMenu report={report} />) })
+    expect(mocks.openReport).not.toHaveBeenCalled()
+
     await act(async () => { feedbackItem().click() })
 
-    expect(mocks.navigate.mock.calls).toEqual([[{ to: '/feedback', state: { reportFrom: report } }]])
+    expect(mocks.openReport).toHaveBeenCalledExactlyOnceWith(report, trigger())
+    expect(mocks.navigate).not.toHaveBeenCalled()
   })
 
-  it('carries the home page, naming no workspace, when its host names none', async () => {
+  it('opens it about the home page, naming no workspace, when its host names none', async () => {
     await act(async () => { root!.render(<UserMenu />) })
     await act(async () => { feedbackItem().click() })
 
-    expect(mocks.navigate.mock.calls).toEqual([[{ to: '/feedback', state: { reportFrom: {} } }]])
+    expect(mocks.openReport).toHaveBeenCalledExactlyOnceWith({}, trigger())
+    expect(mocks.navigate).not.toHaveBeenCalled()
   })
 })
 

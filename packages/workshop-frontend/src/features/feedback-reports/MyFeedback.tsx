@@ -1,39 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Badge, Button, Empty, Loader } from '@cloudflare/kumo'
-import { ArrowLeft, Lifebuoy, Plus } from '@phosphor-icons/react'
-import type { FeedbackReportStatus, OwnFeedbackReport } from '@gadgets/workshop-shared/api'
+import { ArrowLeft, Bug, Plus } from '@phosphor-icons/react'
+import type { OwnFeedbackReport } from '@gadgets/workshop-shared/api'
 import { useAuthenticatedApi } from '../../AuthContext'
 import { GrantControls } from './GrantControls'
 import { FeedbackReplyBox } from './FeedbackReplyBox'
 import { FeedbackThread } from './FeedbackThread'
-import { FEEDBACK_PRIORITY_NAMES, FEEDBACK_STATUS_NAMES } from './feedbackLabels'
-import { useReportFeedback, type ReportFeedbackContext } from './ReportFeedbackHost'
+import { FEEDBACK_STATUS_NAMES, FEEDBACK_STATUS_VARIANTS, firstLine } from './feedbackLabels'
+import { useReportFeedback } from './ReportFeedbackHost'
 import { useMyFeedback } from './useMyFeedback'
-
-// "Waiting on you" is the one status that asks its reader to do something.
-const STATUS_VARIANTS: Record<FeedbackReportStatus, 'outline' | 'warning' | 'neutral'> = {
-  new: 'outline',
-  investigating: 'outline',
-  answered: 'outline',
-  waitingOnReporter: 'warning',
-  withAdmin: 'outline',
-  fixSuggested: 'outline',
-  fixInProgress: 'outline',
-  fixProposed: 'outline',
-  closed: 'neutral',
-}
 
 const CARD_CLASS = 'rounded-xl border border-kumo-line bg-kumo-elevated px-5 py-4'
 
-// A report is listed by the first line of what its reporter wrote.
-const firstLine = (text: string) => text.trim().split('\n', 1)[0]
-
 const Standing = ({ report }: { report: OwnFeedbackReport }) => (
-  <>
-    <Badge variant={STATUS_VARIANTS[report.status]}>{FEEDBACK_STATUS_NAMES[report.status]}</Badge>
-    <span>{FEEDBACK_PRIORITY_NAMES[report.priority]} priority</span>
-  </>
+  <Badge variant={FEEDBACK_STATUS_VARIANTS[report.status]}>{FEEDBACK_STATUS_NAMES[report.status]}</Badge>
 )
 
 /**
@@ -42,12 +23,9 @@ const Standing = ({ report }: { report: OwnFeedbackReport }) => (
  * End access. `reportId` is the open report: one that is on no loaded page is read by its id and
  * shown all the same. Opening a report marks it seen.
  */
-export const MyFeedback = ({ reportId, reportFrom = {} }: {
+export const MyFeedback = ({ reportId }: {
   /** The report that is open, from the URL. */
   reportId?: string
-  /** Where the user was when they opened the page from their account menu, which a report filed
-   * from here is about. */
-  reportFrom?: ReportFeedbackContext
 }) => {
   const { authenticatedApi } = useAuthenticatedApi()
   const reportFeedback = useReportFeedback()
@@ -132,7 +110,7 @@ export const MyFeedback = ({ reportId, reportFrom = {} }: {
           </p>
         </div>
         <Button ref={reportButton} variant="primary" icon={<Plus size={16} />}
-          onClick={() => reportFeedback(reportFrom, reportButton.current)}>
+          onClick={() => reportFeedback({}, reportButton.current)}>
           Report feedback
         </Button>
       </header>
@@ -178,7 +156,7 @@ export const MyFeedback = ({ reportId, reportFrom = {} }: {
           ) : reports.length === 0 ? (
             <Empty
               size="sm"
-              icon={<Lifebuoy size={28} />}
+              icon={<Bug size={28} />}
               title="You have sent no feedback"
               description="When something goes wrong or could be better, choose Report feedback here or in a workspace’s menu. Your feedback and the admins’ replies are then shown here."
             />
