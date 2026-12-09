@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
 import { ChatHeader } from '@/blocks/ChatHeader'
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
@@ -58,6 +58,8 @@ export type ChatPaneProps = {
   onOpenAgent?: (agentKey: string) => void
   /** Opens the chat's settings, from its title. */
   onOpenSettings?: () => void
+  /** At the far end of its header: the library's button, to show what its workspace has made beside it (`LibraryPicker`). */
+  headerEnd?: ReactNode
   /**
    * What the chat leaves to whoever can do it: opening a file or an output, which is for whoever
    * lays out the page it opens beside, and what this app cannot do itself yet. Left out, the chat
@@ -114,7 +116,7 @@ const keptOutput = (items: readonly ChatItem[], changes: ProposedChanges, gadget
   outputOf(items, gadgetId)
     ?? { kind: 'output', id: 0, key: `keep-${gadgetId}`, workpieceId: gadgetId, title: title ?? 'Untitled', type: 'gadget', draft: changes.created.some((made) => made.gadgetId === gadgetId) }
 
-export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, onOpenAttachment, onOpenOutput, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
+export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
   const { chat, actions } = useChatSession(workspaceId, chatId)
   // What the bindings it waits to keep reach, by the names people know them by.
   const keeping = chat.status === 'ready' ? chat.keep?.changes : undefined
@@ -455,7 +457,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   )
 
   return (
-    <ChatLayout header={header} composer={composerElement}>
+    <ChatLayout header={header} headerEnd={headerEnd} composer={composerElement}>
       {chat.status === 'ready' && (
         <MessageList
           ref={list}

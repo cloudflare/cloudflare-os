@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
 import { asideItemFor, formatAsideRef, keptVersion, parseAsideRef } from '@/aside/asideItems'
-import { AsidePane, EmptyAsidePane } from '@/aside/AsidePane'
+import { AsidePane } from '@/aside/AsidePane'
+import { asideItemIcon } from '@/aside/asideItemIcon'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { ConnectionIsland } from '@/blocks/ConnectionIsland'
+import { LIBRARY_PICKER, LibraryPicker } from '@/blocks/LibraryPicker'
 import { ChatPane, type ChatPaneProps } from '@/chat/ChatPane'
 import { ChatSettingsPane, type ChatSettingsTab } from '@/chat/ChatSettingsPane'
 import { ChatSessionsProvider } from '@/chat/ChatSessionsProvider'
@@ -11,7 +13,7 @@ import { MockControls } from '@/chat/mock/MockControls'
 import { createMockApi, MOCK_WORKSPACE_ID } from '@/chat/mock/mockApi'
 import type { Scenario } from '@/chat/mock/scenario'
 import { SCENARIOS } from '@/chat/mock/scenarios'
-import { useNarrowScreen } from '@gadgets/ui'
+import { HeaderBubble, useNarrowScreen } from '@gadgets/ui'
 import { NarrowShell } from '@/layouts/NarrowShell'
 import { SplitLayout } from '@/layouts/SplitLayout'
 import { ApiContext } from '@/rpc/ApiContext'
@@ -139,16 +141,9 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
 }) => {
   const [open, setOpen] = useState<string>()
   const named = parseAsideRef(open)
-  // Had back before what the workspace has made is known: open empty while the library is read.
-  const [askedEmpty, setAskedEmpty] = useState(false)
-  if (askedEmpty && named) setAskedEmpty(false)
-  const openedEmpty = askedEmpty && !named
   const library = useChatLibrary(CHAT)
   const { items, known } = library
-  const firstFound = openedEmpty ? items[0]?.key : undefined
-  useEffect(() => {
-    if (firstFound !== undefined) setOpen(firstFound)
-  }, [firstFound])
+  const pickable = items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) }))
   // The chat's settings, in the chat's place, with nothing beside them.
   const [settings, setSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState<ChatSettingsTab>('settings')
@@ -194,9 +189,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   const narrow = useNarrowScreen()
   // Nothing to expand into on a narrow screen, where it fills the window already.
   const asPage = expanded && named !== undefined && !narrow
-  const aside = !settings && openedEmpty ? (
-    <EmptyAsidePane reading={library.reading} problem={library.problem} onRetry={library.retry} onHide={() => setAskedEmpty(false)} narrow={narrow} />
-  ) : named && !settings && (asPage ? (
+  const aside = named && !settings && (asPage ? (
     <AsidePane
       placement="page"
       item={keptVersion(asideItemFor(CHAT.workspaceId, named, CHAT.chatId, known))}
@@ -214,9 +207,13 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       placement="beside"
       item={asideItemFor(CHAT.workspaceId, named, CHAT.chatId, known)}
       onHide={() => setOpen(undefined)}
+      // The library's button, here while the pane is open, as the app has it.
+      choices={{ items, onSelect: setOpen }}
       onOpenPage={() => toPage(true)}
       expanded={filling}
       onShrink={() => setFilling(false)}
+      onExpand={() => setFilling(true)}
+      besideChat={!workspace}
       fullScreen={fullScreen}
       onFullScreenChange={setFullScreen}
       onUpdateProposed={handlers.onUpdateProposed}
@@ -224,11 +221,6 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       narrow={narrow}
     />
   ))
-  const openAside = !named && !settings && !openedEmpty ? () => (items.length > 0 ? setOpen(items[0].key) : setAskedEmpty(true)) : undefined
-  const closeAside = () => {
-    setOpen(undefined)
-    setAskedEmpty(false)
-  }
   const page = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {asPage ? null : workspace ? (
@@ -262,6 +254,16 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
       ) : (
         <ChatPane
           {...CHAT}
+          headerEnd={named ? undefined : (
+            <HeaderBubble name={LIBRARY_PICKER} origin="end">
+              <LibraryPicker
+                items={pickable}
+                reading={library.reading}
+                onSelect={setOpen}
+                align="end"
+              />
+            </HeaderBubble>
+          )}
           onOpenWorkspace={openWorkspace}
           onDeleted={openWorkspace}
           onOpenSettings={() => {
@@ -282,7 +284,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   // As the app is laid out on a narrow screen, without the sidebar.
   if (narrow) {
     return (
-      <NarrowShell status={status} aside={aside} onOpenAside={openAside}>
+      <NarrowShell status={status} aside={aside}>
         {page}
       </NarrowShell>
     )
@@ -294,9 +296,9 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
         asideAlone={asPage || (filling && !narrow)}
         asideFullScreen={fullScreen && !narrow}
         aside={aside}
-        onOpenAside={openAside}
-        onCloseAside={closeAside}
+        onCloseAside={() => setOpen(undefined)}
         onExpandAside={named && !asPage ? () => setFilling(true) : undefined}
+        asideChoices={settings ? undefined : { items: pickable, onSelect: setOpen }}
         edgeInset={8}
         status={status}
       >

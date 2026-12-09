@@ -1305,8 +1305,8 @@ A gadget's page (`/app/<id>`, the side pane as the page) shows it as it is kept,
 everyone sees: a chat's changes are only beside that chat (`keptVersion`). It leads to a chat
 with it, as using it with the agent (a slides gadget whose agent builds the deck with you) and
 carrying on building it both happen in a chat. For whoever builds in its workspace (not
-`role === 'use'`), its header ends in Chat (`GadgetChatMenu`), the one labelled control, and its one
-primary button, last of all after the full-screen button, however the page was come to. It opens
+`role === 'use'`), its header ends with Chat (`GadgetChatMenu`), its one primary button, an icon
+alone, at its far end, however the page was come to. It opens
 to the chat the page was opened from, first, as the way back (`?chat=`, which More's Open app
 beside a chat names: back in the history when it was the step before, else to that chat with it
 beside it), then New chat (`/?workspace=<id>&open=`, greeted "what should we do with Slides?"
@@ -1315,7 +1315,9 @@ on in (`aside/itemChats.ts`, tested, over `useWorkspaceChats`), those that last 
 (`lastShown`, kept in the user's preferences so it follows them to another browser) first and
 saying so, agents' runs left out. Opening one remembers it
 there. With no chats and none to go back to, Chat starts a new one at once. It is left out in full
-screen; on a phone it is its icon alone and the crumb gives way to the back arrow. The backend does not record
+screen; on a phone the back arrow starts the header, and the crumb gives way to that.
+Beside a page whose room it took (see Beside the page), the header has no Chat, and starts with a
+button back to that page instead. The backend does not record
 which chat made a gadget, so nothing claims to know it. The design record is
 `plans/gadget-to-chat.md`; the gallery has it as "SidePane as a gadget's page".
 
@@ -1342,16 +1344,14 @@ gallery has it as "GadgetAsk". The design record, with what the backend can't sa
 
 ## A gadget's settings
 
-A gadget's header, beside a chat or as its own page, starts with a switch for whoever may build in
-its workspace between what it looks like and its code (`IconSwitch`: a preview icon and a code icon,
-and a thumb that slides under the one that is on). It is first, ahead of the workspace's crumb, so
-that it stays where it is whatever follows, and apart from what can be done with the gadget. On a
-phone it is not in the header but in more, as Show the code or Show the app, first in it.
+For whoever may build in a gadget's workspace, the way between what it looks like and its code is
+in more, first in it, wherever the gadget is shown: Show the code, or Show the app once its code is
+shown. It is never a control of the header's own, which starts with Chat where no chat is in sight.
 Switching to the code shows it in the gadget's place in the pane (`GadgetCodeView`), at once and
 with nothing of the gadget showing, which is hidden rather than gone, so that it keeps running. The
-title says nothing of it: the switch is the one place that shows which is on. The code opened again
-is at the file it was left at. The pull tab only has the header to do with. The menu is, beside the
-page, the way to its own page first (Open app, Open in Library for what else was made, Open on its
+title says nothing of it: more's first item is the one place that says which is on. The code opened again
+is at the file it was left at. The pull tab only has the header to do with. After that the menu is, beside the
+page, the way to its own page (Open app, Open in Library for what else was made, Open on its
 own for a file), then Reload and Export (a submenu of `ExportItems`, for whoever can use it, as in
 the settings), then after a separator, at its foot, App settings for whoever may build there (a
 file has Download in place of Export and the settings). That goes to its settings page
@@ -1628,40 +1628,53 @@ page out with). Several can be open, one of them shown; the rules for that are p
 open (`useAsideState`) and hands the ways to open it down (`useAside`). It stays open from one
 page to the next.
 
-The pane can be put away with things still open in it: by the arrow at the end of its header, or by
+The pane can be put away with things still open in it: by Hide in the size menu at the end of its header, or by
 dragging the gap far past the pane's narrowest, where the pane dims to say that letting go closes
 it. It goes at the width it has then, with what is in it keeping that width and sliding out under
-the edge, and opens again as wide as before it was dragged. The sidebar's Library button brings it
-back; with nothing open it shows the pane empty, with no surface and no bar, which there is nothing
-to make room for. Opening something shows the pane too. Closing the last thing open puts the pane
-away with it.
+the edge, and opens again as wide as before it was dragged. It is only ever opened on something:
+there is no empty pane to pick from. Opening something shows it (the library's picker, an app
+card, a row, a link, or the edge, below), and closing the last thing open puts the pane away with
+it.
 
 Dragged the other way, until the page is all but gone, the page dims to say that letting go expands
 the pane (`SplitLayout`'s `onExpandAside`, given where something is open beside a chat or a
-workspace's page), and so does a step wider than its widest from the keyboard. That is the only
-way there: it is a size, not a place, so the address stays the page's and the pane has the page's
+workspace's page), and so do a step wider than its widest from the keyboard and Expanded in the size menu. It is a
+size, not a place, so the address stays the page's and the pane has the page's
 version still, a chat's changes and all, with the page kept under it (`asideAlone`). Left behind
-with the page, as full screen is. Expanded, the arrow at the end of the header is Side by side,
-which puts the page back first, and only then Hide. It is as wide when it comes back beside the
-page as before it was dragged over.
+with the page, as full screen is. Side by side, in the size menu, puts the page back. With the page gone, the header
+starts with an icon button that puts it back (`ArrowRightFromLineIcon`), the same over a chat as
+over a workspace's page, labelled for the one it is over (`SidePane`'s `besideChat`: "Show the
+chat" or "Show the workspace"). It is not a Chat menu, as the page it took the room of may not be a
+chat. It is as wide when it comes back beside the page as before it was dragged over.
 
-A pane that was put away can also be had back from the page's far edge, empty or not. As it goes,
-the page stops a little short of the edge and the handle stays out there for a moment, to show
-where the pane went, then both slide away. A pointer that reaches the edge brings them out again:
-clicking the handle shows the pane, and so does pulling it out, which opens room as far as it is
-pulled. Only reaching the edge does it, not being near, because the page's scrollbar is there.
-Beside a chat it shows what was last shown there, or what was made last. Until the library has
-been read, it opens empty, then shows the first thing found, or that there is nothing.
+With the pane away, what the page's workspace has made is offered along the page's far edge, as a
+Mac's dock offers apps (`SplitLayout`'s `asideChoices`, drawn by `LibraryRail`), beside a chat, a
+new chat or a workspace's page alike: an icon each, all of them, latest first, as close together as
+the window's height needs, keeping some room spare for those that grow when there are many. A
+pointer near the edge (the last few pixels of the page, below the header and clear of the window's
+foot) moves the page in a little to show them in room of their own, as if they were under it. The
+icons magnify about their middles towards the pointer, pushing the others apart, the one under it
+staying under it, and no further than the room's ends (`layOut`); each has its name beside it over
+the page, as a tooltip, smaller and cut shorter in its middle with distance, as Finder cuts a name
+(`fitMiddle`, measured, and written into the bubble rather than rendered as the pointer moves),
+going, fading and tucking in towards its icon, before it would keep fewer than two characters
+either side of its ellipsis. Clicking one shows it. Once out it stays for a pointer anywhere by
+it, over the end of the page too, so that what moved in with the page, such as its scrollbar, is
+reached there. Tabbing to it brings it out too, the focused one magnified as if pointed at, with
+Up, Down, Home and End along it. As the pane is put away the page stops a little short of the edge
+and the icons are out for a moment, with no names, to show where it went. Each time, the page
+comes back over them, which cut them off at its edge as it does (`covered`). It is not pulled out,
+and the gap there is not a divider. A narrow screen has nothing at its edge: the chat header's
+picker is the way there.
 
 A workspace's page (`/workspace/<id>`) has the aside as a chat does (`?open=`): what its Library
-tab lists opens beside it, as the workspace has it, with no chat's changes, and it is had back
-from the edge the same way (not on a narrow screen, where the strip tapped for it would be over
-the ends of the rows). What the workspace has made stays beside the page from one of its pages to
+tab lists opens beside it, as the workspace has it, with no chat's changes, and what it has made
+is offered along the edge the same way. What the workspace has made stays beside the page from one of its pages to
 another (`carryAside`): from its own page to a chat or a new one, and back by the workspace's
 crumb or the sidebar, so that the same output is in sight from one chat to the next. A file is its
 chat's, and is left there.
 
-What is listed beside a chat, and on its settings page, is everything its workspace has made
+What is listed beside a chat is everything its workspace has made
 (`useChatLibrary`): the library (`useLibrary()`, the app's one outputs feed), and what the chat has
 made or worked on that the library does not have yet (a gadget still to be accepted, a worktree),
 as far as the conversation is loaded (`chatAsideItems`, from its rows). A file shown beside the
@@ -1678,10 +1691,21 @@ metadata, on opening, reconnecting and before keeping changes, comes from
 
 The card (`SidePane`) is a header, then what is shown on a tinted surface that fills the rest of the
 card out to its sides and bottom, with rounded top corners and a line along its top only. The header
-starts with the name of the one shown (`SidePaneTitle`). At its far end: who else has the workspace
+starts with the name of the one shown (`SidePaneTitle`). Beside the page, where it has anything to show,
+that name comes after the library's button (`choices`, `LibraryPicker`): its icon, how many there are and a
+caret, which opens to all of them under a field to find one by (`OptionPicker`, as `WorkspacePicker` has it),
+the one shown ticked, to show another. The picker is with the library, so there is only ever one: in the
+pane's header while the pane is open, beside a chat as much as anywhere, and at the end of a chat's header
+(`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there. It slides from the one to
+the other as the pane opens and is put away (`LIBRARY_PICKER`, a `HeaderBubble` name, which carries on from
+one still on its way out with its pane too). With nothing in the library, once it is read, the button is drawn disabled
+but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the app" back), never in the
+header. At its far end: who else has the workspace
 open, more (its own page, reload, its settings), the Share menu where the one shown can be shared, or else a link
-to copy, full screen, and the arrow. Each of the last two is one thing, in the same place wherever
-the pane is; going to its own page goes somewhere, so it is in more. Where the header is crammed (narrower than `CRAMPED_BELOW`,
+to copy, and its size. Beside the page that is one menu, last of all, of the sizes it can have, each with the
+icon of how it lays the window out, which the menu’s button shows of the one it has, before a caret, ticked in the
+menu: Side by side, Expanded (all of the page's room) and Full screen, and under a line Hide, which
+puts it away. As the page it has the one other size, so a Full screen button. Going to its own page goes somewhere, so it is in more. Where the header is crammed (narrower than `CRAMPED_BELOW`,
 measured, as the menu is drawn outside it) Share is in more instead, first in it as a submenu of Invite user and Create template, and the name is
 left the room. The bar at the top of the surface, in the middle, pushes the
 header up out of the way and pulls it back down (`Grabber`); clicking it does the same. People
@@ -1834,14 +1858,14 @@ its own would run as the app, so it is given from a `data:` URL, which has no or
 
 Full screen has the pane fill the window to its very edges, with no frame or corners, over the
 sidebar and the page, which are made inert: beside the page, expanded or not, as much as as the
-page, with the same button, and left behind with the page. The card leaves its place (which is
+page, from the size menu beside the page and a button of its own as the page, and left behind with the page. The card leaves its place (which is
 kept, to go back to) and grows to the window's edges by animating the edges themselves, not a scale,
 so the gadget is laid out at each size rather than stretched, and its frame is never moved in the
 document, which would reload it. Escape leaves full screen, also from inside the gadget, whose page
 passes the key on.
 
-The header then has what it has out of full screen but for Hide and Chat: the way out is the
-button full screen was gone into by. The header is put away and had back by the bar as beside the page; doing so squares off the surface's top corners
+The header then has what it has out of full screen but for Chat: the way out is the size menu,
+or the button, that full screen was gone into by. The header is put away and had back by the bar as beside the page; doing so squares off the surface's top corners
 as it goes, so they are square at the window's top. Gone into full screen, it goes away by itself
 after a second, the once: brought back, it stays, and leaving full screen brings it back if it went
 by itself and nobody has taken hold of the bar since. Taking hold of the bar in that second is
@@ -1857,7 +1881,7 @@ the width springs across the jump, and what was in the sidebar fades out, keepin
 before the other fades in and comes into focus; never both at once. Dragged narrower than itself,
 the rail does not resist or squeeze: it keeps its width and follows the pointer out under the
 edge. Well past, it dims and is hidden when let go, the way the aside is put away, and is had back from the
-window's near edge the way the aside is from the far one: clicking the handle shows it as it was,
+window's near edge by a handle there: clicking it shows it as it was,
 and pulling it out brings the rail out first, then the sidebar past the rail. The arrow keys on
 the handle step through the same: narrower than its narrowest collapses, and the rail hides.
 
@@ -1902,8 +1926,8 @@ served securely, which has no `crypto.randomUUID()` and no clipboard: make ids s
 A named header bubble that carries on from one elsewhere along the header slides over from there.
 
 What is beside a chat on a wider screen comes over all of it from the far edge, as the page moves
-a little aside beneath it, and is had back by a tap at that edge, where a pill shows. It goes by a
-back button at the start of its header. Neither is swiped: the system's own gestures at the
+a little aside beneath it, from the chat header's library picker, as there is nothing at the edge
+to tap. It goes by a back button at the start of its header. Neither is swiped: the system's own gestures at the
 window's edges, such as Android's back, would take the swipe. Everything here that moves on its
 own after a tap (the sidebar, the page, the aside) is the browser's own animation of `translate`
 (`NarrowShell`'s `useSlide`), never a value moved from script each frame, which Chrome on Android

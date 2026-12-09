@@ -2,9 +2,10 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Reac
 import { AnimatePresence, animate, motion, useMotionValue, useMotionValueEvent, usePresence, useTransform, type MotionValue } from 'motion/react'
 import { motionTransition, useReducedMotion } from '@gadgets/ui'
 import { cn } from '@cloudflare/kumo/utils'
+import { LibraryRail, type LibraryRailItem } from '@/blocks/LibraryRail'
 import { ResizeHandle } from '@/components/ResizeHandle'
 import { clampSize, resistSize, settleSize } from '@/components/resizing'
-import { CLICK_SLOP, CLOSING_DIM, EDGE_GAP, OPENING_TIMING, useEdgeHint } from './useEdgeHint'
+import { CLOSING_DIM, EDGE_GAP, OPENING_TIMING, useEdgeHint } from './useEdgeHint'
 import { SCROLLBARS_AWAY, useScrollbarsAway } from './useScrollbarsAway'
 
 export type SplitLayoutProps = {
@@ -30,10 +31,11 @@ export type SplitLayoutProps = {
   /** The divider came to rest elsewhere, to be kept for the next time: the aside's share of the room. */
   onAsideShareChange?: (share: number) => void
   /**
-   * Shows the aside, when none is showing. The page's far edge then has a handle for it, which
-   * comes out when the pointer reaches the edge, and for a moment after the aside is put away.
+   * What can be shown beside the page, offered along its far edge while the aside is away
+   * (`LibraryRail`), which comes out when the pointer is near the edge, and for a moment after
+   * the aside is put away. Choosing one shows it.
    */
-  onOpenAside?: () => void
+  asideChoices?: { items: readonly LibraryRailItem[]; onSelect: (key: string) => void }
   /**
    * The divider was let go far past the aside's narrowest, which asks for the aside to be put
    * away. Left out, the aside only resists there.
@@ -46,7 +48,7 @@ export type SplitLayoutProps = {
   onExpandAside?: () => void
   /**
    * How much room there is past the layout's far edge, in pixels, such as the padding of what it
-   * is in. The handle at the edge is set midway between the page and the end of that room.
+   * is in. What is offered at the edge is set midway between the page and the end of that room.
    */
   edgeInset?: number
 }
@@ -63,8 +65,6 @@ const CLOSES_AT = 0.6
 // Dragged so that the page is narrower than this share of its narrowest, the aside expands when
 // let go, and the page is dimmed meanwhile to say so.
 const EXPANDS_AT = 0.6
-// Pulled out of the edge by at least this many pixels, the aside opens when let go.
-const OPENS_AT = 48
 // A scroller marked `data-scroll-focus` shows that it has the keyboard's focus on the card, in the browser's own focus ring as the rest of the app's are, which follows the card's corners.
 const PANE = 'flex min-w-0 basis-0 flex-col overflow-hidden rounded-3xl bg-kumo-base ring ring-kumo-line has-[[data-scroll-focus]:focus-visible]:[outline:auto_1px_-webkit-focus-ring-color]'
 // The card's corners beside the page (`rounded-3xl`). Filling the window it has none, nor any
@@ -145,7 +145,6 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, onGone, childr
   // As it was when it arrived or went, not as it is later.
   const asPage = useEffectEvent(() => isPage)
   const [arrivedAsPage] = useState(isPage)
-  // From however far open it is: it may have been pulled part of the way out of the edge.
   useEffect(() => {
     const to = isPresent ? 1 : 0
     // Shown again before it had gone, it is not about to close any more.
@@ -177,13 +176,12 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, onGone, childr
  * dragged to divide the room between them (see `ResizeHandle`); the division is kept for the next
  * time. Dragged well past the second card's narrowest, the card dims, and closes when let go.
  *
- * An aside that was put away can be had back from the page's far edge. The pointer reaching the
- * edge moves the page in a little and brings a handle out there, as putting the aside away does
- * for a moment, to show where it went. Clicking the handle opens the aside, and so does pulling
- * it out.
+ * With the aside away, what can be shown in it is offered along the page's far edge
+ * (`asideChoices`): a pointer near the edge moves the page in a little and brings it out there, as
+ * putting the aside away does for a moment, to show where it went. Choosing one shows it.
  */
 export const SplitLayout = ({
-  children, aside, status, asideAlone = false, asideFullScreen = false, initialAsideShare, onAsideShareChange, onOpenAside, onCloseAside, onExpandAside, edgeInset = 0,
+  children, aside, status, asideAlone = false, asideFullScreen = false, initialAsideShare, onAsideShareChange, asideChoices, onCloseAside, onExpandAside, edgeInset = 0,
 }: SplitLayoutProps) => {
   const reduceMotion = useReducedMotion() ?? false
   const root = useRef<HTMLDivElement>(null)
@@ -205,10 +203,8 @@ export const SplitLayout = ({
   const pageWidth = useMotionValue<number | 'auto'>('auto')
   // The edge's gap becomes the gap between the cards as the aside opens, and goes with the page.
   const gap = useTransform(() => (EDGE_GAP * peek.get() * (1 - open.get()) + GAP * open.get()) * (1 - alone.get()))
-  // The handle is in the middle of the gap between the cards. At the edge it is as far from the
-  // page as from the end of the room past the layout, which is past the middle of the gap by
-  // half that room.
-  const handleShift = useTransform(open, (amount) => ((1 - amount) * edgeInset) / 2)
+  // How much of the room held open at the edge the page is over, which what is offered there goes under.
+  const edgeCovered = useTransform(() => EDGE_GAP * (1 - peek.get()))
   // Whatever resizes the cards: dragging the divider, the aside coming or going, the edge's gap.
   // By what is laid out, since not all that goes on moves anything: the pointer coming near
   // the divider between two cards does not.
@@ -220,10 +216,8 @@ export const SplitLayout = ({
   const closes = useRef(false)
   // Where the divider rests, for assistive technology. Not followed while it is dragged.
   const [rest, setRest] = useState(initialShare)
-  // The drag under way: the aside's width and share when the handle was taken hold of, whether
-  // that was at the edge with the aside away, and the furthest the pointer has been from there.
-  const drag = useRef({ width: 0, share: initialShare, opening: false, moved: 0 })
-  const openedAt = useRef(0)
+  // The drag under way: the aside's width and share when the handle was taken hold of.
+  const drag = useRef({ width: 0, share: initialShare })
   // The share the aside had before it was dragged shut: it goes at the width it was dragged to,
   // and has this again once it has gone, or as soon as it is back.
   const reopensAt = useRef<number>(undefined)
@@ -269,17 +263,9 @@ export const SplitLayout = ({
   const dragTo = (offset: number) => {
     const { width, min, max } = room()
     const wanted = drag.current.width - offset
-    drag.current.moved = Math.max(drag.current.moved, Math.abs(offset))
-    if (!drag.current.opening) {
-      share.set(resistSize(wanted, min, max) / width)
-      setCloses(onCloseAside !== undefined && wanted < min * CLOSES_AT)
-      setExpands(onExpandAside !== undefined && width - wanted < min * EXPANDS_AT)
-      return
-    }
-    // Pulled out of the edge, room opens as far as it is pulled: up to the width the aside had,
-    // and wider from there.
-    open.set(clampSize(wanted / (drag.current.share * width), 0, 1))
-    share.set(Math.max(drag.current.share, resistSize(wanted, min, max) / width))
+    share.set(resistSize(wanted, min, max) / width)
+    setCloses(onCloseAside !== undefined && wanted < min * CLOSES_AT)
+    setExpands(onExpandAside !== undefined && width - wanted < min * EXPANDS_AT)
   }
 
   const dragEnd = () => {
@@ -289,15 +275,6 @@ export const SplitLayout = ({
       setExpands(false)
       settle(within(drag.current.share))
       return onExpandAside?.()
-    }
-    const { opening, moved } = drag.current
-    if (opening) {
-      const pulled = open.get() * share.get() * room().width
-      if (moved >= CLICK_SLOP && pulled < OPENS_AT) return settleSize(open, 0, reduceMotion)
-      // The card that arrives carries on opening from here.
-      openedAt.current = performance.now()
-      onOpenAside?.()
-      return settle(within(share.get()))
     }
     if (!closes.current) return settle(within(share.get()))
     // It goes as it is, dimmed, and is as wide the next time as before it was dragged shut.
@@ -348,31 +325,23 @@ export const SplitLayout = ({
         onPointerEnter={() => scrollbars.pointerInGap(true)}
         onPointerLeave={() => scrollbars.pointerInGap(false)}
       >
-        <motion.div style={{ x: handleShift }} className="absolute inset-y-0 left-1/2 w-0">
-          {!asideAlone && (shown || onOpenAside) && (
+        <div className="absolute inset-y-0 left-1/2 w-0">
+          {!asideAlone && shown && (
             <ResizeHandle
               aria-label="Resize panes"
               // The divider's place, as the page's share of the room.
-              value={shown ? Math.round((1 - rest) * 100) : 100}
+              value={Math.round((1 - rest) * 100)}
               min={0}
               max={100}
-              edge={shown ? undefined : 'right'}
-              hint={hinting}
-              // With the aside open, holding the edge's gap open changes nothing that is seen.
-              onReach={(reached) => settleSize(peek, reached ? 1 : 0, reduceMotion || (reached && open.get() >= 1))}
               onDragStart={() => {
                 scrollbars.hold()
                 share.stop()
                 open.stop()
-                drag.current = { width: shown ? share.get() * room().width : 0, share: share.get(), opening: !shown, moved: 0 }
+                drag.current = { width: share.get() * room().width, share: share.get() }
               }}
               onDrag={dragTo}
               onDragEnd={dragEnd}
               onStep={(direction) => {
-                if (!shown) {
-                  if (direction === -1) onOpenAside?.()
-                  return
-                }
                 const to = within(share.get() - direction * STEP)
                 // A step narrower than its narrowest puts it away, to open again as wide as it was.
                 if (direction === 1 && onCloseAside && to >= share.get()) {
@@ -384,14 +353,24 @@ export const SplitLayout = ({
                 share.jump(to)
                 rested(to)
               }}
-              // Not by the second click of two that opened it.
-              onReset={() => {
-                if (shown && performance.now() - openedAt.current > 500) settle(EVEN)
-              }}
+              onReset={() => settle(EVEN)}
             />
           )}
-        </motion.div>
+        </div>
       </motion.div>
+      {/* Along the far edge, over the gap held open for it and the room past the layout. */}
+      {!shown && !asideAlone && asideChoices && asideChoices.items.length > 0 && (
+        <div className="absolute inset-y-16 z-30" style={{ right: -edgeInset, width: EDGE_GAP + edgeInset }}>
+          <LibraryRail
+            items={asideChoices.items}
+            onSelect={asideChoices.onSelect}
+            hint={hinting}
+            edgeInset={edgeInset}
+            onReach={(out) => settleSize(peek, out ? 1 : 0, reduceMotion)}
+            covered={edgeCovered}
+          />
+        </div>
+      )}
       <AnimatePresence initial={false}>
         {shown ? <AsideCard key="aside" share={share} open={open} alone={alone} isPage={asideAlone} dim={dim} fullScreen={asideFullScreen} onGone={reopened}>{aside}</AsideCard> : null}
       </AnimatePresence>

@@ -1,8 +1,9 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams, useRouter } from '@tanstack/react-router'
 import { asideItemFor, carriedOpen, formatAsideRef, itemPageId, keptVersion, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
-import { AsidePane, EmptyAsidePane } from '@/aside/AsidePane'
-import { lastShown, rememberShown } from '@/aside/lastShown'
+import { asideItemIcon } from '@/aside/asideItemIcon'
+import { AsidePane } from '@/aside/AsidePane'
+import { rememberShown } from '@/aside/lastShown'
 import { carryAside, useAsideNavigation, type BesideRef } from '@/aside/useAsideNavigation'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { waitingCountsOf, waitingWords } from '@/workspaces/waitingWords'
@@ -178,33 +179,16 @@ const AppFrame = () => {
       : workspacePage && { workspaceId: workspacePage.params.workspaceId, open: workspacePage.search.open }
   const chatId = chatPage?.params.chatId
   const chatRef = chatPage && { workspaceId: chatPage.params.workspaceId, chatId: chatPage.params.chatId }
-  // The page that has its workspace's library to show beside it: a chat, or the workspace's own,
-  // where what was made is shown as it stands, with no chat's changes.
-  const besideRef: BesideRef | undefined = chatRef ?? (workspacePage && { workspaceId: workspacePage.params.workspaceId })
+  // The page that has its workspace's library to show beside it: a chat, or the workspace's own or
+  // a chat still to be made in it, where what was made is shown as it stands, with no chat's changes.
+  const besideRef: BesideRef | undefined = chatRef ?? (besideOf && { workspaceId: besideOf.workspaceId })
   // Where what is shown comes from: the page it is beside, or the chat an item's own page names,
   // which says what the item is (a file's name and type) and where its bytes are.
   const pageChatId = itemPage?.search.chat
   const shownFrom = besideRef ?? (pageItem && pageChatId !== undefined ? { workspaceId: pageItem.workspaceId, chatId: pageChatId } : undefined)
   const named = besideOf && parseAsideRef(besideOf.open)
-  // The aside, had back beside a page that has shown nothing of what it has: open with nothing in
-  // it while the library is read, until something turns up. Kept for that page alone.
-  const besideRefWorkspaceId = besideRef?.workspaceId
-  const besideKey = besideRefWorkspaceId === undefined ? undefined : chatId === undefined ? besideRefWorkspaceId : `${besideRefWorkspaceId}/${chatId}`
-  const [openedEmptyAt, setOpenedEmptyAt] = useState<string>()
-  if (openedEmptyAt !== undefined && (named || openedEmptyAt !== besideKey)) setOpenedEmptyAt(undefined)
-  const openedEmpty = besideKey !== undefined && !named && openedEmptyAt === besideKey
   const library = useChatLibrary(shownFrom)
   const { items, known } = library
-
-  // What was made last, once the library has been read.
-  const firstFound = openedEmpty ? items[0]?.key : undefined
-  useEffect(() => {
-    if (firstFound !== undefined && besideRefWorkspaceId !== undefined) aside.show(firstFound, { workspaceId: besideRefWorkspaceId, chatId })
-  }, [firstFound, besideRefWorkspaceId, chatId, aside])
-  const hideEmpty = () => {
-    writeLayoutPrefs({ asideOpen: false })
-    setOpenedEmptyAt(undefined)
-  }
 
   // Full screen belongs to the page it was asked for on, so it is left behind with it, and with
   // what it filled the window with: an item's page, or what is shown beside a chat or a workspace.
@@ -262,6 +246,15 @@ const AppFrame = () => {
       search: { open: formatAsideRef({ kind: 'output', workpieceId: output.workpieceId }) },
     })
 
+  // A chat in a workspace with `open` beside it, remembered as what it last showed, and a new one
+  // there, greeted by the item's name: where an item's Chat goes.
+  const openChatWith = (inWorkspace: string, open: string, chat: { id: number; title?: string }) => {
+    rememberShown(preferences, inWorkspace, chat.id, open)
+    void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: inWorkspace, chatId: chat.id }, search: { open }, state: { chatTitle: chat.title } })
+  }
+  const newChatWith = (inWorkspace: string, open: string, gadgetTitle: string) =>
+    navigate({ to: '/', search: { workspace: inWorkspace, open }, state: { gadgetTitle } })
+
   let asideElement: ReactNode = null
   // What is shown beside the page takes all of its room from the divider dragged all the way over.
   let expandAside: (() => void) | undefined
@@ -274,10 +267,7 @@ const AppFrame = () => {
     // Opened from beside the chat, going back is back there as it was; opened with a chat named
     // otherwise, such as by a link, it is going to that chat with it beside it.
     const openedHere = router.state.location.state.fromChat === true
-    const toChat = (chat: { id: number; title?: string }) => {
-      rememberShown(preferences, pageWorkspaceId, chat.id, open)
-      void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: pageWorkspaceId, chatId: chat.id }, search: { open }, state: { chatTitle: chat.title } })
-    }
+    const toChat = (chat: { id: number; title?: string }) => openChatWith(pageWorkspaceId, open, chat)
     asideElement = (
       <AsidePane
         placement="page"
@@ -294,7 +284,7 @@ const AppFrame = () => {
         onBack={narrow ? up : undefined}
         fromChat={fromChat === undefined ? undefined : { chatId: fromChat, onBack: openedHere ? () => router.history.back() : () => toChat({ id: fromChat }) }}
         onOpenChat={toChat}
-        onNewChat={(gadgetTitle) => navigate({ to: '/', search: { workspace: pageWorkspaceId, open }, state: { gadgetTitle } })}
+        onNewChat={(gadgetTitle) => newChatWith(pageWorkspaceId, open, gadgetTitle)}
       />
     )
   } else if (besideOf && named) {
@@ -312,14 +302,17 @@ const AppFrame = () => {
         onUpdateProposed={openUpdate}
         onDeleted={aside.hide}
         onHide={aside.hide}
+        // The library's button, which is here while the pane is open, and in the chat's header while it is not.
+        choices={{ items, onSelect: (key) => aside.show(key, { workspaceId: besideWorkspaceId, chatId }) }}
         expanded={expanded}
         onShrink={() => setExpanded(false)}
+        onExpand={() => setExpanded(true)}
+        // A chat, or one about to be: a workspace's own page is not.
+        besideChat={workspacePage === undefined}
         // Its page names the chat, which it goes back to, and a file is fetched through.
         onOpenPage={() => navigate({ ...pageOf(besideWorkspaceId, item), search: { chat: chatId }, state: { fromChat: true } })}
       />
     )
-  } else if (openedEmpty) {
-    asideElement = <EmptyAsidePane reading={library.reading} problem={library.problem} onRetry={library.retry} onHide={hideEmpty} narrow={narrow} />
   }
 
   // The viewer's recent chats, each with its workspace, for whoever is in it.
@@ -623,17 +616,15 @@ const AppFrame = () => {
   )
   // A browser notification clicked opens its chat in the tab last used.
   useBrowserPushSync((path) => void router.navigate({ href: path }))
-  // Had back from the edge: what was last shown beside the page, or what was made last. Before
-  // the library has been read, the pane opens empty until it has.
-  const openAside = besideRef && besideKey && !named && !openedEmpty
-    ? () => {
-        const open = lastShown(preferences.getSnapshot(), besideRef.workspaceId, besideRef.chatId) ?? items[0]?.key
-        if (open !== undefined) return aside.show(open, besideRef)
-        writeLayoutPrefs({ asideOpen: true })
-        setOpenedEmptyAt(besideKey)
+  // With nothing beside the page, what its workspace has made is offered along its far edge, and
+  // picking one shows it.
+  const asideChoices = besideRef && !named
+    ? {
+        items: items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) })),
+        onSelect: (key: string) => aside.show(key, besideRef),
       }
     : undefined
-  const closeAside = besideOf && named ? aside.hide : openedEmpty ? hideEmpty : undefined
+  const closeAside = besideOf && named ? aside.hide : undefined
 
   // What opening a workspace asks that no pane of its asks is the page, beside the sidebar, which
   // stays to go elsewhere by: in the item's place on its own page, else the page's. What it is in
@@ -695,9 +686,6 @@ const AppFrame = () => {
         }}
         status={status}
         aside={pageItem ? undefined : asideElement}
-        // Beside a chat only: over a workspace's page, the strip tapped at the edge would be over
-        // the ends of its rows, which open what they list.
-        onOpenAside={chatRef ? openAside : undefined}
       >
         {asked(pageItem ? asideElement : <Outlet />, true)}
       </NarrowShell>
@@ -718,9 +706,9 @@ const AppFrame = () => {
       aside={asideElement === null ? null : asked(asideElement, pageItem !== undefined)}
       asideAlone={pageItem !== undefined || expanded}
       asideFullScreen={fullScreen}
-      onOpenAside={openAside}
       onCloseAside={closeAside}
       onExpandAside={expandAside}
+      asideChoices={asideChoices}
     >
       {asked(<Outlet />, pageItem === undefined)}
     </AppShell>
