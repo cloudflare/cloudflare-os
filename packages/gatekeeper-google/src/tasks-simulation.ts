@@ -27,6 +27,12 @@ export type RenameListPayload = {
 
 export type DeleteListPayload = {
   listId: string;
+  /**
+   * Tasks the view queued to move to another list before deleting this one. Google deletes a
+   * list's tasks with it, so the delete refuses to apply while any of them is still in it: the
+   * move that was to take it out failed, or was rejected.
+   */
+  movedOutTaskIds?: string[];
 };
 
 export type CreateTaskPayload = {
@@ -43,13 +49,6 @@ export type CreateTaskPayload = {
 export type UpdateTaskPayload = {
   listId: string;
   taskId: string;
-  /**
-   * Candidate parent task IDs in `listId` when this update was staged: a defined array (`[]` for a
-   * known root task, or parent IDs for a subtask) narrows cross-list transfer blocking to those
-   * parents; `undefined` means ancestry was not read at staging time (e.g., note-clearing update),
-   * so same-source cross-list transfers wait conservatively.
-   */
-  fromParentIds?: string[];
   title?: string;
   notes?: string | null;
   due?: string | null;
@@ -62,28 +61,28 @@ export type MoveTaskPayload = {
   sourceListId: string;
   destinationListId: string;
   taskId: string;
-  /**
-   * Every parent task ID the moved task could still be under in `sourceListId` when this move
-   * applies (live parent plus any earlier pending create/move parent), so deleting any of those
-   * parents waits for a rescuing move even if an intermediate move is rejected.
-   */
-  fromParentIds?: string[];
   /** `undefined` = preserve current parent (in-list move only); `null` = move to top level. */
   parentId?: string | null;
   /** `null` = first among siblings; `undefined` = omit `previous` parameter. */
   afterTaskId?: string | null;
   submittedAt?: string;
+  /**
+   * Cross-list moves only: subtasks the view queued to move out from under this task before
+   * moving it. Google moves a task's subtasks with it, so the move refuses to apply while any of
+   * them is still there: the move that was to take it out failed, or was rejected.
+   */
+  movedOutTaskIds?: string[];
 };
 
 export type DeleteTaskPayload = {
   listId: string;
   taskId: string;
   /**
-   * Known candidate parent task IDs when deleting a provisional task (`[]` for a provisional root),
-   * or `undefined` when deleting a concrete task without a live read (conservatively blocks
-   * same-source cross-list parent transfers).
+   * Tasks the view queued to move out from under this task before deleting it. Google deletes a
+   * task's subtasks with it, so the delete refuses to apply while any of them is still there: the
+   * move that was to take it out failed, or was rejected.
    */
-  fromParentIds?: string[];
+  movedOutTaskIds?: string[];
 };
 
 export type ClearCompletedPayload = {
@@ -184,35 +183,6 @@ function cloneTaskInfo(info: GoogleTaskInfo): GoogleTaskInfo {
   };
 }
 
-function mergeSortedRecords(
-  a: readonly PendingTasksRecord[],
-  b: readonly PendingTasksRecord[],
-): readonly PendingTasksRecord[] {
-  if (a.length === 0) return b;
-  if (b.length === 0) return a;
-  const out: PendingTasksRecord[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < a.length && j < b.length) {
-    const ra = a[i];
-    const rb = b[j];
-    if (ra.id < rb.id) {
-      out.push(ra);
-      i++;
-    } else if (rb.id < ra.id) {
-      out.push(rb);
-      j++;
-    } else {
-      out.push(ra);
-      i++;
-      j++;
-    }
-  }
-  while (i < a.length) out.push(a[i++]);
-  while (j < b.length) out.push(b[j++]);
-  return out;
-}
-
 // -- Task list simulation ---------------------------------------------------
 
 /** Indexes pending list-level actions by canonical list ID. */
@@ -231,7 +201,7 @@ export function createListSimulationView(
       default:
         return [];
     }
-  });
+  }, { keepOrder: true });
 }
 
 /** Pending `createList` provisional IDs that have not yet bound to a concrete Google list ID. */
@@ -241,8 +211,7 @@ export function pendingCreatedListIds(
 ): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  const sorted = pending.toSorted((a, b) => a.id - b.id);
-  for (const { action } of sorted) {
+  for (const { action } of pending) {
     if (action.kind !== "createList") continue;
     const id = action.payload.provisionalListId;
     if (!ids.isResolved(id) && !seen.has(id)) {
@@ -341,7 +310,7 @@ export function foldTaskList(
 
 /**
  * Indexes pending task actions by task ID, merging cascading actions (`moveTask`, `deleteTask`,
- * `clearCompleted`, `deleteList`) into each task's record stream in action ID order so cross-list
+ * `clearCompleted`, `deleteList`) into each task's record stream in replay order so cross-list
  * moves, subtask cascades, list clears, and list deletes fold accurately.
  */
 export function createTaskSimulationView(
@@ -360,16 +329,20 @@ export function createTaskSimulationView(
       default:
         return [];
     }
-  });
-  const broadcasts = direct.all().filter(record =>
+  }, { keepOrder: true });
+  const isBroadcast = (record: PendingTasksRecord) =>
     record.action.kind === "deleteTask" ||
     record.action.kind === "clearCompleted" ||
-    record.action.kind === "deleteList",
-  );
+    record.action.kind === "deleteList";
+  const broadcasts = direct.all().filter(isBroadcast);
   if (broadcasts.length === 0) return direct;
   return Object.freeze({
     all: direct.all,
-    forTarget: (target: string) => mergeSortedRecords(direct.forTarget(target), broadcasts),
+    // Keeps the view's replay order, which is not ID order once staged actions precede a branch's.
+    forTarget: (target: string) => {
+      const own = new Set(direct.forTarget(target).map(record => record.id));
+      return direct.all().filter(record => own.has(record.id) || isBroadcast(record));
+    },
   });
 }
 
@@ -383,8 +356,7 @@ export function pendingCreatedTaskIds(
   const target = listId !== undefined ? canonicalListId(listId, ids, defaultListId) : undefined;
   const out: string[] = [];
   const seen = new Set<string>();
-  const sorted = pending.toSorted((a, b) => a.id - b.id);
-  for (const { action } of sorted) {
+  for (const { action } of pending) {
     if (action.kind !== "createTask") continue;
     if (target !== undefined && canonicalListId(action.payload.listId, ids, defaultListId) !== target) {
       continue;
@@ -626,369 +598,58 @@ export function hasPendingClearCompleted(
   return false;
 }
 
-function touchedListIds(
-  action: TaggedAction<TasksActionPayloads>,
-  ids: TasksIdResolver,
-  defaultListId: string | undefined,
-): string[] {
-  switch (action.kind) {
-    case "createList":
-      return [ids.resolve(action.payload.provisionalListId)];
-    case "renameList":
-    case "deleteList":
-    case "createTask":
-    case "updateTask":
-    case "updateTaskManual":
-    case "deleteTask":
-    case "clearCompleted":
-      return [canonicalListId(action.payload.listId, ids, defaultListId)];
-    case "moveTask":
-    case "moveTaskManual":
-    case "moveTaskCrossList":
-    case "moveTaskCrossListManual": {
-      const src = canonicalListId(action.payload.sourceListId, ids, defaultListId);
-      const dst = canonicalListId(action.payload.destinationListId, ids, defaultListId);
-      return src === dst ? [src] : [src, dst];
-    }
-  }
-}
-
-function primaryTaskId(
-  action: TaggedAction<TasksActionPayloads>,
-  ids: TasksIdResolver,
-): string | undefined {
-  switch (action.kind) {
-    case "createTask":
-      return ids.resolve(action.payload.provisionalTaskId);
-    case "updateTask":
-    case "updateTaskManual":
-    case "moveTask":
-    case "moveTaskManual":
-    case "moveTaskCrossList":
-    case "moveTaskCrossListManual":
-    case "deleteTask":
-      return ids.resolve(action.payload.taskId);
-    default:
-      return undefined;
-  }
-}
-
-function referencedTaskIds(
-  action: TaggedAction<TasksActionPayloads>,
-  ids: TasksIdResolver,
-): string[] {
-  const out: string[] = [];
-  const primary = primaryTaskId(action, ids);
-  if (primary !== undefined) out.push(primary);
-  if (
-    action.kind === "createTask" ||
-    action.kind === "moveTask" ||
-    action.kind === "moveTaskManual" ||
-    action.kind === "moveTaskCrossList" ||
-    action.kind === "moveTaskCrossListManual"
-  ) {
-    if (typeof action.payload.parentId === "string") out.push(ids.resolve(action.payload.parentId));
-    if (typeof action.payload.afterTaskId === "string") out.push(ids.resolve(action.payload.afterTaskId));
-  }
-  return out;
-}
-
-function sharesAny(a: readonly string[], b: readonly string[]): boolean {
-  return a.some(x => b.includes(x));
-}
-
-function conflictsWithClearCompleted(action: TaggedAction<TasksActionPayloads>): boolean {
-  switch (action.kind) {
-    case "clearCompleted":
-    case "deleteList":
-    case "deleteTask":
-    case "moveTask":
-    case "moveTaskManual":
-    case "moveTaskCrossList":
-    case "moveTaskCrossListManual":
-      return true;
-    case "updateTask":
-    case "updateTaskManual":
-      return action.payload.status !== undefined;
-    default:
-      return false;
-  }
-}
-
-type MoveTasksAction = Extract<
-  TaggedAction<TasksActionPayloads>,
-  { kind: "moveTask" | "moveTaskManual" | "moveTaskCrossList" | "moveTaskCrossListManual" }
->;
-
-type PositionedTasksAction =
-  | MoveTasksAction
-  | Extract<TaggedAction<TasksActionPayloads>, { kind: "createTask" }>;
-
-function isMoveAction(action: TaggedAction<TasksActionPayloads>): action is MoveTasksAction {
-  return (
-    action.kind === "moveTask" ||
-    action.kind === "moveTaskManual" ||
-    action.kind === "moveTaskCrossList" ||
-    action.kind === "moveTaskCrossListManual"
-  );
-}
-
-function isPositionedAction(action: TaggedAction<TasksActionPayloads>): action is PositionedTasksAction {
-  return action.kind === "createTask" || isMoveAction(action);
-}
-
-function destinationListOf(
-  action: PositionedTasksAction,
-  ids: TasksIdResolver,
-  defaultListId: string | undefined,
-): string {
-  const listId = action.kind === "createTask" ? action.payload.listId : action.payload.destinationListId;
-  return canonicalListId(listId, ids, defaultListId);
-}
-
-function effectiveDestinationParentOf(
-  action: PositionedTasksAction,
-  ids: TasksIdResolver,
-): string | null | undefined {
-  if (typeof action.payload.parentId === "string") return ids.resolve(action.payload.parentId);
-  if (
-    action.kind === "createTask" ||
-    action.kind === "moveTaskManual" ||
-    action.kind === "moveTaskCrossListManual"
-  ) {
-    // Unparented creates and assigned-task moves always land at the top level (`null`), never
-    // inside a subtask group.
-    return null;
-  }
-  return action.payload.parentId;
-}
-
-function positionsOverlap(
-  prev: PositionedTasksAction,
-  current: PositionedTasksAction,
-  ids: TasksIdResolver,
-  defaultListId: string | undefined,
-): boolean {
-  if (destinationListOf(prev, ids, defaultListId) !== destinationListOf(current, ids, defaultListId)) {
-    return false;
-  }
-  const prevAfter = typeof prev.payload.afterTaskId === "string" ? ids.resolve(prev.payload.afterTaskId) : null;
-  const currAfter = typeof current.payload.afterTaskId === "string" ? ids.resolve(current.payload.afterTaskId) : null;
-  if (prevAfter !== currAfter) return false;
-  if (prevAfter !== null) return true;
-  const prevParent = effectiveDestinationParentOf(prev, ids);
-  const currParent = effectiveDestinationParentOf(current, ids);
-  if (prevParent === currParent) return true;
-  const prevPrimary = primaryTaskId(prev, ids);
-  const currPrimary = primaryTaskId(current, ids);
-  // An omitted `parentId` keeps the moved task's existing parent, which can never be the task itself.
-  if (prevParent === undefined && currParent !== prevPrimary) return true;
-  if (currParent === undefined && prevParent !== currPrimary) return true;
-  return false;
-}
-
 /**
- * Collects every parent task ID `taskId` could still be under in `sourceListId` when a newly
- * staged move applies: its live provider parent plus any parent assigned by an earlier pending
- * create or move into `sourceListId`.
+ * The tasks `pending` (replay order) moves out of `listId`, or with `parentId` out from under that
+ * task there (to another parent or the top level too): what a delete of either queued after them
+ * expects to no longer hold. A task's last move decides, so one moved back is left out; out of a
+ * list, a task last put under one that leaves counts too, since it leaves with it. A move of a
+ * task that was never under `parentId` costs that delete one read at apply.
  */
-export function collectPossibleSourceParents(
-  taskId: string,
-  sourceListId: string,
-  liveParentId: string | undefined,
+export function tasksMovedOutFrom(
+  listId: string,
+  parentId: string | undefined,
   pending: readonly PendingTasksRecord[],
   ids: TasksIdResolver,
-  defaultListId?: string,
-  extraParentIds?: readonly string[],
+  defaultListId?: DefaultListIdSource,
 ): string[] {
-  const resolvedTask = ids.resolve(taskId);
-  const canonSource = canonicalListId(sourceListId, ids, defaultListId);
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const add = (parentId: string | undefined) => {
-    if (parentId === undefined) return;
-    const resolved = ids.resolve(parentId);
-    if (seen.has(resolved)) return;
-    seen.add(resolved);
-    out.push(parentId);
-  };
-  add(liveParentId);
-  if (extraParentIds) {
-    for (const parentId of extraParentIds) add(parentId);
+  const list = canonicalListId(listId, ids, defaultListId);
+  const parent = parentId === undefined ? undefined : ids.resolve(parentId);
+  const movedOut = new Map<string, boolean>();
+  // Out of a list: the parent each task was last put under in it, null at the top level.
+  const parentAfter = new Map<string, string | null>();
+  for (const { action } of pending) {
+    if (
+      action.kind !== "moveTask" && action.kind !== "moveTaskManual" &&
+      action.kind !== "moveTaskCrossList" && action.kind !== "moveTaskCrossListManual"
+    ) {
+      continue;
+    }
+    const p = action.payload;
+    const task = ids.resolve(p.taskId);
+    const from = canonicalListId(p.sourceListId, ids, defaultListId);
+    const to = canonicalListId(p.destinationListId, ids, defaultListId);
+    if (parent === undefined && to === list) {
+      if (p.parentId !== undefined) parentAfter.set(task, p.parentId === null ? null : ids.resolve(p.parentId));
+      else if (from !== list) parentAfter.set(task, null);
+    }
+    // A move in from elsewhere matters only to undo an earlier move out.
+    if (task === parent || (from !== list && !movedOut.has(task))) continue;
+    // Within the list an omitted `parentId` keeps the task's parent; from another list it lands
+    // at the top level.
+    if (parent !== undefined && p.parentId === undefined && from === list && to === list) continue;
+    const inside = to === list &&
+      (parent === undefined || (typeof p.parentId === "string" && ids.resolve(p.parentId) === parent));
+    movedOut.set(task, !inside);
   }
-  for (const entry of pending) {
-    const a = entry.action;
-    if (
-      a.kind === "createTask" &&
-      ids.resolve(a.payload.provisionalTaskId) === resolvedTask &&
-      canonicalListId(a.payload.listId, ids, defaultListId) === canonSource
-    ) {
-      add(a.payload.parentId);
-    } else if (
-      isMoveAction(a) &&
-      ids.resolve(a.payload.taskId) === resolvedTask &&
-      canonicalListId(a.payload.destinationListId, ids, defaultListId) === canonSource &&
-      typeof a.payload.parentId === "string"
-    ) {
-      add(a.payload.parentId);
-    }
-  }
-  return out;
-}
-/**
- * Returns the ID of the earliest pending action (`id < actionId`) whose provider effect conflicts
- * with applying `current` out of order, or `undefined` when `current` can safely apply first.
- */
-export function findEarlierConflictingAction(
-  actionId: number,
-  current: TaggedAction<TasksActionPayloads>,
-  pending: readonly PendingTasksRecord[],
-  ids: TasksIdResolver,
-  defaultListId: string | undefined,
-): number | undefined {
-  const currentLists = touchedListIds(current, ids, defaultListId);
-  const currentPrimaryTask = primaryTaskId(current, ids);
-  const currentRefTasks = referencedTaskIds(current, ids);
-  // When an in-list move omits `parentId`, `applyMoveTask` sends the child's preserved parent to
-  // Google, so it must also wait for an earlier `reopen()` of that hidden parent.
-  const currentPreservedParents =
-    isMoveAction(current) && current.payload.parentId === undefined
-      ? (current.payload.fromParentIds ?? []).map(pid => ids.resolve(pid))
-      : [];
-  const sorted = pending.toSorted((a, b) => a.id - b.id);
-  for (const earlier of sorted) {
-    if (earlier.id >= actionId) break;
-    const prev = earlier.action;
-    const prevLists = touchedListIds(prev, ids, defaultListId);
-    const sameList = sharesAny(prevLists, currentLists);
-
-    // 1. Deleting a list conflicts with every other action touching that list.
-    if ((prev.kind === "deleteList" || current.kind === "deleteList") && sameList) {
-      return earlier.id;
-    }
-
-    // 2. Concurrent renames on the same list must preserve submission order.
-    if (prev.kind === "renameList" && current.kind === "renameList" && sameList) {
-      return earlier.id;
-    }
-
-    // 3. clearCompleted depends on which tasks are completed/present in that list when it runs.
-    //    One-way for createTask: an earlier subtask/positioned create must run before a later
-    //    clearCompleted can hide its parent/sibling, while a later createTask (always open, and
-    //    createSubtask already validates against pending clears) can safely auto-approve first.
-    if (
-      sameList &&
-      ((prev.kind === "clearCompleted" && conflictsWithClearCompleted(current)) ||
-        (current.kind === "clearCompleted" &&
-          (conflictsWithClearCompleted(prev) ||
-            (prev.kind === "createTask" &&
-              (prev.payload.parentId !== undefined || prev.payload.afterTaskId !== undefined)))))
-    ) {
-      return earlier.id;
-    }
-
-    // 4. Two actions mutating the same task, deleting/reopening/moving a task referenced by a
-    //    later action, or deleting/moving a task referenced by an earlier action in the same list,
-    //    or two moves targeting the same sibling position in one list.
-    const prevPrimaryTask = primaryTaskId(prev, ids);
-    if (prevPrimaryTask !== undefined && currentPrimaryTask === prevPrimaryTask) {
-      return earlier.id;
-    }
-    const prevRefTasks = referencedTaskIds(prev, ids);
-    const prevMoveChangesParentOrList =
-      isMoveAction(prev) &&
-      (prev.payload.parentId !== undefined ||
-        canonicalListId(prev.payload.sourceListId, ids, defaultListId) !==
-          canonicalListId(prev.payload.destinationListId, ids, defaultListId));
-    const prevTargetList =
-      prev.kind === "createTask"
-        ? canonicalListId(prev.payload.listId, ids, defaultListId)
-        : isMoveAction(prev)
-          ? canonicalListId(prev.payload.destinationListId, ids, defaultListId)
-          : undefined;
-    const currentSourceList =
-      current.kind === "deleteTask"
-        ? canonicalListId(current.payload.listId, ids, defaultListId)
-        : isMoveAction(current)
-          ? canonicalListId(current.payload.sourceListId, ids, defaultListId)
-          : undefined;
-    const currentRemovesOrNestsFromSource =
-      isMoveAction(current) &&
-      (typeof current.payload.parentId === "string" ||
-        canonicalListId(current.payload.sourceListId, ids, defaultListId) !==
-          canonicalListId(current.payload.destinationListId, ids, defaultListId));
-    const currentAfterTask =
-      (current.kind === "createTask" || isMoveAction(current)) && typeof current.payload.afterTaskId === "string"
-        ? ids.resolve(current.payload.afterTaskId)
-        : undefined;
-    const prevAfterTask =
-      (prev.kind === "createTask" || isMoveAction(prev)) && typeof prev.payload.afterTaskId === "string"
-        ? ids.resolve(prev.payload.afterTaskId)
-        : undefined;
-    if (
-      prevPrimaryTask !== undefined &&
-      ((prev.kind === "deleteTask" && currentRefTasks.includes(prevPrimaryTask)) ||
-        ((prev.kind === "updateTask" || prev.kind === "updateTaskManual") &&
-          prev.payload.status === "needsAction" &&
-          (currentRefTasks.includes(prevPrimaryTask) ||
-            currentPreservedParents.includes(prevPrimaryTask))) ||
-        (isMoveAction(prev) &&
-          (currentAfterTask === prevPrimaryTask ||
-            (prevMoveChangesParentOrList && currentRefTasks.includes(prevPrimaryTask)))))
-    ) {
-      return earlier.id;
-    }
-    if (
-      currentPrimaryTask !== undefined &&
-      prevTargetList !== undefined &&
-      currentSourceList === prevTargetList &&
-      ((current.kind === "deleteTask" && prevRefTasks.includes(currentPrimaryTask)) ||
-        (isMoveAction(current) &&
-          (prevAfterTask === currentPrimaryTask ||
-            (currentRemovesOrNestsFromSource && prevRefTasks.includes(currentPrimaryTask)))))
-    ) {
-      return earlier.id;
-    }
-    // A parent delete cascades to subtasks on Google: apply any earlier reparenting or cross-list
-    // move that could rescue a child out of that parent first.
-    if (
-      current.kind === "deleteTask" &&
-      currentPrimaryTask !== undefined &&
-      prevMoveChangesParentOrList &&
-      prev.payload.fromParentIds?.some(pid => ids.resolve(pid) === currentPrimaryTask) &&
-      canonicalListId(prev.payload.sourceListId, ids, defaultListId) === currentSourceList
-    ) {
-      return earlier.id;
-    }
-    // A cross-list parent transfer carries its subtasks into the destination list: wait for
-    // earlier moves, edits, or deletes targeting a subtask of the moved parent in `currentSourceList`
-    // (and conservatively wait for concrete deletes / note-clearing updates whose ancestry was not
-    // inspected at staging time) without blocking transfers on known-unrelated tasks.
-    if (
-      (current.kind === "moveTaskCrossList" || current.kind === "moveTaskCrossListManual") &&
-      currentPrimaryTask !== undefined &&
-      currentSourceList !== undefined &&
-      (((prev.kind === "updateTask" || prev.kind === "updateTaskManual" || prev.kind === "deleteTask") &&
-        (prev.payload.fromParentIds === undefined ||
-          prev.payload.fromParentIds.some(pid => ids.resolve(pid) === currentPrimaryTask)) &&
-        canonicalListId(prev.payload.listId, ids, defaultListId) === currentSourceList) ||
-        (isMoveAction(prev) &&
-          prev.payload.fromParentIds?.some(pid => ids.resolve(pid) === currentPrimaryTask) &&
-          canonicalListId(prev.payload.sourceListId, ids, defaultListId) === currentSourceList))
-    ) {
-      return earlier.id;
-    }
-    // Preserve submission order when two moves (or a create followed by a move, or an explicit
-    // `afterTaskId` create after a move/create) target the same sibling slot; default unpositioned
-    // creates remain independent so users can approve/reject new tasks in any order.
-    if (
-      isPositionedAction(prev) &&
-      (isMoveAction(current) ||
-        (current.kind === "createTask" && current.payload.afterTaskId !== undefined)) &&
-      positionsOverlap(prev, current, ids, defaultListId)
-    ) {
-      return earlier.id;
+  for (const task of parentAfter.keys()) {
+    const seen = new Set<string>();
+    for (let up = parentAfter.get(task); up && !seen.has(up); up = parentAfter.get(up)) {
+      seen.add(up);
+      if (movedOut.get(up)) {
+        movedOut.set(task, true);
+        break;
+      }
     }
   }
-  return undefined;
+  return [...movedOut].filter(([, out]) => out).map(([taskId]) => taskId);
 }

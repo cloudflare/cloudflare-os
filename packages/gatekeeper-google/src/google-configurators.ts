@@ -168,6 +168,19 @@ function sameNameKey(title: string): string {
   return (displayText(title) ?? "").normalize("NFKC").replace(/[\p{C}\p{Z}]/gu, "").toLowerCase();
 }
 
+/** Whether each title looks like another's among `titles` (see `sameNameKey`). */
+function sameNamed(titles: string[]): boolean[] {
+  let keys = titles.map(sameNameKey);
+  let counts = new Map<string, number>();
+  for (let key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return keys.map(key => counts.get(key)! > 1);
+}
+
+/** The tail of an ID, enough to tell apart entries whose names look alike. */
+function idTail(id: string): string {
+  return id.length > 8 ? `…${id.slice(-8)}` : id;
+}
+
 /**
  * Adds the tail of a Drive ID to each node whose name looks like another's in the same page, which
  * is enough to tell them apart. Duplicate names are ordinary, and a node's other columns can match
@@ -175,13 +188,10 @@ function sameNameKey(title: string): string {
  * no ID.
  */
 function tellApartSameNamed(nodes: DriveNode[]): DriveNode[] {
-  let keys = nodes.map(node => sameNameKey(node.title));
-  let counts = new Map<string, number>();
-  for (let key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  let collides = sameNamed(nodes.map(node => node.title));
   return nodes.map((node, index) => {
-    if (counts.get(keys[index])! < 2) return node;
-    let id = parseDriveNodeId(node.id)?.fileId ?? node.id;
-    let tail = id.length > 8 ? `…${id.slice(-8)}` : id;
+    if (!collides[index]) return node;
+    let tail = idTail(parseDriveNodeId(node.id)?.fileId ?? node.id);
     return { ...node, detail: node.detail ? `${node.detail} · ${tail}` : tail };
   });
 }
@@ -425,11 +435,21 @@ export class TasksConfiguratorUI extends RpcTarget implements TasksConfiguratorR
         }
         const defaultId = await defaultIdPromise;
         await assertCurrent();
-        return lists.map(list => ({
-          value: list.info.id,
-          title: list.info.title,
-          ...(list.info.id === defaultId ? { subtitle: "Default list" } : {}),
-        }));
+        // Google allows two lists one name, so a list whose name looks like another's shows its
+        // ID's tail, as Drive's nodes do (see `tellApartSameNamed`), or its whole ID where two
+        // such tails match too.
+        const collides = sameNamed(lists.map(list => list.info.title));
+        const tails = lists.map((list, index) => collides[index] ? idTail(list.info.id) : undefined);
+        const tailCounts = new Map<string, number>();
+        for (const tail of tails) if (tail) tailCounts.set(tail, (tailCounts.get(tail) ?? 0) + 1);
+        return lists.map((list, index) => {
+          const tail = tails[index];
+          const subtitle = [
+            list.info.id === defaultId ? "Default list" : undefined,
+            tail && tailCounts.get(tail)! > 1 ? list.info.id : tail,
+          ].filter(Boolean).join(" · ");
+          return { value: list.info.id, title: list.info.title, ...(subtitle ? { subtitle } : {}) };
+        });
       })();
       // Don't let a transient API error or superseded credentials poison the cache.
       options.catch(() => {

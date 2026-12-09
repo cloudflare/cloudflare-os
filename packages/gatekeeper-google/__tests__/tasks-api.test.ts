@@ -204,6 +204,11 @@ describe("GoogleTasksApi HTTP translation", () => {
     expect(err.message).not.toContain("Quarterly Layoffs");
   });
 
+  it("treats only HTTP 412 as a stale ETag", () => {
+    expect(new TasksApiError(412, "tasks.move", undefined, ["conditionNotMet"]).isPreconditionFailed).toBe(true);
+    expect(new TasksApiError(400, "tasks.patch", "FAILED_PRECONDITION").isPreconditionFailed).toBe(false);
+  });
+
   it("bounds oversized error bodies without failing to throw TasksApiError", async () => {
     const huge = JSON.stringify({ error: { status: "INTERNAL", message: "x".repeat(200_000) } });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(

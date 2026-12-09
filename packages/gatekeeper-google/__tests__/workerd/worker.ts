@@ -20,7 +20,7 @@ import type { GoogleSpreadsheetSession } from "../../src/sheets-types";
 import type { GoogleSlidesGatekeeperImplProps } from "../../src/slides";
 import type { GooglePresentationSession } from "../../src/slides-types";
 import type {
-  ActionKind, BranchView, HookController, ResourceDescription,
+  ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, GitCache, HookController, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {TestGitCache} from "../test-git-cache";
 import type {
@@ -890,15 +890,38 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return this.#tasks(facetName, id, props).getAutoApprovableActions();
   }
 
+  /**
+   * Applies one action through `applyActions()`, throwing the failure it reports. Callers name
+   * actions in the order the Workshop would list them; the list itself is theirs to keep honest.
+   */
   async tasksApplyAction(
     facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, actionId: number,
   ): Promise<void> {
     const cache = new RpcStub(new TestGitCache());
     try {
-      await this.#tasks(facetName, id, props).applyAction(actionId, cache);
+      const { failed } = await this.#tasks(facetName, id, props).applyActions({ branch: null }, [actionId], cache);
+      if (failed !== undefined) throw new Error(failed.message);
     } finally {
       cache[Symbol.dispose]();
     }
+  }
+
+  /** The facet's `startSession()` with a queue and view of the caller's, for the branch harness. */
+  async tasksStartBranchSession(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+    queue: RpcStub<ApprovalQueue>, branch: BranchView,
+  ): Promise<GoogleTasksSession> {
+    // The stub's parameter type is the queue's unwrapped shape, which a generic method keeps a
+    // stub from matching; the value is the stub the Workshop would pass.
+    return await this.#tasks(facetName, id, props).startSession(queue as never, branch) as GoogleTasksSession;
+  }
+
+  /** The facet's `applyActions()`, for the branch harness. */
+  async tasksApplyActions(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+    branch: BranchView, actions: number[], cache: RpcStub<GitCache>,
+  ): Promise<ApplyActionsResult> {
+    return this.#tasks(facetName, id, props).applyActions(branch, actions, cache);
   }
 
   async tasksRejectAction(

@@ -966,11 +966,11 @@ export class UserAccount extends DurableObject<Env> {
     }
     if (tasksOwners.size > 0) {
       // Google Tasks data is private to the connected account AND requires live Tasks read access.
-      // Both UserInfo (to verify `sub`) and a lightweight `tasklists.list(maxResults=1)` probe run
-      // against the same access token and credential generation so a revoked or missing Tasks scope
-      // cannot pass on UserInfo alone. Positive answers are cached per credential generation for
-      // SUBRESOURCE_ACCESS_ALLOWED_TTL_MS (5 minutes) and denials for
-      // SUBRESOURCE_ACCESS_DENIED_TTL_MS (1 minute).
+      // UserInfo (to verify `sub`) and, when `sub` matches a requested owner, a lightweight
+      // `tasklists.list(maxResults=1)` probe run against the same access token and credential
+      // generation, so a revoked or missing Tasks scope cannot pass on UserInfo alone. Answers are
+      // cached per credential generation for SUBRESOURCE_ACCESS_ALLOWED_TTL_MS when allowed and
+      // SUBRESOURCE_ACCESS_DENIED_TTL_MS when denied.
       let tasksOwnerIds = [...tasksOwners.keys()];
       let answers = await this.#access.cachedMany(tasksOwnerIds, ttl, async missing => {
         let credBefore = this.#credentialsId();
@@ -991,7 +991,11 @@ export class UserAccount extends DurableObject<Env> {
         let token = await getTasksObserverToken();
         let probe = async () => {
           let { sub } = await getGoogleAccountProfile(async () => token);
-          await new GoogleTasksApi(async () => token).listTaskLists({ maxResults: 1 });
+          // Another Google account can never read these tasks, so only the owner's own needs the
+          // Tasks probe: an outage there must not hold up a denial UserInfo already settles.
+          if (missing.some(subresource => tasksOwners.get(subresource) === sub)) {
+            await new GoogleTasksApi(async () => token).listTaskLists({ maxResults: 1 });
+          }
           return sub;
         };
         let sub: string;
@@ -1711,12 +1715,7 @@ async function hasChatAccess(api: ChatApi, spaceName: string, members: boolean):
  * unreadable error body) that must propagate instead of poisoning the denial cache.
  */
 function isDefiniteTasksAccessDenial(error: TasksApiError): boolean {
-  if (error.isApiDisabled) return false;
-  const indeterminate = new Set([
-    "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded",
-    "RATE_LIMIT_EXCEEDED", "USER_RATE_LIMIT_EXCEEDED", "QUOTA_EXCEEDED",
-  ]);
-  if (error.reasons.some(reason => indeterminate.has(reason))) return false;
+  if (error.isApiDisabled || error.isRateLimited) return false;
   if (error.reasons.some(reason =>
     reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT" ||
     reason === "insufficientPermissions" ||

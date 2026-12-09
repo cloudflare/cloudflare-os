@@ -1,7 +1,11 @@
 import { env } from "cloudflare:workers";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ActionKind, ResourceDescription } from "@gadgets/workshop-shared/gatekeeper";
+import type { RpcStub } from "cloudflare:workers";
+import type {
+  ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, GitCache, ResourceDescription,
+} from "@gadgets/workshop-shared/gatekeeper";
+import { runBranchHarness } from "@gadgets/gatekeeper-kit/testing";
 import type { GoogleTasksGatekeeperImplProps } from "../../src/tasks";
 import type { Cursor, GoogleTask, GoogleTaskInfo, GoogleTaskList, GoogleTaskListInfo } from "../../src/task-list-types";
 import type { GoogleTasksSession } from "../../src/tasks-types";
@@ -50,11 +54,22 @@ type TestHooks = {
   tasksRejectAction(
     facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, actionId: number,
   ): Promise<void>;
+  tasksStartBranchSession(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+    queue: RpcStub<ApprovalQueue>, branch: BranchView,
+  ): Promise<GoogleTasksSession>;
+  tasksApplyActions(
+    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
+    branch: BranchView, actions: number[], cache: RpcStub<GitCache>,
+  ): Promise<ApplyActionsResult>;
   tasksVerifyObserverAccess(
     facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
     observers: Array<{ id: string; userObjectId: string }>, subresources: string[],
   ): Promise<{ allowedObserverIds: string[] }>;
   failNextObservation(queueId: string, title: string): void;
+  pauseActionSubmission(queueId: string): void;
+  waitForPausedActionSubmission(queueId: string): Promise<void>;
+  releasePausedActionSubmission(queueId: string): void;
   pauseObservation(queueId: string, title: string, skipCount?: number): void;
   waitForPausedObservation(queueId: string): Promise<void>;
   releasePausedObservation(queueId: string): void;
@@ -157,6 +172,8 @@ function createFakeTasksServer(opts: {
   dropResponseAfterListPatch?: boolean;
   bumpEtagAfterGetForTaskId?: string;
   filterDue?: boolean;
+  /** Answers every Tasks write with a 403 for this rate-limit reason, before changing anything. */
+  rateLimitWritesWith?: string;
 }) {
   let etagCounter = 1;
   let idCounter = 100;
@@ -200,6 +217,11 @@ function createFakeTasksServer(opts: {
     }
     if (method === "PATCH" && opts.failPatchUnauthorizedForToken && auth === opts.failPatchUnauthorizedForToken) {
       return json({ error: { code: 401, status: "UNAUTHENTICATED" } }, 401);
+    }
+    if (method !== "GET" && opts.rateLimitWritesWith !== undefined) {
+      return json({
+        error: { code: 403, status: "PERMISSION_DENIED", errors: [{ domain: "usageLimits", reason: opts.rateLimitWritesWith }] },
+      }, 403);
     }
 
     requests.push({
@@ -464,10 +486,10 @@ describe("GoogleTasksGatekeeperImpl", () => {
     expect(listTypes).not.toContain("interface GoogleTasksSession");
 
     const acctKinds = (await hooks.tasksGetAutoApprovableActions("acct", "acct-1", acctProps)).map(k => k.tag);
-    expect(acctKinds).toEqual(["createTaskLists", "renameTaskLists", "manageTasks"]);
+    expect(acctKinds).toEqual(["createTaskLists", "renameTaskLists", "manageTasks", "clearCompletedTasks"]);
 
     const listKinds = (await hooks.tasksGetAutoApprovableActions("list", "list-1", listProps)).map(k => k.tag);
-    expect(listKinds).toEqual(["renameTaskLists", "manageTasks"]);
+    expect(listKinds).toEqual(["renameTaskLists", "manageTasks", "clearCompletedTasks"]);
   });
 
   it("reports tasks/user/<sub> on reads (including empty pages), enforces Strategy A observer verification, and pins subject across reconnects", async () => {
@@ -660,7 +682,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     using assignedTask = await defList.getTask("task-assigned") as GoogleTask & Disposable;
     await assignedTask.complete();
 
-    // 4. clearCompleted -> autoApprovable: false
+    // 4. clearCompleted -> autoApprovable: true
     await defList.clearCompleted();
 
     // 5. move with empty target rejected; move({ afterTaskId: null }) preserves parentId
@@ -693,7 +715,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     expect(submissions[1]!.description.description).not.toContain("existing notes");
     expect(submissions[2]!.description.autoApprovable).toBe(false); // assigned task
     expect(submissions[2]!.description.description).not.toContain("shared Google Workspace");
-    expect(submissions[3]!.description.autoApprovable).toBe(false); // clearCompleted
+    expect(submissions[3]!.description.autoApprovable).toBe(true); // clearCompleted
     expect(submissions[4]!.description.autoApprovable).toBe(true);  // personal move
     expect(submissions[5]!.description.autoApprovable).toBe(true);  // personal update (pre-race)
     expect(submissions[6]!.description.autoApprovable).toBe(true);  // personal cross-list move
@@ -704,15 +726,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     expect(patchReq?.ifMatch).toBe("\"et1\"");
     expect(server.getLists()[0]!.tasks.find(t => t.id === "task-personal")?.title).toBe("Buy oat milk");
 
-    // Action 4 (in-list move on list-default) and Action 6 (cross-list move of task-personal) are
-    // blocked while earlier actions 1..3 (edit task-personal, clearCompleted on list-default) are
-    // still pending; rejecting 1..3 unblocks both cleanly.
-    await expect(Promise.resolve(
-      hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[4]!.actionId),
-    )).rejects.toThrow(/earlier queued/);
-    await expect(Promise.resolve(
-      hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[6]!.actionId),
-    )).rejects.toThrow(/earlier queued/);
+    // Reject actions 1..3 (note-clear, assigned edit, clearCompleted) so the rest apply in order.
     await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[1]!.actionId);
     await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[2]!.actionId);
     await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[3]!.actionId);
@@ -721,12 +735,6 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[4]!.actionId);
     const childMoveReq = server.requests.find(r => r.method === "POST" && r.path.endsWith("/tasks/task-child/move"));
     expect(new URLSearchParams(childMoveReq?.search).get("parent")).toBe("task-personal");
-
-    // Action 6 (cross-list move of parent task-personal) MUST wait while Action 5 (an update to
-    // its subtask task-child) is still pending so task-child is not carried out of list-default first.
-    await expect(Promise.resolve(
-      hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[6]!.actionId),
-    )).rejects.toThrow(/earlier queued/);
 
     // Race task-child into an assigned task before applying auto-approved action 5 -> MUST fail closed
     const liveChild = server.getLists()[0]!.tasks.find(t => t.id === "task-child")!;
@@ -737,8 +745,9 @@ describe("GoogleTasksGatekeeperImpl", () => {
     )).rejects.toThrow(/explicit approval/);
     expect(server.requests.filter(r => r.method === "PATCH")).toHaveLength(patchCountBefore);
 
-    // Once action 5 has failed/retired, action 6 (cross-list moveTask) unblocks and moves
-    // task-personal along with its subtask task-child to list-work.
+    // Once the failed action 5 is rejected, action 6 (cross-list moveTask) moves task-personal
+    // along with its subtask task-child to list-work.
+    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[5]!.actionId);
     await hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[6]!.actionId);
     await using workList = await session.getList("list-work") as GoogleTaskList & Disposable;
     await using movedHandle = await workList.getTask("task-personal") as GoogleTask & Disposable;
@@ -997,6 +1006,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     const ownerId = await seedAccount("owner-p2", "tok-p2-ok");
     const revokedTokenId = await seedAccount("owner-p2-revoked-scope", "tok-p2-403");
     const outageTokenId = await seedAccount("owner-p2-outage", "tok-p2-503");
+    const otherOutageTokenId = await seedAccount("owner-p2-other-outage", "tok-p2-other-503");
 
     let triggerReconnectAfterPage1 = false;
     const lists: FakeList[] = [
@@ -1043,6 +1053,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
         "tok-p2-ok": { sub: "sub-p2", email: "p2@example.com" },
         "tok-p2-403": { sub: "sub-p2", email: "p2@example.com" },
         "tok-p2-503": { sub: "sub-p2", email: "p2@example.com" },
+        "tok-p2-other-503": { sub: "sub-other", email: "other@example.com" },
       },
       defaultListId: "list-main",
       taskPageSize: 1,
@@ -1050,6 +1061,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
       failListTaskListsByToken: {
         "tok-p2-403": { status: 403, rpcStatus: "PERMISSION_DENIED", reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" },
         "tok-p2-503": { status: 503, rpcStatus: "UNAVAILABLE" },
+        "tok-p2-other-503": { status: 503, rpcStatus: "UNAVAILABLE" },
       },
       get failPatchWith() { return failPatchWith; },
       get failCreateListWith() { return failCreateListWith; },
@@ -1086,6 +1098,13 @@ describe("GoogleTasksGatekeeperImpl", () => {
       [{ id: "outage", userObjectId: outageTokenId }],
       ["tasks/user/sub-p2"],
     ))).rejects.toThrow(/503/);
+    // Another Google account is denied on UserInfo alone, so a Tasks outage cannot hold up its denial.
+    const deniedOther = await hooks.tasksVerifyObserverAccess(
+      "tasks-p2", "tasks-p2-1", props,
+      [{ id: "other", userObjectId: otherOutageTokenId }],
+      ["tasks/user/sub-p2"],
+    );
+    expect(deniedOther.allowedObserverIds).toEqual([]);
 
     await using session = await hooks.openTasksAccountSession("tasks-p2", "tasks-p2-1", props, "q-p2") as GoogleTasksSession & Disposable;
 
@@ -1220,6 +1239,23 @@ describe("GoogleTasksGatekeeperImpl", () => {
     currentCredId = "cred-2";
     expect(await ui.listTaskLists("renamed")).toEqual([
       { value: "list-proj", title: "Renamed After Reconnect" },
+    ]);
+
+    // Lists with one name show their IDs' tails, or whole IDs where the tails match too, so the
+    // user can tell which one they grant.
+    manyLists[1]!.title = "Backlog";
+    manyLists[2]!.title = "Backlog";
+    manyLists.push(
+      { id: "a12345678", title: "Notes", updated: "2026-12-08T00:00:00.000Z", etag: "\"c3\"", tasks: [] },
+      { id: "b12345678", title: "Notes", updated: "2026-12-08T00:00:00.000Z", etag: "\"c4\"", tasks: [] },
+    );
+    currentCredId = "cred-3";
+    expect(await ui.listTaskLists("")).toEqual([
+      { value: "list-def", title: "My Tasks", subtitle: "Default list" },
+      { value: "list-proj", title: "Backlog", subtitle: "…ist-proj" },
+      { value: "list-tail", title: "Backlog", subtitle: "…ist-tail" },
+      { value: "a12345678", title: "Notes", subtitle: "a12345678" },
+      { value: "b12345678", title: "Notes", subtitle: "b12345678" },
     ]);
 
     // Ungranted account cannot enumerate lists.
@@ -1437,7 +1473,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     }
   });
 
-  it("handles settled cursor rereads, updatedMin moves, provisional resolution during authorizeRead, and clearCompleted ordering", async () => {
+  it("handles settled cursor rereads, updatedMin moves, provisional resolution during authorizeRead, and clearCompleted after a queued complete()", async () => {
     const ownerId = await seedAccount("owner-sim2", "tok-sim2-1");
     const server = createFakeTasksServer({
       profilesByToken: {
@@ -1538,8 +1574,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     const { submissions: subs2 } = await hooks.readQueue("q-sim2");
     await hooks.tasksRejectAction("tasks-sim2", "tasks-sim2-1", props, subs2[2]!.actionId);
 
-    // 3. complete() -> clearCompleted() refuses out-of-order approval of clearCompleted first,
-    //    then succeeds when approved in order.
+    // 3. complete() -> clearCompleted() applied in order hides the completed task on Google.
     await openTask.complete();
     await defList.clearCompleted();
     // Creating a subtask under a task simulated as hidden by pending clearCompleted rejects before staging.
@@ -1549,9 +1584,6 @@ describe("GoogleTasksGatekeeperImpl", () => {
     const { submissions: subs3 } = await hooks.readQueue("q-sim2");
     const completeId = subs3[3]!.actionId;
     const clearId = subs3[4]!.actionId;
-    await expect(Promise.resolve(
-      hooks.tasksApplyAction("tasks-sim2", "tasks-sim2-1", props, clearId),
-    )).rejects.toThrow(/earlier queued/);
     await hooks.tasksApplyAction("tasks-sim2", "tasks-sim2-1", props, completeId);
     await hooks.tasksApplyAction("tasks-sim2", "tasks-sim2-1", props, clearId);
     expect(server.getLists()[0]!.tasks.find(t => t.id === "t-open")?.hidden).toBe(true);
@@ -1728,7 +1760,8 @@ describe("GoogleTasksGatekeeperImpl", () => {
 
     // 5. A 401 on PATCH followed by a transient token-refresh error restores the pending claim
     //    (retryable, NOT ActionOutcomeUnknownError) so retrying applyAction succeeds once refresh
-    //    recovers; then retrying an already-applied action succeeds even after disconnecting.
+    //    recovers; then retrying an already-applied action succeeds even after disconnecting, while
+    //    one still to apply fails for good, since reconnecting mints a new connection generation.
     const { submissions: subsBeforeApply } = await hooks.readQueue("q-r2");
     const chatNotesActionId = subsBeforeApply[0]!.actionId;
     const refreshErr = await Promise.resolve(
@@ -1750,69 +1783,9 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await expect(
       Promise.resolve(hooks.tasksApplyAction("tasks-r2", "tasks-r2-1", props, chatNotesActionId)),
     ).resolves.toBeUndefined();
-  });
-
-  it("blocks parent delete before child rescue even after an intermediate reparent move is rejected", async () => {
-    const ownerId = await seedAccount("owner-cascade", "tok-cascade");
-    const server = createFakeTasksServer({
-      profilesByToken: { "tok-cascade": { sub: "sub-cascade", email: "owner@example.com" } },
-      defaultListId: "list-def",
-      lists: [
-        {
-          id: "list-def",
-          title: "My Tasks",
-          updated: "2026-12-01T00:00:00.000Z",
-          etag: "\"l-def\"",
-          tasks: [
-            { id: "t-p", title: "Parent P", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
-            { id: "t-q", title: "Parent Q", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-q\"" },
-            { id: "t-c", title: "Child C", status: "needsAction", parent: "t-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
-            { id: "t-u", title: "Unrelated U", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000003", etag: "\"e-u\"" },
-          ],
-        },
-      ],
-    });
-
-    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-cascade")) as unknown as TestHooks;
-    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-cascade" };
-    await hooks.tasksStartSession("tasks-cascade", "tasks-cascade-1", props, "q-cascade");
-    await using session = await hooks.openTasksAccountSession("tasks-cascade", "tasks-cascade-1", props, "q-cascade") as GoogleTasksSession & Disposable;
-    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
-    await using childTask = await defList.getTask("t-c") as GoogleTask & Disposable;
-    await using parentP = await defList.getTask("t-p") as GoogleTask & Disposable;
-    await using unrelatedU = await defList.getTask("t-u") as GoogleTask & Disposable;
-
-    // Stage C -> Q, then C -> top, then delete P, then delete unrelated U.
-    await childTask.move({ parentId: "t-q" });
-    await childTask.move({ parentId: null });
-    await parentP.delete();
-    await unrelatedU.delete();
-
-    const { submissions } = await hooks.readQueue("q-cascade");
-    expect(submissions).toHaveLength(4);
-    const [moveToQId, moveToTopId, deletePId, deleteUId] = submissions.map(s => s.actionId);
-
-    // Reject intermediate C -> Q so C is still under P on Google.
-    await hooks.tasksRejectAction("tasks-cascade", "tasks-cascade-1", props, moveToQId!);
-
-    // Approving delete P before C -> top MUST be blocked so Google cannot cascade-delete C.
     await expect(
-      Promise.resolve(hooks.tasksApplyAction("tasks-cascade", "tasks-cascade-1", props, deletePId!)),
-    ).rejects.toThrow(/Approve or reject the earlier queued Google Tasks change/);
-
-    // Deleting unrelated U is not blocked by C's rescue move.
-    await expect(
-      Promise.resolve(hooks.tasksApplyAction("tasks-cascade", "tasks-cascade-1", props, deleteUId!)),
-    ).resolves.toBeUndefined();
-
-    // Approving C -> top first rescues C, and then delete P succeeds without deleting C.
-    await hooks.tasksApplyAction("tasks-cascade", "tasks-cascade-1", props, moveToTopId!);
-    await hooks.tasksApplyAction("tasks-cascade", "tasks-cascade-1", props, deletePId!);
-
-    const remainingIds = server.getLists()[0]!.tasks.map(t => t.id);
-    expect(remainingIds).toContain("t-c");
-    expect(remainingIds).not.toContain("t-p");
-    expect(remainingIds).not.toContain("t-u");
+      Promise.resolve(hooks.tasksApplyAction("tasks-r2", "tasks-r2-1", props, subsBeforeApply[1]!.actionId)),
+    ).rejects.toThrow(/connection that has since been replaced/);
   });
 
   it("rejects nesting/afterTaskId on hidden moved tasks and respects destination clearCompleted after cross-list moves", async () => {
@@ -1898,144 +1871,377 @@ describe("GoogleTasksGatekeeperImpl", () => {
     ).rejects.toThrow(/same parent/);
   });
 
-  it("preserves intermediate source parents when C->Q approves and C->R rejects during move destination validation", async () => {
-    const ownerId = await seedAccount("owner-midval", "tok-midval");
-    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-midval")) as unknown as TestHooks;
-    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-midval" };
-
-    const server = createFakeTasksServer({
-      profilesByToken: { "tok-midval": { sub: "sub-midval", email: "owner@example.com" } },
+  it("refuses a parent delete while a subtask its failed rescue move was to take out is still under it", async () => {
+    const ownerId = await seedAccount("owner-rescue", "tok-rescue");
+    const serverOpts: Parameters<typeof createFakeTasksServer>[0] = {
+      profilesByToken: { "tok-rescue": { sub: "sub-rescue", email: "owner@example.com" } },
       defaultListId: "list-def",
-      lists: [
-        {
-          id: "list-def",
-          title: "My Tasks",
-          updated: "2026-12-01T00:00:00.000Z",
-          etag: "\"l-def\"",
-          tasks: [
-            { id: "t-p", title: "Parent P", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
-            { id: "t-q", title: "Parent Q", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-q\"" },
-            { id: "t-r", title: "Parent R", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000003", etag: "\"e-r\"" },
-            { id: "t-u", title: "Top Sibling U", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000004", etag: "\"e-u\"" },
-            { id: "t-c", title: "Child C", status: "needsAction", parent: "t-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
-          ],
-        },
-      ],
-    });
-
-    await hooks.tasksStartSession("tasks-midval", "tasks-midval-1", props, "q-midval");
-    await using session = await hooks.openTasksAccountSession("tasks-midval", "tasks-midval-1", props, "q-midval") as GoogleTasksSession & Disposable;
+      // The child changes between the move's GET and its POST, so the move hits a 412.
+      bumpEtagAfterGetForTaskId: "t-c",
+      lists: [{
+        id: "list-def",
+        title: "My Tasks",
+        updated: "2026-12-01T00:00:00.000Z",
+        etag: "\"l-def\"",
+        tasks: [
+          { id: "t-p", title: "Parent P", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
+          { id: "t-c", title: "Child C", status: "needsAction", parent: "t-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
+        ],
+      }],
+    };
+    const server = createFakeTasksServer(serverOpts);
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-rescue")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-rescue" };
+    const apply = (actionId: number) =>
+      Promise.resolve(hooks.tasksApplyAction("tasks-rescue", "tasks-rescue-1", props, actionId));
+    await hooks.tasksStartSession("tasks-rescue", "tasks-rescue-1", props, "q-rescue");
+    await using session = await hooks.openTasksAccountSession("tasks-rescue", "tasks-rescue-1", props, "q-rescue") as GoogleTasksSession & Disposable;
     await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
     await using childTask = await defList.getTask("t-c") as GoogleTask & Disposable;
-    await using parentQ = await defList.getTask("t-q") as GoogleTask & Disposable;
+    // The parent through the default list's concrete ID, the child through `@default`.
+    await using concreteList = await session.getList("list-def") as GoogleTaskList & Disposable;
+    await using parentP = await concreteList.getTask("t-p") as GoogleTask & Disposable;
 
-    // Queue C -> Q and C -> R while C is still under P on Google.
-    await childTask.move({ parentId: "t-q" });
-    await childTask.move({ parentId: "t-r" });
-    const { submissions: initialSubs } = await hooks.readQueue("q-midval");
-    const moveToQId = initialSubs[0]!.actionId;
-    const moveToRId = initialSubs[1]!.actionId;
+    // Staged, as code outside any chat queues them: rescue the child, then delete its parent.
+    await childTask.move({ parentId: null });
+    await parentP.delete();
+    const [moveId, deleteId] = (await hooks.readQueue("q-rescue")).submissions.map(s => s.actionId);
 
-    // Start C -> top after t-u. Skip observation #1 (t-c's pre-validation read, which sees
-    // liveParentId = "t-p" and pending [C->Q, C->R]) and pause on observation #2 (t-u's
-    // destination validation read). While paused mid-validation, approve C -> Q (moving C under Q
-    // on Google) and reject C -> R, then resume validation so C -> top stages with empty pending.
-    await hooks.pauseObservation("q-midval", "Inspect Google task before editing", 1);
-    const moveToTopPromise = childTask.move({ parentId: null, afterTaskId: "t-u" });
-    await hooks.waitForPausedObservation("q-midval");
-    await hooks.tasksApplyAction("tasks-midval", "tasks-midval-1", props, moveToQId);
-    await hooks.tasksRejectAction("tasks-midval", "tasks-midval-1", props, moveToRId);
-    expect(server.getLists()[0]!.tasks.find(t => t.id === "t-c")!.parent).toBe("t-q");
-    await hooks.releasePausedObservation("q-midval");
-    await moveToTopPromise;
+    // The rescue fails for good, and the Workshop's staged drainer rejects it and goes on, as the
+    // workspace owner, to the delete, which MUST refuse rather than let Google delete the child.
+    await expect(apply(moveId!)).rejects.toThrow(/task changed before this action could apply/);
+    await hooks.tasksRejectAction("tasks-rescue", "tasks-rescue-1", props, moveId!);
+    await expect(apply(deleteId!)).rejects.toThrow(/`t-c` is still a subtask of this task/);
+    expect(server.requests.some(r => r.method === "DELETE")).toBe(false);
+    expect(server.getLists()[0]!.tasks.map(t => t.id)).toEqual(["t-p", "t-c"]);
 
-    await parentQ.delete();
+    // An unattended move applies at once, so it can fail and be rejected before the delete is even
+    // queued: the delete still counts the child, from the session's own moves.
+    await hooks.tasksRejectAction("tasks-rescue", "tasks-rescue-1", props, deleteId!);
+    await childTask.move({ parentId: null });
+    const lateMoveId = (await hooks.readQueue("q-rescue")).submissions.at(-1)!.actionId;
+    await expect(apply(lateMoveId)).rejects.toThrow(/task changed before this action could apply/);
+    await hooks.tasksRejectAction("tasks-rescue", "tasks-rescue-1", props, lateMoveId);
+    await parentP.delete();
+    const lateDeleteId = (await hooks.readQueue("q-rescue")).submissions.at(-1)!.actionId;
+    await expect(apply(lateDeleteId)).rejects.toThrow(/`t-c` is still a subtask of this task/);
+    expect(server.requests.some(r => r.method === "DELETE")).toBe(false);
 
-    const { submissions } = await hooks.readQueue("q-midval");
-    const moveToTopId = submissions[2]!.actionId;
-    const deleteQId = submissions[3]!.actionId;
-
-    // Deleting Q before C -> top MUST be blocked so Google cannot cascade-delete C.
-    await expect(
-      Promise.resolve(hooks.tasksApplyAction("tasks-midval", "tasks-midval-1", props, deleteQId)),
-    ).rejects.toThrow(/Approve or reject the earlier queued Google Tasks change/);
-    await hooks.tasksApplyAction("tasks-midval", "tasks-midval-1", props, moveToTopId);
-    await hooks.tasksApplyAction("tasks-midval", "tasks-midval-1", props, deleteQId);
-    const remainingIds = server.getLists()[0]!.tasks.map(t => t.id);
-    expect(remainingIds).toContain("t-c");
-    expect(remainingIds).not.toContain("t-q");
+    // Queued again without the race, the rescue applies first and the delete spares the child.
+    serverOpts.bumpEtagAfterGetForTaskId = undefined;
+    await hooks.tasksRejectAction("tasks-rescue", "tasks-rescue-1", props, lateDeleteId);
+    await childTask.move({ parentId: null });
+    await parentP.delete();
+    for (const { actionId } of (await hooks.readQueue("q-rescue")).submissions.slice(-2)) {
+      await apply(actionId);
+    }
+    expect(server.getLists()[0]!.tasks.map(t => [t.id, t.parent])).toEqual([["t-c", undefined]]);
   });
 
-  it("preserves source parents when C->Q approves during the initial task GET of C->top", async () => {
-    const ownerId = await seedAccount("owner-initget", "tok-initget");
-    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-initget")) as unknown as TestHooks;
-    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-initget" };
-    let armed = false;
-    let moveToQId = -1;
-    let raceSettled = false;
-
+  it("refuses a cross-list move that would carry a subtask its failed detach was to leave behind", async () => {
+    const ownerId = await seedAccount("owner-carry", "tok-carry");
+    const list = (id: string, tasks: FakeList["tasks"]): FakeList =>
+      ({ id, title: id, updated: "2026-12-01T00:00:00.000Z", etag: `"l-${id}"`, tasks });
     const server = createFakeTasksServer({
-      profilesByToken: { "tok-initget": { sub: "sub-initget", email: "owner@example.com" } },
+      profilesByToken: { "tok-carry": { sub: "sub-carry", email: "owner@example.com" } },
       defaultListId: "list-def",
+      // The child changes between the detach's GET and its POST, so the detach hits a 412.
+      bumpEtagAfterGetForTaskId: "t-c",
       lists: [
-        {
-          id: "list-def",
-          title: "My Tasks",
-          updated: "2026-12-01T00:00:00.000Z",
-          etag: "\"l-def\"",
-          tasks: [
-            { id: "t-p", title: "Parent P", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
-            { id: "t-q", title: "Parent Q", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-q\"" },
-            { id: "t-c", title: "Child C", status: "needsAction", parent: "t-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
-          ],
-        },
+        list("list-def", [
+          { id: "t-p", title: "Parent P", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
+          { id: "t-c", title: "Child C", status: "needsAction", parent: "t-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
+        ]),
+        list("list-dst", []),
+      ],
+    });
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-carry")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-carry" };
+    const apply = (actionId: number) =>
+      Promise.resolve(hooks.tasksApplyAction("tasks-carry", "tasks-carry-1", props, actionId));
+    await hooks.tasksStartSession("tasks-carry", "tasks-carry-1", props, "q-carry");
+    await using session = await hooks.openTasksAccountSession("tasks-carry", "tasks-carry-1", props, "q-carry") as GoogleTasksSession & Disposable;
+    await using defList = await session.getList("list-def") as GoogleTaskList & Disposable;
+    await using childTask = await defList.getTask("t-c") as GoogleTask & Disposable;
+
+    // Staged: keep the child where it is, move its parent away, then delete where the parent went.
+    await childTask.move({ parentId: null });
+    await session.moveTask("list-def", "t-p", "list-dst");
+    await session.deleteList("list-dst");
+    const [detachId, transferId, deleteId] = (await hooks.readQueue("q-carry")).submissions.map(s => s.actionId);
+
+    await expect(apply(detachId!)).rejects.toThrow(/task changed before this action could apply/);
+    await hooks.tasksRejectAction("tasks-carry", "tasks-carry-1", props, detachId!);
+    await expect(apply(transferId!)).rejects.toThrow(/`t-c` is still a subtask of this task, so Google would move it too/);
+    await hooks.tasksRejectAction("tasks-carry", "tasks-carry-1", props, transferId!);
+    await apply(deleteId!);
+    expect(server.getLists().map(l => [l.id, l.tasks.map(t => t.id)])).toEqual([["list-def", ["t-p", "t-c"]]]);
+  });
+
+  it("counts a detach queued by `@default` while a cross-list move from the concrete ID waits on Google", async () => {
+    const ownerId = await seedAccount("owner-carryalias", "tok-carryalias");
+    const list = (id: string, tasks: FakeList["tasks"]): FakeList =>
+      ({ id, title: id, updated: "2026-12-01T00:00:00.000Z", etag: `"l-${id}"`, tasks });
+    let armed = true, paused = false, released = false;
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-carryalias": { sub: "sub-carryalias", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      // The child changes between the detach's GET and its POST, so the detach hits a 412.
+      bumpEtagAfterGetForTaskId: "t-c",
+      lists: [
+        list("list-def", [
+          { id: "t-p", title: "Parent P", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
+          { id: "t-c", title: "Child C", status: "needsAction", parent: "t-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
+        ]),
+        list("list-dst", []),
       ],
       onTaskGet: async taskId => {
-        if (armed && taskId === "t-c") {
-          armed = false;
-          // Obtain a fresh DO stub inside the active fetch I/O context so C -> Q applies while
-          // GET t-c holds the pre-move snapshot ({ parent: "t-p" }) and leaves the journal before
-          // the GET returns.
-          const inCtxHooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-initget")) as unknown as TestHooks;
-          await inCtxHooks.tasksApplyAction("tasks-initget", "tasks-initget-1", props, moveToQId);
-          raceSettled = true;
-        }
+        if (!armed || taskId !== "t-p") return;
+        armed = false;
+        paused = true;
+        // Waits on a flag, not a promise: this runs in the facet's I/O context, which cannot settle
+        // this test's promises.
+        await vi.waitFor(() => expect(released).toBe(true));
       },
     });
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-carryalias")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-carryalias" };
+    const apply = (actionId: number) =>
+      Promise.resolve(hooks.tasksApplyAction("tasks-carryalias", "tasks-carryalias-1", props, actionId));
+    await hooks.tasksStartSession("tasks-carryalias", "tasks-carryalias-1", props, "q-carryalias");
+    await using session = await hooks.openTasksAccountSession("tasks-carryalias", "tasks-carryalias-1", props, "q-carryalias") as GoogleTasksSession & Disposable;
+    await using defaultList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using childByAlias = await defaultList.getTask("t-c") as GoogleTask & Disposable;
 
-    await hooks.tasksStartSession("tasks-initget", "tasks-initget-1", props, "q-initget");
-    await using session = await hooks.openTasksAccountSession("tasks-initget", "tasks-initget-1", props, "q-initget") as GoogleTasksSession & Disposable;
+    // Staged: the detach is queued by `@default` while the transfer, from the list's concrete ID,
+    // waits on Google for its task.
+    const transferring = session.moveTask("list-def", "t-p", "list-dst");
+    await vi.waitFor(() => expect(paused).toBe(true));
+    await childByAlias.move({ parentId: null });
+    released = true;
+    await transferring;
+    await session.deleteList("list-dst");
+    const [detachId, transferId, deleteId] = (await hooks.readQueue("q-carryalias")).submissions.map(s => s.actionId);
+
+    await expect(apply(detachId!)).rejects.toThrow(/task changed before this action could apply/);
+    await hooks.tasksRejectAction("tasks-carryalias", "tasks-carryalias-1", props, detachId!);
+    await expect(apply(transferId!)).rejects.toThrow(/`t-c` is still a subtask of this task, so Google would move it too/);
+    await hooks.tasksRejectAction("tasks-carryalias", "tasks-carryalias-1", props, transferId!);
+    await apply(deleteId!);
+    expect(server.getLists().map(l => [l.id, l.tasks.map(t => t.id)])).toEqual([["list-def", ["t-p", "t-c"]]]);
+  });
+
+  it("refuses at submit a cross-list move to a list that no longer exists", async () => {
+    const ownerId = await seedAccount("owner-stale", "tok-stale");
+    const list = (id: string, tasks: FakeList["tasks"]): FakeList =>
+      ({ id, title: id, updated: "2026-12-01T00:00:00.000Z", etag: `"l-${id}"`, tasks });
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-stale": { sub: "sub-stale", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      lists: [
+        list("list-def", []),
+        list("list-old", [{ id: "t-keep", title: "Keep me", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-keep\"" }]),
+      ],
+    });
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-stale")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-stale" };
+    await hooks.tasksStartSession("tasks-stale", "tasks-stale-1", props, "q-stale");
+    await using session = await hooks.openTasksAccountSession("tasks-stale", "tasks-stale-1", props, "q-stale") as GoogleTasksSession & Disposable;
+
+    // A stored ID of a list the user has since deleted: queued, the move would fail only at apply,
+    // and a later session's delete of the source list, which sees no record of it, would take the task.
+    await expect(Promise.resolve(session.moveTask("list-old", "t-keep", "list-gone")))
+      .rejects.toThrow(/destination Google task list does not exist/);
+    expect((await hooks.readQueue("q-stale")).submissions).toHaveLength(0);
+    expect(server.getLists().find(l => l.id === "list-old")?.tasks.map(t => t.id)).toEqual(["t-keep"]);
+  });
+
+  it("sends the previous sibling to Google for a positioned create, reorder and cross-list move", async () => {
+    const ownerId = await seedAccount("owner-prev", "tok-prev");
+    const task = (id: string, position: string): FakeList["tasks"][number] =>
+      ({ id, title: id, status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position, etag: `"e-${id}"` });
+    const list = (id: string, tasks: FakeList["tasks"]): FakeList =>
+      ({ id, title: id, updated: "2026-12-01T00:00:00.000Z", etag: `"l-${id}"`, tasks });
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-prev": { sub: "sub-prev", email: "owner@example.com" } },
+      defaultListId: "list-a",
+      lists: [
+        list("list-a", [task("t-a1", "00000000000000000001"), task("t-a2", "00000000000000000002"), task("t-a3", "00000000000000000003")]),
+        list("list-b", [task("t-b1", "00000000000000000001")]),
+      ],
+    });
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-prev")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-prev" };
+    await hooks.tasksStartSession("tasks-prev", "tasks-prev-1", props, "q-prev");
+    await using session = await hooks.openTasksAccountSession("tasks-prev", "tasks-prev-1", props, "q-prev") as GoogleTasksSession & Disposable;
+    await using listA = await session.getList("list-a") as GoogleTaskList & Disposable;
+
+    // The reorder goes after the still-pending insert, so it also covers resolving a provisional sibling.
+    using created = await listA.createTask({ title: "Inserted", afterTaskId: "t-a1" }) as GoogleTask & Disposable;
+    using reordered = await listA.getTask("t-a3") as GoogleTask & Disposable;
+    await reordered.move({ afterTaskId: (await created.getMetadata()).id });
+    await session.moveTask("list-a", "t-a2", "list-b", { afterTaskId: "t-b1" });
+    for (const { actionId } of (await hooks.readQueue("q-prev")).submissions) {
+      await hooks.tasksApplyAction("tasks-prev", "tasks-prev-1", props, actionId);
+    }
+
+    const query = (method: string, path: string) =>
+      new URLSearchParams(server.requests.find(r => r.method === method && r.path.endsWith(path))?.search);
+    const insertedId = server.getLists().find(l => l.id === "list-a")!.tasks.find(t => t.title === "Inserted")!.id;
+    expect(query("POST", "/lists/list-a/tasks").get("previous")).toBe("t-a1");
+    expect(query("POST", "/tasks/t-a3/move").get("previous")).toBe(insertedId);
+    expect(query("POST", "/tasks/t-a2/move").get("previous")).toBe("t-b1");
+    expect(query("POST", "/tasks/t-a2/move").get("destinationTasklist")).toBe("list-b");
+  });
+
+  it("refuses a list delete while a task its failed cross-list move was to take out is still in it", async () => {
+    const ownerId = await seedAccount("owner-listrescue", "tok-listrescue");
+    const list = (id: string, tasks: FakeList["tasks"]): FakeList =>
+      ({ id, title: id, updated: "2026-12-01T00:00:00.000Z", etag: `"l-${id}"`, tasks });
+    const serverOpts: Parameters<typeof createFakeTasksServer>[0] = {
+      profilesByToken: { "tok-listrescue": { sub: "sub-listrescue", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      // The task changes between the move's GET and its POST, so the move hits a 412.
+      bumpEtagAfterGetForTaskId: "t-keep",
+      lists: [
+        list("list-def", []),
+        list("list-old", [{ id: "t-keep", title: "Keep me", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-keep\"" }]),
+        list("list-new", []),
+      ],
+    };
+    const server = createFakeTasksServer(serverOpts);
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-listrescue")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-listrescue" };
+    const apply = (actionId: number) =>
+      Promise.resolve(hooks.tasksApplyAction("tasks-listrescue", "tasks-listrescue-1", props, actionId));
+    await hooks.tasksStartSession("tasks-listrescue", "tasks-listrescue-1", props, "q-listrescue");
+    await using session = await hooks.openTasksAccountSession("tasks-listrescue", "tasks-listrescue-1", props, "q-listrescue") as GoogleTasksSession & Disposable;
+    const listDeletes = () => server.requests.filter(r => r.method === "DELETE" && r.path.endsWith("/lists/list-old"));
+
+    // Staged, as code outside any chat queues them: an awaited submit returns before the move
+    // applies, so the list delete is queued behind it.
+    await session.moveTask("list-old", "t-keep", "list-new");
+    await session.deleteList("list-old");
+    const [moveId, deleteId] = (await hooks.readQueue("q-listrescue")).submissions.map(s => s.actionId);
+
+    await expect(apply(moveId!)).rejects.toThrow(/task changed before this action could apply/);
+    await hooks.tasksRejectAction("tasks-listrescue", "tasks-listrescue-1", props, moveId!);
+    await expect(apply(deleteId!)).rejects.toThrow(/`t-keep` is still in this list/);
+    expect(listDeletes()).toHaveLength(0);
+    expect(server.getLists().find(l => l.id === "list-old")?.tasks.map(t => t.id)).toEqual(["t-keep"]);
+
+    // An unattended move applies at once, so it can fail and be rejected before the delete is even
+    // queued: the delete still counts the task, from the session's own moves.
+    await hooks.tasksRejectAction("tasks-listrescue", "tasks-listrescue-1", props, deleteId!);
+    await session.moveTask("list-old", "t-keep", "list-new");
+    const lateMoveId = (await hooks.readQueue("q-listrescue")).submissions.at(-1)!.actionId;
+    await expect(apply(lateMoveId)).rejects.toThrow(/task changed before this action could apply/);
+    await hooks.tasksRejectAction("tasks-listrescue", "tasks-listrescue-1", props, lateMoveId);
+    await session.deleteList("list-old");
+    const lateDeleteId = (await hooks.readQueue("q-listrescue")).submissions.at(-1)!.actionId;
+    await expect(apply(lateDeleteId)).rejects.toThrow(/`t-keep` is still in this list/);
+    expect(listDeletes()).toHaveLength(0);
+
+    // Queued again without the race, the move applies first and the list goes without the task.
+    serverOpts.bumpEtagAfterGetForTaskId = undefined;
+    await hooks.tasksRejectAction("tasks-listrescue", "tasks-listrescue-1", props, lateDeleteId);
+    await session.moveTask("list-old", "t-keep", "list-new");
+    await session.deleteList("list-old");
+    for (const { actionId } of (await hooks.readQueue("q-listrescue")).submissions.slice(-2)) {
+      await apply(actionId);
+    }
+    expect(listDeletes()).toHaveLength(1);
+    expect(server.getLists().find(l => l.id === "list-new")?.tasks.map(t => t.id)).toEqual(["t-keep"]);
+  });
+
+  it("counts a move whose submission has yet to return when a list delete is queued alongside it", async () => {
+    const ownerId = await seedAccount("owner-parallel", "tok-parallel");
+    const list = (id: string, tasks: FakeList["tasks"]): FakeList =>
+      ({ id, title: id, updated: "2026-12-01T00:00:00.000Z", etag: `"l-${id}"`, tasks });
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-parallel": { sub: "sub-parallel", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      // The task changes between the move's GET and its POST, so the move hits a 412.
+      bumpEtagAfterGetForTaskId: "t-keep",
+      lists: [
+        list("list-def", []),
+        list("list-old", [{ id: "t-keep", title: "Keep me", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-keep\"" }]),
+        list("list-new", []),
+      ],
+    });
+    const hooksStub = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-parallel"));
+    const hooks = hooksStub as unknown as TestHooks;
+    const onHooks = <T>(callback: (instance: TestHooks) => T | Promise<T>) =>
+      runInDurableObject(hooksStub, callback as never) as Promise<T>;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-parallel" };
+    const apply = (actionId: number) =>
+      Promise.resolve(hooks.tasksApplyAction("tasks-parallel", "tasks-parallel-1", props, actionId));
+    await hooks.tasksStartSession("tasks-parallel", "tasks-parallel-1", props, "q-parallel");
+    await using session = await hooks.openTasksAccountSession("tasks-parallel", "tasks-parallel-1", props, "q-parallel") as GoogleTasksSession & Disposable;
+
+    // Called together: the delete is queued while the move's submission has yet to return, when
+    // neither the view nor the move's ID shows the move.
+    await onHooks(instance => instance.pauseActionSubmission("q-parallel"));
+    // The kit clones a payload synchronously as `submit` is called, so seeing the delete's clone
+    // shows its moved-out set was computed with the move's submission still paused. A flag, not a
+    // promise: the clone runs in the facet's I/O context, which cannot settle this test's promises.
+    let deleteSubmitted = false;
+    const clone = globalThis.structuredClone;
+    vi.spyOn(globalThis, "structuredClone").mockImplementation((value, options) => {
+      const payload = value as { listId?: unknown; taskId?: unknown } | null;
+      if (payload?.listId === "list-old" && payload.taskId === undefined) deleteSubmitted = true;
+      return clone(value, options);
+    });
+    const moving = session.moveTask("list-old", "t-keep", "list-new");
+    await onHooks(instance => instance.waitForPausedActionSubmission("q-parallel"));
+    const deleting = session.deleteList("list-old");
+    await vi.waitFor(() => expect(deleteSubmitted).toBe(true));
+    await onHooks(instance => instance.releasePausedActionSubmission("q-parallel"));
+    await Promise.all([moving, deleting]);
+    const [moveId, deleteId] = (await hooks.readQueue("q-parallel")).submissions.map(s => s.actionId);
+
+    await expect(apply(moveId!)).rejects.toThrow(/task changed before this action could apply/);
+    await hooks.tasksRejectAction("tasks-parallel", "tasks-parallel-1", props, moveId!);
+    await expect(apply(deleteId!)).rejects.toThrow(/`t-keep` is still in this list/);
+    expect(server.requests.some(r => r.method === "DELETE")).toBe(false);
+  });
+
+  it("keeps writes Google rate-limited with a 403 pending, and applies them once the limit lifts", async () => {
+    const ownerId = await seedAccount("owner-ratelimit", "tok-ratelimit");
+    const serverOpts: Parameters<typeof createFakeTasksServer>[0] = {
+      profilesByToken: { "tok-ratelimit": { sub: "sub-ratelimit", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      lists: [{
+        id: "list-def",
+        title: "My Tasks",
+        updated: "2026-12-01T00:00:00.000Z",
+        etag: "\"l-def\"",
+        tasks: [
+          { id: "t-1", title: "Before", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-1\"" },
+        ],
+      }],
+    };
+    const server = createFakeTasksServer(serverOpts);
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-ratelimit")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-ratelimit" };
+    const apply = (actionId: number) =>
+      Promise.resolve(hooks.tasksApplyAction("tasks-ratelimit", "tasks-ratelimit-1", props, actionId));
+    await hooks.tasksStartSession("tasks-ratelimit", "tasks-ratelimit-1", props, "q-ratelimit");
+    await using session = await hooks.openTasksAccountSession("tasks-ratelimit", "tasks-ratelimit-1", props, "q-ratelimit") as GoogleTasksSession & Disposable;
     await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
-    await using childTask = await defList.getTask("t-c") as GoogleTask & Disposable;
-    await using parentQ = await defList.getTask("t-q") as GoogleTask & Disposable;
+    await using task = await defList.getTask("t-1") as GoogleTask & Disposable;
+    await task.update({ title: "After" });
+    await using _created = await defList.createTask({ title: "New" }) as GoogleTask & Disposable;
+    const [updateId, createId] = (await hooks.readQueue("q-ratelimit")).submissions.map(s => s.actionId);
 
-    // Queue C -> Q while C is still under P on Google.
-    await childTask.move({ parentId: "t-q" });
-    const { submissions: initialSubs } = await hooks.readQueue("q-initget");
-    moveToQId = initialSubs[0]!.actionId;
-
-    // Queue C -> top; while its initial GET t-c is in flight (holding stale parent "t-p"),
-    // C -> Q applies on Google (moving C under Q) and leaves the pending journal.
-    armed = true;
-    await childTask.move({ parentId: null });
-    expect(raceSettled).toBe(true);
-    expect(server.getLists()[0]!.tasks.find(t => t.id === "t-c")!.parent).toBe("t-q");
-
-    await parentQ.delete();
-
-    const { submissions } = await hooks.readQueue("q-initget");
-    const moveToTopId = submissions[1]!.actionId;
-    const deleteQId = submissions[2]!.actionId;
-
-    // Deleting Q before C -> top MUST be blocked so Google cannot cascade-delete C.
-    await expect(
-      Promise.resolve(hooks.tasksApplyAction("tasks-initget", "tasks-initget-1", props, deleteQId)),
-    ).rejects.toThrow(/Approve or reject the earlier queued Google Tasks change/);
-    await hooks.tasksApplyAction("tasks-initget", "tasks-initget-1", props, moveToTopId);
-    await hooks.tasksApplyAction("tasks-initget", "tasks-initget-1", props, deleteQId);
-    const remainingIds = server.getLists()[0]!.tasks.map(t => t.id);
-    expect(remainingIds).toContain("t-c");
-    expect(remainingIds).not.toContain("t-q");
+    // A PATCH, and an insert, which has no idempotency key: each is limited, then applies.
+    for (const actionId of [updateId!, createId!]) {
+      serverOpts.rateLimitWritesWith = "userRateLimitExceeded";
+      await expect(apply(actionId)).rejects.toThrow(/userRateLimitExceeded/);
+      serverOpts.rateLimitWritesWith = undefined;
+      await apply(actionId);
+    }
+    expect(server.getLists()[0]!.tasks.map(t => t.title).toSorted()).toEqual(["After", "New"]);
   });
 
   it("marks lost DELETE responses as uncertain outcome instead of retrying into a false 404 failure", async () => {
@@ -2163,7 +2369,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("blocks cross-list parent transfers behind saved-child delete and note-clear without extra staging GETs", async () => {
+  it("stages saved-child note-clear and delete without provider GETs", async () => {
     const ownerId = await seedAccount("owner-ua", "tok-ua");
     const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-ua")) as unknown as TestHooks;
     const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-ua" };
@@ -2179,15 +2385,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
           tasks: [
             { id: "t-parent", title: "Parent", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
             { id: "t-child", title: "Saved Child", notes: "Keep me", status: "needsAction", parent: "t-parent", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
-            { id: "t-root", title: "Unrelated Root", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-r\"" },
           ],
-        },
-        {
-          id: "list-b",
-          title: "List B",
-          updated: "2026-12-01T00:00:00.000Z",
-          etag: "\"l-b\"",
-          tasks: [],
         },
       ],
     });
@@ -2196,39 +2394,15 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await using session = await hooks.openTasksAccountSession("tasks-ua", "tasks-ua-1", props, "q-ua") as GoogleTasksSession & Disposable;
     await using listA = await session.getList("list-a") as GoogleTaskList & Disposable;
     await using childTask = await listA.getTask("t-child") as GoogleTask & Disposable;
-    await using rootTask = await listA.getTask("t-root") as GoogleTask & Disposable;
 
-    // 1. Saved child note-clear and delete perform zero GETs at staging time.
+    // Saved child note-clear and delete perform zero GETs at staging time.
     const getsBefore = server.requests.filter(r => r.method === "GET").length;
     await childTask.update({ notes: null });
     await childTask.delete();
     expect(server.requests.filter(r => r.method === "GET")).toHaveLength(getsBefore);
-
-    // 2. Unrelated known-root title edit does not block moving t-parent once child actions settle,
-    //    but both saved-child note-clear and delete MUST block moving t-parent out of order.
-    await rootTask.update({ title: "Edited Root" });
-    await session.moveTask("list-a", "t-parent", "list-b");
-    const { submissions } = await hooks.readQueue("q-ua");
-    const clearNotesId = submissions[0]!.actionId;
-    const deleteChildId = submissions[1]!.actionId;
-    const moveParentId = submissions[3]!.actionId;
-
-    // Blocked while clear-notes (and delete) are pending.
-    await expect(
-      Promise.resolve(hooks.tasksApplyAction("tasks-ua", "tasks-ua-1", props, moveParentId)),
-    ).rejects.toThrow(/earlier queued/);
-    // Reject clear-notes: still blocked by saved-child delete.
-    await hooks.tasksRejectAction("tasks-ua", "tasks-ua-1", props, clearNotesId);
-    await expect(
-      Promise.resolve(hooks.tasksApplyAction("tasks-ua", "tasks-ua-1", props, moveParentId)),
-    ).rejects.toThrow(/earlier queued/);
-    // Reject saved-child delete: now only the known-root edit remains pending -> transfer succeeds!
-    await hooks.tasksRejectAction("tasks-ua", "tasks-ua-1", props, deleteChildId);
-    await hooks.tasksApplyAction("tasks-ua", "tasks-ua-1", props, moveParentId);
-    expect(server.getLists()[1]!.tasks.map(t => t.id)).toContain("t-parent");
   });
 
-  it("rejects mutations on pending-deleted lists, keeps initially filtered-out provisional tasks in open cursors, and blocks child reorder until hidden parent reopens", async () => {
+  it("rejects mutations on pending-deleted lists, keeps initially filtered-out provisional tasks in open cursors, and stages a child reorder behind a queued hidden-parent reopen", async () => {
     const ownerId = await seedAccount("owner-r2c2", "tok-r2c2");
     const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-r2c2")) as unknown as TestHooks;
     const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-r2c2" };
@@ -2251,7 +2425,9 @@ describe("GoogleTasksGatekeeperImpl", () => {
           title: "To Delete",
           updated: "2026-12-01T00:00:00.000Z",
           etag: "\"l-del\"",
-          tasks: [],
+          tasks: [
+            { id: "t-in-del", title: "In Deleted List", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-in-del\"" },
+          ],
         },
       ],
     });
@@ -2260,12 +2436,16 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await using session = await hooks.openTasksAccountSession("tasks-r2c2", "tasks-r2c2-1", props, "q-r2c2") as GoogleTasksSession & Disposable;
     await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
     await using delList = await session.getList("list-del") as GoogleTaskList & Disposable;
+    await using heldTask = await delList.getTask("t-in-del") as GoogleTask & Disposable;
 
-    // 1. After queueing deleteList(list-del), createTask/rename/clearCompleted on that handle reject.
+    // 1. After queueing deleteList(list-del), createTask/rename/clearCompleted on that handle, and
+    //    a note clear or delete through a task handle held from before, reject.
     await session.deleteList("list-del");
     await expect(Promise.resolve(delList.createTask({ title: "Follow up" }))).rejects.toThrow(/deleted/);
     await expect(Promise.resolve(delList.rename("Nope"))).rejects.toThrow(/deleted/);
     await expect(Promise.resolve(delList.clearCompleted())).rejects.toThrow(/deleted/);
+    await expect(Promise.resolve(heldTask.update({ notes: null }))).rejects.toThrow(/deleted/);
+    await expect(Promise.resolve(heldTask.delete())).rejects.toThrow(/deleted/);
 
     // 2. Provisional task completed before opening an open-only cursor still appears if complete()
     //    is rejected before next().
@@ -2278,11 +2458,11 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await hooks.tasksRejectAction("tasks-r2c2", "tasks-r2c2-1", props, completeProvId);
     const openRows = await drainCursor(openCursor);
     expect(openRows.map(t => t.title)).toContain("Provisional Open");
-    // Settle the pending root create before testing child reorder so position-0 overlap does not mask reopen blocking.
+    // Settle the pending root create so step 3's actions are the next in order.
     await hooks.tasksRejectAction("tasks-r2c2", "tasks-r2c2-1", props, createProvId);
 
-    // 3. Reopening hidden parent then reordering its child (preserving parentId) must block the
-    //    child reorder from applying before the parent reopen.
+    // 3. Reopening hidden parent then reordering its child (preserving parentId) stages, and both
+    //    apply in submission order.
     await using hidParent = await defList.getTask("t-hid-p") as GoogleTask & Disposable;
     await using visChild = await defList.getTask("t-vis-c") as GoogleTask & Disposable;
     await hidParent.reopen();
@@ -2290,9 +2470,6 @@ describe("GoogleTasksGatekeeperImpl", () => {
     const { submissions: subs2 } = await hooks.readQueue("q-r2c2");
     const reopenParentId = subs2[subs2.length - 2]!.actionId;
     const reorderChildId = subs2[subs2.length - 1]!.actionId;
-    await expect(
-      Promise.resolve(hooks.tasksApplyAction("tasks-r2c2", "tasks-r2c2-1", props, reorderChildId)),
-    ).rejects.toThrow(new RegExp(`#${reopenParentId}`));
     await hooks.tasksApplyAction("tasks-r2c2", "tasks-r2c2-1", props, reopenParentId);
     await hooks.tasksApplyAction("tasks-r2c2", "tasks-r2c2-1", props, reorderChildId);
   });
@@ -2631,6 +2808,28 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await expect(Promise.resolve(leaving.delete())).rejects.toThrow(/queued to move/);
     await expect(Promise.resolve(viaDefault.delete())).rejects.toThrow(/queued to move/);
     await expect(Promise.resolve(viaDefault.update({ notes: null }))).rejects.toThrow(/queued to move/);
+  });
+
+  it("keeps each chat's pending Tasks changes on its own branch", async () => {
+    const ownerId = await seedAccount("owner-branches", "tok-branches");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-branches")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-branches" };
+    createFakeTasksServer({
+      profilesByToken: { "tok-branches": { sub: "sub-branches", email: "branches@example.com" } },
+      defaultListId: "list-default",
+      lists: [{ id: "list-default", title: "Default", updated: "2026-12-09T00:00:00.000Z", etag: "\"e0\"", tasks: [] }],
+    });
+    await runBranchHarness<GoogleTasksSession>({
+      startSession: (queue, branch) =>
+        hooks.tasksStartBranchSession("tasks-branches", "tasks-branches-1", props, queue, branch),
+      applyActions: (branch, actions, cache) =>
+        hooks.tasksApplyActions("tasks-branches", "tasks-branches-1", props, branch, actions, cache),
+      submit: (session, marker) => session.createList(marker),
+      reads: async (session, marker) => {
+        await using cursor = await session.listLists() as Cursor<GoogleTaskListInfo> & Disposable;
+        return (await drainCursor(cursor)).some(list => list.title === marker);
+      },
+    });
   });
 });
 
