@@ -1,14 +1,14 @@
-import { useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, useRouterState } from '@tanstack/react-router'
 import { Button, Checkbox, Dialog, InputArea, Radio } from '@cloudflare/kumo'
 import { Camera, ImageSquare, X } from '@phosphor-icons/react'
 import {
   ADMIN_GRANT_LIFETIME_SECONDS,
-  FEEDBACK_REPORT_PRIORITIES,
+  FEEDBACK_REPORT_ERROR_CODES,
   MAX_FEEDBACK_REPORT_IMAGES,
   MAX_FEEDBACK_REPORT_TEXT_LENGTH,
-  type FeedbackReportPriority,
+  getFeedbackReportErrorCode,
   type OwnFeedbackReport,
 } from '@gadgets/workshop-shared/api'
 import { useAuthenticatedApi } from '../../AuthContext'
@@ -19,7 +19,7 @@ import { feedbackFailure } from './feedbackFailure'
 import { isPlainClick } from './plainClick'
 import { FEEDBACK_PRIORITY_NAMES } from './feedbackLabels'
 import { REPORT_IMAGE_ACCEPT } from './reportImage'
-import { feedbackReportContext, type ReportFeedbackContext } from './ReportFeedbackHost'
+import { feedbackReportContext, reportAppVersion, type ReportFeedbackContext } from './ReportFeedbackHost'
 import { useFeedbackReportCount } from './useFeedbackReportCount'
 import { useReportImages } from './useReportImages'
 
@@ -91,14 +91,18 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
   // The latest press of Capture, while the browser's prompt for it can still be unanswered. A
   // prompt can stay so for good (one dismissed by a click elsewhere, in a browser that then
   // leaves the request pending), so it holds nothing back: the dialog closes under it and
-  // Capture can be pressed again, and either withdraws the press.
+  // Capture can be pressed again, and either withdraws the press. So does an unmount that is
+  // no close, as when the signed-in shell around the dialog is replaced.
   const capturePress = useRef<AbortController | null>(null)
+  useEffect(() => () => { capturePress.current?.abort() }, [])
   // True while the dialog is out of sight for a capture.
   const hiddenForCapture = useRef(false)
   // Set while a capture is about to fill the last slot: the Capture button is then disabled,
   // so focus goes to the Remove button of the preview the capture added.
   const focusLastPreview = useRef(false)
   const captures = useRef(0)
+  // A capture whose stream arrived and whose picture is not among the images yet.
+  const [capturing, setCapturing] = useState(false)
 
   // The server decides who may give a grant; these decide what the dialog says and asks for. A
   // report about a workspace gives that workspace's grant where its reporter may give it. Only
@@ -166,13 +170,24 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
   }
 
   const capture = async () => {
-    if (hiddenForCapture.current || images.full || !drafting) return
+    // One capture at a time: a press while the last one's picture is prepared does nothing. The
+    // button stays enabled, as disabling it would take focus from it just as the dialog returns.
+    if (hiddenForCapture.current || images.full || !drafting || capturing) return
     capturePress.current?.abort()
     const press = new AbortController()
     capturePress.current = press
     setCaptureProblem(null)
     try {
-      const picture = await captureTab({ hide: hideForCapture, signal: press.signal })
+      // Once the dialog is back and until its picture is among the images, the report waits for
+      // it: while the dialog is out of sight nothing in it can be pressed.
+      const hide = () => {
+        const restore = hideForCapture()
+        return () => {
+          restore()
+          setCapturing(true)
+        }
+      }
+      const picture = await captureTab({ hide, signal: press.signal })
       if (picture === null) return
       focusLastPreview.current = images.images.length === MAX_FEEDBACK_REPORT_IMAGES - 1
       const added = await images.add([{ blob: picture, name: `Tab capture ${++captures.current}` }])
@@ -182,6 +197,8 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
       if (press.signal.aborted) return
       console.error('Failed to capture the tab for a feedback report:', err)
       setCaptureProblem('Couldn’t capture this tab.')
+    } finally {
+      setCapturing(false)
     }
   }
 
@@ -203,16 +220,26 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!drafting || trimmed === '' || over || images.adding) return
+    if (!drafting || trimmed === '' || over || images.adding || capturing) return
     // A picture taken from here on would miss the report.
     capturePress.current?.abort()
     setPhase({ step: 'sending' })
+    const file = (where: ReportFeedbackContext) => authenticatedApi.submitFeedbackReport({
+      text: trimmed,
+      context: feedbackReportContext(where, reportAppVersion(serverConfig?.backendVersion)),
+    })
     let report: OwnFeedbackReport
     try {
-      report = await authenticatedApi.submitFeedbackReport({
-        text: trimmed,
-        priority,
-        context: feedbackReportContext(context, serverConfig?.backendVersion),
+      report = await file(context).catch((err: unknown) => {
+        // The chat or the gadget can be gone by now: deleted since the dialog opened, or named
+        // by a link the editor was opened with. The draft has no control that takes either
+        // out, so the report is filed for the workspace alone instead of being refused again
+        // on every try.
+        const named = context.chatId !== undefined || context.gadgetId !== undefined
+        if (!named || getFeedbackReportErrorCode(err) !== FEEDBACK_REPORT_ERROR_CODES.contextNotFound) {
+          throw err
+        }
+        return file({ workspace: context.workspace })
       })
     } catch (err) {
       setPhase({ step: 'draft', problem: feedbackFailure(err, 'Couldn’t send your feedback.') })
@@ -461,7 +488,7 @@ export const ReportFeedbackDialog = ({ context, onClosed }: {
                   />
                   {/* Held while an image is prepared: the report would be sent without it. */}
                   <Button type="submit" variant="primary" loading={busy}
-                    disabled={trimmed === '' || over || images.adding}>
+                    disabled={trimmed === '' || over || images.adding || capturing}>
                     Send feedback
                   </Button>
                 </div>

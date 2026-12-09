@@ -128,8 +128,14 @@ export default function GadgetUseView({
             />
           </span>
           <ExpiredGatekeepersButton />
-          {/* A "use" collaborator is never the workspace's owner. */}
-          <UserMenu report={{ workspace: { id: metadata.id, owned: false, title: metadata.title } }} />
+          {/* A "use" collaborator can let admins read nothing of the workspace, and has no chat
+              open: the gadget in front of them is what a report from here is about. */}
+          <UserMenu
+            report={{
+              workspace: { id: metadata.id, access: 'view', title: metadata.title },
+              ...(selectedGadgetId !== null && { gadgetId: selectedGadgetId }),
+            }}
+          />
         </div>
       </div>
 
