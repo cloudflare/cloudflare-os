@@ -492,8 +492,6 @@ type CatalogGatekeeperFacet =
 type CreationChoice = {
   creator: Fetcher<GatekeeperUserVerifier>,
   configuration: string | null,
-  creatorUserId?: string,
-  createdAccountId?: number,
 };
 
 // Each apply method is optional on Gatekeeper, which implements one or the other; adoptsBranches()
@@ -7078,12 +7076,6 @@ class OverseerImpl implements AgentHooks {
       gatekeeperRecord.resourceUrl = created.resourceUrl;
       if (gatekeeperRecord.creationSpec?.type === "gatekeeper") {
         gatekeeperRecord.creationSpec.resourceUrl = created.resourceUrl;
-      }
-      if (creation?.creatorUserId !== undefined) {
-        gatekeeperRecord.creatorUserId = creation.creatorUserId;
-      }
-      if (creation?.createdAccountId !== undefined) {
-        gatekeeperRecord.createdAccountId = creation.createdAccountId;
       }
     }
     this.#recordApproval(record.id, resolvedBy, false, approved => {
@@ -16321,12 +16313,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let creator = action.action === "create" && creation && vendorId
         ? await this.#clientUser.getVerifier(creation.accountId, vendorId) : null;
     await this.impl.applyPendingAction(action, profile,
-        creator ? {
-          creator,
-          configuration: creation?.configuration ?? null,
-          creatorUserId: this.clientUserId,
-          createdAccountId: creation!.accountId,
-        } : undefined);
+        creator ? {creator, configuration: creation?.configuration ?? null} : undefined);
 
     // Clearing this gate may unblock staged actions held behind it on the same gatekeeper, so
     // cascade a drain (in-order) once this one is applied.

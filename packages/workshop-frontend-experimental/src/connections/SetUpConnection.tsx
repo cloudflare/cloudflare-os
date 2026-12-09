@@ -309,7 +309,12 @@ export const ConnectResource = ({
     setBefore(undefined)
     setChosen(made.id)
   }
-  const selected = accounts?.find(({ id }) => id === chosen) ?? accounts?.find(({ credentialsValid }) => credentialsValid) ?? accounts?.[0]
+  // When editing an existing binding (`lockResourceType`), require an explicit account choice
+  // whenever the original account isn't known or available, so Save can't silently rebind under
+  // different credentials.
+  const selected = lockResourceType
+    ? accounts?.find(({ id }) => id === chosen)
+    : accounts?.find(({ id }) => id === chosen) ?? accounts?.find(({ credentialsValid }) => credentialsValid) ?? accounts?.[0]
   const usable = selected?.credentialsValid ? selected : undefined
   const ungranted = usable ? grantable.filter((each) => !isGranted(usable.description.grantedResourceUrlPatterns, each)) : []
   // The form opens once the kind asked for may be reached, offering what else in it may be too;
