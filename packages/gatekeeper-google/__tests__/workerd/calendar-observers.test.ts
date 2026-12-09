@@ -290,7 +290,7 @@ describe("Google Calendar subresources", () => {
       .toEqual([[BOUND_CALENDAR]]);
   });
 
-  it("reports what Gmail added as its owner's alone, which no one else who can edit the calendar passes", async () => {
+  it("reports what Gmail added as its owner's alone, which no collaborator passes", async () => {
     const calendar = calendarHarness();
     calendar.backend.events[0].eventType = "fromGmail";
     calendar.backend.roles.assistant = "owner";
@@ -301,9 +301,12 @@ describe("Google Calendar subresources", () => {
     await session.listEvents({timeMin, timeMax});
 
     expect((await calendar.observations()).map(observation => observation.subresources)).toEqual([[BOUND_OWNER]]);
-    // Google shows "Only me" events, its default for Gmail's, to no one but the calendar's own account.
+    // Google shows "Only me" events, its default for Gmail's, to no one but the calendar's own account,
+    // and no observer can be shown to be it: a primary calendar's ID, an address, can pass to a new
+    // account once the old one is deleted.
     await expect(calendar.verify({assistant: "assistant", self: "self"}, [BOUND_OWNER]))
-      .resolves.toEqual({allowedObserverIds: ["self"]});
+      .resolves.toEqual({allowedObserverIds: []});
+    expect(calendar.backend.eventLookups).toEqual([]);
   });
 
   it.each(["reader", "writerWithoutPrivateAccess"])(

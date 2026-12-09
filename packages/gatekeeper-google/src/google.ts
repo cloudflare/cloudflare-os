@@ -887,12 +887,15 @@ export class UserAccount extends DurableObject<Env> {
         {batchSize: MAX_FREE_BUSY_CALENDARS});
     freeBusyIds.forEach((subresource, index) => access.set(subresource, freeBusyAnswers[index]));
     for (let [subresource, {kind, calendarId}] of calendars) {
-      // Only the account whose primary calendar it is can be sure to see what Gmail added there.
-      let allows = kind === "events" ? hasCalendarReadRole
-        : kind === "owner" ? (calendar: GoogleCalendarInfo) => calendar.primary === true
-        : hasCalendarPrivateAccessRole;
-      access.set(subresource, await this.#access.cached(subresource, ttl,
-          () => api.hasCalendarRole(calendarId, allows)));
+      // What Gmail added is the original account's alone, and no account can be shown to be it: a
+      // primary calendar's ID is an address, which Google can give a new account once the old is
+      // deleted.
+      if (kind === "owner") {
+        access.set(subresource, false);
+        continue;
+      }
+      access.set(subresource, await this.#access.cached(subresource, ttl, () => api.hasCalendarRole(
+          calendarId, kind === "events" ? hasCalendarReadRole : hasCalendarPrivateAccessRole)));
     }
     // Google answers for one event per request, so a few run at a time, and once one fails no more
     // start. Nor once an event isn't shared with readers: its calendar then requires private access
