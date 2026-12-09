@@ -219,6 +219,42 @@ it.concurrent("an agent spawner request is granted, and the bindings the agent g
   expect(model.remainingSteps()).toBe(0);
 });
 
+it.concurrent("an AI model request asks for a language model, and the agent can call the " +
+    "model the user picks once accepted", async () => {
+  const model = models.script([
+    { toolCall: { id: "request", name: "requestConnection", arguments: {
+      vendorId: "ai-model", reason: "Summarize each new ticket.", bindingName: "SUMMARIZER",
+    } } },
+    // Resumed once the user picks a model. The user picks this one, so it answers the call too.
+    { toolCall: { id: "summarize", name: "executeCode", arguments: {
+      code: "export default async function(self, env) { " +
+          "return await env.SUMMARIZER.run({ prompt: 'Summarize the new tickets.' }); }",
+    } } },
+    { text: "Three tickets about billing." },
+    { text: "Ready." },
+  ]);
+  await using session = await openSession(model, "modelrequest");
+
+  const first = await session.runTurn("Give a ticket summarizer a model of its own.");
+  expect(first.outcome).toEqual({ status: "completed" });
+  const pending = connectionCard(first.history);
+  expect(pending).toMatchObject({
+    state: "pending", vendorId: "ai-model", resourceTypeId: "language",
+    resourceTitle: "Language model", bindingName: "SUMMARIZER",
+  });
+
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    using chosen = await ws.newAiModelGatekeeper(SCRIPTED_MODEL_ID);
+    await ws.acceptConnectionRequest(pending.requestId, { gatekeeperId: await chosen.getId() });
+    await waitFor("the resumed turn", async () => model.requests.length === 4 || null);
+    await waitForIdleChat(ws, pending.chatId);
+  });
+
+  expect(JSON.stringify(model.requests[1])).toContain("accepted your connection request");
+  expect(JSON.stringify(model.requests[3])).toContain("Three tickets about billing.");
+  expect(model.remainingSteps()).toBe(0);
+});
+
 it.concurrent("removing a connection cuts off its pending action, its bindings and its sessions",
     async () => {
   const model = models.script([

@@ -16,6 +16,7 @@ import { RpcPromise, RpcStub } from 'capnweb'
 import {
   ADMIN_CONNECTION_ID,
   AGENT_SPAWNER_CONNECTION_ID,
+  AI_MODEL_CONNECTION_ID,
   AgentSpawnerConfig,
   AiChatAuthorInfo,
   GatekeeperClient,
@@ -71,8 +72,9 @@ export interface GatekeeperModalProps {
   spawnerEnvCandidates?: Omit<SpawnerEnvRow, 'enabled'>[]
   /**
    * Optional pre-seed: when the modal opens, auto-select the resource connection for this vendor,
-   * or the Agent form for AGENT_SPAWNER_CONNECTION_ID. Used by the agent's requestConnection
-   * accept flow so the user lands on the right connection with minimal clicks.
+   * the Agent form for AGENT_SPAWNER_CONNECTION_ID, or the AI Model form for AI_MODEL_CONNECTION_ID,
+   * offering only the kind of model `initialResourceTypeId` names. Used by the agent's
+   * requestConnection accept flow so the user lands on the right connection with minimal clicks.
    * `initialResourceTypeId` selects the type; old messages use an exact `initialResourceUrlPattern`.
    * Only messages without either reference infer a type from `initialResourceUrl` or the vendor's
    * available types. The concrete URL also prefills the chosen configurator.
@@ -95,7 +97,7 @@ export interface GatekeeperModalProps {
 }
 
 type ConnectionTypeId =
-  | 'ai-model'
+  | typeof AI_MODEL_CONNECTION_ID
   | typeof AGENT_SPAWNER_CONNECTION_ID
   | typeof ADMIN_CONNECTION_ID
   | `resource:${string}:${string}`
@@ -160,7 +162,7 @@ const ADMIN_CONNECTION: ConnectionType = {
 function platformConnectionTypes(siteName: string, offersAdmin: boolean): ConnectionType[] {
   return [
   {
-    id: 'ai-model',
+    id: AI_MODEL_CONNECTION_ID,
     groupKey: 'platform:ai-model',
     groupLabel: 'AI Model',
     title: 'AI Model',
@@ -274,6 +276,19 @@ export default function GatekeeperModal({
   const [availableModels, setAvailableModels] = useState<AiChatAuthorInfo[]>([])
   const [decisionModels, setDecisionModels] = useState<AiChatAuthorInfo[]>([])
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>()
+  const [modelsLoaded, setModelsLoaded] = useState(false)
+  // An agent's request for an AI model names the kind its gadget's code calls, whose binding the
+  // other kind does not offer, so only that kind is offered; as the kernel reads it, a request
+  // naming no kind asks for a language model. Until the user picks, the first is, but none until
+  // this open has read the models: the lists kept from the last open may offer one gone since.
+  const requestedModelKind = initialVendorId !== AI_MODEL_CONNECTION_ID ? undefined
+    : initialResourceTypeId === 'decision' ? 'decision' : 'language'
+  const offeredChatModels = requestedModelKind === 'decision' ? [] : availableModels
+  const offeredDecisionModels = requestedModelKind === 'language' ? [] : decisionModels
+  const aiModelId = !modelsLoaded ? undefined
+    : [...offeredChatModels, ...offeredDecisionModels].some(model => model.id === selectedModelId)
+      ? selectedModelId
+      : (offeredChatModels[0] ?? offeredDecisionModels[0])?.id
 
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null)
   const [configuratorFrameState, setConfiguratorFrameState] = useState<ConfiguratorFrameState | null>(null)
@@ -355,9 +370,14 @@ export default function GatekeeperModal({
   // unresolved; only messages without either reference may infer a type from the URL or catalog.
   useEffect(() => {
     if (!open || !initialVendorId || selectedConnectionId !== null) return
-    // A platform connection type (the Agent form) has no vendor; its id stands in for one.
+    // A platform connection type (the Agent or AI Model form) has no vendor; its id stands in for
+    // one, and it is a single form whatever the request's type.
     const vendorConnections = allConnections.filter(c => (c.vendorId ?? c.id) === initialVendorId)
     if (vendorConnections.length === 0) return  // vendors may not be loaded yet
+    if (vendorConnections[0].vendorId === undefined) {
+      setSelectedConnectionId(vendorConnections[0].id)
+      return
+    }
 
     let match: ConnectionType | undefined
     if (initialResourceTypeId !== undefined || initialResourceUrlPattern !== undefined) {
@@ -453,6 +473,7 @@ export default function GatekeeperModal({
     setConfiguratorError(null)
     setConfiguratorSelectionReady(null)
     setSelectedModelId(undefined)
+    setModelsLoaded(false)
     setSpawnerDisplayName('')
     setSpawnerModelPick(null)
     setSpawnerEnv(
@@ -463,7 +484,7 @@ export default function GatekeeperModal({
       if (cancelled) return
       setAvailableModels(models)
       setDecisionModels(decisions)
-      setSelectedModelId((models[0] ?? decisions[0])?.id)
+      setModelsLoaded(true)
     }).catch(err => {
       if (cancelled) return
       console.error('Failed to load models:', err)
@@ -766,14 +787,14 @@ export default function GatekeeperModal({
   }
 
   const handleCreateAiModel = async () => {
-    if (!selectedModelId) {
+    if (!aiModelId) {
       toasts.add({ title: 'Please select an AI model', variant: 'warning' })
       return
     }
     setCreating(true)
     try {
       const overseer = await getOverseer()
-      await handOff(overseer.newAiModelGatekeeper(selectedModelId))
+      await handOff(overseer.newAiModelGatekeeper(aiModelId))
     } catch (err) {
       console.error('Failed to create AI model gatekeeper:', err)
       toasts.add({ title: 'Failed to create AI model connection', variant: 'error' })
@@ -857,7 +878,7 @@ export default function GatekeeperModal({
 
   const canCreate = (() => {
     if (!selectedConnection) return false
-    if (selectedConnection.id === 'ai-model') return Boolean(selectedModelId)
+    if (selectedConnection.id === AI_MODEL_CONNECTION_ID) return Boolean(aiModelId)
     if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
       return Boolean(spawnerDisplayName.trim()) && !spawnerEnvError
     }
@@ -879,7 +900,7 @@ export default function GatekeeperModal({
 
   const handleCreate = () => {
     if (!selectedConnection) return
-    if (selectedConnection.id === 'ai-model') {
+    if (selectedConnection.id === AI_MODEL_CONNECTION_ID) {
       handleCreateAiModel()
     } else if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
       handleCreateAgentSpawner()
@@ -976,11 +997,15 @@ export default function GatekeeperModal({
                   />
                 )}
 
-                {selectedConnection.id === 'ai-model' && (
+                {selectedConnection.id === AI_MODEL_CONNECTION_ID && (
                   <AiModelConnectionConfig
-                    chatModels={availableModels}
-                    decisionModels={decisionModels}
-                    selectedModelId={selectedModelId}
+                    chatModels={offeredChatModels}
+                    decisionModels={offeredDecisionModels}
+                    selectedModelId={aiModelId}
+                    // Only a model of the kind asked for will do, and an empty picker would not say why.
+                    emptyNote={modelsLoaded && requestedModelKind !== undefined &&
+                      (requestedModelKind === 'decision' ? decisionModels : availableModels).length === 0
+                      ? `You have no ${requestedModelKind} models.` : undefined}
                     onSelectedModelIdChange={setSelectedModelId}
                     selectContainer={selectPortalContainer}
                   />

@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { AGENT_SPAWNER_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { ActionCard } from '@/blocks/ActionCard'
 import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
 import { ConnectionRequestCard } from '@/blocks/ConnectionRequestCard'
@@ -188,8 +188,9 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       )
     }
     case 'connection': {
-      // An agent is asked for as a connection is, under a name of the kernel's that nobody is told.
-      const request = { vendorName: item.vendorName, agent: item.vendorId === AGENT_SPAWNER_CONNECTION_ID, logoUrl: item.logoUrl, scope: item.scope, reason: item.reason }
+      // An agent or a model is asked for as a connection is, under a name of the kernel's that nobody is told.
+      const own = item.vendorId === AGENT_SPAWNER_CONNECTION_ID ? 'agent' : item.vendorId === AI_MODEL_CONNECTION_ID ? 'model' : undefined
+      const request = { vendorName: item.vendorName, own, logoUrl: item.logoUrl, scope: item.scope, reason: item.reason } as const
       return item.state === 'pending'
         ? (
           <ConnectionRequestCard

@@ -5460,6 +5460,14 @@ export type AgentSpawnerConfig = {
  */
 export const AGENT_SPAWNER_CONNECTION_ID = "agent-spawner";
 
+/**
+ * The `vendorId` with which the agent's requestConnection asks the user for one of their AI models
+ * (see Overseer.newAiModelGatekeeper) rather than a gatekeeper vendor's resource. The request's
+ * `resourceTypeId` is the ModelKind the gadget's code calls, since a language model and a decision
+ * model offer different bindings. Like AGENT_SPAWNER_CONNECTION_ID, no vendor can have it.
+ */
+export const AI_MODEL_CONNECTION_ID = "ai-model";
+
 /** One of a workspace's agent spawners, as Overseer.listAgentSpawners() lists them. */
 export type AgentSpawnerInfo = {
   /** The spawner's id, which is its agent's: its runs name it as `AiChatMetadata.spawnerId`. */
@@ -7501,8 +7509,8 @@ export type AiChatMessageBody = {
   requestId: string;
 
   /**
-   * The gatekeeper vendor the agent is requesting (id + denormalized display name), or
-   * AGENT_SPAWNER_CONNECTION_ID for an agent spawner.
+   * The gatekeeper vendor the agent is requesting (id + denormalized display name),
+   * AGENT_SPAWNER_CONNECTION_ID for an agent spawner, or AI_MODEL_CONNECTION_ID for an AI model.
    */
   vendorId: string;
   vendorName: string;
@@ -7528,11 +7536,15 @@ export type AiChatMessageBody = {
    * whole-instance "https://*"). The backend guarantees every connection request for a vendor
    * resolves to a concrete resource (see resolveRequestedResource), and the accept modal
    * pre-selects exactly this resource — so accepting never opens a blank "create new connection"
-   * picker. Absent for an agent spawner, which has no resources: accepting opens its form.
+   * picker. Absent for an agent spawner or an AI model, which have no resources: accepting opens
+   * their form.
    */
   resourceUrlPattern?: string;
 
-  /** Stable vendor-scoped type ID. Authoritative over the legacy pattern when present. */
+  /**
+   * Stable vendor-scoped type ID. Authoritative over the legacy pattern when present. For an AI
+   * model, the ModelKind asked for.
+   */
   resourceTypeId?: string;
 
   /** Why the agent wants this connection. Shown to the user to inform their decision. */
