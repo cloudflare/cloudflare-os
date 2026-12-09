@@ -184,7 +184,7 @@ const removeUnusedGatekeeper = async (gatekeeper: RpcStub<GatekeeperClient<any>>
 type PendingCapsule = {
   gatekeeperId: WorkpieceId;
   target: AttachTarget;
-  session: unknown;
+  session: UseComposerResourcesOptions["getOverseer"];
   inFlight?: boolean;
 };
 
@@ -384,7 +384,7 @@ export const useComposerResources = ({
   const deferCapsule = async (
     error: unknown,
     target: AttachTarget,
-    session: unknown,
+    session: UseComposerResourcesOptions["getOverseer"],
     gatekeeperId: Promise<WorkpieceId | undefined>,
   ): Promise<boolean> => {
     if (!deferToReplacementSession || !isCuredByReplacementSession(error)) return false;
