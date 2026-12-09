@@ -162,14 +162,10 @@ export const SHARING_V1_SLOTS = {
   resourceType: "blob14",
   /** Why a connection failed verification, from `SHARING_CAUSES`. */
   cause: "blob15",
-  /** Which account prompt of its open a connection failed in: `SHARING_PASSES`. */
-  pass: "blob16",
-  /** What a connection's failure led to, from `SHARING_DISPOSITIONS`. */
-  disposition: "blob17",
   /** The connections the open had to verify the collaborator against, not ambient ones. */
   connectionsInScope: "double3",
-  /** How many times the open asked again about connections that had just failed. */
-  reprompts: "double4",
+  /** How many of the open's verification passes had failures. */
+  failedPasses: "double4",
 } as const satisfies Record<string, BlobSlot | DoubleSlot>;
 
 /** The blob1 value of every `sharing/v1` point. */
@@ -180,7 +176,7 @@ export const SHARING_V1_DISCRIMINATOR = "sharing/v1";
  *
  * - `open`: one attempt by someone other than its owner to open a workspace, or a use
  *   collaborator's attempt to open one of its gadgets, admitted or refused.
- * - `connection.failed`: a connection whose verification failed in an open's pass.
+ * - `connection.failed`: a connection that failed the last verification pass of a refused open.
  */
 export const SHARING_EVENT_TYPES = ["open", "connection.failed"] as const;
 
@@ -251,18 +247,6 @@ export const SHARING_CAUSES = [
 
 /** Why a `sharing/v1` connection failed verification. */
 export type SharingCause = (typeof SHARING_CAUSES)[number];
-
-/** Whether a connection failed before any repair, or after the open asked again. */
-export const SHARING_PASSES = ["initial", "reprompt"] as const;
-
-/** Which account prompt of its open a `sharing/v1` connection failure belongs to. */
-export type SharingPass = (typeof SHARING_PASSES)[number];
-
-/** Whether a connection's failure was put to the collaborator again, or refused the open. */
-export const SHARING_DISPOSITIONS = ["reprompted", "refused"] as const;
-
-/** What a `sharing/v1` `connection.failed` led to. */
-export type SharingDisposition = (typeof SHARING_DISPOSITIONS)[number];
 
 /**
  * The index of a `sharing/v1` point: `sharing|<eventType>|<actorRef>`, or as much of it as is

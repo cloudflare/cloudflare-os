@@ -10,11 +10,9 @@ import {
   type DoubleSlot,
   type MetricScope,
   SHARING_CAUSES,
-  SHARING_DISPOSITIONS,
   SHARING_EVENT_TYPES,
   SHARING_GRANTS,
   SHARING_OUTCOMES,
-  SHARING_PASSES,
   SHARING_REASONS,
   SHARING_SOURCES,
   SHARING_STAGES,
@@ -22,11 +20,9 @@ import {
   SHARING_V1_SLOTS,
   sharingIndex,
   type SharingCause,
-  type SharingDisposition,
   type SharingEventType,
   type SharingGrant,
   type SharingOutcome,
-  type SharingPass,
   type SharingReason,
   type SharingSource,
   type SharingStage,
@@ -323,12 +319,10 @@ export type SharingMetricInput = {
   vendorId?: string;
   resourceType?: string;
   cause?: SharingCause;
-  pass?: SharingPass;
-  disposition?: SharingDisposition;
   /** Milliseconds an `open` took, including any time its collaborator spent choosing accounts. */
   durationMs?: number;
   connectionsInScope?: number;
-  reprompts?: number;
+  failedPasses?: number;
 };
 
 /**
@@ -361,14 +355,12 @@ export function encodeSharingPoint(input: SharingMetricInput): AnalyticsEngineDa
       [SHARING_V1_SLOTS.vendorId]: input.vendorId ? word(input.vendorId) : undefined,
       [SHARING_V1_SLOTS.resourceType]: input.resourceType ? word(input.resourceType) : undefined,
       [SHARING_V1_SLOTS.cause]: optionallyListed(SHARING_CAUSES, input.cause),
-      [SHARING_V1_SLOTS.pass]: optionallyListed(SHARING_PASSES, input.pass),
-      [SHARING_V1_SLOTS.disposition]: optionallyListed(SHARING_DISPOSITIONS, input.disposition),
     }, ""),
     doubles: columns<DoubleSlot, number>({
       [COMMON_SLOTS.durationMs]: count(input.durationMs),
       [COMMON_SLOTS.present]: 0,
       [SHARING_V1_SLOTS.connectionsInScope]: count(input.connectionsInScope),
-      [SHARING_V1_SLOTS.reprompts]: count(input.reprompts),
+      [SHARING_V1_SLOTS.failedPasses]: count(input.failedPasses),
     }, 0),
   };
 }

@@ -452,7 +452,7 @@ const OPEN: SharingMetricInput = {
   reason: "verify_failed",
   durationMs: 1500,
   connectionsInScope: 2,
-  reprompts: 1,
+  failedPasses: 1,
 };
 
 describe("sharing/v1 schema", () => {
@@ -468,8 +468,7 @@ describe("encodeSharingPoint", () => {
       indexes: [`sharing|open|usr_${ACTOR}`],
       blobs: [
         "sharing/v1", "open", "actor", `usr_${ACTOR}`, `usr_${OWNER}`, `ws_${WORKSPACE}`,
-        "refused", "gadget", "", "verify", "verify_failed", `ws_${WORKSPACE}/7`, "", "", "", "",
-        "",
+        "refused", "gadget", "", "verify", "verify_failed", `ws_${WORKSPACE}/7`, "", "", "",
       ],
       doubles: [1500, 0, 2, 1],
     });
@@ -478,14 +477,11 @@ describe("encodeSharingPoint", () => {
   it("places each connection field at its declared slot", () => {
     const point = encodeSharingPoint({
       eventType: "connection.failed", actorId: ACTOR, vendorId: "google",
-      resourceType: "drive-folder", cause: "requirements_denied", pass: "reprompt",
-      disposition: "refused",
+      resourceType: "drive-folder", cause: "requirements_denied",
     });
     expect(column(point, SHARING_V1_SLOTS.vendorId)).toBe("google");
     expect(column(point, SHARING_V1_SLOTS.resourceType)).toBe("drive-folder");
     expect(column(point, SHARING_V1_SLOTS.cause)).toBe("requirements_denied");
-    expect(column(point, SHARING_V1_SLOTS.pass)).toBe("reprompt");
-    expect(column(point, SHARING_V1_SLOTS.disposition)).toBe("refused");
     expect(column(point, COMMON_SLOTS.outcome)).toBe("");
     expect(column(point, SHARING_V1_SLOTS.gadgetRef)).toBe("");
   });
