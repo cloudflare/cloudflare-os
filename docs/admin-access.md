@@ -909,7 +909,9 @@ so it never runs twice. Applying opens an `AdminApiImpl` as the owner, through t
 (`AdminCaller` `{via: "gatekeeper", workspaceId}`), once the owner is still an admin and the
 connection still on, else the action stays pending, and makes the one call. A refusal the Admin
 API makes before it writes anything (`TERMINAL_REFUSALS`) fails the action for good; a demoted
-owner leaves it pending; anything else is an outcome nobody knows, never run again.
+owner leaves it pending; anything else is an outcome nobody knows, never run again. The facet
+applies through `applyActions()` (the kit's `applyList`), which reports a failure for good and an
+unknown outcome as not retryable, so that the approver can only reject them.
 
 The write's record carries `via: "gatekeeper"`, the agent's workspace (`agent`) and the agent's
 reason, which the person who approved the card read.

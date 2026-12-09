@@ -17,7 +17,9 @@ import {
 import { RpcTarget, type RpcStub } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
-import { ActionJournal, type TaggedAction } from "@gadgets/gatekeeper-kit/actions";
+import {
+  ActionJournal, type ActionRejection, type TaggedAction,
+} from "@gadgets/gatekeeper-kit/actions";
 import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
 import {
   ADMIN_ACCESS_ERROR_CODES, FEEDBACK_REPORT_ERROR_CODES, createAdminAccessError,
@@ -40,15 +42,15 @@ import {
   type NamedUser,
 } from "@gadgets/workshop-shared/api";
 import type {
-  ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, HookController, HookDescription,
-  HookInitiator, HookTargetMetadata, ResourceDescription,
+  ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, Gatekeeper, GatekeeperUserVerifier,
+  HookController, HookDescription, HookInitiator, HookTargetMetadata, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
   adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, validateAdminAccessReason,
 } from "./admin-access.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
 import {
-  ADMIN_ACTIONS, type ActionAdminApi, type AdminActions, type BoundAdminActions,
+  ADMIN_ACTIONS, type ActionAdminApi, type AdminActionSession, type AdminActions,
 } from "./admin-gatekeeper-actions.js";
 import { AdminApiImpl } from "./admin-settings.js";
 import { adminWriteArgs } from "./admin-writes.js";
@@ -133,15 +135,24 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
   }
 
   /**
-   * Opens the reads, as the owner, observed through `queue`. Refused while the deployment has the
-   * connection turned off, so the ones workspaces already hold read nothing.
+   * Opens the reads, as the owner, observed through `queue`, and the queued calls, submitted under
+   * `branch`. Refused while the deployment has the connection turned off, so the ones workspaces
+   * already hold read nothing.
    */
-  async startSession(queue: NativeRpcStub<ApprovalQueue>): Promise<AdminBinding> {
+  async startSession(queue: NativeRpcStub<ApprovalQueue>, branch?: BranchView)
+      : Promise<AdminBinding> {
     await requireConnectionOn(this.env);
     let {userId, workspaceId} = this.ctx.props;
-    return openAdminSession(queue.dup(), this.env, userId, workspaceId,
-        new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId}),
-        this.#actions,
+    let owned = queue.dup();
+    let actions: AdminActionSession;
+    try {
+      actions = await this.#actions.session(owned, branch);
+    } catch (error) {
+      owned[Symbol.dispose]();
+      throw error;
+    }
+    return openAdminSession(owned, this.env, userId, workspaceId,
+        new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId}), actions,
         () => this.ctx.exports.AdminReportHookController({props: {key: crypto.randomUUID(), userId}}));
   }
 
@@ -186,13 +197,25 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
   /** There is no observer state to remove. */
   async removeObserver(_id: string): Promise<void> {}
 
-  /** Makes an approved action's one call (see ADMIN_ACTIONS). */
-  async applyAction(action: number): Promise<void> {
-    await this.#actions.apply(action);
+  /**
+   * Makes the approved actions' calls, in order (see ADMIN_ACTIONS), and stops at the first that
+   * fails. One the Admin API refused for good, or whose outcome is unknown, is reported as not
+   * retryable, so that it can only be rejected.
+   */
+  applyActions(branch: BranchView, actions: number[]): Promise<ApplyActionsResult> {
+    return this.#actions.applyList(branch, actions);
   }
 
-  async rejectAction(action: number): Promise<void> {
-    await this.#actions.reject(action);
+  stageActions(branch: BranchView, actions: number[]): Promise<void> {
+    return this.#actions.stageList(branch, actions);
+  }
+
+  /**
+   * Withdraws the action. Never asks for a restart: a session reads live data and simulates no
+   * pending action, so nothing a gadget holds was built on this one.
+   */
+  async rejectAction(action: number): Promise<ActionRejection> {
+    return {...await this.#actions.rejectAction(action), restart: false};
   }
 
   revertAction(_action: number): Promise<void> {
@@ -204,12 +227,13 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
  * The session AdminGatekeeper.startSession() opens: AdminBinding's reads, each made on `api` (an
  * Admin API acting as `userId`) while ADMINS in `env` names `userId`, and observed through
  * `queue`, which the session owns and releases when it is disposed; and its queued calls,
- * submitted through `queue` to `actions`. `workspaceId` names the workspace holding the connection,
- * in the reason the audit log records for each view, and is the one workspace no write may name.
+ * submitted through `actions`, which calls through `queue`. `workspaceId` names the workspace
+ * holding the connection, in the reason the audit log records for each view, and is the one
+ * workspace no write may name.
  */
 export function openAdminSession(queue: NativeRpcStub<ApprovalQueue>, env: Cloudflare.Env,
                                  userId: string, workspaceId: string, api: AdminReadApi,
-                                 actions: BoundAdminActions,
+                                 actions: AdminActionSession,
                                  watcherController: () => WatcherController): AdminBinding {
   return new AdminReads(new ObservedReads(queue, env, userId), env, api, workspaceId, actions,
       watcherController);
@@ -323,10 +347,10 @@ class ObservedReads {
    * Queues an action of `kind` through this session's queue, once the owner is a deployment admin
    * and the connection on. Nothing is read, so nothing is observed.
    */
-  async submit<K extends keyof AdminActions>(actions: BoundAdminActions, kind: K,
+  async submit<K extends keyof AdminActions>(actions: AdminActionSession, kind: K,
                                              payload: AdminActions[K]): Promise<void> {
     await this.#requireAllowed();
-    await actions.submit(this.#queue, kind, payload);
+    await actions.submit(kind, payload);
   }
 
   /**
@@ -334,10 +358,10 @@ class ObservedReads {
    * (refused `off` otherwise), so that no card is made for a write the Admin API would refuse.
    */
   async submitReportWrite<K extends Exclude<keyof AdminActions, "workspaceWriteRequest">>(
-      actions: BoundAdminActions, kind: K, payload: AdminActions[K]): Promise<void> {
+      actions: AdminActionSession, kind: K, payload: AdminActions[K]): Promise<void> {
     await this.#requireAllowed();
     requireFeedbackReportsOn(this.#env);
-    await actions.submit(this.#queue, kind, payload);
+    await actions.submit(kind, payload);
   }
 
   async #requireAllowed(): Promise<void> {
@@ -385,11 +409,11 @@ class AdminReads extends RpcTarget implements AdminBinding {
   #api: AdminReadApi;
   #workspaceId: string;
   #auditReason: string;
-  #actions: BoundAdminActions;
+  #actions: AdminActionSession;
   #watcherController: () => WatcherController;
 
   constructor(reads: ObservedReads, env: Cloudflare.Env, api: AdminReadApi, workspaceId: string,
-              actions: BoundAdminActions, watcherController: () => WatcherController) {
+              actions: AdminActionSession, watcherController: () => WatcherController) {
     super();
     this.#reads = reads;
     this.#env = env;

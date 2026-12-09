@@ -6,14 +6,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { env, RpcStub, RpcTarget } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import {
-  ActionApplyError, ActionJournal, ActionOutcomeUnknownError, type TaggedAction,
-} from "@gadgets/gatekeeper-kit/actions";
+import { ActionJournal, type TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import {
   ADMIN_ACCESS_ERROR_CODES, FEEDBACK_REPORT_ERROR_CODES, createAdminAccessError,
   createFeedbackReportError, getFeedbackReportErrorCode,
 } from "@gadgets/workshop-shared/api";
-import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
+import type { ActionDescription, ApplyActionsResult } from "@gadgets/workshop-shared/gatekeeper";
 import {
   ADMIN_ACTIONS, type ActionAdminApi, type AdminActions, TERMINAL_REFUSALS,
 } from "../src/admin-gatekeeper-actions.js";
@@ -83,14 +81,18 @@ type Host = {
   failWith?: unknown;
 };
 
+/** The branch a chat's session submits under, and the Workshop applies through. */
+const VIEW = {branch: "chat-1"};
+
 /**
  * ADMIN_ACTIONS bound to a journal over a Durable Object's own storage and a host whose Admin API
- * records each call, with the journal state the action had while it was made. Submissions go to a
- * queue that records them.
+ * records each call, with the state of the action it was made for (the one the list has claimed).
+ * Submissions go through a session on VIEW to a queue that records them; `apply` applies a list as the Workshop
+ * does (Gatekeeper.applyActions()).
  */
 function withActions(body: (world: {
   submit<K extends keyof AdminActions>(kind: K, payload: AdminActions[K]): Promise<number>,
-  apply(id: number): Promise<void>, state(id: number): string | undefined,
+  apply(...ids: number[]): Promise<ApplyActionsResult>, state(id: number): string | undefined,
   submitted: {id: number, description: ActionDescription}[], host: Host,
   bound: ReturnType<typeof ADMIN_ACTIONS.bind>,
 }) => Promise<void>): Promise<void> {
@@ -99,10 +101,9 @@ function withActions(body: (world: {
     let journal = new ActionJournal<TaggedAction<AdminActions>>(
         state.storage.kv, {namespace: "admin"});
     let host: Host = {calls: []};
-    // The action being applied, whose journal state each call records.
-    let applying = 0;
     let call = (name: string) => async (...args: unknown[]) => {
-      host.calls.push({name, args, state: journal.get(applying)?.state});
+      let claimed = journal.listOutstanding().filter(({record}) => record.state === "claimed");
+      host.calls.push({name, args, state: claimed.length === 1 ? "claimed" : undefined});
       if (host.failWith !== undefined) throw host.failWith;
     };
     let api = Object.fromEntries(ACTION_METHODS.map(name => [name, call(name)])) as unknown as
@@ -117,12 +118,10 @@ function withActions(body: (world: {
     let queue = {submitAction: async (id: number, description: ActionDescription) => {
       submitted.push({id, description});
     }};
+    let session = await bound.session(queue as never, VIEW);
     await body({
-      submit: (kind, payload) => bound.submit(queue as never, kind, payload),
-      apply: id => {
-        applying = id;
-        return bound.apply(id);
-      },
+      submit: (kind, payload) => session.submit(kind, payload),
+      apply: (...ids) => bound.applyList(VIEW, ids),
       state: id => journal.get(id)?.state,
       submitted, host, bound,
     });
@@ -205,7 +204,7 @@ describe("the action set", () => {
       await submit("feedbackReportStatus", {reportId: REPORT, status: "closed"}),
       await submit("feedbackReportAssignment", {reportId: REPORT, assignment: "claim"}),
       await submit("feedbackReportAssignment", {reportId: REPORT, assignment: "release"}),
-    ]) await apply(id);
+    ]) expect(await apply(id)).toEqual({applied: [id]});
 
     expect(host.calls).toEqual([
       {name: "addFeedbackReportEntry", args: [REPORT, REPLY, "public"], state: "claimed"},
@@ -219,8 +218,8 @@ describe("the action set", () => {
   it("makes an approved action's one call, claimed first, and never again", () =>
       withActions(async ({submit, apply, state, host}) => {
     let write = await submit("workspaceWriteRequest", WRITE);
-    await apply(write);
-    await apply(write);
+    expect(await apply(write)).toEqual({applied: [write]});
+    expect((await apply(write)).failed).toBeUndefined();
 
     expect(host.calls).toEqual([
       {name: "writeWorkspace", args: [TARGET, "stopAgent", {chatId: 3}, REASON], state: "claimed"},
@@ -228,26 +227,29 @@ describe("the action set", () => {
     expect(state(write)).toBeUndefined();
   }));
 
-  it("leaves an action pending, calling nothing, while the Admin API does not open", () =>
-      withActions(async ({submit, apply, state, host}) => {
+  it("leaves an action pending, calling nothing, while the Admin API does not open, and says it " +
+      "can be retried", () => withActions(async ({submit, apply, state, host}) => {
     let id = await submit("workspaceWriteRequest", WRITE);
     host.refuseOpen = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
-    expect((await rejection(apply(id))).message).toBe(NOT_ADMIN);
+    expect(await apply(id)).toEqual(
+        {applied: [], failed: {action: id, message: NOT_ADMIN, retryable: true}});
     host.refuseOpen = new Error(CONNECTION_OFF);
-    expect((await rejection(apply(id))).message).toBe(CONNECTION_OFF);
+    expect(await apply(id)).toEqual(
+        {applied: [], failed: {action: id, message: CONNECTION_OFF, retryable: true}});
     expect(state(id)).toBe("pending");
     expect(host.calls).toEqual([]);
 
     host.refuseOpen = undefined;
-    await apply(id);
+    expect(await apply(id)).toEqual({applied: [id]});
     expect(host.calls).toHaveLength(1);
   }));
 
-  it("leaves an action pending when the Admin API finds the owner no deployment admin", () =>
-      withActions(async ({submit, apply, state, host}) => {
+  it("leaves an action pending when the Admin API finds the owner no deployment admin, and says " +
+      "it can be retried", () => withActions(async ({submit, apply, state, host}) => {
     let id = await submit("workspaceWriteRequest", WRITE);
     host.failWith = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
-    expect((await rejection(apply(id))).message).toBe(NOT_ADMIN);
+    expect(await apply(id)).toEqual(
+        {applied: [], failed: {action: id, message: NOT_ADMIN, retryable: true}});
     expect(state(id)).toBe("pending");
   }));
 
@@ -259,17 +261,29 @@ describe("the action set", () => {
     ].toSorted());
   });
 
-  it.each([...TERMINAL_REFUSALS])("fails an action for good on the refusal %s", code =>
-      withActions(async ({submit, apply, state, host}) => {
+  it.each([...TERMINAL_REFUSALS])("fails an action for good on the refusal %s, as not retryable",
+      code => withActions(async ({submit, apply, state, host}) => {
     let id = await submit("workspaceWriteRequest", WRITE);
     host.failWith = code.startsWith("FEEDBACK_REPORT_") ? createFeedbackReportError(code as never)
         : createAdminAccessError(code as never);
-    let error = await rejection(apply(id));
-    expect(error).toBeInstanceOf(ActionApplyError);
-    expect(error.message).toBe(`${(host.failWith as Error).message} This action will not run ` +
-        "again: reject it, and ask for a new one once nothing refuses it.");
+    let failed = {action: id, retryable: false, message: `${(host.failWith as Error).message} ` +
+        "This action will not run again: reject it, and ask for a new one once nothing refuses it."};
+    expect(await apply(id)).toEqual({applied: [], failed});
     expect(state(id)).toBe("failed");
-    expect((await rejection(apply(id))).message).toBe(error.message);
+    expect(await apply(id)).toEqual({applied: [], failed});
+    expect(host.calls).toHaveLength(1);
+  }));
+
+  it("stops at the first action that fails, leaving every later one pending", () =>
+      withActions(async ({submit, apply, state, host}) => {
+    let first = await submit("workspaceWriteRequest", WRITE);
+    let second = await submit("workspaceWriteRequest",
+        {...WRITE, action: "restartWorkspace", args: {}});
+    host.failWith = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    let result = await apply(first, second);
+    expect(result.applied).toEqual([]);
+    expect(result.failed).toMatchObject({action: first, retryable: false});
+    expect(state(second)).toBe("pending");
     expect(host.calls).toHaveLength(1);
   }));
 
@@ -281,9 +295,11 @@ describe("the action set", () => {
       withActions(async ({submit, apply, state, host}) => {
     let id = await submit("workspaceWriteRequest", WRITE);
     host.failWith = failure;
-    expect(await rejection(apply(id))).toBeInstanceOf(ActionOutcomeUnknownError);
+    let failed = {action: id, retryable: false, outcomeUnknown: true,
+                  message: expect.stringContaining("Check the target workspace or chat")};
+    expect(await apply(id)).toEqual({applied: [], failed});
     expect(state(id)).toBe("failed");
-    await rejection(apply(id));
+    expect(await apply(id)).toEqual({applied: [], failed});
     expect(host.calls).toHaveLength(1);
   }));
 });
@@ -339,7 +355,7 @@ describe("through the facet", () => {
       withFacet(async facet => {
     let calls = spyOnAdminApi();
     let queue = new Queue();
-    using session = await facet.startSession(new RpcStub(queue));
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
     await session.writeWorkspace(TARGET, "stopAgent", {chatId: 3}, `  ${REASON}  `);
 
     expect(queue.submitted.map(({description}) => description.title)).toEqual([
@@ -354,7 +370,7 @@ describe("through the facet", () => {
   it("refuses, queuing nothing, what the Admin API would refuse, and its own workspace", () =>
       withFacet(async (facet, workspaceId) => {
     let queue = new Queue();
-    using session = await facet.startSession(new RpcStub(queue));
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
     for (let refused of [
       session.writeWorkspace(TARGET, "stopAgent", {chatId: 3}, "   "),
       session.writeWorkspace(TARGET, "stopAgent", {}, REASON),
@@ -373,7 +389,7 @@ describe("through the facet", () => {
   it("queues nothing while the owner is no deployment admin or the connection is off", () =>
       withFacet(async facet => {
     let queue = new Queue();
-    using session = await facet.startSession(new RpcStub(queue));
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
     vars.ADMINS = [];
     expect((await rejection(session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON)))
         .message).toBe(NOT_ADMIN);
@@ -386,7 +402,7 @@ describe("through the facet", () => {
 
   it("queues no write while ADMIN_WORKSPACE_WRITES is off", () => withFacet(async facet => {
     let queue = new Queue();
-    using session = await facet.startSession(new RpcStub(queue));
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
     vars.ADMIN_WORKSPACE_WRITES = "off";
     expect((await rejection(session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON)))
         .message).toBe(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff).message);
@@ -397,11 +413,11 @@ describe("through the facet", () => {
       withFacet(async facet => {
     let calls = spyOnAdminApi();
     let queue = new Queue();
-    using session = await facet.startSession(new RpcStub(queue));
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
     await session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON);
     let [write] = queue.submitted.map(({id}) => id);
 
-    await facet.applyAction(write);
+    expect(await facet.applyActions(VIEW, [write])).toEqual({applied: [write]});
     expect(calls).toEqual([
       {name: "writeWorkspace", via: "gatekeeper", args: [TARGET, "restartWorkspace", {}, REASON]},
     ]);
@@ -413,32 +429,62 @@ describe("through the facet", () => {
       () => withFacet(async facet => {
     let calls = spyOnAdminApi();
     let queue = new Queue();
-    using session = await facet.startSession(new RpcStub(queue));
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
     await session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON);
     let [id] = queue.submitted.map(({id}) => id);
 
     vars.ADMINS = [];
-    expect((await rejection(facet.applyAction(id))).message).toBe(NOT_ADMIN);
+    expect((await facet.applyActions(VIEW, [id])).failed)
+        .toEqual({action: id, message: NOT_ADMIN, retryable: true});
     vars.ADMINS = admins;
     adminConfig = OFF;
-    expect((await rejection(facet.applyAction(id))).message).toBe(CONNECTION_OFF);
+    expect((await facet.applyActions(VIEW, [id])).failed)
+        .toEqual({action: id, message: CONNECTION_OFF, retryable: true});
     expect(calls).toEqual([]);
 
     adminConfig = {};
-    await facet.applyAction(id);
+    expect(await facet.applyActions(VIEW, [id])).toEqual({applied: [id]});
     expect(calls).toHaveLength(1);
   }));
 
-  it("withdraws a rejected action, which then never applies", () => withFacet(async facet => {
-    let calls = spyOnAdminApi();
+  it.each([
+    ["a write the Admin API refuses for good", "writeWorkspace",
+      createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound),
+      {retryable: false, message: expect.stringContaining("This action will not run again")}],
+    ["a reply to a report that is gone", "addFeedbackReportEntry",
+      createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.notFound),
+      {retryable: false, message: expect.stringContaining("This action will not run again")}],
+    ["a write whose outcome was lost", "writeWorkspace", new Error("The connection was lost."),
+      {retryable: false, outcomeUnknown: true}],
+  ] as const)("reports %s as final, so that it can only be rejected",
+      (_case, method, failure, failed) => withFacet(async facet => {
+    vi.spyOn(AdminApiImpl.prototype, method).mockRejectedValue(failure);
     let queue = new Queue();
-    using session = await facet.startSession(new RpcStub(queue));
-    await session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON);
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
+    await (method === "writeWorkspace"
+      ? session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON)
+      : session.addFeedbackReportEntry(REPORT, REPLY, "public"));
     let [id] = queue.submitted.map(({id}) => id);
 
-    await facet.rejectAction(id);
-    await rejection(facet.applyAction(id));
+    let result = await facet.applyActions(VIEW, [id]);
+    expect(result.applied).toEqual([]);
+    expect(result.failed).toEqual({action: id, message: expect.any(String), ...failed});
+  }));
+
+  it("withdraws a rejected action, which then never applies, and restarts nothing", () =>
+      withFacet(async facet => {
+    let calls = spyOnAdminApi();
+    let queue = new Queue();
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
+    await session.writeWorkspace(TARGET, "restartWorkspace", {}, REASON);
+    await session.writeWorkspace(TARGET, "stopAgent", {chatId: 3}, REASON);
+    let [id, later] = queue.submitted.map(({id}) => id);
+
+    // A session simulates no pending action, so the one queued after it was built on nothing.
+    expect(await facet.rejectAction(id)).toEqual({restart: false, rejected: []});
+    expect(await facet.applyActions(VIEW, [id])).toEqual({applied: []});
     expect(calls).toEqual([]);
+    expect(await facet.applyActions(VIEW, [later])).toEqual({applied: [later]});
   }));
 });
 
@@ -446,23 +492,22 @@ it("finishes a claim another admin's hold makes moot, so that it holds back no l
     () => withActions(async ({submit, apply, state, host}) => {
   let id = await submit("feedbackReportAssignment", {reportId: REPORT, assignment: "claim"});
   host.failWith = createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.assigned);
-  await apply(id);
+  expect(await apply(id)).toEqual({applied: [id]});
   expect(state(id)).toBeUndefined();
   expect(host.calls).toHaveLength(1);
 
   // Any other refusal of it still fails it.
   let other = await submit("feedbackReportAssignment", {reportId: REPORT, assignment: "release"});
   host.failWith = createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.notFound);
-  expect(await rejection(apply(other))).toBeInstanceOf(ActionApplyError);
+  expect((await apply(other)).failed).toMatchObject({action: other, retryable: false});
 }));
 
 it("tells the approver of a report write whose outcome is unknown to read the report's thread",
     () => withActions(async ({submit, apply, host}) => {
   let id = await submit("feedbackReportReply", {reportId: REPORT, text: REPLY});
   host.failWith = new Error("The connection was lost.");
-  let error = await rejection(apply(id));
-  expect(error).toBeInstanceOf(ActionOutcomeUnknownError);
-  expect(error.message).toContain("Read the feedback report's thread");
+  expect((await apply(id)).failed).toEqual({action: id, retryable: false, outcomeUnknown: true,
+    message: expect.stringContaining("Read the feedback report's thread")});
 }));
 
 describe("a feedback report through the facet", () => {
@@ -470,7 +515,7 @@ describe("a feedback report through the facet", () => {
       () => withFacet(async facet => {
     let calls = spyOnAdminApi();
     let queue = new Queue();
-    using session = await facet.startSession(new RpcStub(queue));
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
     for (let refused of [
       session.addFeedbackReportEntry(REPORT, "   ", "public"),
       session.addFeedbackReportEntry(REPORT, "x".repeat(2001), "admins"),
@@ -496,7 +541,8 @@ describe("a feedback report through the facet", () => {
     expect(queue.observations).toBe(0);
     expect(calls).toEqual([]);
 
-    for (let {id} of queue.submitted) await facet.applyAction(id);
+    let ids = queue.submitted.map(({id}) => id);
+    expect(await facet.applyActions(VIEW, ids)).toEqual({applied: ids});
     expect(calls).toEqual([
       {name: "addFeedbackReportEntry", via: "gatekeeper", args: [REPORT, REPLY, "public"]},
       {name: "setFeedbackReportStatus", via: "gatekeeper", args: [REPORT, "answered"]},
@@ -513,7 +559,7 @@ describe("a feedback report through the facet", () => {
     try {
       let calls = spyOnAdminApi();
       let queue = new Queue();
-      using session = await facet.startSession(new RpcStub(queue));
+      using session = await facet.startSession(new RpcStub(queue), VIEW);
       for (let refused of [
         session.addFeedbackReportEntry(REPORT, REPLY, "public"),
         session.addFeedbackReportEntry(REPORT, REPLY, "admins"),
@@ -536,7 +582,7 @@ describe("a feedback report through the facet", () => {
     vi.spyOn(AdminApiImpl.prototype, "getFeedbackReport").mockResolvedValue(report as never);
     vi.spyOn(AdminApiImpl.prototype, "whoami").mockResolvedValue({id: ADMIN, name: "Ada"});
     let queue = new Queue();
-    using session = await facet.startSession(new RpcStub(queue));
+    using session = await facet.startSession(new RpcStub(queue), VIEW);
     expect(await session.getFeedbackReport(REPORT)).toEqual(report);
     expect(await session.whoami()).toEqual({id: ADMIN, name: "Ada"});
     expect(queue.observations).toBe(2);

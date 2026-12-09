@@ -14,7 +14,7 @@ import {
 } from "@gadgets/workshop-shared/api";
 import type { ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { AdminReportHookController, auditReason, openAdminSession } from "../src/admin-gatekeeper.js";
-import type { BoundAdminActions } from "../src/admin-gatekeeper-actions.js";
+import type { AdminActionSession } from "../src/admin-gatekeeper-actions.js";
 import ADMIN_BINDING_TYPES from "../src/generated/admin-binding.txt";
 import type { OverseerDurableObject } from "../src/overseer.js";
 // Load the whole backend (the pool's `main`) up front, so its slow load does not count against the
@@ -178,7 +178,7 @@ function withSession<T>(body: (world: {
   // The reads submit nothing: the queued calls are admin-gatekeeper-actions.test.ts's.
   let session = openAdminSession(new RpcStub(queue) as never,
       deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding,
-      {} as BoundAdminActions,
+      {} as AdminActionSession,
       () => { throw new Error("No watcher is bound here."); });
   return body({
     session: new RpcStub(session) as unknown as Callable, queue, api, views, deployment, failures,

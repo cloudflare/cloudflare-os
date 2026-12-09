@@ -5,7 +5,7 @@
 
 import { buildDescription, sanitizeTitle } from "@gadgets/gatekeeper-kit/action-description";
 import {
-  ActionApplyError, ActionOutcomeUnknownError, type ActionPresentation, type BoundActionSet,
+  ActionApplyError, ActionOutcomeUnknownError, type ActionPresentation, type ActionSession,
   defineActions,
 } from "@gadgets/gatekeeper-kit/actions";
 import {
@@ -51,8 +51,8 @@ export interface AdminActionHost {
   openAdminApi(): Promise<ActionAdminApi>;
 }
 
-/** The actions bound to one facet's journal. */
-export type BoundAdminActions = BoundActionSet<AdminActions>;
+/** One session's use of the actions bound to a facet's journal, under the session's branch. */
+export type AdminActionSession = ActionSession<AdminActions>;
 
 /**
  * The coded refusals after which an action can never apply: the Admin API makes each before it

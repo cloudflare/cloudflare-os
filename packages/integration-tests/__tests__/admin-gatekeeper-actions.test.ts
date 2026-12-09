@@ -105,3 +105,24 @@ it("does nothing for a write a person rejects, and refuses one to its own worksp
   expect((await adminActions(ws)).map(action => action.description.actionKind?.tag))
       .toEqual([TAGS.workspaceWriteRequest]);
 });
+
+it("fails for good a write the Admin API refuses once approved, so that it can only be rejected",
+    async () => {
+  const { ws, connection } = await triageWorkspace("Triage, refusals");
+  // In the form listWorkspaces() gives, so it is queued, but no workspace of this deployment.
+  const nowhere = "0".repeat(64);
+
+  const turn = await agentTurn(owner, ws, attempt("write", `env.ADMIN.writeWorkspace(
+      ${json(nowhere)}, "restartWorkspace", {}, "Restart it")`), { connection });
+  const [write] = await pendingActions(ws, 1);
+  await expect(ws.approveAction(write!.id)).rejects.toThrow();
+  const [failed] = await pendingActions(ws, 1);
+  expect(failed).toMatchObject({ id: write!.id, applyError: {
+    message: expect.stringContaining("This action will not run again"), retryable: false,
+  } });
+  expect(failed!.applyError).not.toHaveProperty("outcomeUnknown");
+
+  await ws.rejectAction(write!.id);
+  await pendingActions(ws, 0);
+  await waitForIdleChat(ws, turn.chatId);
+});
