@@ -8,10 +8,12 @@ import {env} from "cloudflare:workers";
 import {abortAllDurableObjects, runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImpl, GoogleChatGatekeeperImplProps} from "../../src/chat";
+import type {UserAccount} from "../../src/google";
 import type {ChatMessageInfo, ChatListMessagesOptions} from "../../src/chat-types";
 import type {ChatMessageRaw, ChatReactionRaw, ChatMembershipRaw} from "../../src/chat-api";
 import type {TestHooks as TestHooksImpl} from "./worker";
 import { ChatSpaceConfiguratorUI } from "../../src/google-configurators";
+import { GOOGLE_CHAT_RESOURCE, resourceUrlPatternsToOAuthScopes } from "../../src/resources";
 
 type TestHooks = {
   chatStartSession(
@@ -136,6 +138,13 @@ function chatBackend() {
     setupOmits: [] as string[],
     /** Create setup conversations but lose their responses with this status until cleared. */
     setupFailure: 0,
+    /** Refuse setups with a 403 giving this `ErrorInfo.reason`, if any, creating nothing. */
+    setupRefusal: undefined as {reason?: string} | undefined,
+    /**
+     * Hold a refused setup's body until `released`, as a slow response would: the refused token
+     * is checked against the account's before the body is read, and the scopes are forgotten after.
+     */
+    refusalBody: undefined as {reached: boolean; released: boolean} | undefined,
   };
   const storedText = (formattedText: string) => ({formattedText, text: state.renderText(formattedText)});
   /** A page of `items` no longer than asked for, nor than `state.pageSize`, as Google may return. */
@@ -192,6 +201,21 @@ function chatBackend() {
       const body = JSON.parse(init.body as string) as {
         requestId: string; space: {spaceType: string}; memberships: Array<{member: {name: string}}>;
       };
+      if (state.setupRefusal) {
+        const {reason} = state.setupRefusal;
+        const refusal = {error: {code: 403, status: "PERMISSION_DENIED", details: reason ? [{reason}] : []}};
+        const held = state.refusalBody;
+        if (!held) return json(refusal, 403);
+        return new Response(new ReadableStream({
+          async pull(controller) {
+            held.reached = true;
+            while (!held.released) await new Promise(resolve => setTimeout(resolve, 5));
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(refusal)));
+            controller.close();
+          },
+          // No buffering, so `pull()` runs only once the body is read, after the token is reloaded.
+        }, {highWaterMark: 0}), {status: 403, headers: {"Content-Type": "application/json"}});
+      }
       // A replayed request returns the conversation the first one created.
       if (!state.setups.some(setup => setup.requestId === body.requestId)) {
         const members = body.memberships.map(membership => membership.member.name);
@@ -346,6 +370,8 @@ function chatHarness(
     backend: ReturnType<typeof chatBackend>,
     userInfo: (token?: string | null) => {sub: string; name?: string} = () => ({sub: "subject-a", name: "Ada"}),
     binding: "account" | "space" | "thread" = "space",
+    /** What the account consented to for the Google Chat Account resource. */
+    grantedScopes = resourceUrlPatternsToOAuthScopes([GOOGLE_CHAT_RESOURCE.urlPattern]),
 ) {
   // Plain flags rather than promises: the stub runs inside the gatekeeper DO, and a promise made
   // in the test context cannot be awaited there.
@@ -383,6 +409,8 @@ function chatHarness(
       state.storage.kv.put("refreshToken", "refresh-token");
       state.storage.kv.put("accessToken",
         {token: "access-token", expires: new Date(Date.now() + 3_600_000)});
+      state.storage.kv.put("grantedResources", [GOOGLE_CHAT_RESOURCE.urlPattern]);
+      state.storage.kv.put("grantedScopes", grantedScopes);
     })
     .then(() => runHook(hook, instance =>
       instance.chatStartSession(facetName, id, props, queueId)));
@@ -391,6 +419,15 @@ function chatHarness(
     setToken: (token: string) => runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
       state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
     }),
+    /** What the account's consent is recorded as. */
+    grantedScopes: () => runInDurableObject(userObject,
+      (_instance: unknown, state: DurableObjectState) => state.storage.kv.get<string[]>("grantedScopes")),
+    /** Record what the account consented to, as a later consent would. */
+    setGrantedScopes: (scopes: string[]) => runInDurableObject(userObject,
+      (_instance: unknown, state: DurableObjectState) => { state.storage.kv.put("grantedScopes", scopes); }),
+    /** Tell the account Google refused `token` a conversation setup for want of a scope. */
+    forgetChatStartScopes: (token: string) => runInDurableObject(userObject,
+      (instance: unknown) => (instance as UserAccount).forgetChatStartScopes(token)),
     session: () => ready.then(() => hook.openChatSession(facetName, id, props, queueId)),
     account: () => ready.then(() => hook.openChatAccountSession(facetName, id, props, queueId)),
     thread: () => ready.then(() => hook.openChatThreadSession(facetName, id, props, queueId)),
@@ -1732,8 +1769,11 @@ describe("Starting Google Chat conversations", () => {
   const BOB = {id: "200", name: "Bob Jones", email: "bob@example.com"};
   const CAROL = {id: "300", name: "Carol King", email: "carol@example.com"};
   const CHAT_APP = {...joined("app1"), member: {name: "users/app1", type: "BOT"}};
-  /** With `groupChat`, Ada already has the group chat SPACE_NAME with Bob and Carol. */
-  const accountChat = ({groupChat = false} = {}) => {
+  /**
+   * With `groupChat`, Ada already has the group chat SPACE_NAME with Bob and Carol. `grantedScopes`
+   * is what her account consented to, by default all the Google Chat Account resource needs.
+   */
+  const accountChat = ({groupChat = false, grantedScopes = undefined as string[] | undefined} = {}) => {
     const backend = chatBackend();
     // Directory profiles carry numeric People ids, the same number as the account's subject.
     backend.state.directory.push({id: "100", name: "Ada", email: "ada@example.com"}, BOB, CAROL);
@@ -1742,8 +1782,13 @@ describe("Starting Google Chat conversations", () => {
       backend.state.groupChats = [SPACE_NAME];
       backend.state.members = ["100", BOB.id, CAROL.id].map(joined);
     }
-    return {backend, chat: chatHarness(backend, () => ({sub: "100", name: "Ada"}), "account")};
+    return {backend, chat: chatHarness(backend, () => ({sub: "100", name: "Ada"}), "account", grantedScopes)};
   };
+  /** The account resource's scopes, less any ending in `without`. */
+  const chatScopesWithout = (...without: string[]) => resourceUrlPatternsToOAuthScopes([GOOGLE_CHAT_RESOURCE.urlPattern])
+    .filter(scope => !without.some(suffix => scope.endsWith(suffix)));
+  /** The account resource's scopes before starting conversations needed more. */
+  const SCOPES_BEFORE_STARTS = chatScopesWithout("/chat.spaces.create", "/directory.readonly");
 
   it("searches only the organization's directory, recording each page it returns", async () => {
     const {chat} = accountChat();
@@ -1884,6 +1929,126 @@ describe("Starting Google Chat conversations", () => {
       .rejects.toThrow(/yourself/);
     expect((await chat.readQueue()).submissions).toEqual([]);
     expect(backend.state.setups).toEqual([]);
+  });
+
+  // A connection granted before starting conversations needed more scopes can still read and post,
+  // so the only sign would be Google refusing the setup after the message was approved.
+  it("asks for the grant again, before queuing, when the connection can't start conversations", async () => {
+    const {backend, chat} = accountChat({grantedScopes: SCOPES_BEFORE_STARTS});
+    using account = await chat.account();
+    for (const people of [[BOB.email], ["users/200"], [BOB.email, CAROL.email]]) {
+      await expect(Promise.resolve(account.sendDirectMessage(people, "hi"))).rejects.toThrow(
+        /isn't allowed to start new conversations.*requestConnection, vendorId "google" and resourceUrl "https:\/\/chat\.google\.com\/"/);
+    }
+    expect((await chat.readQueue()).submissions).toEqual([]);
+    // Where the conversation already exists, the message is an ordinary send.
+    using _dm = (await account.sendDirectMessage(["alice@example.com"], "hi")).message;
+    await chat.applyAction(1);
+    expect(backend.state.setups).toEqual([]);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi"]);
+  });
+
+  it("starts a conversation without the unread search's scope", async () => {
+    const {backend, chat} = accountChat({grantedScopes: chatScopesWithout("/chat.users.readstate.readonly")});
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([BOB.email], "hello")).message;
+    await chat.applyAction(1);
+    expect(backend.state.setups).toMatchObject([{spaceType: "DIRECT_MESSAGE"}]);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hello"]);
+  });
+
+  // Only an email address is looked up in the directory.
+  it("starts a conversation by user ID without the directory's scope, but not by email address", async () => {
+    const {backend, chat} = accountChat({grantedScopes: chatScopesWithout("/directory.readonly")});
+    using account = await chat.account();
+    await expect(Promise.resolve(account.sendDirectMessage([BOB.email], "hi")))
+      .rejects.toThrow(/isn't allowed to look people up by email address.*users\/\{id\} ID still works.*requestConnection/);
+    using _message = (await account.sendDirectMessage(["users/200"], "hello")).message;
+    await chat.applyAction(1);
+    expect(backend.state.setups).toMatchObject([{spaceType: "DIRECT_MESSAGE", members: ["users/200"]}]);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hello"]);
+  });
+
+  // A refused setup leaves the send pending, so it is approved again once access is allowed.
+  it.each([
+    // The grant was recorded in full, as when the user revoked the scope at Google, so the record is
+    // corrected for the dialog requestConnection opens to offer access.
+    ["its token lacks a scope its grant records", undefined],
+    ["its grant no longer has the scope", SCOPES_BEFORE_STARTS],
+  ])("asks for access, then for the same send to be approved again, when Google refuses setup because %s",
+    async (_case, recorded) => {
+      const {backend, chat} = accountChat();
+      using account = await chat.account();
+      using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
+      backend.state.setupRefusal = {reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"};
+      if (recorded) await chat.setGrantedScopes(recorded);
+      await expect(chat.applyAction(1)).rejects.toThrow(
+        /isn't allowed to start conversations .*ACCESS_TOKEN_SCOPE_INSUFFICIENT.*requestConnection.*approve this message again/);
+      expect(backend.state.creates).toEqual([]);
+      expect(await chat.grantedScopes()).not.toContainEqual(expect.stringMatching(/\/chat\.spaces(\.create)?$/));
+      // Google's consent lands, and the same send goes through.
+      backend.state.setupRefusal = undefined;
+      await chat.setGrantedScopes(chatScopesWithout());
+      await chat.applyAction(1);
+      expect(backend.state.setups).toHaveLength(1);
+      expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi all"]);
+    });
+
+  // A send can still be handling Google's refusal of the token before a reconnect when the
+  // reconnect lands with the very consent that refusal asks for.
+  it("keeps the scopes a reconnect restored when Google's refusal of the token before it arrives late", async () => {
+    const {chat} = accountChat();
+    using _account = await chat.account();
+    await chat.setToken("reconnected-token");
+    expect(await chat.forgetChatStartScopes("access-token")).toBe(false);
+    expect(await chat.grantedScopes()).toEqual(chatScopesWithout());
+    expect(await chat.forgetChatStartScopes("reconnected-token")).toBe(true);
+    expect(await chat.grantedScopes()).not.toContainEqual(expect.stringMatching(/\/chat\.spaces(\.create)?$/));
+  });
+
+  // The new grant may be the consent the refusal would ask for, which the dialog then wouldn't offer.
+  it("says to approve again, not to allow access, when the account reconnected while Google refused setup", async () => {
+    const {backend, chat} = accountChat();
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
+    backend.state.setupRefusal = {reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT"};
+    const held = {reached: false, released: false};
+    backend.state.refusalBody = held;
+    const refused = chat.applyAction(1);
+    refused.catch(() => {});
+    while (!held.reached) await new Promise(resolve => setTimeout(resolve, 5));
+    await chat.setToken("reconnected-token");
+    held.released = true;
+    await expect(refused).rejects.toThrow(/access has changed since.*Approve this message again/);
+    await expect(refused).rejects.not.toThrow(/requestConnection/);
+    expect(await chat.grantedScopes()).toEqual(chatScopesWithout());
+    backend.state.setupRefusal = undefined;
+    await chat.applyAction(1);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi all"]);
+  });
+
+  it("tells a user with more than one Google account to choose this connection's when allowing access", async () => {
+    const {chat} = accountChat({grantedScopes: SCOPES_BEFORE_STARTS});
+    using account = await chat.account();
+    await expect(Promise.resolve(account.sendDirectMessage([BOB.email], "hi")))
+      .rejects.toThrow(/requestConnection.*more than one must choose the account this connection uses/);
+  });
+
+  it("explains a new conversation a Workspace policy stops Google creating", async () => {
+    const {backend, chat} = accountChat();
+    using account = await chat.account();
+    using _message = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
+    backend.state.setupRefusal = {};
+    await expect(chat.applyAction(1))
+      .rejects.toThrow(/refused to create this conversation .*http=403 PERMISSION_DENIED.*Workspace policy/);
+    expect(backend.state.creates).toEqual([]);
+    expect(await chat.grantedScopes()).toEqual(chatScopesWithout());
+    await chat.rejectAction(1);
+    backend.state.setupRefusal = undefined;
+    using _again = (await account.sendDirectMessage([BOB.email, CAROL.email], "hi all")).message;
+    await chat.applyAction(2);
+    expect(backend.state.setups).toHaveLength(1);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["hi all"]);
   });
 
   it("won't call someone outside the directory when more profiles match than a page holds", async () => {
