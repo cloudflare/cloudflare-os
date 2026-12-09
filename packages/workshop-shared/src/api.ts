@@ -5497,9 +5497,7 @@ export type NewConnection =
   /** An AI model: Overseer.newAiModelGatekeeper(). */
   | {type: "aiModel", modelId: string}
   /** An agent spawner: Overseer.newAgentSpawnerGatekeeper(). */
-  | {type: "agentSpawner", config: AgentSpawnerConfig}
-  /** The admin connection: Overseer.newAdminGatekeeper(). */
-  | {type: "admin"};
+  | {type: "agentSpawner", config: AgentSpawnerConfig};
 
 /**
  * Interface to a workspace's Overseer, used to display the Gadget Workshop shell UI around that
@@ -5939,15 +5937,17 @@ export interface Overseer extends RpcTarget {
   /**
    * Accept an agent's pending connection request (a "connectionRequest" chat message) with a
    * connection: one the workspace has, by `gatekeeperId`, or a new one, made for it from
-   * `connection`. A new one is made only while the request is pending, and removed again if the
-   * request is decided while it is being made, so an accept that loses to another person's
-   * leaves no connection behind; making one first with newGatekeeper() would. The gatekeeper is
-   * surfaced to the agent as a named binding in the chat's env, under the name the agent chose
-   * when it made the request (see `connectionRequest.bindingName`). This marks the request
-   * accepted, updates the inline card, and resumes the agent so it can use the resource.
+   * `connection`. A new one is added to the workspace only together with the acceptance, so an
+   * accept that loses to another person's, or to a deny, adds no connection; making one first
+   * with newGatekeeper() would. The gatekeeper is surfaced to the agent as a named binding in the
+   * chat's env, under the name the agent chose when it made the request (see
+   * `connectionRequest.bindingName`). This marks the request accepted, updates the inline card,
+   * and resumes the agent so it can use the resource: once the workspace has restarted, if adding
+   * the connection restarts it.
    */
   acceptConnectionRequest(requestId: string,
-      result: {gatekeeperId: WorkpieceId} | {connection: NewConnection}): Promise<void>;
+      result: {gatekeeperId: WorkpieceId, connection?: undefined} |
+              {connection: NewConnection, gatekeeperId?: undefined}): Promise<void>;
 
   /**
    * Deny an agent's pending connection request. Updates the inline card. Does NOT resume the agent:
