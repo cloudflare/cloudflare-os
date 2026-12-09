@@ -92,7 +92,8 @@ const PinGhost = ({ drag, ghost }: { drag: PinDrag; ghost: GhostMotion }) =>
 
 /**
  * The sidebar's list: the pinned workspaces, as tiles, then the workspaces given as rows, then the
- * viewer's recent chats, each under its workspace's icon. A row is dragged with a mouse onto the
+ * viewer's recent chats, each under its workspace's icon, the pinned first. A chat swiped leftward is
+ * pinned or unpinned. A row is dragged with a mouse onto the
  * tiles to pin its workspace, which its icon, jiggling, follows the pointer for. The chats keep their order while the list is pointed at, focused or
  * has a menu open, so that nothing moves from under the pointer; what changed meanwhile takes its
  * place once it is left. A row's menu is opened by right-clicking it, or pressing and holding it on
@@ -125,12 +126,15 @@ export const WorkspaceNav = ({
   const [menu, setMenu] = useState<MenuTarget>()
   const pressed = useRef<MenuTarget>(undefined)
   // What is not among the recent chats is first whatever is held (`SidebarChat.ghost`), and one
-  // that comes to be among them while it is held stays where it was.
+  // that comes to be among them while it is held stays where it was. The pinned come next, in
+  // their order whatever is held, so that one pinned or unpinned goes to its place at once.
   const ghostKeys = chats.filter(({ ghost }) => ghost).map(({ id }) => id)
-  const keys = chats.filter(({ ghost }) => !ghost).map(({ id }) => id)
-  const [shown, setShown] = useState([...ghostKeys, ...keys])
+  const pinnedKeys = chats.filter((chat) => !chat.ghost && chat.pinned).map(({ id }) => id)
+  const keys = chats.filter((chat) => !chat.ghost && !chat.pinned).map(({ id }) => id)
+  const [shown, setShown] = useState([...ghostKeys, ...pinnedKeys, ...keys])
   const held = pointed || focused || menuOpen
-  const order = [...ghostKeys, ...(held ? heldOrder(shown.filter((key) => !ghostKeys.includes(key)), keys) : keys)]
+  const fixed = new Set([...ghostKeys, ...pinnedKeys])
+  const order = [...ghostKeys, ...pinnedKeys, ...(held ? heldOrder(shown.filter((key) => !fixed.has(key)), keys) : keys)]
   if (!sameOrder(order, shown)) setShown(order)
   const byId = new Map(chats.map((chat) => [chat.id, chat]))
   const ordered = order.map((key) => byId.get(key)!)
@@ -156,6 +160,9 @@ export const WorkspaceNav = ({
     pressed.current = targetOf(event.target)
   }
 
+  // A chat swiped leftward is pinned or unpinned, a ghost included, which is then listed as the pinned are.
+  const swipes = !rail && actions?.onPinChat !== undefined
+
   // What dragging a row pins: its workspace, or nothing, back where it was, if that is pinned already. A tile is moved, or unpinned.
   const pinnedIds = new Set(pinned.map(({ id }) => id))
   const pinSourceOf = (element: Element): PinDragSource | undefined => {
@@ -169,7 +176,7 @@ export const WorkspaceNav = ({
     if (!workspaceId) return undefined
     const alreadyPinned = pinnedIds.has(workspaceId)
     const workspace = workspaces.find(({ id }) => id === workspaceId)
-    if (chat) return { workspaceId, workspaceLabel: chat.workspaceLabel, workspaceLook: chat.workspaceLook, pinned: false, alreadyPinned }
+    if (chat) return { workspaceId, workspaceLabel: chat.workspaceLabel, workspaceLook: chat.workspaceLook, pinned: false, alreadyPinned, swipes }
     return workspace && { workspaceId, workspaceLabel: workspace.workspaceLabel, workspaceLook: workspace.workspaceLook, pinned: false, alreadyPinned }
   }
   const pinDrag = usePinDrag(pinSourceOf, {
@@ -190,7 +197,14 @@ export const WorkspaceNav = ({
     <WorkspaceListItem key={id} id={id} {...workspace} selected={id === selectedWorkspaceId} menuOpen={id === menuOn} onSelect={() => onSelectWorkspace(id)} />
   )
   const chatItem = (chat: SidebarChat) => (
-    <SidebarChatItem key={chat.id} {...chat} selected={chat.id === selectedChatId} menuOpen={chat.id === menuOn} onSelect={() => onSelectChat?.(chat)} />
+    <SidebarChatItem
+      key={chat.id}
+      {...chat}
+      selected={chat.id === selectedChatId}
+      menuOpen={chat.id === menuOn}
+      onSelect={() => onSelectChat?.(chat)}
+      onTogglePinned={swipes ? () => actions?.onPinChat?.(chat, !chat.pinned) : undefined}
+    />
   )
   const chatRows = ordered.map(chatItem)
 

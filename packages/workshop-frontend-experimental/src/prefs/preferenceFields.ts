@@ -19,6 +19,12 @@ export const MAX_OPENED_OUTPUTS = 50
 /** The most workspaces `AppPreferences.starredWorkspaces` holds. */
 export const MAX_STARRED_WORKSPACES = 200
 
+/** The most chats `AppPreferences.pinnedChats` holds. */
+export const MAX_PINNED_CHATS = 20
+
+/** The longest title `AppPreferences.pinnedChats` keeps for a chat. */
+export const MAX_PINNED_CHAT_TITLE = 200
+
 /** The most workspaces `AppPreferences.workspaceLooks` holds. */
 export const MAX_WORKSPACE_LOOKS = 200
 
@@ -48,6 +54,12 @@ export type WorkspaceIconColor = typeof WORKSPACE_ICON_COLORS[number]
 
 /** How a workspace's icon is drawn: as what, and in which colour. What is left out is the first of each. */
 export type WorkspaceLook = { shape?: WorkspaceIconShape; color?: WorkspaceIconColor }
+
+/**
+ * A chat pinned to the sidebar: its key (`recentChatKey`), and its title as it was pinned, which
+ * draws its row when the account's recent chats do not have it, as for one long left.
+ */
+export type PinnedChat = { key: string; title: string }
 
 /**
  * The file a save of a gadget's export last made in one of the user's accounts, which a later save
@@ -90,6 +102,8 @@ export type AppPreferences = {
    * starred that is not here comes first. At most MAX_STARRED_WORKSPACES.
    */
   starredWorkspaces: string[]
+  /** The chats the user pinned to the top of the sidebar's recent chats, the latest pinned first. At most MAX_PINNED_CHATS. */
+  pinnedChats: PinnedChat[]
   /** How the user has each workspace's icon drawn, by the workspace's id. At most MAX_WORKSPACE_LOOKS. */
   workspaceLooks: Record<string, WorkspaceLook>
 }
@@ -101,11 +115,20 @@ export const EMPTY_PREFERENCES: AppPreferences = {
   starredOutputs: [],
   openedOutputs: [],
   starredWorkspaces: [],
+  pinnedChats: [],
   workspaceLooks: {},
 }
 
 const isSavedExport = (value: unknown): value is SavedExport =>
   isRecord(value) && typeof value.accountId === 'number' && typeof value.url === 'string' && typeof value.name === 'string'
+
+// A bare key is a pin from before pins kept their title, which reads as one with none.
+const pinnedChatOf = (value: unknown): PinnedChat | undefined =>
+  typeof value === 'string'
+    ? { key: value, title: '' }
+    : isRecord(value) && typeof value.key === 'string' && typeof value.title === 'string' ? { key: value.key, title: value.title } : undefined
+
+const pinnedChatsOf = (value: unknown): PinnedChat[] => (Array.isArray(value) ? value.flatMap((entry: unknown) => pinnedChatOf(entry) ?? []) : [])
 
 const isOutputRef = (value: unknown): value is OutputRef =>
   isRecord(value) && typeof value.workspaceId === 'string' && Number.isInteger(value.workpieceId)
@@ -149,6 +172,7 @@ export const decodePreferences = (stored: StoredPreferences): AppPreferences => 
   starredOutputs: listOf(parse(stored.starredOutputs), isOutputRef),
   openedOutputs: listOf(parse(stored.openedOutputs), isOutputRef),
   starredWorkspaces: listOf(parse(stored.starredWorkspaces), isString),
+  pinnedChats: pinnedChatsOf(parse(stored.pinnedChats)),
   workspaceLooks: Object.fromEntries(Object.entries(entriesOf(parse(stored.workspaceLooks), isRecord)).map(([id, look]) => [id, lookOf(look)])),
 })
 

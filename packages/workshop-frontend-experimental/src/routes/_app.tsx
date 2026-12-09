@@ -386,6 +386,7 @@ const AppFrame = () => {
       speaker: author?.type === 'user' ? (author.id === user.id ? 'You' : author.name) : undefined,
       working: chat.working,
       unread: chat.unread,
+      pinned: chat.pinned,
       muted: chat.muted,
       workspaceMuted: isWorkspaceMuted(workspace),
       workspacePinned: workspace.pinned === true,
@@ -439,6 +440,11 @@ const AppFrame = () => {
     onNewChat: (id) => {
       leaveSidebar()
       void navigate({ to: '/', search: { workspace: id } })
+    },
+    // A ghost too, which is then listed as the pinned are.
+    onPinChat: (chat, pinned) => {
+      const found = recentOf(chat) ?? ghostById.get(chat.id)
+      if (found) recentChats.setPinned({ key: found.key, title: found.title ?? '' }, pinned)
     },
     onMuteChat: (chat, muted) => attempt(muted ? 'mute the chat' : 'unmute the chat', () => {
       const recent = recentOf(chat)

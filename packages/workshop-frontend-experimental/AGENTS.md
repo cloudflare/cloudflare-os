@@ -1248,10 +1248,22 @@ The sidebar is flat: the pinned workspaces, as tiles in an area of their own ove
 (`PinnedWorkspaces`: each its icon over its title, up to three to a line, four where it is 20rem wide (a container query), 2px between lines, with
 the list's hover and selection gliding and joining along a line, `useWorkspaceUnderlay`'s `x`),
 then the viewer's recent chats
-across workspaces (`SidebarChatItem`: the workspace's icon, which alone says which it is in, the
-chat's title, and its latest message; no time). A row marks its activity alone: dots hopping at the
-icon's corner while its agent works (`TypingDots`, which a workspace's chat list has on its
-pictures too), and the unread dot, which a muted chat leaves out. In the rail's card, which has no
+across workspaces (`SidebarChatItem`: the workspace's icon, and beside it the workspace's name over
+the chat's title; no time, no latest message). A row marks its activity at the icon's corner: dots
+hopping while its agent works (`TypingDots`, which a workspace's chat list has on its pictures
+too), or else the unread dot, which a muted chat leaves out; and its title is medium while it is
+unread, easing to regular along the variable font's weight as it is read. A chat is pinned to the
+top of the list by swiping its row leftward, as a notification is on a phone, or from its menu
+(Pin chat, apart from Pin workspace), and unpinned the same way: the row follows the pointer, mouse
+or finger, uncovering a pill whose pin fades in once it fits and is filled, on a darker pill, past
+the point where letting go does it (`useSwipeAction`, its rules in `swipeGesture.ts`, plain and
+tested), and springs back either way. A press that moves any other way is the pin drag's (below).
+The pinned are the user's preferences' `pinnedChats` (`workspaces/pinnedChats.ts`), each its key
+and its title as pinned, the latest pinned first, listed first whatever is held and however long
+ago they were active (`recentChatsOf`), each with a pin at its end; one the account's snapshot
+leaves out, as one long left, is drawn from its pin. A ghost (below) is pinned and its workspace
+pinned as any row is, and once pinned it is listed with the pinned rather than as a ghost. Pinning
+puts back a chat taken out of the sidebar, and hiding one unpins it. In the rail's card, which has no
 icons, a working chat's second line is "Typing…", shimmering, and the unread dot ends the row.
 A ghost (below) whose conversation is still being read says "Loading…" on its second line,
 shimmering; a listed chat's line comes with it. What waits on the
@@ -1282,7 +1294,8 @@ A chat open that is not among them (older than a week, hidden, or not the viewer
 first while it is open, faintly until something is said in it (`useGhostChats`, its line from the
 open chat's own session, `ghostChat.ts`; `SidebarChat.ghost`). Left with nothing said in it,
 it goes; left with something said, it stays first, as it is drawn then, until the recent chats,
-which follow the account live, have it. Gone to again from there, it is still drawn whole. Its menu has nothing to mute it by or hide.
+which follow the account live, have it. Gone to again from there, it is still drawn whole. Its menu has nothing to mute it by or hide, but
+pins it as any chat's does.
 
 The rows keep their order while the list is pointed at, focused from the keyboard or has a menu
 open, what is new coming at the end (`heldOrder`), and take the real order once left, sliding to

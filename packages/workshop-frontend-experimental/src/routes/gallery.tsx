@@ -427,13 +427,18 @@ const SidebarPage = () => {
   const [chats, setChats] = useState(previewChats)
   const [hidden, setHidden] = useState<string[]>([])
   const [pinned, setPinned] = useState(['greeting', 'dashboard'])
+  // The chats pinned, the latest first, as the account keeps them.
+  const [pinnedChats, setPinnedChats] = useState(['dashboard:4'])
   const [said, setSaid] = useState('Right-click a row, or press and hold it on a touch screen, for its menu.')
   // Whether something was said in the unlisted chat since it was opened.
   const [unlistedSaid, setUnlistedSaid] = useState(false)
   const unlistedOpen = selectedChat === unlistedChat.id
+  const listedChats = chats.filter(({ id }) => !hidden.includes(id))
+  // Pinned, the unlisted chat is listed with the pinned rather than as a ghost, open or not.
   const shownChats = [
-    ...(unlistedOpen ? [{ ...unlistedChat, ghost: unlistedSaid ? 'active' as const : 'quiet' as const, ...(unlistedSaid ? { speaker: 'You', preview: 'Add a slide on pricing' } : {}) }] : []),
-    ...chats.filter(({ id }) => !hidden.includes(id)),
+    ...(unlistedOpen && !pinnedChats.includes(unlistedChat.id) ? [{ ...unlistedChat, ghost: unlistedSaid ? 'active' as const : 'quiet' as const, ...(unlistedSaid ? { speaker: 'You', preview: 'Add a slide on pricing' } : {}) }] : []),
+    ...pinnedChats.flatMap((id) => [...listedChats, unlistedChat].filter((chat) => chat.id === id)).map((chat) => ({ ...chat, pinned: true })),
+    ...listedChats.filter(({ id }) => !pinnedChats.includes(id)),
   ].map((chat) => ({ ...chat, workspacePinned: pinned.includes(chat.workspaceId) }))
   const byId = new Map(previewWorkspaces.map((workspace) => [workspace.id, workspace]))
   const pinnedWorkspaces = pinned.flatMap((id) => (byId.has(id) ? [{ ...byId.get(id)!, pinned: true }] : []))
@@ -451,8 +456,12 @@ const SidebarPage = () => {
     },
     onMarkWorkspaceRead: (id) => setChats((current) => current.map((chat) => (chat.workspaceId === id ? { ...chat, unread: false } : chat))),
     onNewChat: (id) => setSaid(`A new chat in ${id}.`),
+    onPinChat: (chat, on) => setPinnedChats((current) => (on ? [chat.id, ...current.filter((id) => id !== chat.id)] : current.filter((id) => id !== chat.id))),
     onMuteChat: (chat, muted) => change(chat.id, { muted }),
-    onHideChat: (chat) => setHidden((current) => [...current, chat.id]),
+    onHideChat: (chat) => {
+      setPinnedChats((current) => current.filter((id) => id !== chat.id))
+      setHidden((current) => [...current, chat.id])
+    },
   }
   // A message arrives in the last chat: it moves up once the sidebar is no longer pointed at.
   const arrive = () => setChats((current) => {
@@ -461,7 +470,7 @@ const SidebarPage = () => {
   })
   return (
     <>
-      <Section title="Sidebar, expanded and collapsed to a rail: the pinned workspaces as tiles, then the viewer’s recent chats, each under its workspace’s icon, the latest first. Drag a chat onto the tiles to pin its workspace (one already pinned only goes back), and drag the tiles to reorder them. Right-click a row (or press and hold it) for its menu; a chat hidden goes at once. A chat opened that is not listed is first, faintly, while it is open, and goes once another is. The chats keep their order while the list is pointed at: send a message to the last one and it slides up once the pointer leaves. On the rail, each workspace is its icon, the pinned first and apart, and pointing at one opens a card of its chats, and clicking it goes to it. As it was, with the pages as icons beside the logo, kept to compare, then as it is, with them as rows under the list">
+      <Section title="Sidebar, expanded and collapsed to a rail: the pinned workspaces as tiles, then the viewer’s recent chats, each its workspace’s name over its title, the pinned first, then the latest. Swipe a chat left, past where its pin darkens, to pin it or unpin it, as a notification is swiped on a phone. Drag a chat onto the tiles to pin its workspace (one already pinned only goes back), and drag the tiles to reorder them. Right-click a row (or press and hold it) for its menu; a chat hidden goes at once. A chat opened that is not listed is first, faintly, while it is open, and goes once another is, unless it is pinned, which lists it with the pinned instead. The chats keep their order while the list is pointed at: send a message to the last one and it slides up once the pointer leaves. On the rail, each workspace is its icon, the pinned first and apart, and pointing at one opens a card of its chats, and clicking it goes to it. As it was, with the pages as icons beside the logo, kept to compare, then as it is, with them as rows under the list">
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-3">
             <Button onClick={arrive}>A message arrives in the last chat</Button>

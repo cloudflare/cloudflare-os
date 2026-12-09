@@ -14,6 +14,8 @@ export type SidebarActions = {
   onMuteWorkspace?: (workspaceId: string, muted: boolean) => void
   onMarkWorkspaceRead?: (workspaceId: string) => void
   onNewChat?: (workspaceId: string) => void
+  /** Pins a chat to the top of the recent chats, or unpins it. */
+  onPinChat?: (chat: SidebarChat, pinned: boolean) => void
   onMuteChat?: (chat: SidebarChat, muted: boolean) => void
   /** Takes a chat out of the sidebar, until it needs the viewer again. */
   onHideChat?: (chat: SidebarChat) => void
@@ -25,16 +27,17 @@ export type MenuWorkspace = { id: string; pinned?: boolean; muted?: boolean; unr
 const openInNewTab = (href: string) => window.open(href, '_blank', 'noopener')
 
 
-const PinItem = ({ workspace, actions }: { workspace: MenuWorkspace; actions: SidebarActions }) =>
+// Beside a chat's own pin, the workspace's says whose it is.
+const PinItem = ({ workspace, actions, named = false }: { workspace: MenuWorkspace; actions: SidebarActions; named?: boolean }) =>
   actions.onPinWorkspace && (
     <DropdownMenu.Item icon={workspace.pinned ? PinOffIcon : PinIcon} onSelect={() => actions.onPinWorkspace?.(workspace.id, !workspace.pinned)}>
-      {workspace.pinned ? 'Unpin from sidebar' : 'Pin to sidebar'}
+      {named ? (workspace.pinned ? 'Unpin workspace' : 'Pin workspace') : workspace.pinned ? 'Unpin from sidebar' : 'Pin to sidebar'}
     </DropdownMenu.Item>
   )
 
 /**
- * What a chat's menu in the sidebar has: opening it elsewhere and going to its workspace; pinning its
- * workspace and muting either; and hiding it from the sidebar.
+ * What a chat's menu in the sidebar has: opening it elsewhere and going to its workspace; pinning the
+ * chat, pinning its workspace, and muting either; and hiding it from the sidebar.
  */
 export const ChatMenuItems = ({ chat, actions }: { chat: SidebarChat; actions: SidebarActions }) => {
   const workspace: MenuWorkspace = { id: chat.workspaceId, pinned: chat.workspacePinned, muted: chat.workspaceMuted }
@@ -43,7 +46,12 @@ export const ChatMenuItems = ({ chat, actions }: { chat: SidebarChat; actions: S
       {chat.href && <DropdownMenu.Item icon={LinkSquare02Icon} onSelect={() => openInNewTab(chat.href!)}>Open in new tab</DropdownMenu.Item>}
       <DropdownMenu.Item icon={Folder02Icon} onSelect={() => actions.onOpenWorkspace(chat.workspaceId)}>Go to workspace</DropdownMenu.Item>
       <DropdownMenu.Separator />
-      <PinItem workspace={workspace} actions={actions} />
+      {actions.onPinChat && (
+        <DropdownMenu.Item icon={chat.pinned ? PinOffIcon : PinIcon} onSelect={() => actions.onPinChat?.(chat, !chat.pinned)}>
+          {chat.pinned ? 'Unpin chat' : 'Pin chat'}
+        </DropdownMenu.Item>
+      )}
+      <PinItem workspace={workspace} actions={actions} named />
       {/* What is muted is unmuted as it is; the rest is muted from one item. */}
       {actions.onMuteChat && !chat.ghost && chat.muted && <DropdownMenu.Item icon={Notification01Icon} onSelect={() => actions.onMuteChat?.(chat, false)}>Unmute chat</DropdownMenu.Item>}
       {actions.onMuteWorkspace && chat.workspaceMuted && <DropdownMenu.Item icon={Notification01Icon} onSelect={() => actions.onMuteWorkspace?.(chat.workspaceId, false)}>Unmute workspace</DropdownMenu.Item>}

@@ -3,6 +3,7 @@ import { animate, useMotionValue, type AnimationPlaybackControls } from 'motion/
 import { nearestSlot } from '@/components/cardGridLayout'
 import { isMotionOff, motionTransition } from '@gadgets/ui'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
+import { gestureOf } from './swipeGesture'
 
 /** The workspace a row or a tile is of, which dragging it pins, moves among the pinned, or unpins. */
 export type PinDragSource = {
@@ -13,6 +14,8 @@ export type PinDragSource = {
   pinned: boolean
   /** A row of a workspace pinned already: it can be picked up, but the area does not take it, and it goes back. */
   alreadyPinned?: boolean
+  /** The row is swiped leftward too (`useSwipeAction`), so a press that moves that way is the swipe's (`gestureOf`). */
+  swipes?: boolean
 }
 
 /**
@@ -138,7 +141,13 @@ export const usePinDrag = (sourceOf: (element: Element) => PinDragSource | undef
       if (next.pointerId !== pointerId) return
       pointer = { x: next.clientX, y: next.clientY }
       if (!moving) {
-        if (Math.hypot(pointer.x - startX, pointer.y - startY) < DRAG_START) return
+        const dx = pointer.x - startX
+        const dy = pointer.y - startY
+        if (source.swipes) {
+          const gesture = gestureOf(dx, dy)
+          if (gesture === undefined) return
+          if (gesture === 'swipe') return stop.current?.()
+        } else if (Math.hypot(dx, dy) < DRAG_START) return
         moving = true
         document.getSelection()?.removeAllRanges()
         document.documentElement.toggleAttribute('data-pin-dragging', true)
