@@ -1067,7 +1067,7 @@ describe("worktree commands", () => {
     expect(submodules).toEqual([{path: "b.txt", commitId: link}]);
   }));
 
-  it("refuses symlinks, .git entries and their aliases, and missing objects", () => withCommands(async (impl, id) => {
+  it("refuses symlinks, .git entries and their aliases, directories Git keeps for files, and missing objects", () => withCommands(async (impl, id) => {
     const refused: unknown[] = [];
     runCode(impl, id, {
       command: async (repo, replicator, queue) => {
@@ -1077,6 +1077,9 @@ describe("worktree commands", () => {
           packedResult(impl, snapshot.tree, treeWithFile(impl, snapshot.tree, "sub/.GIT", "x\n")),
           // Names that HFS+ (which ignores some invisible characters) or NTFS take for `.git`.
           ...[".git\u200c/config", "git~1/config", ".git. /config"].map(path =>
+            packedResult(impl, snapshot.tree, treeWithFile(impl, snapshot.tree, path, "x\n"))),
+          // Directories named as the files Git requires to be blobs.
+          ...["sub/.gitattributes/x", "GITMOD~1/x"].map(path =>
             packedResult(impl, snapshot.tree, treeWithFile(impl, snapshot.tree, path, "x\n")))]) {
           refused.push(await replicator.submit(queue, snapshot.tree, command.tree, command.pack()).catch((error: Error) => error.message));
         }
@@ -1095,7 +1098,10 @@ describe("worktree commands", () => {
     await turn(impl, [[execute("command")]]);
     expect(refused).toEqual([expect.stringMatching(/symlinks and submodules/), expect.stringMatching(/\.git entry/),
       expect.stringMatching(/\.git entry/), ...[".git\u200c", "git~1", ".git. "].map(name =>
-        expect.stringContaining(`name Git reserves for one (${JSON.stringify(name)})`)), expect.stringMatching(/neither in its pack nor in its base/),
+        expect.stringContaining(`name Git reserves for one (${JSON.stringify(name)})`)),
+      expect.stringContaining(`for the .gitattributes file, so it can't be a directory`),
+      expect.stringContaining(`for the .gitmodules file, so it can't be a directory`),
+      expect.stringMatching(/neither in its pack nor in its base/),
       expect.stringMatching(/is malformed/)]);
     expect(pins(impl)).toEqual([]);
   }));

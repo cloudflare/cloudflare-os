@@ -113,6 +113,7 @@ import {
 } from "@gadgets/workshop-shared/code-change";
 import {
   EMPTY_TREE_OID,
+  blobOnlyGitFileNamed,
   buildPackStream,
   decodeLooseObject,
   decodePackStream,
@@ -121,7 +122,6 @@ import {
   encodeLooseObject,
   gitObjectOid,
   isEncodableTreeEntryName,
-  isGitmodulesName,
   isReservedTreeEntryName,
   parseGitCommit,
   parseGitCommitRefs,
@@ -2256,7 +2256,7 @@ export function assertOverlayRoomAt(path: string, overlay: ReadonlyMap<string, F
 // The commit-tree rules of the worktree write checks (see
 // WorkspaceGitCache.assertWorktreeHasPlaceFor), given what the walk to `path` found: the
 // names it would add must be ones the tree writer writes, and the directories it would add
-// must not be named as `.gitmodules` is, which git requires to be a blob.
+// must not be named as `.gitmodules` or `.gitattributes` is, which git requires to be a blob.
 function assertPlaceFor(path: string, { blockedBy, newFrom }: { blockedBy?: string, newFrom?: number })
     : void {
   if (blockedBy !== undefined) throw new Error(`${path}: ${blockedBy} is not a directory`);
@@ -2264,10 +2264,12 @@ function assertPlaceFor(path: string, { blockedBy, newFrom }: { blockedBy?: stri
   let added = path.split("/").slice(newFrom);
   let refused = added.find(name => isReservedTreeEntryName(name) || !isEncodableTreeEntryName(name));
   if (refused !== undefined) throw refusedNameError(path, refused);
-  let gitmodules = added.slice(0, -1).find(isGitmodulesName);
-  if (gitmodules !== undefined) {
-    throw new Error(`${path}: git keeps the name ${JSON.stringify(gitmodules)} for the ` +
-        ".gitmodules file, so it can't be a directory");
+  for (let name of added.slice(0, -1)) {
+    let file = blobOnlyGitFileNamed(name);
+    if (file !== undefined) {
+      throw new Error(`${path}: git keeps the name ${JSON.stringify(name)} for the ${file} ` +
+          "file, so it can't be a directory");
+    }
   }
 }
 

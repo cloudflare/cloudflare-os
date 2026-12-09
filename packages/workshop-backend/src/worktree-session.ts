@@ -43,7 +43,7 @@ import {
   UnreadableContentError, assertNotGitlink, assertOverlayRoomAt, commitIdentityForAuthor,
   type WorkspaceGitCache,
 } from "./git-cache";
-import { isGitmodulesName } from "./git-codec";
+import { blobOnlyGitFileNamed } from "./git-codec";
 import { formatUnifiedDiff, type WorktreeTurnAccess } from "./agent";
 import { formatGrep, scanWorkpieceForGrep } from "./grep";
 import { blobByteStream } from "./git-chunked-blob";
@@ -345,11 +345,12 @@ export class WorktreeSessionImpl extends RpcTarget implements Worktree, Replicab
     // A child's commit belongs to another repository, so unlike a commit this workspace diffs or
     // builds on, it is checked for its shape alone and never looked up.
     validateCodeChangeSchema({ [this.worktreeId]: [[path, { setGitlink: { commitId } }]] });
-    // Git requires every `.gitmodules` entry to be a blob: `fsck`, and with it a host's push
-    // checks, refuses a tree with a gitlink of that name, at any depth.
+    // Git requires every `.gitmodules` and `.gitattributes` entry to be a blob: `fsck`, and with
+    // it a host's push checks, refuses a tree with a gitlink of either name, at any depth.
     let name = path.slice(path.lastIndexOf("/") + 1);
-    if (isGitmodulesName(name)) {
-      throw new Error(`${path}: git keeps the name ${JSON.stringify(name)} for the .gitmodules ` +
+    let file = blobOnlyGitFileNamed(name);
+    if (file !== undefined) {
+      throw new Error(`${path}: git keeps the name ${JSON.stringify(name)} for the ${file} ` +
           "file, so it can't be a submodule");
     }
     await this.#atGitlink(path, current => {

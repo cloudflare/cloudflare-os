@@ -305,20 +305,30 @@ export function isReservedTreeEntryName(name: string): boolean {
 }
 
 /**
- * Whether a tree entry of this name is one git reads as `.gitmodules`: with the aliasing
- * `isReservedTreeEntryName()` applies, and NTFS's short names for it (`gitmod~1` through
- * `gitmod~4`, and the hashed `gi7eba~1` and its shortenings), as git's `is_ntfs_dotgitmodules()`
- * matches them. `fsck` requires such an entry to be a blob, so it may be a file but never a
- * directory, submodule or symlink.
+ * The file git reads a tree entry of this name as, when that is `.gitmodules` or
+ * `.gitattributes`: with the aliasing `isReservedTreeEntryName()` applies, and NTFS's short
+ * names for each (`gitmod~1` through `gitmod~4` and the hashed `gi7eba~1` and its shortenings;
+ * `gitatt~1` through `gitatt~4` and `gi7d29~1`), as git's `is_ntfs_dotgitmodules()` and
+ * `is_ntfs_dotgitattributes()` match them. `fsck` requires such an entry to be a blob, so it
+ * may be a file but never a directory, submodule or symlink.
  */
-export function isGitmodulesName(name: string): boolean {
+export function blobOnlyGitFileNamed(name: string): ".gitmodules" | ".gitattributes" | undefined {
   let ntfs = ntfsName(hfsName(name));
-  if (ntfs === ".gitmodules" || /^gitmod~[1-4]$/.test(ntfs)) return true;
-  // The hashed short name: eight characters, a prefix of "gi7eba", `~`, then digits not
-  // starting with 0.
+  if (namesGitFile(ntfs, ".gitmodules", "gi7eba")) return ".gitmodules";
+  if (namesGitFile(ntfs, ".gitattributes", "gi7d29")) return ".gitattributes";
+  return undefined;
+}
+
+// Whether `ntfs`, a name as `ntfsName()` resolves it, is `file` or one of NTFS's short names for
+// it: its first six characters after the dot and `~1` through `~4`, or the hashed short name --
+// eight characters, a prefix of `hashed`, `~`, then digits not starting with 0.
+function namesGitFile(ntfs: string, file: string, hashed: string): boolean {
+  if (ntfs === file) return true;
   let tilde = ntfs.indexOf("~");
+  let digits = ntfs.slice(tilde + 1);
+  if (tilde === 6 && ntfs.startsWith(file.slice(1, 7)) && /^[1-4]$/.test(digits)) return true;
   return ntfs.length === 8 && tilde !== -1 && tilde <= 6 &&
-      "gi7eba".startsWith(ntfs.slice(0, tilde)) && /^[1-9][0-9]*$/.test(ntfs.slice(tilde + 1));
+      hashed.startsWith(ntfs.slice(0, tilde)) && /^[1-9][0-9]*$/.test(digits);
 }
 
 // A name as HFS+ resolves it, ignoring the characters it ignores; and as NTFS resolves that,

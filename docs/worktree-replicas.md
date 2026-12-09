@@ -393,7 +393,8 @@ index stay at the head.
 - **After a command changes files,** the rest of the step can't use the file tools or run
   `executeCode` again; the agent continues in its next step.
 - **Symlinks and submodules** can't be changed by a command, and `.git` entries can't be
-  submitted. The agent's code changes a submodule through the Worktree binding instead.
+  submitted, nor new directories named `.gitmodules` or `.gitattributes`, which Git requires to
+  be files. The agent's code changes a submodule through the Worktree binding instead.
 - **Large text files** changed on both sides are merged in memory, all three versions whole.
 - **Binary files** changed on both sides keep the command's version; a file-versus-directory
   conflict with concurrent edits is refused.

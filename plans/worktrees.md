@@ -1080,9 +1080,9 @@ container goes through the kernel instead (`WorktreeReplicator.gitPull()`, see
   create, repin and delete gitlinks, each as one `setGitlink` or `remove` row;
   a move is a delete and a set. A gitlink may take the path of a deleted file
   and a file that of a deleted gitlink, but not a directory's, as for files.
-  A name git reads as `.gitmodules` (with its case, HFS+ and NTFS aliases,
-  short names included) must be a blob under `fsck`, so no gitlink or new
-  directory takes one; files can.
+  A name git reads as `.gitmodules` or `.gitattributes` (with its case, HFS+
+  and NTFS aliases, short names included) must be a blob under `fsck`, so no
+  gitlink or new directory takes one; files can.
   `.gitmodules` is deliberately an ordinary file the agent edits itself: the
   kernel neither parses nor writes git config, so the pointer and its
   configuration are kept in step by the agent, not by the binding.

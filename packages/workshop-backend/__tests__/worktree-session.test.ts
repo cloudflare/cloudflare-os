@@ -1413,7 +1413,8 @@ describe("submodules", () => {
     expect(turn.bufferedChanges).toEqual([]);
   }));
 
-  it("keeps .gitmodules a file: no submodule or directory takes its name", () => withImpl(async impl => {
+  it("keeps .gitmodules and .gitattributes files: no submodule or directory takes their names",
+      () => withImpl(async impl => {
     addChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "a\n" });
     let { session, turn } = await createWorktreeSession(impl, 1, c1);
@@ -1421,13 +1422,21 @@ describe("submodules", () => {
         "gi7e~123"]) {
       await expect(session.setSubmodule(path, NEXT)).rejects.toThrow(/for the \.gitmodules file/);
     }
+    for (let path of [".gitattributes", "sub/.GITATTRIBUTES", ".gitattributes..", "gitatt~4",
+        "gi7d29~1", "gi7d~123"]) {
+      await expect(session.setSubmodule(path, NEXT)).rejects.toThrow(/for the \.gitattributes file/);
+    }
     await expect(session.setSubmodule(".gitmodules/dep", NEXT))
         .rejects.toThrow(/\.gitmodules file, so it can't be a directory/);
     await expect(session.writeFile("sub/GI7EBA~1/x", "x"))
         .rejects.toThrow(/\.gitmodules file, so it can't be a directory/);
+    await expect(session.writeFile(".gitattributes/x", "x"))
+        .rejects.toThrow(/\.gitattributes file, so it can't be a directory/);
     expect(turn.bufferedChanges).toEqual([]);
     await session.writeFile(".gitmodules", '[submodule "lib"]\n\tpath = lib\n');
+    await session.writeFile("sub/.gitattributes", "* text=auto\n");
     await session.setSubmodule("gi7eba~0", NEXT);  // not a short name: its digits start at 1
+    await session.setSubmodule("gitatt~5", NEXT);  // NTFS's plain short names end at ~4
   }));
 
   it("refuses a path beneath something that is not a directory, for files and gitlinks alike",

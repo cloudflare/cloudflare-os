@@ -29,7 +29,8 @@ import {
   UnreadableContentError, type FileEntry,
 } from "./git-cache";
 import {
-  encodeGitTree, isReservedTreeEntryName, parseGitTree, validateGitOid, type GitTreeEntry,
+  blobOnlyGitFileNamed, encodeGitTree, isReservedTreeEntryName, parseGitTree, validateGitOid,
+  type GitTreeEntry,
 } from "./git-codec";
 import { threeWayMerge } from "./three-way-merge";
 import { worktreeChanges, type WorktreeSessionHost } from "./worktree-session";
@@ -277,12 +278,13 @@ export class WorktreeReplicas {
   // The file paths that differ between trees `a` and `b`, descending only into subtrees that
   // differ, and faulting in trees the store lacks, as reads do. A changed symlink is refused, as
   // the file tools refuse them, and so is a new name in `b` that Git reserves (`.git` and its
-  // aliases). If `packed` is given, `b` is a submitted tree and `packed` the objects its pack
-  // held: a changed submodule is refused, since only the worktree's submodule operations change
-  // one, and each object `b` has that `a` lacks at the same path must be one of the pack's, or
-  // else reachable from `a` (e.g. a file the command moved). The workspace holds other
-  // worktrees' objects too, so a submission naming one is refused, or it would hand the
-  // submitter that object's content.
+  // aliases), or a new directory named as `.gitmodules` or `.gitattributes` is, which Git
+  // requires to be a blob. If `packed` is given, `b` is a submitted tree and `packed` the
+  // objects its pack held: a changed submodule is refused, since only the worktree's submodule
+  // operations change one, and each object `b` has that `a` lacks at the same path must be one
+  // of the pack's, or else reachable from `a` (e.g. a file the command moved). The workspace
+  // holds other worktrees' objects too, so a submission naming one is refused, or it would hand
+  // the submitter that object's content.
   async #diff(a: GitOid, b: GitOid, packed?: ReadonlySet<GitOid>)
       : Promise<Map<string, DiffChange>> {
     let submitted = packed !== undefined;
@@ -324,6 +326,11 @@ export class WorktreeReplicas {
         if (x === undefined && y !== undefined && isReservedTreeEntryName(name)) {
           throw new Error(`${path}: a worktree can't hold a .git entry, or a name Git reserves ` +
               `for one (${JSON.stringify(name)}).`);
+        }
+        let blobOnly = blobOnlyGitFileNamed(name);
+        if (blobOnly !== undefined && x?.mode !== "40000" && y?.mode === "40000") {
+          throw new Error(`${path}: git keeps the name ${JSON.stringify(name)} for the ` +
+              `${blobOnly} file, so it can't be a directory.`);
         }
         for (let entry of [x, y]) {
           if (entry?.mode === "120000" || (submitted && entry?.mode === "160000")) {
