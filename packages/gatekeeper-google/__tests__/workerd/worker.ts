@@ -2,6 +2,7 @@ import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cl
 import { GmailForwardSnapshotStore } from "../../src/gmail-state";
 import { GmailGatekeeperImpl, type GmailGatekeeperImplProps } from "../../src/gmail";
 import { GoogleGroupGatekeeperImpl, type GoogleGroupGatekeeperImplProps } from "../../src/groups";
+import { SharedItemGatekeeperImpl, type SharedItemGatekeeperImplProps } from "../../src/shared-item";
 import { GoogleChatGatekeeperImpl, type GoogleChatGatekeeperImplProps } from "../../src/chat";
 import {
   BigQueryGatekeeperImpl, GoogleCalendarGatekeeperImpl, GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl,
@@ -45,7 +46,7 @@ export { PdfRenderer } from "@gadgets/pdf-renderer";
 export {
   BigQueryGatekeeperImpl, GmailGatekeeperImpl, GoogleCalendarGatekeeperImpl, GoogleChatGatekeeperImpl,
   GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl, GoogleGroupGatekeeperImpl, GoogleSheetsGatekeeperImpl,
-  GoogleSlidesGatekeeperImpl, GoogleVerifier,
+  GoogleSlidesGatekeeperImpl, GoogleVerifier, SharedItemGatekeeperImpl,
 };
 
 /** A Google Drive, Docs, Sheets or Slides binding: which gatekeeper, and its props. */
@@ -470,6 +471,13 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   #queues = new Map<string, TestApprovalQueue>();
   /** Facets a test serves from the Google Group class, with that class's props, rather than Gmail's. */
   #groupFacets = new Map<string, GoogleGroupGatekeeperImplProps>();
+  /** Facets a test serves from the shared-item class, with its props. */
+  #itemFacets = new Map<string, SharedItemGatekeeperImplProps>();
+
+  /** Serves `facetName` from SharedItemGatekeeperImpl with `props` from now on. */
+  serveAsSharedItem(facetName: string, props: SharedItemGatekeeperImplProps): void {
+    this.#itemFacets.set(facetName, props);
+  }
 
   /**
    * Serves `facetName` from GoogleGroupGatekeeperImpl with `props` from now on, so a Google Group
@@ -488,7 +496,15 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
         DurableObjectClass<GmailGatekeeperImpl>;
       GoogleGroupGatekeeperImpl(options: {props: GoogleGroupGatekeeperImplProps}):
         DurableObjectClass<GoogleGroupGatekeeperImpl>;
+      SharedItemGatekeeperImpl(options: {props: SharedItemGatekeeperImplProps}):
+        DurableObjectClass<SharedItemGatekeeperImpl>;
     };
+    const item = this.#itemFacets.get(facetName);
+    if (item) {
+      return this.ctx.facets.get<SharedItemGatekeeperImpl>(facetName, () => ({
+        id, class: exports.SharedItemGatekeeperImpl({props: item}),
+      })) as unknown as Fetcher<GmailGatekeeperImpl>;
+    }
     const group = this.#groupFacets.get(facetName);
     if (group) {
       // The tests drive either class through the same methods.

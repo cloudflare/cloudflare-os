@@ -160,6 +160,7 @@ import {
   ChatSpaceConfiguratorUI,
   ChatThreadConfiguratorUI,
   GmailConfiguratorUI,
+  GmailMessageConfiguratorUI,
   GoogleGroupConfiguratorUI,
   GroupsAccountConfiguratorUI,
   DriveConfiguratorUI,
@@ -173,6 +174,7 @@ import CHAT_THREAD_CONFIGURATOR_HTML from "./generated/chat-thread-configurator-
 import GMAIL_CONFIGURATOR_HTML from "./generated/gmail-configurator-ui.txt";
 import GOOGLE_GROUP_CONFIGURATOR_HTML from "./generated/google-group-configurator-ui.txt";
 import GROUPS_ACCOUNT_CONFIGURATOR_HTML from "./generated/groups-account-configurator-ui.txt";
+import GMAIL_MESSAGE_CONFIGURATOR_HTML from "./generated/gmail-message-configurator-ui.txt";
 import DRIVE_CONFIGURATOR_HTML from "./generated/drive-configurator-ui.txt";
 import CREATION_LOCATION_CONFIGURATOR_HTML from "./generated/creation-location-configurator-ui.txt";
 import GOOGLE_LOGO_SVG from "./google-logo.svg";
@@ -189,7 +191,7 @@ import { inHandDocCopies, lazyDocStore, type DriveDocCopies } from "./docs-copy"
 import { ReadGate } from "./read-gate";
 import { saveFile } from "./save-file";
 import {
-  BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
+  BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, GMAIL_MESSAGE_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_GROUPS_RESOURCE,
   RESOURCE_BY_KIND,
@@ -267,6 +269,8 @@ import {
 export { GmailGatekeeperImpl } from "./gmail";
 export { GoogleChatGatekeeperImpl } from "./chat";
 export { GoogleGroupGatekeeperImpl } from "./groups";
+export { SharedItemGatekeeperImpl } from "./shared-item";
+import type {SharedItemGatekeeperImplProps} from "./shared-item";
 export { ChatHookController, ChatHookDriver } from "./chat-hooks";
 export { GmailHookController, GmailHookDriver } from "./gmail-hooks";
 export { GoogleSheetsGatekeeperImpl } from "./sheets";
@@ -861,6 +865,7 @@ export class UserAccount extends DurableObject<Env> {
     let calendars = new Map<string, string>();
     let datasets = new Map<string, BigQueryDatasetRef>();
     let owners = new Map<string, string>();
+    let addresses = new Map<string, string>();
     let groups = new Map<string, string>();
     let directory = new Map<string, { groupName: string; members: boolean }>();
     let conversations = new Map<string, { spaceName: string; members: boolean }>();
@@ -872,6 +877,8 @@ export class UserAccount extends DurableObject<Env> {
         owners.set(subresource, resource.subject);
       } else if (resource.kind === "gmailGroup" || resource.kind === "groupsMember") {
         groups.set(subresource, resource.groupName);
+      } else if (resource.kind === "gmailAddress") {
+        addresses.set(subresource, resource.address);
       } else if (resource.kind === "groupsGroup" || resource.kind === "groupsMembers") {
         directory.set(subresource,
           { groupName: resource.groupName, members: resource.kind === "groupsMembers" });
@@ -962,6 +969,16 @@ export class UserAccount extends DurableObject<Env> {
         return missing.map(subresource => owners.get(subresource) === sub);
       });
       ownerIds.forEach((subresource, index) => access.set(subresource, answers[index]));
+    }
+    if (addresses.size > 0) {
+      // A message's recipient is whoever Google has verified that address for; an account whose
+      // address Google hasn't verified is no one's.
+      let addressIds = [...addresses.keys()];
+      let answers = await this.#access.cachedMany(addressIds, ttl, async missing => {
+        let email = (await getGoogleVerifiedEmail((await this.getAccessToken()).token))?.toLowerCase();
+        return missing.map(subresource => email !== undefined && addresses.get(subresource) === email);
+      });
+      addressIds.forEach((subresource, index) => access.set(subresource, answers[index]));
     }
     return subresources.map(subresource => access.get(subresource)!);
   }
@@ -1210,6 +1227,10 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         let props: GoogleGroupGatekeeperImplProps = {userObjectId};
         return {class: this.ctx.exports.GoogleGroupGatekeeperImpl({props}), resource};
       }
+      case "gmailMessage": {
+        let props: SharedItemGatekeeperImplProps = {userObjectId, messageId: target.messageId};
+        return {class: this.ctx.exports.SharedItemGatekeeperImpl({props}), resource};
+      }
       case "doc": {
         let props: GoogleDocGatekeeperImplProps = {userObjectId, documentId: target.documentId};
         return {class: this.ctx.exports.GoogleDocGatekeeperImpl({props}), resource};
@@ -1317,6 +1338,13 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       return {
         iframeHtml: GROUPS_ACCOUNT_CONFIGURATOR_HTML,
         ui: new RpcStub(new GroupsAccountConfiguratorUI()),
+      };
+    }
+
+    if (resourceUrlPattern === GMAIL_MESSAGE_RESOURCE.urlPattern) {
+      return {
+        iframeHtml: GMAIL_MESSAGE_CONFIGURATOR_HTML,
+        ui: new RpcStub(new GmailMessageConfiguratorUI(getToken, holds)),
       };
     }
 

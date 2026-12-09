@@ -1,7 +1,7 @@
 // The subresource IDs Gmail and Google Group mail reads report, and their parser.
 
 import {formatSubresourceId, parseSubresourceId} from "@gadgets/gatekeeper-kit/subresource-ids";
-import {GROUP_NAME_PREFIX, validateGroupName} from "./cloud-identity-api";
+import {GROUP_NAME_PREFIX, validateGroupMemberAddress, validateGroupName} from "./cloud-identity-api";
 
 /** The namespace of the subresource IDs Gmail reads report. */
 export const GMAIL_SUBRESOURCE_NAMESPACE = "gmail";
@@ -32,12 +32,25 @@ export function gmailGroupSubresourceId(groupName: string): string {
 }
 
 /**
- * What a Gmail read can depend on: the mailbox's owner (see gmailUserSubresourceId), or on a Google
- * Group binding the group (see gmailGroupSubresourceId).
+ * What a Gmail read can depend on: the mailbox's owner (see gmailUserSubresourceId), on a Google
+ * Group binding the group (see gmailGroupSubresourceId), or the person a message was sent to (see
+ * gmailAddressSubresourceId).
  */
 export type GmailSubresource =
   | {kind: "gmailUser"; subject: string}
-  | {kind: "gmailGroup"; groupName: string};
+  | {kind: "gmailGroup"; groupName: string}
+  | {kind: "gmailAddress"; address: string};
+
+/**
+ * `gmail/address/<address>`: the person at one email address, whom an observer is when Google has
+ * verified that address as their own account's. A message's recipients are checked by it.
+ */
+export function gmailAddressSubresourceId(address: string): string {
+  validateGroupMemberAddress(address);
+  return formatSubresourceId({
+    namespace: GMAIL_SUBRESOURCE_NAMESPACE, fragments: [{name: "address", id: address}],
+  });
+}
 
 /** What a Gmail subresource ID names; throws for any other ID. */
 export function parseGmailSubresource(id: string): GmailSubresource {
@@ -46,6 +59,10 @@ export function parseGmailSubresource(id: string): GmailSubresource {
     const [{name, id: value}] = fragments;
     if (name === "user") return {kind: "gmailUser", subject: value};
     if (name === "group") return {kind: "gmailGroup", groupName: validateGroupName(GROUP_NAME_PREFIX + value)};
+    if (name === "address") {
+      validateGroupMemberAddress(value);
+      return {kind: "gmailAddress", address: value};
+    }
   }
   throw new Error("Not a Gmail subresource ID.");
 }

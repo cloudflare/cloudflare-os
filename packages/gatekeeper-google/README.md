@@ -481,6 +481,31 @@ Things to know:
 - Switching off the Gmail Mailbox resource doesn't stop Google Group connections, which read mail
   with their own read-only grant; switch off Google Group as well.
 
+## Sharing one email
+
+A **Gmail Message** connection (`https://mail.google.com/mail/#all/<message ID>`,
+`GmailSharedMessage` in `src/types.d.ts`) is one email the owner picks in its connect dialog; the
+agent never searches the mailbox for it. It reads that email and its attachments, and nothing else:
+not the rest of its conversation, and none of the owner's own state on it (labels, whether it was
+read, their Bcc). It is served by `SharedItemGatekeeperImpl` and needs the owner's mail grant, as a
+Google Group connection's mail does.
+
+The first time it is opened, the connection works out who the email was for and keeps that:
+
+- **Groups.** A Google Group it is the group's mail for, as the Google Group connection's
+  admission rule decides: delivered through the group, sent to it by the owner, or naming it and
+  authenticated as from the group's own domain. Mail that only says `To: group@` is not the group's.
+  An email delivered through one group is that group's alone, whatever other groups it names.
+- **Recipients.** The people it names in `To` and `Cc`, when the owner sent it or Google
+  authenticated its sender. Anyone can name anyone in a message they write, so no other email's
+  recipients count.
+
+Every read reports `item/gmailMessage/<message ID>`, which the connection checks against what it
+kept: a collaborator may see the email when their own Google account is the owner's, has a verified
+address the email was sent to (`gmail/address/<address>`), or is a direct member of one of its groups
+(`gmail/group/<groupId>`). An email that was for nobody else stays private to the owner. The connect
+dialog says who that will be before the connection is made.
+
 ## Google Chat and Gmail new-message hooks (optional)
 
 Gadgets can watch a Chat conversation for new messages (see `docs/google-chat-capabilities.md`),

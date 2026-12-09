@@ -27,6 +27,25 @@ export const IDENTITY_SCOPES = [
 ];
 
 
+/**
+ * One email the connected account chose to share, read from its own mailbox (see `shared-item.ts`).
+ * Shareable with the members of a Google Group it was delivered through, and with the people it was
+ * sent to. Its only scope is Cloud Identity's, which a group's members show their membership with;
+ * the owner reads the email with {@link GROUP_MAIL_GRANT} or a Gmail grant. Listed before
+ * {@link GMAIL_RESOURCE}, whose pattern also matches its URLs, so a request naming one resolves here.
+ */
+export const GMAIL_MESSAGE_RESOURCE: SupportedResource = {
+  id: "gmail-message",
+  urlPattern: "https://mail.google.com/mail/#all/:messageId",
+  title: "Gmail Message",
+  description:
+      "One email you received or sent, chosen in the connect dialog. Can be shared with the " +
+      "members of a Google Group it came through and with the people it was sent to, who see only " +
+      "that email. Request it with resourceTypeId \"gmail-message\" and no resourceUrl: the user " +
+      "picks the email.",
+  grantable: true,
+};
+
 /** A whole Gmail mailbox, optionally narrowed to one search or label. */
 export const GMAIL_RESOURCE: SupportedResource = {
   id: "gmail",
@@ -362,6 +381,10 @@ const GROUPS_SCOPES = ["https://www.googleapis.com/auth/cloud-identity.groups.re
 
 /** The OAuth scopes each grantable resource needs. */
 export const RESOURCE_SCOPES: {resource: SupportedResource, scopes: string[]}[] = [
+  {
+    resource: GMAIL_MESSAGE_RESOURCE,
+    scopes: GROUPS_SCOPES,
+  },
   {
     resource: GMAIL_RESOURCE,
     scopes: [
@@ -794,6 +817,7 @@ export type DriveAccessLevel = "write";
 /** A resource URL resolved to the binding parameters its gatekeeper takes. */
 export type ResourceTarget =
   | { kind: "gmail"; searchQuery?: string; labelName?: string }
+  | { kind: "gmailMessage"; messageId: string }
   | ({ kind: "group"; groupAddress: string } & GroupConnectionParts)
   | { kind: "doc"; documentId: string }
   | { kind: "sheets"; spreadsheetId: string }
@@ -816,6 +840,7 @@ export type ResourceTarget =
 /** The grantable resource each {@link ResourceTarget} kind belongs to. */
 export const RESOURCE_BY_KIND: Record<ResourceTarget["kind"], SupportedResource> = {
   gmail: GMAIL_RESOURCE,
+  gmailMessage: GMAIL_MESSAGE_RESOURCE,
   group: GOOGLE_GROUP_RESOURCE,
   doc: GOOGLE_DOC_RESOURCE,
   sheets: GOOGLE_SHEETS_RESOURCE,
@@ -904,7 +929,8 @@ export function parseResourceUrl(url: string): ResourceTarget {
   }
 
   switch (parsed.hostname) {
-    case "mail.google.com": return parseGmailUrl(parsed);
+    case "mail.google.com":
+      return parsed.hash.startsWith(GMAIL_MESSAGE_HASH) ? parseGmailMessageUrl(url, parsed) : parseGmailUrl(parsed);
     case "groups.google.com": return parseGroupsUrl(url, parsed);
     case "docs.google.com": return parseDocsUrl(parsed);
     case "calendar.google.com": return parseCalendarUrl(parsed);
@@ -926,6 +952,30 @@ export function parseResourceUrl(url: string): ResourceTarget {
  */
 function describeUrl(parsed: URL): string {
   return `${parsed.hostname}${parsed.pathname}`;
+}
+
+/** What a shared email's URL starts its hash with, before the message's ID. */
+const GMAIL_MESSAGE_HASH = "#all/";
+/** A Gmail API message ID, which Gmail's web app also opens a message by. */
+const GMAIL_MESSAGE_ID_RE = /^[0-9a-f]{1,32}$/;
+
+/**
+ * One email, at the one URL {@link gmailMessageResourceUrl} writes for it: any other spelling,
+ * such as another account's `/u/<n>/` or an uppercase ID, is refused rather than taken for it, so
+ * the URL a user approves is the grant.
+ */
+function parseGmailMessageUrl(url: string, parsed: URL): ResourceTarget {
+  const messageId = parsed.hash.slice(GMAIL_MESSAGE_HASH.length);
+  if (!GMAIL_MESSAGE_ID_RE.test(messageId) || url !== gmailMessageResourceUrl(messageId)) {
+    throw new Error("A shared email's resource URL is https://mail.google.com/mail/#all/<message ID>.");
+  }
+  return { kind: "gmailMessage", messageId };
+}
+
+/** The resource URL of the shared email `messageId`, as {@link parseResourceUrl} reads it back. */
+export function gmailMessageResourceUrl(messageId: string): string {
+  if (!GMAIL_MESSAGE_ID_RE.test(messageId)) throw new Error("Not a Gmail message ID.");
+  return `https://mail.google.com/mail/${GMAIL_MESSAGE_HASH}${messageId}`;
 }
 
 /**

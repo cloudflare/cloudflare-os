@@ -31,14 +31,15 @@ import type { CalendarConfiguratorRpc } from "../src/configurator/calendar-confi
 import gmailConfigurator from "../src/configurator/gmail-configurator-ui";
 import googleGroupConfigurator from "../src/configurator/google-group-configurator-ui";
 import groupsAccountConfigurator from "../src/configurator/groups-account-configurator-ui";
+import gmailMessageConfigurator from "../src/configurator/gmail-message-configurator-ui";
 import chatAccountConfigurator from "../src/configurator/chat-account-configurator-ui";
 import chatSpaceConfigurator from "../src/configurator/chat-space-configurator-ui";
 import chatThreadConfigurator from "../src/configurator/chat-thread-configurator-ui";
 import {
-  BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE,
+  BIGQUERY_RESOURCE, GMAIL_MESSAGE_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE,
   GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
-  GOOGLE_GROUPS_RESOURCE, groupResourceUrl, parseResourceUrl,
+  GOOGLE_GROUPS_RESOURCE, gmailMessageResourceUrl, groupResourceUrl, parseResourceUrl,
 } from "../src/resources";
 
 // The configurators never call `ui` from these two methods; it is present only to satisfy the
@@ -182,6 +183,26 @@ describe("Google Groups account configurator URL", () => {
     const url = configurableUrl(groupsAccountConfigurator, {});
     expect(url).toBe(GOOGLE_GROUPS_RESOURCE.urlPattern);
     expect(parseResourceUrl(url)).toEqual({ kind: "groupsAccount" });
+  });
+});
+
+describe("Shared email configurator URLs", () => {
+  const messageValues = (resourceUrl: string) => gmailMessageConfigurator.initialValuesFromResourceUrl!({
+    resourceUrl, resourceUrlPattern: GMAIL_MESSAGE_RESOURCE.urlPattern, ui: noUi,
+  });
+
+  it("mints the server's own URL for the chosen email, which reads back to it", () => {
+    const url = configurableUrl(gmailMessageConfigurator, { message: "18c2f0a1b2c3d4e5" });
+    expect(url).toBe(gmailMessageResourceUrl("18c2f0a1b2c3d4e5"));
+    expect(parseResourceUrl(url)).toEqual({ kind: "gmailMessage", messageId: "18c2f0a1b2c3d4e5" });
+    expect(messageValues(url)).toEqual({ message: "18c2f0a1b2c3d4e5" });
+  });
+
+  it("refuses what isn't one email the server would accept", () => {
+    for (const message of ["", "18C2F0A1", "../x", "18c2f0a1 18c2f0a2"]) {
+      expect(() => configurableUrl(gmailMessageConfigurator, { message }), message).toThrow("Choose an email.");
+    }
+    expect(messageValues("https://mail.google.com/mail/u/0/#all/18c2f0a1")).toEqual({});
   });
 });
 

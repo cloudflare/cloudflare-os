@@ -106,6 +106,12 @@
       "new_sqlite_classes": [
         "GoogleGroupGatekeeperImpl"
       ]
+    },
+    {
+      "tag": "v10",
+      "new_sqlite_classes": [
+        "SharedItemGatekeeperImpl"
+      ]
     }
   ]
 }

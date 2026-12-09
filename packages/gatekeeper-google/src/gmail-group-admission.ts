@@ -83,6 +83,58 @@ export function admittedGroupMessages(
   return thread.filter((_, index) => standings[index] === "own" || (carried && standings[index] === "reply"));
 }
 
+/**
+ * Whether `message` reached the owner through the group: sent from the group's bounce address,
+ * signed by its domain over the `List-ID` that names it. Unlike {@link groupStanding}, it tells
+ * the group that delivered a message from another it merely names.
+ */
+export function deliveredByGroup(group: GmailGroupIdentity, message: GmailMessageFull): boolean {
+  try {
+    const headers = message.payload?.headers ?? [];
+    const results = gmailAuthenticationResults(headers);
+    return results !== undefined && deliveredThroughGroup(group.address, headers, results);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The group addresses a message could be the group's for: the group whose bounce address it came
+ * from, and every address it names as a recipient. Cloud Identity tells which are groups, and
+ * {@link groupStanding} which it is the group's for.
+ */
+export function candidateGroupAddresses(message: GmailMessageFull): string[] {
+  const info = parseGmailMessageMetadata(message);
+  const bounce = /^(.+)\+bnc[a-z0-9]+@(.+)$/i.exec(angleAddress(topmost(message.payload?.headers ?? [], "Return-Path")) ?? "");
+  const addresses = [
+    ...(bounce ? [`${bounce[1]}@${bounce[2]}`] : []),
+    ...[...info.to, ...info.cc, ...((message.labelIds ?? []).includes("SENT") ? info.bcc : [])]
+      .map(recipient => recipient.address),
+  ];
+  return [...new Set(addresses.map(address => address.toLowerCase()))];
+}
+
+/**
+ * The people a message names as its recipients (`To` and `Cc`, never the owner's `Bcc`), when who
+ * it names can be trusted: the owner sent it, or Google authenticated its sender. Anyone can name
+ * anyone in a message they write, so no other message's recipients count.
+ */
+export function authenticatedRecipients(message: GmailMessageFull): string[] {
+  try {
+    const labels = message.labelIds ?? [];
+    if (labels.some(label => UNADMITTED_LABELS.includes(label))) return [];
+    const info = parseGmailMessageMetadata(message);
+    const headers = message.payload?.headers ?? [];
+    if (!labels.includes("SENT")) {
+      const results = gmailAuthenticationResults(headers);
+      if (!results || !senderAuthenticated(info.from.address, headers, results)) return [];
+    }
+    return [...new Set([...info.to, ...info.cc].map(recipient => recipient.address.toLowerCase()))];
+  } catch {
+    return [];
+  }
+}
+
 function standing(group: GmailGroupIdentity, message: GmailMessageFull): GroupStanding {
   const labels = message.labelIds ?? [];
   if (labels.some(label => UNADMITTED_LABELS.includes(label))) return "none";

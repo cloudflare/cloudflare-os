@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  BIGQUERY_RESOURCE, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
+  BIGQUERY_RESOURCE, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_MESSAGE_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
   GROUP_CALENDAR_GRANT, GROUP_DRIVE_GRANT, GROUP_MAIL_GRANT, IDENTITY_SCOPES,
   LEGACY_GRANTED_RESOURCE_URL_PATTERNS, OFFICE_IMPORT_GRANT, RESOURCE_BY_KIND, RESOURCE_SCOPES,
   SCOPE_DERIVED_RESOURCE_URL_PATTERNS, SHARED_DRIVES_GRANT, SUPPORTED_RESOURCES, creatableKind,
-  driveResourceUrl, grantedResourceUrlPatterns, groupResourceUrl, hasDriveResourceGrant, isPrivateGrant,
+  driveResourceUrl, gmailMessageResourceUrl, grantedResourceUrlPatterns, groupResourceUrl, hasDriveResourceGrant, isPrivateGrant,
   nativeFileUrl, parseResourceUrl,
   recordedResourceUrlPatterns, resourceUrlPatternsToOAuthScopes, resourcesCoveredByScopes,
   validateResourceUrlPatterns, withDriveWrites,
@@ -33,6 +33,7 @@ describe("resource declarations", () => {
   // recorded grants, so changing one after deploy orphans every binding that used it.
   it("pins every grantable resource's urlPattern", () => {
     expect(SUPPORTED_RESOURCES.map(r => r.urlPattern)).toEqual([
+      "https://mail.google.com/mail/#all/:messageId",
       "https://mail.google.com/*",
       "https://groups.google.com/a/:domain/g/:name",
       "https://groups.google.com/",
@@ -506,6 +507,30 @@ describe("validateResourceUrlPatterns", () => {
 });
 
 describe("parseResourceUrl", () => {
+  describe("shared emails", () => {
+    it("reads one email's URL as that message, and writes the URL it reads", () => {
+      expect(parseResourceUrl("https://mail.google.com/mail/#all/18c2f0a1b2c3d4e5"))
+        .toEqual({ kind: "gmailMessage", messageId: "18c2f0a1b2c3d4e5" });
+      expect(gmailMessageResourceUrl("18c2f0a1b2c3d4e5")).toBe("https://mail.google.com/mail/#all/18c2f0a1b2c3d4e5");
+    });
+
+    it.each([
+      "https://mail.google.com/mail/u/0/#all/18c2f0a1b2c3d4e5",
+      "https://mail.google.com/mail/#all/18C2F0A1B2C3D4E5",
+      "https://mail.google.com/mail/#all/",
+      "https://mail.google.com/mail/#all/18c2f0a1/extra",
+      "https://mail.google.com/mail/?x=1#all/18c2f0a1",
+    ])("refuses %s, which is another spelling or no message", url => {
+      expect(() => parseResourceUrl(url)).toThrow("A shared email's resource URL is");
+    });
+
+    // Every mail.google.com URL also matches the mailbox's pattern, so an agent's request naming one
+    // email must reach the shared email first.
+    it("is listed before the mailbox, which a request resolves to the first match of", () => {
+      const patterns = SUPPORTED_RESOURCES.map(resource => resource.urlPattern);
+      expect(patterns.indexOf(GMAIL_MESSAGE_RESOURCE.urlPattern)).toBeLessThan(patterns.indexOf(GMAIL_RESOURCE.urlPattern));
+    });
+  });
   describe("Google Groups", () => {
     it("reads a Workspace group's page as the group's address", () => {
       expect(parseResourceUrl("https://groups.google.com/a/example.com/g/team-launch"))
