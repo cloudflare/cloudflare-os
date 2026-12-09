@@ -37,13 +37,16 @@ export interface GoogleTasksSession extends RpcTarget {
 
   /**
    * Move a task (and any of its subtasks) from one task list to another, optionally setting its
-   * parent and sibling position in the destination list. Returns a capability for the task in the
-   * destination list (preserving its task ID).
+   * parent and sibling position in the destination list.
+   *
+   * `await moveTask()` resolves once the move is submitted for approval; cross-list moves are
+   * not simulated locally. After the move is approved and applied, reopen the task in the
+   * destination list with `destinationList.getTask(taskId)` (its task ID is preserved).
    */
   moveTask(
     sourceListId: string,
     taskId: string,
     destinationListId: string,
     position?: GoogleTaskPosition,
-  ): Promise<GoogleTask>;
+  ): Promise<void>;
 }

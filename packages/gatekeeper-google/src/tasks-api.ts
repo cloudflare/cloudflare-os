@@ -63,6 +63,19 @@ export class TasksApiError extends Error {
   }
 }
 
+/**
+ * Wraps a failure thrown while acquiring or refreshing an access token before any Google Tasks
+ * write could take effect (initial token fetch, or refresh/reload after a 401/403 rejection).
+ */
+export class TasksTokenAcquisitionError extends Error {
+  override readonly cause: unknown;
+
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "TasksTokenAcquisitionError";
+    this.cause = cause;
+  }
+}
 async function tasksApiFailure(operation: string, response: Response): Promise<never> {
   const diagnostics = await reportGoogleRequestFailure(response, "Google Tasks API", operation);
   throw new TasksApiError(
@@ -242,7 +255,7 @@ export function taskMatchesListOptions(
   info: GoogleTaskInfo,
   opts: NormalizedListTasksOptions,
 ): boolean {
-  if (!opts.includeCompleted && info.status === "completed") return false;
+  if (!opts.includeCompleted && (info.status === "completed" || info.hidden)) return false;
   if (!opts.includeAssigned && info.assignment !== undefined) return false;
   if (opts.dueMin !== undefined || opts.dueMax !== undefined) {
     if (info.due === undefined) return false;
@@ -447,7 +460,13 @@ export class GoogleTasksApi {
     const headers: Record<string, string> = {};
     if (options?.body !== undefined) headers["Content-Type"] = "application/json";
     if (options?.ifMatch !== undefined) headers["If-Match"] = options.ifMatch;
-
+    const tokenProvider: AccessTokenProvider = async req => {
+      try {
+        return await this.#getToken(req);
+      } catch (error) {
+        throw new TasksTokenAcquisitionError(error);
+      }
+    };
     const response = await fetchWithAuthRetry(
       url.toString(),
       {
@@ -455,7 +474,7 @@ export class GoogleTasksApi {
         headers,
         ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       },
-      this.#getToken,
+      tokenProvider,
       { operation, timeoutMs: TASKS_REQUEST_TIMEOUT_MS },
     );
     if (!response.ok) await tasksApiFailure(operation, response);

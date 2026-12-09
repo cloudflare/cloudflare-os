@@ -188,7 +188,8 @@ import { inHandDocCopies, lazyDocStore, type DriveDocCopies } from "./docs-copy"
 import { ReadGate } from "./read-gate";
 import {
   getGoogleTasksTypesCode, GoogleTasksGatekeeperImpl, parseTasksSubresource,
-  TASKS_SUBRESOURCE_NAMESPACE, type GoogleTasksGatekeeperImplProps, type TasksSubresource,
+  sanitizeTokenRefreshError, TASKS_SUBRESOURCE_NAMESPACE,
+  type GoogleTasksGatekeeperImplProps, type TasksSubresource,
 } from "./tasks";
 import { saveFile } from "./save-file";
 import {
@@ -654,6 +655,14 @@ function refreshFailureMessage(failure: RefreshFailure): string {
   return "Google credentials have expired or been revoked. Please re-authenticate.";
 }
 
+const TASKS_OAUTH_SCOPE = "https://www.googleapis.com/auth/tasks";
+const TASKS_READONLY_OAUTH_SCOPE = "https://www.googleapis.com/auth/tasks.readonly";
+
+function hasTasksOAuthScope(scopes: readonly string[] | undefined): boolean {
+  return scopes !== undefined &&
+    scopes.some(scope => scope === TASKS_OAUTH_SCOPE || scope === TASKS_READONLY_OAUTH_SCOPE);
+}
+
 export class UserAccount extends DurableObject<Env> {
   // Serialize minting, reconnect, and revoke against each other. Minting is a network round trip, so
   // without this a single invalidated token has every concurrent caller mint its own — a burst
@@ -968,13 +977,18 @@ export class UserAccount extends DurableObject<Env> {
         if (!credBefore || !this.ctx.storage.kv.get<string>("refreshToken")) {
           throw new Error(DISCONNECTED_ACCOUNT_MESSAGE);
         }
-        let scopes = this.#recordedGrant().oauthScopes ?? [];
-        let hasTasksScope = scopes.includes("https://www.googleapis.com/auth/tasks") ||
-          scopes.includes("https://www.googleapis.com/auth/tasks.readonly");
+        let hasTasksScope = hasTasksOAuthScope(this.#recordedGrant().oauthScopes);
         if (!hasTasksScope) {
           return missing.map(() => false);
         }
-        let token = await getToken();
+        let getTasksObserverToken = async (opts?: AccessTokenRequest): Promise<string> => {
+          try {
+            return await getToken(opts);
+          } catch (error) {
+            throw sanitizeTokenRefreshError(error);
+          }
+        };
+        let token = await getTasksObserverToken();
         let probe = async () => {
           let { sub } = await getGoogleAccountProfile(async () => token);
           await new GoogleTasksApi(async () => token).listTaskLists({ maxResults: 1 });
@@ -991,7 +1005,7 @@ export class UserAccount extends DurableObject<Env> {
             if (this.#credentialsId() !== credBefore) {
               throw new Error("Google account credentials changed during observer verification.", { cause: error });
             }
-            token = await getToken({ forceRefresh: true, staleToken: token });
+            token = await getTasksObserverToken({ forceRefresh: true, staleToken: token });
             sub = await probe();
           }
         } catch (error) {
@@ -1008,9 +1022,7 @@ export class UserAccount extends DurableObject<Env> {
         if (!credAfter || credAfter !== credBefore) {
           throw new Error("Google account credentials changed during observer verification.");
         }
-        let scopesAfter = this.#recordedGrant().oauthScopes ?? [];
-        let stillHasTasksScope = scopesAfter.includes("https://www.googleapis.com/auth/tasks") ||
-          scopesAfter.includes("https://www.googleapis.com/auth/tasks.readonly");
+        let stillHasTasksScope = hasTasksOAuthScope(this.#recordedGrant().oauthScopes);
         if (!stillHasTasksScope) {
           return missing.map(() => false);
         }
@@ -1050,7 +1062,12 @@ export class UserAccount extends DurableObject<Env> {
         "This Google account has not granted access to the requested resource. Reconnect to grant it.",
       );
     }
-    let token = await this.getAccessToken(opts);
+    let token: GoogleAccessToken;
+    try {
+      token = await this.getAccessToken(opts);
+    } catch (error) {
+      throw sanitizeTokenRefreshError(error);
+    }
     let credAfter = this.#credentialsId();
     if (!credAfter || credAfter !== credBefore) {
       throw new Error("Google account credentials changed while loading token.");

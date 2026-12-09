@@ -316,6 +316,16 @@ describe("fetchWithAuthRetry", () => {
     expect(await getGoogleAccountProfile(provider)).toEqual({sub: "original-account"});
     expect(provider).toHaveBeenLastCalledWith({forceRefresh: true, staleToken: "stale"});
   });
+
+  it("keeps a malformed profile body out of the error", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{\"sub\": SECRET_PROFILE_BODY", {status: 200}));
+    const error = await getGoogleAccountProfile(async () => "token").then(
+      () => { throw new Error("expected a rejection"); },
+      (e: unknown) => e as Error,
+    );
+    expect(error.message).toMatch(/invalid JSON/);
+    expect(error.message + String(error.cause ?? "")).not.toContain("SECRET_PROFILE_BODY");
+  });
 });
 
 describe("fetchWithAuthRetry metrics", () => {

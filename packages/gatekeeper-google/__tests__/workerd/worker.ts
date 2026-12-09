@@ -158,6 +158,7 @@ class TestApprovalQueue extends RpcTarget {
   #observations: unknown[] = [];
   #rejection?: string;
   #pausedTitle?: string;
+  #pausedSkipCount = 0;
   #paused?: Promise<void>;
   #markPaused?: () => void;
   #release?: Promise<void>;
@@ -196,13 +197,17 @@ class TestApprovalQueue extends RpcTarget {
     }
     if (this.#pausedTitle && typeof description === "object" && description !== null &&
         "title" in description && description.title === this.#pausedTitle) {
-      this.#pausedTitle = undefined;
-      this.#markPaused?.();
-      await this.#release;
-      this.#paused = undefined;
-      this.#markPaused = undefined;
-      this.#release = undefined;
-      this.#releasePaused = undefined;
+      if (this.#pausedSkipCount > 0) {
+        this.#pausedSkipCount--;
+      } else {
+        this.#pausedTitle = undefined;
+        this.#markPaused?.();
+        await this.#release;
+        this.#paused = undefined;
+        this.#markPaused = undefined;
+        this.#release = undefined;
+        this.#releasePaused = undefined;
+      }
     }
   }
 
@@ -238,9 +243,10 @@ class TestApprovalQueue extends RpcTarget {
     this.#activeObservers.add(id);
   }
 
-  pauseObservation(title: string): void {
+  pauseObservation(title: string, skipCount = 0): void {
     if (this.#paused) throw new Error("A test observation is already paused.");
     this.#pausedTitle = title;
+    this.#pausedSkipCount = skipCount;
     this.#paused = new Promise(resolve => { this.#markPaused = resolve; });
     this.#release = new Promise(resolve => { this.#releasePaused = resolve; });
   }
@@ -603,10 +609,10 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return queue.read();
   }
 
-  pauseObservation(queueId: string, title: string): void {
+  pauseObservation(queueId: string, title: string, skipCount?: number): void {
     const queue = this.#queues.get(queueId);
     if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    queue.pauseObservation(title);
+    queue.pauseObservation(title, skipCount);
   }
 
   waitForPausedObservation(queueId: string): Promise<void> {

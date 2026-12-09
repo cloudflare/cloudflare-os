@@ -3,10 +3,20 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActionKind, ResourceDescription } from "@gadgets/workshop-shared/gatekeeper";
 import type { GoogleTasksGatekeeperImplProps } from "../../src/tasks";
-import type { Cursor, GoogleTask, GoogleTaskInfo, GoogleTaskList } from "../../src/task-list-types";
+import type { Cursor, GoogleTask, GoogleTaskInfo, GoogleTaskList, GoogleTaskListInfo } from "../../src/task-list-types";
 import type { GoogleTasksSession } from "../../src/tasks-types";
 import { TasksConfiguratorUI } from "../../src/google-configurators";
+import type { UserAccount } from "../../src/google";
 import type { TestHooks as TestHooksImpl } from "./worker";
+
+async function drainCursor<T>(cursor: Cursor<T>): Promise<T[]> {
+  const out: T[] = [];
+  for (;;) {
+    const page = await cursor.next();
+    if (page === null) return out;
+    out.push(...page);
+  }
+}
 
 type TestHooks = {
   tasksStartSession(
@@ -45,7 +55,7 @@ type TestHooks = {
     observers: Array<{ id: string; userObjectId: string }>, subresources: string[],
   ): Promise<{ allowedObserverIds: string[] }>;
   failNextObservation(queueId: string, title: string): void;
-  pauseObservation(queueId: string, title: string): void;
+  pauseObservation(queueId: string, title: string, skipCount?: number): void;
   waitForPausedObservation(queueId: string): Promise<void>;
   releasePausedObservation(queueId: string): void;
   tasksGetHistoricalSubresources(
@@ -70,7 +80,7 @@ type TestHooks = {
 };
 
 const testEnv = env as unknown as {
-  UserAccount: DurableObjectNamespace;
+  UserAccount: DurableObjectNamespace<UserAccount>;
   TestHooks: DurableObjectNamespace<TestHooksImpl>;
 };
 
@@ -137,8 +147,16 @@ function createFakeTasksServer(opts: {
   failPatchWith?: number;
   failCreateListWith?: number;
   failListTaskListsByToken?: Record<string, { status: number; rpcStatus?: string; reason?: string }>;
+  refreshedTokenByRefreshToken?: Record<string, string>;
+  failPatchUnauthorizedForToken?: string;
+  failTokenRefreshRemaining?: Record<string, number>;
+  failTokenRefreshPolicyBlocked?: Record<string, string>;
   onTasksListFetch?: (pageToken: string | null) => Promise<void> | void;
+  onTaskGet?: (taskId: string) => Promise<void> | void;
+  dropResponseAfterDelete?: boolean;
+  dropResponseAfterListPatch?: boolean;
   bumpEtagAfterGetForTaskId?: string;
+  filterDue?: boolean;
 }) {
   let etagCounter = 1;
   let idCounter = 100;
@@ -153,16 +171,35 @@ function createFakeTasksServer(opts: {
     const headers = new Headers(init?.headers);
     const auth = headers.get("Authorization")?.replace(/^Bearer\s+/, "") ?? "";
     const method = (init?.method ?? "GET").toUpperCase();
-    const rawBody = init?.body ? JSON.parse(String(init.body)) : undefined;
 
+    if (url.hostname === "oauth2.googleapis.com" && url.pathname === "/token") {
+      const params = new URLSearchParams(String(init?.body ?? ""));
+      const refreshToken = params.get("refresh_token") ?? "";
+      const policyDetail = opts.failTokenRefreshPolicyBlocked?.[refreshToken];
+      if (policyDetail !== undefined) {
+        return json({ error: "admin_policy_enforced", error_description: policyDetail }, 400);
+      }
+      const remaining = opts.failTokenRefreshRemaining?.[refreshToken] ?? 0;
+      if (remaining > 0) {
+        opts.failTokenRefreshRemaining![refreshToken] = remaining - 1;
+        return json({ error: "temporarily_unavailable", error_description: "SECRET_OAUTH_BODY_TEXT" }, 503);
+      }
+      const nextToken = opts.refreshedTokenByRefreshToken?.[refreshToken];
+      if (!nextToken) return json({ error: "invalid_grant" }, 400);
+      return json({ access_token: nextToken, expires_in: 3600, token_type: "Bearer" });
+    }
     if (url.hostname === "www.googleapis.com" && url.pathname === "/oauth2/v3/userinfo") {
       const profile = opts.profilesByToken[auth];
       if (!profile) return json({ error: "unauthorized" }, 401);
       return json(profile);
     }
 
+    const rawBody = init?.body ? JSON.parse(String(init.body)) : undefined;
     if (url.hostname !== "tasks.googleapis.com") {
       return json({ error: { code: 404, status: "NOT_FOUND" } }, 404);
+    }
+    if (method === "PATCH" && opts.failPatchUnauthorizedForToken && auth === opts.failPatchUnauthorizedForToken) {
+      return json({ error: { code: 401, status: "UNAUTHENTICATED" } }, 401);
     }
 
     requests.push({
@@ -222,6 +259,9 @@ function createFakeTasksServer(opts: {
       if (method === "PATCH") {
         list.title = rawBody.title ?? list.title;
         list.etag = nextEtag();
+        if (opts.dropResponseAfterListPatch) {
+          throw new TypeError("Simulated lost network response after list PATCH");
+        }
         return json({ id: list.id, title: list.title, updated: list.updated, etag: list.etag });
       }
       if (method === "DELETE") {
@@ -229,6 +269,9 @@ function createFakeTasksServer(opts: {
           return json({ error: { code: 400, status: "INVALID_ARGUMENT" } }, 400);
         }
         opts.lists = opts.lists.filter(l => l.id !== list.id);
+        if (opts.dropResponseAfterDelete) {
+          throw new TypeError("Simulated lost network response after list DELETE");
+        }
         return new Response(null, { status: 204 });
       }
     }
@@ -257,10 +300,19 @@ function createFakeTasksServer(opts: {
         const showCompleted = url.searchParams.get("showCompleted") === "true";
         const showHidden = url.searchParams.get("showHidden") === "true";
         const showAssigned = url.searchParams.get("showAssigned") === "true";
+        const updatedMinParam = url.searchParams.get("updatedMin");
+        const updatedMinMs = updatedMinParam ? Date.parse(updatedMinParam) : undefined;
+        const dueMinParam = opts.filterDue ? url.searchParams.get("dueMin") : null;
+        const dueMaxParam = opts.filterDue ? url.searchParams.get("dueMax") : null;
+        const dueMinMs = dueMinParam ? Date.parse(dueMinParam) : undefined;
+        const dueMaxMs = dueMaxParam ? Date.parse(dueMaxParam) : undefined;
         const items = list.tasks.filter(t => {
           if (t.status === "completed" && !showCompleted) return false;
           if (t.hidden && !showHidden) return false;
           if (t.assignmentInfo && !showAssigned) return false;
+          if (updatedMinMs !== undefined && Date.parse(t.updated) < updatedMinMs) return false;
+          if (dueMinMs !== undefined && (!t.due || Date.parse(t.due) < dueMinMs)) return false;
+          if (dueMaxMs !== undefined && (!t.due || Date.parse(t.due) > dueMaxMs)) return false;
           return true;
         });
         if (opts.taskPageSize !== undefined) {
@@ -305,8 +357,9 @@ function createFakeTasksServer(opts: {
       const destList = destId ? resolveList(destId) : srcList;
       if (!destList) return json({ error: { code: 404, status: "NOT_FOUND" } }, 404);
       if (destList !== srcList) {
-        srcList.tasks = srcList.tasks.filter(t => t.id !== taskId);
-        destList.tasks.push(task);
+        const carried = srcList.tasks.filter(t => t.id === taskId || t.parent === taskId);
+        srcList.tasks = srcList.tasks.filter(t => t.id !== taskId && t.parent !== taskId);
+        destList.tasks.push(...carried);
       }
       task.parent = url.searchParams.get("parent") ?? undefined;
       task.etag = nextEtag();
@@ -323,6 +376,9 @@ function createFakeTasksServer(opts: {
       if (!task) return json({ error: { code: 404, status: "NOT_FOUND" } }, 404);
       if (method === "GET") {
         const snapshot = { ...task };
+        if (opts.onTaskGet) {
+          await opts.onTaskGet(task.id);
+        }
         if (opts.bumpEtagAfterGetForTaskId === task.id) {
           task.etag = nextEtag();
         }
@@ -354,7 +410,10 @@ function createFakeTasksServer(opts: {
         return json(task);
       }
       if (method === "DELETE") {
-        list.tasks = list.tasks.filter(t => t.id !== taskId);
+        list.tasks = list.tasks.filter(t => t.id !== taskId && t.parent !== taskId);
+        if (opts.dropResponseAfterDelete) {
+          throw new TypeError("Simulated lost network response after task DELETE");
+        }
         return new Response(null, { status: 204 });
       }
     }
@@ -604,26 +663,24 @@ describe("GoogleTasksGatekeeperImpl", () => {
     // 4. clearCompleted -> autoApprovable: false
     await defList.clearCompleted();
 
-    // 5. deleteList("@default") rejected immediately; concrete default list ID rejected at apply time
-    await expect(Promise.resolve(session.deleteList("@default"))).rejects.toThrow(/@default/);
-    await session.deleteList("list-default");
-
-    // 6. move with empty target rejected; move({ afterTaskId }) preserves parentId
+    // 5. move with empty target rejected; move({ afterTaskId: null }) preserves parentId
     using childTask = await defList.getTask("task-child") as GoogleTask & Disposable;
     await expect(Promise.resolve(childTask.move({}))).rejects.toThrow(/parentId.*afterTaskId/);
-    await childTask.move({ afterTaskId: "task-assigned" });
+    await childTask.move({ afterTaskId: null });
+    // 6. Another personal update on task-child that we will race into an assigned task before apply (TOCTOU test)
+    await childTask.update({ title: "Should fail TOCTOU" });
 
-    // 7. Same-list moveTask rejected; cross-list moveTask -> moves task to list-work
+    // 7. Same-list moveTask rejected; cross-list moveTask queues move without returning a premature handle
     await expect(Promise.resolve(
       session.moveTask("list-default", "task-personal", "list-default"),
     )).rejects.toThrow(/different lists/);
-    using movedHandle = await session.moveTask("list-default", "task-personal", "list-work") as GoogleTask & Disposable;
-
-    // 8. Another personal update on task-child that we will race into an assigned task before apply (TOCTOU test)
-    await childTask.update({ title: "Should fail TOCTOU" });
+    await session.moveTask("list-default", "task-personal", "list-work");
+    // 8. Both deleteList("@default") and concrete default list ID are rejected before staging
+    await expect(Promise.resolve(session.deleteList("@default"))).rejects.toThrow(/@default/);
+    await expect(Promise.resolve(session.deleteList("list-default"))).rejects.toThrow(/default Google Tasks list/);
 
     const { submissions } = await runInDurableObject(hooksStub, inst => (inst as unknown as TestHooks).readQueue("q-act"));
-    expect(submissions).toHaveLength(8);
+    expect(submissions).toHaveLength(7);
 
     // Verify exact autoApprovable verdicts and neutral previews (no provider facts or resolved default list ID)
     expect(submissions[0]!.description.autoApprovable).toBe(true);
@@ -637,15 +694,9 @@ describe("GoogleTasksGatekeeperImpl", () => {
     expect(submissions[2]!.description.autoApprovable).toBe(false); // assigned task
     expect(submissions[2]!.description.description).not.toContain("shared Google Workspace");
     expect(submissions[3]!.description.autoApprovable).toBe(false); // clearCompleted
-    expect(submissions[4]!.description.autoApprovable).toBe(false); // deleteList("list-default")
-    expect(submissions[5]!.description.autoApprovable).toBe(true);  // personal move
+    expect(submissions[4]!.description.autoApprovable).toBe(true);  // personal move
+    expect(submissions[5]!.description.autoApprovable).toBe(true);  // personal update (pre-race)
     expect(submissions[6]!.description.autoApprovable).toBe(true);  // personal cross-list move
-    expect(submissions[7]!.description.autoApprovable).toBe(true);  // personal update (pre-race)
-
-    // Apply action 4 (deleteList on concrete default list ID) -> fails at apply time
-    await expect(Promise.resolve(
-      hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[4]!.actionId),
-    )).rejects.toThrow(/default Google Tasks list/);
 
     // Apply action 0 (personal title update) -> sends If-Match header and updates title
     await hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[0]!.actionId);
@@ -653,33 +704,55 @@ describe("GoogleTasksGatekeeperImpl", () => {
     expect(patchReq?.ifMatch).toBe("\"et1\"");
     expect(server.getLists()[0]!.tasks.find(t => t.id === "task-personal")?.title).toBe("Buy oat milk");
 
-    // Apply action 5 (child move with omitted parentId) -> preserves parent=task-personal in query
-    await hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[5]!.actionId);
+    // Action 4 (in-list move on list-default) and Action 6 (cross-list move of task-personal) are
+    // blocked while earlier actions 1..3 (edit task-personal, clearCompleted on list-default) are
+    // still pending; rejecting 1..3 unblocks both cleanly.
+    await expect(Promise.resolve(
+      hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[4]!.actionId),
+    )).rejects.toThrow(/earlier queued/);
+    await expect(Promise.resolve(
+      hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[6]!.actionId),
+    )).rejects.toThrow(/earlier queued/);
+    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[1]!.actionId);
+    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[2]!.actionId);
+    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[3]!.actionId);
+
+    // Apply action 4 (child move with omitted parentId) -> preserves parent=task-personal in query
+    await hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[4]!.actionId);
     const childMoveReq = server.requests.find(r => r.method === "POST" && r.path.endsWith("/tasks/task-child/move"));
     expect(new URLSearchParams(childMoveReq?.search).get("parent")).toBe("task-personal");
 
-    // Apply action 6 (cross-list moveTask) -> moves task-personal to list-work, handle reads from list-work
-    await hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[6]!.actionId);
-    const movedMeta: GoogleTaskInfo = await movedHandle.getMetadata();
-    expect(movedMeta.listId).toBe("list-work");
-    expect(movedMeta.id).toBe("task-personal");
-    expect(movedMeta.title).toBe("Buy oat milk");
+    // Action 6 (cross-list move of parent task-personal) MUST wait while Action 5 (an update to
+    // its subtask task-child) is still pending so task-child is not carried out of list-default first.
+    await expect(Promise.resolve(
+      hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[6]!.actionId),
+    )).rejects.toThrow(/earlier queued/);
 
-    // Race task-child into an assigned task before applying auto-approved action 7 -> MUST fail closed
+    // Race task-child into an assigned task before applying auto-approved action 5 -> MUST fail closed
     const liveChild = server.getLists()[0]!.tasks.find(t => t.id === "task-child")!;
     liveChild.assignmentInfo = { surfaceType: "DOCUMENT", driveResourceInfo: { driveFileId: "doc-race" } };
     const patchCountBefore = server.requests.filter(r => r.method === "PATCH").length;
     await expect(Promise.resolve(
-      hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[7]!.actionId),
+      hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[5]!.actionId),
     )).rejects.toThrow(/explicit approval/);
     expect(server.requests.filter(r => r.method === "PATCH")).toHaveLength(patchCountBefore);
 
-    // Reject remaining unapplied actions cleanly
-    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[1]!.actionId);
-    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[2]!.actionId);
-    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[3]!.actionId);
-    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[4]!.actionId);
-    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[7]!.actionId);
+    // Once action 5 has failed/retired, action 6 (cross-list moveTask) unblocks and moves
+    // task-personal along with its subtask task-child to list-work.
+    await hooks.tasksApplyAction("tasks-act", "tasks-act-1", props, submissions[6]!.actionId);
+    await using workList = await session.getList("list-work") as GoogleTaskList & Disposable;
+    await using movedHandle = await workList.getTask("task-personal") as GoogleTask & Disposable;
+    const movedMeta: GoogleTaskInfo = await movedHandle.getMetadata();
+    expect(movedMeta.listId).toBe("list-work");
+    expect(movedMeta.id).toBe("task-personal");
+    expect(movedMeta.title).toBe("Buy oat milk");
+    await using movedChild = await workList.getTask("task-child") as GoogleTask & Disposable;
+    const movedChildMeta: GoogleTaskInfo = await movedChild.getMetadata();
+    expect(movedChildMeta.listId).toBe("list-work");
+    expect(movedChildMeta.parentId).toBe("task-personal");
+    await expect(Promise.resolve(defList.getTask("task-child"))).rejects.toThrow();
+    // Reject remaining unapplied action cleanly
+    await hooks.tasksRejectAction("tasks-act", "tasks-act-1", props, submissions[5]!.actionId);
   });
 
   it("fences open cursors and queued actions against reconnects, requires live Tasks scope for observers, retries denied cursor pages, handles 412 races, and marks ambiguous clearCompleted unknown", async () => {
@@ -742,7 +815,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     using list = await hooks.openTaskListSession("tasks-edge", "tasks-edge-1", props, "q-edge") as GoogleTaskList & Disposable;
 
     // 2. Denied observation on cursor page 1 must NOT advance past page 1; retry returns page 1.
-    using cursor = await list.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+    using cursor = await list.listTasks({ maxResults: 1 }) as Cursor<GoogleTaskInfo> & Disposable;
     await runInDurableObject(hooksStub, inst => (inst as unknown as TestHooks).failNextObservation("q-edge", "List Google tasks"));
     await expect(Promise.resolve(cursor.next())).rejects.toThrow(/denied by the test/);
     const page1 = await cursor.next();
@@ -876,7 +949,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
 
     // 2. Pause cursor.next() during observation authorization, drop the grant, then release ->
     // must reject without returning the page AND without advancing the cursor.
-    await using cursor = await list.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+    await using cursor = await list.listTasks({ maxResults: 1 }) as Cursor<GoogleTaskInfo> & Disposable;
     await hooks.pauseObservation("q-pause", "List Google tasks");
     const pagePromise = Promise.resolve(cursor.next());
     await hooks.waitForPausedObservation("q-pause");
@@ -890,7 +963,8 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await hooks.releasePausedObservation("q-pause");
     await expect(pagePromise).rejects.toThrow(/has not granted access/);
 
-    // Restore grant again and verify the cursor did NOT advance past page 1 ("t1").
+    // Restore grant under a new credential generation: the old cursor stays pinned/closed so it
+    // cannot disclose rows buffered under the prior generation, and a fresh cursor starts at "t1".
     await runInDurableObject(
       testEnv.UserAccount.get(testEnv.UserAccount.idFromString(ownerId)),
       async (_inst, state) => {
@@ -898,12 +972,15 @@ describe("GoogleTasksGatekeeperImpl", () => {
         state.storage.kv.put("credentialsId", "cred-pause-restored-2");
       },
     );
-    expect((await cursor.next())?.map(t => t.id)).toEqual(["t1"]);
+    await expect(Promise.resolve(cursor.next())).rejects.toThrow(/credentials changed/);
+
+    await using freshCursor = await list.listTasks({ maxResults: 1 }) as Cursor<GoogleTaskInfo> & Disposable;
+    expect((await freshCursor.next())?.map(t => t.id)).toEqual(["t1"]);
 
     // 3. Same-grant reconnect (new credentialsId) during paused observation authorization ->
-    // rejects with credential-change error and still does not advance past "t2".
+    // rejects with credential-change error and closes the walk without disclosing buffered "t2".
     await hooks.pauseObservation("q-pause", "List Google tasks");
-    const page2Promise = Promise.resolve(cursor.next());
+    const page2Promise = Promise.resolve(freshCursor.next());
     await hooks.waitForPausedObservation("q-pause");
     await runInDurableObject(
       testEnv.UserAccount.get(testEnv.UserAccount.idFromString(ownerId)),
@@ -913,9 +990,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     );
     await hooks.releasePausedObservation("q-pause");
     await expect(page2Promise).rejects.toThrow(/credentials changed/);
-
-    expect((await cursor.next())?.map(t => t.id)).toEqual(["t2"]);
-    expect(await cursor.next()).toBeNull();
+    await expect(Promise.resolve(freshCursor.next())).rejects.toThrow(/credentials changed/);
   });
 
   it("probes Google Tasks live for observers, inspects resolved provisional handles, prevents PATCH replay on ambiguous failure, covers provisional lifecycle + cascade, and fences multi-page cursor reconnects", async () => {
@@ -1042,8 +1117,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await using assignedViaProvisionalList = await newList.getTask("task-assigned-in-new-list") as GoogleTask & Disposable;
     await assignedViaProvisionalList.complete();
     // 4. Cross-list moveTask from newly created list back to list-main.
-    await using movedHandle = await session.moveTask(createdListId, parentTask.id, "list-main") as GoogleTask & Disposable;
-    expect(movedHandle).toBeDefined();
+    await session.moveTask(createdListId, parentTask.id, "list-main");
 
     const { submissions: s2 } = await hooks.readQueue("q-p2");
     expect(s2[3]!.description.autoApprovable).toBe(false);
@@ -1051,7 +1125,7 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await hooks.tasksRejectAction("tasks-p2", "tasks-p2-1", props, s2[3]!.actionId);
     await hooks.tasksApplyAction("tasks-p2", "tasks-p2-1", props, s2[4]!.actionId);
     expect(lists.find(l => l.id === "list-main")!.tasks.some(t => t.id === parentTask.id)).toBe(true);
-
+    expect(lists.find(l => l.id === "list-main")!.tasks.some(t => t.id === childTask.id)).toBe(true);
     // 5. PATCH returning 500 after applying on server -> ActionOutcomeUnknownError and refuses replay.
     failPatchWith = 500;
     await using mainList = await session.getList("list-main") as GoogleTaskList & Disposable;
@@ -1090,13 +1164,15 @@ describe("GoogleTasksGatekeeperImpl", () => {
     await hooks.tasksRejectAction("tasks-p2", "tasks-p2-1", props, createListId);
     failCreateListWith = undefined;
 
-    // 7. Reconnect between page 1 (filtered empty by dueMin) and page 2 inside ONE cursor.next() rejects without advancing.
+    // 7. Reconnect between page 1 (filtered empty by dueMin) and page 2 inside ONE cursor.next() rejects
+    // and keeps the pinned walk closed; opening a fresh cursor under the new generation returns t-match.
     await using filteredCursor = await mainList.listTasks({ dueMin: "2026-12-01" }) as Cursor<GoogleTaskInfo> & Disposable;
     triggerReconnectAfterPage1 = true;
     await expect(Promise.resolve(filteredCursor.next())).rejects.toThrow(/credentials changed/);
-    // Retry after reconnect succeeds from the beginning and returns t-match.
-    expect((await filteredCursor.next())?.map(t => t.id)).toEqual(["t-match"]);
-    expect(await filteredCursor.next()).toBeNull();
+    await expect(Promise.resolve(filteredCursor.next())).rejects.toThrow(/credentials changed/);
+    await using freshFiltered = await mainList.listTasks({ dueMin: "2026-12-01" }) as Cursor<GoogleTaskInfo> & Disposable;
+    expect((await freshFiltered.next())?.map(t => t.id)).toEqual(["t-match"]);
+    expect(await freshFiltered.next()).toBeNull();
   });
 
   it("supports TasksConfiguratorUI listing across all pages, generation invalidation, and grant gating", async () => {
@@ -1151,6 +1227,1410 @@ describe("GoogleTasksGatekeeperImpl", () => {
     const listCallsBefore = server.requests.filter(r => r.path === "/tasks/v1/users/@me/lists").length;
     await expect(ui.listTaskLists("")).rejects.toThrow(/has not granted access/);
     expect(server.requests.filter(r => r.path === "/tasks/v1/users/@me/lists")).toHaveLength(listCallsBefore);
+  });
+
+  it("simulates pending list/task mutations, provisional reads, cross-list moves, reopened filters, and caches @default per generation", async () => {
+    const ownerId = await seedAccount("owner-sim", "tok-sim-1");
+    const lists: FakeList[] = [
+      {
+        id: "list-def",
+        title: "My Tasks",
+        updated: "2026-12-08T00:00:00.000Z",
+        etag: "\"l-def\"",
+        tasks: [
+          {
+            id: "t-open",
+            title: "Open task",
+            notes: "Keep me",
+            status: "needsAction",
+            updated: "2026-12-08T00:00:00.000Z",
+            position: "00000000000000000001",
+            etag: "\"et-open\"",
+          },
+          {
+            id: "t-open-child",
+            title: "Concrete child of open task",
+            status: "needsAction",
+            parent: "t-open",
+            updated: "2026-12-08T00:00:00.000Z",
+            position: "00000000000000000001a",
+            etag: "\"et-open-child\"",
+          },
+          {
+            id: "t-done",
+            title: "Already done",
+            status: "completed",
+            completed: "2026-12-07T10:00:00.000Z",
+            hidden: true,
+            updated: "2026-12-07T10:00:00.000Z",
+            position: "00000000000000000002",
+            etag: "\"et-done\"",
+          },
+          {
+            id: "t-assigned",
+            title: "Assigned doc task",
+            status: "needsAction",
+            updated: "2026-12-08T00:00:00.000Z",
+            position: "00000000000000000003",
+            etag: "\"et-assigned\"",
+            assignmentInfo: {
+              surfaceType: "DOCUMENT",
+              linkToTask: "https://docs.google.com/document/d/doc-sim/edit",
+              driveResourceInfo: { driveFileId: "doc-sim" },
+            },
+          },
+        ],
+      },
+      {
+        id: "list-work",
+        title: "Work",
+        updated: "2026-12-08T00:00:00.000Z",
+        etag: "\"l-work\"",
+        tasks: [],
+      },
+      {
+        id: "list-old",
+        title: "Archive",
+        updated: "2026-12-08T00:00:00.000Z",
+        etag: "\"l-old\"",
+        tasks: [],
+      },
+    ];
+    const server = createFakeTasksServer({
+      profilesByToken: {
+        "tok-sim-1": { sub: "sub-sim", email: "sim@example.com" },
+        "tok-sim-2": { sub: "sub-sim", email: "sim@example.com" },
+      },
+      defaultListId: "list-def",
+      lists,
+    });
+
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-sim")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-sim" };
+    await hooks.tasksStartSession("tasks-sim", "tasks-sim-1", props, "q-sim");
+    await using session = await hooks.openTasksAccountSession("tasks-sim", "tasks-sim-1", props, "q-sim") as GoogleTasksSession & Disposable;
+
+    // 1. Provisional list + rename + deleteList simulation BEFORE any action is approved.
+    await using sprintList = await session.createList("Sprint") as GoogleTaskList & Disposable;
+    await sprintList.rename("Sprint v2");
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await defList.rename("Inbox");
+    await session.deleteList("list-old");
+
+    // Provisional list metadata is readable immediately without hitting Google tasklists.get.
+    const sprintMeta = await sprintList.getMetadata();
+    expect(sprintMeta.id).toMatch(/^pending:list:/);
+    expect(sprintMeta.title).toBe("Sprint v2");
+
+    // listLists() reflects rename on @default, injects provisional Sprint v2, and hides deleted list-old.
+    {
+      await using listsCursor = await session.listLists() as Cursor<GoogleTaskListInfo> & Disposable;
+      const allLists = await drainCursor(listsCursor);
+      expect(allLists.map(l => ({ id: l.id, title: l.title }))).toEqual([
+        { id: "list-def", title: "Inbox" },
+        { id: "list-work", title: "Work" },
+        { id: sprintMeta.id, title: "Sprint v2" },
+      ]);
+    }
+    await expect(Promise.resolve(session.getList("list-old"))).rejects.toThrow(/deleted/);
+
+    // 2. Provisional task + subtask + update + complete + clearCompleted + reopen BEFORE approval.
+    await using pTask = await sprintList.createTask({
+      title: "Ship Phase 2",
+      notes: "Wire simulation",
+      due: "2026-12-20",
+    }) as GoogleTask & Disposable;
+    await using pSub = await pTask.createSubtask({ title: "Write tests" }) as GoogleTask & Disposable;
+    await pTask.update({ title: "Ship Phase 2!", due: null });
+    const pMeta = await pTask.getMetadata();
+    expect(pMeta.title).toBe("Ship Phase 2!");
+    expect(pMeta.notes).toBe("Wire simulation");
+    expect(pMeta.due).toBeUndefined();
+    expect(pMeta.listId).toBe(sprintMeta.id);
+    const subMeta = await pSub.getMetadata();
+    expect(subMeta.parentId).toBe(pMeta.id);
+
+    await pTask.complete();
+    await sprintList.clearCompleted();
+    {
+      await using activeCursor = await sprintList.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+      expect((await drainCursor(activeCursor)).map(t => t.id)).toEqual([subMeta.id]);
+      await using allCursor = await sprintList.listTasks({ includeCompleted: true }) as Cursor<GoogleTaskInfo> & Disposable;
+      const allItems = await drainCursor(allCursor);
+      const cleared = allItems.find(t => t.id === pMeta.id);
+      expect(cleared?.status).toBe("completed");
+      expect(cleared?.hidden).toBe(true);
+    }
+    await pTask.reopen();
+    expect((await pTask.getMetadata()).status).toBe("needsAction");
+    expect((await pTask.getMetadata()).hidden).toBeUndefined();
+
+    // 3. Reopening a hidden completed concrete task makes it appear in default listTasks() immediately.
+    await using doneTask = await defList.getTask("t-done") as GoogleTask & Disposable;
+    await doneTask.reopen();
+    {
+      await using defCursor = await defList.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+      const defTasks = await drainCursor(defCursor);
+      expect(defTasks.map(t => t.id)).toContain("t-done");
+      // No duplicates!
+      expect(defTasks.filter(t => t.id === "t-done")).toHaveLength(1);
+    }
+
+    // 4. In-list move simulation (promote subtask to top-level before approval) and cross-list
+    //    moveTask (stays await-decision; visible in destination after apply).
+    await using openChild = await defList.getTask("t-open-child") as GoogleTask & Disposable;
+    await openChild.move({ parentId: null });
+    expect((await openChild.getMetadata()).parentId).toBeUndefined();
+    {
+      await using defCursor = await defList.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+      const defTasks = await drainCursor(defCursor);
+      expect(defTasks.find(t => t.id === "t-open-child")?.parentId).toBeUndefined();
+    }
+
+    // Cross-list move of concrete assigned task still enforces Rule 2 (autoApprovable: false),
+    // and creating a subtask under an assigned or hidden task rejects before staging.
+    await using assignedTask = await defList.getTask("t-assigned") as GoogleTask & Disposable;
+    await expect(Promise.resolve(
+      assignedTask.createSubtask({ title: "Should reject assigned parent" }),
+    )).rejects.toThrow(/assigned from Google Docs or Chat/);
+    await session.moveTask("list-def", "t-assigned", "list-work");
+    const { submissions } = await hooks.readQueue("q-sim");
+    const moveAssignedSub = submissions[submissions.length - 1]!;
+    expect(moveAssignedSub.description.autoApprovable).toBe(false);
+    await hooks.tasksApplyAction("tasks-sim", "tasks-sim-1", props, moveAssignedSub.actionId);
+    await using workList = await session.getList("list-work") as GoogleTaskList & Disposable;
+    await using movedAssigned = await workList.getTask("t-assigned") as GoogleTask & Disposable;
+    expect((await movedAssigned.getMetadata()).listId).toBe("list-work");
+    await pTask.delete();
+    await expect(Promise.resolve(pTask.getMetadata())).rejects.toThrow(/deleted/);
+    await expect(Promise.resolve(pSub.getMetadata())).rejects.toThrow(/deleted/);
+
+    // 6. Rejecting pending deleteList("list-old") immediately makes list-old readable again.
+    const deleteOldSub = submissions.find(s => s.description.title === "Delete Google task list")!;
+    await hooks.tasksRejectAction("tasks-sim", "tasks-sim-1", props, deleteOldSub.actionId);
+    await using restoredOld = await session.getList("list-old") as GoogleTaskList & Disposable;
+    expect((await restoredOld.getMetadata()).title).toBe("Archive");
+
+    // 7. @default -> concrete list ID cache: only ONE GET /users/@me/lists/@default across all
+    //    operations in cred-1, then invalidated and re-fetched after reconnect (new credentialsId).
+    //    Also verify replaced-generation pending actions are NOT replayed after reconnect.
+    const defaultGetsBefore = server.requests.filter(r => r.path === "/tasks/v1/users/@me/lists/@default").length;
+    expect(defaultGetsBefore).toBe(1);
+    await defList.getTask("t-done");
+    expect(server.requests.filter(r => r.path === "/tasks/v1/users/@me/lists/@default")).toHaveLength(1);
+
+    await runInDurableObject(
+      testEnv.UserAccount.get(testEnv.UserAccount.idFromString(ownerId)),
+      async (_inst, state) => {
+        state.storage.kv.put("accessToken", { token: "tok-sim-2", expires: new Date(Date.now() + 3_600_000) });
+        state.storage.kv.put("credentialsId", "cred-sim-reconnected");
+      },
+    );
+    await defList.getTask("t-done");
+    expect(server.requests.filter(r => r.path === "/tasks/v1/users/@me/lists/@default")).toHaveLength(2);
+    // Pending rename/createList from cred-1 must NOT project under cred-sim-reconnected.
+    expect((await defList.getMetadata()).title).toBe("My Tasks");
+    {
+      await using listsCursor = await session.listLists() as Cursor<GoogleTaskListInfo> & Disposable;
+      const ids = (await drainCursor(listsCursor)).map(l => l.id);
+      expect(ids).not.toContain(sprintMeta.id);
+    }
+  });
+
+  it("handles settled cursor rereads, updatedMin moves, provisional resolution during authorizeRead, and clearCompleted ordering", async () => {
+    const ownerId = await seedAccount("owner-sim2", "tok-sim2-1");
+    const server = createFakeTasksServer({
+      profilesByToken: {
+        "tok-sim2-1": { sub: "sub-owner", email: "owner@example.com" },
+      },
+      defaultListId: "list-def",
+      lists: [{
+        id: "list-def",
+        title: "My Tasks",
+        updated: "2026-12-01T00:00:00.000Z",
+        etag: "\"l-def\"",
+        tasks: [
+          {
+            id: "t-open",
+            title: "Old title",
+            status: "needsAction",
+            updated: "2026-12-01T00:00:00.000Z",
+            position: "00000000000000000001",
+            etag: "\"et-open\"",
+          },
+          {
+            id: "t-child",
+            title: "Child task",
+            status: "needsAction",
+            parent: "t-open",
+            updated: "2026-12-01T00:00:00.000Z",
+            position: "00000000000000000002",
+            etag: "\"et-child\"",
+          },
+          {
+            id: "t-done",
+            title: "Done task",
+            status: "completed",
+            completed: "2026-12-01T00:00:00.000Z",
+            updated: "2026-12-01T00:00:00.000Z",
+            position: "00000000000000000003",
+            etag: "\"et-done\"",
+          },
+        ],
+      }],
+    });
+
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-sim2")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-owner" };
+    await hooks.tasksStartSession("tasks-sim2", "tasks-sim2-1", props, "q-sim2");
+    await using session = await hooks.openTasksAccountSession("tasks-sim2", "tasks-sim2-1", props, "q-sim2") as GoogleTasksSession & Disposable;
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+
+    // 1. Non-membership title edit must NOT trigger extra tasks.get rereads on default listTasks();
+    //    fresh provider rows also win over cached rereads both (a) when an external Google Tasks
+    //    reopen + retitle lands while our reopen is still pending, and (b) when pending edits settle.
+    await using openTask = await defList.getTask("t-open") as GoogleTask & Disposable;
+    await using doneTask = await defList.getTask("t-done") as GoogleTask & Disposable;
+    await openTask.update({ title: "New title" });
+    const taskGetsBeforeTitleList = server.requests.filter(
+      r => r.method === "GET" && r.path.includes("/tasks/t-"),
+    ).length;
+    {
+      await using titleOnlyCursor = await defList.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+      const titleRows = await drainCursor(titleOnlyCursor);
+      expect(titleRows.find(t => t.id === "t-open")?.title).toBe("New title");
+    }
+    // Zero per-task GET rereads for a title-only edit on default open-task listing.
+    expect(
+      server.requests.filter(r => r.method === "GET" && r.path.includes("/tasks/t-")),
+    ).toHaveLength(taskGetsBeforeTitleList);
+
+    await doneTask.reopen();
+    await using cursorWhilePending = await defList.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+    await using cursorAfterSettle = await defList.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+    // External reopen + retitle in Google Tasks while doneTask.reopen() is STILL pending:
+    const liveDone = server.getLists()[0]!.tasks.find(t => t.id === "t-done")!;
+    liveDone.status = "needsAction";
+    delete liveDone.completed;
+    liveDone.title = "Retitled in Google Tasks";
+    const rowsPending = await drainCursor(cursorWhilePending);
+    expect(rowsPending.filter(t => t.id === "t-done")).toHaveLength(1);
+    expect(rowsPending.find(t => t.id === "t-done")?.title).toBe("Retitled in Google Tasks");
+    expect(rowsPending.find(t => t.id === "t-open")?.title).toBe("New title");
+    // Settled update + reopen BEFORE first cursorAfterSettle.next():
+    const { submissions: subs1 } = await hooks.readQueue("q-sim2");
+    await hooks.tasksApplyAction("tasks-sim2", "tasks-sim2-1", props, subs1[0]!.actionId);
+    await hooks.tasksApplyAction("tasks-sim2", "tasks-sim2-1", props, subs1[1]!.actionId);
+    const rowsSettled = await drainCursor(cursorAfterSettle);
+    expect(rowsSettled.find(t => t.id === "t-open")?.title).toBe("New title");
+    expect(rowsSettled.filter(t => t.id === "t-done")).toHaveLength(1);
+    expect(rowsSettled.find(t => t.id === "t-done")?.title).toBe("Retitled in Google Tasks");
+    expect(rowsSettled.find(t => t.id === "t-done")?.status).toBe("needsAction");
+    // 2. Pending in-list move() appears in listTasks({ updatedMin }) when cutoff > provider updated.
+    await using childTask = await defList.getTask("t-child") as GoogleTask & Disposable;
+    await childTask.move({ parentId: null });
+    const cutoff = new Date("2026-12-02T00:00:00.000Z");
+    {
+      await using updatedCursor = await defList.listTasks({ updatedMin: cutoff }) as Cursor<GoogleTaskInfo> & Disposable;
+      const updatedRows = await drainCursor(updatedCursor);
+      expect(updatedRows.some(t => t.id === "t-child")).toBe(true);
+    }
+    const { submissions: subs2 } = await hooks.readQueue("q-sim2");
+    await hooks.tasksRejectAction("tasks-sim2", "tasks-sim2-1", props, subs2[2]!.actionId);
+
+    // 3. complete() -> clearCompleted() refuses out-of-order approval of clearCompleted first,
+    //    then succeeds when approved in order.
+    await openTask.complete();
+    await defList.clearCompleted();
+    // Creating a subtask under a task simulated as hidden by pending clearCompleted rejects before staging.
+    await expect(Promise.resolve(
+      openTask.createSubtask({ title: "Should reject simulated hidden parent" }),
+    )).rejects.toThrow(/hidden/);
+    const { submissions: subs3 } = await hooks.readQueue("q-sim2");
+    const completeId = subs3[3]!.actionId;
+    const clearId = subs3[4]!.actionId;
+    await expect(Promise.resolve(
+      hooks.tasksApplyAction("tasks-sim2", "tasks-sim2-1", props, clearId),
+    )).rejects.toThrow(/earlier queued/);
+    await hooks.tasksApplyAction("tasks-sim2", "tasks-sim2-1", props, completeId);
+    await hooks.tasksApplyAction("tasks-sim2", "tasks-sim2-1", props, clearId);
+    expect(server.getLists()[0]!.tasks.find(t => t.id === "t-open")?.hidden).toBe(true);
+    // Creating a subtask under a live hidden task also rejects before staging.
+    await expect(Promise.resolve(
+      openTask.createSubtask({ title: "Should reject live hidden parent" }),
+    )).rejects.toThrow(/hidden/);
+
+    // 4. Provisional list resolves while getMetadata() is paused in authorizeRead -> returns live list, not "deleted".
+    await using pendingList = await session.createList("Race List") as GoogleTaskList & Disposable;
+    const { submissions: subs4 } = await hooks.readQueue("q-sim2");
+    const createListId = subs4[5]!.actionId;
+    await hooks.pauseObservation("q-sim2", "Read Google task list metadata");
+    const metaPromise = Promise.resolve(pendingList.getMetadata());
+    await hooks.waitForPausedObservation("q-sim2");
+    await hooks.tasksApplyAction("tasks-sim2", "tasks-sim2-1", props, createListId);
+    await hooks.releasePausedObservation("q-sim2");
+    const liveMeta = await metaPromise;
+    expect(liveMeta.title).toBe("Race List");
+    expect(liveMeta.id).not.toMatch(/^pending:/);
+  });
+
+  it("refreshes on observer userinfo 401, rejects Docs notes and assigned nesting before staging, and aligns clearCompleted with updatedMin", async () => {
+    const ownerId = await seedAccount("owner-r2", "tok-r2-valid");
+    const staleObserverId = await seedAccount("observer-r2-stale", "tok-r2-stale");
+    createFakeTasksServer({
+      profilesByToken: {
+        "tok-r2-valid": { sub: "sub-owner", email: "owner@example.com" },
+        "tok-r2-refreshed": { sub: "sub-owner", email: "owner@example.com" },
+        "tok-owner-refreshed": { sub: "sub-owner", email: "owner@example.com" },
+      },
+      refreshedTokenByRefreshToken: {
+        "refresh-observer-r2-stale": "tok-r2-refreshed",
+        "refresh-owner-r2": "tok-owner-refreshed",
+      },
+      failPatchUnauthorizedForToken: "tok-r2-valid",
+      failTokenRefreshRemaining: { "refresh-owner-r2": 1 },
+      defaultListId: "list-def",
+      lists: [
+        {
+          id: "list-def",
+          title: "My Tasks",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-def\"",
+          tasks: [
+            {
+              id: "t-open-old",
+              title: "Old open task",
+              status: "needsAction",
+              updated: "2026-12-01T00:00:00.000Z",
+              position: "00000000000000000001",
+              etag: "\"et-open\"",
+            },
+            {
+              id: "t-done-old",
+              title: "Old completed task",
+              status: "completed",
+              completed: "2026-12-01T00:00:00.000Z",
+              updated: "2026-12-01T00:00:00.000Z",
+              position: "00000000000000000002",
+              etag: "\"et-done\"",
+            },
+            {
+              id: "t-docs",
+              title: "Docs task",
+              status: "needsAction",
+              updated: "2026-12-01T00:00:00.000Z",
+              position: "00000000000000000003",
+              etag: "\"et-docs\"",
+              assignmentInfo: {
+                surfaceType: "DOCUMENT",
+                linkToTask: "https://docs.google.com/document/d/doc1/edit",
+                driveResourceInfo: { driveFileId: "doc1" },
+              },
+            },
+            {
+              id: "t-chat",
+              title: "Chat task",
+              status: "needsAction",
+              updated: "2026-12-01T00:00:00.000Z",
+              position: "00000000000000000004",
+              etag: "\"et-chat\"",
+              assignmentInfo: {
+                surfaceType: "SPACE",
+                linkToTask: "https://chat.google.com/room/AAAA/1",
+                spaceInfo: { space: "spaces/AAAA" },
+              },
+            },
+          ],
+        },
+        {
+          id: "list-work",
+          title: "Work",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-work\"",
+          tasks: [
+            {
+              id: "t-work",
+              title: "Work parent",
+              status: "needsAction",
+              updated: "2026-12-01T00:00:00.000Z",
+              position: "00000000000000000001",
+              etag: "\"et-work\"",
+            },
+          ],
+        },
+      ],
+    });
+
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-r2")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-owner" };
+    await hooks.tasksStartSession("tasks-r2", "tasks-r2-1", props, "q-r2");
+    await using session = await hooks.openTasksAccountSession("tasks-r2", "tasks-r2-1", props, "q-r2") as GoogleTasksSession & Disposable;
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+
+    // 1. Observer with stale access token gets 401 on /oauth2/v3/userinfo, refreshes, and succeeds.
+    expect(
+      await hooks.tasksVerifyObserverAccess(
+        "tasks-r2", "tasks-r2-1", props,
+        [{ id: "obs-stale", userObjectId: staleObserverId }],
+        ["tasks/user/sub-owner"],
+      ),
+    ).toEqual({ allowedObserverIds: ["obs-stale"] });
+
+    // 2. Docs-assigned task rejects non-empty notes before staging; Chat-assigned task allows notes (manual).
+    await using docsTask = await defList.getTask("t-docs") as GoogleTask & Disposable;
+    await using chatTask = await defList.getTask("t-chat") as GoogleTask & Disposable;
+    await expect(Promise.resolve(docsTask.update({ notes: "Not supported on Docs" }))).rejects.toThrow(/Google Docs/);
+    expect((await hooks.readQueue("q-r2")).submissions).toHaveLength(0);
+    await chatTask.update({ notes: "Supported on Chat" });
+    const { submissions: afterChatNotes } = await hooks.readQueue("q-r2");
+    expect(afterChatNotes).toHaveLength(1);
+    expect(afterChatNotes[0]!.description.autoApprovable).toBe(false);
+    expect(afterChatNotes[0]!.description.description).toMatch(/Google Docs or Google Chat Spaces/);
+    expect(afterChatNotes[0]!.description.description).not.toMatch(/spaces\/AAAA|doc1/);
+
+    // 3. Assigned tasks cannot be nested under a parent, personal tasks cannot be moved under
+    //    an assigned task, themselves, or after themselves/hidden siblings.
+    await using openTask = await defList.getTask("t-open-old") as GoogleTask & Disposable;
+    await expect(Promise.resolve(docsTask.move({ parentId: "t-open-old" }))).rejects.toThrow(/parent/);
+    await expect(Promise.resolve(openTask.move({ parentId: "t-docs" }))).rejects.toThrow(/assigned/);
+    await expect(Promise.resolve(openTask.move({ parentId: "t-open-old" }))).rejects.toThrow(/itself/);
+    await expect(Promise.resolve(openTask.move({ afterTaskId: "t-open-old" }))).rejects.toThrow(/itself/);
+    await expect(Promise.resolve(
+      session.moveTask("list-def", "t-docs", "list-work", { parentId: "t-work" }),
+    )).rejects.toThrow(/parent/);
+    expect((await hooks.readQueue("q-r2")).submissions).toHaveLength(1);
+    await docsTask.move({ afterTaskId: null });
+    expect((await hooks.readQueue("q-r2")).submissions).toHaveLength(2);
+
+    // 4. Pending clearCompleted() keeps listTasks({ includeCompleted: true, updatedMin }) consistent
+    //    with getMetadata() even when the fake provider strictly honors `updatedMin`, and rejects
+    //    move({ afterTaskId }) targeting a simulated hidden sibling before staging.
+    await defList.clearCompleted();
+    await expect(Promise.resolve(openTask.move({ afterTaskId: "t-done-old" }))).rejects.toThrow(/hidden/);
+    const cutoff = new Date("2026-12-02T00:00:00.000Z");
+    await using doneTask = await defList.getTask("t-done-old") as GoogleTask & Disposable;
+    const doneMeta = await doneTask.getMetadata();
+    expect(doneMeta.hidden).toBe(true);
+    expect(doneMeta.updated.getTime()).toBeGreaterThanOrEqual(cutoff.getTime());
+    await using updatedCursor = await defList.listTasks({
+      includeCompleted: true,
+      updatedMin: cutoff,
+    }) as Cursor<GoogleTaskInfo> & Disposable;
+    const updatedRows = await drainCursor(updatedCursor);
+    expect(updatedRows.map(t => t.id)).toContain("t-done-old");
+    expect(updatedRows.map(t => t.id)).not.toContain("t-open-old");
+    // 4b. Queuing a cross-list move of A into list-work then moving B into list-work after A
+    //     succeeds even before A's move is approved, because validation follows pending cross-list moves.
+    await session.moveTask("list-def", "t-open-old", "list-work");
+    await session.moveTask("list-def", "t-docs", "list-work", { afterTaskId: "t-open-old" });
+    // t-docs is now queued to leave list-def, so its list-def handle refuses further edits.
+    await expect(Promise.resolve(docsTask.move({ afterTaskId: "t-open-old" }))).rejects.toThrow(/queued to move/);
+
+    // 5. A 401 on PATCH followed by a transient token-refresh error restores the pending claim
+    //    (retryable, NOT ActionOutcomeUnknownError) so retrying applyAction succeeds once refresh
+    //    recovers; then retrying an already-applied action succeeds even after disconnecting.
+    const { submissions: subsBeforeApply } = await hooks.readQueue("q-r2");
+    const chatNotesActionId = subsBeforeApply[0]!.actionId;
+    const refreshErr = await Promise.resolve(
+      hooks.tasksApplyAction("tasks-r2", "tasks-r2-1", props, chatNotesActionId),
+    ).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+    expect(refreshErr).toMatch(/Failed to refresh Google access token \(temporarily_unavailable\)/);
+    expect(refreshErr).not.toMatch(/uncertain outcome|SECRET_OAUTH_BODY_TEXT/);
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-r2", "tasks-r2-1", props, chatNotesActionId)),
+    ).resolves.toBeUndefined();
+    await runInDurableObject(
+      testEnv.UserAccount.get(testEnv.UserAccount.idFromString(ownerId)),
+      async (_inst, state) => {
+        state.storage.kv.delete("refreshToken");
+        state.storage.kv.delete("accessToken");
+        state.storage.kv.put("grantedResources", []);
+      },
+    );
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-r2", "tasks-r2-1", props, chatNotesActionId)),
+    ).resolves.toBeUndefined();
+  });
+
+  it("blocks parent delete before child rescue even after an intermediate reparent move is rejected", async () => {
+    const ownerId = await seedAccount("owner-cascade", "tok-cascade");
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-cascade": { sub: "sub-cascade", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      lists: [
+        {
+          id: "list-def",
+          title: "My Tasks",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-def\"",
+          tasks: [
+            { id: "t-p", title: "Parent P", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
+            { id: "t-q", title: "Parent Q", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-q\"" },
+            { id: "t-c", title: "Child C", status: "needsAction", parent: "t-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
+            { id: "t-u", title: "Unrelated U", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000003", etag: "\"e-u\"" },
+          ],
+        },
+      ],
+    });
+
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-cascade")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-cascade" };
+    await hooks.tasksStartSession("tasks-cascade", "tasks-cascade-1", props, "q-cascade");
+    await using session = await hooks.openTasksAccountSession("tasks-cascade", "tasks-cascade-1", props, "q-cascade") as GoogleTasksSession & Disposable;
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using childTask = await defList.getTask("t-c") as GoogleTask & Disposable;
+    await using parentP = await defList.getTask("t-p") as GoogleTask & Disposable;
+    await using unrelatedU = await defList.getTask("t-u") as GoogleTask & Disposable;
+
+    // Stage C -> Q, then C -> top, then delete P, then delete unrelated U.
+    await childTask.move({ parentId: "t-q" });
+    await childTask.move({ parentId: null });
+    await parentP.delete();
+    await unrelatedU.delete();
+
+    const { submissions } = await hooks.readQueue("q-cascade");
+    expect(submissions).toHaveLength(4);
+    const [moveToQId, moveToTopId, deletePId, deleteUId] = submissions.map(s => s.actionId);
+
+    // Reject intermediate C -> Q so C is still under P on Google.
+    await hooks.tasksRejectAction("tasks-cascade", "tasks-cascade-1", props, moveToQId!);
+
+    // Approving delete P before C -> top MUST be blocked so Google cannot cascade-delete C.
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-cascade", "tasks-cascade-1", props, deletePId!)),
+    ).rejects.toThrow(/Approve or reject the earlier queued Google Tasks change/);
+
+    // Deleting unrelated U is not blocked by C's rescue move.
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-cascade", "tasks-cascade-1", props, deleteUId!)),
+    ).resolves.toBeUndefined();
+
+    // Approving C -> top first rescues C, and then delete P succeeds without deleting C.
+    await hooks.tasksApplyAction("tasks-cascade", "tasks-cascade-1", props, moveToTopId!);
+    await hooks.tasksApplyAction("tasks-cascade", "tasks-cascade-1", props, deletePId!);
+
+    const remainingIds = server.getLists()[0]!.tasks.map(t => t.id);
+    expect(remainingIds).toContain("t-c");
+    expect(remainingIds).not.toContain("t-p");
+    expect(remainingIds).not.toContain("t-u");
+  });
+
+  it("rejects nesting/afterTaskId on hidden moved tasks and respects destination clearCompleted after cross-list moves", async () => {
+    const ownerId = await seedAccount("owner-hidden-mv", "tok-hidden-mv");
+    createFakeTasksServer({
+      profilesByToken: { "tok-hidden-mv": { sub: "sub-hidden-mv", email: "owner@example.com" } },
+      defaultListId: "list-a",
+      lists: [
+        {
+          id: "list-a",
+          title: "List A",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-a\"",
+          tasks: [
+            { id: "t-done-vis", title: "Done Visible", status: "completed", completed: "2026-12-01T00:00:00.000Z", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-1\"" },
+            { id: "t-done-hid", title: "Done Hidden", status: "completed", hidden: true, completed: "2026-12-01T00:00:00.000Z", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-2\"" },
+            { id: "t-open", title: "Open Task", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000003", etag: "\"e-3\"" },
+          ],
+        },
+        {
+          id: "list-b",
+          title: "List B",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-b\"",
+          tasks: [
+            { id: "t-b-open", title: "B Open", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-b1\"" },
+          ],
+        },
+      ],
+    });
+
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-hidden-mv")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-hidden-mv" };
+    await hooks.tasksStartSession("tasks-hidden-mv", "tasks-hidden-mv-1", props, "q-hidden-mv");
+    await using session = await hooks.openTasksAccountSession("tasks-hidden-mv", "tasks-hidden-mv-1", props, "q-hidden-mv") as GoogleTasksSession & Disposable;
+    await using listA = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using listB = await session.getList("list-b") as GoogleTaskList & Disposable;
+    await using hiddenTask = await listA.getTask("t-done-hid") as GoogleTask & Disposable;
+
+    // 1. A hidden (cleared) task cannot be nested under a parent or placed after a sibling in
+    //    either move() or moveTask(), but moving it to top-level position 0 is allowed.
+    await expect(Promise.resolve(hiddenTask.move({ parentId: "t-open" }))).rejects.toThrow(/Hidden \(cleared\)/);
+    await expect(Promise.resolve(hiddenTask.move({ afterTaskId: "t-open" }))).rejects.toThrow(/Hidden \(cleared\)/);
+    await expect(Promise.resolve(session.moveTask("list-a", "t-done-hid", "list-b", { parentId: "t-b-open" }))).rejects.toThrow(/Hidden \(cleared\)/);
+    await expect(Promise.resolve(session.moveTask("list-a", "t-done-hid", "list-b", { afterTaskId: "t-b-open" }))).rejects.toThrow(/Hidden \(cleared\)/);
+    await expect(Promise.resolve(hiddenTask.move({ parentId: null, afterTaskId: null }))).resolves.toBeUndefined();
+
+    // 2. Moving a visible completed task A -> B and then calling B.clearCompleted() makes that
+    //    task hidden in B, so placing another task after (or under) it in B is rejected.
+    await session.moveTask("list-a", "t-done-vis", "list-b");
+    await listB.clearCompleted();
+    await expect(
+      Promise.resolve(session.moveTask("list-a", "t-open", "list-b", { afterTaskId: "t-done-vis" })),
+    ).rejects.toThrow(/hidden/);
+    await expect(
+      Promise.resolve(session.moveTask("list-a", "t-open", "list-b", { parentId: "t-done-vis" })),
+    ).rejects.toThrow(/hidden/);
+
+    // 3. Once t-open is queued to move A -> B, its old list-a handle refuses to complete it, so
+    //    list-b clearing completed tasks leaves it open there.
+    await using openTaskA = await listA.getTask("t-open") as GoogleTask & Disposable;
+    await session.moveTask("list-a", "t-open", "list-b");
+    await expect(Promise.resolve(openTaskA.complete())).rejects.toThrow(/queued to move/);
+    await listB.clearCompleted();
+    await expect(
+      Promise.resolve(session.moveTask("list-a", "t-done-hid", "list-b")),
+    ).resolves.toBeUndefined();
+    // t-open is still open in list-b, so moving a visible list-b task after t-open succeeds.
+    await using openTaskB = await listB.getTask("t-b-open") as GoogleTask & Disposable;
+    await expect(
+      Promise.resolve(openTaskB.move({ afterTaskId: "t-open" })),
+    ).resolves.toBeUndefined();
+
+    // 4. createTask() and createSubtask() reject cross-list, hidden, and wrong-parent afterTaskId.
+    await expect(
+      Promise.resolve(listA.createTask({ title: "Wrong list", afterTaskId: "t-b-open" })),
+    ).rejects.toThrow(/does not exist in this list/);
+    await expect(
+      Promise.resolve(listB.createTask({ title: "Hidden sib", afterTaskId: "t-done-vis" })),
+    ).rejects.toThrow(/hidden/);
+    await expect(
+      Promise.resolve(openTaskB.createSubtask({ title: "Wrong parent sib", afterTaskId: "t-b-open" })),
+    ).rejects.toThrow(/same parent/);
+  });
+
+  it("preserves intermediate source parents when C->Q approves and C->R rejects during move destination validation", async () => {
+    const ownerId = await seedAccount("owner-midval", "tok-midval");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-midval")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-midval" };
+
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-midval": { sub: "sub-midval", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      lists: [
+        {
+          id: "list-def",
+          title: "My Tasks",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-def\"",
+          tasks: [
+            { id: "t-p", title: "Parent P", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
+            { id: "t-q", title: "Parent Q", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-q\"" },
+            { id: "t-r", title: "Parent R", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000003", etag: "\"e-r\"" },
+            { id: "t-u", title: "Top Sibling U", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000004", etag: "\"e-u\"" },
+            { id: "t-c", title: "Child C", status: "needsAction", parent: "t-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
+          ],
+        },
+      ],
+    });
+
+    await hooks.tasksStartSession("tasks-midval", "tasks-midval-1", props, "q-midval");
+    await using session = await hooks.openTasksAccountSession("tasks-midval", "tasks-midval-1", props, "q-midval") as GoogleTasksSession & Disposable;
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using childTask = await defList.getTask("t-c") as GoogleTask & Disposable;
+    await using parentQ = await defList.getTask("t-q") as GoogleTask & Disposable;
+
+    // Queue C -> Q and C -> R while C is still under P on Google.
+    await childTask.move({ parentId: "t-q" });
+    await childTask.move({ parentId: "t-r" });
+    const { submissions: initialSubs } = await hooks.readQueue("q-midval");
+    const moveToQId = initialSubs[0]!.actionId;
+    const moveToRId = initialSubs[1]!.actionId;
+
+    // Start C -> top after t-u. Skip observation #1 (t-c's pre-validation read, which sees
+    // liveParentId = "t-p" and pending [C->Q, C->R]) and pause on observation #2 (t-u's
+    // destination validation read). While paused mid-validation, approve C -> Q (moving C under Q
+    // on Google) and reject C -> R, then resume validation so C -> top stages with empty pending.
+    await hooks.pauseObservation("q-midval", "Inspect Google task before editing", 1);
+    const moveToTopPromise = childTask.move({ parentId: null, afterTaskId: "t-u" });
+    await hooks.waitForPausedObservation("q-midval");
+    await hooks.tasksApplyAction("tasks-midval", "tasks-midval-1", props, moveToQId);
+    await hooks.tasksRejectAction("tasks-midval", "tasks-midval-1", props, moveToRId);
+    expect(server.getLists()[0]!.tasks.find(t => t.id === "t-c")!.parent).toBe("t-q");
+    await hooks.releasePausedObservation("q-midval");
+    await moveToTopPromise;
+
+    await parentQ.delete();
+
+    const { submissions } = await hooks.readQueue("q-midval");
+    const moveToTopId = submissions[2]!.actionId;
+    const deleteQId = submissions[3]!.actionId;
+
+    // Deleting Q before C -> top MUST be blocked so Google cannot cascade-delete C.
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-midval", "tasks-midval-1", props, deleteQId)),
+    ).rejects.toThrow(/Approve or reject the earlier queued Google Tasks change/);
+    await hooks.tasksApplyAction("tasks-midval", "tasks-midval-1", props, moveToTopId);
+    await hooks.tasksApplyAction("tasks-midval", "tasks-midval-1", props, deleteQId);
+    const remainingIds = server.getLists()[0]!.tasks.map(t => t.id);
+    expect(remainingIds).toContain("t-c");
+    expect(remainingIds).not.toContain("t-q");
+  });
+
+  it("preserves source parents when C->Q approves during the initial task GET of C->top", async () => {
+    const ownerId = await seedAccount("owner-initget", "tok-initget");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-initget")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-initget" };
+    let armed = false;
+    let moveToQId = -1;
+    let raceSettled = false;
+
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-initget": { sub: "sub-initget", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      lists: [
+        {
+          id: "list-def",
+          title: "My Tasks",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-def\"",
+          tasks: [
+            { id: "t-p", title: "Parent P", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
+            { id: "t-q", title: "Parent Q", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-q\"" },
+            { id: "t-c", title: "Child C", status: "needsAction", parent: "t-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
+          ],
+        },
+      ],
+      onTaskGet: async taskId => {
+        if (armed && taskId === "t-c") {
+          armed = false;
+          // Obtain a fresh DO stub inside the active fetch I/O context so C -> Q applies while
+          // GET t-c holds the pre-move snapshot ({ parent: "t-p" }) and leaves the journal before
+          // the GET returns.
+          const inCtxHooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-initget")) as unknown as TestHooks;
+          await inCtxHooks.tasksApplyAction("tasks-initget", "tasks-initget-1", props, moveToQId);
+          raceSettled = true;
+        }
+      },
+    });
+
+    await hooks.tasksStartSession("tasks-initget", "tasks-initget-1", props, "q-initget");
+    await using session = await hooks.openTasksAccountSession("tasks-initget", "tasks-initget-1", props, "q-initget") as GoogleTasksSession & Disposable;
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using childTask = await defList.getTask("t-c") as GoogleTask & Disposable;
+    await using parentQ = await defList.getTask("t-q") as GoogleTask & Disposable;
+
+    // Queue C -> Q while C is still under P on Google.
+    await childTask.move({ parentId: "t-q" });
+    const { submissions: initialSubs } = await hooks.readQueue("q-initget");
+    moveToQId = initialSubs[0]!.actionId;
+
+    // Queue C -> top; while its initial GET t-c is in flight (holding stale parent "t-p"),
+    // C -> Q applies on Google (moving C under Q) and leaves the pending journal.
+    armed = true;
+    await childTask.move({ parentId: null });
+    expect(raceSettled).toBe(true);
+    expect(server.getLists()[0]!.tasks.find(t => t.id === "t-c")!.parent).toBe("t-q");
+
+    await parentQ.delete();
+
+    const { submissions } = await hooks.readQueue("q-initget");
+    const moveToTopId = submissions[1]!.actionId;
+    const deleteQId = submissions[2]!.actionId;
+
+    // Deleting Q before C -> top MUST be blocked so Google cannot cascade-delete C.
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-initget", "tasks-initget-1", props, deleteQId)),
+    ).rejects.toThrow(/Approve or reject the earlier queued Google Tasks change/);
+    await hooks.tasksApplyAction("tasks-initget", "tasks-initget-1", props, moveToTopId);
+    await hooks.tasksApplyAction("tasks-initget", "tasks-initget-1", props, deleteQId);
+    const remainingIds = server.getLists()[0]!.tasks.map(t => t.id);
+    expect(remainingIds).toContain("t-c");
+    expect(remainingIds).not.toContain("t-q");
+  });
+
+  it("marks lost DELETE responses as uncertain outcome instead of retrying into a false 404 failure", async () => {
+    const ownerId = await seedAccount("owner-deldrop", "tok-deldrop");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-deldrop")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-deldrop" };
+
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-deldrop": { sub: "sub-deldrop", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      dropResponseAfterDelete: true,
+      lists: [
+        {
+          id: "list-def",
+          title: "My Tasks",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-def\"",
+          tasks: [
+            { id: "t-del", title: "Delete Me", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-del\"" },
+          ],
+        },
+        {
+          id: "list-extra",
+          title: "Extra List",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-extra\"",
+          tasks: [],
+        },
+      ],
+    });
+
+    await hooks.tasksStartSession("tasks-deldrop", "tasks-deldrop-1", props, "q-deldrop");
+    await using session = await hooks.openTasksAccountSession("tasks-deldrop", "tasks-deldrop-1", props, "q-deldrop") as GoogleTasksSession & Disposable;
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using targetTask = await defList.getTask("t-del") as GoogleTask & Disposable;
+
+    await targetTask.delete();
+    await session.deleteList("list-extra");
+    const { submissions } = await hooks.readQueue("q-deldrop");
+    const deleteTaskId = submissions[0]!.actionId;
+    const deleteListId = submissions[1]!.actionId;
+
+    // First apply executes DELETE on Google and drops the response -> ActionOutcomeUnknownError.
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-deldrop", "tasks-deldrop-1", props, deleteTaskId)),
+    ).rejects.toThrow(/uncertain outcome/);
+    // Retrying does NOT replay DELETE into a false 404 failure; it keeps reporting uncertain outcome.
+    const taskDeletesBeforeRetry = server.requests.filter(r => r.method === "DELETE" && r.path.includes("t-del")).length;
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-deldrop", "tasks-deldrop-1", props, deleteTaskId)),
+    ).rejects.toThrow(/uncertain outcome/);
+    expect(server.requests.filter(r => r.method === "DELETE" && r.path.includes("t-del")).length).toBe(taskDeletesBeforeRetry);
+
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-deldrop", "tasks-deldrop-1", props, deleteListId)),
+    ).rejects.toThrow(/uncertain outcome/);
+    const listDeletesBeforeRetry = server.requests.filter(r => r.method === "DELETE" && r.path.includes("list-extra")).length;
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-deldrop", "tasks-deldrop-1", props, deleteListId)),
+    ).rejects.toThrow(/uncertain outcome/);
+    expect(server.requests.filter(r => r.method === "DELETE" && r.path.includes("list-extra")).length).toBe(listDeletesBeforeRetry);
+  });
+
+  it("keeps filter reread candidates until served and validates preserved parent on subtask reorder", async () => {
+    const ownerId = await seedAccount("owner-reread-parent", "tok-reread-parent");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-reread-parent")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-reread-parent" };
+
+    createFakeTasksServer({
+      profilesByToken: { "tok-reread-parent": { sub: "sub-reread-parent", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      lists: [
+        {
+          id: "list-def",
+          title: "My Tasks",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-def\"",
+          tasks: [
+            { id: "t-done", title: "Completed Task", status: "completed", completed: "2026-12-01T00:00:00.000Z", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-done\"" },
+            { id: "t-due-clear", title: "Completed With Due", status: "completed", due: "2026-12-10T00:00:00.000Z", completed: "2026-12-01T00:00:00.000Z", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-dc\"" },
+            { id: "t-hidden-parent", title: "Cleared Parent", status: "completed", hidden: true, completed: "2026-12-01T00:00:00.000Z", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000003", etag: "\"e-hp\"" },
+            { id: "t-child", title: "Child Under Cleared Parent", status: "needsAction", parent: "t-hidden-parent", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-ch\"" },
+          ],
+        },
+      ],
+    });
+
+    await hooks.tasksStartSession("tasks-rp", "tasks-rp-1", props, "q-rp");
+    await using session = await hooks.openTasksAccountSession("tasks-rp", "tasks-rp-1", props, "q-rp") as GoogleTasksSession & Disposable;
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using doneTask = await defList.getTask("t-done") as GoogleTask & Disposable;
+    await using dueClearTask = await defList.getTask("t-due-clear") as GoogleTask & Disposable;
+    await using childTask = await defList.getTask("t-child") as GoogleTask & Disposable;
+
+    // 1. Queue reopen() followed by complete() on a completed task, open an open-only cursor,
+    //    then reject complete() before calling next(): the cursor must still yield t-done.
+    await doneTask.reopen();
+    await doneTask.complete();
+    await using openCursor = await defList.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+    const { submissions: subs1 } = await hooks.readQueue("q-rp");
+    const completeActionId = subs1[1]!.actionId;
+    await hooks.tasksRejectAction("tasks-rp", "tasks-rp-1", props, completeActionId);
+    const openTasks = await drainCursor(openCursor);
+    expect(openTasks.map(t => t.id)).toContain("t-done");
+
+    // 2. Completed task with due matching dueMax: queue update({ due: null }) + reopen(), open
+    //    dueMax cursor, approve due: null before next() -> refresh() reloads the live due-less row
+    //    so t-due-clear is NOT falsely returned.
+    await dueClearTask.update({ due: null });
+    await dueClearTask.reopen();
+    await using dueCursor = await defList.listTasks({ dueMax: "2026-12-15" }) as Cursor<GoogleTaskInfo> & Disposable;
+    const { submissions: subs2 } = await hooks.readQueue("q-rp");
+    const clearDueActionId = subs2[2]!.actionId;
+    await hooks.tasksApplyAction("tasks-rp", "tasks-rp-1", props, clearDueActionId);
+    const dueTasks = await drainCursor(dueCursor);
+    expect(dueTasks.map(t => t.id)).not.toContain("t-due-clear");
+
+    // 3. Reordering a subtask while preserving a hidden (cleared) parent must reject before staging,
+    //    while promoting it to top-level (`parentId: null`) succeeds.
+    await expect(
+      Promise.resolve(childTask.move({ afterTaskId: null })),
+    ).rejects.toThrow(/hidden/);
+    await expect(
+      Promise.resolve(childTask.move({ parentId: null })),
+    ).resolves.toBeUndefined();
+  });
+
+  it("blocks cross-list parent transfers behind saved-child delete and note-clear without extra staging GETs", async () => {
+    const ownerId = await seedAccount("owner-ua", "tok-ua");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-ua")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-ua" };
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-ua": { sub: "sub-ua", email: "ua@example.com" } },
+      defaultListId: "list-a",
+      lists: [
+        {
+          id: "list-a",
+          title: "List A",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-a\"",
+          tasks: [
+            { id: "t-parent", title: "Parent", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-p\"" },
+            { id: "t-child", title: "Saved Child", notes: "Keep me", status: "needsAction", parent: "t-parent", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-c\"" },
+            { id: "t-root", title: "Unrelated Root", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000002", etag: "\"e-r\"" },
+          ],
+        },
+        {
+          id: "list-b",
+          title: "List B",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-b\"",
+          tasks: [],
+        },
+      ],
+    });
+
+    await hooks.tasksStartSession("tasks-ua", "tasks-ua-1", props, "q-ua");
+    await using session = await hooks.openTasksAccountSession("tasks-ua", "tasks-ua-1", props, "q-ua") as GoogleTasksSession & Disposable;
+    await using listA = await session.getList("list-a") as GoogleTaskList & Disposable;
+    await using childTask = await listA.getTask("t-child") as GoogleTask & Disposable;
+    await using rootTask = await listA.getTask("t-root") as GoogleTask & Disposable;
+
+    // 1. Saved child note-clear and delete perform zero GETs at staging time.
+    const getsBefore = server.requests.filter(r => r.method === "GET").length;
+    await childTask.update({ notes: null });
+    await childTask.delete();
+    expect(server.requests.filter(r => r.method === "GET")).toHaveLength(getsBefore);
+
+    // 2. Unrelated known-root title edit does not block moving t-parent once child actions settle,
+    //    but both saved-child note-clear and delete MUST block moving t-parent out of order.
+    await rootTask.update({ title: "Edited Root" });
+    await session.moveTask("list-a", "t-parent", "list-b");
+    const { submissions } = await hooks.readQueue("q-ua");
+    const clearNotesId = submissions[0]!.actionId;
+    const deleteChildId = submissions[1]!.actionId;
+    const moveParentId = submissions[3]!.actionId;
+
+    // Blocked while clear-notes (and delete) are pending.
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-ua", "tasks-ua-1", props, moveParentId)),
+    ).rejects.toThrow(/earlier queued/);
+    // Reject clear-notes: still blocked by saved-child delete.
+    await hooks.tasksRejectAction("tasks-ua", "tasks-ua-1", props, clearNotesId);
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-ua", "tasks-ua-1", props, moveParentId)),
+    ).rejects.toThrow(/earlier queued/);
+    // Reject saved-child delete: now only the known-root edit remains pending -> transfer succeeds!
+    await hooks.tasksRejectAction("tasks-ua", "tasks-ua-1", props, deleteChildId);
+    await hooks.tasksApplyAction("tasks-ua", "tasks-ua-1", props, moveParentId);
+    expect(server.getLists()[1]!.tasks.map(t => t.id)).toContain("t-parent");
+  });
+
+  it("rejects mutations on pending-deleted lists, keeps initially filtered-out provisional tasks in open cursors, and blocks child reorder until hidden parent reopens", async () => {
+    const ownerId = await seedAccount("owner-r2c2", "tok-r2c2");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-r2c2")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-r2c2" };
+    createFakeTasksServer({
+      profilesByToken: { "tok-r2c2": { sub: "sub-r2c2", email: "r2c2@example.com" } },
+      defaultListId: "list-def",
+      lists: [
+        {
+          id: "list-def",
+          title: "My Tasks",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-def\"",
+          tasks: [
+            { id: "t-hid-p", title: "Hidden Parent", status: "completed", hidden: true, completed: "2026-12-01T00:00:00.000Z", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-hp\"" },
+            { id: "t-vis-c", title: "Visible Child", status: "needsAction", parent: "t-hid-p", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-vc\"" },
+          ],
+        },
+        {
+          id: "list-del",
+          title: "To Delete",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-del\"",
+          tasks: [],
+        },
+      ],
+    });
+
+    await hooks.tasksStartSession("tasks-r2c2", "tasks-r2c2-1", props, "q-r2c2");
+    await using session = await hooks.openTasksAccountSession("tasks-r2c2", "tasks-r2c2-1", props, "q-r2c2") as GoogleTasksSession & Disposable;
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using delList = await session.getList("list-del") as GoogleTaskList & Disposable;
+
+    // 1. After queueing deleteList(list-del), createTask/rename/clearCompleted on that handle reject.
+    await session.deleteList("list-del");
+    await expect(Promise.resolve(delList.createTask({ title: "Follow up" }))).rejects.toThrow(/deleted/);
+    await expect(Promise.resolve(delList.rename("Nope"))).rejects.toThrow(/deleted/);
+    await expect(Promise.resolve(delList.clearCompleted())).rejects.toThrow(/deleted/);
+
+    // 2. Provisional task completed before opening an open-only cursor still appears if complete()
+    //    is rejected before next().
+    await using provTask = await defList.createTask({ title: "Provisional Open" }) as GoogleTask & Disposable;
+    await provTask.complete();
+    await using openCursor = await defList.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+    const { submissions: subs1 } = await hooks.readQueue("q-r2c2");
+    const createProvId = subs1[subs1.length - 2]!.actionId;
+    const completeProvId = subs1[subs1.length - 1]!.actionId;
+    await hooks.tasksRejectAction("tasks-r2c2", "tasks-r2c2-1", props, completeProvId);
+    const openRows = await drainCursor(openCursor);
+    expect(openRows.map(t => t.title)).toContain("Provisional Open");
+    // Settle the pending root create before testing child reorder so position-0 overlap does not mask reopen blocking.
+    await hooks.tasksRejectAction("tasks-r2c2", "tasks-r2c2-1", props, createProvId);
+
+    // 3. Reopening hidden parent then reordering its child (preserving parentId) must block the
+    //    child reorder from applying before the parent reopen.
+    await using hidParent = await defList.getTask("t-hid-p") as GoogleTask & Disposable;
+    await using visChild = await defList.getTask("t-vis-c") as GoogleTask & Disposable;
+    await hidParent.reopen();
+    await visChild.move({ afterTaskId: null });
+    const { submissions: subs2 } = await hooks.readQueue("q-r2c2");
+    const reopenParentId = subs2[subs2.length - 2]!.actionId;
+    const reorderChildId = subs2[subs2.length - 1]!.actionId;
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-r2c2", "tasks-r2c2-1", props, reorderChildId)),
+    ).rejects.toThrow(new RegExp(`#${reopenParentId}`));
+    await hooks.tasksApplyAction("tasks-r2c2", "tasks-r2c2-1", props, reopenParentId);
+    await hooks.tasksApplyAction("tasks-r2c2", "tasks-r2c2-1", props, reorderChildId);
+  });
+
+  it("marks dropped list rename responses unknown, keeps initially matching reread candidates, rejects moveTask into pending-deleted list, and redacts admin_policy_enforced prose", async () => {
+    const ownerId = await seedAccount("owner-r3c2", "tok-r3c2");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-r3c2")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-r3c2" };
+    const serverOpts: Parameters<typeof createFakeTasksServer>[0] = {
+      profilesByToken: { "tok-r3c2": { sub: "sub-r3c2", email: "r3c2@example.com" } },
+      defaultListId: "list-def",
+      dropResponseAfterListPatch: true,
+      lists: [
+        {
+          id: "list-def",
+          title: "My Tasks",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-def\"",
+          tasks: [
+            { id: "t-open", title: "Open Task", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-open\"" },
+          ],
+        },
+        {
+          id: "list-b",
+          title: "List B",
+          updated: "2026-12-01T00:00:00.000Z",
+          etag: "\"l-b\"",
+          tasks: [],
+        },
+      ],
+    };
+    const server = createFakeTasksServer(serverOpts);
+
+    await hooks.tasksStartSession("tasks-r3c2", "tasks-r3c2-1", props, "q-r3c2");
+    await using session = await hooks.openTasksAccountSession("tasks-r3c2", "tasks-r3c2-1", props, "q-r3c2") as GoogleTasksSession & Disposable;
+    await using defList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using listB = await session.getList("list-b") as GoogleTaskList & Disposable;
+    await using openTask = await defList.getTask("t-open") as GoogleTask & Disposable;
+
+    // 1. Dropped PATCH response on renameList marks outcome unknown and refuses replay so a newer
+    //    external rename is not overwritten.
+    await listB.rename("Renamed Once");
+    const { submissions: s1 } = await hooks.readQueue("q-r3c2");
+    const renameId = s1[0]!.actionId;
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-r3c2", "tasks-r3c2-1", props, renameId)),
+    ).rejects.toThrow(/uncertain outcome/);
+    expect(server.getLists()[1]!.title).toBe("Renamed Once");
+    serverOpts.dropResponseAfterListPatch = false;
+    server.getLists()[1]!.title = "Newer External Title";
+    await expect(
+      Promise.resolve(hooks.tasksApplyAction("tasks-r3c2", "tasks-r3c2-1", props, renameId)),
+    ).rejects.toThrow(/uncertain outcome|already/i);
+    expect(server.getLists()[1]!.title).toBe("Newer External Title");
+    await hooks.tasksRejectAction("tasks-r3c2", "tasks-r3c2-1", props, renameId);
+
+    // 2. Open task with complete() then reopen(): open an open-only cursor, approve complete()
+    //    before next() -> cursor still surfaces t-open via refreshed reread candidate.
+    await openTask.complete();
+    await openTask.reopen();
+    await using openCursor = await defList.listTasks() as Cursor<GoogleTaskInfo> & Disposable;
+    const { submissions: s2 } = await hooks.readQueue("q-r3c2");
+    const completeId = s2[1]!.actionId;
+    const reopenId = s2[2]!.actionId;
+    await hooks.tasksApplyAction("tasks-r3c2", "tasks-r3c2-1", props, completeId);
+    const openRows = await drainCursor(openCursor);
+    expect(openRows.map(t => t.id)).toContain("t-open");
+    expect(openRows.find(t => t.id === "t-open")?.status).toBe("needsAction");
+    await hooks.tasksApplyAction("tasks-r3c2", "tasks-r3c2-1", props, reopenId);
+
+    // 2b. External deletion of an initially matching edited task with unchanged pending actions
+    //     must NOT resurrect the deleted task from the reread cache.
+    serverOpts.lists[0]!.tasks.push({
+      id: "t-ext-del",
+      title: "Externally deleted",
+      status: "needsAction",
+      due: "2026-12-10T00:00:00.000Z",
+      updated: "2026-12-09T00:00:00.000Z",
+      position: "00000000000000000001",
+      etag: "\"etag-ext\"",
+    });
+    await using extTask = await defList.getTask("t-ext-del") as GoogleTask & Disposable;
+    await extTask.update({ due: "2026-12-11" });
+    await using dueCursor = await defList.listTasks({ dueMin: "2026-12-09" }) as Cursor<GoogleTaskInfo> & Disposable;
+    serverOpts.lists[0]!.tasks = serverOpts.lists[0]!.tasks.filter(t => t.id !== "t-ext-del");
+    const dueRows = await drainCursor(dueCursor);
+    expect(dueRows.map(t => t.id)).not.toContain("t-ext-del");
+
+    // 3. Cross-list moveTask into a list queued for deletion rejects before staging even with no
+    //    destination parentId/afterTaskId.
+    await session.deleteList("list-b");
+    await expect(
+      Promise.resolve(session.moveTask("list-def", "t-open", "list-b")),
+    ).rejects.toThrow(/deleted/);
+
+    // 4. admin_policy_enforced refresh refusal retains fixed guidance and strips provider prose.
+    const policyOwnerId = await seedAccount("owner-pol", "tok-pol-expired");
+    await runInDurableObject(
+      testEnv.UserAccount.get(testEnv.UserAccount.idFromString(policyOwnerId)),
+      async (_inst, state) => {
+        state.storage.kv.delete("accessToken");
+      },
+    );
+    serverOpts.failTokenRefreshPolicyBlocked = {
+      "refresh-owner-pol": "SECRET_ADMIN_POLICY_PROSE",
+    };
+    const policyProps: GoogleTasksGatekeeperImplProps = { userObjectId: policyOwnerId, accountSubject: "sub-pol" };
+    await hooks.tasksStartSession("tasks-pol", "tasks-pol-1", policyProps, "q-pol");
+    await using policySession = await hooks.openTasksAccountSession("tasks-pol", "tasks-pol-1", policyProps, "q-pol") as GoogleTasksSession & Disposable;
+    const policyErr = await Promise.resolve(policySession.getDefaultList())
+      .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+    expect(policyErr).toMatch(/admin_policy_enforced/);
+    expect(policyErr).toMatch(/Google Workspace admin/);
+    expect(policyErr).not.toMatch(/SECRET_ADMIN_POLICY_PROSE/);
+  });
+
+  it("sanitizes OAuth refresh errors in Tasks observer checks, keeps resolved provisional tasks in filtered cursors, and rejects createSubtask under a parent queued to leave the list", async () => {
+    const ownerId = await seedAccount("owner-c3r1", "tok-c3r1");
+    const observerId = await seedAccount("obs-c3r1", "tok-obs-stale");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-c3r1")) as unknown as TestHooks;
+    const serverOpts: Parameters<typeof createFakeTasksServer>[0] = {
+      profilesByToken: {
+        "tok-c3r1": { sub: "sub-c3r1", email: "c3r1@example.com" },
+      },
+      defaultListId: "list-a",
+      filterDue: true,
+      failTokenRefreshRemaining: { "refresh-obs-c3r1": 1 },
+      lists: [
+        {
+          id: "list-a",
+          title: "List A",
+          updated: "2026-12-09T00:00:00.000Z",
+          etag: "\"etag-a\"",
+          tasks: [
+            {
+              id: "t-parent",
+              title: "Parent in A",
+              status: "needsAction",
+              updated: "2026-12-09T00:00:00.000Z",
+              position: "00000000000000000000",
+              etag: "\"etag-p\"",
+            },
+          ],
+        },
+        {
+          id: "list-b",
+          title: "List B",
+          updated: "2026-12-09T00:00:00.000Z",
+          etag: "\"etag-b\"",
+          tasks: [],
+        },
+      ],
+    };
+    createFakeTasksServer(serverOpts);
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-c3r1" };
+    await hooks.tasksStartSession("tasks-c3r1", "tasks-c3r1-1", props, "q-c3r1");
+    await using session = await hooks.openTasksAccountSession("tasks-c3r1", "tasks-c3r1-1", props, "q-c3r1") as GoogleTasksSession & Disposable;
+    await using listA = await session.getList("list-a") as GoogleTaskList & Disposable;
+    await using listB = await session.getList("list-b") as GoogleTaskList & Disposable;
+
+    // 1. Observer probe 401 -> forced refresh 503 with error_description throws sanitized error.
+    const obsErr = await Promise.resolve(
+      hooks.tasksVerifyObserverAccess(
+        "tasks-c3r1", "tasks-c3r1-1", props,
+        [{ id: "obs-1", userObjectId: observerId }],
+        ["tasks/user/sub-c3r1"],
+      ),
+    ).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+    expect(obsErr).toMatch(/temporarily_unavailable/);
+    expect(obsErr).not.toMatch(/SECRET_OAUTH_BODY_TEXT/);
+
+    // 2. Undated provisional task + queued due date: open dueMin cursor, approve ONLY createTask
+    //    before next() -> cursor still surfaces the task with its resolved concrete ID and due date.
+    await using provTask = await listA.createTask({ title: "Undated then due" }) as GoogleTask & Disposable;
+    await provTask.update({ due: "2026-12-15" });
+    await using dueCursor = await listA.listTasks({ dueMin: "2026-12-15" }) as Cursor<GoogleTaskInfo> & Disposable;
+    const { submissions: subs1 } = await hooks.readQueue("q-c3r1");
+    const createTaskId = subs1[0]!.actionId;
+    const updateDueId = subs1[1]!.actionId;
+    await hooks.tasksApplyAction("tasks-c3r1", "tasks-c3r1-1", props, createTaskId);
+    const rows = await drainCursor(dueCursor);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.title).toBe("Undated then due");
+    expect(rows[0]!.due).toBe("2026-12-15");
+    expect(rows[0]!.id).not.toMatch(/^pending:/);
+    await hooks.tasksApplyAction("tasks-c3r1", "tasks-c3r1-1", props, updateDueId);
+
+    // 3. Reject createSubtask on a parent handle in A once moveTask(A -> B) is queued.
+    await using parentInA = await listA.getTask("t-parent") as GoogleTask & Disposable;
+    await session.moveTask("list-a", "t-parent", "list-b");
+    await expect(
+      Promise.resolve(parentInA.createSubtask({ title: "Orphan child in A" })),
+    ).rejects.toThrow(/does not exist in this list/i);
+    // After the transfer lands, reopening the parent in B allows creating a subtask there.
+    const { submissions: subs2 } = await hooks.readQueue("q-c3r1");
+    const moveParentId = subs2[subs2.length - 1]!.actionId;
+    await hooks.tasksApplyAction("tasks-c3r1", "tasks-c3r1-1", props, moveParentId);
+    await using parentInB = await listB.getTask("t-parent") as GoogleTask & Disposable;
+    await using childInB = await parentInB.createSubtask({ title: "Child in B" }) as GoogleTask & Disposable;
+    const { submissions: subs3 } = await hooks.readQueue("q-c3r1");
+    const createChildId = subs3[subs3.length - 1]!.actionId;
+    await hooks.tasksApplyAction("tasks-c3r1", "tasks-c3r1-1", props, createChildId);
+    const childMeta = await childInB.getMetadata();
+    expect(childMeta.listId).toBe("list-b");
+    expect(childMeta.parentId).toBe("t-parent");
+  });
+
+  it("sanitizes picker refresh errors via getGrantedCredentialSnapshot, captures provisional task seeds before setup rereads, and restores provisional lists when deleteList is rejected before next()", async () => {
+    const ownerId = await seedAccount("owner-c3r2", "tok-c3r2");
+    const pickerOwnerId = await seedAccount("picker-c3r2", "tok-picker-expired");
+    await runInDurableObject(
+      testEnv.UserAccount.get(testEnv.UserAccount.idFromString(pickerOwnerId)),
+      async (_inst, state) => {
+        state.storage.kv.delete("accessToken");
+      },
+    );
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-c3r2")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-c3r2" };
+    let approveDuringReread: (() => Promise<void>) | undefined;
+    const serverOpts: Parameters<typeof createFakeTasksServer>[0] = {
+      profilesByToken: {
+        "tok-c3r2": { sub: "sub-c3r2", email: "c3r2@example.com" },
+      },
+      defaultListId: "list-a",
+      filterDue: true,
+      failTokenRefreshRemaining: { "refresh-picker-c3r2": 1 },
+      onTaskGet: async taskId => {
+        if (taskId === "t-saved" && approveDuringReread) {
+          const fn = approveDuringReread;
+          approveDuringReread = undefined;
+          await fn();
+        }
+      },
+      lists: [
+        {
+          id: "list-a",
+          title: "List A",
+          updated: "2026-12-09T00:00:00.000Z",
+          etag: "\"etag-a\"",
+          tasks: [
+            {
+              id: "t-saved",
+              title: "Saved Undated",
+              status: "needsAction",
+              updated: "2026-12-09T00:00:00.000Z",
+              position: "00000000000000000000",
+              etag: "\"etag-s\"",
+            },
+          ],
+        },
+      ],
+    };
+    createFakeTasksServer(serverOpts);
+
+    // 1. TasksConfiguratorUI hitting UserAccount.getGrantedCredentialSnapshot sanitizes 503 prose.
+    const pickerAccount = testEnv.UserAccount.get(testEnv.UserAccount.idFromString(pickerOwnerId));
+    const ui = new TasksConfiguratorUI(
+      opts => pickerAccount.getGrantedCredentialSnapshot(["https://tasks.google.com/#list/:listId"], opts),
+      () => pickerAccount.getCredentialsId(),
+    );
+    const pickerErr = await Promise.resolve(ui.listTaskLists(""))
+      .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+    expect(pickerErr).toMatch(/temporarily_unavailable/);
+    expect(pickerErr).not.toMatch(/SECRET_OAUTH_BODY_TEXT/);
+
+    // 2. Provisional create approved WHILE listTasks({ dueMin }) is rereading another concrete task
+    //    still surfaces via its captured provisional seed + refresh reread.
+    await hooks.tasksStartSession("tasks-c3r2", "tasks-c3r2-1", props, "q-c3r2");
+    await using session = await hooks.openTasksAccountSession("tasks-c3r2", "tasks-c3r2-1", props, "q-c3r2") as GoogleTasksSession & Disposable;
+    await using listA = await session.getList("list-a") as GoogleTaskList & Disposable;
+    await using savedTask = await listA.getTask("t-saved") as GoogleTask & Disposable;
+    await savedTask.update({ due: "2026-12-20" });
+    await using provTask = await listA.createTask({ title: "Mid-setup resolved" }) as GoogleTask & Disposable;
+    await provTask.update({ due: "2026-12-20" });
+    const { submissions: s1 } = await hooks.readQueue("q-c3r2");
+    const createProvId = s1[1]!.actionId;
+    approveDuringReread = async () => {
+      const inCtxHooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-c3r2")) as unknown as TestHooks;
+      await inCtxHooks.tasksApplyAction("tasks-c3r2", "tasks-c3r2-1", props, createProvId);
+    };
+    await using dueCursor = await listA.listTasks({ dueMin: "2026-12-20" }) as Cursor<GoogleTaskInfo> & Disposable;
+    const dueRows = await drainCursor(dueCursor);
+    expect(dueRows.map(t => t.title)).toContain("Mid-setup resolved");
+    expect(dueRows.find(t => t.title === "Mid-setup resolved")?.id).not.toMatch(/^pending:/);
+
+    // 3. Provisional list with pending deleteList: open listLists(), reject only deleteList before
+    //    next() -> cursor surfaces the restored provisional list.
+    await using provList = await session.createList("Ephemeral List") as GoogleTaskList & Disposable;
+    const provListMeta = await provList.getMetadata();
+    await session.deleteList(provListMeta.id);
+    await using listsCursor = await session.listLists() as Cursor<GoogleTaskListInfo> & Disposable;
+    const { submissions: s2 } = await hooks.readQueue("q-c3r2");
+    const deleteProvListId = s2[s2.length - 1]!.actionId;
+    await hooks.tasksRejectAction("tasks-c3r2", "tasks-c3r2-1", props, deleteProvListId);
+    const listRows = await drainCursor(listsCursor);
+    expect(listRows.map(l => l.title)).toContain("Ephemeral List");
+  });
+
+  it("refuses edits through a handle the task is queued to leave", async () => {
+    const ownerId = await seedAccount("owner-c3r3", "tok-c3r3");
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-c3r3")) as unknown as TestHooks;
+    const props: GoogleTasksGatekeeperImplProps = { userObjectId: ownerId, accountSubject: "sub-c3r3" };
+    createFakeTasksServer({
+      profilesByToken: { "tok-c3r3": { sub: "sub-c3r3", email: "c3r3@example.com" } },
+      defaultListId: "list-a",
+      lists: [
+        {
+          id: "list-a",
+          title: "List A",
+          updated: "2026-12-09T00:00:00.000Z",
+          etag: "\"etag-a\"",
+          tasks: [{
+            id: "t-1",
+            title: "Leaving",
+            status: "needsAction",
+            updated: "2026-12-09T00:00:00.000Z",
+            position: "00000000000000000000",
+            etag: "\"etag-t1\"",
+          }],
+        },
+        { id: "list-b", title: "List B", updated: "2026-12-09T00:00:00.000Z", etag: "\"etag-b\"", tasks: [] },
+      ],
+    });
+    await hooks.tasksStartSession("tasks-c3r3", "tasks-c3r3-1", props, "q-c3r3");
+    await using session = await hooks.openTasksAccountSession("tasks-c3r3", "tasks-c3r3-1", props, "q-c3r3") as GoogleTasksSession & Disposable;
+
+    // A task queued to move A -> B can no longer be edited through an A handle, whether that list
+    // was opened by its concrete ID or as `@default`.
+    await using listA = await session.getList("list-a") as GoogleTaskList & Disposable;
+    await using leaving = await listA.getTask("t-1") as GoogleTask & Disposable;
+    await using defaultList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using viaDefault = await defaultList.getTask("t-1") as GoogleTask & Disposable;
+    await session.moveTask("list-a", "t-1", "list-b");
+    await expect(Promise.resolve(leaving.complete())).rejects.toThrow(/queued to move/);
+    await expect(Promise.resolve(leaving.update({ notes: null }))).rejects.toThrow(/queued to move/);
+    await expect(Promise.resolve(leaving.delete())).rejects.toThrow(/queued to move/);
+    await expect(Promise.resolve(viaDefault.delete())).rejects.toThrow(/queued to move/);
+    await expect(Promise.resolve(viaDefault.update({ notes: null }))).rejects.toThrow(/queued to move/);
   });
 });
 
