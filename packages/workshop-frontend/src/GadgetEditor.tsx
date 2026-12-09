@@ -1142,15 +1142,20 @@ export default function GadgetEditor() {
   // One asking for each stay in a workspace, where a connection's number means one connection.
   const offersPreview = useMemo(
     () => previewOffers(() => authenticatedApi.listGatekeeperVendors()), [authenticatedApi, id])
+  // A connection gone from the workspace takes its preview with it, in the pane or behind the chat.
+  // Read at call time: a deletion started under one preview may finish under another.
+  const closeConnectionPreviewRef = useRef<(gatekeeperId: WorkpieceId) => void>(() => {})
+  closeConnectionPreviewRef.current = (gatekeeperId: WorkpieceId) => {
+    if (connectionPreview?.gatekeeperId !== gatekeeperId) return
+    if (showingActivity) closeWorkspacePane()
+    setConnectionPreview(null)
+  }
+  const closeConnectionPreview = useCallback(
+    (gatekeeperId: WorkpieceId) => closeConnectionPreviewRef.current(gatekeeperId), [])
   const dismissConnectionPreview = useAutoOpenConnectionPreview(overseerStub, id, preview => {
     // With one pane, opening the preview would take the chat away from someone typing in it.
     if (!isSinglePaneLayout()) openConnectionPreview(preview)
-  }, offersPreview, discarded => {
-    // Its connection went with the draft: its preview closes, in the pane or behind the chat.
-    if (connectionPreview?.gatekeeperId !== discarded) return
-    if (showingActivity) closeWorkspacePane()
-    setConnectionPreview(null)
-  }, workingChatId)
+  }, offersPreview, closeConnectionPreview, workingChatId)  // its connection went with the draft
 
   // A preview that is closed while its connection has changes waiting can be opened again.
   const shownPreview = showingActivity && connectionPreview ? previewKey(connectionPreview) : undefined
@@ -2739,6 +2744,7 @@ export default function GadgetEditor() {
                 : { kind: 'workspace' }}
               currentUser={userInfo}
               authenticatedApi={authenticatedApi}
+              onConnectionDeleted={closeConnectionPreview}
             />
           )}
           {selectedGadgetStub && (
