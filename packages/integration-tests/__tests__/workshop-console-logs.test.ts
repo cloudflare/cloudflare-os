@@ -45,6 +45,8 @@ const server = (label: string, level: "log" | "warn") =>
   `import { DurableObject } from "cloudflare:workers";
 export class Gadget extends DurableObject {
   greet(name) { console.${level}("${label}", name); return name; }
+  hang() { return new Promise(() => {}); }
+  fail() { throw new Error("${label} failed"); }
 }
 `;
 const MAINLINE = server("mainline", "log");
@@ -154,5 +156,36 @@ it.concurrent("a use collaborator's console log subscription receives nothing", 
     // Anything already sent to the viewer's connection arrives before this reply.
     await useWs.getMetadata();
     expect(viewerLogs.logs).toEqual([]);
+  });
+});
+
+it.concurrent("a call cut short by a code update is not logged, but the gadget's errors still are",
+    async () => {
+  await withLoggingGadget(async ({ ws, gadget, gadgetId, head }) => {
+    const recorder = new LogRecorder();
+    using recorderStub = stubFor(recorder);
+    using _logs = await ws.subscribeToConsoleLogs(recorderStub);
+    type Methods = { greet(name: string): string; hang(): void; fail(): void };
+    using facet = await gadget.connectToGadget() as RpcStub<Methods>;
+    const hung = facet.hang();
+    // Calls on one stub arrive in order, so hang() is running once this returns.
+    await facet.greet("ready");
+
+    const update = await ws.newChat("Update", null, "auto");
+    await ws.submitCodeChange(update, {
+      generation: 0, revision: 0, clientId: "update", seq: 1, pins: [{ gadgetId, baseCommit: head }],
+      change: diffFiles(files(gadgetId, MAINLINE), files(gadgetId, server("updated", "log"))),
+    });
+    expect(await ws.mergeChanges(update)).toEqual({ outcome: "merged" });
+    await expect(hung).rejects.toThrow("Gadget restarted due to code update.");
+
+    using updated = await gadget.connectToGadget() as RpcStub<Methods>;
+    await expect(updated.fail()).rejects.toThrow("updated failed");
+    // Logs reach the subscriber in order, so one for hang() would be here before this.
+    const failed = await waitFor("the log of fail()", async () =>
+      recorder.logs.find(log => log.level === "error") ?? null);
+    expect(failed).toEqual(
+        { chatId: null, level: "error", message: ["Error: updated failed\n    at fail()"] });
+    expect(recorder.logs.filter(log => log.level === "error")).toEqual([failed]);
   });
 });

@@ -337,6 +337,13 @@ function gadgetModules(files: ReadonlyMap<string, string>): Record<string, strin
   return modules;
 }
 
+// What restarting a gadget's facet aborts it with. The calls in flight then fail with a copy
+// keeping `gadgetRestart`, which facetRpcStub doesn't log as the gadget's error. The copy loses it
+// only when the Overseer runs in a process sandbox, where abortFacet() passes on just the text.
+function gadgetRestartError(reason: string): Error {
+  return Object.assign(new Error(reason), { gadgetRestart: true });
+}
+
 // Wrap a gadget facet stub so it can be returned to a client. Since facet stubs currently can't
 // be sent over RPC, the stub is wrapped in a Proxy to make it look like an RpcTarget instead.
 // `onDispose` runs when the client disposes the stub, and `onError` receives each error one of
@@ -377,6 +384,7 @@ function facetRpcStub(facet: Fetcher<DurableObject>, onDispose?: () => void,
         let result: Promise<unknown> = Reflect.apply(method, target, args);
         if (!onError) return result;
         return result.catch((err: unknown) => {
+          if (err instanceof Error && "gadgetRestart" in err) throw err;
           let msg = err;
           if (err instanceof Error) {
             // Sadly the caught errors are missing any useful stack at the moment. Perhaps if
@@ -4595,7 +4603,7 @@ class OverseerImpl implements AgentHooks {
   proposedChangesChanged(chatId: number) {
     for (let [gadgetId, runningChatId] of this.#runningChatIds) {
       if (runningChatId === chatId) {
-        this.ctx.facets.abort(this.gadgetFacetName(gadgetId), new Error(
+        this.ctx.facets.abort(this.gadgetFacetName(gadgetId), gadgetRestartError(
             "Gadget restarted because the proposed changes changed."));
       }
     }
@@ -6633,7 +6641,7 @@ class OverseerImpl implements AgentHooks {
     let oldChat = this.#runningChatIds.get(gadgetId);
     let newChat = chatId ?? null;
     if (newChat !== oldChat) {
-      this.ctx.facets.abort(facetName, new Error(
+      this.ctx.facets.abort(facetName, gadgetRestartError(
           newChat === null
             ? "Gadget restarted to switch back to main version."
             : "Gadget restarted to test proposed changes."));
@@ -9620,7 +9628,7 @@ class OverseerImpl implements AgentHooks {
         .map(gadget => gadget.id);
     for (let id of ids) {
       this.ctx.facets.abort(this.gadgetFacetName(id),
-          new Error("Gadget restarted due to code update."));
+          gadgetRestartError("Gadget restarted due to code update."));
     }
     this.bumpLastActive();
     return codeVersion;
