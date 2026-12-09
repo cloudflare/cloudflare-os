@@ -11,6 +11,7 @@ import type {
   PersonAvailability,
 } from "./calendar-types";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import { googleErrorReasonFromText } from "./drive-api";
 
 const CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3";
 
@@ -259,9 +260,10 @@ export function validateCalendarTimeWindow(timeMin: Date, timeMax: Date, maxDays
   }
 }
 
+/** An HTTP failure from the Google Calendar API, carrying only its status and Google's reason. */
 export class GoogleCalendarApiError extends Error {
-  constructor(readonly status: number, body: string) {
-    super(`Google Calendar API request failed: ${status} ${body}`);
+  constructor(readonly status: number, readonly reason?: string) {
+    super(`Google Calendar API request failed: ${status}${reason ? ` (${reason})` : ""}`);
   }
 }
 
@@ -283,8 +285,7 @@ export class GoogleCalendarApi {
     }, this.getAccessToken);
 
     if (!response.ok) {
-      let text = await response.text();
-      throw new GoogleCalendarApiError(response.status, text);
+      throw new GoogleCalendarApiError(response.status, googleErrorReasonFromText(await response.text()));
     }
 
     if (response.status === 204) return undefined as T;

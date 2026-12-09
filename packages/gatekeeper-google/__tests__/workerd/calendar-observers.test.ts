@@ -51,6 +51,8 @@ type CalendarBackend = {
   shared: Record<string, string>;
   /** HTTP status a token's calendar lookups fail with. */
   roleStatus: Record<string, number>;
+  /** HTTP status a token's event lookups fail with, Google's prose quoting the event. */
+  eventStatus: Record<string, number>;
   /** The events Google lists on the bound calendar, as a role with private access sees them. */
   events: Array<{
     id: string; summary: string; start: {dateTime: string}; end: {dateTime: string};
@@ -85,6 +87,7 @@ function calendarHarness(
     roles: {owner: "owner"},
     shared: {},
     roleStatus: {},
+    eventStatus: {},
     events: [
       {id: "standup", summary: "Standup", start: {dateTime: "2026-11-03T09:00:00Z"}, end: {dateTime: "2026-11-03T09:15:00Z"}},
       {id: "retro", summary: "Retro", start: {dateTime: "2026-11-03T16:00:00Z"}, end: {dateTime: "2026-11-03T17:00:00Z"}},
@@ -139,6 +142,11 @@ function calendarHarness(
     }
     const event = url.pathname.match(/^\/calendar\/v3\/calendars\/[^/]+\/events\/([^/]+)$/);
     if (event) backend.eventLookups.push({token, eventId: decodeURIComponent(event[1])});
+    const failure = event && backend.eventStatus[token];
+    if (failure) {
+      const message = `Event ${decodeURIComponent(event[1])} is unavailable`;
+      return json({error: {code: failure, message, errors: [{reason: "backendError", message}]}}, failure);
+    }
     const found = event && role && backend.events.find(item => item.id === decodeURIComponent(event[1]));
     if (found) return json(seen(found, role));
     return json({error: {code: 404}}, 404);
@@ -507,6 +515,18 @@ describe("Google Calendar verifyObserverAccess", () => {
     delete calendar.backend.roleStatus.writer;
     await expect(calendar.verify({writer: "writer"}, [BOUND_CALENDAR]))
       .resolves.toEqual({allowedObserverIds: ["writer"]});
+  });
+
+  it("throws when Google refuses to look up an event, with Google's reason but none of its prose", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.eventStatus.owner = 500;
+
+    const error = await Promise.resolve(calendar.verify({reader: "reader"}, [BOUND_EVENTS, RETRO_EVENT]))
+      .catch((caught: Error) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/500 \(backendError\)/);
+    expect((error as Error).message).not.toContain("retro");
   });
 
   it.each([
