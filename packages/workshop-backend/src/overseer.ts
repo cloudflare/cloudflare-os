@@ -13811,8 +13811,6 @@ class OverseerImpl implements AgentHooks {
             failure: passFailures.get(gk.id),
           }));
 
-          open?.prompted();
-
           // A client that cannot or will not answer says why with a code; failing without one, it
           // could not be asked, as when its connection was lost.
           let choices = await configureCb.configure(needs).catch((err: unknown): never => {
@@ -13939,9 +13937,7 @@ class OverseerImpl implements AgentHooks {
           continue;
         }
 
-        if (failures.size > 0 || refused.size > 0) {
-          open?.failedPass(inScope, new Map([...failures, ...refused]));
-        }
+        open?.verifiedPass(inScope, new Map([...failures, ...refused]));
 
         // A definitive denial of a choice admitted to background reads (one with a watermark) also
         // ends them (see #denyBackgroundReads): later observations of what it was refused record

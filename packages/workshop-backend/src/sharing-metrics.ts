@@ -37,8 +37,9 @@ type ConnectionFailure = {connection: GatekeeperRecord, cause: VerificationFailu
 /**
  * One open in progress, by user `actorId` (a hex User DO id): of a workspace, a gadget or a
  * snapshot. Its steps report what they reach (`stage`, `grant`, refuse(), and for observer
- * verification scoping(), scoped(), prompted() and failedPass()); track() records it when it
- * ends, unless `actorId` turns out to be the workspace's owner.
+ * verification scoping(), scoped() and verifiedPass()); track() records it when it ends, unless
+ * `actorId` turns out to be the workspace's owner. A refused open's `connection.failed` points
+ * are the failures of its last verification pass.
  */
 export class SharingOpen {
   /** How far the open has got. */
@@ -47,11 +48,10 @@ export class SharingOpen {
   #reason?: SharingReason;
   // The connections, not ambient ones, that observer verification last set out to verify.
   #connectionsInScope = 0;
-  // Each verification pass the open acted on that had failures, in order; all but the last were
-  // put to the collaborator again (see prompted()).
-  #failedPasses: ConnectionFailure[][] = [];
-  // Whether the last failed pass was put to the collaborator again.
-  #reprompted = false;
+  // How many verification passes the open acted on had failures, and the failures of the last
+  // pass, which a refused open is refused over (see verifiedPass()).
+  #failedPasses = 0;
+  #lastFailures: ConnectionFailure[] = [];
 
   constructor(private host: SharingOpenHost, private actorId: string, public grant: SharingGrant,
               private details: {source?: SharingSource, gadgetId?: number} = {}) {
@@ -99,47 +99,35 @@ export class SharingOpen {
         scope.gatekeepers.filter(gk => gk.creationSpec?.type !== "ambient").length;
   }
 
-  /** The collaborator was asked to choose accounts. */
-  prompted(): void {
-    if (this.#failedPasses.length > 0) this.#reprompted = true;
-  }
-
-  /** A pass the open acted on failed `failures` of `connections`, by connection id. */
-  failedPass(connections: readonly GatekeeperRecord[],
-             failures: ReadonlyMap<number, {cause: VerificationFailureCause}>): void {
-    this.#failedPasses.push(connections.flatMap(connection => {
+  /**
+   * A verification pass the open acted on ended, failing `failures` of `connections`, by
+   * connection id: none if it passed.
+   */
+  verifiedPass(connections: readonly GatekeeperRecord[],
+               failures: ReadonlyMap<number, {cause: VerificationFailureCause}>): void {
+    this.#lastFailures = connections.flatMap(connection => {
       let failure = failures.get(connection.id);
       return failure ? [{connection, cause: failure.cause}] : [];
-    }));
-    this.#reprompted = false;
+    });
+    if (this.#lastFailures.length > 0) this.#failedPasses++;
   }
 
   // Records the open, refused with `refusal` if given. Logs rather than throws what that throws.
   #end(refusal?: {error: unknown}): void {
     try {
       if (this.actorId === this.host.ownerId) return;
-      // The last failed pass, unless it was put to the collaborator again: the one that ended
-      // verification. Every earlier one was put to them again.
-      let terminal = this.#reprompted ? undefined : this.#failedPasses.at(-1);
       this.#record({
         eventType: "open", source: this.details.source, stage: this.stage,
         outcome: refusal ? "refused" : "admitted",
-        reason: refusal ? this.#reason ?? this.#refusalReason(refusal.error, !!terminal) : undefined,
+        reason: refusal
+          ? this.#reason ?? this.#refusalReason(refusal.error, this.#lastFailures.length > 0)
+          : undefined,
         durationMs: Date.now() - this.#startedAt,
-        connectionsInScope: this.#connectionsInScope,
-        reprompts: this.#failedPasses.length - (terminal ? 1 : 0),
+        connectionsInScope: this.#connectionsInScope, failedPasses: this.#failedPasses,
       });
-
-      let written = 0;
-      for (let [index, pass] of this.#failedPasses.entries()) {
-        for (let {connection, cause} of pass) {
-          if (written++ >= MAX_FAILURE_POINTS) return;
-          this.#record({
-            eventType: "connection.failed", cause, pass: index > 0 ? "reprompt" : "initial",
-            disposition: pass === terminal ? "refused" : "reprompted",
-            ...connectionFields(connection),
-          });
-        }
+      if (!refusal) return;
+      for (let {connection, cause} of this.#lastFailures.slice(0, MAX_FAILURE_POINTS)) {
+        this.#record({eventType: "connection.failed", cause, ...connectionFields(connection)});
       }
     } catch (error) {
       logger.warn("failed to record a sharing metric", {event: "sharing.metrics.failed", error});
@@ -171,7 +159,7 @@ export class SharingOpen {
       return "snapshots_disabled";
     }
     // Selecting what to verify fails only for a legacy connection (see #inScopeGatekeepers), and
-    // a pass whose failures are not put to the collaborator again refuses the open.
+    // an open whose last verification pass failed is refused over those failures.
     if (this.stage === "scope") return "legacy_connection";
     if (this.stage === "verify" && failedLast) return "verify_failed";
     return "error";
