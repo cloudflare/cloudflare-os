@@ -83,7 +83,7 @@ describe("agent runs", () => {
     let spawnerId = await addSpawner(impl, "Triage");
 
     let fromChat = await spawn(impl, spawnerId, { from: "agent", chatId: 7 }, "From a chat");
-    expect(fromChat).toMatchObject({ spawnerId });
+    expect(fromChat).toMatchObject({ spawnerId, mode: "review" });
     expect(fromChat).not.toHaveProperty("spawnedByGadgetId");
 
     // A hook firing into a gadget wakes its code as kept, whose bindings call as the gadget.

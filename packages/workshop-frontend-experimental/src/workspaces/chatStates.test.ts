@@ -5,7 +5,7 @@ import { chatByOf, chatStatesOf, speakerOf } from './chatStates'
 
 const now = Date.now()
 const at = (minutes: number) => new Date(now - minutes * 60_000)
-const chat = (id: number, minutes: number, more: Partial<AiChatMetadata> = {}): AiChatMetadata => ({ id, title: `Chat ${id}`, started: at(minutes + 5), lastActive: at(minutes), ...more })
+const chat = (id: number, minutes: number, more: Partial<AiChatMetadata> = {}): AiChatMetadata => ({ id, title: `Chat ${id}`, started: at(minutes + 5), lastActive: at(minutes), mode: 'review', ...more })
 const run = (id: number, minutes: number, spawnerId = 9) => chat(id, minutes, { spawnerId, spawnerName: `Agent ${spawnerId}` })
 const ask = (id: number, title: string) => ({ id, type: 'action', resourceTitle: 'Thing', createdAt: at(10), state: 'pending', description: { title, description: '', implementsRevert: false, autoApprovable: true } }) as AttentionGroup['asks'][number]
 

@@ -1772,6 +1772,7 @@ function pendingCalendarEventFromDraft(
     ...(action.event.attendees ? {attendees: action.event.attendees} : {}),
     ...(action.event.transparency ? {transparency: action.event.transparency} : {}),
     ...(action.event.visibility ? {visibility: action.event.visibility} : {}),
+    ...(action.event.colorId ? {colorId: action.event.colorId} : {}),
     pending: true,
   };
 }
@@ -1789,6 +1790,7 @@ function applyCalendarPatchToEvent(
   if (patch.location !== undefined) event.location = patch.location;
   if (patch.transparency !== undefined) event.transparency = patch.transparency;
   if (patch.visibility !== undefined) event.visibility = patch.visibility;
+  if (patch.colorId !== undefined) event.colorId = patch.colorId ?? undefined;
   if (patch.description !== undefined && opts.includeDescriptions) {
     event.description = patch.description;
   }
@@ -1807,6 +1809,7 @@ function priorCalendarPatch(oldEvent: CalendarEvent, patch: CalendarEventPatch):
   if (patch.description !== undefined) previous.description = oldEvent.description ?? "";
   if (patch.transparency !== undefined) previous.transparency = oldEvent.transparency ?? "opaque";
   if (patch.visibility !== undefined) previous.visibility = oldEvent.visibility ?? "default";
+  if (patch.colorId !== undefined) previous.colorId = oldEvent.colorId ?? null;
   if (patch.attendees !== undefined) {
     previous.attendees = (oldEvent.attendees ?? []).map(a => ({
       email: a.email,
@@ -1870,6 +1873,17 @@ function validateEventTimes(start: CalendarTime, end: CalendarTime): void {
   let startMs = start.kind === "date" ? Date.parse(start.date) : start.dateTime.valueOf();
   let endMs = end.kind === "date" ? Date.parse(end.date) : end.dateTime.valueOf();
   if (!(endMs > startMs)) throw new Error("Event end must be after start.");
+}
+
+// A colour must be one of Google's event palette IDs, or null to reset it. An event with a custom
+// label has no palette ID to read back, so a colour change to it could not be undone.
+function validateColorId(colorId: unknown, current?: LiveCalendarEvent): void {
+  if (current?.eventLabelId) {
+    throw new Error("This event has a custom Google Calendar label, which colorId cannot change.");
+  }
+  if (colorId !== null && (typeof colorId !== "string" || !/^(?:[1-9]|1[01])$/.test(colorId))) {
+    throw new Error('colorId must be "1" to "11", or null to reset it.');
+  }
 }
 
 function summarizePeople(people: string[]): string {
@@ -1998,6 +2012,8 @@ export class GoogleCalendarGatekeeperImpl
       }
       case "updateEvent": {
         let oldEvent = await api.getEvent(action.calendarId, action.eventId);
+        // A label added in Google since it was proposed would leave the undo nothing to restore.
+        if (action.patch.colorId !== undefined) validateColorId(action.patch.colorId, oldEvent);
         // Whoever approved it, it was approved as reaching nobody, or as an invitation; with guests
         // added or removed or its visibility narrowed in Google since, applying it would now email
         // people under a kind the user may not trust, or expose the event.
@@ -2005,9 +2021,11 @@ export class GoogleCalendarGatekeeperImpl
           "The event has changed in Google Calendar since this was proposed: who is on it has " +
           "changed, or this change would widen who can see it. This attempt changed nothing. " +
           "Reject this and ask the agent to read the event again.");
-        // The write below is conditional on the etag, so an event Google sent without one cannot
-        // be updated without a person.
-        if (action.autoApprovable && !oldEvent.etag) {
+        // The write below is conditional on the etag when auto-approved, so guests added since this
+        // read cannot receive it, and for any colour change, whose undo restores the colour read
+        // here. An event Google sent without one cannot be changed that way.
+        let conditional = action.autoApprovable || action.patch.colorId !== undefined;
+        if (conditional && !oldEvent.etag) {
           throw new Error(
             "Google Calendar sent this event without the version tag this change needs to apply " +
             "only to the event as it was checked. This attempt changed nothing. Reject this and " +
@@ -2025,7 +2043,7 @@ export class GoogleCalendarGatekeeperImpl
           await api.patchEvent(
             action.calendarId, action.eventId,
             eventPatchToGoogle(action.patch), action.sendUpdates,
-            action.autoApprovable ? oldEvent.etag : undefined);
+            conditional ? oldEvent.etag : undefined);
         } catch (error) {
           if (error instanceof GoogleCalendarApiError && error.status === 412) throw changedError;
           throw error;
@@ -2248,6 +2266,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
   ): Promise<void> {
     if (!event.title.trim()) throw new Error("Event title is required.");
     validateEventTimes(event.start, event.end);
+    if (event.colorId !== undefined) validateColorId(event.colorId);
     let action: GoogleCalendarAction = {
       type: "createEvent",
       calendarId: this.#calendarId,
@@ -2292,6 +2311,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     if (patch.start !== undefined || patch.end !== undefined) {
       validateEventTimes(patch.start ?? current.start, patch.end ?? current.end);
     }
+    if (patch.colorId !== undefined) validateColorId(patch.colorId, current);
     let verdict = updateEventVerdict(
       simulatedCalendarEvent(current, this.#pendingActions.list()), patch);
     let action: GoogleCalendarAction = {

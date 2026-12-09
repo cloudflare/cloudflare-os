@@ -35,7 +35,7 @@ const chat = (
     return { ...message, actionLog: { ...log, chatId: id, createdAt: timestamp, ...(appliedAt ? { appliedAt } : {}) } as ActionLogEntry }
   })
   return {
-    chat: { id, title, started: messages[0]!.timestamp, lastActive: messages.at(-1)!.timestamp, ...more.meta },
+    chat: { id, title, started: messages[0]!.timestamp, lastActive: messages.at(-1)!.timestamp, mode: 'review', ...more.meta },
     messages,
     unread: more.unread,
   }

@@ -116,6 +116,9 @@ it("pages, filters, streams and replays a workspace's action history", async () 
     if (!gatekeeper) throw new Error("Failed to create the test connection");
     gatekeeperId = await gatekeeper.getId();
     using session = await gatekeeper.openSession() as RpcStub<TestSession>;
+    // Staged writes apply at once unless staging holds them, as it does once the workspace has
+    // read restricted data: this read is record 0.
+    await session.readValue(true);
     await writeValues(session, 1000, 1055);
 
     const live = new ActionRecorder();
@@ -125,7 +128,7 @@ it("pages, filters, streams and replays a workspace's action history", async () 
     expect(live.entries).toEqual([]);
     await session.readValue();
     await waitFor("the live observation", async () => live.entries[0] ?? null);
-    expect(live.entries).toMatchObject([{ id: 55, type: "observation" }]);
+    expect(live.entries).toMatchObject([{ id: 56, type: "observation" }]);
 
     const firstPending = await ws.listActions({ filter: "pending" });
     expect(firstPending.nextBeforeId).toBeDefined();
@@ -133,15 +136,18 @@ it("pages, filters, streams and replays a workspace's action history", async () 
     const approved = await waitFor("the live approval", async () =>
       live.entries.find(e => e.id === approvedId && e.state === "approved") ?? null);
     const restPending = await listAll(ws, "pending", firstPending.nextBeforeId);
-    expect(ids([...firstPending.entries, ...restPending.entries])).toEqual(idsDown(54, 1));
+    expect(ids([...firstPending.entries, ...restPending.entries])).toEqual(idsDown(55, 2));
 
     const [all, actions, observations, pending] = await Promise.all(
         (["all", "action", "observation", "pending"] as const).map(filter => listAll(ws, filter)));
-    expect(ids(all.entries)).toEqual(idsDown(55, 0));
+    expect(ids(all.entries)).toEqual(idsDown(56, 0));
     expect(all.pages).toBeGreaterThan(1);
-    expect(ids([...observations.entries, ...actions.entries])).toEqual(ids(all.entries));
-    expect(observations.entries).toMatchObject(
-        [{ state: "approved", description: { title: "Read the test value" } }]);
+    expect(ids([...observations.entries, ...actions.entries]).toSorted((a, b) => b - a))
+        .toEqual(ids(all.entries));
+    expect(observations.entries).toMatchObject([
+      { state: "approved", description: { title: "Read the test value" } },
+      { id: 0, state: "approved", description: { title: "Read the test value" } },
+    ]);
     expect(actions.entries.map(e => e.state)).toEqual([...Array(54).fill("pending"), "approved"]);
     expect(pending.entries).toEqual(actions.entries.filter(e => e.state === "pending"));
 
@@ -168,14 +174,14 @@ it("pages, filters, streams and replays a workspace's action history", async () 
   expect(replayed).toEqual(new Map(entries
       .filter(e => actionChangeTime(e) >= watermark)
       .map(e => [e.id, e])));
-  expect([...replayed.keys()]).toEqual(expect.arrayContaining([0, 1, 56, 57, 58]));
+  expect([...replayed.keys()]).toEqual(expect.arrayContaining([1, 2, 57, 58, 59]));
   // Unchanged since long before the watermark; also fails if approval stops stamping appliedAt.
-  expect(replayed.has(2)).toBe(false);
+  expect(replayed.has(3)).toBe(false);
   const times = replay.entries.map(e => actionChangeTime(e).getTime());
   expect(times).toEqual(times.toSorted((a, b) => a - b));
 });
 
-it("approvals route to the account whose connection staged the write", async () => {
+it("applies route to the account whose connection staged the write", async () => {
   const [alice, bob] = nextUsernames("routingalice", "routingbob");
   // Released before reopening; `using` covers early failures.
   using setup = new DisposableStack();
@@ -214,30 +220,15 @@ it("approvals route to the account whose connection staged the write", async () 
   expect(await Promise.all([aliceSession.writeValue(21), bobSession.writeValue(22)]))
       .toEqual([1, 1]);
 
-  const { entries } = await listAll(aliceSide.overseer, "pending");
-  expect(entries).toHaveLength(2);
-  const pendingFor = (gatekeeperId: number) => {
-    const entry = entries.find(e => e.type === "action" && e.gatekeeperId === gatekeeperId);
-    if (!entry) throw new Error(`No pending write for gatekeeper ${gatekeeperId}`);
-    return entry;
-  };
-  const aliceEntry = pendingFor(aliceGatekeeperId);
-  const bobEntry = pendingFor(bobGatekeeperId);
+  // Staged writes apply at once, each through the connection, and so the account, that staged it.
   const aliceLabel = accountLabel(aliceAccount);
   const bobLabel = accountLabel(bobAccount);
-  await expect(actionState(aliceLabel)).resolves.toEqual(
-      { pending: [{ id: 1, value: 21 }], applyCount: 0 });
-  await expect(actionState(bobLabel)).resolves.toEqual(
-      { pending: [{ id: 1, value: 22 }], applyCount: 0 });
-
-  await aliceSide.overseer.approveAction(bobEntry.id);
-  await expect(actionState(bobLabel)).resolves.toEqual({ pending: [], value: 22, applyCount: 1 });
-  await expect(actionState(aliceLabel)).resolves.toEqual(
-      { pending: [{ id: 1, value: 21 }], applyCount: 0 });
-
-  await aliceSide.overseer.approveAction(aliceEntry.id);
+  await waitFor("both writes to apply", async () =>
+    (await actionState(aliceLabel)).applyCount === 1 &&
+        (await actionState(bobLabel)).applyCount === 1 || null);
   await expect(actionState(aliceLabel)).resolves.toEqual({ pending: [], value: 21, applyCount: 1 });
-  expect((await actionState(bobLabel)).applyCount).toBe(1);
+  await expect(actionState(bobLabel)).resolves.toEqual({ pending: [], value: 22, applyCount: 1 });
+  expect((await listAll(aliceSide.overseer, "pending")).entries).toEqual([]);
 });
 
 it("hands a client the UI code its connection's gatekeeper supplies, built from its modules", async () => {
@@ -262,6 +253,33 @@ it("hands a client the UI code its connection's gatekeeper supplies, built from 
   // An action says where its change shows, for the client to send the connection's UI there.
   using session = await gatekeeper.openSession() as RpcStub<TestSession>;
   await session.writeValue(7, { location: "part" });
-  const { entries: [write] } = await ws.listActions({ filter: "pending" });
+  // No chat made it, so it applies at once, and is listed whether or not it has yet.
+  const { entries: [write] } = await ws.listActions({ filter: "action" });
   expect(write.description).toMatchObject({ location: { anchor: "part", label: "Item part" } });
+});
+
+it("puts a connection's UI on the branch of a forked chat it is opened for", async () => {
+  const [owner] = nextUsernames("uibranch");
+  using publicApi = connect(harness.url);
+  using api = await signUp(publicApi, owner);
+  await api.provisionAmbientAccount(TEST_VENDOR_ID);
+  const account = await waitFor("the test account", async () =>
+    (await listConnectedAccounts(api)).find(a => a.vendorId === TEST_VENDOR_ID) ?? null);
+  using ws = await api.newWorkspace();
+  using gatekeeper = await ws.newGatekeeper(account.id, "https://gadgets-test.example/things/branched");
+  if (!gatekeeper) throw new Error("Failed to create the test connection");
+  const pending = async () => (await ws.listActions({ filter: "pending" })).entries;
+
+  // A chat with nothing to accept is not forked: what its UI submits applies at once.
+  const review = await ws.newChat("Review", null, "review");
+  using direct = await gatekeeper.connectToGadget(review) as RpcStub<TestSession>;
+  await direct.writeValue(1);
+  await waitFor("the write to apply", async () => (await pending()).length === 0 || null);
+
+  // A chat in Fork is: the write waits on its branch, with the chat's other changes.
+  const fork = await ws.newChat("Fork", null, "fork");
+  using branched = await gatekeeper.connectToGadget(fork) as RpcStub<TestSession>;
+  await branched.writeValue(2);
+  expect(await pending()).toMatchObject([{ type: "action", chatId: fork }]);
+  expect((await ws.getChatMetadata(fork))?.pendingActions).toBe(1);
 });

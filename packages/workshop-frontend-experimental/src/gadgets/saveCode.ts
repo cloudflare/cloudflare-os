@@ -127,11 +127,13 @@ export const saveCode = async (open: () => SavingOverseer, options: SaveCodeOpti
       if (!chat) {
         const { title, reuse } = options.chat
         const reused = reuse === undefined ? undefined : await overseer.getChatMetadata(reuse)
-        if (reused && !reused.activeAgent && !reused.proposedChangeWorkpieces?.length) {
+        // Not one with anything else waiting in it, which keeping the save would apply too, or a
+        // decision waiting, which refuses the keep.
+        if (reused && !reused.activeAgent && !reused.proposedChangeWorkpieces?.length && !reused.pendingActions && !reused.awaitingDecision) {
           chat = reused
         } else {
           // Its agent off: the chat only records the save.
-          chatId = await overseer.newChat(editedLine(draft), null)
+          chatId = await overseer.newChat(editedLine(draft), null, 'review')
           onChatMade?.(chatId)
           // Its title is how it reads in the chats and in the history; without one it is named from its line.
           await overseer.setChatTitle(chatId, `Edits to ${title}`).catch(() => {})

@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react'
 import { RefreshCwIcon } from '@/components/icons'
 import { ADMIN_WORKSPACE_ACCESS_LEVELS, MAX_ADMIN_AUDIT_RETENTION_DAYS, type AdminAuditStats, type AdminWorkspaceAccess } from '@gadgets/workshop-shared/api'
 import { Button, type SaveOutcome, Select, SettingField, SettingRow, SettingsGroup } from '@gadgets/ui'
+import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { messageOf, useAttempt } from '../useAttempt'
 import type { AdminCapability } from './AdminContext'
 import { AdminSettingsStatus } from './AdminSettingsStatus'
-import type { AuditFilter } from './audit/auditFilter'
+import { withContentReads, type AuditFilter } from './audit/auditFilter'
 import { AuditLog } from './audit/AuditLog'
 import { auditSettingsOf, type AuditSettings } from './audit/auditSettings'
 import { AuditStats } from './audit/AuditStats'
@@ -31,6 +32,7 @@ type AuditPartsProps = {
 }
 
 const AuditParts = ({ admin, settings, onSettingsChanged }: AuditPartsProps) => {
+  const { user } = useApi()
   const notice = useConnectionNotice()
   const { problem, attempt } = useAttempt()
   // Each load is one of these; a new one replaces those before it (Refresh).
@@ -97,7 +99,7 @@ const AuditParts = ({ admin, settings, onSettingsChanged }: AuditPartsProps) => 
       {problem && <p role="alert" className="px-5 text-base text-kumo-danger">{problem}</p>}
       <SettingsGroup
         title="Admin activity"
-        description={`Every change an admin makes to the deployment’s settings, and every admin call into a workspace or a user’s account, kept for ${NUMBER.format(retention.effective)} days.`}
+        description={`Every change an admin makes to the deployment’s settings, every admin call into a workspace or a user’s account, every admin write to a workspace and every step of admins’ access to a workspace’s content without its owner, kept for ${NUMBER.format(retention.effective)} days. A grant a workspace’s owner gives is the owner’s own record, not kept here.`}
         action={<Button icon={RefreshCwIcon} disabled={refreshing} onClick={reload}>Refresh</Button>}
         plain
       >
@@ -108,11 +110,21 @@ const AuditParts = ({ admin, settings, onSettingsChanged }: AuditPartsProps) => 
             <Button variant="ghost" onClick={reload}>Try again</Button>
           </p>
         )}
-        {stats !== undefined && statsFailed === undefined && <AuditStats stats={stats} onFilterByAdmin={(name) => setFilter((current) => ({ ...current, admin: name }))} />}
+        {stats !== undefined && statsFailed === undefined && (
+          <AuditStats
+            stats={stats}
+            onFilterByAdmin={(name) => setFilter((current) => ({ ...current, admin: name }))}
+            onShowContentReads={() => setFilter(withContentReads)}
+          />
+        )}
       </SettingsGroup>
       <SettingsGroup title="Activity log" plain>
         <AuditLog
           admin={admin}
+          userId={user.id}
+          // Below Content a request and an approval are refused.
+          contentLevel={access.effective === 'content'}
+          onDecided={reload}
           filter={filter}
           onFilterChange={setFilter}
           admins={stats?.topAdmins.map(({ admin: name }) => name) ?? []}

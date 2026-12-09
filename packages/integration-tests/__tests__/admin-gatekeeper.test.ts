@@ -87,7 +87,7 @@ it("reads as the owner, each read observed and the views' calls audited through 
     async () => {
   const subject = await newMember(suite, "subject");
   const theirs = await newWorkspace(suite, subject, "A user's workspace");
-  await theirs.ws.newChat("hello", null);
+  await theirs.ws.newChat("hello", null, "auto");
   const triage = await newWorkspace(suite, owner, "Triage reads");
   const notes = await newWorkspace(suite, owner, "Notes");
 
