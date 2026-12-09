@@ -5663,9 +5663,14 @@ class OverseerImpl implements AgentHooks {
 
     // Message statuses drive excluding reverted creations from coverage below. The map stays
     // valid through the whole accept: the sequence-token revalidation after the awaits
-    // guarantees no message was recorded since.
-    let messages = [...this.storage.chats.list({prefix: chatKeyPrefix(chatId)})];
-    let statuses = chatChangeStatuses(messages);
+    // guarantees no message was recorded since. They are read over the whole log, since a dead
+    // pending record's stamp can predate the epoch, but streamed: a long chat's closed epochs
+    // can hold megabytes of code, and holding them all at once runs the workspace out of memory.
+    // Only the epoch's messages are kept, which is all the proposals and worktree paths below
+    // read (everything before the epoch is covered by the merge that opened it).
+    let statuses = chatChangeStatuses(this.storage.chats.list({prefix: chatKeyPrefix(chatId)}));
+    let messages = [...this.storage.chats.list(
+        {prefix: chatKeyPrefix(chatId), start: this.#epochStart(chatId)})];
 
     // The blueprint releases the chat still proposes to merge, by gadget: those recorded on a
     // "changes" message that is neither merged nor reverted (see
