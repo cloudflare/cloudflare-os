@@ -1511,7 +1511,8 @@ below.
 A workspace's page (`/workspace/<id>`) is laid out as a chat's settings page is: its icon and its
 title, renamed where it is (`EditableTitle`) by whoever may build in it, then tabs (`?tab=`, kept
 in place in the history): its chats, which it opens on (see A workspace's chats and history), what it has made (the library's, as beside a chat, opening
-beside the page), its agents (see Agents), what runs by itself, its members, the owner first until ordered by name, under a search and the Invite button, and its Settings, its activity log among them. The
+beside the page, with New at the end of its controls: the Library page's menu of formats, `NewOutputMenu`,
+starting the chat in this workspace, `/?workspace=<id>&format=<id>`, with no templates, which make a workspace of their own), its agents (see Agents), what runs by itself, its members, the owner first until ordered by name, under a search and the Invite button, and its Settings, its activity log among them. The
 chats and the library load what they list once chosen; who has access is read with the page, for
 its header, and its agents too, for what of theirs waits on the viewer.
 

@@ -1,16 +1,16 @@
-import { LibrariesIcon, DiscoverCircleIcon, HistoryIcon, Layout01Icon, PlusSignIcon } from '@/components/icons'
+import { LibrariesIcon, DiscoverCircleIcon, HistoryIcon, PlusSignIcon } from '@/components/icons'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import { LibraryCard } from '@/blocks/LibraryCard'
 import type { LibraryMoreActions } from '@/blocks/LibraryMoreMenu'
 import { LibraryRow } from '@/blocks/LibraryRow'
-import { Button, DropdownMenu, EmptyState, HeaderBubble, ListToolbar, type ListView, NoMatches, PageLayout, Tabs, formatActivity, useNarrowScreen } from '@gadgets/ui'
+import { Button, EmptyState, HeaderBubble, ListToolbar, type ListView, NoMatches, PageLayout, Tabs, formatActivity, useNarrowScreen } from '@gadgets/ui'
 import { CardGrid } from '@/components/CardGrid'
-import { FormatIcon } from '@/components/FormatIcon'
 import { GroupedList } from '@/components/GroupedList'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
 import { APP, outputDetail, outputKey, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
 import { needingYou, recentOutputs } from './libraryRecent'
 import { withStar, withStarOrder } from './libraryStars'
+import { NewOutputItems, NewOutputMenu } from './NewOutputMenu'
 import type { LibraryState } from './OutputsFeed'
 
 /** The tab of what needs the user and what they opened last, and the tab of everything. The others are a type's id each. */
@@ -154,27 +154,8 @@ export const LibraryView = ({
     />
   )
 
-  const newItems = (
-    <>
-      {formats.map((format) => (
-        <DropdownMenu.Item key={format.id} label={format.noun} onSelect={() => onNew(format)}>
-          <FormatIcon name={format.icon} className="shrink-0" />
-          {format.noun}
-        </DropdownMenu.Item>
-      ))}
-      <DropdownMenu.Separator />
-      <DropdownMenu.Item icon={Layout01Icon} onSelect={onExplore}>From a template…</DropdownMenu.Item>
-    </>
-  )
-  // Its icon alone on a narrow screen. With no formats to choose between, or until they are known,
-  // it starts a chat at once.
-  const startNew = formats.length > 0
-    ? narrow
-      ? <DropdownMenu icon={PlusSignIcon} aria-label="New" triggerVariant="primary" align="end" inPlace>{newItems}</DropdownMenu>
-      : <DropdownMenu label="New" caret triggerVariant="primary" align="end" inPlace>{newItems}</DropdownMenu>
-    : narrow
-      ? <Button variant="primary" icon={PlusSignIcon} aria-label="New" title="New" onClick={() => onNew()} />
-      : <Button variant="primary" onClick={() => onNew()}>New</Button>
+  const newItems = <NewOutputItems formats={formats} onNew={onNew} onExplore={onExplore} />
+  const startNew = <NewOutputMenu formats={formats} onNew={onNew} onExplore={onExplore} narrow={narrow} />
 
   const note = 'flex flex-wrap items-center justify-center gap-x-3 px-4 text-center text-base text-kumo-subtle'
   // With nothing made yet there is nothing to look through, so no tabs or controls: only what to do about it, in the middle.
