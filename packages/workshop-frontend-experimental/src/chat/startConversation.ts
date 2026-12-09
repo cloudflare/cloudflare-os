@@ -59,7 +59,7 @@ export const startConversation = async (
         ? overseer.listSlashCommands().then((choices) => {
             const request = slashRequestFor(choices, command, text)
             if (!request) throw new Error(missingCommand(command))
-            return overseer.newChat(request, modelId)
+            return overseer.newChat(request, modelId, 'review')
           })
         : Promise.all([
             uploadAttachments(overseer, files),
@@ -67,7 +67,7 @@ export const startConversation = async (
               Promise.all(connections.map(async (each) => (each.workspaceId === id ? each : { ...each, gatekeeperId: await madeAgain(overseer, each.source) })))),
           ]).then(([attachments, made]) => {
             const { text: written, capsules } = withCapsules(text, made)
-            return overseer.newChat(written, modelId, messageOptions({ capsules, attachments, formats }))
+            return overseer.newChat(written, modelId, 'review', messageOptions({ capsules, attachments, formats }))
           }),
       metadata,
     ])

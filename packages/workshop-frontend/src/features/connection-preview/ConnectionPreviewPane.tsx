@@ -8,6 +8,7 @@ import { IncompleteDescriptionNotice, isDescriptionIncomplete } from '../../comp
 import GadgetUI, { type GadgetUIFocus, type GadgetUiSource } from '../../GadgetUI'
 import { useActions } from '../../useActions'
 import { useResolveAction } from '../../useResolveAction'
+import { awaitsSave, branchChatId, canApproveAlone, unsavedConnections } from '../approvals/pendingChangeGroups'
 import { ChangeFields, ChangeProse } from './ChangeDetail'
 import { itemOf, previewOf, type ConnectionPreview } from './connectionPreview'
 import { useNewActionEntries } from './useNewActionEntries'
@@ -18,6 +19,11 @@ const REFRESH_DEBOUNCE_MS = 300
 type ConnectionPreviewPaneProps = {
   overseer: RpcStub<Overseer>
   preview: ConnectionPreview
+  /**
+   * The chat the pane is shown beside, or null for none: the changes waiting here are that chat's
+   * and those no chat made. While it is `forked`, the frame reads on its branch, which shows them.
+   */
+  chat: { id: number, forked: boolean } | null
   /** Where the frame is sent as it starts, and what hears where the reader goes (`usePreviewFocus`). */
   focus: GadgetUIFocus
   /**
@@ -39,10 +45,11 @@ type ConnectionPreviewPaneProps = {
 /**
  * A connection drawn in the gadget UI frame as a gadget is, with its session as the frame's
  * `gadget` stub. One item of it is drawn by the same code, which the frame's host sends to the
- * item. The frame only reads; applying and discarding are drawn here, outside it.
+ * item. The frame only reads; applying and discarding are drawn here, outside it, and take every
+ * change the chat has waiting on the connection: a connection applies its changes in order.
  */
 export const ConnectionPreviewPane = (
-  { overseer, preview, focus, closing, opening, restricted, onCreated }: ConnectionPreviewPaneProps,
+  { overseer, preview, chat, focus, closing, opening, restricted, onCreated }: ConnectionPreviewPaneProps,
 ) => {
   const { gatekeeperId, item } = preview
 
@@ -103,11 +110,25 @@ export const ConnectionPreviewPane = (
   useEffect(() => () => window.clearTimeout(refreshTimer.current), [])
 
   const { pending, status } = useActions(overseer)
-  const waiting = pending.filter(drawn)
-  // Oldest first, the order the connection applies them in.
-  const next = waiting[0]
-  // The buttons act on the one change the card describes, which its count says when others wait behind it.
-  const several = waiting.length > 1
+  // What the buttons take: the chat's changes to the connection and those no chat made, oldest
+  // first, the order the connection applies them in. Those no chat made are listed whether or not
+  // the chat has a change there, so one that an Apply left behind is still offered. Of a
+  // connection that reaches several items, that is more than the frame draws, which the count says.
+  const unsaved = unsavedConnections(pending)
+  const changes = pending.filter(
+    (entry): entry is Extract<ActionLogEntry, { type: 'action' }> =>
+      entry.type === 'action' && entry.gatekeeperId === gatekeeperId && !awaitsSave(entry, unsaved) &&
+      (branchChatId(entry) === undefined || branchChatId(entry) === chat?.id))
+  // The card describes the oldest the frame draws.
+  const next = changes.find(drawn)
+  const several = changes.length > 1
+  const elsewhere = changes.some(entry => !drawn(entry))
+  // A resource yet to be saved: saving it applies what was accepted on it, and discarding it
+  // discards the rest. It is saved from here only once its chat has accepted it.
+  const creation = changes.find(entry => entry.creation)
+  const appliable = creation
+    ? canApproveAlone(creation, unsaved)
+    : changes.every(entry => entry.applyError?.retryable !== false)
 
   // The change whose card is opened, so the next one starts closed.
   const [detailed, setDetailed] = useState<number>()
@@ -116,11 +137,18 @@ export const ConnectionPreviewPane = (
   const detailId = useId()
   const [processing, setProcessing] = useState<Set<number>>(() => new Set())
   const { resolveAction, creationAccountModal } = useResolveAction(overseer, setProcessing)
-  const busy = next !== undefined && processing.has(next.id)
-  // A change the connection refuses enters no log, though the refusal may leave it stale: the
-  // frame reads again either way.
-  const decide = (action: ActionLogEntry, decision: 'approve' | 'deny') => void resolveAction(action, decision).then(refresh)
-  // Older changes may be yet to arrive, and the buttons act on the oldest.
+  const busy = changes.some(entry => processing.has(entry.id))
+  // Approving the chat's newest applies those before it first, what no chat made among them;
+  // approving one no chat made would leave the chat's waiting. Each is discarded alone, the newest
+  // first, so none is discarded from under one built on it. A change the connection refuses
+  // enters no log, though the refusal may leave it stale: the frame reads again either way.
+  const newest = changes.findLast(entry => branchChatId(entry) !== undefined) ?? changes.at(-1)!
+  const apply = () => void resolveAction(creation ?? newest, 'approve').then(refresh)
+  const discard = async () => {
+    for (const entry of creation ? [creation] : changes.toReversed()) await resolveAction(entry, 'deny')
+    refresh()
+  }
+  // Older changes may be yet to arrive, and the buttons take them all.
   const listed = status === 'ready'
 
   return (
@@ -132,6 +160,8 @@ export const ConnectionPreviewPane = (
           <GadgetUI
             key={item === undefined ? undefined : source.opened}
             gadget={source.gadget}
+            // A session keeps the branch it opened on, so the frame starts again as the chat forks.
+            chatId={chat?.forked ? chat.id : undefined}
             height="100%"
             refreshSignal={refreshSignal}
             focus={closing ? { ...focus, onFocusChange: () => {} } : focus}
@@ -166,7 +196,8 @@ export const ConnectionPreviewPane = (
             <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-kumo-subtle" role="status">
               <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-kumo-brand" aria-hidden="true" />
               <span className="truncate">
-                {several ? `1 of ${waiting.length} changes waiting` : '1 change waiting'}
+                {!several ? '1 change waiting'
+                  : `${changes.length} changes waiting${elsewhere ? ' on this connection' : ''}`}
               </span>
             </span>
             <Button
@@ -182,24 +213,26 @@ export const ConnectionPreviewPane = (
             </Button>
             {restricted ? (
               <span className="text-[12px] text-kumo-subtle">Review in the chat</span>
+            ) : creation && !appliable ? (
+              <span className="text-[12px] text-kumo-subtle">Accept in the chat</span>
             ) : (
               <>
                 <Button
                   variant="ghost"
                   size="sm"
                   disabled={busy || !listed}
-                  onClick={() => decide(next, 'deny')}
+                  onClick={() => void discard()}
                 >
-                  Discard
+                  {several ? 'Discard all' : 'Discard'}
                 </Button>
                 <Button
                   variant="primary"
                   size="sm"
                   loading={busy}
-                  disabled={!listed}
-                  onClick={() => decide(next, 'approve')}
+                  disabled={!listed || !appliable}
+                  onClick={apply}
                 >
-                  Apply
+                  {several ? 'Apply all' : 'Apply'}
                 </Button>
               </>
             )}

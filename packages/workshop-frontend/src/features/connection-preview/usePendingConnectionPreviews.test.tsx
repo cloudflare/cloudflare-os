@@ -40,7 +40,7 @@ it('lists each connection with changes waiting that offers a preview, once', asy
   const offersPreview = previewOffers(listVendors)
   let previews: ConnectionPreview[] = []
   const Probe = () => {
-    previews = usePendingConnectionPreviews(overseer, offersPreview)
+    previews = usePendingConnectionPreviews(overseer, offersPreview, null)
     return null
   }
   await view.render(<Probe />)
@@ -59,6 +59,39 @@ it('lists each connection with changes waiting that offers a preview, once', asy
   expect(previews).toEqual([{ gatekeeperId: DOC, title: 'Notes', iconUrl: 'data:,doc' }])
 })
 
+it('lists what waits in the open chat, with what no chat made on the same connections', async () => {
+  const server = makeOverseer()
+  const overseer = Object.assign(server.overseer, {
+    getGatekeeperById: () => ({
+      describe: async () => ({ hasGadgetUi: true }),
+      getCreationSpec: async () => SPEC,
+      [Symbol.dispose]: () => {},
+    }),
+  }) as RpcStub<Overseer>
+  const offersPreview = previewOffers(listVendors)
+  let previews: ConnectionPreview[] = []
+  const Probe = ({ chatId }: { chatId: number | null }) => {
+    previews = usePendingConnectionPreviews(overseer, offersPreview, chatId)
+    return null
+  }
+  await view.render(<Probe chatId={1} />)
+  await server.resolveSubscription()
+  await server.resolvePendingQuery({
+    entries: [
+      entry(1, { gatekeeperId: DOC, resourceTitle: 'Notes', chatId: 1 }),
+      entry(2, { gatekeeperId: PLAIN, resourceTitle: 'Plan', chatId: 2 }),
+      entry(3, { gatekeeperId: 9, resourceTitle: 'Log' }),
+    ],
+  })
+  await act(async () => {})
+  expect(previews.map(({ title }) => title)).toEqual(['Notes'])
+
+  // Outside any chat, only what no chat's accept covers.
+  await view.render(<Probe chatId={null} />)
+  await act(async () => {})
+  expect(previews.map(({ title }) => title)).toEqual(['Log'])
+})
+
 it('lists a file a change names at once, while its folder is still being asked', async () => {
   const server = makeOverseer()
   const overseer = Object.assign(server.overseer, {
@@ -68,7 +101,7 @@ it('lists a file a change names at once, while its folder is still being asked',
   const offersPreview = previewOffers(listVendors)
   let previews: ConnectionPreview[] = []
   const Probe = () => {
-    previews = usePendingConnectionPreviews(overseer, offersPreview)
+    previews = usePendingConnectionPreviews(overseer, offersPreview, null)
     return null
   }
   await view.render(<Probe />)
@@ -124,7 +157,7 @@ it('lists a connection that could not be asked once it can be, and nothing anoth
   }) as RpcStub<Overseer>
   let previews: ConnectionPreview[] = []
   const Probe = ({ offersPreview }: { offersPreview: OffersPreview }) => {
-    previews = usePendingConnectionPreviews(overseer, offersPreview)
+    previews = usePendingConnectionPreviews(overseer, offersPreview, null)
     return null
   }
   const here = previewOffers(listVendors)
@@ -161,7 +194,7 @@ it('asks again as soon as at first once every connection has answered', async ()
   const offersPreview = previewOffers(listVendors)
   let previews: ConnectionPreview[] = []
   const Probe = () => {
-    previews = usePendingConnectionPreviews(overseer, offersPreview)
+    previews = usePendingConnectionPreviews(overseer, offersPreview, null)
     return null
   }
   await view.render(<Probe />)

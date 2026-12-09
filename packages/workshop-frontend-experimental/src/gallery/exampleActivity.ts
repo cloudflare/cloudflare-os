@@ -14,6 +14,7 @@ const chat = (id: number, title: string, minutes: number, more: Partial<AiChatMe
   title,
   started: ago(minutes + 600),
   lastActive: ago(minutes),
+  mode: 'review',
   ...more,
 })
 
