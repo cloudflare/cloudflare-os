@@ -594,7 +594,7 @@ theirs (`SharedAppPane`), with the way to the app, or a menu of them, else the L
 nothing of the workspace.
 
 `/workspaces` (the sidebar's folder button) lists every workspace: the pinned ones first, then the
-rest by when they were last active, grouped as the chat settings page groups its files. A workspace
+rest by when they were last active, grouped by when, as the Library's are (`groupByTime`). A workspace
 is pinned, never starred (a pin, `StarButton`'s `pin`), as pinning is what puts it in the sidebar:
 the server's `pinned`. The pinned ones' order is the user's preferences' (`starredWorkspaces`,
 kept and read by `workspaces/starredOrder.ts`), which the sidebar follows too: one pinned that the

@@ -151,7 +151,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   }, [firstFound])
   // The chat's settings, in the chat's place, with nothing beside them.
   const [settings, setSettings] = useState(false)
-  const [settingsTab, setSettingsTab] = useState<ChatSettingsTab>('library')
+  const [settingsTab, setSettingsTab] = useState<ChatSettingsTab>('settings')
   // The workspace's page, in the chat's place, which its crumb goes to.
   const [workspace, setWorkspace] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('chats')
@@ -265,7 +265,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
           onOpenWorkspace={openWorkspace}
           onDeleted={openWorkspace}
           onOpenSettings={() => {
-            setSettingsTab('library')
+            setSettingsTab('settings')
             setSettings(true)
           }}
           onOpenAttachment={handlers.onOpenAttachment}
