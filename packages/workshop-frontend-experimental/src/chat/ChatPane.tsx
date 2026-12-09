@@ -16,7 +16,8 @@ import { UserMessage } from '@/blocks/UserMessage'
 import { WorkLog } from '@/blocks/WorkLog'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useHandler } from '@/hooks/useHandler'
-import { useLiveWorkOpen } from '@/hooks/useLiveWorkOpen'
+import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
+import type { ThinkingDisplay } from '@/prefs/thinkingDisplay'
 import { ChatLayout } from '@/layouts/ChatLayout'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { OutOfCredits } from '@/settings/OutOfCredits'
@@ -150,14 +151,16 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const list = useRef<MessageListHandle>(null)
   const [sentFirst] = useState(() => firstMessageOf(workspaceId, chatId))
   const work = chat.status === 'ready' ? chat.work : EMPTY_FEED.work
-  // Open to start with where thinking is always shown (`prefs/liveWork`), and opened or put away by hand for
-  // this chat alone: that is not the setting, which would open how every reply came about with it. The
-  // setting changed since then wins again.
-  const [alwaysShowThinking] = useLiveWorkOpen()
-  const [liveWorkToggled, setLiveWorkToggled] = useState<{ open: boolean; setting: boolean }>()
-  const liveWorkOpen = liveWorkToggled?.setting === alwaysShowThinking ? liveWorkToggled.open : alwaysShowThinking
-  // Watched as they happen, the steps start open, and a step's key is toggled to put it away (`WorkLog`'s
-  // `startOpen`), which the reply they go to keeps where it arrives into them.
+  // Shown to start with, unless thinking is hidden (`prefs/thinkingDisplay`), when there is only the
+  // status until it is clicked; put away or opened by hand for this chat alone, which the setting
+  // changed since then undoes.
+  const [thinkingDisplay] = useThinkingDisplay()
+  const [liveWorkToggled, setLiveWorkToggled] = useState<{ open: boolean; setting: ThinkingDisplay }>()
+  const liveWorkOpen = liveWorkToggled?.setting === thinkingDisplay ? liveWorkToggled.open : thinkingDisplay !== 'hidden'
+  // Each step starts open where thinking is expanded, and as one line where it is collapsed, and a step's
+  // key is toggled to have it the other way (`WorkLog`'s `startOpen`), which the reply they go to keeps
+  // where it arrives into them.
+  const stepsOpen = thinkingDisplay === 'expanded'
   const toggledWork = useOpenKeys(disclosure, work.map(({ key }) => key))
   // The work handed over to a reply as it arrives (`work` is empty again): what showed it folds at
   // once (see `closingWork`), until there are steps again.
@@ -502,10 +505,10 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
             writing={chat.activity === WRITING}
             details={{
               open: liveWorkOpen && !handedOver.over,
-              onToggle: () => setLiveWorkToggled({ open: !liveWorkOpen, setting: alwaysShowThinking }),
+              onToggle: () => setLiveWorkToggled({ open: !liveWorkOpen, setting: thinkingDisplay }),
               handedOver: handingOver,
               content: (
-                <WorkLog steps={closingWork} toggledSteps={toggledWork} onToggleStep={disclosure.toggle} startOpen />
+                <WorkLog steps={closingWork} toggledSteps={toggledWork} onToggleStep={disclosure.toggle} startOpen={stepsOpen} />
               ),
             }}
           />

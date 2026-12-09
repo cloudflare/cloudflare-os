@@ -225,12 +225,11 @@ step is done, as the server words it afresh then. A new row (not one there when 
 its height as it fades in (`row-enter`, which clears `min-height` too), its words there at once. A row that opens gains its caret by fading it in, and what it did
 shows in the words' column, with nothing in the marks' column beside it; what streams in has its
 room ease to it (`SmoothHeight`). The reply as it is drafted (the "Writing…" step) is not drawn as the message
-will be: quiet grey 13px text behind a rule at its side, with no bubble. What is watched as it happens is
-open: here every step with something to show is open until it is put away by hand, and so is the trace of a
-reply that arrived into them (below), which keeps what was put away, so that whoever follows the work, to steer
-it, reads all of it. A trace opened later, by the brain button or as Always show thinking has it, is looked
-back on, and its steps start as one line each, opened by hand (`WorkLog`'s `startOpen`; a step's key in the
-`DisclosureStore` is toggled from how it starts, `toggledSteps`). A new row opens to
+will be: quiet grey 13px text behind a rule at its side, with no bubble. Whether a step with
+something to show starts open, as it happens and in the trace above a reply alike, is the Thinking setting's
+(below): each open where it is Expanded, and one line each, opened by hand, where it is Collapsed (`WorkLog`'s
+`startOpen`; a step's key in the `DisclosureStore` is toggled from how it starts, `toggledSteps`). The trace
+of a reply that arrived into the steps (below) keeps what was opened or put away there. A new row opens to
 what it did only once it is there, as it does when clicked: after `row-enter` (a frame after it is drawn, with
 no motion), so that it never comes in as tall as all of it at once.
 
@@ -1007,16 +1006,19 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
 Inspecting a workspace or a user's account (`inspectWorkspace`, `inspectUser`) has no page, as
 main has none. The gallery draws every part over a fake capability (`gallery/adminPreview.ts`).
 
-### Always show thinking
+### Thinking
 
-Preferences' Always show thinking, under Chat (`prefs/liveWork.ts`, kept on this device and read by
-`useLiveWorkOpen`; defined once in `usePreferenceSettings`, so ⌘K flips it too), is where a chat's steps start
-out while the assistant works. Opening or closing them in a chat (the status, the mascot or the heading) is
-that chat's alone for as long as it is open (`ChatPane`), and never changes the setting, which would open how
-every reply came about with it; the setting changed since wins. On, the steps are shown while the assistant works, and how a reply came about is
-open above each reply, without the brain button: a reply's trace is open when it is on and has not been
-put away, or off and has been opened (`ChatItemView`).
-Developer mode turns it on once, when it is switched on (`writeDevMode`).
+Preferences' Thinking, under Chat (`prefs/thinkingDisplay.ts`, kept on this device and read by
+`useThinkingDisplay`; defined once in `usePreferenceSettings`, so ⌘K sets it too), is how a chat shows what the assistant is doing: Hidden, Collapsed or
+Expanded. What was kept as on or off before is read as Expanded or Collapsed. Collapsed or Expanded,
+the steps are shown while the assistant works, and how a reply came about is shown above each reply:
+Collapsed, each step ("Thought", a tool it ran) is one line to open, and Expanded, each is open. Putting
+them away in a chat (the status, the mascot or the heading while it works, a reply's brain button after)
+is that chat's or that reply's alone (`ChatPane`, `ChatItemView`), and never changes the setting; the
+setting changed since wins for what is happening. Hidden, there is only the status while it works, and a
+reply's words, until the status or the reply's brain button is clicked, which open them as Collapsed has
+them.
+Developer mode sets it to Expanded once, when it is switched on (`writeDevMode`).
 
 ### Developer mode
 
@@ -1040,7 +1042,7 @@ a Cost order, and a message's details say how long a reply took (`AssistantItem.
 the message before it), its more menu copies the message's ID and raw JSON, and the chat's, the
 workspace's and the gadget's settings pages list their IDs (`DeveloperIds`), each copied by pressing it. Per-message tokens and cost are not on the
 wire (the server keeps the step's usage only in the chat's totals), so they are not shown. Turning it
-on also turns on Always show thinking (`prefs/liveWork.ts`), which a chat's own click puts away for that
+on also sets Thinking to Expanded (`prefs/thinkingDisplay.ts`), which a chat's own click puts away for that
 chat alone, as it is for anyone.
 
 ## Skills

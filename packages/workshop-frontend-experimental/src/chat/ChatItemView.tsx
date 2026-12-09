@@ -14,7 +14,7 @@ import { SystemRow, type SystemRowProps } from '@/blocks/SystemRow'
 import { UserMessage } from '@/blocks/UserMessage'
 import type { ActionResult } from '@/blocks/usePending'
 import { useDevMode } from '@/hooks/useDevMode'
-import { useLiveWorkOpen } from '@/hooks/useLiveWorkOpen'
+import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
 import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, MessagePart, NoticeItem, OutputItem, UserItem } from './chatItems'
 import { useOpenKeys, type DisclosureStore } from './DisclosureStore'
 import { isThinkingShown, thinkingKeys, toggleThinking } from './thinkingShown'
@@ -91,10 +91,12 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   const toggle = () => disclosure.toggle(item.key)
   const joins = { above: joinsAbove, below: joinsBelow }
   const devMode = useDevMode()
-  // With thinking always shown, how a reply came about is open unless it was put away, as the one that
-  // is alone starts out open in `WorkLog`.
-  const [alwaysShowThinking] = useLiveWorkOpen()
-  const thinkingByDefault = alwaysShowThinking || !!tracedWhileShown
+  // How a reply came about is above it unless it was put away, or, where thinking is hidden, until
+  // it is opened by its brain button. Its steps are each open where thinking is expanded, and
+  // otherwise one line each.
+  const [thinkingDisplay] = useThinkingDisplay()
+  const thinkingByDefault = thinkingDisplay !== 'hidden'
+  const stepsOpen = thinkingDisplay === 'expanded'
   // In developer mode, what else a message's more menu copies.
   const developerCopies = devMode ? { id: String(item.id), json: () => handlers.rawMessage(item.id) } : undefined
 
@@ -142,8 +144,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
             ? {
                 open: isThinkingShown(open, thinking, thinkingByDefault),
                 onToggle: () => toggleThinking(disclosure, thinking, thinkingByDefault),
-                // Its steps open where they were watched as it came, and one line each where it is looked back on.
-                content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: tracedWhileShown }),
+                content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: stepsOpen }),
                 shownAlready: tracedWhileShown,
               }
             : undefined}
