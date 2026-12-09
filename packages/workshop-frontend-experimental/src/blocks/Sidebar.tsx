@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import {
-  AppWindowIcon, ArrowLeftRightIcon, DashboardCircleIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
+  AppWindowIcon, ArrowLeftRightIcon, LibrariesIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -238,7 +238,7 @@ export const Sidebar = ({
   const libraryButton = (
     <span className="relative flex">
       <Button
-        icon={DashboardCircleIcon}
+        icon={LibrariesIcon}
         aria-label={waitingLabel('Library', waiting) ?? 'Library'}
         aria-current={library?.current ? 'page' : undefined}
         onClick={library?.onOpen}
@@ -374,7 +374,7 @@ export const Sidebar = ({
           <NavRows>
             <NavRow icon={<Folder02Icon />} label="Workspaces" current={workspacesPage?.current} onClick={workspacesPage?.onOpen} />
             <NavRow
-              icon={<DashboardCircleIcon />}
+              icon={<LibrariesIcon />}
               label="Library"
               aria-label={waitingLabel('Library', waiting)}
               current={library?.current}

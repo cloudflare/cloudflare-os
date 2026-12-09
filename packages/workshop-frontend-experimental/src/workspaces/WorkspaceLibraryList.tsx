@@ -1,4 +1,4 @@
-import { InboxIcon, PlusSignIcon } from '@/components/icons'
+import { LibrariesIcon, PlusSignIcon } from '@/components/icons'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
 import { workspaceAsideItems, type AsideItem } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
@@ -67,7 +67,7 @@ export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, output
         <EmptyState
           size="section"
           tinted
-          icon={InboxIcon}
+          icon={LibrariesIcon}
           title="Nothing made here yet"
           description="The apps, documents and files this workspace’s chats make show here, to open beside the page."
           actions={onMake && [{ label: 'Make something', icon: PlusSignIcon, variant: 'primary', onClick: onMake }]}

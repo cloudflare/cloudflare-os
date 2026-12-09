@@ -1,4 +1,4 @@
-import { DashboardCircleIcon, DiscoverCircleIcon, HistoryIcon, Layout01Icon, PlusSignIcon } from '@/components/icons'
+import { LibrariesIcon, DiscoverCircleIcon, HistoryIcon, Layout01Icon, PlusSignIcon } from '@/components/icons'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import { LibraryCard } from '@/blocks/LibraryCard'
 import type { LibraryMoreActions } from '@/blocks/LibraryMoreMenu'
@@ -188,7 +188,7 @@ export const LibraryView = ({
         <>
           <HeaderBubble>
             <h1 className="flex h-(--control-size) items-center gap-2 rounded-full bg-kumo-base pr-(--control-pad) pl-(--control-pad-icon) text-(length:--control-text) font-medium text-kumo-default ring-1 ring-kumo-line [&>svg]:size-[1.125em]">
-              <DashboardCircleIcon aria-hidden="true" />
+              <LibrariesIcon aria-hidden="true" />
               Library
             </h1>
           </HeaderBubble>
@@ -209,7 +209,7 @@ export const LibraryView = ({
         <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 pt-2 pb-8">
           {problem && <p role="alert" className="px-4 text-center text-base text-kumo-subtle">{problem}</p>}
           <EmptyState
-            icon={DashboardCircleIcon}
+            icon={LibrariesIcon}
             title="Nothing in your library yet"
             description="The apps, documents and other things your chats make are kept here, to open, star and share. Ask for something in a chat, or start from a template."
             actions={[
@@ -237,7 +237,7 @@ export const LibraryView = ({
                 <EmptyState
                   size="section"
                   tinted
-                  icon={onRecent ? HistoryIcon : DashboardCircleIcon}
+                  icon={onRecent ? HistoryIcon : LibrariesIcon}
                   title={onRecent ? 'Nothing recent' : 'Nothing here yet'}
                   description={onRecent ? 'What needs you, and what you open, shows here, so you can find your way back to it.' : undefined}
                   actions={[{ label: 'Show all', onClick: () => onTabChange(ALL_TAB) }]}
