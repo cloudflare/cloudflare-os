@@ -32,6 +32,11 @@ declare module '@tanstack/react-router' {
      */
     fromLibrary?: boolean
     /**
+     * Issues, or a report on it, was opened from the Issues panel: as a press on Issues' own row
+     * does, the report's thread, or else the list, takes focus as the page opens.
+     */
+    fromIssuesPanel?: boolean
+    /**
      * This step opened the settings, from the user's own menu in the sidebar, so the settings'
      * way out leaves them by going back.
      */

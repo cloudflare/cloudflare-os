@@ -49,8 +49,9 @@ src/
   notifications/ What is unread (`UnreadSummary`), the notices of the viewer's tasks
                 (`TaskNotices`), and this browser's notifications (`browserPush.ts`)
   issueReports/ Reports a user files for the deployment's admins: the one Report issue dialog
-                (`IssueReportsProvider`, `useReportIssue`), what filing one sends, the count of
-                those with an unseen reply, and Issues (`MyIssuesPane`)
+                and the Issues panel (`IssueReportsProvider`, `useReportIssue`, `useOpenIssues`),
+                what filing one sends, the count of those with an unseen reply, and Issues
+                (`MyIssuesPane`)
 
   files/        What a file is, from its name and type; plain functions any layer may use
   prefs/        What is kept between visits: on this device (layout), and what follows the user
@@ -1926,10 +1927,11 @@ chats (`/mock/*`) are laid out the same way on a narrow screen.
 
 ## Issue reports
 
-Report issue is on the Issues page, filed from where the user's own menu that opened it was (the
-workspace open, its chat, and the gadget beside it or on its own page), in a workspace's more menu
-on the Workspaces page, and in a workspace's Settings tab. Each asks `IssueReportsProvider` for the one dialog
-(`ReportIssueDialog`), as a menu's content goes when it closes. The report is filed first and stays
+Report issue is in the Issues panel, filed from where the user's own menu that opened it is (the
+workspace open, its chat, and the gadget beside it or on its own page), on the Issues page, as a
+general report, in a workspace's more menu on the Workspaces page, and in a workspace's Settings
+tab. Each asks `IssueReportsProvider` for the one dialog (`ReportIssueDialog`), as a menu's content
+goes when it closes. The report is filed first and stays
 filed; its images and the grant follow (`fileIssueReport`, plain and tested), and what failed is
 said beside the confirmation. A grant is offered only where the deployment lets content be read,
 and a workspace's only to its owner (`reportOffers`). Images are captured from the tab
@@ -1938,9 +1940,15 @@ and a workspace's only to its owner (`reportOffers`). Images are captured from t
 All of it, the admins' Reports part included, shows only while `useIssueReportsShown()` says the
 deployment and the user's `issue-reports` flag allow it (see docs/issue-reports.md).
 
-Issues (`/issues`, as the old app has it, `?report=` the one open) is in the user's own menu
-after the settings, which says how many reports hold a reply not yet seen, as a dot on the menu's
-button does; the provider reads that count on each connection, each minute the page is in sight,
+Issues in the user's own menu, after the settings, opens the Issues panel in place
+(`IssuesPanel`, held by the provider, `useOpenIssues`): Report issue, naming the workspace, and,
+inside a workspace only, the user's reports about it that are not closed, from the newest page
+of their reports (`openIssuesAbout`, plain and tested), so that one already filed is seen before
+another. Its Report goes on to the dialog as the panel's next page (the shared `Dialog`'s
+`page`), so one surface gives focus back once as it closes; each row opens its report on the
+Issues page (`/issues`, as the old app has it,
+`?report=` the one open). The menu says how many reports hold a reply not yet seen, as a dot on
+its button does; the provider reads that count on each connection, each minute the page is in sight,
 on coming back to the window, and after filing or opening a report (`useIssueReportCount`). The
 page (`useMyIssues`, ported) lists the reports a page at a time beside the open one, one at a time
 on a narrow screen: its public thread (`IssueThread`, which the admins' part shares), where they

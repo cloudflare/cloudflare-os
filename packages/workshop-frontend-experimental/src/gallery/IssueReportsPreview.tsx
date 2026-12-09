@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { IssueReportEntry, IssueReportGrant, OwnIssueReport } from '@gadgets/workshop-shared/api'
 import { IssueGrant } from '@/blocks/IssueGrant'
+import { IssuesPanel, type IssuesPanelIssues } from '@/blocks/IssuesPanel'
 import { IssueReplyBox } from '@/blocks/IssueReplyBox'
 import { IssueReportRow } from '@/blocks/IssueReportRow'
 import { IssueThread } from '@/blocks/IssueThread'
@@ -99,6 +100,46 @@ const PREVIEW_LIST: (Pick<OwnIssueReport, 'id' | 'text' | 'status' | 'priority' 
   { id: 'r-2', text: 'Report issue doesn’t open on my phone', status: 'withAdmin', priority: 'medium', filedAt: at(80), unseen: false },
   { id: 'r-3', text: 'Typo on the sign-in page', status: 'closed', priority: 'low', filedAt: at(400), unseen: false },
 ]
+
+type PanelCase = { label: string; about?: string; issues?: IssuesPanelIssues }
+
+const PANEL_CASES: Record<string, PanelCase> = {
+  workspace: { label: 'In a workspace', about: 'Q3 platform review', issues: { state: 'listed', reports: PREVIEW_LIST.filter(({ status }) => status !== 'closed') } },
+  home: { label: 'Outside a workspace' },
+  empty: { label: 'Nothing open about the workspace', about: 'Launch plan', issues: { state: 'listed', reports: [] } },
+  loading: { label: 'Still reading', about: 'Launch plan', issues: { state: 'loading' } },
+  failed: { label: 'The read failed', about: 'Launch plan', issues: { state: 'failed', problem: 'Couldn’t load your issue reports: The connection was lost.', onRetry: () => {} } },
+}
+
+/** The Issues panel, from the user's own menu: Report issue, naming the workspace, and the open reports about it. */
+export const IssuesPanelPreview = () => {
+  const { report, say } = useReport()
+  const [shown, setShown] = useState<{ key: string; open: boolean }>()
+  const chosen = shown && PANEL_CASES[shown.key]
+  const close = (said: string) => {
+    say(said)
+    setShown((current) => current && { ...current, open: false })
+  }
+  return (
+    <Section title="IssuesPanel (Report issue, about the workspace it was opened in, the user’s open reports about it, which head off a second report of the same thing, and the way to all of them; outside a workspace no list)">
+      {Object.entries(PANEL_CASES).map(([key, { label }]) => <Button key={key} onClick={() => setShown({ key, open: true })}>{label}</Button>)}
+      <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>
+      {shown && chosen && (
+        <IssuesPanel
+          open={shown.open}
+          onOpenChange={(open) => setShown((current) => current && { ...current, open })}
+          about={chosen.about}
+          issues={chosen.issues && (chosen.issues.state === 'failed' ? { ...chosen.issues, onRetry: () => say('read the list again') } : chosen.issues)}
+          onReport={() => close('opened Report issue')}
+          issueHref={(id) => `#${id}`}
+          onOpenIssue={(id) => close(`opened ${id}`)}
+          allHref="#my-issues"
+          onOpenAll={() => close('opened Issues')}
+        />
+      )}
+    </Section>
+  )
+}
 
 const GRANTS: { label: string; grant: IssueReportGrant; canGive?: boolean }[] = [
   { label: 'A workspace’s, live', grant: { id: 'g-1', scope: 'workspace', expiresAt: new Date(Date.now() + 40 * HOUR) } },

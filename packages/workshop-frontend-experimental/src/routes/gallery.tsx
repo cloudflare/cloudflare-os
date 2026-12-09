@@ -44,7 +44,7 @@ import { GadgetPagePreview } from '@/gallery/GadgetPagePreview'
 import { GadgetSettingsPreview } from '@/gallery/GadgetSettingsPreview'
 import { ConnectionsPreview } from '@/gallery/ConnectionsPreview'
 import { HeaderPreview } from '@/gallery/HeaderPreview'
-import { MyIssuesPreview, ReportIssuePreview } from '@/gallery/IssueReportsPreview'
+import { IssuesPanelPreview, MyIssuesPreview, ReportIssuePreview } from '@/gallery/IssueReportsPreview'
 import { LibraryListPreview } from '@/gallery/LibraryListPreview'
 import { LibraryMenuPreview } from '@/gallery/LibraryMenuPreview'
 import { LibraryPagePreview } from '@/gallery/LibraryPagePreview'
@@ -765,6 +765,7 @@ const PAGES: GalleryPage[] = [
   { id: 'search', group: 'App', name: 'Search', Page: SearchPreview },
   { id: 'sign-in', group: 'App', name: 'Sign in', Page: SignInPreview },
   { id: 'onboarding', group: 'App', name: 'Onboarding', Page: OnboardingPreview },
+  { id: 'issues-panel', group: 'App', name: 'Issues panel', Page: IssuesPanelPreview },
   { id: 'report-issue', group: 'App', name: 'Report issue', Page: ReportIssuePreview },
   { id: 'my-issues', group: 'App', name: 'Issues', Page: MyIssuesPreview },
   { id: 'whole-pages', group: 'App', name: 'Whole pages', Page: WholePagesPage },

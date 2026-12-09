@@ -59,7 +59,7 @@ import { sidebarConnections } from '@/connections/sidebarConnections'
 import { useExpiredAccounts } from '@/connections/useExpiredAccounts'
 import { useConnections } from '@/connections/useConnections'
 import { GatekeeperAppsProvider } from '@/gatekeeperApps/GatekeeperAppsProvider'
-import { useIssueReportCount, useIssueReportsShown } from '@/issueReports/IssueReportsContext'
+import { useIssueReportCount, useIssueReportsShown, useOpenIssues } from '@/issueReports/IssueReportsContext'
 import { IssueReportsProvider } from '@/issueReports/IssueReportsProvider'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
 import { AppSearch, type SearchContext } from './-AppSearch'
@@ -153,6 +153,7 @@ const AppFrame = () => {
   const gatekeeperApps = useGatekeeperApps()
   const issueCount = useIssueReportCount()
   const issuesShown = useIssueReportsShown()
+  const openIssues = useOpenIssues()
 
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
   const workspacePage = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
@@ -604,11 +605,8 @@ const AppFrame = () => {
       issuesPage={issuesShown ? {
         current: issuesPage !== undefined,
         unseen: issueCount.count,
-        onOpen: () => {
-          leaveSidebar()
-          // The page's Report issue files from where the menu was opened.
-          void navigate({ to: '/issues', state: { reportFrom: reportContext } })
-        },
+        // The sidebar stays behind the panel until it goes to a page: focus goes back to its menu.
+        onOpen: () => openIssues(reportContext, leaveSidebar),
       } : undefined}
       onSignOut={signOut}
       // Only where this page was served for the cookie the old UI's menu sets: where this app is all
