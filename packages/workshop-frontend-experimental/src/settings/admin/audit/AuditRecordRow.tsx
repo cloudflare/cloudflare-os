@@ -3,7 +3,7 @@ import { ArrowRight01Icon } from '@/components/icons'
 import type { AdminAccessRecord, AdminAuditRecord, AdminGrantRecord, AdminSettingChange, AdminUserAccessRecord, AdminWriteRecord } from '@gadgets/workshop-shared/api'
 import { Tag } from '@gadgets/ui'
 import { targetUserOf, type AuditFilter } from './auditFilter'
-import { ACCESS_LEVEL_NAMES, changeName, excerptLabel, EXPOSURE_NAMES, KIND_NAMES, openedForName, REFUSAL_NAMES, VIA_NAMES } from './auditText'
+import { ACCESS_LEVEL_NAMES, agentOf, changeName, excerptLabel, EXPOSURE_NAMES, KIND_NAMES, openedForName, REFUSAL_NAMES, VIA_NAMES } from './auditText'
 import { AuditValue } from './AuditValue'
 
 const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
@@ -113,9 +113,10 @@ export type AuditRecordRowProps = {
  * rest beneath it: the admin, the user reached and the workspace, each of which narrows the log to
  * it, how the call came, and a setting change's values before and after, or a call's reason, level
  * and arguments, or a write's workspace, reason and arguments, or a grant step's workspace, request,
- * reason and what the step adds. A call into a workspace is tagged with what it exposed, and a
- * request still pending as one, its details ending with `decision`. Ported from main's Audit tab,
- * which drew it as a table's row.
+ * reason and what the step adds. A call into a workspace is tagged with what it exposed, a
+ * write an agent asked for through the admin connection as an agent's, its details naming the
+ * agent's workspace, and a request still pending as one, its details ending with
+ * `decision`. Ported from main's Audit tab, which drew it as a table's row.
  */
 export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowProps) => {
   const [open, setOpen] = useState(false)
@@ -129,6 +130,7 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
   }, [pending, open])
   const time = TIME.format(record.at)
   const target = targetUserOf(record)
+  const agent = agentOf(record)
   const reached = record.kind === 'setting' ? 'Deployment-wide' : target ? `Reached ${target}` : 'Reached someone unknown'
 
   return (
@@ -151,6 +153,7 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
             <Tag>{KIND_NAMES[record.kind]}</Tag>
             {record.kind === 'workspace' && <ExposureTag exposed={record.exposed} />}
             {pending && <Tag className="border-kumo-info text-kumo-info">Pending</Tag>}
+            {agent && <Tag>Agent</Tag>}
             {(record.kind === 'workspace' || record.kind === 'user') && record.refused && <Tag className="border-kumo-warning text-kumo-warning">Refused</Tag>}
           </span>
           <span className="text-sm wrap-anywhere text-kumo-subtle">
@@ -181,6 +184,8 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
             )}
             {record.kind === 'grant' ? <GrantDetails record={record} /> : record.kind !== 'setting' && <CallDetails record={record} />}
             <Detail term="Via">{VIA_NAMES[record.via]}</Detail>
+            {/* Not a way to narrow the log: its workspace is the one a call went into. */}
+            {agent && <Detail term="Agent’s workspace"><Id>{agent.workspaceId}</Id></Detail>}
           </dl>
           {record.kind === 'setting' && <SettingChanges changes={record.changes} />}
           {decision}
