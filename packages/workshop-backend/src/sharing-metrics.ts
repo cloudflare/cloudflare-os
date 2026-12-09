@@ -26,7 +26,11 @@ const MAX_FAILURE_POINTS = 32;
 /** The workspace an open is of (OverseerImpl). */
 export interface SharingOpenHost {
   readonly ctx: {readonly id: {toString(): string}};
-  readonly ownerId?: string;
+  /**
+   * Its stored owner, not OverseerImpl.ownerId, which deletion clears while the owner may still
+   * try to open it.
+   */
+  readonly storage: {readonly ownerId: {get(): string | undefined}};
 }
 
 /** The step of observer verification at which a connection failed. */
@@ -119,7 +123,7 @@ export class SharingOpen {
   // Records the open, refused with `refusal` if given. Logs rather than throws what that throws.
   #end(refusal?: {error: unknown}): void {
     try {
-      if (this.actorId === this.host.ownerId) return;
+      if (this.actorId === this.host.storage.ownerId.get()) return;
       let reason = refusal ? this.#reason ?? this.#refusalReason(refusal.error) : undefined;
       this.#record({
         eventType: "open", source: this.details.source, stage: this.stage,
@@ -147,7 +151,7 @@ export class SharingOpen {
   #record(event: Omit<SharingMetricInput,
       "actorId" | "ownerId" | "workspaceId" | "grant" | "gadgetId">): void {
     recordSharing({
-      ...event, actorId: this.actorId, ownerId: this.host.ownerId,
+      ...event, actorId: this.actorId, ownerId: this.host.storage.ownerId.get(),
       workspaceId: this.host.ctx.id.toString(), grant: this.grant, gadgetId: this.details.gadgetId,
     });
   }

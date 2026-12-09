@@ -145,6 +145,7 @@ import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
+  type UnredeemedShareKey,
 } from "./sharing";
 import {
   MAX_VERIFICATION_PASSES, ObserverLedger, sameObserverScope, type ObserverScope,
@@ -14397,23 +14398,20 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       }
       let firstOpen = !this.impl.ownerId;
       if (firstOpen) {
-        // This Overseer hasn't been initialized yet.
-        await this.ctx.blockConcurrencyWhile(async () => {
+        // This Overseer hasn't been initialized yet. A lookup miss is returned rather than thrown:
+        // a throw here breaks the input gate, which resets the object without settling this
+        // promise, so the open would go unrecorded and every concurrent request would fail too.
+        let found = await this.ctx.blockConcurrencyWhile(async () => {
           // Verify that the owner believes it exists. The owner account must be initialized with
           // any new gadgets first before the gadget is actually opened.
           let owner = this.impl.users.get(this.impl.users.idFromString(userId));
           let meta = await owner.getWorkspace(this.ctx.id.toString());
-          if (!meta) {
-            throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-          }
-          if (meta.owner) {
-            // The user's DO contains a record indicating that this gadget was shared to them by
-            // some other owner. This gadget may have existed in the past, and then was deleted,
-            // which does not proactively clean up share recipient's references. We need to treat
-            // this as missing otherwise we'll inadvertently create a new gadget with this ID
-            // belonging to a different user than the original.
-            throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-          }
+          // A `meta.owner` means the user's DO contains a record indicating that this gadget was
+          // shared to them by some other owner. This gadget may have existed in the past, and then
+          // was deleted, which does not proactively clean up share recipient's references. We need
+          // to treat this as missing otherwise we'll inadvertently create a new gadget with this
+          // ID belonging to a different user than the original.
+          if (!meta || meta.owner) return false;
 
           // Owner says we exist, so let's initialize ourselves.
           this.impl.ownerId = userId;
@@ -14421,7 +14419,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
           this.impl.storage.ownerId.put(userId);
 
           this.#initializeNewWorkspace();
+          return true;
         });
+        if (!found) throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
       }
 
       let isOwner = (userId == this.impl.ownerId);
@@ -14461,16 +14461,20 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       let access: CollaboratorAccess = {role: "build"};
 
       if (!isOwner) {
-        open.stage = "redeem";
+        open.stage = "access";
         let sharing = await this.impl.getSharingManager();
 
         // If a share key was provided, redeem it. The owner already has full access and should not
         // appear in the collaborators table.
-        let unredeemed = shareKey ? await sharing.redeemShareKey({
-          rawKey: shareKey,
-          profileId,
-          fetchProfile: () => clientUser.whoami(),
-        }) : undefined;
+        let unredeemed: UnredeemedShareKey | undefined;
+        if (shareKey) {
+          open.stage = "redeem";
+          unredeemed = await sharing.redeemShareKey({
+            rawKey: shareKey,
+            profileId,
+            fetchProfile: () => clientUser.whoami(),
+          });
+        }
         open.stage = "access";
 
         // Ambient reconciliation may attach Gatekeepers after open() starts. Finish it before taking
