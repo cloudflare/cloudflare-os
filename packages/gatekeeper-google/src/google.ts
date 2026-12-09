@@ -2236,7 +2236,10 @@ export class GoogleCalendarGatekeeperImpl
       return resource.kind !== "event" ? subresource
         : calendarSubresourceId(resource.calendarId, shared.has(subresource) ? "events" : "private");
     }))];
-    let events = subresources.filter((_, index) => parsed[index].kind === "event");
+    // An event on a calendar already required in full needs nothing looked up of its own.
+    let whole = new Set(parsed.filter(({kind}) => kind === "calendar").map(({calendarId}) => calendarId));
+    let events = subresources.filter((_, index) =>
+      parsed[index].kind === "event" && !whole.has(parsed[index].calendarId));
     if (events.length === 0) return verifyGoogleSubresourceAccess(observers, required(new Set()));
     // Whoever passes as though no event were still shared needs none looked up. Only a shortcut:
     // an answer Google won't give here may not be one the check below needs.

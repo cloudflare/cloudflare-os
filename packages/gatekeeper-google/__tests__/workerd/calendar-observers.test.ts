@@ -445,6 +445,15 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.eventLookups).toEqual([]);
   });
 
+  it("looks up no event on a calendar some other read already requires in full", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+
+    await expect(calendar.verify({reader: "reader"}, [BOUND_CALENDAR, BOUND_EVENTS, RETRO_EVENT]))
+      .resolves.toEqual({allowedObserverIds: []});
+    expect(calendar.backend.eventLookups).toEqual([]);
+  });
+
   it("lets a reader in on the answers it needs when Google refuses the one it doesn't", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
