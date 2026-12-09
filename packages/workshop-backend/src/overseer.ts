@@ -615,6 +615,7 @@ function observerBindingNeed(record: GatekeeperRecord): ObserverBindingNeed {
     resourceUrl: record.resourceUrl,
     resourceTypeId: record.creationSpec?.type === "gatekeeper"
       ? record.creationSpec.resourceTypeId : undefined,
+    ...(record.creationSpec?.type === "ambient" ? {ambient: true as const} : {}),
   };
 }
 
@@ -7771,9 +7772,9 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Records a pending action as rejected by `resolvedBy` (by nobody when its connection is
-  // removed), with the error that showed it could not apply, if one did. Its pending-push marks
-  // are removed in the same durable step (nothing was transmitted, so nothing became proven). An
-  // agent's turn finds the rejection when it resumes.
+  // removed with no user's decision), with the error that showed it could not apply, if one did.
+  // Its pending-push marks are removed in the same durable step (nothing was transmitted, so
+  // nothing became proven). An agent's turn finds the rejection when it resumes.
   recordRejection(id: number, resolvedBy: AiChatAuthorInfo | undefined,
                   applyError?: ApplyError): void {
     let record = this.storage.actions.get(id);
@@ -8072,7 +8073,19 @@ class OverseerImpl implements AgentHooks {
   // no gadget's or agent spawner's env retains a dangling entry. (This is distinct from merely
   // unbinding it from one gadget -- GadgetClient.unbind() -- which leaves the gatekeeper alive,
   // possibly orphaned.)
-  removeGatekeeper(id: number) {
+  //
+  // Every action still queued against the connection is rejected, since none can apply now:
+  // given `resolvedBy`, as that user's decision, and otherwise by nobody (as for ambient
+  // reconciliation). A removal by a user is refused before anything changes while a decision on
+  // one of them is in flight, which would otherwise record its own outcome after this one (see
+  // claimDecision).
+  removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo) {
+    let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(id));
+    if (resolvedBy && queued.some(action => this.#deciding.has(action.id))) {
+      throw new Error("A decision on one of this connection's requests is still in progress. " +
+          "Try again once it finishes.");
+    }
+
     // An agent spawner is proposed by the chats with edges pending on it.
     let affectedChats = this.#chatsProposing(id);
     for (let chatId of this.#deleteBindingEdges(edge => edge.target === id)) {
@@ -8084,8 +8097,8 @@ class OverseerImpl implements AgentHooks {
     // a push still queued against this gatekeeper: it can never apply once it is gone. (The
     // action records themselves remain, as the audit log; onRemote/pullableFrom metadata also
     // remains -- a wrong entry only makes a future pull fail with its "reconnect" error.)
-    for (let action of Array.from(this.storage.actions.pendingByGatekeeper.get(id))) {
-      if (action.type === "action") this.recordRejection(action.id, undefined);
+    for (let action of queued) {
+      if (action.type === "action") this.recordRejection(action.id, resolvedBy);
     }
 
     // Hooks bound through this connection die with it, synchronously: deleting the record is the
@@ -16998,8 +17011,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     await this.impl.discardBranch(chatId, 0, discarding);
 
     // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
-    // and provisional binding edges.
+    // and provisional binding edges. Its drafts of surviving gadgets stop too, so none keeps
+    // running the discarded code.
     await this.impl.removeChatWorkpieces(chatId);
+    this.impl.proposedChangesChanged(chatId);
     this.impl.storage.chatMeta.delete(chatId);
     this.impl.storage.chatContext.delete(chatId);
     for (let event of Array.from(this.impl.storage.chatNotifications.list({prefix: chatKeyPrefix(chatId)}))) {
@@ -18820,8 +18835,9 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   // See GadgetClientImpl: `joinedAs` counts a collaborator's retained capability toward
   // #hasCollaboratorSession; omitted for the owner's and for internal construction. Sessions it
   // opens count too (see openGatekeeperSession). `actorUserId` (hex user DO ID of the client
-  // holding this capability) feeds analytics and gates `getCreatedAccountId()`, which returns the
-  // creating account ID only to the creator.
+  // holding this capability) names who removes the connection (for analytics and as the rejecter
+  // of actions still queued on it) and gates `getCreatedAccountId()`, which returns the creating
+  // account ID only to the creator.
   #leaveSession?: () => void;
 
   constructor(private impl: OverseerImpl, private id: number,
@@ -18837,15 +18853,31 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   }
 
   async remove(): Promise<void> {
+    let resolvedBy = await retryOnDoReset(() => this.impl.wrapUserDo(
+        this.impl.users.get(this.impl.users.idFromString(this.actorUserId))).whoami(),
+        this.impl.logger);
     let record = this.impl.storage.gatekeepers.get(this.id);
-    this.impl.removeGatekeeper(this.id);
+    // Already removed, as by an earlier call: nothing is left to do or record.
+    if (!record) return;
+    // Admission checks the connection until it is removed, so a chat that read through it must
+    // go first. Nothing may yield from this check to the removal.
+    if (this.impl.observerLedger.chatsUsing(this.id).length > 0) {
+      throw new Error(
+          "The chats using this connection changed. Review the updated list and try again.");
+    }
+    this.impl.removeGatekeeper(this.id, resolvedBy);
     this.impl.recordGadgetAnalytics({
       event_name: "connection_removed",
       user_id: this.actorUserId,
       gatekeeper_id: this.id,
-      connection_type: connectionTypeFromCreationSpec(record?.creationSpec?.type),
-      vendor_id: record?.creationSpec?.type === "gatekeeper" ? record.creationSpec.vendorId : undefined,
+      connection_type: connectionTypeFromCreationSpec(record.creationSpec?.type),
+      vendor_id: record.creationSpec?.type === "gatekeeper" ? record.creationSpec.vendorId : undefined,
     });
+  }
+
+  async listChatsUsing(): Promise<Pick<AiChatMetadata, "id" | "title">[]> {
+    this.#getRecord();
+    return this.impl.observerLedger.chatsUsing(this.id);
   }
 
   async getId(): Promise<number> {

@@ -379,7 +379,7 @@ const REPO_GADGET_REQUIREMENT = {
 };
 const LIBRARY_REQUIREMENT: ObserverBindingNeed = {
   gatekeeperId: AMBIENT_GATEKEEPER_ID, vendorId: "library", resourceTitle: "Library",
-  resourceUrl: undefined, resourceTypeId: undefined,
+  resourceUrl: undefined, resourceTypeId: undefined, ambient: true,
 };
 
 // Writes `files` as a commit by COMMITTER.

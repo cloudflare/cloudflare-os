@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest'
-import { itemFocusOf, previewAt, previewKey, type ConnectionPreview, type PreviewOffer } from './connectionPreview'
+import type { RpcStub } from 'capnweb'
+import type { Overseer, WorkpieceId } from '@gadgets/workshop-shared/api'
+import {
+  itemFocusOf, previewAt, previewKey, previewOffers, type ConnectionPreview, type PreviewOffer,
+} from './connectionPreview'
 
 const DOC: ConnectionPreview = { gatekeeperId: 7, title: 'Plan', iconUrl: 'data:,doc' }
 const FILE: ConnectionPreview = {
@@ -52,4 +56,27 @@ it('names the item a preview shows as its frame would, with nothing that reorder
   // An emoji across the cut is left out whole, not half of it.
   const label = itemFocusOf({ gatekeeperId: 8, item: 'files:a', title: `${'a'.repeat(118)}😀b` })!.label
   expect([label.length, label.endsWith(`${'a'.repeat(118)}…`)]).toStrictEqual([119, true])
+})
+
+it('offers nothing of a connection once it is deleted, cached, being described, or of an item', async () => {
+  const describing = Promise.withResolvers<{ hasGadgetUi: boolean }>()
+  const overseer = {
+    getGatekeeperById: (id: WorkpieceId) => ({
+      describe: () => id === 8 ? describing.promise : Promise.resolve({ hasGadgetUi: true }),
+      getCreationSpec: async () => ({ type: 'ambient' }),
+      [Symbol.dispose]: () => {},
+    }),
+  } as unknown as RpcStub<Overseer>
+  const offersPreview = previewOffers(async () => [])
+  expect(await offersPreview(overseer, { gatekeeperId: 7 })).toEqual({ iconUrl: undefined })
+  const inFlight = offersPreview(overseer, { gatekeeperId: 8 })
+
+  offersPreview.deleted(7)
+  offersPreview.deleted(8)
+  describing.resolve({ hasGadgetUi: true })
+  await expect(inFlight).rejects.toThrow('deleted')
+  await expect(offersPreview(overseer, { gatekeeperId: 7 })).rejects.toThrow('deleted')
+  await expect(offersPreview(overseer, { gatekeeperId: 8, item: 'files:a' })).rejects.toThrow('deleted')
+  // Another connection of the workspace is still offered.
+  expect(await offersPreview(overseer, { gatekeeperId: 9 })).toEqual({ iconUrl: undefined })
 })

@@ -876,11 +876,23 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    reachable) is the different case Step 5's scope test handles: the gatekeeper still knows the
    id, but the observer can no longer reach what it produces, so they are de-registered from it
    instead of blocking.
-8. **Removing a connection that read restricted data** — removal is not guarded by
-   `containsRestrictedData`. The record is what observer verification runs against, so removing a
-   producer drops the check for data that outlives it in chat history and storage. The intended
-   remedy is that a future connection-removal UI asks the owner to certify that no sensitive data
-   from that connection has been retained in the workspace, for any connection.
+8. **Removing a connection that read restricted data** — by design, `GatekeeperClient.remove()`
+   lets any `build` member delete a connection without owner approval, even when the workspace
+   has read restricted data from it. Deleting the connection removes its observer check, including
+   for data it supplied that remains in gadget storage or in chats that recorded no requirement
+   (`remove()` is refused while a chat that did exists; see "Removal" in §10). The
+   workspace share dialog offers it to whoever may invite, which is every `build` member unless
+   `ownerInvitesOnly` is set and then only the owner, on its Protected resources page for each
+   non-ambient connection listed there, behind a confirmation that says recipients will no longer
+   be verified against it, that gadgets and agents can no longer read from it, and which chats
+   that read through it (`GatekeeperClient.listChatsUsing()`) are deleted with it. The
+   confirmation does not mention the data that stays in the workspace.
+   The page lists what `listObserverRequirements()` returns, which is connections to a vendor:
+   never an AI-model connection or an agent spawner, and nothing at all while a legacy connection
+   makes that call fail.
+   When a user removes a connection, Workshop records its queued actions as rejected by that
+   user without asking the gatekeeper to reject them. They stay in action history but cannot be
+   approved. A removal is refused while a decision on one of them is in flight.
 
 ---
 
@@ -1233,6 +1245,13 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   subresources.
 - **Removal.** A disconnected connection's audit records stay, but admission ignores them: its
   checks go with it, even when data it read survives (edge case 8).
+  `GatekeeperClient.remove()` throws, keeping the connection, while a chat that recorded
+  requirements through it exists (`listChatsUsing()`), so no removal leaves such a chat behind.
+  A caller deletes those chats first (`Overseer.deleteChat()`), while admission still checks the
+  connection; `remove()` checks and removes in one step, so a chat that records a requirement
+  meanwhile keeps the connection. Chats already deleted stay deleted. Reads that reported no
+  subresources, gadget-attributed reads, copies in gadgets, gadget storage, committed code and
+  the action audit log are not deleted.
 - **Direct contexts only.** A chat binding read records requirements only on that chat, checked
   against "build" collaborators; a gadget binding read only on that gadget, checked against
   "build" collaborators and those holding a gadget that reaches it. Gadget session access, root

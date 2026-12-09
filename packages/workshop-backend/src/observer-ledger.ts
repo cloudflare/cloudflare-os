@@ -19,7 +19,7 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
-import type { WorkpieceId } from "@gadgets/workshop-shared/api";
+import type { AiChatMetadata, WorkpieceId } from "@gadgets/workshop-shared/api";
 import type {
   Gatekeeper, GatekeeperUserVerifier, ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -408,6 +408,20 @@ export class ObserverLedger {
       if (ids.size > 0) requirements.set(connection.id, [...ids]);
     }
     return {gatekeepers, requirements};
+  }
+
+  /** The existing chats that recorded requirements through `gatekeeperId`. */
+  chatsUsing(gatekeeperId: WorkpieceId): Pick<AiChatMetadata, "id" | "title">[] {
+    let index = this.#storage.actions.byObserverRequirement;
+    let recorded = (chatId: number) => {
+      let prefix = observerRequirementPrefix(gatekeeperId, {type: "chat", chatId});
+      for (let _ of index.listKeys({prefix, limit: 1})) return true;
+      return false;
+    };
+    // Listed up front: each probe lists the index, which would end this listing.
+    return Array.from(this.#storage.chatMeta.list())
+        .filter(({id}) => recorded(id))
+        .map(({id, title}) => ({id, title}));
   }
 
   /**
