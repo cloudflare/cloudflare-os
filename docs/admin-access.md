@@ -658,8 +658,9 @@ are refused `contentOff`.
   It never reaches the workspace: the title and the owner it carries are the directory's, as
   for an open refused before it reaches a workspace. `AdminSettings` then refuses a second
   request while one for the workspace is pending (`requestPending`) and one more than
-  `MAX_PENDING_CONTENT_REQUESTS` (1000) pending across the deployment (`tooManyRequests`), records
-  the request, and only once its record exists stores it. It stays pending for a day
+  `MAX_PENDING_CONTENT_REQUESTS` (1000) pending across the deployment, or, for a request through
+  the admin connection, than `MAX_PENDING_AGENT_CONTENT_REQUESTS` (100) of agents'
+  (`tooManyRequests`), records the request, and only once its record exists stores it. It stays pending for a day
   (`ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS`), and ends sooner when its requester stops being an
   admin.
 - **The list.** `listContentAccessRequests()` returns every admin's requests, the pending ones
@@ -677,8 +678,10 @@ are refused `contentOff`.
   badge. The Workshop does not make requests: an admin makes one through the
   API or `cf-os api`.
 - **The approval.** `approveContentAccess(requestId)`. `AdminSettings` claims the pending request
-  for the caller, refusing its requester (`secondAdminRequired`, which leaves it pending), a
-  request that is no longer pending (`requestNotPending`) and a level below `"content"`. The claim
+  for the caller, refusing its requester (`secondAdminRequired`) and, for a request an agent made
+  (see [Through an agent](#through-an-agent)), a member of the agent's workspace
+  (`requestInsider`), each of which leaves it pending, a request that is no longer pending
+  (`requestNotPending`) and a level below `"content"`. The claim
   is the request's one way out of `"pending"`. `AdminApiImpl` then asks the workspace for the
   grant (`grantAdminContent()`), which checks again, in its own environment, that the two are
   admins and not one admin, that the request gave it no grant already (`requestNotPending`), the
@@ -822,7 +825,7 @@ Audit tab, never by the workspace's members.
 - **refuses a workspace never initialised or since deleted** (`workspaceNotFound`) before anything
   else, writing nothing, as `openForAdmin()` does;
 - rejects with a `TypeError` a reason that is blank or longer than
-  `MAX_ADMIN_ACCESS_REASON_LENGTH` (500) characters, a `via` that is not `"api"` or `"cli"`, and
+  `MAX_ADMIN_ACCESS_REASON_LENGTH` (500) characters, a `via` that is not an `AdminVia`, and
   arguments that are not the action's (`adminWriteArgs()`: each action takes only its own,
   `AdminWriteArgs` lists them, and only what the action takes is kept);
 - **re-checks the admin and the switch** through the workspace's own environment (`impl.env`): the
@@ -872,23 +875,47 @@ workspace about 100 ms after it answers, and an operation can throw partway.
 
 ## Through an agent
 
-A workspace owner who is a deployment admin can give its agents and gadgets this API's reads,
-through the admin connection, a gatekeeper built into the Workshop (`admin-gatekeeper.ts`,
+A workspace owner who is a deployment admin can give its agents and gadgets this API's reads, and
+a write and a content request that wait for a person, through the admin connection, a gatekeeper built into the Workshop (`admin-gatekeeper.ts`,
 connection "Deployment admin"). They add it from the connection picker or the composer, and an
 agent spawner may bind it, so the agents it spawns hold it as any other connection in their env.
 `Overseer.newAdminGatekeeper()` is the one place it is added, and refuses anyone but such an owner:
 a collaborator cannot add it, an admin or not, since it reads as the owner.
 
-**What it serves.** A session is an `AdminBinding` (in `api.ts`, a `Pick` of `AdminApi`): the
-seven reads `getSettings()`, `listUsers()`, `listWorkspaces()`, `inspectWorkspace()`,
-`inspectUser()`, `listAdminAudit()` and `getAdminAuditStats()`, and every method of the two views
-the inspections open. The agent's declarations are generated from that type
-(`packages/api-schema`). Each method is wrapped by hand: it requires the owner to be a deployment
-admin now, makes the call on an `AdminApiImpl` acting as the owner and labelled
+**What it serves.** A session is an `AdminBinding` (in `api.ts`, an interface extending a `Pick` of
+`AdminApi`): the nine reads `getSettings()`, `listUsers()`, `listWorkspaces()`,
+`inspectWorkspace()`, `inspectUser()`, `listAdminAudit()`, `getAdminAuditStats()`,
+`listContentAccessRequests()` and `getContentAccessRequest()`, every method of the two views the
+inspections open, and the two queued calls below. The agent's declarations are generated from
+that type (`packages/api-schema`). Each read is wrapped by hand: it requires the owner to be a
+deployment admin now, makes the call on an `AdminApiImpl` acting as the owner and labelled
 `via: "gatekeeper"`, records an observation with its own title and description, its arguments as
-fields, and asks again before it answers. No setter or write is wrapped, so none is reachable.
-The view's [content reads](#the-five-content-reads) are among them, and answer only under a live
-grant, as for any admin.
+fields, and asks again before it answers. No setter, no other write and no decision on a content
+request is wrapped, so none is reachable. The view's [content reads](#the-five-content-reads) are
+among them, and answer only under a live grant, as for any admin.
+
+**What it queues.** `writeWorkspace()` and `requestContentAccess()` take `AdminApi`'s parameters
+and resolve to nothing: each queues an action on the connection's facet
+(`admin-gatekeeper-actions.ts`, the kit's `defineActions` over an `ActionJournal` in the facet's
+storage) and reads nothing, so it marks nothing restricted. Before anything is queued the session
+checks the workspace id's form and the arguments as the Admin API would (`adminWriteArgs()`,
+`validateAdminAccessReason()`),
+refuses a write to the connection's own workspace, and requires the owner to be an admin and the
+connection on. Neither kind may be approved by a rule (`autoApprovable: false`: write-gatekeeper
+rules 4 and 7); each awaits its decision, so the agent's turn pauses on its card, and is claimed
+before it applies, so it never runs twice. Applying opens an `AdminApiImpl` as the owner, through
+the connection (`AdminCaller` `{via: "gatekeeper", workspaceId}`), once the owner is still an admin
+and the connection still on, else the action stays pending, and makes the one call. A refusal the
+Admin API makes before it writes or files anything (`TERMINAL_REFUSALS`) fails the action for
+good; a demoted owner leaves it pending; anything else is an outcome nobody knows, never run again.
+The write's record and the request's carry `via: "gatekeeper"`, the agent's workspace (`agent`)
+and the agent's reason, which the person who approved the card read. The request's denial and
+approval are a person's, made in the Audit tab or through the API: their records carry that
+admin's own `via` (`"api"` or `"cli"`) and keep the request's `agent` and reason. An approved
+request then waits, as any other, for a second admin, who may be neither its requester nor a
+member of the agent's workspace as it was when the request was filed: its owner or a current
+collaborator, one with a live path from the owner (`Overseer.adminRequestInsiders()`, kept on the
+stored request and never returned).
 
 **Who sees what it read.** Its reads set the restricted-data latch and report one subresource,
 `global`, so the workspace's actions wait for a person and its web fetches are restricted. A
@@ -1427,10 +1454,11 @@ The admins' grant methods refuse with a code from `ADMIN_GRANT_ERROR_CODES` (rea
 | `ADMIN_GRANT_REQUEST_NOT_FOUND` | No content access request has that id. A request is forgotten a day after it is resolved. |
 | `ADMIN_GRANT_REQUEST_NOT_PENDING` | The request was approved, denied or has expired, or the workspace already gave its grant. |
 | `ADMIN_GRANT_REQUEST_PENDING` | A request for the same workspace is pending. |
-| `ADMIN_GRANT_TOO_MANY_REQUESTS` | `MAX_PENDING_CONTENT_REQUESTS` (1000) requests are pending across the deployment. |
+| `ADMIN_GRANT_TOO_MANY_REQUESTS` | `MAX_PENDING_CONTENT_REQUESTS` (1000) requests are pending across the deployment, or, for an agent's request, `MAX_PENDING_AGENT_CONTENT_REQUESTS` (100) of agents'. |
 | `ADMIN_GRANT_WORKSPACE_UNLISTED` | A request for a workspace the directory does not list: whoever approves must see its owner. |
 | `ADMIN_GRANT_WORKSPACE_CHANGED` | An approval reached a workspace whose owner is not the one the request named, so no grant was given. |
 | `ADMIN_GRANT_SECOND_ADMIN_REQUIRED` | The admin who made a request tried to approve it, or the workspace was handed such an approval: another admin must approve it. |
+| `ADMIN_GRANT_REQUEST_INSIDER` | An admin who was a member (the owner or a collaborator) of the workspace an agent's request came from, when it was filed, tried to approve it: an admin outside it must. |
 
 The issue report methods refuse with a code from `ISSUE_REPORT_ERROR_CODES`, listed in
 [issue-reports.md](issue-reports.md#error-codes); the admins' also refuse with `ADMIN_NOT_ADMIN`.
@@ -1469,6 +1497,11 @@ Unit suites, in `packages/workshop-backend/__tests__/`:
   and letting go of a view it opened, a demotion stopping the session and its views, malformed
   arguments and unwrapped methods refused; and its facet, made by a real Overseer, verifying
   observers by the Workshop's verifiers and reading the real Admin API as its owner.
+- `admin-gatekeeper-actions.test.ts`: the connection's two actions over a journal and a recording
+  Admin API, their cards, no rule approving them, the claim before the one call, which refusals
+  fail an action for good and which leave it pending; and through its facet, the checks made
+  before anything is queued, its own workspace refused, and an approved action made as the owner
+  through the connection, or left pending while the owner is no admin or the connection is off.
 - `admin-view.test.ts`: `adminViewCall()`, the call discipline both views share: the order of its
   checks, its read of the setting, the read and the record before the answer; each call recorded
   with no retention, its read handed the level in force; a call refused and recorded while the
@@ -1642,8 +1675,9 @@ Integration suites, in `packages/integration-tests/__tests__/`:
   nothing changing when the record cannot be written; every action as its operation,
   and anything else refused; a workspace that is gone; and every write refused once a redeploy
   leaves `ADMIN_WORKSPACE_WRITES` unset.
-- `admin-gatekeeper.test.ts`: the admin connection end to end, as [Through an
-  agent](#through-an-agent) describes it ([integration-testing.md](integration-testing.md#the-admin-connection)).
+- `admin-gatekeeper.test.ts` and `admin-gatekeeper-actions.test.ts`: the admin connection end to
+  end, its reads and its two actions, as [Through an agent](#through-an-agent) describes it
+  ([integration-testing.md](integration-testing.md#the-admin-connection)).
 
 The integration suite reaches Durable Object storage directly (see
 [integration-testing.md](integration-testing.md#reaching-a-durable-objects-storage-from-a-test)): it

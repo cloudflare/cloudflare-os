@@ -241,6 +241,13 @@ export type UpdateCheck = {
   result?: { latestReleaseId: string; upgradeAvailable: boolean; availableSince?: number };
 };
 
+/**
+ * A content access request as AdminSettings stores it. `insiders`, for a request through the admin
+ * connection, holds the canonical ids of the members (owner and collaborators) its agent's workspace
+ * had when it was made, none of whom may approve it (see isRequestInsider()). Never returned.
+ */
+export type StoredContentRequest = AdminContentRequest & { insiders?: string[] };
+
 export function makeAdminSettingsStorage(storage: DurableObjectStorage) {
   return createTypedStorage(storage, {
     collections: {
@@ -252,7 +259,7 @@ export function makeAdminSettingsStorage(storage: DurableObjectStorage) {
 
       // The requests admins made to read a workspace's content without its owner, by id: the
       // pending ones and, for a day after, the resolved ones.
-      contentAccessRequests: collection<AdminContentRequest>()({
+      contentAccessRequests: collection<StoredContentRequest>()({
         primaryKey: 'id',
       }),
     },

@@ -2,7 +2,9 @@ import {
   ADMIN_ACCESS_ERROR_CODES,
   type AdminAccessExposure,
   type AdminAccessRecord,
+  type AdminAgentOrigin,
   type AdminAuditKind,
+  type AdminAuditRecord,
   type AdminSettingChange,
   type AdminVia,
   type AdminViewAccess,
@@ -58,6 +60,11 @@ export const openedForName = (requested: AdminViewAccess | undefined) =>
 
 /** How an admin's calls reached the deployment. */
 export const VIA_NAMES: Record<AdminVia, string> = { api: 'API', cli: 'CLI', gatekeeper: 'Admin gatekeeper' }
+
+/** The agent a write or a content request's step came from, through the admin connection: none for
+ * one an admin made themselves, and for every other kind of record. */
+export const agentOf = (record: AdminAuditRecord): AdminAgentOrigin | undefined =>
+  record.kind === 'write' || record.kind === 'grant' ? record.agent : undefined
 
 // The settings kept as lists of entries with ids, whose change with no key is a change of order.
 const ORDERED_SETTING_NAMES = new Map([

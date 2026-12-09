@@ -20,7 +20,7 @@ import {
   MAX_ADMIN_AUDIT_STATS_DAYS, MAX_ADMIN_AUDIT_VALUE_LENGTH, MAX_ADMIN_COMMIT_LOG_DEPTH,
   MAX_ADMIN_VIEW_LIFETIME_SECONDS, MAX_ISSUE_REPORT_RETENTION_DAYS, createAdminAccessError,
   isAdminWorkspaceAccess,
-  type ActionLogEntry, type AdminAccessRecord, type AdminChatState, type AdminFileContent,
+  type ActionLogEntry, type AdminAccessRecord, type AdminAgentOrigin, type AdminChatState, type AdminFileContent,
   type AdminContentRequest, type AdminGrantRecord, type AdminSettingChange,
   type AdminSettingRecord, type AdminVia, type AdminViewAccess,
   type AdminWorkspaceAccess, type AdminWorkspaceMethod, type AiChatAuthorInfo,
@@ -28,7 +28,7 @@ import {
   type CommitInfo, type GatekeeperCreationSpec, type NamedUser, type WorkpieceSummary,
 } from "@gadgets/workshop-shared/api";
 import type { AdminConfig } from "./storage-schema/admin-settings-storage.js";
-import { isDeploymentAdmin } from "./auth/config.js";
+import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config.js";
 import { createWorkshopLogger } from "./observability";
 import { canonicalJson } from "./canonical-json.js";
 
@@ -193,13 +193,32 @@ export type AdminSettingActor = Pick<AdminSettingRecord, "admin" | "sessionId" |
  * AdminGrantRecord says. */
 export type AdminGrantActor = Pick<AdminGrantRecord, "admin" | "sessionId" | "via">;
 
+/** Whether `admin` is one of the members `insiders` lists (StoredContentRequest.insiders), who may
+ * not approve the request: an admin who works in the workspace an agent's request came from could
+ * have had the agent ask for what they then approve. Names match as sameDeploymentAdmin() matches
+ * them. False for a request no agent made. */
+export function isRequestInsider(insiders: readonly string[] | undefined, admin: string): boolean {
+  return (insiders ?? []).some(member => sameDeploymentAdmin(member, admin));
+}
+
+/** Where an AdminApiImpl's calls come from: a client of the API, as its User-Agent labels it, or
+ * the admin connection of the workspace `workspaceId`, whose agents make them. */
+export type AdminCaller = { via: "api" | "cli" } | { via: "gatekeeper"; workspaceId: string };
+
+/** The `agent` a write or a content access request made by `caller` records: the workspace of the
+ * admin connection it came through, and nothing for a client of the API. */
+export function adminAgentOf(caller: AdminCaller): { agent?: AdminAgentOrigin } {
+  return caller.via === "gatekeeper" ? { agent: { workspaceId: caller.workspaceId } } : {};
+}
+
 /** What OverseerDurableObject.grantAdminContent() is given: a claimed content access request, and
  * the admin who approved it, through which session, for the AdminGrantRecord the workspace
  * appends. `workspaceOwner` is the owner the request named: the workspace refuses
  * (`workspaceChanged`) a call naming another owner than its own, since a deleted workspace's id
  * can be initialised again for someone else. */
 export type AdminContentGrantCall = AdminGrantActor &
-    Pick<AdminContentRequest, "reason" | "requestedBy" | "workspaceOwner"> & { requestId: string };
+    Pick<AdminContentRequest, "reason" | "requestedBy" | "workspaceOwner" | "agent"> &
+    { requestId: string };
 
 /** What an admin view is minted with (see OverseerDurableObject.openForAdmin() and
  * UserDurableObject.openForAdmin()), fixed for the view's life. */

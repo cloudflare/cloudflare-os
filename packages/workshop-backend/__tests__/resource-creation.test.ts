@@ -31,7 +31,7 @@ let counter = 0;
 
 // The admin connection's row, which the admin's gatekeeper list ends with.
 const ADMIN_CONNECTION_ROW = {
-  vendorId: "deployment-admin", displayName: "Deployment admin (read-only Admin API)",
+  vendorId: "deployment-admin", displayName: "Deployment admin (Admin API)",
   autoProvisions: false, enabled: true, resources: [],
 };
 

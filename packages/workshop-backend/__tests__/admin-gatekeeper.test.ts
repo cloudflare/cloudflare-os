@@ -13,8 +13,10 @@ import {
 } from "@gadgets/workshop-shared/api";
 import type { ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { auditReason, openAdminSession } from "../src/admin-gatekeeper.js";
+import type { BoundAdminActions } from "../src/admin-gatekeeper-actions.js";
 import ADMIN_BINDING_TYPES from "../src/generated/admin-binding.txt";
 import type { OverseerDurableObject } from "../src/overseer.js";
+import type { AdminSettings } from "../src/admin-settings.js";
 // Load the whole backend (the pool's `main`) up front, so its slow load does not count against the
 // first test's timeout.
 import "./test-worker.js";
@@ -50,7 +52,7 @@ const REFUSED = "The approval queue refused this observation.";
 
 const ROOT_READS = [
   "getSettings", "listUsers", "listWorkspaces", "inspectWorkspace", "inspectUser",
-  "listAdminAudit", "getAdminAuditStats",
+  "listAdminAudit", "getAdminAuditStats", "listContentAccessRequests", "getContentAccessRequest",
 ] as const;
 const WORKSPACE_READS = [
   "describe", "listChats", "getChat", "getChatState", "listChatAttachments", "readChatAttachment",
@@ -66,6 +68,7 @@ const USER_READS = [
 /** Arguments every read accepts: what its required parameters take. */
 const ARGUMENTS: Record<string, unknown[]> = {
   inspectWorkspace: ["workspace-1", "a check"], inspectUser: ["user-1", "a check"],
+  getContentAccessRequest: ["request-1"],
   getChat: [4], getChatState: [4], listChatAttachments: [4], readChatAttachment: [4, "a-1"],
   listFiles: [100], readFile: [100, "a.txt"], getCommitLog: ["c".repeat(40)],
   listFilesAtCommit: ["c".repeat(40)], readFileAtCommit: ["c".repeat(40), "a.txt"],
@@ -79,7 +82,7 @@ const TITLES = {
   root: [
     "Read admin settings", "List users", "List workspaces", "Open an admin view of a workspace",
     "Open an admin view of a user's account", "Read the admin audit log",
-    "Read admin audit statistics",
+    "Read admin audit statistics", "List content access requests", "Read a content access request",
   ],
   workspace: [
     "describe the workspace", "list chats", "read a chat", "read a chat's state",
@@ -172,8 +175,10 @@ function withSession<T>(body: (world: {
   }
   let queue = new Queue();
   let deployment = {ADMINS: [ADMIN], BLUEPRINTS};
+  // The reads submit nothing: the queued calls are admin-gatekeeper-actions.test.ts's.
   let session = openAdminSession(new RpcStub(queue) as never,
-      deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding);
+      deployment as unknown as Cloudflare.Env, ADMIN, WORKSPACE, api as unknown as AdminBinding,
+      {} as BoundAdminActions, {} as DurableObjectStub<AdminSettings>);
   return body({
     session: new RpcStub(session) as unknown as Callable, queue, api, views, deployment, failures,
   });
@@ -245,6 +250,8 @@ describe("a session's reads", () => {
       withSession(async ({session, queue, views}) => {
     queue.refuse = true;
     expect((await rejection(session.listUsers())).message).toBe(REFUSED);
+    expect((await rejection(session.listContentAccessRequests())).message).toBe(REFUSED);
+    expect((await rejection(session.getContentAccessRequest("request-1"))).message).toBe(REFUSED);
     expect((await rejection(session.inspectWorkspace("workspace-1", "a check"))).message)
         .toBe(REFUSED);
 
@@ -421,7 +428,8 @@ describe("the facet", () => {
     expect(await facet.describe()).toEqual({
       url: "http://deployment-admin.local/",
       title: "Deployment admin",
-      snippet: "This deployment's Admin API, read-only, as the workspace's owner.",
+      snippet: "This deployment's Admin API as the workspace's owner: its reads, and the writes " +
+          "and content requests a person approves.",
       suggestedBindingName: "ADMIN",
       tsType: "AdminBinding",
     });
@@ -435,7 +443,8 @@ describe("the facet", () => {
     expect(types).not.toMatch(/^export interface AdminApi \{$/m);
   }));
 
-  it("has no action and keeps no observer state", () => withFacet(async (facet, impl) => {
+  it("has no action a rule may approve and keeps no observer state", () =>
+      withFacet(async (facet, impl) => {
     expect(await facet.getAutoApprovableActions()).toEqual([]);
     expect(await facet.getHistoricalSubresources()).toEqual([]);
     // Registration keeps nothing, but refuses an observer who is no deployment admin.
@@ -444,9 +453,6 @@ describe("the facet", () => {
     expect((await rejection(facet.addObserver("c", verifier("carol@example.test")))).message)
         .toBe("Only a deployment admin can see what this connection reads.");
     await expect(facet.removeObserver("o")).resolves.toBeUndefined();
-    for (let refusal of [facet.applyAction(7), facet.rejectAction(7), facet.revertAction(7)]) {
-      expect((await rejection(refusal)).message).toBe("This gatekeeper implements no actions.");
-    }
   }));
 
   it("allows the observers the Workshop's verifiers name as deployment admins", () =>
