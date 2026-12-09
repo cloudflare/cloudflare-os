@@ -397,6 +397,49 @@ it('keeps an in-flight deletion in its row when refreshing the resources fails',
   await expect.element(confirmPanel('Q3 planning')).not.toBeInTheDocument()
 })
 
+it('moves focus to Back to sharing when Cancel collapses the only row a failed refresh left', async () => {
+  let refreshes = 0
+  renderModal(FROZEN_LINK, true, {}, [], {
+    listObserverRequirements: async () => {
+      if (refreshes++ > 0) throw new Error('offline')
+      return [DOC_REQUIREMENT, CRM_REQUIREMENT]
+    },
+  })
+  await openResources()
+  await pressDelete('Q3 planning')
+  window.dispatchEvent(new Event('focus'))
+  await expect.element(page.getByText('Couldn’t check which resources recipients will be asked to verify.')).toBeVisible()
+
+  ;(confirmPanel('Q3 planning').getByRole('button', { name: 'Cancel' }).element() as HTMLElement).focus()
+  await userEvent.keyboard('{Enter}')
+  await expect.element(confirmPanel('Q3 planning')).not.toBeInTheDocument()
+  await expect.element(page.getByRole('button', { name: 'Back to sharing' })).toHaveFocus()
+})
+
+it('keeps the row the user moved to in view when the chat lookup of another finishes', async () => {
+  previousViewport = { width: window.innerWidth, height: window.innerHeight }
+  await page.viewport(320, 640)
+  const reply = Promise.withResolvers<ChatUsing[]>()
+  const requirements = Array.from({ length: 20 }, (_, i): ObserverBindingNeed => ({
+    gatekeeperId: 100 + i, vendorId: 'google', resourceTitle: `Planning doc ${i}`,
+  }))
+  renderModal(FROZEN_LINK, true, {}, requirements, { listChatsUsing: () => reply.promise })
+  await openResources()
+  const first = page.getByRole('button', { name: 'Delete Planning doc 0 from workspace' })
+  await expect.element(first).toBeVisible()
+  ;(first.element() as HTMLElement).focus()
+  await userEvent.keyboard('{Enter}')
+  await expect.element(confirmPanel('Planning doc 0')).toBeInTheDocument()
+
+  const last = page.getByRole('button', { name: 'Delete Planning doc 19 from workspace' })
+  ;(last.element() as HTMLElement).focus()
+  await expect.poll(() => isOnTop(last.element())).toBe(true)
+  reply.resolve([chat(10, 'Quarterly review')])
+  await expect.element(confirmButton('Planning doc 0')).toBeEnabled()
+  expect(isOnTop(last.element())).toBe(true)
+  await expect.element(last).toHaveFocus()
+})
+
 it('stays on the sharing view when a refresh lists a connection after the last was deleted', async () => {
   const requirements = [CRM_REQUIREMENT]
   renderModal(FROZEN_LINK, true, {}, requirements)

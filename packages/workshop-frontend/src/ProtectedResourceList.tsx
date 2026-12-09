@@ -87,11 +87,13 @@ export const ProtectedResourceList = ({
   /**
    * `onDeleted` drops the row. Focus still in the row has moved to the next row's control, or the
    * previous one's; with none left it is still in the dropped row, for the dialog to place. Focus
-   * the user moved elsewhere meanwhile stays there.
+   * the user moved elsewhere meanwhile stays there. `onFocusLost` places focus that a collapsed
+   * confirmation took with its row: the only one a failed refresh leaves.
    */
   deletion?: {
     overseer: RpcStub<Overseer>
     onDeleted: (gatekeeperId: WorkpieceId) => void
+    onFocusLost: () => void
   }
 }) => {
   const toasts = useKumoToastManager()
@@ -124,14 +126,20 @@ export const ProtectedResourceList = ({
       chats = 'failed'
     }
     flushSync(() => setConfirmation(current => current === pending ? { ...pending, chats } : current))
-    panelRef.current?.scrollIntoView({ block: 'nearest' })
+    // Not while the user is in another row: scrolling to this one would leave theirs out of view.
+    const focusedRow = document.activeElement?.closest<HTMLElement>('li[data-gatekeeper-id]')
+    if (!focusedRow || focusedRow.dataset.gatekeeperId === `${requirement.gatekeeperId}`) {
+      panelRef.current?.scrollIntoView({ block: 'nearest' })
+    }
   }
 
   const collapse = () => {
     if (!confirmation || deleting) return
     const { gatekeeperId } = confirmation.requirement
     flushSync(() => setConfirmation(null))
-    controlOf(gatekeeperId)?.focus()
+    const control = controlOf(gatekeeperId)
+    if (control) control.focus()
+    else deletion?.onFocusLost()
   }
 
   const handleDelete = async () => {

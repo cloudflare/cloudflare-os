@@ -1253,6 +1253,7 @@ export default function ShareModal({
                   }
                   onConnectionDeleted?.(gatekeeperId)
                 },
+                onFocusLost: () => backButtonRef.current?.focus({ preventScroll: true }),
               } : undefined}
             />
           </div>
