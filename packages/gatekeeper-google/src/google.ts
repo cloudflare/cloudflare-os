@@ -1223,6 +1223,13 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         return {class: this.ctx.exports.GoogleSlidesGatekeeperImpl({props}), resource};
       }
       case "calendar": {
+        // As the picker does: every read shows events, which a free/busy role can't see.
+        let tokens = new AccessTokenCache(this.#configuratorAccess().getToken);
+        let api = new GoogleCalendarApi(opts => tokens.get(opts));
+        if (!await api.hasCalendarRole(target.calendarId, hasCalendarReadRole)) {
+          throw new Error("This Google account can't read that calendar's events. Ask its owner to share " +
+            "it with at least \"See event details\", or pick a calendar the account can read.");
+        }
         let props: GoogleCalendarGatekeeperImplProps = {
           userObjectId, calendarId: target.calendarId, availabilityMode: target.availabilityMode,
           reportsSubresources: true,

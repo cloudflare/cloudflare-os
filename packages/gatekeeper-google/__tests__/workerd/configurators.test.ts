@@ -554,6 +554,23 @@ describe("Google resource configurators", () => {
     expect(requestUrl?.searchParams.get("minAccessRole")).toBe("reader");
   });
 
+  it("ranks an editable calendar on a later page ahead of a full page of read-only ones", async () => {
+    let getToken = vi.fn(async () => token("access-token"));
+    let readers = Array.from({ length: 250 }, (_, index) =>
+      ({ id: `reader${index}@example.com`, summary: `Reader ${index}`, accessRole: "reader" }));
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      let url = new URL(input instanceof Request ? input.url : input);
+      return url.searchParams.has("pageToken")
+        ? Response.json({ items: [{ id: "team@example.com", summary: "Team", accessRole: "writer" }] })
+        : Response.json({ items: readers, nextPageToken: "page-2" });
+    }));
+
+    let options = await new CalendarConfiguratorUI(getToken).listCalendars("");
+
+    expect(options).toHaveLength(250);
+    expect(options[0]).toMatchObject({ value: "team@example.com" });
+  });
+
   it("opens a calendar typed in by its ID, even one not on the account's list", async () => {
     let getToken = vi.fn(async () => token("access-token"));
     let roles: Record<string, string> = { "reader@example.com": "reader", "busy@example.com": "freeBusyReader" };
@@ -590,6 +607,30 @@ describe("Google resource configurators", () => {
     await expect(ui.listCalendars("team@")).resolves.toEqual([team]);
     await expect(ui.listCalendars("planning")).resolves.toEqual([]);
     expect(requests).toEqual([]);
+  });
+
+  it("refuses a connection, as the picker does, to a calendar the account sees only as free/busy", async () => {
+    let roles: Record<string, string> = { "reader@example.com": "reader", "busy@example.com": "freeBusyReader" };
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      let url = new URL(input instanceof Request ? input.url : input);
+      let listed = url.pathname.match(/^\/calendar\/v3\/calendars\/([^/]+)\/events$/);
+      let role = listed && roles[decodeURIComponent(listed[1])];
+      return role ? Response.json({ summary: "Colleague", accessRole: role }) : new Response("Not Found", { status: 404 });
+    }));
+    const account = { getAccessToken: async () => token("access-token") };
+    const ctx = {
+      props: { userObjectId: "account-id" },
+      exports: {
+        UserAccount: { idFromString: () => "account-id", get: () => account },
+        GoogleCalendarGatekeeperImpl: ({ props }: { props: unknown }) => props,
+      },
+    };
+    const user = new GatekeeperUserImpl(ctx as never, {} as never);
+
+    await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/busy%40example.com/"))
+      .rejects.toThrow("can't read that calendar's events");
+    await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/reader%40example.com/"))
+      .resolves.toMatchObject({ class: { calendarId: "reader@example.com" } });
   });
 
   // A limited writer can edit the calendar but sees private events only as busy blocks, as a reader

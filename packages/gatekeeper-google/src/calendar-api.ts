@@ -320,7 +320,9 @@ export class GoogleCalendarApi {
         `/users/me/calendarList?${params}`);
       calendars.push(...(body.items ?? []));
       pageToken = body.nextPageToken;
-    } while (pageToken && calendars.length < cap);
+      // Every page, as an editable calendar listed after the cap's worth of read-only ones should
+      // still rank ahead of them before the cap cuts.
+    } while (pageToken);
 
     return calendars
       .toSorted((a, b) =>
