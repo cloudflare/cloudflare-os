@@ -441,6 +441,45 @@ describe("worktrees in the chat change stream", () => {
         .toEqual({ generation: 0, revision: 1 });
   }));
 
+  // The fixture repo, fully local (COMMIT_1 holds a gitlink `vendored`), as a worktree the chat
+  // pinned and then deleted `vendored` from in an agent step.
+  async function deletedGitlink(impl: any): Promise<number> {
+    addChat(impl, 1);
+    for (let object of FIXTURE_OBJECTS) {
+      if (PACKED_OIDS.includes(object.oid)) {
+        await impl.gitCache.putFromGatekeeper(999, object.type, b64Bytes(object.payload));
+      }
+    }
+    let { id } = await createThroughBarrier(impl, 1, COMMIT_1);
+    await submit(impl, 1, "cli-1", { [id]: [["notes.txt", { set: "n\n" }]] },
+        [{ gadgetId: id, baseCommit: COMMIT_1 }]);
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["vendored", { remove: true }]] } }] });
+    return id;
+  }
+
+  it("lets a client write a file where an agent step deleted a base gitlink",
+      () => withImpl(async impl => {
+    let id = await deletedGitlink(impl);
+    await submit(impl, 1, "cli-2", { [id]: [["vendored", { set: "now a file\n" }]] });
+    expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("now a file\n");
+  }));
+
+  it("carries a file at a deleted gitlink across a Keep that lands while it is checked",
+      () => withImpl(async impl => {
+    let id = await deletedGitlink(impl);
+    let check = vi.spyOn(impl.gitCache, "assertWorktreePathWritable").mockImplementationOnce(
+        async function (this: WorkspaceGitCache, ...args) {
+          expect(await impl.mergeChanges(1, USER_META, "client-user")).toEqual({ outcome: "merged" });
+          return WorkspaceGitCache.prototype.assertWorktreePathWritable.apply(this, args);
+        });
+    try {
+      await submit(impl, 1, "cli-2", { [id]: [["vendored", { set: "now a file\n" }]] });
+    } finally {
+      check.mockRestore();
+    }
+    expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("now a file\n");
+  }));
+
   it("refuses a client change over or beneath a gitlink an agent step set while it prefetched",
       () => withImpl(async impl => {
     addChat(impl, 1);

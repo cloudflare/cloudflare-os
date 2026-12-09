@@ -1598,9 +1598,12 @@ export class WorkspaceGitCache {
    *
    * The path must also have a place in the commit's tree (see assertWorktreeHasPlaceFor), and
    * given the worktree's uncommitted content, room in that (see assertOverlayRoomAt).
+   * `gitlinkFreed`, asked only where the commit holds a gitlink at the path, says whether the
+   * worktree's uncommitted changes deleted it, which frees the path.
    */
   async assertWorktreePathWritable(
-      commitOid: GitOid, path: string, overlay?: ReadonlyMap<string, FileContent>): Promise<void> {
+      commitOid: GitOid, path: string, overlay?: ReadonlyMap<string, FileContent>,
+      gitlinkFreed?: () => boolean): Promise<void> {
     let resolved = await this.#resolveEntryAt(commitOid, path);
     assertPlaceFor(path, resolved);
     if (overlay !== undefined) assertOverlayRoomAt(path, overlay);
@@ -1609,7 +1612,7 @@ export class WorkspaceGitCache {
       // The target is the blob's content; the message tells the agent everything (same as reads).
       throw new Error(symlinkMessage(path, await this.#ensureFileBlob(entry.oid, tree)));
     }
-    if (entry?.mode === "160000") {
+    if (entry?.mode === "160000" && !gitlinkFreed?.()) {
       throw new Error(submoduleMessage(path, entry.oid));
     }
     if (entry?.mode === "40000") {

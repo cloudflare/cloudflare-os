@@ -4977,14 +4977,41 @@ class OverseerImpl implements AgentHooks {
         // a symlink, gitlink, or directory is rejected with the descriptive error. Edits need no
         // separate check (their base seeding above throws it). Ingestion-only: recorded rows are
         // never re-checked, so folds stay deterministic.
+        //
+        // The exception is a base gitlink the chat deleted, whose path is free. The content
+        // holds nothing at a deleted path, so only the chat's change stream tells it from an
+        // untouched one, and it is read only for this: no other refused entry can be deleted.
+        // A Keep or revert landing during the prefetches starts a stream that `worktreeBases`
+        // no longer matches; the path is then let through, and the tail retries against the
+        // new stream.
+        let touched: Map<WorkpieceId, Set<string>> | "moved" | undefined;
+        let removedByChat = (id: WorkpieceId, path: string) => {
+          if (touched === undefined) {
+            if (this.chatCodeBase(this.getChatMetaOrThrow(chatId)).generation !==
+                codeBase.generation) {
+              touched = "moved";
+            } else {
+              // Nothing before the epoch survives its boundary, so the scan starts there, as
+              // buildChatContent's fold does.
+              let messages = [...this.storage.chats.list(
+                  {prefix: chatKeyPrefix(chatId), start: this.#epochStart(chatId)})];
+              touched = this.worktreeTouchedPaths(messages, chatChangeStatuses(messages),
+                  this.listLiveChatChanges(chatId, codeBase.generation));
+            }
+          }
+          return touched === "moved" || (touched.get(id)?.has(path) ?? false);
+        };
         for (let [key, entries] of Object.entries(submission.change)) {
-          let base = worktreeBases.get(Number(key));
+          let id = Number(key);
+          let base = worktreeBases.get(id);
           if (base === undefined) continue;
+          let files = content.get(id) ?? new Map<string, FileContent>();
           for (let [path, fileChange] of entries) {
-            let held = content.get(Number(key))?.get(path);
+            let held = files.get(path);
             assertNotGitlink(path, held);
             if ("edit" in fileChange || held !== undefined) continue;
-            await this.gitCache.assertWorktreePathWritable(base, path, content.get(Number(key)));
+            await this.gitCache.assertWorktreePathWritable(
+                base, path, files, () => removedByChat(id, path));
           }
         }
       }
