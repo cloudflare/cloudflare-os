@@ -4027,6 +4027,16 @@ class GmailPendingMessageStub extends ApprovalQueueRpcTarget implements GmailMes
 /** What an attachment's capability needs of its binding, a Google Group's included. */
 type GmailAttachmentContext = Pick<GmailContext, "approvalQueue" | "convertPdf">;
 
+/**
+ * The capability for one attachment of a message a Google Group's members may see, read as a
+ * mailbox binding reads one (see GmailAttachmentFactory in google-group.ts).
+ */
+export function gmailAttachment(
+    ctx: GmailAttachmentContext, snapshot: GmailAttachmentSnapshot, read: () => Promise<ArrayBuffer>,
+    open: AttachmentOpener): GmailAttachment & Disposable {
+  return new GmailAttachmentStub(ctx, snapshot.info, read, open);
+}
+
 /** Opens an attachment's bytes from their start, as a stream that is read only as it is read. */
 type AttachmentOpener = () => Promise<ReadableStream<Uint8Array>>;
 
@@ -5260,16 +5270,18 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
   }
 
   /**
-   * The Google Group this binding shares, for one made before Google Group connections had a class
-   * of their own: it keeps this class, and is served as every Google Group connection is.
+   * The Google Group this binding is, for one made before Google Group connections had a class of
+   * their own: it keeps this class, and is served as every Google Group connection is, its mail
+   * included.
    */
   #group(): GoogleGroupBinding | undefined {
     const {groupAddress, groupOutsideSenders, userObjectId} = this.ctx.props;
     if (groupAddress === undefined) return undefined;
     return this.#groupBinding ??= new GoogleGroupBinding({
       ctx: this.ctx, env: this.env, userObjectId, account: this.#account, groupAddress,
-      outsideSenders: groupOutsideSenders === true,
-      attachment: (ctx, snapshot, read, open) => new GmailAttachmentStub(ctx, snapshot.info, read, open),
+      parts: {mail: true, outsideSenders: groupOutsideSenders === true},
+      attachment: gmailAttachment,
+      suggestedBindingName: "GMAIL_GROUP",
     });
   }
 

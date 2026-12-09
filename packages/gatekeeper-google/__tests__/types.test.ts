@@ -10,7 +10,8 @@ import { RENDER_LIMITS } from "@gadgets/pdf-renderer/api";
 import { READ_AHEAD } from "../src/pdf-read-ahead";
 import {
   DOCS_TYPES_MODULE_PREFIX, DRIVE_READ_TYPES_MODULE_PREFIX, DRIVE_TYPES_MODULE_PREFIX,
-  GMAIL_TYPES_MODULE_PREFIX, SHEETS_RENDERING_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX,
+  GMAIL_TYPES_MODULE_PREFIX, GOOGLE_GROUP_TYPES_MODULE_PREFIX, GROUPS_TYPES_MODULE_PREFIX,
+  SHEETS_RENDERING_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX,
   SLIDES_RENDERING_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX, stripTypeModulePrefix,
 } from "../src/type-bundle";
 import { buildTab } from "./doc-fixture";
@@ -301,8 +302,42 @@ function vendorBundle(): string {
     stripTypeModulePrefix(source("drive-read-types.txt"), DRIVE_READ_TYPES_MODULE_PREFIX),
     stripTypeModulePrefix(source("drive-types.txt"), DRIVE_TYPES_MODULE_PREFIX),
     source("chat-types.txt"),
+    stripTypeModulePrefix(source("groups-types.txt"), GROUPS_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("google-group-types.txt"), GOOGLE_GROUP_TYPES_MODULE_PREFIX),
   ].join("\n");
 }
+
+/** A Google Group connection's bundle, as `GoogleGroupBinding.getTypeScriptTypes()` composes it. */
+function googleGroupBundle(): string {
+  return [
+    'import type { RpcStub, RpcTarget } from "cloudflare:workers";\n',
+    stripTypeModulePrefix(source("types.txt"), GMAIL_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("groups-types.txt"), GROUPS_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(source("google-group-types.txt"), GOOGLE_GROUP_TYPES_MODULE_PREFIX),
+  ].join("\n");
+}
+
+describe("Google Groups declarations", () => {
+  it("give a Google Group connection the group's details, members and mail", () => {
+    expect(compileAgentTypes(googleGroupBundle() + `
+declare const group: GoogleGroupSession;
+const info: Promise<GoogleGroupInfo> = group.getInfo();
+const members: Promise<Cursor<GoogleGroupMember>> = group.listMembers();
+const member: Promise<GoogleGroupMember | null> = group.findMember("ada@example.com");
+const threads: Promise<Cursor<GmailGroupThreadEntry>> = group.listThreads();
+const address: Promise<EmailAddress> = group.getGroupAddress();
+`).filter(message => !message.includes("'cloudflare:workers'"))).toEqual([]);
+  });
+
+  it("give the whole-account connection the directory alone", () => {
+    expect(compileAgentTypes(source("groups-types.txt") + `
+declare const groups: GoogleGroupsSession;
+const found: Promise<Cursor<GoogleGroupEntry>> = groups.searchGroups("eng");
+const mine: Promise<Cursor<GoogleGroupMembershipEntry>> = groups.listGroupsOf();
+const opened: Promise<GoogleGroupEntry> = groups.getGroup("team@example.com");
+`).filter(message => !message.includes("'cloudflare:workers'"))).toEqual([]);
+  });
+});
 
 describe("embedded agent declarations", () => {
   it("exposes binary uploads and removable draft attachments without message write authority", () => {

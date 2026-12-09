@@ -35,6 +35,7 @@ describe("resource declarations", () => {
     expect(SUPPORTED_RESOURCES.map(r => r.urlPattern)).toEqual([
       "https://mail.google.com/*",
       "https://groups.google.com/a/:domain/g/:name",
+      "https://groups.google.com/",
       "https://docs.google.com/document/d/:docId/*",
       "https://docs.google.com/spreadsheets/d/:spreadsheetId/*",
       "https://docs.google.com/presentation/d/:presentationId/*",
@@ -506,33 +507,50 @@ describe("validateResourceUrlPatterns", () => {
 
 describe("parseResourceUrl", () => {
   describe("Google Groups", () => {
-    it("reads a Workspace group's page as the group's address, lowercase", () => {
-      expect(parseResourceUrl("https://groups.google.com/a/Example.com/g/Team-Launch"))
+    it("reads a Workspace group's page as the group's address", () => {
+      expect(parseResourceUrl("https://groups.google.com/a/example.com/g/team-launch"))
         .toEqual({ kind: "group", groupAddress: "team-launch@example.com" });
-      expect(parseResourceUrl("https://groups.google.com/a/example.com/g/o%27brien%2Bteam/"))
+      expect(parseResourceUrl("https://groups.google.com/a/example.com/g/o'brien%2Bteam"))
         .toEqual({ kind: "group", groupAddress: "o'brien+team@example.com" });
+    });
+
+    // The URL is the grant, so only the one spelling binds: anything else naming the same group is
+    // refused rather than normalized.
+    it.each([
+      ["uppercase", "https://groups.google.com/a/Example.com/g/Team-Launch"],
+      ["a trailing slash", "https://groups.google.com/a/example.com/g/team/"],
+      ["a needless escape", "https://groups.google.com/a/example.com/g/o%27brien"],
+      ["a dot segment", "https://groups.google.com/a/example.com/g/team/%2e%2e/other"],
+      ["the Kelvin sign", "https://groups.google.com/a/example.com/g/%E2%84%AAteam"],
+      ["credentials", "https://user@groups.google.com/a/example.com/g/team"],
+      ["a fragment", "https://groups.google.com/a/example.com/g/team#members"],
+      ["an unknown term", "https://groups.google.com/a/example.com/g/team?x=1"],
+      ["its terms out of order", "https://groups.google.com/a/example.com/g/team?mail=off&senders=anyone"],
+    ])("refuses a group URL with %s", (_name, url) => {
+      expect(() => parseResourceUrl(url)).toThrow();
     });
 
     it("refuses a name that isn't one plain address", () => {
       expect(() => parseResourceUrl("https://groups.google.com/a/example.com/g/a%2Cb"))
-        .toThrow("Expected one lowercase email address.");
+        .toThrow("names one group by its address");
     });
 
     it("reads ?senders=anyone as a group that takes outside mail, and nothing else in a query", () => {
       const url = "https://groups.google.com/a/example.com/g/team?senders=anyone";
       expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", outsideSenders: true });
-      expect(groupResourceUrl("team@example.com", true)).toBe(url);
+      expect(groupResourceUrl("team@example.com", { outsideSenders: true })).toBe(url);
       for (const query of ["?senders=", "?senders=everyone", "?senders=anyone&x=1", "?x=1&senders=anyone", "?Senders=anyone"]) {
         expect(() => parseResourceUrl(`https://groups.google.com/a/example.com/g/team${query}`), query)
-          .toThrow("takes no query string but ?senders=anyone");
+          .toThrow("A Google Group resource URL is");
       }
     });
 
-    it("refuses a second spelling of the same group", () => {
-      expect(() => parseResourceUrl("https://groups.google.com/a/example.com/g/team?x=1"))
-        .toThrow("takes no query string but ?senders=anyone, and no fragment");
-      expect(() => parseResourceUrl("https://groups.google.com/a/example.com/g/team#members"))
-        .toThrow("takes no query string but ?senders=anyone, and no fragment");
+    it("reads ?mail=off as a connection without the group's mail, which takes no senders", () => {
+      const url = "https://groups.google.com/a/example.com/g/team?mail=off";
+      expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", mail: false });
+      expect(groupResourceUrl("team@example.com", { mail: false })).toBe(url);
+      expect(() => parseResourceUrl("https://groups.google.com/a/example.com/g/team?senders=anyone&mail=off"))
+        .toThrow("without mail takes no senders");
     });
 
     it("explains that a consumer group can't be connected", () => {
@@ -544,6 +562,14 @@ describe("parseResourceUrl", () => {
       expect(parseResourceUrl(groupResourceUrl("o'brien+team@example.com")))
         .toEqual({ kind: "group", groupAddress: "o'brien+team@example.com" });
     });
+
+    it("reads the bare host, and only that, as every group the account can see", () => {
+      expect(parseResourceUrl("https://groups.google.com/")).toEqual({ kind: "groupsAccount" });
+      expect(parseResourceUrl("https://groups.google.com")).toEqual({ kind: "groupsAccount" });
+      for (const url of ["https://groups.google.com/?x=1", "https://groups.google.com/#x", "https://groups.google.com:443/"]) {
+        expect(() => parseResourceUrl(url), url).toThrow("exactly https://groups.google.com/");
+      }
+    });
   });
 
   describe("unsupported URLs", () => {
@@ -553,7 +579,7 @@ describe("parseResourceUrl", () => {
     it.each([
       "https://drive.google.com/drive/folders/",
       "https://drive.google.com/file/d/abc",
-      "https://groups.google.com/",
+      "https://groups.google.com/my-groups",
       "https://groups.google.com/a/example.com/g/team/members",
       "https://mail.google.com.evil.example/",
       "https://example.com/",

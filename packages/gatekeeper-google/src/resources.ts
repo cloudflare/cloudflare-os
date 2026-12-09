@@ -10,7 +10,7 @@ import { findResourceType } from "@gadgets/workshop-shared/gatekeeper";
 import type { AvatarImage, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import type { CalendarAvailabilityMode } from "./calendar-types";
 import { validateChatSpaceId, validateChatThreadId } from "./chat-api";
-import { groupPageUrl, validateGroupMemberAddress } from "./cloud-identity-api";
+import { groupPageUrl, normalizeEmail } from "./cloud-identity-api";
 import { validateGmailLabelName, validateGmailQueryForGrouping } from "./gmail-validate";
 
 /** Host serving the synthetic BigQuery resource URLs. */
@@ -37,21 +37,42 @@ export const GMAIL_RESOURCE: SupportedResource = {
 };
 
 /**
- * Mail addressed to one Google Group, read from the connected account's own mailbox and shareable
- * with the group's members (see `gmail-group.ts`).
+ * One Google Group, read as the connected account, which belongs to it, and shareable with the
+ * group's direct members: its details and members, and unless its URL leaves it out, the mail sent
+ * to it, read from the account's own mailbox (see `google-group.ts` and `gmail-group.ts`).
  *
  * Its only scope is Cloud Identity's: the owner reads the mail with the Gmail grant they hold
- * already, and a member who opens a shared gadget needs nothing more than to show their own
- * membership. Its own type, not a Gmail view, so an admin can switch it off alone and a member is
- * never asked for Gmail access.
+ * already, or {@link GROUP_MAIL_GRANT}, and a member who opens a shared gadget needs nothing more
+ * than to show their own membership. Its own type, not a Gmail view, so an admin can switch it off
+ * alone and a member is never asked for Gmail access.
  */
 export const GOOGLE_GROUP_RESOURCE: SupportedResource = {
   id: "group",
   urlPattern: "https://groups.google.com/a/:domain/g/:name",
   title: "Google Group",
   description:
-      "Read mail addressed to one Google Group you're in, from your own inbox. Can be shared with " +
-      "the group's members, who see only that mail.",
+      "Read one Google Group you're in: its details and members, and the mail sent to it, from " +
+      "your own inbox. Can be shared with the group's members. For the group name@example.com, " +
+      "request https://groups.google.com/a/example.com/g/name, or with ?mail=off to leave its mail out.",
+  grantable: true,
+};
+
+/**
+ * Every Google Group the connected account can see in its organization.
+ *
+ * Deliberately not shareable: Google decides who can see a group, and who can see its members, per
+ * group and per person, and this grant reaches every group the owner can see, so every read
+ * through it reports the connected account (see `groups.ts`). Users who want a Gadget others can
+ * open should connect one Google Group instead.
+ */
+export const GOOGLE_GROUPS_RESOURCE: SupportedResource = {
+  id: "groups-account",
+  urlPattern: "https://groups.google.com/",
+  title: "Google Groups Account",
+  description:
+      "Find groups in your organization, see which groups someone belongs to, and read the " +
+      "members of any group you can see. Read-only. Covers every group you can see, so it " +
+      "cannot be shared with collaborators — connect one Google Group for that.",
   grantable: true,
 };
 
@@ -329,6 +350,13 @@ const CHAT_SCOPES = [
   "https://www.googleapis.com/auth/chat.memberships.readonly",
 ];
 
+/**
+ * The scope both Groups resources need. Read-only, because neither changes a group; as for Chat,
+ * Google grants it for every group the account can see, so narrowing to one group is enforced by
+ * the binding rather than by consent.
+ */
+const GROUPS_SCOPES = ["https://www.googleapis.com/auth/cloud-identity.groups.readonly"];
+
 /** The OAuth scopes each grantable resource needs. */
 export const RESOURCE_SCOPES: {resource: SupportedResource, scopes: string[]}[] = [
   {
@@ -340,7 +368,11 @@ export const RESOURCE_SCOPES: {resource: SupportedResource, scopes: string[]}[] 
   },
   {
     resource: GOOGLE_GROUP_RESOURCE,
-    scopes: ["https://www.googleapis.com/auth/cloud-identity.groups.readonly"],
+    scopes: GROUPS_SCOPES,
+  },
+  {
+    resource: GOOGLE_GROUPS_RESOURCE,
+    scopes: GROUPS_SCOPES,
   },
   {
     resource: GOOGLE_DOC_RESOURCE,
@@ -739,7 +771,7 @@ export type DriveAccessLevel = "write";
 /** A resource URL resolved to the binding parameters its gatekeeper takes. */
 export type ResourceTarget =
   | { kind: "gmail"; searchQuery?: string; labelName?: string }
-  | { kind: "group"; groupAddress: string; outsideSenders?: true }
+  | ({ kind: "group"; groupAddress: string } & GroupConnectionParts)
   | { kind: "doc"; documentId: string }
   | { kind: "sheets"; spreadsheetId: string }
   | { kind: "slides"; presentationId: string }
@@ -755,7 +787,8 @@ export type ResourceTarget =
   | { kind: "driveFile"; fileId: string; access?: DriveAccessLevel }
   | { kind: "chatAccount" }
   | { kind: "chatSpace"; spaceId: string }
-  | { kind: "chatThread"; spaceId: string; threadId: string };
+  | { kind: "chatThread"; spaceId: string; threadId: string }
+  | { kind: "groupsAccount" };
 
 /** The grantable resource each {@link ResourceTarget} kind belongs to. */
 export const RESOURCE_BY_KIND: Record<ResourceTarget["kind"], SupportedResource> = {
@@ -772,6 +805,7 @@ export const RESOURCE_BY_KIND: Record<ResourceTarget["kind"], SupportedResource>
   chatAccount: GOOGLE_CHAT_RESOURCE,
   chatSpace: GOOGLE_CHAT_SPACE_RESOURCE,
   chatThread: GOOGLE_CHAT_THREAD_RESOURCE,
+  groupsAccount: GOOGLE_GROUPS_RESOURCE,
 };
 
 /** A Drive binding's target: all of Drive, a folder or a file, with its access level. */
@@ -848,7 +882,7 @@ export function parseResourceUrl(url: string): ResourceTarget {
 
   switch (parsed.hostname) {
     case "mail.google.com": return parseGmailUrl(parsed);
-    case "groups.google.com": return parseGroupsUrl(parsed);
+    case "groups.google.com": return parseGroupsUrl(url, parsed);
     case "docs.google.com": return parseDocsUrl(parsed);
     case "calendar.google.com": return parseCalendarUrl(parsed);
     case BIGQUERY_HOST: return parseBigQueryUrl(parsed);
@@ -897,38 +931,84 @@ function parseGmailUrl(parsed: URL): ResourceTarget {
   return { kind: "gmail" };
 }
 
-/** What a Google Group URL ends in when the group takes mail from outside its own domain. */
-const GROUP_OUTSIDE_SENDERS = "?senders=anyone";
+/** What a Google Group connection's URL says it includes, beyond the group's details and members. */
+export type GroupConnectionParts = {
+  /** The group takes mail from outside its domain (see gmail-group-admission.ts). Only with mail. */
+  outsideSenders?: true;
+  /** The connection doesn't include the group's mail, which it otherwise does. */
+  mail?: false;
+};
 
 /**
- * A Workspace group's page in Google Groups, `/a/<domain>/g/<name>`, which is its address.
- * `?senders=anyone` says the group takes mail from outside its own domain, so such mail that
- * names the group is shown at once rather than only as a reply (see `gmail-group-admission.ts`);
- * without it the binding is the stricter one. The URL is the binding, so any other query string
- * and any fragment, which would make two spellings of one binding, is refused rather than ignored.
+ * Each part a Google Group URL's query can set, in the one order it is written. Nothing else may
+ * appear in the query.
  */
-function parseGroupsUrl(parsed: URL): ResourceTarget {
-  if ((parsed.search && parsed.search !== GROUP_OUTSIDE_SENDERS) || parsed.hash) {
-    throw new Error(
-      `A Google Groups resource URL takes no query string but ${GROUP_OUTSIDE_SENDERS}, and no fragment.`);
-  }
+const GROUP_URL_PARTS: { term: string; set(parts: GroupConnectionParts): void; has(parts: GroupConnectionParts): boolean }[] = [
+  { term: "senders=anyone", set: parts => { parts.outsideSenders = true; }, has: parts => parts.outsideSenders === true },
+  { term: "mail=off", set: parts => { parts.mail = false; }, has: parts => parts.mail === false },
+];
+
+/**
+ * Google Groups URLs: the bare host for every group the account can see, and a Workspace group's
+ * page, `/a/<domain>/g/<name>`, which is its address.
+ *
+ * On a group's page, `senders=anyone` says the group takes mail from outside its own domain, so
+ * such mail that names the group is shown at once rather than only as a reply (see
+ * `gmail-group-admission.ts`); without it the binding is the stricter one. `mail=off` leaves the
+ * group's mail out.
+ *
+ * The URL is the grant, so it binds only in the one spelling {@link groupResourceUrl} or
+ * {@link GOOGLE_GROUPS_RESOURCE} writes: anything else that would name the same grant (another
+ * order, an unknown term, a fragment, uppercase, a trailing slash) is refused rather than
+ * normalized. That is checked against `url` itself, because parsing has already resolved dot
+ * segments, which would let `/g/team/%2e%2e/other` read as `other`, and dropped credentials and
+ * the default port. An address is checked before it is lowercased, so no non-ASCII letter (such as
+ * the Kelvin sign, which lowercases to `k`) can fold into one.
+ */
+function parseGroupsUrl(url: string, parsed: URL): ResourceTarget {
   if (parsed.pathname.startsWith("/g/")) {
     throw new Error(
       "Only Workspace groups, at groups.google.com/a/<domain>/g/<name>, can be connected.");
   }
+  if (parsed.pathname === "/") {
+    if (url !== GOOGLE_GROUPS_RESOURCE.urlPattern && url !== "https://groups.google.com") {
+      throw new Error(`The resource URL for every Google Group is exactly ${GOOGLE_GROUPS_RESOURCE.urlPattern}`);
+    }
+    return { kind: "groupsAccount" };
+  }
+  // A trailing slash is matched only to be refused as another spelling, below.
   let match = /^\/a\/([^/]+)\/g\/([^/]+)\/?$/.exec(parsed.pathname);
   if (!match) throw new Error(`Unsupported Google Groups resource URL: ${describeUrl(parsed)}`);
-  let groupAddress = `${decodeURIComponent(match[2])}@${decodeURIComponent(match[1])}`.toLowerCase();
-  validateGroupMemberAddress(groupAddress);
-  return { kind: "group", groupAddress, ...(parsed.search ? { outsideSenders: true as const } : {}) };
+  let groupAddress: string;
+  try {
+    groupAddress = normalizeEmail(`${decodeURIComponent(match[2])}@${decodeURIComponent(match[1])}`);
+  } catch {
+    throw new Error("A Google Group resource URL names one group by its address, as /a/<domain>/g/<name>.");
+  }
+  let parts: GroupConnectionParts = {};
+  for (let [name, value] of parsed.searchParams) {
+    let part = GROUP_URL_PARTS.find(candidate => candidate.term === `${name}=${value}`);
+    if (!part) throw nonCanonicalGroupUrl();
+    part.set(parts);
+  }
+  if (parts.outsideSenders && parts.mail === false) {
+    throw new Error("A Google Group connection without mail takes no senders.");
+  }
+  if (url !== groupResourceUrl(groupAddress, parts)) throw nonCanonicalGroupUrl();
+  return { kind: "group", groupAddress, ...parts };
 }
 
-/**
- * The resource URL of the Google Group at `address`, taking mail from outside its domain or not,
- * as {@link parseResourceUrl} reads it back.
- */
-export function groupResourceUrl(address: string, outsideSenders = false): string {
-  return groupPageUrl(address) + (outsideSenders ? GROUP_OUTSIDE_SENDERS : "");
+function nonCanonicalGroupUrl(): Error {
+  return new Error(
+    "A Google Group resource URL is https://groups.google.com/a/<domain>/g/<name>, in lowercase, " +
+    `optionally followed by ?${GROUP_URL_PARTS.map(part => part.term).join("&")} (each optional, ` +
+    "in that order), and nothing else.");
+}
+
+/** The resource URL of the Google Group connection to `address` including `parts`, as {@link parseResourceUrl} reads it back. */
+export function groupResourceUrl(address: string, parts: GroupConnectionParts = {}): string {
+  let terms = GROUP_URL_PARTS.filter(part => part.has(parts)).map(part => part.term);
+  return groupPageUrl(address) + (terms.length > 0 ? `?${terms.join("&")}` : "");
 }
 
 function parseDocsUrl(parsed: URL): ResourceTarget {

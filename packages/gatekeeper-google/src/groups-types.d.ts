@@ -55,3 +55,69 @@ export type GoogleGroupMember = {
   /** When the member was added, when Google returns it. */
   addedAt?: Date;
 };
+
+/** A group, with a capability for reading it. */
+export type GoogleGroupEntry = {
+  /** The group's details. */
+  info: GoogleGroupInfo;
+  /** Capability for reading this group. */
+  group: GoogleGroup;
+};
+
+/** A group someone directly belongs to, with their role in it. */
+export type GoogleGroupMembershipEntry = GoogleGroupEntry & {
+  /** Their role in this group. */
+  role: GoogleGroupRole;
+};
+
+/** One Google Group's details and direct members. */
+export interface GoogleGroup extends RpcTarget {
+  /** Return the group's current details. */
+  getInfo(): Promise<GoogleGroupInfo>;
+
+  /**
+   * List the group's direct members. The cursor's `next()` throws when the connected account
+   * cannot see them.
+   */
+  listMembers(): Promise<Cursor<GoogleGroupMember>>;
+
+  /**
+   * Look up a direct member by address. Returns `null` when the address is not a direct member,
+   * including when it belongs only through a nested group.
+   */
+  findMember(email: string): Promise<GoogleGroupMember | null>;
+}
+
+/**
+ * Every Google Group the connected account can see. Find groups and see who belongs where, then
+ * use the returned `GoogleGroup` capabilities to read one group.
+ *
+ * Only Google Workspace groups are available, not groups at googlegroups.com. To read a group's
+ * mail, connect that one Google Group.
+ */
+export interface GoogleGroupsSession extends RpcTarget {
+  /**
+   * Find groups in the connected account's own organization whose name or address contains
+   * `query`, such as `oncall` or `eng-`: groups matching by name first, then the rest matching by
+   * address. Addresses match in any case; names may match only in the case given, so pass a name
+   * as it is likely capitalized. Only groups the connected account can see are returned. Throws
+   * when the connected account's organization cannot be determined, which needs the account to
+   * belong to a group under its own email domain.
+   */
+  searchGroups(query: string): Promise<Cursor<GoogleGroupEntry>>;
+
+  /**
+   * List the groups `email` (a person, group, or service account) directly belongs to, defaulting
+   * to the connected account, including groups of other organizations. Groups it reaches only
+   * through a nested group are not included, nor are groups whose members the connected account
+   * cannot see.
+   */
+  listGroupsOf(email?: string): Promise<Cursor<GoogleGroupMembershipEntry>>;
+
+  /**
+   * Open a group by address, ID (`groups/...`), or a link to any page in it of the form
+   * `https://groups.google.com/a/<domain>/g/<name>`. Throws when it does not exist or the
+   * connected account cannot see it.
+   */
+  getGroup(emailOrId: string): Promise<GoogleGroupEntry>;
+}

@@ -1,6 +1,7 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cloudflare:workers";
 import { GmailForwardSnapshotStore } from "../../src/gmail-state";
 import { GmailGatekeeperImpl, type GmailGatekeeperImplProps } from "../../src/gmail";
+import { GoogleGroupGatekeeperImpl, type GoogleGroupGatekeeperImplProps } from "../../src/groups";
 import { GoogleChatGatekeeperImpl, type GoogleChatGatekeeperImplProps } from "../../src/chat";
 import {
   BigQueryGatekeeperImpl, GoogleCalendarGatekeeperImpl, GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl,
@@ -43,8 +44,8 @@ export { GmailHookController } from "../../src/gmail-hooks";
 export { PdfRenderer } from "@gadgets/pdf-renderer";
 export {
   BigQueryGatekeeperImpl, GmailGatekeeperImpl, GoogleCalendarGatekeeperImpl, GoogleChatGatekeeperImpl,
-  GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl, GoogleSheetsGatekeeperImpl, GoogleSlidesGatekeeperImpl,
-  GoogleVerifier,
+  GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl, GoogleGroupGatekeeperImpl, GoogleSheetsGatekeeperImpl,
+  GoogleSlidesGatekeeperImpl, GoogleVerifier,
 };
 
 /** A Google Drive, Docs, Sheets or Slides binding: which gatekeeper, and its props. */
@@ -467,7 +468,17 @@ export class TestGmailHookDelivery extends WorkerEntrypoint<Cloudflare.Env, Test
 /** Test-only hook that creates and drives the props-bearing Gmail facet. */
 export class TestHooks extends DurableObject<Cloudflare.Env> {
   #queues = new Map<string, TestApprovalQueue>();
+  /** Facets a test serves from the Google Group class, with that class's props, rather than Gmail's. */
+  #groupFacets = new Map<string, GoogleGroupGatekeeperImplProps>();
 
+  /**
+   * Serves `facetName` from GoogleGroupGatekeeperImpl with `props` from now on, so a Google Group
+   * test can run the same scenarios against the class new connections get as against the Gmail
+   * class older ones keep.
+   */
+  serveAsGoogleGroup(facetName: string, props: GoogleGroupGatekeeperImplProps): void {
+    this.#groupFacets.set(facetName, props);
+  }
 
   #gatekeeper(
       facetName: string, id: string, props: GmailGatekeeperImplProps,
@@ -475,7 +486,16 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     const exports = this.ctx.exports as unknown as {
       GmailGatekeeperImpl(options: {props: GmailGatekeeperImplProps}):
         DurableObjectClass<GmailGatekeeperImpl>;
+      GoogleGroupGatekeeperImpl(options: {props: GoogleGroupGatekeeperImplProps}):
+        DurableObjectClass<GoogleGroupGatekeeperImpl>;
     };
+    const group = this.#groupFacets.get(facetName);
+    if (group) {
+      // The tests drive either class through the same methods.
+      return this.ctx.facets.get<GoogleGroupGatekeeperImpl>(facetName, () => ({
+        id, class: exports.GoogleGroupGatekeeperImpl({props: group}),
+      })) as unknown as Fetcher<GmailGatekeeperImpl>;
+    }
     return this.ctx.facets.get<GmailGatekeeperImpl>(facetName, () => ({
       id, class: exports.GmailGatekeeperImpl({props}),
     }));
@@ -1160,6 +1180,11 @@ testGmailPrototype.testGmailDeliver = function(params, callback, queue, messageI
 testGmailPrototype.testGmailScreen = function(messageId) {
   return (this[restore]({}) as GmailScreenedHookDelivery).screen(messageId);
 };
+
+// The Google Group class answers the same hook stubs, so a group test delivers and screens through it alike.
+const testGroupPrototype = GoogleGroupGatekeeperImpl.prototype as unknown as TestGmail;
+testGroupPrototype.testGmailDeliver = testGmailPrototype.testGmailDeliver;
+testGroupPrototype.testGmailScreen = testGmailPrototype.testGmailScreen;
 
 /** As testChatPrototype.testRestoreThrough, for a Gmail facet. */
 testGmailPrototype.testGmailRestoreThrough = function(hooks, facet) {

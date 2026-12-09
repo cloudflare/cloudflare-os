@@ -5,34 +5,70 @@
 // had a class of its own, and `GoogleGroupGatekeeperImpl`. A connection keeps the class it was
 // created with, so the older ones are still served by the Gmail class, which hands them here.
 //
-// The group's mail is read live from the owner's mailbox (see gmail-group.ts and
-// `plans/gmail-group-sharing.md`).
+// What a connection reads, and what each read reports for observers to be checked against:
+//   - The group's details and direct members (groups-directory.ts): `groups/group/<id>` and
+//     `groups/members/<id>`, which an observer may read when their own account can see the group,
+//     and list its members.
+//   - The mail sent to it, unless the connection's URL leaves mail out, read live from the
+//     owner's mailbox (gmail-group.ts, `plans/gmail-group-sharing.md`): `gmail/group/<id>`, which
+//     an observer may read when their own account is a direct member.
 
-import {RpcStub} from "cloudflare:workers";
+import {RpcStub, RpcTarget} from "cloudflare:workers";
+import {validateRpc} from "capnweb-validate";
+import {parseSubresourceId} from "@gadgets/gatekeeper-kit/subresource-ids";
 import type {
   ApprovalQueue, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type {AccountPin} from "./account-pin";
 import {CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup} from "./cloud-identity-api";
+import type {RpcCursor} from "./shared-approval-queue";
 import {GMAIL_PDF, pdfConverter, type PdfConverter} from "./drive-pdf";
 import {GmailApi, type GmailAttachmentSnapshot} from "./google-api";
 import {verifyGoogleSubresourceAccess} from "./google-verifier-types";
+import type {GoogleGroupSession} from "./google-group-types";
 import {
   GmailGroupGone, GmailGroupHookDelivery, GmailGroupSessionImpl, GmailGroupState, type GmailGroupContext,
   type GmailGroupReadContext,
 } from "./gmail-group";
 import type {GmailHookDelivery, GmailHookParams, GmailMessageHookTarget} from "./gmail-hooks";
-import {gmailGroupSubresourceId, parseGmailSubresource} from "./gmail-subresources";
+import {
+  GMAIL_SUBRESOURCE_NAMESPACE, gmailGroupSubresourceId, parseGmailSubresource,
+} from "./gmail-subresources";
+import {GoogleGroupImpl, GROUPS_SUBRESOURCE_NAMESPACE, parseGroupsSubresource} from "./groups-directory";
+import type {Cursor, GoogleGroupInfo, GoogleGroupMember} from "./groups-types";
 import {gmailHooksConfigured, type PushHooksEnv} from "./pubsub-push";
 import {groupResourceUrl} from "./resources";
 import {SharedApprovalQueue} from "./shared-approval-queue";
-import type {GmailAttachment} from "./types";
+import {
+  GMAIL_TYPES_MODULE_PREFIX, GOOGLE_GROUP_TYPES_MODULE_PREFIX, GROUPS_TYPES_MODULE_PREFIX,
+  stripTypeModulePrefix,
+} from "./type-bundle";
+import type {
+  EmailAddress, GmailAttachment, GmailGroupThreadEntry,
+} from "./types";
+import GOOGLE_GROUP_TYPES_CODE from "./google-group-types.txt";
+import GROUPS_TYPES_CODE from "./groups-types.txt";
 import TYPES_CODE from "./types.txt";
 
 type Env = Cloudflare.Env & PushHooksEnv;
 
 /** How long a group binding's session reads on before asking again whether the group's addresses still stand. */
 const GROUP_REVALIDATE_MS = 5_000;
+
+const NO_MAIL =
+  "This Google Group connection leaves out the group's mail. Connect the group again with its mail to read it.";
+
+let googleGroupTypesCode: string | undefined;
+
+/** A Google Group connection's declarations: Gmail's, for the group's mail, then the group's own. */
+function getGoogleGroupTypesCode(): string {
+  return googleGroupTypesCode ??= [
+    'import type { RpcStub, RpcTarget } from "cloudflare:workers";\n',
+    stripTypeModulePrefix(TYPES_CODE, GMAIL_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(GROUPS_TYPES_CODE, GROUPS_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(GOOGLE_GROUP_TYPES_CODE, GOOGLE_GROUP_TYPES_MODULE_PREFIX),
+  ].join("\n");
+}
 
 /** What an attachment capability needs of the binding: the queue its reads report through, and PDF conversion. */
 export type GmailAttachmentContext = {approvalQueue: SharedApprovalQueue; convertPdf: PdfConverter | undefined};
@@ -47,6 +83,14 @@ export type GmailAttachmentFactory = (
   open: () => Promise<ReadableStream<Uint8Array>>,
 ) => GmailAttachment & Disposable;
 
+/** What a Google Group connection includes beyond the group's details and members, as its URL says. */
+export type GoogleGroupParts = {
+  /** The group's mail. */
+  mail: boolean;
+  /** With `mail`: the group takes mail from outside its domain (see gmail-group-admission.ts). */
+  outsideSenders: boolean;
+};
+
 /** What the Durable Object serving a Google Group connection gives it. */
 export type GoogleGroupHost = {
   ctx: DurableObjectState;
@@ -57,9 +101,72 @@ export type GoogleGroupHost = {
   attachment: GmailAttachmentFactory;
   /** The group's main address, lowercase, as the connection's URL names it. */
   groupAddress: string;
-  /** Whether the connection takes the group to receive mail from outside its domain. */
-  outsideSenders: boolean;
+  parts: GoogleGroupParts;
+  /** What the binding is called by default: the Gmail class keeps the name its connections had. */
+  suggestedBindingName: string;
 };
+
+/**
+ * A Google Group connection's session: the group's details and members, and its mail unless the
+ * connection leaves it out.
+ */
+@validateRpc()
+export class GoogleGroupSessionImpl extends RpcTarget implements GoogleGroupSession {
+  #group: GoogleGroupImpl;
+  #mail: GmailGroupSessionImpl | undefined;
+
+  constructor(group: GoogleGroupImpl, mail: GmailGroupSessionImpl | undefined) {
+    super();
+    this.#group = group;
+    this.#mail = mail;
+  }
+
+  #requireMail(): GmailGroupSessionImpl {
+    if (!this.#mail) throw new Error(NO_MAIL);
+    return this.#mail;
+  }
+
+  getInfo(): Promise<GoogleGroupInfo> {
+    return this.#group.getInfo();
+  }
+
+  listMembers(): Promise<Cursor<GoogleGroupMember>> {
+    return this.#group.listMembers();
+  }
+
+  findMember(email: string): Promise<GoogleGroupMember | null> {
+    return this.#group.findMember(email);
+  }
+
+  async getGroupAddress(): Promise<EmailAddress> {
+    return await this.#requireMail().getGroupAddress();
+  }
+
+  async listThreads(): Promise<RpcCursor<GmailGroupThreadEntry>> {
+    return await this.#requireMail().listThreads();
+  }
+
+  async searchThreads(query: string): Promise<RpcCursor<GmailGroupThreadEntry>> {
+    return await this.#requireMail().searchThreads(query);
+  }
+
+  async getThread(id: string): ReturnType<GmailGroupSessionImpl["getThread"]> {
+    return await this.#requireMail().getThread(id);
+  }
+
+  async getMessage(id: string): ReturnType<GmailGroupSessionImpl["getMessage"]> {
+    return await this.#requireMail().getMessage(id);
+  }
+
+  async subscribeNewMessages(hook: RpcStub<GmailMessageHookTarget>): Promise<void> {
+    await this.#requireMail().subscribeNewMessages(hook);
+  }
+
+  [Symbol.dispose](): void {
+    this.#group[Symbol.dispose]();
+    this.#mail?.[Symbol.dispose]();
+  }
+}
 
 /** One Google Group connection, run inside the Durable Object that serves it. */
 export class GoogleGroupBinding {
@@ -70,27 +177,40 @@ export class GoogleGroupBinding {
   }
 
   describe(): ResourceDescription {
-    const {groupAddress: address, outsideSenders: outside} = this.#host;
+    const {groupAddress: address, parts} = this.#host;
+    const url = groupResourceUrl(address, {
+      ...(parts.mail ? {} : {mail: false as const}),
+      ...(parts.mail && parts.outsideSenders ? {outsideSenders: true as const} : {}),
+    });
+    const mail = parts.mail
+      ? `, and the mail sent to it${parts.outsideSenders ? ", from outside the organization included" : ""}`
+      : "";
     return {
-      url: groupResourceUrl(address, outside),
+      url,
       title: `Google Group: ${address}`,
-      snippet: `Mail addressed to ${address}${outside ? ", from outside the organization included" : ""}, ` +
-        "readable by the group's members",
-      suggestedBindingName: "GMAIL_GROUP",
-      tsType: "GmailGroupSession",
-      hookTsType: "GmailGroupMessageHook",
+      snippet: `The details and members of ${address}${mail}, readable by the group's members`,
+      suggestedBindingName: this.#host.suggestedBindingName,
+      tsType: "GoogleGroupSession",
+      ...(parts.mail ? {hookTsType: "GmailGroupMessageHook"} : {}),
     };
   }
 
   getTypeScriptTypes(): string {
-    return TYPES_CODE;
+    return getGoogleGroupTypesCode();
   }
 
-  async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<GmailGroupSessionImpl> {
-    return new GmailGroupSessionImpl(this.#groupContext(await this.#groupReadContext(), approvalQueue));
+  async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<GoogleGroupSessionImpl> {
+    const read = await this.#groupReadContext();
+    const group = new GoogleGroupImpl(
+      {api: new CloudIdentityApi(this.#token), queue: new SharedApprovalQueue(approvalQueue.dup())},
+      {id: read.group.name, email: read.group.address});
+    const mail = this.#host.parts.mail
+      ? new GmailGroupSessionImpl(this.#groupContext(read, approvalQueue)) : undefined;
+    return new GoogleGroupSessionImpl(group, mail);
   }
 
   restore(params: GmailHookParams): GmailHookDelivery {
+    if (!this.#host.parts.mail) throw new TypeError(NO_MAIL);
     if (params.threadId !== undefined) throw new TypeError("A group binding has no thread hooks.");
     return new GmailGroupHookDelivery(
       () => this.#groupReadContext(), () => this.#pinnedGroupReadContext(),
@@ -98,17 +218,20 @@ export class GoogleGroupBinding {
   }
 
   /**
-   * Checks the subresource every read reports, `gmail/group/<groupId>`, failing the whole call for
-   * any other ID. An observer is allowed only when their own account is a direct member of that
-   * group, as their UserAccount answers (see UserAccount.checkSubresourceAccess).
+   * Checks the subresources a Google Group connection's reads report (see the top of this file),
+   * failing the whole call for any other ID. Each observer's UserAccount answers whether their own
+   * account is a direct member of the group, can see it, or can list its members (see
+   * UserAccount.checkSubresourceAccess).
    */
   async verifyObserverAccess(
       observers: {id: string; verifier: Fetcher<GatekeeperUserVerifier>}[],
       subresources: string[]): Promise<{allowedObserverIds: string[]}> {
     for (const id of subresources) {
-      if (parseGmailSubresource(id).kind !== "gmailGroup") {
-        throw new Error("Not a subresource this Gmail binding reports.");
-      }
+      const {namespace} = parseSubresourceId(id);
+      const reported = namespace === GMAIL_SUBRESOURCE_NAMESPACE
+        ? parseGmailSubresource(id).kind === "gmailGroup"
+        : namespace === GROUPS_SUBRESOURCE_NAMESPACE && parseGroupsSubresource(id).kind !== "groupsUser";
+      if (!reported) throw new Error("Not a subresource this Google Group connection reports.");
     }
     return verifyGoogleSubresourceAccess(observers, subresources);
   }
@@ -178,7 +301,7 @@ export class GoogleGroupBinding {
 
   /** `group` with what this binding's own URL says of it. */
   #bound(group: CloudIdentityGroup): GmailGroupReadContext["group"] {
-    return {...group, outsideSenders: this.#host.outsideSenders};
+    return {...group, outsideSenders: this.#host.parts.outsideSenders};
   }
 
   #groupContext(read: GmailGroupReadContext, approvalQueue: RpcStub<ApprovalQueue>): GmailGroupContext {

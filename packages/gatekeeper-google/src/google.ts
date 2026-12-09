@@ -124,7 +124,7 @@ import type {
 } from "./drive-types";
 import { ChatApi, ChatApiError } from "./chat-api";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
-import { CloudIdentityApi, CloudIdentityApiError } from "./cloud-identity-api";
+import { CloudIdentityApi, CloudIdentityApiError, isGroupRefusal } from "./cloud-identity-api";
 import { BigQueryApi, BigQueryApiError, DEFAULT_MAX_BYTES_BILLED } from "./bigquery-api";
 import {
   BigQueryDataset, BigQueryDryRunResult, BigQueryField, BigQueryProject,
@@ -145,6 +145,8 @@ import type {
 } from "./calendar-types";
 import TYPES_CODE from "./types.txt";
 import CHAT_TYPES_CODE from "./chat-types.txt";
+import GROUPS_TYPES_CODE from "./groups-types.txt";
+import GOOGLE_GROUP_TYPES_CODE from "./google-group-types.txt";
 import DOCS_READ_TYPES_CODE from "./docs-read-types.txt";
 import BIGQUERY_TYPES_CODE from "./bigquery-types.txt";
 import CALENDAR_TYPES_CODE from "./calendar-types.txt";
@@ -159,6 +161,7 @@ import {
   ChatThreadConfiguratorUI,
   GmailConfiguratorUI,
   GoogleGroupConfiguratorUI,
+  GroupsAccountConfiguratorUI,
   DriveConfiguratorUI,
   CreationLocationConfiguratorUI,
 } from "./google-configurators";
@@ -169,6 +172,7 @@ import CHAT_SPACE_CONFIGURATOR_HTML from "./generated/chat-space-configurator-ui
 import CHAT_THREAD_CONFIGURATOR_HTML from "./generated/chat-thread-configurator-ui.txt";
 import GMAIL_CONFIGURATOR_HTML from "./generated/gmail-configurator-ui.txt";
 import GOOGLE_GROUP_CONFIGURATOR_HTML from "./generated/google-group-configurator-ui.txt";
+import GROUPS_ACCOUNT_CONFIGURATOR_HTML from "./generated/groups-account-configurator-ui.txt";
 import DRIVE_CONFIGURATOR_HTML from "./generated/drive-configurator-ui.txt";
 import CREATION_LOCATION_CONFIGURATOR_HTML from "./generated/creation-location-configurator-ui.txt";
 import GOOGLE_LOGO_SVG from "./google-logo.svg";
@@ -187,7 +191,7 @@ import { saveFile } from "./save-file";
 import {
   BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM, BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
-  GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
+  GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_GROUPS_RESOURCE,
   RESOURCE_BY_KIND,
   SUPPORTED_RESOURCES, creatableKind, nativeFileUrl,
   DRIVE_WRITES_GRANT, grantedResourceUrlPatterns, hasDriveResourceGrant, isPrivateGrant,
@@ -210,8 +214,8 @@ import {
 } from "./oauth";
 import {
   DOCS_TYPES_MODULE_PREFIX, DRIVE_READ_TYPES_MODULE_PREFIX, DRIVE_TYPES_MODULE_PREFIX,
-  GMAIL_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX,
-  stripTypeModulePrefix,
+  GMAIL_TYPES_MODULE_PREFIX, GOOGLE_GROUP_TYPES_MODULE_PREFIX, GROUPS_TYPES_MODULE_PREFIX,
+  SHEETS_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX, stripTypeModulePrefix,
 } from "./type-bundle";
 
 
@@ -255,9 +259,14 @@ import {
 import {
   CHAT_SUBRESOURCE_NAMESPACE, parseChatSubresource, type ChatSubresource, type GoogleChatGatekeeperImplProps,
 } from "./chat";
+import type {GoogleGroupGatekeeperImplProps} from "./groups";
+import {
+  GROUPS_SUBRESOURCE_NAMESPACE, parseGroupsSubresource, type GroupsSubresource,
+} from "./groups-directory";
 
 export { GmailGatekeeperImpl } from "./gmail";
 export { GoogleChatGatekeeperImpl } from "./chat";
+export { GoogleGroupGatekeeperImpl } from "./groups";
 export { ChatHookController, ChatHookDriver } from "./chat-hooks";
 export { GmailHookController, GmailHookDriver } from "./gmail-hooks";
 export { GoogleSheetsGatekeeperImpl } from "./sheets";
@@ -498,14 +507,15 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       url: "https://google.com",
       logo: { url: GOOGLE_LOGO_URL },
       color: "#e8f0fe",
-      tagline: "Draft replies, edit docs, sheets and slides, search Drive, manage calendars, post to Chat, and analyze data",
+      tagline: "Draft replies, edit docs, sheets and slides, search Drive, manage calendars, post to Chat, work with your groups, and analyze data",
       description:
           "Connect your Google account to give Cloudflare OS access to Gmail, Google Docs, Google " +
-          "Sheets, Google Slides, Google Drive, Google Calendar, Google Chat, and BigQuery. Build " +
-          "agents that triage email, draft and edit documents, spreadsheets and presentations, " +
-          "search Drive and read its Docs, Sheets, Slides, PDFs and other files, find focus time, " +
-          "schedule meetings, follow and post to Chat conversations, or run analytics queries on " +
-          "your data.",
+          "Sheets, Google Slides, Google Drive, Google Calendar, Google Chat, Google Groups, and " +
+          "BigQuery. Build agents that triage email, draft and edit documents, spreadsheets and " +
+          "presentations, search Drive and read its Docs, Sheets, Slides, PDFs and other files, " +
+          "find focus time, schedule meetings, follow and post to Chat conversations, share a " +
+          "group's mail with its members and see who belongs to which groups, or run analytics " +
+          "queries on your data.",
       providesAuth: true,
     };
   }
@@ -566,6 +576,8 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       stripTypeModulePrefix(TYPES_CODE, GMAIL_TYPES_MODULE_PREFIX), getGoogleDocTypesCode(),
       getGoogleSheetsTypesCode(), getGoogleSlidesTypesCode(), CALENDAR_TYPES_CODE,
       BIGQUERY_TYPES_CODE, getDriveReadAgentTypesCode(), getDriveAgentTypesCode(), CHAT_TYPES_CODE,
+      stripTypeModulePrefix(GROUPS_TYPES_CODE, GROUPS_TYPES_MODULE_PREFIX),
+      stripTypeModulePrefix(GOOGLE_GROUP_TYPES_CODE, GOOGLE_GROUP_TYPES_MODULE_PREFIX),
     ].join("\n");
   }
 }
@@ -597,13 +609,15 @@ type AccountSubresource =
   | { kind: "bigQueryDataset"; dataset: BigQueryDatasetRef }
   | GmailSubresource
   | ChatSubresource
+  | GroupsSubresource
   | FileSubresource;
 
 /**
  * What a subresource a Google gatekeeper asks an account about names: a calendar or its free/busy
  * (see parseCalendarSubresource), a BigQuery dataset, a Gmail mailbox's owner or a Google Group
- * whose mail a Gmail binding shares (see parseGmailSubresource), a Google Chat
- * conversation, its member list or account (see parseChatSubresource), or a Drive file, its content
+ * whose mail a Google Group connection shares (see parseGmailSubresource), a Google Chat
+ * conversation, its member list or account (see parseChatSubresource), a Google Group's details,
+ * its member list or a Groups account (see parseGroupsSubresource), or a Drive file, its content
  * or a folder, or a native Docs, Sheets or Slides file (see parseFileSubresource). Throws for any
  * other ID.
  */
@@ -617,6 +631,8 @@ function parseAccountSubresource(subresource: string): AccountSubresource {
       return parseGmailSubresource(subresource);
     case CHAT_SUBRESOURCE_NAMESPACE:
       return parseChatSubresource(subresource);
+    case GROUPS_SUBRESOURCE_NAMESPACE:
+      return parseGroupsSubresource(subresource);
     case DRIVE_SUBRESOURCE_NAMESPACE:
     case DOCS_SUBRESOURCE_NAMESPACE:
     case SHEETS_SUBRESOURCE_NAMESPACE:
@@ -846,15 +862,19 @@ export class UserAccount extends DurableObject<Env> {
     let datasets = new Map<string, BigQueryDatasetRef>();
     let owners = new Map<string, string>();
     let groups = new Map<string, string>();
+    let directory = new Map<string, { groupName: string; members: boolean }>();
     let conversations = new Map<string, { spaceName: string; members: boolean }>();
     let driveUnits = new Map<string, DriveUnit>();
     let nativeFiles = new Map<string, NativeFileSubresource>();
     for (let [subresource, resource] of parsed) {
       if (resource.kind === "bigQueryDataset") datasets.set(subresource, resource.dataset);
-      else if (resource.kind === "gmailUser" || resource.kind === "chatUser") {
+      else if (resource.kind === "gmailUser" || resource.kind === "chatUser" || resource.kind === "groupsUser") {
         owners.set(subresource, resource.subject);
       } else if (resource.kind === "gmailGroup") {
         groups.set(subresource, resource.groupName);
+      } else if (resource.kind === "groupsGroup" || resource.kind === "groupsMembers") {
+        directory.set(subresource,
+          { groupName: resource.groupName, members: resource.kind === "groupsMembers" });
       } else if (resource.kind === "chatSpace" || resource.kind === "chatSpaceMembers") {
         conversations.set(subresource,
           { spaceName: resource.spaceName, members: resource.kind === "chatSpaceMembers" });
@@ -926,9 +946,16 @@ export class UserAccount extends DurableObject<Env> {
             () => hasGoogleGroupMembership(getToken, groupName)));
       }
     }
+    if (directory.size > 0) {
+      let identity = new CloudIdentityApi(getToken);
+      for (let [subresource, { groupName, members }] of directory) {
+        access.set(subresource, await this.#access.cached(subresource, ttl,
+            () => hasGroupDirectoryAccess(identity, groupName, members)));
+      }
+    }
     if (owners.size > 0) {
-      // A mailbox or a Chat account is private to its owner, so only that same Google account can
-      // read it.
+      // A mailbox, a Chat account or a Groups account is private to its owner, so only that same
+      // Google account can read it.
       let ownerIds = [...owners.keys()];
       let answers = await this.#access.cachedMany(ownerIds, ttl, async missing => {
         let { sub } = await getGoogleAccountProfile(getToken);
@@ -1174,11 +1201,14 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         return {class: this.ctx.exports.GmailGatekeeperImpl({props}), resource};
       }
       case "group": {
-        let props: GmailGatekeeperImplProps = {
-          userObjectId, groupAddress: target.groupAddress,
-          ...(target.outsideSenders ? {groupOutsideSenders: true} : {}),
-        };
-        return {class: this.ctx.exports.GmailGatekeeperImpl({props}), resource};
+        // Kept apart from the target's other fields, so only the parts the URL names reach the props.
+        let {kind: _kind, groupAddress, ...parts} = target;
+        let props: GoogleGroupGatekeeperImplProps = {userObjectId, groupAddress, ...parts};
+        return {class: this.ctx.exports.GoogleGroupGatekeeperImpl({props}), resource};
+      }
+      case "groupsAccount": {
+        let props: GoogleGroupGatekeeperImplProps = {userObjectId};
+        return {class: this.ctx.exports.GoogleGroupGatekeeperImpl({props}), resource};
       }
       case "doc": {
         let props: GoogleDocGatekeeperImplProps = {userObjectId, documentId: target.documentId};
@@ -1280,6 +1310,13 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       return {
         iframeHtml: GOOGLE_GROUP_CONFIGURATOR_HTML,
         ui: new RpcStub(new GoogleGroupConfiguratorUI(getToken, holds)),
+      };
+    }
+
+    if (resourceUrlPattern === GOOGLE_GROUPS_RESOURCE.urlPattern) {
+      return {
+        iframeHtml: GROUPS_ACCOUNT_CONFIGURATOR_HTML,
+        ui: new RpcStub(new GroupsAccountConfiguratorUI()),
       };
     }
 
@@ -1413,10 +1450,13 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 //   - Gmail Mailbox — strategy A (private-only), kernel-checked: every read reports its owner's
 //     account as a `gmail/user/<sub>` subresource, which checkSubresourceAccess grants only to that
 //     same Google account. addObserver still always throws, for reads made before they reported it.
-//   - Google Group — strategy B (ACL check, single unit), kernel-checked: every read reports the
-//     group as `gmail/group/<groupId>`, which checkSubresourceAccess grants only to an account that
-//     is a direct member of it, as Cloud Identity answers that account's own token (see
-//     hasGoogleGroupMembership).
+//   - Google Group — strategy B by part, kernel-checked: mail reads report the group as
+//     `gmail/group/<groupId>`, which checkSubresourceAccess grants only to an account that is a
+//     direct member of it, as Cloud Identity answers that account's own token (see
+//     hasGoogleGroupMembership); reads of its details report `groups/group/<groupId>`, and of its
+//     members `groups/members/<groupId>`, granted to an account that can see the group, or list
+//     its members (see hasGroupDirectoryAccess). A whole-account Google Groups binding reports the
+//     account as `groups/user/<sub>`, granted only to that same Google account.
 //   - Google Doc, Sheets and Slides — strategy B (ACL check, single unit), kernel-checked: every
 //     read reports the bound file as `docs/document/<documentId>`,
 //     `sheets/spreadsheet/<spreadsheetId>` or `slides/presentation/<presentationId>`, which
@@ -1553,6 +1593,30 @@ async function hasGoogleGroupMembership(getToken: AccessTokenProvider, groupName
     }
     if (error.reason === "SERVICE_DISABLED") throw error;
     return false;
+  }
+}
+
+/**
+ * Whether the account behind `identity` can see the Google Group named `groupName` (`groups.get`),
+ * or with `members` list its members (`memberships.list`, one to a page), as a Google Group
+ * connection read it. Cloud Identity refuses a group the account can't see, and a member list
+ * the group shows only to its members or managers, as it refuses one that doesn't exist: false
+ * for those (see isGroupRefusal). A missing scope or a disabled API says nothing about the
+ * account's access and throws, as an expired token or an outage does.
+ */
+async function hasGroupDirectoryAccess(
+    identity: CloudIdentityApi, groupName: string, members: boolean): Promise<boolean> {
+  try {
+    if (members) await identity.listMembers(groupName, undefined, 1);
+    else await identity.readGroup(groupName);
+    return true;
+  } catch (error) {
+    if (error instanceof CloudIdentityApiError && error.reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT") {
+      throw new Error("A collaborator's Google account hasn't let this app see its groups. They " +
+          "need to grant it access to Google Groups.", {cause: error});
+    }
+    if (isGroupRefusal(error)) return false;
+    throw error;
   }
 }
 

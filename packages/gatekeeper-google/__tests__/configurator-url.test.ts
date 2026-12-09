@@ -15,6 +15,7 @@ vi.mock("@gadgets/configurator-ui", () => ({
   }),
   Autocomplete: "Autocomplete",
   Button: "Button",
+  CheckboxList: "CheckboxList",
   Field: "Field",
   Fragment: "Fragment",
   Notice: "Notice",
@@ -29,6 +30,7 @@ import calendarConfigurator from "../src/configurator/calendar-configurator-ui";
 import type { CalendarConfiguratorRpc } from "../src/configurator/calendar-configurator-types";
 import gmailConfigurator from "../src/configurator/gmail-configurator-ui";
 import googleGroupConfigurator from "../src/configurator/google-group-configurator-ui";
+import groupsAccountConfigurator from "../src/configurator/groups-account-configurator-ui";
 import chatAccountConfigurator from "../src/configurator/chat-account-configurator-ui";
 import chatSpaceConfigurator from "../src/configurator/chat-space-configurator-ui";
 import chatThreadConfigurator from "../src/configurator/chat-thread-configurator-ui";
@@ -36,7 +38,7 @@ import {
   BIGQUERY_RESOURCE, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE, GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE,
   GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE,
-  groupResourceUrl, parseResourceUrl,
+  GOOGLE_GROUPS_RESOURCE, groupResourceUrl, parseResourceUrl,
 } from "../src/resources";
 
 // The configurators never call `ui` from these two methods; it is present only to satisfy the
@@ -127,21 +129,30 @@ describe("Google Group configurator URLs", () => {
       const url = groupUrl(group);
       expect(url).toBe(groupResourceUrl(group));
       expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: group });
-      expect(groupValues(url)).toEqual({ group });
+      expect(groupValues(url)).toEqual({ group, include: "mail" });
     });
 
   it("mints and reads back a group that takes outside mail as the server does", () => {
     const url = configurableUrl(googleGroupConfigurator, { group: "team@example.com", senders: "anyone" });
-    expect(url).toBe(groupResourceUrl("team@example.com", true));
+    expect(url).toBe(groupResourceUrl("team@example.com", { outsideSenders: true }));
     expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", outsideSenders: true });
-    expect(groupValues(url)).toEqual({ group: "team@example.com", senders: "anyone" });
+    expect(groupValues(url)).toEqual({ group: "team@example.com", include: "mail", senders: "anyone" });
   });
 
-  it("reads a pasted Google Groups page case-insensitively, as the server does", () => {
+  it("mints and reads back a connection that leaves mail out, dropping who sends to it", () => {
+    const url = configurableUrl(googleGroupConfigurator, { group: "team@example.com", include: "", senders: "anyone" });
+    expect(url).toBe(groupResourceUrl("team@example.com", { mail: false }));
+    expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", mail: false });
+    expect(groupValues(url)).toEqual({ group: "team@example.com", include: "" });
+  });
+
+  // The dialog only prefills from a pasted page, and then mints the one spelling the server binds.
+  it("prefills from a pasted Google Groups page in any case, and mints the canonical URL", () => {
     const pasted = "https://groups.google.com/a/Example.com/g/Team/";
 
-    expect(groupValues(pasted)).toEqual({ group: "team@example.com" });
-    expect(parseResourceUrl(pasted)).toEqual({ kind: "group", groupAddress: "team@example.com" });
+    expect(groupValues(pasted)).toEqual({ group: "team@example.com", include: "mail" });
+    expect(() => parseResourceUrl(pasted)).toThrow("A Google Group resource URL is");
+    expect(groupUrl("team@example.com")).toBe("https://groups.google.com/a/example.com/g/team");
   });
 
   it("refuses a group address the server would refuse", () => {
@@ -152,6 +163,14 @@ describe("Google Group configurator URLs", () => {
 
   it("prefills nothing from a Google Groups URL that isn't one group's page", () => {
     expect(groupValues("https://groups.google.com/g/team")).toEqual({});
+  });
+});
+
+describe("Google Groups account configurator URL", () => {
+  it("mints the bare host, which the server reads as every group the account can see", () => {
+    const url = configurableUrl(groupsAccountConfigurator, {});
+    expect(url).toBe(GOOGLE_GROUPS_RESOURCE.urlPattern);
+    expect(parseResourceUrl(url)).toEqual({ kind: "groupsAccount" });
   });
 });
 

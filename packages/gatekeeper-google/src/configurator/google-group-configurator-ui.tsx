@@ -1,5 +1,5 @@
 import {
-  Autocomplete, Field, Fragment, h, Notice, RadioCards, Section,
+  Autocomplete, CheckboxList, Field, Fragment, h, Notice, RadioCards, Section,
   type ConfiguratorUIRenderContext, type ConfiguratorUISpec,
 } from "@gadgets/configurator-ui";
 import type {
@@ -50,13 +50,25 @@ function loadMailAccess({ ui, setValues }: Context): void {
   track(ui.canReadMail(), entry => { mailAccess = entry; }, () => mailAccess, () => setValues({}));
 }
 
-const outside = (values: Values) => values.senders === "anyone";
-const checkKey = (address: string, values: Values) => `${address} ${outside(values) ? "anyone" : ""}`;
+const outside = (values: Values) => includes(values, "mail") && values.senders === "anyone";
+const checkKey = (address: string, values: Values) =>
+  `${address} ${includes(values, "mail") ? "mail" : ""} ${outside(values) ? "anyone" : ""}`;
+
+/** What the connection includes beyond the group's details and members. A new connection includes mail. */
+const INCLUDABLE = [
+  { value: "mail", title: "Mail", subtitle: "Mail sent to the group, read from your Gmail inbox" },
+];
+const DEFAULT_INCLUDE = "mail";
+
+function includes(values: Values, part: string): boolean {
+  return (values.include ?? DEFAULT_INCLUDE).split(",").includes(part);
+}
 
 function checkOf({ ui, values, setValues }: Context, address: string): Load<GroupCheck | Alias> {
   const key = checkKey(address, values);
   if (!checks.has(key)) {
-    track(ui.checkGroup(address, outside(values)), entry => { checks.set(key, entry); }, () => checks.get(key), () => setValues({}));
+    const options = { mail: includes(values, "mail"), outsideSenders: outside(values) };
+    track(ui.checkGroup(address, options), entry => { checks.set(key, entry); }, () => checks.get(key), () => setValues({}));
   }
   return checks.get(key)!;
 }
@@ -166,12 +178,16 @@ function groupNotices(context: Context, address: string) {
 
 const validGroup = (values: Values) => GROUP_ADDRESS.test(values.group ?? "") ? values.group! : undefined;
 
+/** Whether the account can read what the connection includes: its mail needs Gmail access. */
+const canRead = (values: Values) =>
+  !includes(values, "mail") || (mailAccess?.state === "ready" && mailAccess.value);
+
 export default {
   initial: {},
 
   isReady({ values }) {
     const group = validGroup(values);
-    if (!group || mailAccess?.state !== "ready" || !mailAccess.value) return false;
+    if (!group || !canRead(values)) return false;
     // Only once the group has been found and the account's own membership answered.
     const check = checks.get(checkKey(group, values));
     return check?.state === "ready" && !("aliasOf" in check.value) && check.value.membership !== "none";
@@ -184,9 +200,13 @@ export default {
     const url = new URL(resourceUrl);
     const match = /^\/a\/([^/]+)\/g\/([^/]+)\/?$/.exec(url.pathname);
     if (!match) return {};
+    const query = url.searchParams;
+    const include = INCLUDABLE.map(part => part.value)
+      .filter(part => part === "mail" ? query.get("mail") !== "off" : query.get(part) === "on");
     return {
       group: `${decodeURIComponent(match[2])}@${decodeURIComponent(match[1])}`.toLowerCase(),
-      ...(url.search === "?senders=anyone" ? { senders: "anyone" } : {}),
+      include: include.join(","),
+      ...(query.get("senders") === "anyone" ? { senders: "anyone" } : {}),
     };
   },
 
@@ -194,18 +214,23 @@ export default {
     const address = validGroup(values);
     if (!address) throw new Error("Choose a group.");
     const at = address.lastIndexOf("@");
+    const terms = [
+      ...(outside(values) ? ["senders=anyone"] : []),
+      ...(includes(values, "mail") ? [] : ["mail=off"]),
+    ];
     return `https://groups.google.com/a/${encodeURIComponent(address.slice(at + 1))}/g/${encodeURIComponent(address.slice(0, at))}` +
-      (outside(values) ? "?senders=anyone" : "");
+      (terms.length > 0 ? `?${terms.join("&")}` : "");
   },
 
   render(context) {
     const { values, setValues, ui } = context;
-    if (mailAccess === undefined) loadMailAccess(context);
+    const mail = includes(values, "mail");
+    if (mail && mailAccess === undefined) loadMailAccess(context);
     const group = validGroup(values);
     return <Section>
       <Field
         label="Group"
-        description="Choose a group you're in. Only mail sent to that group can be read, and nothing can be sent or changed."
+        description="Choose a group you're in. The connection reads its details and members, and what you include below. Nothing can be sent or changed."
       >
         <Autocomplete
           name="group"
@@ -215,7 +240,15 @@ export default {
           onChange={chosen => setValues({ group: chosen })}
         />
       </Field>
-      <Field label="Who emails this group?">
+      <Field label="Include" description="The group's members see the same, once you share a gadget with them.">
+        <CheckboxList
+          name="include"
+          value={values.include ?? DEFAULT_INCLUDE}
+          loadOptions={() => Promise.resolve(INCLUDABLE)}
+          onChange={next => setValues({ include: next ?? "" })}
+        />
+      </Field>
+      {mail && <Field label="Who emails this group?">
         <RadioCards
           value={outside(values) ? "anyone" : "organization"}
           options={[
@@ -230,9 +263,9 @@ export default {
           ]}
           onChange={next => setValues({ senders: next === "anyone" ? "anyone" : null })}
         />
-      </Field>
-      {mailNotice(context)}
-      {group && mailAccess?.state === "ready" && mailAccess.value ? groupNotices(context, group) : null}
+      </Field>}
+      {mail && mailNotice(context)}
+      {group && canRead(values) ? groupNotices(context, group) : null}
     </Section>;
   },
 } satisfies ConfiguratorUISpec<Rpc, Values>;

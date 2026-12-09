@@ -23,8 +23,10 @@ import type {
 import type { CalendarConfiguratorRpc } from "./configurator/calendar-configurator-types";
 import type { GmailConfiguratorRpc } from "./configurator/gmail-configurator-types";
 import type {
-  GoogleGroupConfiguratorAlias, GoogleGroupConfiguratorGroupCheck, GoogleGroupConfiguratorRpc,
+  GoogleGroupConfiguratorAlias, GoogleGroupConfiguratorCheckOptions, GoogleGroupConfiguratorGroupCheck,
+  GoogleGroupConfiguratorRpc,
 } from "./configurator/google-group-configurator-types";
+import type { GroupsAccountConfiguratorRpc } from "./configurator/groups-account-configurator-types";
 import type { ConfiguratorOption } from "./configurator/configurator-option";
 import {
   editorKind, OFFICE_KINDS, OfficeConversion, type OfficeConversionResult, type OfficeFileInspection,
@@ -238,15 +240,17 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
   }
 
   async checkGroup(
-      address: string, outsideSenders: boolean): Promise<GoogleGroupConfiguratorGroupCheck | GoogleGroupConfiguratorAlias> {
+      address: string, options: GoogleGroupConfiguratorCheckOptions,
+  ): Promise<GoogleGroupConfiguratorGroupCheck | GoogleGroupConfiguratorAlias> {
     let identity = new CloudIdentityApi(googleTokenProvider(this));
     let group = await identity.lookupGroup(address);
     // A binding is to a group's main address, which is what it is pinned and matched by.
     if (group.address !== address) return { aliasOf: group.address };
     let [mail, membership] = await Promise.all([
-      this.#checkGroupMail({ ...group, outsideSenders }), this.#membership(identity, group),
+      options.mail ? this.#checkGroupMail({ ...group, outsideSenders: options.outsideSenders }) : undefined,
+      this.#membership(identity, group),
     ]);
-    return { mail, membership };
+    return { ...(mail ? { mail } : {}), membership };
   }
 
   async #checkGroupMail(group: GmailGroupIdentity): Promise<GoogleGroupConfiguratorGroupCheck["mail"]> {
@@ -557,6 +561,10 @@ export class BigQueryConfiguratorUI extends RpcTarget implements BigQueryConfigu
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class ChatAccountConfiguratorUI extends RpcTarget implements ChatAccountConfiguratorRpc {}
+
+// RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
+@validateRpc()
+export class GroupsAccountConfiguratorUI extends RpcTarget implements GroupsAccountConfiguratorRpc {}
 
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
