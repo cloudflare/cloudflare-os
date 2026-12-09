@@ -19,6 +19,7 @@ import {
   AgentSpawnerConfig,
   AiChatAuthorInfo,
   GatekeeperClient,
+  NewConnection,
   Overseer,
   WorkpieceId,
 } from '@gadgets/workshop-shared/api'
@@ -47,7 +48,7 @@ import { openConnectWindow } from './connectHandoff'
 import { getStoredSelectedModel } from './modelSelection'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
 
-export interface GatekeeperModalProps {
+export type GatekeeperModalProps = {
   open: boolean
   onClose: () => void
   /**
@@ -55,12 +56,6 @@ export interface GatekeeperModalProps {
    * the Home page to lazily provision a gadget on first use.
    */
   getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>
-  /**
-   * Called after the gatekeeper is successfully created, with its id. The caller decides what to
-   * do with the stub (e.g. assign a binding name, or insert a capsule). The modal awaits this
-   * callback and shows a loading state while it runs.
-   */
-  onCreated: (gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId) => Promise<void>
   /**
    * Workpieces offered as env entries when creating an agent spawner (see AgentSpawnerConfig.env),
    * normally the gadget the spawner is being created for plus that gadget's own bindings. All are
@@ -92,6 +87,42 @@ export interface GatekeeperModalProps {
    * admin is offered the admin connection, which reads the Admin API as them.
    */
   ownsWorkspace?: boolean
+} & (
+  | {
+      /**
+       * Called after the gatekeeper is successfully created, with its id. The caller decides what
+       * to do with the stub (e.g. assign a binding name, or insert a capsule). The modal awaits
+       * this callback and shows a loading state while it runs.
+       */
+      onCreated: (gk: RpcStub<GatekeeperClient<any>>, id: WorkpieceId) => Promise<void>
+      onConnect?: never
+    }
+  | {
+      onCreated?: never
+      /**
+       * Makes the connection chosen, which the modal then neither makes nor hands to `onCreated`:
+       * an agent's connection request is accepted with what to make
+       * (Overseer.acceptConnectionRequest()), so that nothing is made for a request someone else
+       * decides first. The modal awaits it as it does `onCreated`; if it rejects, the modal stays
+       * open and reports the failure as it does one to make the connection. The admin connection
+       * is not offered.
+       */
+      onConnect: (connection: NewConnection) => Promise<void>
+    }
+)
+
+/** What the user chose to connect: the admin connection is made only here, never for a request. */
+type ChosenConnection = NewConnection | { type: 'admin' }
+
+/** Makes `connection` with the Overseer method for its kind. */
+const newConnection = (overseer: RpcStub<Overseer>, connection: ChosenConnection): RpcPromise<GatekeeperClient<any>> => {
+  switch (connection.type) {
+    // Typed nullable, but never null: the overseer throws instead.
+    case 'gatekeeper': return overseer.newGatekeeper(connection.accountId, connection.resourceUrl) as RpcPromise<GatekeeperClient<any>>
+    case 'aiModel': return overseer.newAiModelGatekeeper(connection.modelId)
+    case 'agentSpawner': return overseer.newAgentSpawnerGatekeeper(connection.config)
+    case 'admin': return overseer.newAdminGatekeeper()
+  }
 }
 
 type ConnectionTypeId =
@@ -253,7 +284,7 @@ function accountSupportsConnection(account: AccountOption, connection: Connectio
 }
 
 export default function GatekeeperModal({
-  open, onClose, getOverseer, onCreated, spawnerEnvCandidates,
+  open, onClose, getOverseer, onCreated, onConnect, spawnerEnvCandidates,
   initialVendorId, initialResourceUrl, initialResourceTypeId, initialResourceUrlPattern, initialAccountId,
   ownsWorkspace = false,
 }: GatekeeperModalProps) {
@@ -337,7 +368,7 @@ export default function GatekeeperModal({
   useEffect(() => {
     if (open && isAdmin && ownsWorkspace) refreshServerConfig()
   }, [open, isAdmin, ownsWorkspace, refreshServerConfig])
-  const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled
+  const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled && !onConnect
   const allConnections = useMemo(() => [
     ...platformConnectionTypes(siteName, offersAdmin),
     ...vendors.flatMap(connectionsForVendor),
@@ -751,16 +782,23 @@ export default function GatekeeperModal({
     }
   }
 
-  // The id is pipelined onto the creation and pulled with it: creating a vendor connection
-  // restarts the workspace about 100 ms after it commits whenever a "build" collaborator is live,
-  // and a separate getId() round trip from a distant client arrives after that.
-  const handOff = async (created: RpcPromise<GatekeeperClient<any>>) => {
-    const [gatekeeper, id] = await Promise.all([created, created.getId()])
-    try {
-      await onCreated(gatekeeper, id)
-    } catch (err) {
-      gatekeeper[Symbol.dispose]()
-      throw err
+  // Makes what was chosen, or has `onConnect` make it. The id is pipelined onto the creation and
+  // pulled with it: creating a vendor connection restarts the workspace about 100 ms after it
+  // commits whenever a "build" collaborator is live, and a separate getId() round trip from a
+  // distant client arrives after that.
+  const handOff = async (connection: ChosenConnection) => {
+    if (onConnect) {
+      if (connection.type === 'admin') throw new Error('The admin connection cannot answer a request.')
+      await onConnect(connection)
+    } else {
+      const created = newConnection(await getOverseer(), connection)
+      const [gatekeeper, id] = await Promise.all([created, created.getId()])
+      try {
+        await onCreated(gatekeeper, id)
+      } catch (err) {
+        gatekeeper[Symbol.dispose]()
+        throw err
+      }
     }
     onClose()
   }
@@ -772,8 +810,7 @@ export default function GatekeeperModal({
     }
     setCreating(true)
     try {
-      const overseer = await getOverseer()
-      await handOff(overseer.newAiModelGatekeeper(selectedModelId))
+      await handOff({ type: 'aiModel', modelId: selectedModelId })
     } catch (err) {
       console.error('Failed to create AI model gatekeeper:', err)
       toasts.add({ title: 'Failed to create AI model connection', variant: 'error' })
@@ -799,8 +836,7 @@ export default function GatekeeperModal({
 
     setCreating(true)
     try {
-      const overseer = await getOverseer()
-      await handOff(overseer.newAgentSpawnerGatekeeper(config))
+      await handOff({ type: 'agentSpawner', config })
     } catch (err) {
       console.error('Failed to create agent spawner gatekeeper:', err)
       toasts.add({ title: 'Failed to create agent spawner connection', variant: 'error' })
@@ -812,8 +848,7 @@ export default function GatekeeperModal({
   const handleCreateAdmin = async () => {
     setCreating(true)
     try {
-      const overseer = await getOverseer()
-      await handOff(overseer.newAdminGatekeeper())
+      await handOff({ type: 'admin' })
     } catch (err) {
       console.error('Failed to create the admin connection:', err)
       toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to add the admin connection', variant: 'error' })
@@ -844,9 +879,7 @@ export default function GatekeeperModal({
       if (resource && !acceptedResourceUrlPatterns.includes(resource.urlPattern)) {
         throw new Error(`Grant access to ${resource.title} to connect it.`)
       }
-      const overseer = await getOverseer()
-      // Typed nullable, but never null: the overseer throws instead.
-      await handOff(overseer.newGatekeeper(selectedAccountId, resourceUrl) as RpcPromise<GatekeeperClient<any>>)
+      await handOff({ type: 'gatekeeper', accountId: selectedAccountId, resourceUrl })
     } catch (err) {
       console.error('Failed to create resource gatekeeper:', err)
       toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to create connection', variant: 'error' })

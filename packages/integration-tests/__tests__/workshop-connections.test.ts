@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { RpcStub } from "capnweb";
-import type { AiChatMessage, ChatMode, ConnectedAccountsSubscriber } from "@gadgets/workshop-shared/api";
+import type {
+  AiChatMessage, ChatMode, ConnectedAccountsSubscriber, Overseer,
+} from "@gadgets/workshop-shared/api";
 import type { AccountDescription } from "@gadgets/workshop-shared/gatekeeper";
 import type { TestSession } from "../fixtures/gatekeeper-test/src/test-gatekeeper.js";
 import { loadAllChatHistory, openAgentSession } from "../src/agent-session.js";
@@ -12,9 +14,9 @@ import {
 } from "../src/mock-model.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
 import {
-  accountLabel, connect, listConnectedAccounts, logIn, nextUsernames, restartWorkspace, RpcTarget,
-  signUp, streamGeneration, stubFor, waitFor, waitForIdleChat, withOwnerWorkspace,
-  type ConnectedAccount,
+  accountLabel, connect, listConnectedAccounts, logIn, MAX_OBSERVER_PROMPTS, nextUsernames,
+  ObserverConfigRecorder, restartWorkspace, RpcTarget, signUp, streamGeneration, stubFor, waitFor,
+  waitForIdleChat, withOwnerWorkspace, type ConnectedAccount,
 } from "../src/rpc-client.js";
 
 let harness: Harness;
@@ -76,6 +78,29 @@ function connectionCard(history: AiChatMessage[]) {
   const card = history.find(message => message.type === "connectionRequest");
   if (!card) throw new Error("The agent did not create a connection request");
   return card;
+}
+
+/**
+ * A build collaborator of the owner's workspace with a session open in it, which a connection
+ * that verifies collaborators severs as it is added: the workspace restarts.
+ */
+async function openBuilder(owner: RpcStub<Overseer>, usernamePrefix: string) {
+  using stack = new DisposableStack();
+  const [username] = nextUsernames(usernamePrefix);
+  const api = stack.use(await signUp(stack.use(connect(harness.url)), username));
+  await api.provisionAmbientAccount(TEST_VENDOR_ID);
+  const account = await waitFor(`${username}'s test account`, async () =>
+    (await listConnectedAccounts(api)).find(entry => entry.vendorId === TEST_VENDOR_ID) ?? null);
+  if (!await owner.addCollaborator(username, "workspace")) {
+    throw new Error(`Failed to share the workspace with ${username}`);
+  }
+  const callback = stack.use(stubFor(
+      new ObserverConfigRecorder().alwaysChoose(account.id, MAX_OBSERVER_PROMPTS)));
+  const ws = stack.use(await api.openWorkspace((await owner.getMetadata()).id, undefined, callback));
+  await ws.getMetadata();
+  let severed = false;
+  ws.onRpcBroken(() => { severed = true; });
+  return Object.assign(stack.move(), { ws, severed: () => severed });
 }
 
 function connectionCardFor(history: AiChatMessage[], bindingName: string) {
@@ -190,11 +215,13 @@ it.concurrent("an agent spawner request is granted, and the bindings the agent g
       { state: "pending", vendorId: "agent-spawner", bindingName: "TRIAGE" });
 
   await withOwnerWorkspace(harness.url, session.username, async ws => {
-    using spawner = await ws.newAgentSpawnerGatekeeper(
-        { displayName: "Triage", modelId: SCRIPTED_MODEL_ID, env: {} });
-    await ws.acceptConnectionRequest(pending.requestId, { gatekeeperId: await spawner.getId() });
+    await ws.acceptConnectionRequest(pending.requestId, { connection: {
+      type: "agentSpawner", config: { displayName: "Triage", modelId: SCRIPTED_MODEL_ID, env: {} },
+    } });
     await waitFor("the resumed turn", async () => model.requests.length === 5 || null);
     await waitForIdleChat(ws, pending.chatId);
+    const [made] = await ws.listAgentSpawners();
+    using spawner = await ws.getGatekeeperById(made.id);
 
     // newAgentSpawnerGatekeeper types its session as `any`, as connectToGadget does a gadget's.
     using binding = await spawner.openSession() as RpcStub<Spawner>;
@@ -216,6 +243,131 @@ it.concurrent("an agent spawner request is granted, and the bindings the agent g
       `DESK: \\"Desk\\" (proposed in this chat`);
   expect(JSON.stringify(model.requests[6])).toContain(`There is no binding named \\"DESK\\"`);
   expect(JSON.stringify(model.requests[8])).toContain("Binding: env.DESK");
+  expect(model.remainingSteps()).toBe(0);
+});
+
+it.concurrent("an accept that loses to another accept, or to a deny, leaves no connection behind",
+    async () => {
+  const thingUrl = (name: string) => `https://gadgets-test.example/things/race-${name}`;
+  const RACED = { ...REQUEST, resourceUrl: thingUrl("asked"), bindingName: "RACED_THING" };
+  const DENIED = { ...REQUEST, resourceUrl: thingUrl("asked-denied"), bindingName: "DENIED_THING" };
+  const model = models.script([{ toolCalls: [
+    { id: "raced", name: "requestConnection", arguments: RACED },
+    { id: "denied", name: "requestConnection", arguments: DENIED },
+  ] }]);
+  await using session = await openSession(model, "connectionrace");
+
+  const turn = await session.runTurn("Connect both things.");
+  expect(turn.outcome).toEqual({ status: "completed" });
+  const raced = connectionCardFor(turn.history, RACED.bindingName);
+  const denied = connectionCardFor(turn.history, DENIED.bindingName);
+  const { chatId } = raced;
+
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    const accountId = session.connectedAccount(TEST_VENDOR_ID).id;
+    const thing = (name: string) =>
+      ({ connection: { type: "gatekeeper" as const, accountId, resourceUrl: thingUrl(name) } });
+    // Workpiece ids are handed out in order, so the ids between two connections made here are
+    // those of the connections each accept below makes, kept or not. Agent spawners verify no
+    // collaborator, so making one restarts nothing.
+    const madeId = async (name: string) => {
+      using made = await ws.newAgentSpawnerGatekeeper({ displayName: name, modelId: null, env: {} });
+      return await made.getId();
+    };
+    // Starts an accept whose connection stays half made until release(), once it has its id.
+    const heldAccept = async (requestId: string, name: string) => {
+      const resourceUrl = thingUrl(name);
+      await testControl(harness, "hold-next-describe", { resourceUrl });
+      const accept = Promise.resolve(ws.acceptConnectionRequest(requestId, thing(name)));
+      accept.catch(() => {});  // Awaited by the caller, after release().
+      await waitFor(`${name} to be half made`, async () =>
+        (await testControl<{ parked: boolean }>(harness, "describe-parked", { resourceUrl })).parked || null);
+      return {
+        accept,
+        release: () => testControl(harness, "release-describe", { resourceUrl }),
+      };
+    };
+
+    const firstId = await madeId("before");
+    // An accept names an existing connection or one to make, never both.
+    await expect(ws.acceptConnectionRequest(raced.requestId,
+        { gatekeeperId: firstId, ...thing("both") } as never)).rejects.toThrow();
+    // Two people accept the same request at once: each sees it pending, and makes a connection.
+    const first = await heldAccept(raced.requestId, "first");
+    await ws.acceptConnectionRequest(raced.requestId, thing("second"));
+    await first.release();
+    await expect(first.accept).rejects.toThrow(/not pending/);
+    // An accept after the decision makes nothing.
+    await expect(ws.acceptConnectionRequest(raced.requestId, thing("late")))
+        .rejects.toThrow(/not pending/);
+    // A deny that lands while an accept is making its connection wins, and the connection is
+    // never added: a builder's session open meanwhile, which adding it would sever, stays open.
+    {
+      using builder = await openBuilder(ws, "connectionracebuilder");
+      const overtaken = await heldAccept(denied.requestId, "overtaken");
+      await ws.denyConnectionRequest(denied.requestId);
+      await overtaken.release();
+      await expect(overtaken.accept).rejects.toThrow(/not pending/);
+      // Longer than a restart waits before it severs sessions.
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(builder.severed()).toBe(false);
+      await builder.ws.getMetadata();
+    }
+    const lastId = await madeId("after");
+
+    const history = await loadAllChatHistory(before => ws.getChatHistory(chatId, before));
+    expect(connectionCardFor(history, RACED.bindingName))
+        .toMatchObject({ state: "accepted", gatekeeperId: firstId + 2 });
+    expect(connectionCardFor(history, DENIED.bindingName)).toMatchObject({ state: "denied" });
+    // Between them: the first accept's connection, the second's, and the overtaken one's.
+    expect(lastId).toBe(firstId + 4);
+    using kept = await ws.getGatekeeperById(firstId + 2);
+    expect(await kept.describe()).toMatchObject({ url: thingUrl("second") });
+    for (const lost of [firstId + 1, firstId + 3]) {
+      await expect(ws.getGatekeeperById(lost)).rejects.toThrow(/No such gatekeeper/);
+    }
+  });
+
+  // A denied request leaves the turn ended.
+  expect(model.requests).toHaveLength(1);
+  expect(model.remainingSteps()).toBe(0);
+});
+
+it.concurrent("an accept whose connection restarts the workspace resumes the agent once it has",
+    async () => {
+  const model = models.script([requestConnection, writeRequestedThing]);
+  await using session = await openSession(model, "connectionacceptrestart");
+
+  const first = await session.runTurn("Connect the requested thing.");
+  expect(first.outcome).toEqual({ status: "completed" });
+  const pending = connectionCard(first.history);
+
+  // With a builder's session open, adding the connection restarts the workspace, and until then
+  // the connection is held back from every session, the agent's resumed turn's included.
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    using builder = await openBuilder(ws, "connectionacceptbuilder");
+    await ws.acceptConnectionRequest(pending.requestId, { connection: {
+      type: "gatekeeper", accountId: session.connectedAccount(TEST_VENDOR_ID).id,
+      resourceUrl: REQUEST.resourceUrl,
+    } });
+    await waitFor("the restart adding the connection causes", async () => builder.severed() || null);
+  });
+
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    const [write] = await waitFor("the write through the accepted binding", async () => {
+      const { entries } = await ws.listActions({ filter: "pending" });
+      return entries.length === 1 ? entries : null;
+    });
+    await waitForIdleChat(ws, pending.chatId);
+    const history = await loadAllChatHistory(before => ws.getChatHistory(pending.chatId, before));
+    const accepted = connectionCard(history);
+    expect(accepted).toMatchObject({ state: "accepted", gatekeeperId: expect.any(Number) });
+    expect(write).toMatchObject({ type: "action", gatekeeperId: accepted.gatekeeperId });
+    expect(history.filter(message => message.type === "error")).toEqual([]);
+  });
+
+  expect(model.requests).toHaveLength(2);
+  expect(JSON.stringify(model.requests[1])).toContain("accepted your connection request");
   expect(model.remainingSteps()).toBe(0);
 });
 

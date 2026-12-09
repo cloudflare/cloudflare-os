@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { RpcPromise } from 'capnweb'
-import { AGENT_SPAWNER_CONNECTION_ID, type GatekeeperClient } from '@gadgets/workshop-shared/api'
+import { AGENT_SPAWNER_CONNECTION_ID, type AgentSpawnerConfig } from '@gadgets/workshop-shared/api'
 import { getResourceTypeId, type ResourceConfiguratorFrame as Frame } from '@gadgets/workshop-shared/gatekeeper'
 import { SetUpAgentDialog, type AgentModel, type AgentSetup } from '@/blocks/SetUpAgentDialog'
 import { SetUpConnectionDialog } from '@/blocks/SetUpConnectionDialog'
@@ -43,9 +42,9 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * Sets up what an agent asked to be connected to, as the Workshop's gatekeeper dialog does when
  * opened from a request: one of the user's accounts on the service, connected first where there is
  * none, with access to the kind of resource asked for; the service's own form for which one,
- * filled in with what the agent knew; then a gatekeeper for it in the workspace (`newGatekeeper`),
- * handed to the agent (`acceptConnectionRequest`). An agent the chat can call on (an agent
- * spawner) is named and given a model instead.
+ * filled in with what the agent knew; then a gatekeeper for it in the workspace, made by handing it
+ * to the agent (`acceptConnectionRequest`), so that none is made for a request someone else decided
+ * first. An agent the chat can call on (an agent spawner) is named and given a model instead.
  */
 export const SetUpConnection = (props: SetUpConnectionProps) =>
   props.request.vendorId === AGENT_SPAWNER_CONNECTION_ID ? <SetUpAgent {...props} /> : <SetUpService {...props} />
@@ -78,17 +77,17 @@ export type MakeAgentProps = {
   /** Goes back to choosing what to connect. */
   onBack?: () => void
   /**
-   * Hands the agent just made in the workspace to what it was made for; the dialog closes once
-   * it resolves. Both are let go of after.
+   * Makes the agent set up (`config`) in the workspace, for what it is made for; the dialog closes
+   * once it resolves. The workspace is let go of after.
    */
-  onMade: (made: { overseer: OpenWorkspace; agent: ReturnType<OpenWorkspace['newAgentSpawnerGatekeeper']>; setup: AgentSetup }) => Promise<void>
+  onMake: (make: { overseer: OpenWorkspace; config: AgentSpawnerConfig; setup: AgentSetup }) => Promise<void>
 }
 
 /**
- * Makes an agent in a workspace (an agent spawner, `newAgentSpawnerGatekeeper`), named and given
- * one of the user's models, with access to nothing: the chat's agent gives it what its runs need.
+ * Sets up an agent for a workspace (an agent spawner), named and given one of the user's models,
+ * with access to nothing: the chat's agent gives it what its runs need. `onMake` makes it.
  */
-export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, onMade }: MakeAgentProps) => {
+export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, onMake }: MakeAgentProps) => {
   const { api } = useApi()
   const models = useAgentModels(open)
   const preferred = useDefaultModel()
@@ -103,11 +102,9 @@ export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, onM
       onSetUp={async (setup) => {
         // Disposed by hand: `using` is not lowered for every browser this runs in.
         const overseer = api.openWorkspace(workspaceId)
-        const agent = overseer.newAgentSpawnerGatekeeper({ displayName: setup.name, modelId: setup.modelId, env: {} })
         try {
-          await onMade({ overseer, agent, setup })
+          await onMake({ overseer, config: { displayName: setup.name, modelId: setup.modelId, env: {} }, setup })
         } finally {
-          agent[Symbol.dispose]()
           overseer[Symbol.dispose]()
         }
       }}
@@ -121,9 +118,7 @@ const SetUpAgent = ({ workspaceId, request, open, onOpenChange }: SetUpConnectio
     open={open}
     onOpenChange={onOpenChange}
     reason={request.reason}
-    onMade={async ({ overseer, agent }) => {
-      await overseer.acceptConnectionRequest(request.requestId, { gatekeeperId: await agent.getId() })
-    }}
+    onMake={({ overseer, config }) => overseer.acceptConnectionRequest(request.requestId, { connection: { type: 'agentSpawner', config } })}
   />
 )
 
@@ -142,12 +137,9 @@ const SetUpService = ({ workspaceId, request, open, onOpenChange }: SetUpConnect
       reason={request.reason}
       onConnect={async (accountId, resourceUrl) => {
         const overseer = api.openWorkspace(workspaceId)
-        // Typed as nullable, but never null: it throws instead. Pipelined, so its id comes with it.
-        const gatekeeper = overseer.newGatekeeper(accountId, resourceUrl) as RpcPromise<GatekeeperClient<never>>
         try {
-          await overseer.acceptConnectionRequest(request.requestId, { gatekeeperId: await gatekeeper.getId() })
+          await overseer.acceptConnectionRequest(request.requestId, { connection: { type: 'gatekeeper', accountId, resourceUrl } })
         } finally {
-          gatekeeper[Symbol.dispose]()
           overseer[Symbol.dispose]()
         }
       }}

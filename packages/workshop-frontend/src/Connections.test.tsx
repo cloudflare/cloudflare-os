@@ -182,7 +182,7 @@ it.each([
 
   await renderConnections(overseer, { gadget: dying, chatId: 1, onConnectionsChange })
   // Resolving is what closes the modal rather than leaving it to create a second connection.
-  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9)).resolves.toBeUndefined())
+  await act(() => expect(modal.props!.onCreated!({ [Symbol.dispose]() {} } as never, 9)).resolves.toBeUndefined())
 
   // A chat switch while the old session goes down must not spend the retry on it.
   await renderConnections(overseer, { gadget: dying, chatId: 2, onConnectionsChange })
@@ -206,7 +206,7 @@ it.each([
 
   await renderConnections(overseer, { gadget: failing, chatId: 1 })
   // Rejecting keeps the modal open with the error.
-  await act(() => expect(modal.props!.onCreated({ [Symbol.dispose]() {} } as never, 9)).rejects.toBe(failure))
+  await act(() => expect(modal.props!.onCreated!({ [Symbol.dispose]() {} } as never, 9)).rejects.toBe(failure))
 
   await renderConnections(overseer, { gadget: reconnected, chatId: 1 })
   expect(reconnected.bindWithSuggestedName).not.toHaveBeenCalled()

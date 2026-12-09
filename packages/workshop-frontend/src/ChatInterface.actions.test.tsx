@@ -73,6 +73,15 @@ vi.mock('./ThemeContext', async (importOriginal) => ({
   ...await importOriginal() as typeof import('./ThemeContext'),
   useTheme: () => ({ resolvedThemeMode: 'light' }),
 }))
+// The dialog a connection request is set up in, tested beside it; here, what the chat does with
+// what is chosen in it.
+const connectionDialog = vi.hoisted(() => ({ props: undefined as GatekeeperModalProps | undefined }))
+vi.mock('./GatekeeperModal', () => ({
+  default: (props: GatekeeperModalProps) => {
+    connectionDialog.props = props
+    return null
+  },
+}))
 
 import {
   clickHookSwitch, deferred, entry, flushFrames, hookSwitch, makeOverseer, makeTestRoot,
@@ -83,6 +92,7 @@ import { INCOMPLETE_DESCRIPTION_COPY } from './components/IncompleteDescriptionN
 import { RESTRICTED_APPROVAL_COPY } from './components/RestrictedApprovalNotice'
 import { linkActionLog } from './useActions'
 import type { ChatWithChanges } from './features/approvals/chatsWithChanges'
+import type { GatekeeperModalProps } from './GatekeeperModal'
 
 const testRoot = makeTestRoot()
 
@@ -1370,5 +1380,38 @@ describe('focus chip', () => {
     // The preview closed, the gadget's offer was turned down with that message.
     await show(5, 5)
     expect(chip()).toBeNull()
+  })
+})
+
+describe('ChatInterface connection request', () => {
+  const request = {
+    chatId: 1, sequence: 0, timestamp: new Date(), author: { type: 'agent', id: 'model', name: 'Model' },
+    type: 'connectionRequest', requestId: '1:request', vendorId: 'catalog', vendorName: 'Catalog',
+    reason: 'Read the catalog.', state: 'pending', bindingName: 'CATALOG',
+  } as AiChatMessage
+  const connection = { type: 'gatekeeper' as const, accountId: 1, resourceUrl: 'https://catalog.example.com/' }
+
+  // The dialog stays open on a failure, saying why, only if the failure reaches it.
+  it('hands a failed accept back to the dialog the connection was chosen in', async () => {
+    const server = makeOverseer()
+    const chat = withChatApi(server, undefined, [openChat])
+    const failure = new Error('This account has been disconnected.')
+    const acceptConnectionRequest = vi.fn<(requestId: string, result: unknown) => Promise<void>>(
+      async () => { throw failure })
+    Object.assign(server.overseer as object, { acceptConnectionRequest })
+    await renderChat(server.overseer, { selectedChatId: 1 })
+    chat.emitMessage(request)
+    const setUp = await vi.waitFor(() => {
+      const button = [...document.querySelectorAll('button')].find(each => each.textContent === 'Set up')
+      expect(button).toBeDefined()
+      return button!
+    })
+    await act(async () => setUp.click())
+    expect(connectionDialog.props?.open).toBe(true)
+
+    await act(() => expect(connectionDialog.props!.onConnect!(connection)).rejects.toBe(failure))
+    expect(acceptConnectionRequest).toHaveBeenCalledWith('1:request', { connection })
+    expect(connectionDialog.props?.open).toBe(true)
+    expect(addToast).not.toHaveBeenCalled()
   })
 })

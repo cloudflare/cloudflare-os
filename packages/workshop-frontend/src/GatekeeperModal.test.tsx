@@ -201,7 +201,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function renderModal(props: Partial<ComponentProps<typeof GatekeeperModal>> = {},
+async function renderModal(props: Partial<Omit<ComponentProps<typeof GatekeeperModal>, 'onConnect'>> = {},
   apiOptions: Parameters<typeof authenticatedApi>[0] = {}) {
   testState.authenticatedApi = authenticatedApi(apiOptions)
   container = document.createElement('div')
@@ -479,6 +479,31 @@ describe('GatekeeperModal grouped resource types', () => {
     await vi.waitFor(() => expect(button('Add connection').disabled).toBe(false))
     await act(async () => button('Add connection').click())
     expect(testState.toasts).toEqual([{ title: 'Grant access to Whole catalog to connect it.', variant: 'error' }])
+  })
+
+  // An agent's request is accepted with what to make, which can fail, such as for an account
+  // disconnected meanwhile: the form stays as the user left it, saying why, until it succeeds.
+  it('keeps the form open with the reason when accepting a request with the connection fails', async () => {
+    stubResizeObserver()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    testState.ready = true
+    testState.collectedUrl = 'https://catalog.example.com/services/s1'
+    const onClose = vi.fn<() => void>()
+    const onConnect = vi.fn<(connection: unknown) => Promise<void>>()
+        .mockRejectedValueOnce(new Error('This account has been disconnected.'))
+        .mockResolvedValueOnce(undefined)
+    await renderModal({ initialVendorId: 'catalog', initialResourceUrlPattern: CATALOG.urlPattern,
+      onClose, onCreated: undefined, onConnect } as never, { ...GROUPED, granted: BOTH_GRANTED })
+
+    await vi.waitFor(() => expect(button('Add connection').disabled).toBe(false))
+    await act(async () => button('Add connection').click())
+    expect(onConnect).toHaveBeenCalledWith(
+      { type: 'gatekeeper', accountId: 1, resourceUrl: 'https://catalog.example.com/services/s1' })
+    expect(testState.toasts).toEqual([{ title: 'This account has been disconnected.', variant: 'error' }])
+    expect(onClose).not.toHaveBeenCalled()
+
+    await act(async () => button('Add connection').click())
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('finds a grouped card by searching for any type on it', async () => {

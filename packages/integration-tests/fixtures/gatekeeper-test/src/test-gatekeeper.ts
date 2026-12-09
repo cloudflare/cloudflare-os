@@ -350,6 +350,35 @@ export class TestControl extends DurableObject<Cloudflare.Env> {
   }
 
   /**
+   * Parks the next describe() of a connection to `resourceUrl`, which the Workshop calls as it
+   * makes the connection, until releaseDescribe(), so a test can race the making of another.
+   */
+  holdNextDescribe(resourceUrl: string): void {
+    this.ctx.storage.kv.put(`hold-next-describe:${resourceUrl}`, true);
+    this.ctx.storage.kv.delete(`describe-parked:${resourceUrl}`);
+    this.ctx.storage.kv.delete(`release-describe:${resourceUrl}`);
+  }
+
+  /** One-shot, like takeNextApplyHold(); taking it marks the describe() parked. */
+  takeNextDescribeHold(resourceUrl: string): boolean {
+    const held = this.ctx.storage.kv.delete(`hold-next-describe:${resourceUrl}`);
+    if (held) this.ctx.storage.kv.put(`describe-parked:${resourceUrl}`, true);
+    return held;
+  }
+
+  isDescribeParked(resourceUrl: string): boolean {
+    return this.ctx.storage.kv.get<boolean>(`describe-parked:${resourceUrl}`) ?? false;
+  }
+
+  releaseDescribe(resourceUrl: string): void {
+    this.ctx.storage.kv.put(`release-describe:${resourceUrl}`, true);
+  }
+
+  isDescribeReleased(resourceUrl: string): boolean {
+    return this.ctx.storage.kv.get<boolean>(`release-describe:${resourceUrl}`) ?? false;
+  }
+
+  /**
    * One BranchTestGatekeeper.applyActions() call: applies the listed actions `label` holds, in
    * order, until the knobs below stop it, and records the call. `lose` asks the caller to throw
    * once the call has applied them, as if its result were lost.
@@ -1140,6 +1169,14 @@ async function waitForApplyRelease(state: DurableObjectStub<TestControl>, label:
   }
 }
 
+/** Like waitForApplyRelease(), for a parked describe(). */
+async function waitForDescribeRelease(state: DurableObjectStub<TestControl>, resourceUrl: string) {
+  for (const deadline = Date.now() + 30_000; !await state.isDescribeReleased(resourceUrl);) {
+    if (Date.now() > deadline) throw new Error("The held test describe() was never released.");
+    await scheduler.wait(25);
+  }
+}
+
 /** What a connection's persistent stub to itself reaches: a narrow target, never the facet. */
 interface ConnectionProbe extends RpcTarget {
   label(): Promise<string>;
@@ -1187,6 +1224,10 @@ export class TestGatekeeper
         suggestedBindingName: "TEST_AMBIENT",
         tsType: "TestThing",
       };
+    }
+    const state = control(this.ctx.exports);
+    if (await state.takeNextDescribeHold(this.ctx.props.resourceUrl)) {
+      await waitForDescribeRelease(state, this.ctx.props.resourceUrl);
     }
     const name = decodeURIComponent(new URL(this.ctx.props.resourceUrl).pathname.split("/").pop()!);
     return {
@@ -1596,6 +1637,31 @@ export default {
       if (!isNonEmptyString(label)) return badRequest("`label` must be a non-empty string");
       const settled = await control(ctx.exports).getApplySettled(label);
       return Response.json({ attempts: await control(ctx.exports).getApplyAttempts(label), settled });
+    }
+
+    // One-shot: the next describe() of a connection to `resourceUrl` waits for
+    // /control/release-describe; /control/describe-parked says whether it is waiting yet.
+    // Body: {"resourceUrl": "..."}
+    if (url.pathname === "/control/hold-next-describe" && req.method === "POST") {
+      const { resourceUrl } = body as Record<string, unknown>;
+      if (!isNonEmptyString(resourceUrl)) return badRequest("`resourceUrl` must be a non-empty string");
+      await control(ctx.exports).holdNextDescribe(resourceUrl);
+      return new Response(null, { status: 204 });
+    }
+
+    // Body: {"resourceUrl": "..."} -> {"parked": boolean}
+    if (url.pathname === "/control/describe-parked" && req.method === "POST") {
+      const { resourceUrl } = body as Record<string, unknown>;
+      if (!isNonEmptyString(resourceUrl)) return badRequest("`resourceUrl` must be a non-empty string");
+      return Response.json({ parked: await control(ctx.exports).isDescribeParked(resourceUrl) });
+    }
+
+    // Body: {"resourceUrl": "..."}
+    if (url.pathname === "/control/release-describe" && req.method === "POST") {
+      const { resourceUrl } = body as Record<string, unknown>;
+      if (!isNonEmptyString(resourceUrl)) return badRequest("`resourceUrl` must be a non-empty string");
+      await control(ctx.exports).releaseDescribe(resourceUrl);
+      return new Response(null, { status: 204 });
     }
 
     // One-shot: the next applyAction() for `label` waits for /control/release-apply.
