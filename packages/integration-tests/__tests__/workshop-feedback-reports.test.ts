@@ -245,6 +245,11 @@ it("files a report naming where its reporter was, and refuses one that points el
   const own = await reporter.api.listFeedbackReports();
   expect(own).toEqual({ reports: [home, report] });
   await expect(reporter.api.listFeedbackReports("not-a-cursor")).rejects.toThrow();
+  // A cursor is the id of one of the reporter's own reports: a report's number, which counts
+  // everybody's reports, is none, and neither is somebody else's report.
+  expect(await reporter.api.listFeedbackReports(home.id)).toEqual({ reports: [report] });
+  await expect(reporter.api.listFeedbackReports("1")).rejects.toThrow();
+  await expect(stranger.api.listFeedbackReports(home.id)).rejects.toThrow();
   expect(await stranger.api.listFeedbackReports()).toEqual({ reports: [] });
   expect(await reporter.api.getFeedbackReport(report.id)).toEqual({ ...report, entries: [] });
 

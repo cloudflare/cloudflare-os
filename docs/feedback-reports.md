@@ -77,7 +77,9 @@ The reporter then has:
 
 - `listFeedbackReports(cursor?)`: their own reports that are still kept, newest first. The list is
   paged, `FEEDBACK_REPORT_PAGE_SIZE` (50) a page with a cursor, since a user can keep more reports
-  than one answer holds;
+  than one answer holds. The cursor is the id of one of the reporter's own reports and no other
+  value is taken: the admins' list is paged by a report's number, which counts every report the
+  deployment was sent, so a reporter is never handed one and cannot page by one;
 - `getFeedbackReport(reportId)`: one report with its public thread, oldest entry first;
 - `readFeedbackReportImage(reportId, imageId)`: one image's bytes, as a stream;
 - `replyToFeedbackReport(reportId, text)`;
