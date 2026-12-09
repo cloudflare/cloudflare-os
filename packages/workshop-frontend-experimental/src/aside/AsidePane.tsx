@@ -9,6 +9,7 @@ import { UiUnderway } from '@/blocks/UiUnderway'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { PaneStatus } from '@/blocks/PaneStatus'
 import { TemplateOffer } from '@/blocks/TemplateOffer'
+import { appPinSource } from '@/blocks/pinDrag'
 import { SidePane, type SidePaneItem } from '@/blocks/SidePane'
 import { WorktreeView } from '@/blocks/WorktreeView'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
@@ -96,7 +97,15 @@ export type AsidePaneProps = {
     }
 )
 
-const paneItem = (item: AsideItem, title = item.title): SidePaneItem => ({ key: item.key, title, icon: asideItemIcon(item) })
+const paneItem = (item: AsideItem, title = item.title): SidePaneItem => ({
+  key: item.key,
+  title,
+  icon: asideItemIcon(item),
+  // A gadget, which the library has, is pinned to the sidebar by its title; a worktree is not.
+  pin: item.kind === 'output' && item.output.type === 'gadget'
+    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon })
+    : undefined,
+})
 
 /**
  * A file or an output, as the card that shows it: beside the page, or as the page. A gadget runs

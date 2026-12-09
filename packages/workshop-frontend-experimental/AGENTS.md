@@ -63,8 +63,8 @@ enforces all of it (`vite.config.ts` at the repo root), by alias and by relative
 and layouts take plain typed props and callbacks.
 
 What the user last chose that should follow them (recent commands, what was last beside each page,
-the file each export save made, their Library stars and what they opened last, the order of their
-starred workspaces and each workspace's icon) is kept in their User DO, whose `UserPreferences` is
+the file each export save made, their Library stars and what they opened last, their starred
+workspaces, the apps pinned to the sidebar and the order of its tiles, and each workspace's icon) is kept in their User DO, whose `UserPreferences` is
 a map of strings the app owns: each field JSON under its own key, with the app's own bounds, read
 defensively (`prefs/preferenceFields.ts`). It is live through
 `rpc/UserPreferencesProvider.tsx` (the store is `prefs/UserPreferences.ts`, tested; the provider
@@ -547,7 +547,7 @@ as waiting there: a chat stopped on a decision, or with an action waiting (`Work
 What is unread is the account's (`notifications/UnreadSummary.ts`, plain and tested, over
 `subscribeToUnreadState('summary')`): a workspace with anything unread has a dot (`UnreadDot`) in
 the sidebar and on the Workspaces page, which can be narrowed to them (Unread) and has Mark all
-read beside New, and each workspace's ⋯ marks it read. A chat's own count comes with its
+read beside New, and each workspace's more menu marks it read. A chat's own count comes with its
 notifications row (`ChatNotifications`), as a dot on its row, and its ⋯ marks it read or unread.
 Only for whoever may build in the workspace: `markChatRead()` and `viewChat()` are refused to
 someone who can only use it. While a chat is on screen `ChatSession.view()` holds `viewChat()`,
@@ -567,7 +567,7 @@ The user's workspaces come from their account as they change (`WorkspacesProvide
 `subscribeToWorkspaces()`, kept by `workspaces/WorkspacesFeed.ts`, plain and tested): renamed,
 starred, muted, removed, or their role changed, by them or by whoever owns a workspace shared with
 them. What the list does is shown at once and undone if the account refuses. Each workspace's icon
-and the order of the starred are the user's own, kept in their preferences and seen by no one
+and which are starred, in their order, are the user's own, kept in their preferences and seen by no one
 else. A workspace's sharing rules follow `subscribeToMetadata()` while it or one of its chats is
 open (`workspaces/LiveWorkspace.ts`, plain and tested), and the open workspace tells the list only
 what it doesn't keep: its data restrictions, who may invite, and its cost (`useLiveWorkspace`,
@@ -593,18 +593,27 @@ app is in their Library. Its address shows, in the page's place beside the sideb
 theirs (`SharedAppPane`), with the way to the app, or a menu of them, else the Library, reading
 nothing of the workspace.
 
-`/workspaces` (the sidebar's folder button) lists every workspace: the pinned ones first, then the
-rest by when they were last active, grouped by when, as the Library's are (`groupByTime`). A workspace
-is pinned, never starred (a pin, `StarButton`'s `pin`), as pinning is what puts it in the sidebar:
-the server's `pinned`. The pinned ones' order is the user's preferences' (`starredWorkspaces`,
-kept and read by `workspaces/starredOrder.ts`), which the sidebar follows too: one pinned that the
-order does not have comes first, so the latest pinned is first until they are dragged, or moved
-with Alt and an arrow key, and pinning one takes it out of the order. A reorder writes the whole
-order, which drops what is no longer pinned. The code still says `starred` for them (the filter's
-id, `orderStarred`); the words are Pin and Pinned.
+`/workspaces` (the sidebar's folder button) lists every workspace: the starred ones first, then the
+rest by when they were last active, grouped by when, as the Library's are (`groupByTime`). Starring
+one is the list's own, apart from pinning it to the sidebar, as an output's star is apart from its
+pin: the stars are the user's preferences' (`workspaceStars`, the latest starred first until they
+are dragged, or moved with Alt and an arrow key; `workspaces/starredOrder.ts`), and whether one is
+pinned is the server's `pinned`. A star for a workspace that is not listed is kept after the rest.
+
+A row or card of a workspace, or of anything the library has (`WorkspaceRow`, `WorkspaceCard`,
+`LibraryRow`, `LibraryCard`, `FileListItem` in a workspace's Library tab), has no button for
+its more menu: it opens where it is right-clicked, or pressed and held on a touch screen
+(`ContextMenu`, with `WorkspaceMoreItems` or `LibraryMoreItems`, the items `WorkspaceMoreMenu`
+and `LibraryMoreMenu` put behind a button elsewhere), and not while its title is being renamed
+from it. Both menus are laid out alike: Open, Open in new tab, Copy link and Pin to sidebar (or
+Unpin), whose mark (`SidebarPinMark`, a small pin) is on the row or card while it is pinned
+(`SidebarPinning`); then what is for whoever may (for a workspace New chat, Rename, Invite user…
+where `shareStanding` lets them, and Workspace settings); a workspace's then Mark as read and
+Mute; and after a line Delete. Pinned from a menu, it comes first among the tiles
+(`leavePinOrder`, `useSidebarPinning` for an output).
 
 Over the list are its controls (see Lists, below): `workspaces/workspaceList.ts` says how it can be
-ordered (last active, date created, name), narrowed (starred, whose it is) and
+ordered (last active, date created, name), narrowed (starred, unread, whose it is) and
 searched. The starred stay first in every order, and are only reordered while nothing narrows
 them, as putting some of them in order would lose the others' places. Its New button starts a chat
 on the home page, which is what makes a workspace. A workspace shared with the viewer whose chats
@@ -637,21 +646,21 @@ workspace, each a menu of its own) and searched.
 It has a tab each (`?tab=`, kept in place in the history, at the start of the line, with the
 list's controls at its end (`Tabs`' `end`, `ListToolbar`'s `inline`, whose search is a button
 until it is opened into the room between), and scrolled along it where it is too short for both;
-on a narrow screen the controls are under the list): Recent, All, and one for each type something
+on a narrow screen the controls are under the list): All, Recent, and one for each type something
 has been made as, once there is more than one. Recent is what waits on the user (the "N waiting"
 its row and card say), under Needs you, most waiting first, then what they opened last (the
 user's `opened` in the outputs feed, recorded through it where `AsidePane` shows a gadget,
 whichever page it is opened from; `library/libraryRecent.ts`, plain and tested), the twelve latest.
-It starts at Recent for whoever has opened anything, and at All otherwise. Every tab is the same list under the
+It starts at All. Every tab is the same list under the
 same controls, of what the tab has, so the types are tabs rather than filters, and the filter menu
-has the rest, Starred among them. On every tab but Recent, what waits on the user comes first, then
-the starred, in their order, which is dragged on All while nothing narrows them and none of them
-waits, then the rest in the order chosen. `LibraryPane` reads what the page shows and
+has the rest, Starred among them. On every tab but Recent, the starred come first, in their order,
+waiting or not, which is dragged on All while nothing narrows them, then what else waits on the
+user, then the rest in the order chosen. `LibraryPane` reads what the page shows and
 `LibraryView` draws it from plain props, which is what the gallery renders over fake outputs.
 
-Each row and card has a more menu (`LibraryMoreMenu`), slid out beside its star as a workspace's
-row has one, and left out on a narrow screen, where the output's own page has the same: Open, Open
-in new tab and Copy link, then for whoever builds in its workspace (`library/libraryEdits.ts`'s
+Each row and card has a more menu (`LibraryMoreItems`), opened by right-clicking it as a
+workspace's is (see The Workspaces page): Open, Open in new tab, Copy link and Pin to sidebar,
+then for whoever builds in its workspace (`library/libraryEdits.ts`'s
 `mayChange`, plain and tested: the workspace list's role where it is listed, else the role the
 library kept, which a shared one must say) Rename, typed where the title is (`EditableTitle`'s
 `autoFocus`), Invite user… (`ShareWorkspaceDialog` for the gadget, as the pane's), App settings,
@@ -1244,7 +1253,7 @@ and the gallery has each block in each state (`AgentsPreview`, over `exampleAgen
 
 ## The sidebar
 
-The sidebar is flat: the pinned workspaces, as tiles in an area of their own over the rest
+The sidebar is flat: the pinned workspaces and apps, as tiles in an area of their own over the rest
 (`PinnedWorkspaces`: each its icon over its title, up to three to a line, four where it is 20rem wide (a container query), 2px between lines, with
 the list's hover and selection gliding and joining along a line, `useWorkspaceUnderlay`'s `x`),
 then the viewer's recent chats
@@ -1268,17 +1277,32 @@ icons, a working chat's second line is "Typing…", shimmering, and the unread d
 A ghost (below) whose conversation is still being read says "Loading…" on its second line,
 shimmering; a listed chat's line comes with it. What waits on the
 viewer is not said on it. With nothing pinned
-and no recent chats, it lists the latest workspaces as rows, as it did before. A row is dragged
-with a mouse onto the tiles to pin its workspace, and a tile within them to move it or out of them
-to unpin it (`usePinDrag`, one drag for both): a copy of the icon lifts off and floats to the
-pointer, jiggling as an app being moved on a phone does (`.jiggle`), then flies into its tile when
-let go of, back to where it came from on Escape or elsewhere, or fades once unpinned. Meanwhile
-the area is tinted, its height springs to what it holds (from nothing while none is pinned, when
-it says Pin workspace), and the tiles make way for the place it would take (`CardGridMotion`,
-which also moves them with Alt and an arrow key, and drags nothing itself here). A chat of a workspace pinned already can still be picked up, but the area does not open
-for it and it only goes back. A finger does not
-drag: a long press is the menu. The order is the preferences' `starredWorkspaces`
-(`workspaces/starredOrder.ts`), which the Workspaces page follows too. Which chats are recent is `workspaces/recentChats.ts` (plain and tested): what waits on
+and no recent chats, it lists the latest workspaces as rows, as it did before.
+
+What is pinned is dragged there with a mouse from wherever it is in the app, one drag for all of
+it (`PinDragProvider`, in `_app` around the sidebar and the pages): a workspace by a row of it or
+of one of its chats in the sidebar, its row or card on the Workspaces page, or its crumb in a
+page's header; an app, or anything else the library has, by its row or card in the Library, its
+row in a workspace's Library tab, its card in a chat, or the title's bubble of the side pane or of
+its own page. Each is a `PinTrigger` given `workspacePinSource` or `appPinSource`, with its icon
+marked `data-pin-icon`; give the next one the same. A row or card that is dragged to reorder its
+group (`data-reorderable`, as the starred are) is left to that. A tile is dragged within the tiles
+to move it, or out of them to unpin it. A copy of the icon lifts off and floats to the pointer,
+jiggling as an app being moved on a phone does (`.jiggle`), then flies into its tile when let go
+of over the tiles (`usePinZone`), back to where it came from on Escape or elsewhere, or fades
+once unpinned. Meanwhile the area is tinted, its height springs to what it holds (from nothing
+while none is pinned, when it says Pin workspace or Pin app), and the tiles make way for the place
+it would take (`CardGridMotion`, which also moves them with Alt and an arrow key, and drags
+nothing itself here). What is pinned already can still be picked up, but the area does not open
+for it and it only goes back. A finger does not drag: a long press is the menu. Workspaces and apps
+are one order, by their keys (`prefs/pinKeys.ts`), the preferences' `pinOrder`
+(`workspaces/pinOrder.ts`), what it does not have coming first, as what is pinned from a more
+menu does. Whether a workspace is pinned is the account's; an app is pinned in the preferences (`pinnedApps`, `library/pinnedApps.ts`), with its
+title and icon to draw its tile by until the library has it, and one the library no longer has is
+not shown. An app's tile opens its own page, and its menu has Open in new tab and Unpin from
+sidebar. The rail has the pinned workspaces only.
+
+Which chats are recent is `workspaces/recentChats.ts` (plain and tested): what waits on
 the viewer and the chats people had that they take part in, all by when they were last active, the
 latest first, so a new message puts its chat at the top, from the past week, thirty at most. All
 of it comes from the account, opening no workspace: its tracked chats, each with its head
@@ -1602,8 +1626,8 @@ confirm, first and again after an account was refused, with the real `ObserverAc
 app, and the template offered as it would be were the backend to say so.
 
 A workspace goes from the user's list from its page's Settings tab (`WorkspaceOptionsTab`), which
-also marks everything in it read, or from the More menu (`WorkspaceMoreMenu`) on its row or card on
-the Workspaces page, which have it beside the pin; the sidebar's menus (see The sidebar) do not remove one. Its owner deletes it (`deleteSelf`), with everything in it
+also marks everything in it read, or from the more menu (`WorkspaceMoreItems`) of its row or card
+on the Workspaces page; the sidebar's menus (see The sidebar) do not remove one. Its owner deletes it (`deleteSelf`), with everything in it
 and for everyone; someone it was shared with only removes it from their own list
 (`dismissSharedWorkspace`), keeping their access, so that opening it again brings it back. Which
 is offered is whose it is (`workspaces/workspaceRemoval.ts`, plain and tested: a workspace that

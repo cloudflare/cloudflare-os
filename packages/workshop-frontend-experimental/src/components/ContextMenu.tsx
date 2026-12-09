@@ -33,7 +33,7 @@ export const ContextMenu = ({ trigger, 'aria-label': label, children, open, onOp
         <BaseContextMenu.Popup
           aria-label={label}
           className={cn(
-            'flex max-h-[min(var(--available-height),24rem)] w-max max-w-[min(var(--available-width),28rem)] origin-[var(--transform-origin)] flex-col overflow-hidden rounded-[21px] bg-kumo-base text-kumo-default ring-1 ring-kumo-contrast/6 outline-none',
+            'flex max-h-[min(var(--available-height),32rem)] w-max max-w-[min(var(--available-width),28rem)] origin-[var(--transform-origin)] flex-col overflow-hidden rounded-[21px] bg-kumo-base text-kumo-default ring-1 ring-kumo-contrast/6 outline-none',
             'transition-[opacity,scale] duration-150 data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 motion-reduce:transition-none',
           )}
         >

@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams, useRouter } from '@tanstack/react-router'
-import { asideItemFor, carriedOpen, formatAsideRef, itemPageId, keptVersion, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
+import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, itemPageId, keptVersion, outputPage, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { AsidePane } from '@/aside/AsidePane'
 import { rememberShown } from '@/aside/lastShown'
@@ -9,12 +9,19 @@ import { useChatLibrary } from '@/aside/useChatLibrary'
 import { waitingCountsOf, waitingWords } from '@/workspaces/waitingWords'
 import { ConnectionIsland, type ConnectionIslandState } from '@/blocks/ConnectionIsland'
 import { SettingsSidebar } from '@/blocks/SettingsSidebar'
-import { Sidebar, type SidebarActions, type SidebarChat, type SidebarWorkspace } from '@/blocks/Sidebar'
+import type { PinnedApp } from '@/blocks/PinnedWorkspaces'
+import { PinDragProvider } from '@/blocks/pinDrag'
+import { Sidebar, type SidebarActions, type SidebarChat, type SidebarPin, type SidebarWorkspace } from '@/blocks/Sidebar'
 import { ChatSessionsProvider } from '@/chat/ChatSessionsProvider'
 import { totalGadgetAsks } from '@/workspaces/WorkspaceSummaries'
 import { useWorkspaceSummaries } from '@/workspaces/WorkspaceSummariesContext'
 import { WorkspaceSummariesProvider } from '@/workspaces/WorkspaceSummariesProvider'
 import { OutputsFeedProvider } from '@/library/OutputsFeedProvider'
+import { useLibrary } from '@/library/OutputsFeedContext'
+import { outputTitle } from '@/library/libraryList'
+import { setAppPinned } from '@/library/pinnedApps'
+import { appOfPinKey, appPinKey, workspacePinKey } from '@/prefs/pinKeys'
+import { keepPinOrder, withPinAt } from '@/workspaces/pinOrder'
 import { formatActivity, useNarrowScreen } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { UserPreferencesProvider } from '@/rpc/UserPreferencesProvider'
@@ -45,7 +52,7 @@ import { ShareLinkGate } from '@/workspaces/ShareLinkGate'
 import { useSetWorkspaceMuted, useSetWorkspacePinned, useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspacesProvider } from '@/workspaces/WorkspacesProvider'
 import { recentChatKey } from '@/workspaces/recentChats'
-import { keepStarredOrder, orderStarred } from '@/workspaces/starredOrder'
+import { orderStarred } from '@/workspaces/starredOrder'
 import { useRecentChats } from '@/workspaces/useRecentChats'
 import { useGhostChats, type GhostChat } from '@/workspaces/useGhostChats'
 import { isWorkspaceMuted } from '@/workspaces/workspaceMute'
@@ -84,7 +91,10 @@ export const Route = createFileRoute('/_app')({
                           <ChatSessionsProvider>
                             <OutputsFeedProvider>
                               <GatekeeperAppsProvider>
-                                <AppFrame />
+                                {/* Around the sidebar and the pages both, as what is pinned is dragged from one to the other. */}
+                                <PinDragProvider>
+                                  <AppFrame />
+                                </PinDragProvider>
                               </GatekeeperAppsProvider>
                             </OutputsFeedProvider>
                           </ChatSessionsProvider>
@@ -394,11 +404,30 @@ const AppFrame = () => {
       workspaceHref: workspaceHref(chat.workspaceId),
     }]
   })]
-  // The pinned workspaces, in the order the Workspaces page has them; with none of them and no recent
-  // chats to list either, the latest workspaces, as the sidebar had before there were chats in it.
-  const { starredWorkspaces } = usePreferencesSnapshot()
-  const pinnedWorkspaces = orderStarred(joined.filter(({ pinned }) => pinned), starredWorkspaces).map(sidebarWorkspaceOf)
-  const workspaces = pinnedWorkspaces.length === 0 && sidebarChats.length === 0 && recentChats.known
+  // The pinned workspaces; with nothing pinned and no recent chats to list either, the latest
+  // workspaces, as the sidebar had before there were chats in it.
+  const { pinnedApps: pinnedAppRefs, pinOrder } = usePreferencesSnapshot()
+  const pinnedWorkspaces = joined.filter(({ pinned }) => pinned).map(sidebarWorkspaceOf)
+  // The apps pinned, as the library has them, or as they were pinned until it has read them; one
+  // it no longer has is not shown. Only what was made as a format has an icon: an app has none.
+  const outputs = useLibrary()
+  const readOutputs = outputs.status === 'ready' ? outputs.outputs : undefined
+  const pinnedApps = pinnedAppRefs.flatMap((ref) => {
+    const found = readOutputs?.find((output) => output.workspaceId === ref.workspaceId && output.workpieceId === ref.workpieceId)
+    if (readOutputs && !found) return []
+    const page = found ? outputPage(found) : itemPageTo(ref.workspaceId, { kind: 'output', workpieceId: ref.workpieceId }, ref.icon === undefined)
+    const app: PinnedApp = { id: appPinKey(ref), title: found ? outputTitle(found) : ref.title || 'Untitled', icon: found ? found.output?.icon : ref.icon, href: router.buildLocation(page).href }
+    return [{ app, page }]
+  })
+  // Everything pinned, workspaces and apps among each other, in the user's order: what it does not
+  // have was pinned since, and comes first.
+  const pins = orderStarred<{ id: string; pin: SidebarPin }>([
+    ...pinnedWorkspaces.map((workspace) => ({ id: workspacePinKey(workspace.id), pin: { kind: 'workspace' as const, workspace } })),
+    ...pinnedApps.map(({ app }) => ({ id: app.id, pin: { kind: 'app' as const, app } })),
+  ], pinOrder)
+  const pinKeys = pins.map(({ id }) => id)
+  const selectedAppId = pageItem?.ref.kind === 'output' ? appPinKey({ workspaceId: pageItem.workspaceId, workpieceId: pageItem.ref.workpieceId }) : undefined
+  const workspaces = pins.length === 0 && sidebarChats.length === 0 && recentChats.known
     ? joined.slice(0, FALLBACK_WORKSPACES).map(sidebarWorkspaceOf)
     : []
   const selectedChatId = chatPage ? recentChatKey(chatPage.params.workspaceId, chatPage.params.chatId) : undefined
@@ -429,10 +458,8 @@ const AppFrame = () => {
   const sidebarActions: SidebarActions = {
     onOpenWorkspace: (id) => openWorkspace(id),
     onPinWorkspace: (id, pinned, at = 0) => attempt(pinned ? 'pin the workspace' : 'unpin the workspace', () => {
-      // Where it was dropped among the pinned as they are shown, else first, as the latest pinned is on the Workspaces page.
-      const order = pinnedWorkspaces.map((workspace) => workspace.id).filter((other) => other !== id)
-      if (pinned) order.splice(Math.min(at, order.length), 0, id)
-      keepStarredOrder(preferences, order)
+      // Where it was dropped among the pinned as they are shown, else first, as the latest pinned is.
+      keepPinOrder(preferences, withPinAt(pinKeys, workspacePinKey(id), pinned, at))
       return setPinned(id, pinned)
     }),
     onMuteWorkspace: (id, muted) => attempt(muted ? 'mute the workspace' : 'unmute the workspace', () => setWorkspaceMuted(id, muted)),
@@ -454,6 +481,18 @@ const AppFrame = () => {
       const recent = recentOf(chat)
       if (recent) recentChats.hide(recent)
     },
+    onPinApp: ({ id, title, icon }, pinned, at = 0) => {
+      const ref = appOfPinKey(id)
+      if (!ref) return
+      setAppPinned(preferences, { ...ref, title, icon }, pinned)
+      keepPinOrder(preferences, withPinAt(pinKeys, id, pinned, at))
+    },
+  }
+  const openPinnedApp = (id: string) => {
+    const found = pinnedApps.find(({ app }) => app.id === id)
+    if (!found) return
+    leaveSidebar()
+    void navigate(found.page)
   }
   const notice = workspacesState.status === 'failed' ? `Couldn’t load workspaces: ${workspacesState.message}` : sidebarProblem
 
@@ -490,8 +529,10 @@ const AppFrame = () => {
   const sidebar = (collapsed: boolean) => (
     <Sidebar
       user={{ name: user.name, avatarUrl }}
-      pinned={pinnedWorkspaces}
-      onReorderPinned={(order) => keepStarredOrder(preferences, order)}
+      pinned={pins.map(({ pin }) => pin)}
+      onReorderPinned={(order) => keepPinOrder(preferences, order)}
+      selectedAppId={selectedAppId}
+      onSelectApp={openPinnedApp}
       workspaces={workspaces}
       // The chat open is marked where it is listed, and its workspace only on the rail, or where it is not.
       selectedWorkspaceId={collapsed || selectedChatId === undefined || !sidebarChats.some(({ id }) => id === selectedChatId) ? workspaceId : undefined}

@@ -42,9 +42,9 @@ const ORDERS: WorkspaceOrder[] = [
   { id: 'name', label: 'Name', at: ({ lastActive }) => lastActive, arrange: (workspaces, enough) => groupByName(workspaces, workspaceTitle, enough) },
 ]
 
-// Those with anything unread (by id), as far as the account has said.
-const filtersFor = (unread: ReadonlySet<string>): ListFilter<Workspace>[] => [
-  { id: 'starred', label: 'Pinned', test: ({ pinned }) => pinned === true },
+// Those with anything unread (by id), as far as the account has said, and those starred (by id).
+const filtersFor = (unread: ReadonlySet<string>, starred: ReadonlySet<string>): ListFilter<Workspace>[] => [
+  { id: 'starred', label: 'Starred', test: ({ id }) => starred.has(id) },
   { id: 'unread', label: 'Unread', test: ({ id }) => unread.has(id) },
   // Whose it is: a workspace with an owner is somebody else's.
   { id: 'mine', label: 'Mine', facet: 'owner', test: ({ owner }) => owner === undefined },
@@ -53,12 +53,14 @@ const filtersFor = (unread: ReadonlySet<string>): ListFilter<Workspace>[] => [
 
 /**
  * How the Workspaces page can be ordered, narrowed and searched: by title, by whether anything in
- * it is unread (`unread`, the ids of those that have), and by whose it is.
+ * it is unread (`unread`, the ids of those that have), by whether it is starred (`starred`, the
+ * ids of those that are), and by whose it is.
  */
 export const workspaceList = (
   unread: ReadonlySet<string> = new Set(),
+  starred: ReadonlySet<string> = new Set(),
 ): ListViewSpec<Workspace, WorkspaceOrder> => ({
   orders: ORDERS,
-  filters: filtersFor(unread),
+  filters: filtersFor(unread, starred),
   searchText: (workspace) => [workspaceTitle(workspace), workspace.owner?.name].filter(Boolean).join(' '),
 })

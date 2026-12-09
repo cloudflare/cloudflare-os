@@ -104,14 +104,27 @@ describe('decoding', () => {
     await server().updated({
       starredOutputs: JSON.stringify([{ workspaceId: 'w', workpieceId: 2 }, { workspaceId: 'w', workpieceId: 'x' }]),
       openedOutputs: JSON.stringify({ not: 'a list' }),
-      starredWorkspaces: JSON.stringify(['b', 3, 'a']),
+      workspaceStars: JSON.stringify(['b', 3, 'a']),
       workspaceLooks: JSON.stringify({ a: { shape: 'rocket', color: 'blue' }, b: { shape: 'gone', color: 'red' }, c: 'not a look' }),
     })
     expect(store.getSnapshot()).toEqual({
       ...EMPTY,
       starredOutputs: [{ workspaceId: 'w', workpieceId: 2 }],
-      starredWorkspaces: ['b', 'a'],
+      workspaceStars: ['b', 'a'],
       workspaceLooks: { a: { shape: 'rocket', color: 'blue' }, b: { shape: undefined, color: 'red' } },
+    })
+  })
+
+  it('reads pinned apps and the pinned order, leaving out an icon there no longer is', async () => {
+    const { store, server } = started()
+    await server().updated({
+      pinnedApps: JSON.stringify([{ workspaceId: 'w', workpieceId: 1, title: 'Board', icon: 'kanban' }, { workspaceId: 'w', workpieceId: 2, title: 'Old', icon: 'gone' }, { workspaceId: 'w', workpieceId: 3 }]),
+      pinOrder: JSON.stringify(['app:w/1', 4, 'workspace:a']),
+    })
+    expect(store.getSnapshot()).toEqual({
+      ...EMPTY,
+      pinnedApps: [{ workspaceId: 'w', workpieceId: 1, title: 'Board', icon: 'kanban' }, { workspaceId: 'w', workpieceId: 2, title: 'Old', icon: undefined }],
+      pinOrder: ['app:w/1', 'workspace:a'],
     })
   })
 })

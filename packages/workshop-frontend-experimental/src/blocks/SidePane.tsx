@@ -16,6 +16,7 @@ import { CopyLinkButton } from './CopyLinkButton'
 import { ExportItems, type ExportItemsProps } from './ExportItems'
 import { GadgetChatMenu, type GadgetChatMenuProps } from './GadgetChatMenu'
 import { LIBRARY_PICKER, LibraryPicker } from './LibraryPicker'
+import type { PinSource } from './pinDrag'
 import { SidePaneTitle } from './SidePaneTitle'
 
 export type SidePaneItem = {
@@ -24,6 +25,8 @@ export type SidePaneItem = {
   title: string
   /** What kind of thing it is. */
   icon?: ReactElement
+  /** What dragging its title to the sidebar pins (`appPinSource`), if it can be pinned. */
+  pin?: Omit<PinSource, 'from'>
 }
 
 type Placement =
@@ -320,6 +323,7 @@ export const SidePane = (props: SidePaneProps) => {
                 title={active.title}
                 icon={active.icon}
                 onOpenSettings={onOpenSettings}
+                pin={active.pin}
               />
             </HeaderBubble>
           )}

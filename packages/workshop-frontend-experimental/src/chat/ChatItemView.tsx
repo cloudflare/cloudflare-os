@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { AGENT_SPAWNER_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { ActionCard } from '@/blocks/ActionCard'
+import type { PinSource } from '@/blocks/pinDrag'
 import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
 import { ConnectionRequestCard } from '@/blocks/ConnectionRequestCard'
 import { WebFetchRequestCard } from '@/blocks/WebFetchRequestCard'
@@ -37,6 +38,8 @@ export type ChatItemHandlers = {
   onOpenOutput: (output: OutputItem) => void
   /** An output's own page, for its card to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputItem) => string
+  /** What dragging an output's card to the sidebar pins, for one that can be pinned (`appPinSource`). */
+  outputPin?: (output: OutputItem) => Omit<PinSource, 'from'> | undefined
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
   onApprove: (action: ActionItem) => ActionResult
   onDeny: (actionId: number) => ActionResult
@@ -155,6 +158,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           format={item.format}
           href={handlers.outputHref?.(item)}
           onOpen={() => handlers.onOpenOutput(item)}
+          pin={handlers.outputPin?.(item)}
         />
       )
     case 'action': {

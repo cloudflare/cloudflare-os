@@ -191,7 +191,7 @@ export const SidebarChatItem = ({
             )
           : (
               <span className="flex min-w-0 flex-1 flex-col leading-snug">
-                <span className="truncate text-kumo-subtle">{workspaceTitle}</span>
+                <span className="truncate text-kumo-subtle text-sm">{workspaceTitle}</span>
                 {/* Medium while unread, easing to regular as it is read, along the variable font's weight. */}
                 <span
                   className={cn(

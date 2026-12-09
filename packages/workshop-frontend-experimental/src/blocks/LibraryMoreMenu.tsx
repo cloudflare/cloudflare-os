@@ -3,6 +3,7 @@ import {
   Settings02Icon, UserAdd01Icon,
 } from '@/components/icons'
 import { type ButtonProps, DropdownMenu } from '@gadgets/ui'
+import { SidebarPinItem, type SidebarPinning } from './SidebarPinning'
 
 /** What can be done to an output from its more menu, besides opening it: each left out for whoever may not. */
 export type LibraryMoreActions = {
@@ -26,6 +27,8 @@ export type LibraryMoreMenuProps = Omit<LibraryMoreActions, 'onRename'> & {
   onOpen: () => void
   /** Has its title typed where it is, which `LibraryMoreActions.onRename` then keeps. */
   onRename?: () => void
+  /** Whether it is pinned to the sidebar, and the way to pin or unpin it there. */
+  sidebar?: SidebarPinning
   /** The trigger Button's variant: ghost over a list, as its star is. */
   triggerVariant?: ButtonProps['variant']
   /** Styles the button the menu opens from. */
@@ -37,12 +40,16 @@ const copyLink = (href: string) => {
   navigator.clipboard.writeText(new URL(href, window.location.href).href).catch(() => {})
 }
 
+/** What `LibraryMoreItems` lists, for an output. */
+export type LibraryMoreItemsProps = Omit<LibraryMoreMenuProps, 'title' | 'triggerVariant' | 'triggerClassName'>
+
 /**
  * What else can be done with an output on the Library page: open it, here or from its address in
- * another tab, and copy its link; then, for whoever builds in its workspace, rename it, invite people to it, go to its settings and create a template from it; and after a line, delete it, which asks first.
+ * another tab, and copy its link, and pin it to the sidebar or unpin it; then, for whoever builds in its workspace, rename it, invite people to it, go to its settings and create a template from it; and after a line, delete it, which asks first.
+ * In a `DropdownMenu` or a `ContextMenu`.
  */
-export const LibraryMoreMenu = ({ title, href, onOpen, onRename, onInvite, onOpenSettings, onCreateTemplate, onDelete, triggerVariant = 'ghost', triggerClassName }: LibraryMoreMenuProps) => (
-  <DropdownMenu icon={MoreHorizontalIcon} aria-label={`More for ${title}`} triggerVariant={triggerVariant} triggerClassName={triggerClassName} align="end">
+export const LibraryMoreItems = ({ href, onOpen, onRename, sidebar, onInvite, onOpenSettings, onCreateTemplate, onDelete }: LibraryMoreItemsProps) => (
+  <>
     <DropdownMenu.Item icon={AppWindowIcon} onSelect={onOpen}>Open</DropdownMenu.Item>
     {href && (
       <>
@@ -50,6 +57,7 @@ export const LibraryMoreMenu = ({ title, href, onOpen, onRename, onInvite, onOpe
         <DropdownMenu.Item icon={Link04Icon} onSelect={() => copyLink(href)}>Copy link</DropdownMenu.Item>
       </>
     )}
+    {sidebar && <SidebarPinItem {...sidebar} />}
     {(onRename || onInvite || onOpenSettings || onCreateTemplate) && <DropdownMenu.Separator />}
     {onRename && <DropdownMenu.Item icon={PenIcon} onSelect={onRename}>Rename</DropdownMenu.Item>}
     {onInvite && <DropdownMenu.Item icon={UserAdd01Icon} onSelect={onInvite}>Invite user…</DropdownMenu.Item>}
@@ -57,5 +65,12 @@ export const LibraryMoreMenu = ({ title, href, onOpen, onRename, onInvite, onOpe
     {onCreateTemplate && <DropdownMenu.Item icon={LayersPlusIcon} onSelect={onCreateTemplate}>Create template…</DropdownMenu.Item>}
     {onDelete && <DropdownMenu.Separator />}
     {onDelete && <DropdownMenu.Item icon={Delete02Icon} danger onSelect={onDelete}>Delete…</DropdownMenu.Item>}
+  </>
+)
+
+/** `LibraryMoreItems`, from a button. */
+export const LibraryMoreMenu = ({ title, triggerVariant = 'ghost', triggerClassName, ...items }: LibraryMoreMenuProps) => (
+  <DropdownMenu icon={MoreHorizontalIcon} aria-label={`More for ${title}`} triggerVariant={triggerVariant} triggerClassName={triggerClassName} align="end">
+    <LibraryMoreItems {...items} />
   </DropdownMenu>
 )

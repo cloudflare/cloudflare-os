@@ -3,10 +3,13 @@ import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/ap
 import { workspaceAsideItems, type AsideItem } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { FileListItem } from '@/blocks/FileListItem'
+import { appPinSource } from '@/blocks/pinDrag'
+import { outputTitle } from '@/library/libraryList'
 import { Button, EmptyState, ListGroup, ListToolbar, NoMatches, useListView, useNarrowScreen } from '@gadgets/ui'
 import { withEdits } from '@/library/libraryEdits'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { NewOutputItems, NewOutputMenu } from '@/library/NewOutputMenu'
+import { useSidebarPinning } from '@/library/pinnedApps'
 import { useLibraryActions } from '@/library/useLibraryActions'
 import { startableFormats, useOutputFormats } from '@/library/useOutputFormats'
 import { gadgetAsks } from './WorkspaceSummaries'
@@ -50,6 +53,16 @@ export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, output
   const hrefOf = (item: AsideItem) => {
     const output = outputOf(item)
     return output && outputHref ? outputHref(output) : itemHref?.(item)
+  }
+  // An output, which is dragged to the sidebar to be pinned there.
+  const pinOf = (item: AsideItem) => {
+    const output = outputOf(item)
+    return output && appPinSource({ workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon })
+  }
+  const sidebarOf = useSidebarPinning()
+  const sidebarOfItem = (item: AsideItem) => {
+    const output = outputOf(item)
+    return output && sidebarOf(output)
   }
   // What each gadget asks of the user, which its own pane asks when it is opened.
   const summaries = useWorkspaceSummaries()
@@ -108,6 +121,8 @@ export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, output
                 onSelect={() => onOpenItem(item)}
                 more={moreOf(item)}
                 waiting={waitingOf(item)}
+                sidebar={sidebarOfItem(item)}
+                pin={pinOf(item)}
               />
             ))}
           </ListGroup>
