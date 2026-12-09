@@ -309,10 +309,11 @@ describe("Google Calendar subresources", () => {
     using session = await calendar.session();
     await session.createEvent({title: "Planning", start: at(12), end: at(13)});
 
-    await session.listEvents({timeMin: timeMax, timeMax: new Date("2026-11-05T00:00:00Z")});
+    const drafted = await session.listEvents({timeMin: timeMax, timeMax: new Date("2026-11-05T00:00:00Z")});
     await session.listEvents({timeMin: new Date("2026-11-05T00:00:00Z"), timeMax: new Date("2026-11-06T00:00:00Z")});
     await session.checkAvailability({people: [BOB], timeMin, timeMax});
 
+    expect(drafted.map(event => [event.title, event.pending === true])).toEqual([["Planning", true]]);
     // A failed availability lookup reports nothing.
     expect((await calendar.observations()).map(observation => observation.subresources))
       .toEqual([[BOUND_EVENTS], [BOUND_EVENTS], []]);
@@ -331,8 +332,9 @@ describe("Google Calendar subresources", () => {
       end: {kind: "dateTime", dateTime: new Date("2026-11-03T13:00:00Z")},
     });
 
-    await session.listEvents({timeMin, timeMax});
+    const listed = await session.listEvents({timeMin, timeMax});
 
+    expect(listed.map(event => [event.title, event.pending === true])).toEqual([["Planning", true], ["Retro", false]]);
     expect((await calendar.observations()).map(observation => observation.subresources))
       .toEqual([[BOUND_EVENTS, STANDUP_EVENT], [BOUND_CALENDAR]]);
   });
@@ -472,6 +474,22 @@ describe("Google Calendar verifyObserverAccess", () => {
     await expect(calendar.verify({reader: "reader"}, [BOUND_CALENDAR, BOUND_EVENTS, RETRO_EVENT]))
       .resolves.toEqual({allowedObserverIds: []});
     expect(calendar.backend.eventLookups).toEqual([]);
+  });
+
+  it("stops looking up a calendar's events once one of them is no longer shared with readers", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.events[1].visibility = "private";
+    const others = Array.from({length: 10}, (_, index) => `e${index}`);
+    for (const id of others) calendar.backend.events.push({...calendar.backend.events[0], id});
+    // The retro's answer is already known when the rest are asked about.
+    await calendar.verify({reader: "reader"}, [BOUND_EVENTS, RETRO_EVENT]);
+    calendar.backend.eventLookups.length = 0;
+
+    await expect(calendar.verify({reader: "reader"},
+      [BOUND_EVENTS, RETRO_EVENT, ...others.map(id => `${BOUND_EVENTS}/event/${id}`)]))
+      .resolves.toEqual({allowedObserverIds: []});
+    expect(calendar.backend.eventLookups.length).toBeLessThan(others.length);
   });
 
   it("lets no collaborator observe the Birthdays calendar, which shows each account its own contacts", async () => {

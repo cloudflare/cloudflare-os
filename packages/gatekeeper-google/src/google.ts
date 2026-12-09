@@ -891,11 +891,17 @@ export class UserAccount extends DurableObject<Env> {
           calendarId, kind === "events" ? hasCalendarReadRole : hasCalendarPrivateAccessRole)));
     }
     // Google answers for one event per request, so a few run at a time, and once one fails no more
-    // start: the rest would only spend the account's quota.
+    // start. Nor once an event isn't shared with readers: its calendar then requires private access
+    // whatever the rest answer, so they would only spend the account's quota.
     let eventEntries = [...events];
+    let unshared = new Set<string>();
     let eventAnswers = await mapLimit(eventEntries, DEFAULT_CONCURRENCY,
-      ([subresource, {calendarId, eventId}]) =>
-        this.#access.cached(subresource, ttl, () => api.readersSeeAsMuch(calendarId, eventId)));
+      async ([subresource, {calendarId, eventId}]) => {
+        if (unshared.has(calendarId)) return false;
+        let shared = await this.#access.cached(subresource, ttl, () => api.readersSeeAsMuch(calendarId, eventId));
+        if (!shared) unshared.add(calendarId);
+        return shared;
+      });
     eventEntries.forEach(([subresource], index) => access.set(subresource, eventAnswers[index]));
     if (datasets.size > 0) {
       let bigQuery = new BigQueryApi(getToken);
