@@ -6,9 +6,9 @@ import { useEffect, useState } from 'react'
 /**
  * The gap held open at the edge for what can be shown in the pane, with the pane away
  * (`LibraryRail`). Wider than the gap between the cards, so that its pills, as icons, stand clear
- * of the page.
+ * of the page, and room either side of one magnified at the pointer.
  */
-export const EDGE_GAP = 40
+export const EDGE_GAP = 52
 /** Dragged shut, the pane is dimmed by this much to say that letting go closes it. */
 export const CLOSING_DIM = 0.6
 /** The pane coming and going: setting off gently, rather than all at once. */
