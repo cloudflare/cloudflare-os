@@ -331,13 +331,14 @@ export class GoogleCalendarApi {
 
   /**
    * The calendar as the connected account sees it: its entry on the account's list or, for one
-   * shared with the account but not on its list (a colleague's, say), what listing its events says
-   * of it, which never marks it `primary`. Throws a 404 when the account can't open it either way.
+   * shared with the account but not on its list (a colleague's, say) and unless `listedOnly`, what
+   * listing its events says of it, which never marks it `primary`. Throws a 404 when the account
+   * can't open it.
    */
-  async getCalendar(calendarId: string): Promise<GoogleCalendarInfo> {
+  async getCalendar(calendarId: string, {listedOnly = false} = {}): Promise<GoogleCalendarInfo> {
     let id = encodeCalendarId(calendarId);
     let cal = await this.#fetch<GoogleCalendarInfo>(`/users/me/calendarList/${id}`).catch(async error => {
-      if (!(error instanceof GoogleCalendarApiError && error.status === 404)) throw error;
+      if (listedOnly || !(error instanceof GoogleCalendarApiError && error.status === 404)) throw error;
       return {
         id: calendarId,
         ...await this.#fetch<Omit<GoogleCalendarInfo, "id">>(
@@ -358,8 +359,8 @@ export class GoogleCalendarApi {
    * The calendar as getCalendar() reads it, or undefined when the account can't open it (404). Any
    * other failure is rethrown, so a transient error is not mistaken for missing access.
    */
-  async findCalendar(calendarId: string): Promise<GoogleCalendarInfo | undefined> {
-    return this.getCalendar(calendarId).catch(error => {
+  async findCalendar(calendarId: string, opts?: {listedOnly?: boolean}): Promise<GoogleCalendarInfo | undefined> {
+    return this.getCalendar(calendarId, opts).catch(error => {
       if (error instanceof GoogleCalendarApiError && error.status === 404) return undefined;
       throw error;
     });
@@ -367,8 +368,9 @@ export class GoogleCalendarApi {
 
   /** Whether the connected account's role on the calendar `allows`: false when it can't open it. */
   async hasCalendarRole(
-      calendarId: string, allows: (calendar: GoogleCalendarInfo) => boolean): Promise<boolean> {
-    let calendar = await this.findCalendar(calendarId);
+      calendarId: string, allows: (calendar: GoogleCalendarInfo) => boolean,
+      opts?: {listedOnly?: boolean}): Promise<boolean> {
+    let calendar = await this.findCalendar(calendarId, opts);
     return calendar !== undefined && allows(calendar);
   }
 

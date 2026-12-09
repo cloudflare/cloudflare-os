@@ -1637,11 +1637,13 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
 
   /**
    * Observers need the roles that see private event details, not merely write access; see
-   * `hasCalendarPrivateAccessRole` and the observer notes on GoogleCalendarGatekeeperImpl.
+   * `hasCalendarPrivateAccessRole` and the observer notes on GoogleCalendarGatekeeperImpl. From the
+   * calendar list only, as when reads didn't report what they showed: their history, which may
+   * hold what Gmail added, keeps the check it was disclosed under.
    */
   async hasCalendarWriterAccess(calendarId: string): Promise<boolean> {
     return new GoogleCalendarApi(opts => this.#getToken(opts))
-      .hasCalendarRole(calendarId, hasCalendarPrivateAccessRole);
+      .hasCalendarRole(calendarId, hasCalendarPrivateAccessRole, {listedOnly: true});
   }
 
   /** Whether the observer's account can read the calendar's events, asked live as admission needs. */

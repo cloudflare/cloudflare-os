@@ -725,8 +725,8 @@ describe("Google Calendar addObserver", () => {
     await expect(calendar.addObserver("limited", "limited")).rejects.toThrow(/writer access/);
     await expect(calendar.addObserver("absent", "absent")).rejects.toThrow(/writer access/);
     await calendar.addObserver("writer", "writer");
-    // Not on their list, but theirs to open in full.
-    await calendar.addObserver("colleague", "colleague");
+    // Theirs to open in full, but not on their list, as these bindings' checks always required.
+    await expect(calendar.addObserver("colleague", "colleague")).rejects.toThrow(/writer access/);
   });
 
   it("requires only reading the bound calendar, which describe() named, once every read reports what it showed", async () => {
