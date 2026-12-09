@@ -11,15 +11,24 @@ export type ReportIssue = (context: ReportIssueContext) => void
  */
 export type IssueReportCount = { count: number; reads: number; refresh: () => void }
 
-type IssueReportsValue = { report: ReportIssue; count: IssueReportCount }
+type IssueReportsValue = { report: ReportIssue; count: IssueReportCount; shown: boolean }
 
 export const IssueReportsContext = createContext<IssueReportsValue>({
   report: () => {},
   count: { count: 0, reads: 0, refresh: () => {} },
+  shown: false,
 })
 
 /** Opens the Report issue dialog. Outside an `IssueReportsProvider` it does nothing. */
 export const useReportIssue = (): ReportIssue => useContext(IssueReportsContext).report
+
+/**
+ * Whether the issue report UI shows (Report issue, Issues and the admins' Reports): only while the
+ * deployment takes reports (`ServerConfig.issueReports`, so not while the config loads) and the
+ * user's `issue-reports` flag is on, which it is by default. Outside an `IssueReportsProvider` it
+ * does not.
+ */
+export const useIssueReportsShown = (): boolean => useContext(IssueReportsContext).shown
 
 /** The count of reports with an unseen reply. Outside an `IssueReportsProvider` it is none. */
 export const useIssueReportCount = (): IssueReportCount => useContext(IssueReportsContext).count

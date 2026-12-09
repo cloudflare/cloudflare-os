@@ -3,13 +3,23 @@
 
 import { act, useRef, useState, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  serverConfig: null as unknown,
+  flags: {} as Record<string, boolean>,
+}))
+const SHOWN = { adminContentGrants: true, issueReports: true }
 
 vi.mock('../../AuthContext', () => ({
   useAuthenticatedApi: () => ({ authenticatedApi: {} }),
 }))
 vi.mock('../../ServerConfigContext', () => ({
-  useServerConfig: () => ({ adminContentGrants: true }),
+  useServerConfig: () => mocks.serverConfig,
+}))
+// Each flag by its name: on unless a test turns it off.
+vi.mock('../../FeatureFlagsContext', () => ({
+  useUiFeatureFlag: (name: string) => ({ enabled: mocks.flags[name] ?? true, loading: false }),
 }))
 vi.mock('@tanstack/react-router', () => ({
   useRouterState: ({ select }: { select: (state: { location: { pathname: string } }) => unknown }) =>
@@ -74,6 +84,11 @@ const render = async (ui: ReactNode) => {
   root = createRoot(host)
   await act(async () => { root!.render(ui) })
 }
+
+beforeEach(() => {
+  mocks.serverConfig = SHOWN
+  mocks.flags = {}
+})
 
 afterEach(async () => {
   await act(async () => root?.unmount())
@@ -141,6 +156,19 @@ describe('ReportIssueProvider', () => {
     await click(buttonNamed('Close'))
     await vi.waitFor(() => expect(dialogs()).toHaveLength(0))
     expect(document.activeElement).toBe(buttonNamed('Home menu'))
+  })
+})
+
+describe('ReportIssueItem while issue reports are hidden', () => {
+  it.each([
+    ['the deployment takes none', () => { mocks.serverConfig = { adminContentGrants: true } }],
+    ['the user’s issue-reports flag is off', () => { mocks.flags = { 'issue-reports': false } }],
+    ['the server config is still loading', () => { mocks.serverConfig = null }],
+  ])('renders nothing while %s', async (_while, hide) => {
+    hide()
+    await render(<ReportIssueProvider><Menu name="Workspace menu" /></ReportIssueProvider>)
+    await click(buttonNamed('Workspace menu'))
+    expect(document.body.querySelector('[role="menu"] [role="menuitem"]')).toBeNull()
   })
 })
 

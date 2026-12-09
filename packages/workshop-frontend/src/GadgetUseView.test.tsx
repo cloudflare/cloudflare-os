@@ -18,6 +18,8 @@ vi.mock('./components/UserMenu', () => ({
   },
 }))
 vi.mock('./components/GadgetPresence', () => ({ GadgetPresence: () => null }))
+// Issue reports on, as the deployment and the user's flag say (see useIssueReportsShown()).
+vi.mock('./features/issue-reports/useIssueReportsShown', () => ({ useIssueReportsShown: () => true }))
 vi.mock('./components/SiteLogo', () => ({ default: () => null }))
 vi.mock('./GadgetExportMenu', () => ({ default: () => null }))
 vi.mock('./GadgetUI', () => ({ default: () => null }))

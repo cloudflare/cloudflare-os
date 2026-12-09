@@ -1935,6 +1935,9 @@ said beside the confirmation. A grant is offered only where the deployment lets 
 and a workspace's only to its owner (`reportOffers`). Images are captured from the tab
 (`captureTab`), picked, pasted or dropped, and one over the bound is re-encoded (`reportImage`).
 
+All of it, the admins' Reports part included, shows only while `useIssueReportsShown()` says the
+deployment and the user's `issue-reports` flag allow it (see docs/issue-reports.md).
+
 Issues (`/issues`, as the old app has it, `?report=` the one open) is in the user's own menu
 after the settings, which says how many reports hold a reply not yet seen, as a dot on the menu's
 button does; the provider reads that count on each connection, each minute the page is in sight,

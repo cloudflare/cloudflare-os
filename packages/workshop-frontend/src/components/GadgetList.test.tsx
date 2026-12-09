@@ -46,6 +46,8 @@ vi.mock('../AuthContext', () => ({
 }))
 vi.mock('../features/notifications/UnreadStateBridge', () => ({ useUnreadState: () => null }))
 vi.mock('../features/notifications/UnreadBadge', () => ({ UnreadBadge: () => null }))
+// Issue reports on, as the deployment and the user's flag say (see useIssueReportsShown()).
+vi.mock('../features/issue-reports/useIssueReportsShown', () => ({ useIssueReportsShown: () => true }))
 vi.mock('../features/notifications/WorkspaceNotificationsMenu', () => ({
   WorkspaceNotificationsMenu: () => null,
 }))

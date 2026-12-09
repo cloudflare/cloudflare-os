@@ -11,6 +11,7 @@ import { AdminFormatSettings } from './admin/AdminFormatSettings'
 import { AdminGeneralSettings } from './admin/AdminGeneralSettings'
 import { AdminModelSettings } from './admin/AdminModelSettings'
 import { AdminReportSettings } from './admin/AdminReportSettings'
+import { useIssueReportsShown } from '@/issueReports/IssueReportsContext'
 import { AdminServiceSettings } from './admin/AdminServiceSettings'
 import { AdminUpdateSettings } from './admin/AdminUpdateSettings'
 import { useIsAdmin } from './admin/useIsAdmin'
@@ -59,6 +60,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, report, on
   const avatarUrl = useOwnAvatar()
   const narrow = useNarrowScreen()
   const admin = useIsAdmin()
+  const issuesShown = useIssueReportsShown()
   // The deployment's parts are only an admin's: anyone else named one is shown the first of their
   // own, once the server has said which they are.
   const named = section && isAdminSection(section) && admin === false ? undefined : section
@@ -123,7 +125,7 @@ export const SettingsPane = ({ section, onSectionChange, sectionHref, report, on
           : (
               <SettingsMenu
                 user={{ name: user.name, detail: user.id === user.name ? undefined : user.id, avatarUrl }}
-                groups={settingsNavGroups(sectionHref, admin)}
+                groups={settingsNavGroups(sectionHref, admin, issuesShown)}
                 // The ids are the parts' own, which the block knows only as strings.
                 onSelect={(id) => onSectionChange(id as SettingsSection)}
                 onSignOut={signOut}

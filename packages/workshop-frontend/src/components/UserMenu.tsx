@@ -3,6 +3,7 @@ import { Badge, DropdownMenu } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from '../AuthContext'
 import type { ReportIssueContext } from '../features/issue-reports/ReportIssueHost'
 import { useIssueReportCountRefresh } from '../features/issue-reports/useIssueReportCount'
+import { useIssueReportsShown } from '../features/issue-reports/useIssueReportsShown'
 import { useAvatar } from '../useAvatar'
 import { useUiFeatureFlag } from '../FeatureFlagsContext'
 import { switchToNextUi } from '../features/ui-variant/switchToNextUi'
@@ -19,7 +20,8 @@ export default function UserMenu({ report }: {
   const nextUi = useUiFeatureFlag('workshop-frontend-experimental')
 
   const avatarUrl = useAvatar(authenticatedApi, currentUser?.id)
-  // How many of the user's issue reports hold a reply they have not seen.
+  // How many of the user's issue reports hold a reply they have not seen: 0 while Issues is hidden.
+  const issuesShown = useIssueReportsShown()
   const unseen = useIssueReportCountRefresh()
   const label = unseen > 0
     ? `Open profile menu, ${unseen} issue ${unseen === 1 ? 'report' : 'reports'} with a new reply`
@@ -80,22 +82,24 @@ export default function UserMenu({ report }: {
             Try the new design
           </DropdownMenu.Item>
         )}
-        <DropdownMenu.Item
-          // The page's Report issue files from where the menu was opened.
-          onClick={() => navigate({ to: '/issues', state: { reportFrom: report ?? {} } })}
-          className={MENU_ITEM}
-        >
-          Issues
-          {unseen > 0 && (
-            <span
-              role="img"
-              className="ml-auto inline-flex shrink-0"
-              aria-label={`${unseen} ${unseen === 1 ? 'issue has' : 'issues have'} a new reply`}
-            >
-              <Badge variant="blue">{unseen}</Badge>
-            </span>
-          )}
-        </DropdownMenu.Item>
+        {issuesShown && (
+          <DropdownMenu.Item
+            // The page's Report issue files from where the menu was opened.
+            onClick={() => navigate({ to: '/issues', state: { reportFrom: report ?? {} } })}
+            className={MENU_ITEM}
+          >
+            Issues
+            {unseen > 0 && (
+              <span
+                role="img"
+                className="ml-auto inline-flex shrink-0"
+                aria-label={`${unseen} ${unseen === 1 ? 'issue has' : 'issues have'} a new reply`}
+              >
+                <Badge variant="blue">{unseen}</Badge>
+              </span>
+            )}
+          </DropdownMenu.Item>
+        )}
         <DropdownMenu.Separator />
         <DropdownMenu.Item
           variant="danger"

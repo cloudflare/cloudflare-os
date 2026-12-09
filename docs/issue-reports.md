@@ -42,6 +42,12 @@ an error once per isolate and never with the value.
 - **What keeps running** is the store, with its migration, and its daily run, which goes on
   deleting reports and their images as their retention runs out. Turning the switch off deletes
   nothing, and turning it on again shows the reports still kept.
+- **The `issue-reports` UI flag** (Flagship, per user, on by default) hides the same UI from a
+  user it is off for: a rollout or a kill switch. It turns on nothing the switch has off, and the
+  server never reads it. Both designs show Report issue, Issues and the admins' Reports only while
+  `ServerConfig.issueReports` is present and the flag is on (`useIssueReportsShown()`), so nothing
+  shows while the server config loads, and neither reads the count of new replies meanwhile; an
+  address of Issues goes home. The key needs creating in Flagship only to turn it off for someone.
 
 Where it is set:
 
@@ -636,7 +642,10 @@ Frontend suites, in `packages/workshop-frontend/src/`:
   Issues and what it calls each status (`MyIssues.test.tsx`, `MyIssues.browser.test.tsx`), and
   the one dialog every Report issue item opens (`ReportIssueHost.test.tsx`).
 - `components/UserMenu.test.tsx`: the user menu's Issues item and where it carries, the count
-  the menu carries and the mark on the avatar, and when the count is read.
+  the menu carries and the mark on the avatar, and when the count is read; none of it, and no
+  read, while issue reports are hidden, as `ReportIssueHost.test.tsx` has no Report issue item
+  then. The new design's `IssueReportsProvider.test.tsx` and `settingsSections.test.ts` hold the
+  same for its count and its Reports part.
 - `features/admin-reports/`: the Reports tab (`AdminReportsPanel.test.tsx` and its browser
   test), the assignee's controls, the take-over dialog, which asks again once the holder
   changed, the list loaded again once the open report crosses its filters, and what the

@@ -22,6 +22,8 @@ const mock = vi.hoisted(() => ({
   openReport: vi.fn<(context: unknown, opener: HTMLElement | null) => void>(),
 }));
 vi.mock("../../features/issue-reports/ReportIssueHost", () => ({ useReportIssue: () => mock.openReport }));
+// Issue reports on, as the deployment and the user's flag say (see useIssueReportsShown()).
+vi.mock("../../features/issue-reports/useIssueReportsShown", () => ({ useIssueReportsShown: () => true }));
 vi.mock("../../AuthContext", () => ({
   useAuthenticatedApi: () => ({ authenticatedApi: { setWorkspaceNotificationMute: mock.setMute } }),
 }));

@@ -8,6 +8,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AdminIssueReport, AdminSettingsView, IssueReportEntry } from '@gadgets/workshop-shared/api'
 import { AdminCapabilityProvider, type AdminCapability } from '../AdminContext'
 import { AdminReportSettings } from '../AdminReportSettings'
+
+// Issue reports shown, as the deployment and the user's flag say (see useIssueReportsShown()).
+vi.mock('@/issueReports/IssueReportsContext', async (original) => ({
+  ...(await original<typeof import('@/issueReports/IssueReportsContext')>()),
+  useIssueReportsShown: () => true,
+}))
 import '@/styles.css'
 
 let container: HTMLDivElement

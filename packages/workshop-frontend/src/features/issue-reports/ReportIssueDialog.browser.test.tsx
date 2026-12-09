@@ -22,10 +22,13 @@ vi.mock('../../AuthContext', () => ({
   }),
 }))
 vi.mock('../../ServerConfigContext', () => ({
-  useServerConfig: () => ({ adminContentGrants: true }),
+  useServerConfig: () => ({ adminContentGrants: true, issueReports: true }),
 }))
 vi.mock('../../useAvatar', () => ({ useAvatar: () => null }))
-vi.mock('../../FeatureFlagsContext', () => ({ useUiFeatureFlag: () => ({ enabled: false }) }))
+// Each flag by its name: issue reports on, the rest off.
+vi.mock('../../FeatureFlagsContext', () => ({
+  useUiFeatureFlag: (name: string) => ({ enabled: name === 'issue-reports' }),
+}))
 
 import { MENU_CONTENT, MENU_POSITIONER_STYLE } from '../../components/menuStyles'
 import { ReportIssueDialog } from './ReportIssueDialog'

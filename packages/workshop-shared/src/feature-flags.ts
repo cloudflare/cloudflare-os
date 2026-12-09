@@ -9,6 +9,10 @@ export const UI_FEATURE_FLAGS = [
   // Who may choose the new Workshop UI (`workshop-frontend-experimental`) over `workshop-frontend`, which they then
   // get by `UI_VARIANT_COOKIE`.
   { key: "workshop-frontend-experimental", dev: false, default: false },
+  // A per-user rollout or kill switch of the issue report UI (Report issue, Issues and the admins'
+  // Reports), under the deployment's ISSUE_REPORTS switch: it hides that UI, and turns on nothing
+  // the switch has off. The server never reads it.
+  { key: "issue-reports", dev: true, default: true },
 ] as const satisfies readonly UiFeatureFlagDefinition[];
 
 /**

@@ -10,7 +10,7 @@ import type * as ReportsPanel from './features/admin-reports/AdminReportsPanel'
 type AuditPanelProps = ComponentProps<typeof AuditPanel.AdminAuditPanel>
 type ReportsPanelProps = ComponentProps<typeof ReportsPanel.AdminReportsPanel>
 
-const { getAdminApi, addToast, route, panels } = vi.hoisted(() => ({
+const { getAdminApi, addToast, route, panels, flags } = vi.hoisted(() => ({
   getAdminApi: vi.fn<() => Promise<unknown>>(),
   addToast: vi.fn<(toast: { title: string; variant: string }) => void>(),
   // The page's URL search, and the navigation it asks for.
@@ -20,6 +20,8 @@ const { getAdminApi, addToast, route, panels } = vi.hoisted(() => ({
   },
   // What the page last handed the Audit panel and the Reports panel.
   panels: { audit: undefined as unknown, reports: undefined as unknown },
+  // The user's UI flags by name, each on unless a test turns it off.
+  flags: {} as Record<string, boolean>,
 }))
 const authenticatedApi = { getAdminApi }
 vi.mock('./AuthContext', () => ({ useAuthenticatedApi: () => ({ authenticatedApi, isAdmin: true }) }))
@@ -43,6 +45,9 @@ vi.mock('@cloudflare/kumo', async (importOriginal) => ({
   useKumoToastManager: () => ({ add: addToast }),
 }))
 vi.mock('./features/deployment-updates/probeRouterTag', () => ({ probeRouterTag: async () => null }))
+vi.mock('./FeatureFlagsContext', () => ({
+  useUiFeatureFlag: (name: string) => ({ enabled: flags[name] ?? true, loading: false }),
+}))
 
 import AdminPage from './AdminPage'
 import { ServerConfigRefreshContext } from './ServerConfigContext'
@@ -54,6 +59,7 @@ beforeEach(() => {
   route.search = { tab: 'gatekeepers' }
   panels.audit = undefined
   panels.reports = undefined
+  for (const name of Object.keys(flags)) delete flags[name]
 })
 
 it.each([
@@ -221,7 +227,8 @@ describe('AdminPage Reports tab', () => {
     expect(getAdminApi).toHaveBeenCalledTimes(1)
   })
 
-  // A backend with no issue report store, which the router can serve this frontend beside.
+  // A backend with no issue report store, which the router can serve this frontend beside, or
+  // one whose ISSUE_REPORTS is off.
   it('has no tab, and shows General for a link to it, on a backend whose settings lack the retention', async () => {
     const { issueReportRetentionDays: _, ...older } = settingsView()
 
@@ -230,6 +237,16 @@ describe('AdminPage Reports tab', () => {
     expect(tabs(page)).not.toContain('Reports')
     expect(selectedTab(page)).toBe('General')
     expect(reportsPanel(page)).toBeNull()
+    expect(panels.reports).toBeUndefined()
+  })
+
+  it('has no tab, and shows General for a link to it, while the user’s issue-reports flag is off', async () => {
+    flags['issue-reports'] = false
+
+    const page = await renderPage({ tab: 'reports' }, settingsView())
+
+    expect(tabs(page)).not.toContain('Reports')
+    expect(selectedTab(page)).toBe('General')
     expect(panels.reports).toBeUndefined()
   })
 

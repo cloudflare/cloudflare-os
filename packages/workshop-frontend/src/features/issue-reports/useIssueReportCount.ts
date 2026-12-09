@@ -3,6 +3,7 @@ import type { RpcStub } from 'capnweb'
 import type { AuthenticatedApi } from '@gadgets/workshop-shared/api'
 import { useAuthenticatedApi } from '../../AuthContext'
 import { logRpcFailure } from '../../rpcErrors'
+import { useIssueReportsShown } from './useIssueReportsShown'
 
 const REFRESH_INTERVAL_MS = 60_000
 
@@ -54,12 +55,15 @@ export const useIssueReportCount = (): { count: number; read: number; refresh: (
 
 /**
  * The count, kept read while the caller is mounted: when it mounts, when the window regains focus,
- * and every minute while the document is visible. Several callers read the one count.
+ * and every minute while the document is visible. Several callers read the one count. 0, and never
+ * read, while issue reports are not shown (see useIssueReportsShown()).
  */
 export const useIssueReportCountRefresh = (): number => {
   const { count, refresh } = useIssueReportCount()
+  const shown = useIssueReportsShown()
 
   useEffect(() => {
+    if (!shown) return
     refresh()
     const refreshWhileVisible = () => {
       if (document.visibilityState === 'visible') refresh()
@@ -70,7 +74,7 @@ export const useIssueReportCountRefresh = (): number => {
       window.removeEventListener('focus', refresh)
       clearInterval(timer)
     }
-  }, [refresh])
+  }, [refresh, shown])
 
-  return count
+  return shown ? count : 0
 }

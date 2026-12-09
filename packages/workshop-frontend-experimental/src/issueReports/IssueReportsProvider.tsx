@@ -3,6 +3,7 @@ import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import { ReportIssueDialog } from '@/blocks/ReportIssueDialog'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { useUiFeatureFlag } from '@/rpc/FeatureFlagsContext'
 import { useServerConfig } from '@/rpc/serverConfig'
 import { fileIssueReport } from './fileIssueReport'
 import { IssueReportsContext, type IssueReportCount } from './IssueReportsContext'
@@ -20,10 +21,15 @@ const COUNT_EVERY_MS = 60_000
  * (`useIssueReportCount`): on each connection, every minute while the page is in sight, when the
  * window is come back to, and when asked, as after filing a report or opening one. Only the latest
  * read's answer is shown, and a failed read leaves the last count.
+ *
+ * Whether any of it shows is its `useIssueReportsShown`: while it does not, the count is none and
+ * never read.
  */
 export const IssueReportsProvider = ({ children }: { children: ReactNode }) => {
   const { api, reconnecting } = useApi()
   const config = useServerConfig()
+  const issueFlag = useUiFeatureFlag('issue-reports')
+  const issuesShown = config?.issueReports === true && issueFlag.enabled
   const connection = useConnectionNotice()
   const navigate = useNavigate()
   const onIssues = useRouterState({ select: (s) => s.location.pathname === '/issues' })
@@ -35,7 +41,7 @@ export const IssueReportsProvider = ({ children }: { children: ReactNode }) => {
   const [refresh] = useState(() => ({ current: () => {} }))
 
   useEffect(() => {
-    if (reconnecting) return
+    if (reconnecting || !issuesShown) return
     let current = true
     const read = () => {
       const mine = ++reads.current
@@ -52,16 +58,18 @@ export const IssueReportsProvider = ({ children }: { children: ReactNode }) => {
       clearInterval(timer)
       window.removeEventListener('focus', read)
     }
-  }, [api, reconnecting, refresh])
+  }, [api, reconnecting, refresh, issuesShown])
 
   const [count] = useState(() => ({ refresh: () => refresh.current() }))
-  const shownCount: IssueReportCount = { count: counted?.api === api ? counted.count : 0, reads: counted?.reads ?? 0, refresh: count.refresh }
+  const shownCount: IssueReportCount = {
+    count: issuesShown && counted?.api === api ? counted.count : 0, reads: counted?.reads ?? 0, refresh: count.refresh,
+  }
 
   const report = (context: ReportIssueContext) =>
     setShown((current) => ({ context, request: (current?.request ?? 0) + 1, open: true }))
 
   return (
-    <IssueReportsContext value={{ report, count: shownCount }}>
+    <IssueReportsContext value={{ report, count: shownCount, shown: issuesShown }}>
       {children}
       {shown && (
         <ReportIssueDialog

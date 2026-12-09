@@ -22,6 +22,7 @@ import { isFiltered, matchesChangingFilters, type ReportFilter } from './reports
 import { grantStanding } from './reports/reportGrant'
 import { reportRetentionOf, type ReportRetention } from './reports/reportRetention'
 import { useAdminSettings } from './useAdminSettings'
+import { useIssueReportsShown } from '@/issueReports/IssueReportsContext'
 
 /** How many reports one page of the list holds. */
 export const REPORT_PAGE_SIZE = 50
@@ -293,15 +294,17 @@ const ReportParts = ({ admin, retention, onSettingsChanged, reportId, onOpenRepo
  * The issue reports users filed for the deployment's admins: the list, narrowed and a page at a
  * time, the report open (`reportId`, from the address) with its whole thread, and how long
  * reports are kept. Main's Reports tab. A backend without the issue report store has none of it,
+ * nor one that takes no reports or a user whose `issue-reports` flag is off (useIssueReportsShown),
  * which is said in its place.
  */
 export const AdminReportSettings = ({ reportId, onOpenReport, reportHref, onShowWorkspaceAudit, workspaceAuditHref }: Pick<ReportPartsProps, 'reportId' | 'onOpenReport' | 'reportHref' | 'onShowWorkspaceAudit' | 'workspaceAuditHref'>) => {
   const { admin, state, reload } = useAdminSettings()
+  const shown = useIssueReportsShown()
   return (
     <AdminSettingsStatus state={state}>
       {(view) => {
         const retention = reportRetentionOf(view)
-        if (!retention) return <p className="px-5 text-base text-kumo-subtle">This deployment’s backend has no issue reports yet. They come with an update of the backend.</p>
+        if (!retention || !shown) return <p className="px-5 text-base text-kumo-subtle">Issue reports are turned off on this deployment.</p>
         if (!admin) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
         return <ReportParts admin={admin} retention={retention} onSettingsChanged={reload} reportId={reportId} onOpenReport={onOpenReport} reportHref={reportHref} onShowWorkspaceAudit={onShowWorkspaceAudit} workspaceAuditHref={workspaceAuditHref} />
       }}
