@@ -2846,6 +2846,8 @@ function ChatInterface({
   // acceptConnectionRequest.
   const [connectionAccept, setConnectionAccept] = useState<{
     requestId: string;
+    chatId: number;
+    sequence: number;
     vendorId: string;
     resourceUrl?: string;
     resourceUrlPattern?: string;
@@ -4985,6 +4987,8 @@ function ChatInterface({
   const handleAcceptConnection = (msg: AiChatMessage & { type: "connectionRequest" }) => {
     setConnectionAccept({
       requestId: msg.requestId,
+      chatId: msg.chatId,
+      sequence: msg.sequence,
       vendorId: msg.vendorId,
       resourceUrl: msg.resourceUrl,
       resourceUrlPattern: msg.resourceUrlPattern,
@@ -4996,7 +5000,8 @@ function ChatInterface({
   // connect. Accepting the request makes it, bound into no gadget, and surfaces it to the agent as
   // a binding in the chat's env, under the name the agent chose when it made the request (the agent
   // wires it into a gadget itself if that gadget's code needs it). Nothing is made for a request
-  // someone else decided first. A failure is the modal's to show: it stays open, with the reason.
+  // someone else decided first: then the modal closes, saying so, as there is nothing to retry.
+  // Any other failure is the modal's to show, and it stays open.
   const handleConnect = async (connection: NewConnection) => {
     const accept = connectionAcceptRef.current;
     if (!accept) return;
@@ -5004,6 +5009,10 @@ function ChatInterface({
     try {
       await overseer.acceptConnectionRequest(accept.requestId, { connection });
       setConnectionAccept(null);
+    } catch (err) {
+      const request = await overseer.getChatMessage(accept.chatId, accept.sequence).catch(() => null);
+      if (request?.type !== "connectionRequest" || request.state === "pending") throw err;
+      toasts.add({ title: "Someone else already answered this request.", variant: "info" });
     } finally {
       setProcessingConnections((prev) => {
         const next = new Set(prev);

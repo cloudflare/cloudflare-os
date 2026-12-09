@@ -813,7 +813,7 @@ export default function GatekeeperModal({
       await handOff({ type: 'aiModel', modelId: selectedModelId })
     } catch (err) {
       console.error('Failed to create AI model gatekeeper:', err)
-      toasts.add({ title: 'Failed to create AI model connection', variant: 'error' })
+      toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to create AI model connection', variant: 'error' })
     } finally {
       setCreating(false)
     }
@@ -839,7 +839,7 @@ export default function GatekeeperModal({
       await handOff({ type: 'agentSpawner', config })
     } catch (err) {
       console.error('Failed to create agent spawner gatekeeper:', err)
-      toasts.add({ title: 'Failed to create agent spawner connection', variant: 'error' })
+      toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to create agent spawner connection', variant: 'error' })
     } finally {
       setCreating(false)
     }

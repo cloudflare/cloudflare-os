@@ -1394,7 +1394,8 @@ describe('ChatInterface connection request', () => {
   // The dialog stays open on a failure, saying why, only if the failure reaches it.
   it('hands a failed accept back to the dialog the connection was chosen in', async () => {
     const server = makeOverseer()
-    const chat = withChatApi(server, undefined, [openChat])
+    // The request is still pending: the failure was something else.
+    const chat = withChatApi(server, vi.fn(async () => request), [openChat])
     const failure = new Error('This account has been disconnected.')
     const acceptConnectionRequest = vi.fn<(requestId: string, result: unknown) => Promise<void>>(
       async () => { throw failure })
@@ -1413,5 +1414,28 @@ describe('ChatInterface connection request', () => {
     expect(acceptConnectionRequest).toHaveBeenCalledWith('1:request', { connection })
     expect(connectionDialog.props?.open).toBe(true)
     expect(addToast).not.toHaveBeenCalled()
+  })
+
+  // Lost to another person's decision, the accept can never succeed, so the dialog closes, saying
+  // why, rather than offering a retry.
+  it('closes the dialog with a note when someone else answered the request first', async () => {
+    const server = makeOverseer()
+    const decided = { ...request, state: 'accepted', gatekeeperId: 9 } as AiChatMessage
+    const chat = withChatApi(server, vi.fn(async () => decided), [openChat])
+    const acceptConnectionRequest = vi.fn<(requestId: string, result: unknown) => Promise<void>>(
+      async () => { throw new Error('Connection request is not pending: 1:request') })
+    Object.assign(server.overseer as object, { acceptConnectionRequest })
+    await renderChat(server.overseer, { selectedChatId: 1 })
+    chat.emitMessage(request)
+    const setUp = await vi.waitFor(() => {
+      const button = [...document.querySelectorAll('button')].find(each => each.textContent === 'Set up')
+      expect(button).toBeDefined()
+      return button!
+    })
+    await act(async () => setUp.click())
+
+    await act(() => expect(connectionDialog.props!.onConnect!(connection)).resolves.toBeUndefined())
+    expect(chat.getChatMessage).toHaveBeenCalledWith(1, 0)
+    expect(addToast).toHaveBeenCalledWith({ title: 'Someone else already answered this request.', variant: 'info' })
   })
 })
