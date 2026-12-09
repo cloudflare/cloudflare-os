@@ -1545,7 +1545,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     // The admin connection is no vendor's, but is turned off here as one is (see
     // adminConnectionEnabled()). It has no resource types to toggle.
     vendors.push({
-      vendorId: ADMIN_CONNECTION_ID, displayName: "Deployment admin (read-only Admin API)",
+      vendorId: ADMIN_CONNECTION_ID, displayName: "Deployment admin (Admin API)",
       autoProvisions: false, enabled: adminConnectionEnabled(config), resources: [],
     });
     return vendors;
