@@ -674,6 +674,11 @@ export type ObserverBindingNeed = {
   /** Stable vendor-scoped type ID from the binding; authoritative over URL-based scope selection. */
   resourceTypeId?: string;
   /**
+   * Set for an ambient connection: the workspace provisions it again from the owner's account on
+   * its next open, so removing it doesn't take it out of scope.
+   */
+  ambient?: true;
+  /**
    * Set only when this binding was already configured but its chosen account failed verification on
    * this attempt (expired credentials, a revoked grant, an upstream outage, or a genuine denial).
    * Absent for a binding that has simply never been configured. Deliberately carries no
@@ -9096,7 +9101,15 @@ export interface WorkpieceClient extends RpcTarget {
    * For a gadget, this deletes its registry entry (including its binding map) and hooks and
    * clears its files; gatekeepers it bound survive, possibly no longer bound by any gadget. For
    * a gatekeeper, this destroys the connection itself -- distinct from merely unbinding it from
-   * one gadget (GadgetClient.unbind()).
+   * one gadget (GadgetClient.unbind()) -- and rejects the actions still queued on it, as the
+   * caller's decision. That throws, keeping the connection, while a chat that recorded
+   * requirements through it exists (delete those first; see GatekeeperClient.listChatsUsing()),
+   * or while a decision on one of its queued actions is in flight.
+   *
+   * Callers are expected to check listChatsUsing() first rather than inspect this error to
+   * discover that chats stand in the way: exceptions are not control flow. If a caller ever
+   * needs to skip that proactive check, add a tryRemove() that returns the blocking chats on
+   * failure instead of throwing.
    */
   remove(): Promise<void>;
 
@@ -9334,6 +9347,13 @@ export interface GatekeeperClient<Session extends RpcCompatible<Session>> extend
 
   /** Get the creation spec describing how this gatekeeper was originally created. */
   getCreationSpec(): Promise<GatekeeperCreationSpec>;
+
+  /**
+   * The existing chats that recorded requirements by reading through this connection, which
+   * `remove()` refuses to leave behind. Data copied elsewhere and reads that reported no
+   * subresources are not found.
+   */
+  listChatsUsing(): Promise<Pick<AiChatMetadata, "id" | "title">[]>;
 
   // TODO: Get/set permissions.
 }
