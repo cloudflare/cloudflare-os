@@ -498,6 +498,15 @@ describe("encodeSharingPoint", () => {
     expect(point.indexes).toEqual([`sharing|invalid|${UNATTRIBUTED_ACTOR}`]);
   });
 
+  it("names no gadget for a requested id that is no workpiece's", () => {
+    for (const gadgetId of [-1, 1.5, Number.NaN]) {
+      const point = encodeSharingPoint({ ...OPEN, gadgetId });
+      expect(column(point, SHARING_V1_SLOTS.gadgetRef)).toBe("");
+    }
+    expect(column(encodeSharingPoint({ ...OPEN, gadgetId: 0 }), SHARING_V1_SLOTS.gadgetRef))
+        .toBe(`ws_${WORKSPACE}/0`);
+  });
+
   it("keeps the longest event type's index within Analytics Engine's limit", () => {
     const [index] =
         encodeSharingPoint({ eventType: "connection.failed", actorId: ACTOR }).indexes!;

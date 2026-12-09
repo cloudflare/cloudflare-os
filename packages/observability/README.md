@@ -189,7 +189,7 @@ within Analytics Engine's 250 points per invocation.
 | `source` | `blob9` | a workspace open's `share_key` or `direct` |
 | `stage` | `blob10` | how far an open got: `lookup`, `redeem`, `access`, `scope` or `verify` |
 | `reason` | `blob11` | why an open was refused, below |
-| `gadgetRef` | `blob12` | `ws_<workspace>/<gadget>` for a gadget's or snapshot's open and its connections |
+| `gadgetRef` | `blob12` | `ws_<workspace>/<gadget>` for a gadget's or snapshot's open and its connections; empty when the id asked for is not a workpiece id |
 | `vendorId` | `blob13` | the connection's vendor |
 | `resourceType` | `blob14` | the connection's resource type id (`drive`, `drive-folder`, `drive-file`, …), `ambient` for an auto-provided singleton, or `legacy` for a record naming none |
 | `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike), `requirements_denied` or `requirements_check_failed` |
@@ -205,7 +205,7 @@ them. The reasons, by the stage they stop an open at:
 
 | Stage | Reason | Why |
 |---|---|---|
-| `lookup` | `not_found` | the workspace does not exist, is another user's that was never set up, or is deleted or being deleted |
+| `lookup` | `not_found` | the workspace does not exist, is another user's that was never set up, or is deleted or being deleted. Once a deleted workspace's storage is gone, no owner is left to compare the opener with, so this then includes owners opening their own |
 | `redeem` | `share_links_disabled` | the workspace takes only collaborators its owner adds |
 | `access` | `key_unknown`, `link_revoked`, `grant_gone` | the share key opened with matches no link, its link is revoked, or none of the gadgets its link grants can still be shared; and the opener has no other access |
 | `access` | `access_denied` | the opener has no access, and no share key explains why |
@@ -253,8 +253,10 @@ GROUP BY vendor, resource_type, cause
 ORDER BY refusals DESC
 ```
 
-Of the connections that failed verification, the share their collaborator repaired before the
-open ended, by vendor, resource type and cause:
+Of the `connection.failed` points written, the share marked `repaired`, by vendor, resource type
+and cause. This is a share of points written, not of every failure: an open with more than 32
+failed connections writes those that refused it first, and drops the rest, so a capped open counts
+none of its repairs past the cap. `_sample_interval` corrects for Analytics Engine's sampling only.
 
 ```sql
 SELECT

@@ -310,7 +310,10 @@ export type SharingMetricInput = {
   ownerId?: string;
   /** The workspace (Overseer Durable Object). */
   workspaceId?: string;
-  /** The gadget workpiece an `open` was for, within `workspaceId`. */
+  /**
+   * The gadget workpiece an `open` was for, within `workspaceId`: the id asked for, so one that is
+   * not a workpiece id (a non-negative integer) is left out.
+   */
   gadgetId?: number;
   /** How an `open` ended. */
   outcome?: SharingOutcome;
@@ -352,8 +355,9 @@ export function encodeSharingPoint(input: SharingMetricInput): AnalyticsEngineDa
       [SHARING_V1_SLOTS.source]: optionallyListed(SHARING_SOURCES, input.source),
       [SHARING_V1_SLOTS.stage]: optionallyListed(SHARING_STAGES, input.stage),
       [SHARING_V1_SLOTS.reason]: optionallyListed(SHARING_REASONS, input.reason),
-      [SHARING_V1_SLOTS.gadgetRef]: workspaceRef && input.gadgetId !== undefined
-          ? `${workspaceRef}/${count(input.gadgetId)}` : undefined,
+      // An id that is no workpiece's names no gadget, rather than gadget 0 (see `gadgetId`).
+      [SHARING_V1_SLOTS.gadgetRef]: workspaceRef && Number.isSafeInteger(input.gadgetId)
+          && (input.gadgetId ?? -1) >= 0 ? `${workspaceRef}/${input.gadgetId}` : undefined,
       [SHARING_V1_SLOTS.vendorId]: input.vendorId ? word(input.vendorId) : undefined,
       [SHARING_V1_SLOTS.resourceType]: input.resourceType ? word(input.resourceType) : undefined,
       [SHARING_V1_SLOTS.cause]: optionallyListed(SHARING_CAUSES, input.cause),
