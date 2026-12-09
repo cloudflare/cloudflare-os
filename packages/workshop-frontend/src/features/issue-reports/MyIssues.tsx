@@ -1,37 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Badge, Button, Empty, Loader } from '@cloudflare/kumo'
-import { ArrowLeft, Lifebuoy, Plus } from '@phosphor-icons/react'
-import type { IssueReportStatus, OwnIssueReport } from '@gadgets/workshop-shared/api'
+import { ArrowLeft, Bug, Plus } from '@phosphor-icons/react'
+import type { OwnIssueReport } from '@gadgets/workshop-shared/api'
 import { useAuthenticatedApi } from '../../AuthContext'
 import { GrantControls } from './GrantControls'
 import { IssueReplyBox } from './IssueReplyBox'
 import { IssueThread } from './IssueThread'
-import { ISSUE_PRIORITY_NAMES, ISSUE_STATUS_NAMES } from './issueLabels'
-import { useReportIssue, type ReportIssueContext } from './ReportIssueHost'
+import { ISSUE_PRIORITY_NAMES, ISSUE_STATUS_NAMES, ISSUE_STATUS_VARIANTS, firstLine } from './issueLabels'
+import { useReportIssue } from './ReportIssueHost'
 import { useMyIssues } from './useMyIssues'
-
-// "Waiting on you" is the one status that asks its reader to do something.
-const STATUS_VARIANTS: Record<IssueReportStatus, 'outline' | 'warning' | 'neutral'> = {
-  new: 'outline',
-  investigating: 'outline',
-  answered: 'outline',
-  waitingOnReporter: 'warning',
-  withAdmin: 'outline',
-  fixSuggested: 'outline',
-  fixInProgress: 'outline',
-  fixProposed: 'outline',
-  closed: 'neutral',
-}
 
 const CARD_CLASS = 'rounded-xl border border-kumo-line bg-kumo-elevated px-5 py-4'
 
-// A report is listed by the first line of what its reporter wrote.
-const firstLine = (text: string) => text.trim().split('\n', 1)[0]
-
 const Standing = ({ report }: { report: OwnIssueReport }) => (
   <>
-    <Badge variant={STATUS_VARIANTS[report.status]}>{ISSUE_STATUS_NAMES[report.status]}</Badge>
+    <Badge variant={ISSUE_STATUS_VARIANTS[report.status]}>{ISSUE_STATUS_NAMES[report.status]}</Badge>
     <span>{ISSUE_PRIORITY_NAMES[report.priority]} priority</span>
   </>
 )
@@ -42,12 +26,9 @@ const Standing = ({ report }: { report: OwnIssueReport }) => (
  * End access. `reportId` is the open report: one that is on no loaded page is read by its id and
  * shown all the same. Opening a report marks it seen.
  */
-export const MyIssues = ({ reportId, reportFrom = {} }: {
+export const MyIssues = ({ reportId }: {
   /** The report that is open, from the URL. */
   reportId?: string
-  /** Where the user was when they opened the page from their account menu, which a report filed
-   * from here is about. */
-  reportFrom?: ReportIssueContext
 }) => {
   const { authenticatedApi } = useAuthenticatedApi()
   const reportIssue = useReportIssue()
@@ -132,7 +113,7 @@ export const MyIssues = ({ reportId, reportFrom = {} }: {
           </p>
         </div>
         <Button ref={reportButton} variant="primary" icon={<Plus size={16} />}
-          onClick={() => reportIssue(reportFrom, reportButton.current)}>
+          onClick={() => reportIssue({}, reportButton.current)}>
           Report issue
         </Button>
       </header>
@@ -178,7 +159,7 @@ export const MyIssues = ({ reportId, reportFrom = {} }: {
           ) : reports.length === 0 ? (
             <Empty
               size="sm"
-              icon={<Lifebuoy size={28} />}
+              icon={<Bug size={28} />}
               title="You have reported no issues"
               description="When something goes wrong, choose Report issue here or in a workspace’s menu. Your report and the admins’ replies are then shown here."
             />

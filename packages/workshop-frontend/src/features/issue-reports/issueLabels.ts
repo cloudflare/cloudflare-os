@@ -29,6 +29,20 @@ export const ISSUE_STATUS_NAMES: Record<IssueReportStatus, string> = {
   closed: 'Closed',
 }
 
+/** The badge each status of an issue report is shown in, as its reporter reads it: "Waiting on
+ * you" is the one that asks its reader to do something. */
+export const ISSUE_STATUS_VARIANTS: Record<IssueReportStatus, 'outline' | 'warning' | 'neutral'> = {
+  new: 'outline',
+  investigating: 'outline',
+  answered: 'outline',
+  waitingOnReporter: 'warning',
+  withAdmin: 'outline',
+  fixSuggested: 'outline',
+  fixInProgress: 'outline',
+  fixProposed: 'outline',
+  closed: 'neutral',
+}
+
 /** What each status of an issue report is called, as the admins read it. */
 export const ADMIN_ISSUE_STATUS_NAMES: Record<IssueReportStatus, string> = {
   ...ISSUE_STATUS_NAMES,
@@ -56,3 +70,6 @@ export const ASSIGNMENT_LINES: Record<IssueReportAssignment, string> = {
   takenOver: 'took this report over',
   released: 'released this report',
 }
+
+/** A report is listed by the first line of what its reporter wrote. */
+export const firstLine = (text: string) => text.trim().split('\n', 1)[0]

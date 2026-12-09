@@ -43,14 +43,6 @@ export const reportAppVersion = (backendVersion: string | undefined): string | u
   return parts.length > 0 ? parts.join(' @ ') : undefined
 }
 
-declare module '@tanstack/react-router' {
-  interface HistoryState {
-    /** Where the user was when they opened Issues from their account menu: what a report filed
-     * from that page is about. */
-    reportFrom?: ReportIssueContext
-  }
-}
-
 type OpenReportIssue = (context: ReportIssueContext, opener: HTMLElement | null) => void
 
 const ReportIssueOpener = createContext<OpenReportIssue>(() => {})

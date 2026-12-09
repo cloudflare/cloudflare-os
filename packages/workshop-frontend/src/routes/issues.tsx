@@ -1,5 +1,4 @@
-import { useState } from 'react'
-import { Navigate, createFileRoute, useRouter } from '@tanstack/react-router'
+import { Navigate, createFileRoute } from '@tanstack/react-router'
 import { MyIssues } from '../features/issue-reports/MyIssues'
 import { useIssueReportsShown } from '../features/issue-reports/useIssueReportsShown'
 import { useServerConfig } from '../ServerConfigContext'
@@ -12,14 +11,11 @@ type IssuesSearch = {
 
 const MyIssuesPage = () => {
   const { report } = Route.useSearch()
-  const router = useRouter()
-  // Taken as the page opens: opening a report moves the page to another history entry.
-  const [reportFrom] = useState(() => router.state.location.state.reportFrom ?? {})
   useDocumentTitle('Issues')
   const loading = useServerConfig() === null
   // Where issue reports are hidden the page goes home, once the config says so.
   if (!useIssueReportsShown()) return loading ? null : <Navigate to="/" replace />
-  return <MyIssues reportId={report} reportFrom={reportFrom} />
+  return <MyIssues reportId={report} />
 }
 
 export const Route = createFileRoute('/issues')({

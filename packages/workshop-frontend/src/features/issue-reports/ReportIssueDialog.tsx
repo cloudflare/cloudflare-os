@@ -60,7 +60,8 @@ const aboutText = ({ workspace, chatId, gadgetId }: ReportIssueContext): string 
     gadgetId !== undefined && 'its gadget',
   ].filter(Boolean).join(', ')
 
-const DIALOG_CLASS =
+/** The issue reports' dialogs (Report issue, the Issues panel): below the header, as tall as the window lets them be. */
+export const ISSUE_DIALOG_CLASS =
   'responsive-dialog !z-[1000] !top-[clamp(24px,10vh,80px)] !flex !max-h-[calc(100vh-clamp(24px,10vh,80px)-24px)] !w-[min(520px,calc(100vw-32px))] !-translate-y-0 flex-col overflow-hidden bg-kumo-base p-0'
 
 /**
@@ -272,7 +273,7 @@ export const ReportIssueDialog = ({ context, onClosed }: {
       }}
       onOpenChangeComplete={(next) => { if (!next) onClosed() }}
     >
-      <Dialog className={DIALOG_CLASS} size="lg">
+      <Dialog className={ISSUE_DIALOG_CLASS} size="lg">
         <div
           ref={content}
           className="flex min-h-0 flex-1 flex-col"

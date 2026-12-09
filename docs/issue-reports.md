@@ -21,7 +21,7 @@ The API is documented on `AuthenticatedApi` and `AdminApi` in
 | Whether a reporter can open what a report names (`issueReportContext`) | `packages/workshop-backend/src/overseer.ts` |
 | Recognising an image from its first bytes (`imageMimeTypeOf`) | `packages/workshop-backend/src/chat-attachment-validation.ts` |
 | The switch (`issueReportsEnabled`), the retention floor (`minIssueReportRetentionDays`), a user as a report names them (`namedUser`) | `packages/workshop-backend/src/admin-access.ts` |
-| Report issue, its dialog and the Issues page | `packages/workshop-frontend/src/features/issue-reports/` |
+| Report issue, its dialog, the Issues panel and the Issues page | `packages/workshop-frontend/src/features/issue-reports/` |
 | The admin panel's Reports tab | `packages/workshop-frontend/src/features/admin-reports/` |
 
 ## Turning it on
@@ -510,12 +510,11 @@ log either; the report's copy of it is where admins see it.
 
 ## The Workshop
 
-- **Report issue** is one component (`features/issue-reports/`), offered on the Issues page, in
-  the editor's phone menu and in a workspace's row menu. Opened from a workspace, it carries the
-  workspace, the open chat and the open gadget as the report's context; the use-only view of a
-  gadget carries the workspace and that gadget. The Issues page's Report issue files from where
-  the user menu that opened the page was (the editor's top bar included), and from the home page
-  when the page was reached another way. A chat
+- **Report issue** is one component (`features/issue-reports/`), offered in the Issues panel,
+  on the Issues page, in the editor's phone menu and in a workspace's row menu. Opened from a
+  workspace, it carries the workspace, the open chat and the open gadget as the report's context;
+  the use-only view of a gadget carries the workspace and that gadget. The Issues page's Report
+  issue is a general report, about no workspace. A chat
   or gadget that is gone by the time the report is sent (refused `contextNotFound`) does not hold
   the report back: the dialog files it again for the workspace alone.
 - **The dialog** names what the report is about (the workspace's title, then its open chat or
@@ -533,8 +532,15 @@ log either; the report's copy of it is where admins see it.
   stopped with no picture, and a press whose prompt is still unanswered is withdrawn when the
   dialog closes or goes away. Where the browser has no screen capture the button is
   absent, and nothing is captured without the press and the browser's prompt.
-- **Issues** (`/issues`, in the user's own menu, which carries the count and marks the avatar):
-  the reporter's reports with their statuses as a reporter reads them ("With the admins" for a
+- **The Issues panel** is what the user's own menu's Issues opens, in place (`IssuesPanel`); the
+  menu carries the count and marks the avatar. It offers Report issue from where the menu is,
+  "Report an issue with" the workspace's title inside one (the editor's top bar included), and
+  inside a workspace only it lists the reporter's reports about that workspace that are not
+  closed, a new reply marked, each opening its thread on the Issues page: it is there to head off
+  a second report of the same thing. It reads the newest page of the reporter's reports (50) and
+  filters them on the client (`openIssuesAbout`), so a report older than that is not listed. Outside
+  a workspace it reads nothing and lists nothing. "See all issues" goes to the page.
+- **Issues** (`/issues`): the reporter's reports with their statuses as a reporter reads them ("With the admins" for a
   fix that is suggested or in progress, "Fix in review" for one that is proposed), the public
   thread where they reply,
   the images they sent, and the grants they gave, each with Renew and End access. A workspace's
@@ -566,8 +572,8 @@ log either; the report's copy of it is where admins see it.
     again, so that the admin returns to the list the server gives for those filters.
 
 The reworked frontend (`packages/workshop-frontend-experimental`, see its `AGENTS.md`) has Report
-issue too, with the same dialog, on the Issues page, a workspace's more menu on the Workspaces
-page and a workspace's Settings tab, Issues at the same address, in the user's own menu, and
+issue too, with the same dialog, in the same Issues panel, on the Issues page, a workspace's more
+menu on the Workspaces page and a workspace's Settings tab, Issues at the same address, and
 the Reports tab as the Reports part of an admin's settings (`/settings?section=admin-reports`).
 
 ## Error codes
@@ -639,13 +645,16 @@ Frontend suites, in `packages/workshop-frontend/src/`:
 - `features/issue-reports/`: the dialog (`ReportIssueDialog.test.tsx`, and its browser test,
   which drives the capture with a faked `getDisplayMedia`), the capture and the re-encoding
   (`captureTab.test.ts`, `reportImage.test.ts`), the images shown (`IssueImages.test.tsx`),
-  Issues and what it calls each status (`MyIssues.test.tsx`, `MyIssues.browser.test.tsx`), and
-  the one dialog every Report issue item opens (`ReportIssueHost.test.tsx`).
-- `components/UserMenu.test.tsx`: the user menu's Issues item and where it carries, the count
+  Issues and what it calls each status (`MyIssues.test.tsx`, `MyIssues.browser.test.tsx`), the
+  Issues panel, which lists only the workspace's open reports and reads nothing outside one
+  (`IssuesPanel.test.tsx`, `openIssuesAbout.test.ts`), and the one dialog every Report issue
+  item opens (`ReportIssueHost.test.tsx`).
+- `components/UserMenu.test.tsx`: the user menu's Issues item and the panel it opens, the count
   the menu carries and the mark on the avatar, and when the count is read; none of it, and no
   read, while issue reports are hidden, as `ReportIssueHost.test.tsx` has no Report issue item
   then. The new design's `IssueReportsProvider.test.tsx` and `settingsSections.test.ts` hold the
-  same for its count and its Reports part.
+  same for its count, its Issues panel and its Reports part; its `IssuesPanel.browser.test.tsx`
+  holds the panel's focus.
 - `features/admin-reports/`: the Reports tab (`AdminReportsPanel.test.tsx` and its browser
   test), the assignee's controls, the take-over dialog, which asks again once the holder
   changed, the list loaded again once the open report crosses its filters, and what the

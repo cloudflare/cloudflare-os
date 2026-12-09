@@ -48,7 +48,6 @@ vi.mock('./ReportIssueHost', async (original) => ({
 import { formatFullTimestamp } from '../../utils/formatTimestamp'
 import { ADMIN_ISSUE_STATUS_NAMES, ISSUE_STATUS_NAMES, reporterReads } from './issueLabels'
 import { MyIssues } from './MyIssues'
-import type { ReportIssueContext } from './ReportIssueHost'
 import { useIssueReportCount } from './useIssueReportCount'
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -274,7 +273,7 @@ const CountReader = () => {
 }
 
 // The page at /issues, under a router that reads `report` from the URL as the route does.
-const renderPage = async (api: FakeApi, url = '/issues', reportFrom?: ReportIssueContext) => {
+const renderPage = async (api: FakeApi, url = '/issues') => {
   mocks.authenticatedApi = api
   const rootRoute = createRootRoute({ component: () => <><CountReader /><Outlet /></> })
   const issues = createRoute({
@@ -284,7 +283,7 @@ const renderPage = async (api: FakeApi, url = '/issues', reportFrom?: ReportIssu
       report: typeof search.report === 'string' ? search.report : undefined,
     }),
     component: function Issues() {
-      return <MyIssues reportId={issues.useSearch().report} reportFrom={reportFrom} />
+      return <MyIssues reportId={issues.useSearch().report} />
     },
   })
   const workspace = createRoute({ getParentRoute: () => rootRoute, path: '/workspace/$id', component: () => null })
@@ -474,15 +473,12 @@ describe('the list', () => {
     expect(text()).toContain('choose Report issue here or in a workspace’s menu')
   })
 
-  it.each([
-    ['where the account menu was opened', { workspace: { id: 'w1', owned: true, title: 'Plans' }, chatId: 7 }],
-    ['the home page, when the page was reached another way', undefined],
-  ])('files a report from %s with its Report issue', async (_where, reportFrom) => {
+  it('files a general report, about no workspace, with its Report issue', async () => {
     mocks.openReport.mockReset()
-    await renderPage(fakeApi(), '/issues', reportFrom)
+    await renderPage(fakeApi())
     await click(button('Report issue'))
 
-    expect(mocks.openReport.mock.calls).toEqual([[reportFrom ?? {}, button('Report issue')]])
+    expect(mocks.openReport.mock.calls).toEqual([[{}, button('Report issue')]])
   })
 
   it('says that the reports could not be loaded, and loads them on another try', async () => {

@@ -40,6 +40,12 @@ vi.mock('../AuthContext', () => ({
   }),
 }))
 vi.mock('../useAvatar', () => ({ useAvatar: () => null }))
+// The panel as what it was opened with: where the menu is, and what takes focus once it closes.
+vi.mock('../features/issue-reports/IssuesPanel', () => ({
+  IssuesPanel: ({ context, opener }: { context: unknown; opener: HTMLElement | null }) => (
+    <div data-testid="issues-panel" data-opener={opener?.getAttribute('aria-label')}>{JSON.stringify(context)}</div>
+  ),
+}))
 vi.mock('../ServerConfigContext', () => ({ useServerConfig: () => mocks.serverConfig }))
 // Each flag by its name, as `flags` says: off, but for issue reports, unless a test says so.
 vi.mock('../FeatureFlagsContext', () => ({
@@ -89,6 +95,7 @@ const issuesItem = () => item('Issues')
 const badge = () => issuesItem().querySelector('[role="img"]')
 const trigger = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Open profile menu"]')!
 const dot = () => trigger().querySelector('span[aria-hidden="true"]')
+const panel = () => container.querySelector<HTMLElement>('[data-testid="issues-panel"]')
 
 describe('UserMenu, Issues', () => {
   it('offers one Issues item above signing out, and no Report issue of its own', async () => {
@@ -96,19 +103,47 @@ describe('UserMenu, Issues', () => {
     expect(items()).toEqual(['Profile', 'Providers', 'Issues', 'Sign out'])
   })
 
-  it('opens Issues carrying where its host says it is, for a report filed from there', async () => {
+  it('opens the Issues panel in place, about where its host says it is', async () => {
     const report = { workspace: { id: 'w1', owned: true, title: 'Plans' }, chatId: 7, gadgetId: 3 }
     await act(async () => { root!.render(<UserMenu report={report} />) })
+    expect(panel()).toBeNull()
+
     await act(async () => { issuesItem().click() })
 
-    expect(mocks.navigate.mock.calls).toEqual([[{ to: '/issues', state: { reportFrom: report } }]])
+    expect(JSON.parse(panel()!.textContent!)).toEqual(report)
+    expect(panel()!.dataset.opener).toBe('Open profile menu')
+    expect(mocks.navigate).not.toHaveBeenCalled()
   })
 
-  it('carries the home page, naming no workspace, when its host names none', async () => {
+  it('drops an open panel once issue reports are hidden, so that showing them again opens none', async () => {
+    await act(async () => { root!.render(<UserMenu />) })
+    await act(async () => { issuesItem().click() })
+    expect(panel()).not.toBeNull()
+
+    mocks.serverConfig = {}
+    await act(async () => { root!.render(<UserMenu />) })
+    mocks.serverConfig = { issueReports: true }
+    await act(async () => { root!.render(<UserMenu />) })
+
+    expect(panel()).toBeNull()
+  })
+
+  it('keeps where the menu was when the panel opened, whatever its host shows next', async () => {
+    const first = { workspace: { id: 'w1', owned: true, title: 'Plans' }, chatId: 7 }
+    await act(async () => { root!.render(<UserMenu report={first} />) })
+    await act(async () => { issuesItem().click() })
+
+    await act(async () => { root!.render(<UserMenu report={{ ...first, chatId: 8 }} />) })
+
+    expect(JSON.parse(panel()!.textContent!)).toEqual(first)
+  })
+
+  it('opens it about the home page, naming no workspace, when its host names none', async () => {
     await act(async () => { root!.render(<UserMenu />) })
     await act(async () => { issuesItem().click() })
 
-    expect(mocks.navigate.mock.calls).toEqual([[{ to: '/issues', state: { reportFrom: {} } }]])
+    expect(JSON.parse(panel()!.textContent!)).toEqual({})
+    expect(mocks.navigate).not.toHaveBeenCalled()
   })
 })
 
