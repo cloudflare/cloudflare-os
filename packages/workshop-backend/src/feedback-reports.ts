@@ -1,10 +1,12 @@
 import {
-  FEEDBACK_REPORT_ERROR_CODES, FEEDBACK_REPORT_IMAGE_TYPES, FEEDBACK_REPORT_PAGE_SIZE, FEEDBACK_REPORT_PRIORITIES,
-  FEEDBACK_REPORT_STATUSES, MAX_FEEDBACK_REPORTS_PER_DAY, MAX_FEEDBACK_REPORT_APP_VERSION_LENGTH,
-  MAX_FEEDBACK_REPORT_IMAGES, MAX_FEEDBACK_REPORT_IMAGE_BYTES, MAX_FEEDBACK_REPORT_IMAGE_BYTES_PER_USER,
-  MAX_FEEDBACK_REPORT_IMAGE_UPLOADS_PER_USER, MAX_FEEDBACK_REPORT_LINKS, MAX_FEEDBACK_REPORT_LINK_LENGTH,
-  MAX_FEEDBACK_REPORT_REPLIES_PER_DAY, MAX_FEEDBACK_REPORT_TEXT_LENGTH,
-  MAX_FEEDBACK_REPORT_THREAD_ENTRIES, createFeedbackReportError,
+  FEEDBACK_REPORT_ERROR_CODES, FEEDBACK_REPORT_IMAGE_TYPES, FEEDBACK_REPORT_PAGE_SIZE,
+  FEEDBACK_REPORT_PRIORITIES, FEEDBACK_REPORT_STATUSES, MAX_FEEDBACK_REPORTS_PER_DAY,
+  MAX_FEEDBACK_REPORT_APP_VERSION_LENGTH, MAX_FEEDBACK_REPORT_IMAGES,
+  MAX_FEEDBACK_REPORT_IMAGE_BYTES, MAX_FEEDBACK_REPORT_IMAGE_BYTES_PER_USER,
+  MAX_FEEDBACK_REPORT_IMAGE_UPLOADS_PER_USER, MAX_FEEDBACK_REPORT_LINKS,
+  MAX_FEEDBACK_REPORT_LINK_LENGTH, MAX_FEEDBACK_REPORT_REPLIES_PER_DAY,
+  MAX_FEEDBACK_REPORT_TEXT_LENGTH,
+  MAX_FEEDBACK_REPORT_THREAD_ENTRIES, createFeedbackReportError, feedbackReportStatusForReporter,
   type AdminAccessGrant, type AdminFeedbackReport, type AdminFeedbackReportPage,
   type AdminFeedbackReportQuery, type AdminVia, type AiChatAuthorInfo, type FeedbackReport,
   type FeedbackReportAuthor, type FeedbackReportContext, type FeedbackReportEntry, type FeedbackReportGrant,
@@ -56,7 +58,7 @@ const REPORT_SELECT = `SELECT r.seq, r.id, r.filed_at, r.reporter_id, r.reporter
 const THREAD_KINDS = {
   replies: "visibility = 'public' AND via IS NULL",
   adminPublic: "visibility = 'public' AND via IS NOT NULL AND text <> ''",
-  adminOnly: "visibility = 'admins'",
+  adminOnly: "visibility = 'admins' AND text <> ''",
 } as const;
 
 type ReportRow = {
@@ -199,9 +201,15 @@ function reportOf(row: ReportRow): FeedbackReport {
 }
 
 // A report as its reporter reads it: built from reportOf() and nothing of the admins' form, so
-// neither the links nor when its thread last grew (which an admins-only entry moves) is in it.
+// neither the links, the priority nor when its thread last grew (which an admins-only entry
+// moves) is in it.
+// Its status is the one a reporter reads (feedbackReportStatusForReporter()).
 function ownReportOf(row: ReportRow): OwnFeedbackReport {
-  return { ...reportOf(row), unseen: row.last_admin_public > row.seen };
+  let report = reportOf(row);
+  return {
+    ...report, status: feedbackReportStatusForReporter(report.status),
+    unseen: row.last_admin_public > row.seen,
+  };
 }
 
 function adminReportOf(row: ReportRow): AdminFeedbackReport {
@@ -215,7 +223,8 @@ function adminReportOf(row: ReportRow): AdminFeedbackReport {
 
 // An entry as `reader` reads it. The reporter reads an entry the admins wrote (its row has a
 // `via`) without its author's id: an admin's id is their account name. The rule is the row's
-// `via`, never a comparison of ids, so it holds for an admin who filed the report too.
+// `via`, never a comparison of ids, so it holds for an admin who filed the report too. The
+// reporter reads a status as the reporter reads it.
 function entryOf(row: EntryRow, reader: "reporter" | "admins"): FeedbackReportEntry {
   let author: FeedbackReportAuthor = reader === "reporter" && row.via !== null
       ? { name: row.author_name } : { id: row.author_id, name: row.author_name };
@@ -227,7 +236,10 @@ function entryOf(row: EntryRow, reader: "reporter" | "admins"): FeedbackReportEn
     text: row.text,
   };
   if (row.via !== null) entry.via = row.via as AdminVia;
-  if (row.status !== null) entry.status = row.status as FeedbackReportStatus;
+  if (row.status !== null) {
+    let status = row.status as FeedbackReportStatus;
+    entry.status = reader === "reporter" ? feedbackReportStatusForReporter(status) : status;
+  }
   return entry;
 }
 
@@ -846,18 +858,25 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
   }
 
   /**
-   * Sets a report's status, entered in its thread as a public line with no text that names
-   * `admin`. A status the report already has changes nothing. Never refused `threadFull`, so a
-   * full thread can still be closed, and it leaves the report as seen as it was. Throws
-   * (TypeError) for a status that is not one; refused `notFound`.
+   * Sets a report's status, entered in its thread as a line with no text that names `admin`:
+   * public, or for admins alone when the reporter reads the old status and the new one as the
+   * same. A status the report already has changes nothing. Never refused `threadFull`, so a full
+   * thread can still be closed, and it leaves the report as seen as it was. Throws (TypeError)
+   * for a status that is not one; refused `notFound`.
    */
   setStatus(admin: Pick<AiChatAuthorInfo, "id" | "name">, via: AdminVia, reportId: string,
       status: FeedbackReportStatus): void {
     let author = namedUser(admin);
     if (!FEEDBACK_REPORT_STATUSES.includes(status)) throw new TypeError("Invalid status.");
     let report = this.#reportSeq(reportId);
-    if (report.status !== status) this.#addEntry(report.seq, author, "public", via, "", status);
+    if (report.status === status) return;
+    // A move the reporter reads as no move is a line for the admins alone.
+    let reads = feedbackReportStatusForReporter;
+    let visibility: FeedbackReportEntry["visibility"] =
+        reads(report.status as FeedbackReportStatus) === reads(status) ? "admins" : "public";
+    this.#addEntry(report.seq, author, visibility, via, "", status);
   }
+
 
   /** Replaces a report's links with `links` as reportLinks() keeps them. Throws (TypeError) for
    * links that are not ones; refused `notFound`. */
