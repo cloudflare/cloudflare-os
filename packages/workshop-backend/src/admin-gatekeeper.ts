@@ -92,7 +92,7 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     await requireConnectionOn(this.env);
     let {userId, workspaceId} = this.ctx.props;
     return openAdminSession(queue.dup(), this.env, userId, workspaceId,
-        new AdminApiImpl(this.ctx, this.env, userId, "gatekeeper"));
+        new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId}));
   }
 
   /**

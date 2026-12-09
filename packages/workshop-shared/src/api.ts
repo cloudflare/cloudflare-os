@@ -2238,6 +2238,17 @@ export type AdminVia = "api" | "cli" | "gatekeeper";
  */
 export const UNRESOLVED_GATEKEEPER_TARGET = "(unresolved, through the admin connection)";
 
+/**
+ * The agent an admin write came from: one in the workspace that holds the admin connection it
+ * was made through (`via` "gatekeeper"). Such a call is queued there as an action and made only
+ * once a person approves it, so its `reason` is the agent's, as the approver read it on the
+ * action's card.
+ */
+export type AdminAgentOrigin = {
+  /** The workspace that holds the admin connection. */
+  workspaceId: string;
+};
+
 /** How many records one page of an admin listing (AdminApi.listUsers(), listWorkspaces(),
  * listAdminAudit()) holds when the caller gives no `limit`. */
 export const ADMIN_LIST_DEFAULT_LIMIT = 50;
@@ -2844,9 +2855,10 @@ export type AdminWriteArgs = {
  * One admin write to a workspace (AdminApi.writeWorkspace()), in the deployment-wide audit log.
  * The workspace appends it before it changes anything, so that a write whose record cannot be
  * written does not happen; its owner and title are the workspace's own then, kept as an
- * AdminAccessRecord keeps them, and `reason` is the one the admin gave for the write. The record
- * says the write was made, not what came of it: a write that then fails keeps its record, and
- * shows as its caller's error. It is the write's only record: the workspace keeps none, and its
+ * AdminAccessRecord keeps them, and `reason` is the one the admin gave for the write, or the agent
+ * gave for one made through the admin connection (see `agent`). The record says the write was
+ * made, not what came of it: a write that then fails keeps its record, and shows as its caller's
+ * error. It is the write's only record: the workspace keeps none, and its
  * members see only what the write did (a stopped turn, ended sessions), as a member's would look.
  */
 export type AdminWriteRecord = Pick<AdminAccessRecord,
@@ -2854,6 +2866,9 @@ export type AdminWriteRecord = Pick<AdminAccessRecord,
     "args" | "reason"> & {
   /** Distinguishes this from the other kinds of AdminAuditRecord. */
   kind: "write";
+  /** For a write made through the admin connection (`via` "gatekeeper"), the agent it came from,
+   * whose reason `reason` is. Absent otherwise. */
+  agent?: AdminAgentOrigin;
   /** The action. Named `method` as on the other records, so that AdminAuditQuery.method filters
    * every kind. */
   method: AdminWriteAction;
