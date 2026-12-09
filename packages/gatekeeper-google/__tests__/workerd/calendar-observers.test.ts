@@ -303,7 +303,7 @@ describe("Google Calendar subresources", () => {
         .toEqual([[BOUND_EVENTS], [BOUND_EVENTS, RETRO_EVENT]]);
     });
 
-  it("reports a listing showing no event as every reader sees it, unless an action is pending in it", async () => {
+  it("reports a listing showing no event as every reader sees it, drafts included", async () => {
     const calendar = calendarHarness();
     const at = (hour: number) => ({kind: "dateTime" as const, dateTime: new Date(Date.UTC(2026, 10, 4, hour))});
     using session = await calendar.session();
@@ -315,7 +315,26 @@ describe("Google Calendar subresources", () => {
 
     // A failed availability lookup reports nothing.
     expect((await calendar.observations()).map(observation => observation.subresources))
-      .toEqual([[BOUND_CALENDAR], [BOUND_EVENTS], []]);
+      .toEqual([[BOUND_EVENTS], [BOUND_EVENTS], []]);
+  });
+
+  it("reports the calendar for a listing a pending change moved an event out of, a draft taking its place", async () => {
+    const calendar = calendarHarness();
+    using session = await calendar.session();
+    await session.updateEvent("standup", {
+      start: {kind: "dateTime", dateTime: new Date("2026-11-04T09:00:00Z")},
+      end: {kind: "dateTime", dateTime: new Date("2026-11-04T09:15:00Z")},
+    });
+    await session.createEvent({
+      title: "Planning",
+      start: {kind: "dateTime", dateTime: new Date("2026-11-03T12:00:00Z")},
+      end: {kind: "dateTime", dateTime: new Date("2026-11-03T13:00:00Z")},
+    });
+
+    await session.listEvents({timeMin, timeMax});
+
+    expect((await calendar.observations()).map(observation => observation.subresources))
+      .toEqual([[BOUND_EVENTS, STANDUP_EVENT], [BOUND_CALENDAR]]);
   });
 
   it("reports the event a change is judged by, before any validation reveals it", async () => {

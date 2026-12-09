@@ -2313,8 +2313,11 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     validateCalendarTimeWindow(opts.timeMin, opts.timeMax, 366);
     let {events: listed, sharing} = await this.#api.listEvents(this.#calendarId, opts);
     let events = applyPendingCalendarActions(listed, this.#pendingActions.list(), opts);
-    // A pending action adds or changes an event, or moves one out of the window.
-    let changed = events.length !== listed.length || events.some(event => event.pending);
+    // A pending action changes an event Google returned, or moves one out of the window. A draft it
+    // adds shows only what its caller wrote, so changes nothing reported.
+    let listedIds = new Set(listed.map(({id}) => id));
+    let kept = events.filter(({id}) => listedIds.has(id));
+    let changed = kept.length !== listed.length || kept.some(event => event.pending);
 
     await this.#authorizeObservation({
       title: "List Google Calendar events",
