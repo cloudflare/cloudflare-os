@@ -234,15 +234,28 @@ describe("Google Calendar subresources", () => {
     await calendar.addObserver("late", "writer");
   });
 
-  it("reports the calendar its metadata came from, and each event whose details every reader sees", async () => {
+  it("reports the calendar its metadata came from as every reader sees it, and each shared event", async () => {
     const calendar = calendarHarness();
     using session = await calendar.session();
 
+    // Every events listing shows readers the calendar's name and time zone too.
     await session.getCalendar();
     await session.listEvents({timeMin, timeMax});
 
     expect((await calendar.observations()).map(observation => observation.subresources))
-      .toEqual([[BOUND_CALENDAR], [BOUND_EVENTS, STANDUP_EVENT, RETRO_EVENT]]);
+      .toEqual([[BOUND_EVENTS], [BOUND_EVENTS, STANDUP_EVENT, RETRO_EVENT]]);
+  });
+
+  it("refuses a listing whose events the Workshop couldn't take one by one, recording nothing", async () => {
+    const calendar = calendarHarness();
+    // Google allows event IDs up to 1,024 characters.
+    calendar.backend.events = Array.from({length: 500}, (_, index) => ({
+      ...calendar.backend.events[0], id: `${index}`.padStart(1024, "a"),
+    }));
+    using session = await calendar.session();
+
+    await expect(Promise.resolve(session.listEvents({timeMin, timeMax}))).rejects.toThrow(/Narrow timeMin/);
+    expect(await calendar.observations()).toEqual([]);
   });
 
   it("reports each shared event by itself, an untitled one too", async () => {

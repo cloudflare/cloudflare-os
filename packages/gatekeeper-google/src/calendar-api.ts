@@ -34,8 +34,8 @@ type CalendarRole = Pick<GoogleCalendarInfo, "accessRole">;
 /**
  * Whether the connected account can read the calendar's events. This is the bar for choosing a
  * calendar to connect, in the picker and when checking a suggested calendar, and for observing
- * what every reader sees: metadata read by a role without private access, events' times, and the
- * details of events Google shows every reader (see EventSharing).
+ * what every reader sees: the calendar's metadata, events' times, and the details of events
+ * Google shows every reader (see EventSharing).
  */
 export function hasCalendarReadRole(calendar: CalendarRole): boolean {
   return calendar.accessRole === "reader" || hasCalendarWriteRole(calendar);
@@ -48,7 +48,7 @@ export function hasCalendarWriteRole(calendar: CalendarRole): boolean {
 
 /**
  * Whether the account also sees private event details. A collaborator observing any other detail
- * a read showed, or metadata read by one of these roles, must hold one too.
+ * a read showed must hold one too.
  */
 export function hasCalendarPrivateAccessRole(calendar: CalendarRole): boolean {
   return calendar.accessRole === "owner" || calendar.accessRole === "writer";

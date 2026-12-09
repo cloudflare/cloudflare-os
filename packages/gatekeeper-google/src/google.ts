@@ -1911,9 +1911,9 @@ function summarizePeople(people: string[]): string {
 // What Calendar reports as subresources, each something a read returned from Google: a calendar's
 // metadata and events, and a calendar's free/busy information (`calendar/freeBusy/<calendarId>`),
 // which Google shares separately from, and more widely than, its events ("See only free/busy").
-// Metadata reports `calendar/events/<calendarId>` when read by a role that hides private details,
-// and `calendar/calendar/<calendarId>` otherwise. Events report what every reader is sure to see
-// of them (see eventsReadSubresources).
+// Metadata, which every reader is shown in each events listing too, reports
+// `calendar/events/<calendarId>`. Events report what every reader is sure to see of them (see
+// eventsReadSubresources).
 const CALENDAR_SUBRESOURCE_NAMESPACE = "calendar";
 const CALENDAR_FRAGMENT = "calendar";
 const EVENTS_FRAGMENT = "events";
@@ -1930,6 +1930,9 @@ function calendarSubresourceId(calendarId: string, detail: CalendarDetail): stri
     fragments: [{name: detail === "private" ? CALENDAR_FRAGMENT : EVENTS_FRAGMENT, id: calendarId}],
   });
 }
+
+// The most code units of subresource IDs the Workshop takes of one observation.
+const MAX_SUBRESOURCES_LENGTH = 500_000;
 
 /**
  * What a read showing events reports, each with what every reader is sure to see of it as it was
@@ -1950,7 +1953,13 @@ function eventsReadSubresources(calendarId: string, shown: Iterable<[string, Eve
       }));
     }
   }
-  return [calendarSubresourceId(calendarId, "events"), ...shared];
+  let reported = [calendarSubresourceId(calendarId, "events"), ...shared];
+  // More than the Workshop takes of one read (see ObservationDescription.subresources). Refused
+  // rather than reported as the calendar, which would keep readers out for good.
+  if (reported.reduce((length, id) => length + id.length, 0) > MAX_SUBRESOURCES_LENGTH) {
+    throw new Error("Too many events in the requested window. Narrow timeMin/timeMax and try again.");
+  }
+  return reported;
 }
 
 /** The subresource ID of a calendar's free/busy information. */
@@ -2156,11 +2165,11 @@ export class GoogleCalendarGatekeeperImpl
 
   // Observers: every read reports what it returned from Google as subresources, which the
   // Workshop checks through verifyObserverAccess(): the bound calendar for its metadata and events,
-  // and the free/busy of each calendar an availability check read. Metadata reports what the
-  // connected account's role showed: the `calendar` with private details, needing a writer or
-  // owner role, or `events` without them, needing a reader's or better. Events report what every
-  // reader is sure to see of them (see eventsReadSubresources), and a listing a pending action
-  // changes the `calendar`, since what the action holds may have come from private details.
+  // and the free/busy of each calendar an availability check read. Metadata reports `events`,
+  // needing a reader's role or better, since every events listing shows it to readers too.
+  // Events report what every reader is sure to see of them (see eventsReadSubresources), and a
+  // listing a pending action changes the `calendar`, needing a writer or owner role, since what
+  // the action holds may have come from private details.
   // Free/busy needs only Google answering for the calendar.
   //
   // addObserver() covers what no read reports: describe() put the calendar's name and ID in the
@@ -2278,14 +2287,10 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
 
   async getCalendar(): Promise<GoogleCalendarInfo> {
     let calendar = await this.#api.getCalendar(this.#calendarId);
-    // Only the roles known to hide private details show less, so an unknown role is reported as
-    // strictly as can be.
-    let shown: CalendarDetail =
-      hasCalendarReadRole(calendar) && !hasCalendarPrivateAccessRole(calendar) ? "events" : "private";
     await this.#authorizeObservation({
       title: "Read Google Calendar metadata",
       description: `Read metadata for Google Calendar ${calendar.summary} (${calendar.id}).`,
-      subresources: [calendarSubresourceId(this.#calendarId, shown)],
+      subresources: [calendarSubresourceId(this.#calendarId, "events")],
     });
     return calendar;
   }
