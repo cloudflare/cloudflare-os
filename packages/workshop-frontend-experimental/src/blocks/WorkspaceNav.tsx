@@ -9,6 +9,7 @@ import { SidebarChatItem, type SidebarChat } from './SidebarChatItem'
 import { AppMenuItems, ChatMenuItems, WorkspaceMenuItems, type MenuApp, type MenuWorkspace, type SidebarActions } from './SidebarMenus'
 import { WorkspaceListItem, type WorkspaceListItemProps } from './WorkspaceListItem'
 import { WorkspaceRailItem } from './WorkspaceRailItem'
+import { AppRailItem } from './AppRailItem'
 import { useScrollFadeFallback } from '@gadgets/ui'
 import { heldOrder, sameOrder } from './heldOrder'
 import { useRowSlide } from './useRowSlide'
@@ -90,9 +91,10 @@ const RowGroup = ({ rows, rail, children }: { rows: string; rail: boolean; child
  * (`PinDragProvider`, which it makes where there is none around it). The chats keep their order while the list is pointed at, focused or
  * has a menu open, so that nothing moves from under the pointer; what changed meanwhile takes its
  * place once it is left. A row's menu is opened by right-clicking it, or pressing and holding it on
- * a touch screen. On the rail, each workspace is its icon, the pinned ones first and then those the
- * chats are in, a card of its chats beside it while it is pointed at. Give it a `key` that changes
- * with `rail`: the highlights measure the rows they started with.
+ * a touch screen. On the rail, each workspace and app is its icon, the pinned ones first, in the
+ * tiles' order, and then the workspaces the chats are in, a workspace with a card of its chats
+ * beside it while it is pointed at. Give it a `key` that changes with `rail`: the highlights
+ * measure the rows they started with.
  */
 export const WorkspaceNav = (props: WorkspaceNavProps) => (
   <PinDragScope>
@@ -240,7 +242,8 @@ const WorkspaceNavList = ({
       key={id}
       id={id}
       {...workspace}
-      selected={id === selectedWorkspaceId}
+      // On an app's page, the app is what is open, as the tiles have it.
+      selected={id === selectedWorkspaceId && selectedAppId === undefined}
       menuOpen={id === menuOn}
       onSelect={() => onSelectWorkspace(id)}
       chats={its}
@@ -248,15 +251,19 @@ const WorkspaceNavList = ({
       onSelectChat={onSelectChat}
     />
   )
-  // The pinned first, apart from the rest, as the expanded sidebar has them over its list.
+  // The pinned first, workspaces and apps in the tiles' order, apart from the rest, as the expanded
+  // sidebar has them over its list.
   const onRail = railWorkspacesOf([...pinnedWorkspaces, ...workspaces], ordered)
-  const pinnedOnRail = onRail.slice(0, pinnedWorkspaces.length)
+  const railById = new Map(onRail.map((workspace) => [workspace.id, workspace]))
+  const pinnedOnRail = pinned.map((pin) => (pin.kind === 'workspace'
+    ? railItem(railById.get(pin.workspace.id)!)
+    : <AppRailItem key={pin.app.id} {...pin.app} selected={pin.app.id === selectedAppId} menuOpen={pin.app.id === menuOn} onSelect={() => onSelectApp?.(pin.app.id)} />))
   const restOnRail = onRail.slice(pinnedWorkspaces.length)
   const nothing = empty && pinned.length === 0 && workspaces.length === 0 && chats.length === 0
   const list = rail
     ? (
         <>
-          {pinnedOnRail.length > 0 && <RowGroup rows="[data-workspace-id]" rail>{pinnedOnRail.map(railItem)}</RowGroup>}
+          {pinnedOnRail.length > 0 && <RowGroup rows=":is([data-workspace-id], [data-app-id])" rail>{pinnedOnRail}</RowGroup>}
           {pinnedOnRail.length > 0 && restOnRail.length > 0 && <div aria-hidden="true" className="mx-auto my-2 h-px w-4 shrink-0 bg-kumo-line" />}
           {(restOnRail.length > 0 || nothing) && (
             <RowGroup rows="[data-workspace-id]" rail>

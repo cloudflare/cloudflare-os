@@ -1300,7 +1300,7 @@ are one order, by their keys (`prefs/pinKeys.ts`), the preferences' `pinOrder`
 menu does. Whether a workspace is pinned is the account's; an app is pinned in the preferences (`pinnedApps`, `library/pinnedApps.ts`), with its
 title and icon to draw its tile by until the library has it, and one the library no longer has is
 not shown. An app's tile opens its own page, and its menu has Open in new tab and Unpin from
-sidebar. The rail has the pinned workspaces only.
+sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
 
 Which chats are recent is `workspaces/recentChats.ts` (plain and tested): what waits on
 the viewer and the chats people had that they take part in, all by when they were last active, the
@@ -1331,7 +1331,7 @@ muting the chat or the workspace (until unmuted), and Hide from sidebar; a pinne
 tab, New chat here, Mark all as read, Unpin and Mute. A hidden chat is kept out on this device
 (`prefs/sidebarHidden.ts`) until it waits on the viewer again after more happened in it, or something is said in it while it is open (`useGhostChats`), and goes at once, with nothing left
 in its place. A row keeps its hover while its menu is open (`data-menu-open`). On the rail each workspace is its icon, the pinned first and
-apart, then those the chats are in (`railWorkspacesOf`). Clicking one goes to it; pointing at one with
+apart, among the pinned apps in the tiles' order, then those the chats are in (`railWorkspacesOf`). Clicking one goes to it; pointing at one with
 chats opens a small card of them beside it (`HoverCard`), each going to its chat, and one with none
 has a tooltip at once. A card opens as soon as its icon is pointed at, only one at a time,
 and with one open, the next takes its place with no animation. While one is open the dividers' pills (`ResizeHandle`) do not come out, as the card is over the gap.
