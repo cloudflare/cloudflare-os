@@ -250,7 +250,8 @@ export type SharingCause = (typeof SHARING_CAUSES)[number];
 
 /**
  * Whether a connection still failed verification when its open was refused, or passed a later
- * pass of its open (or left its scope).
+ * pass of its open (or left its scope). One still failing when its open ended in `error` is
+ * stale, and is not written.
  */
 export const SHARING_DISPOSITIONS = ["refused", "repaired"] as const;
 

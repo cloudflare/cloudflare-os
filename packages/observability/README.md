@@ -174,7 +174,7 @@ within Analytics Engine's 250 points per invocation.
 
 | Event type | One point for |
 |---|---|
-| `open` | each attempt by someone other than its owner to open a workspace, and each "use" collaborator's attempt to open one of its gadgets, live or as a snapshot, admitted or refused |
+| `open` | each attempt by someone other than its owner to open a workspace, and each "use" collaborator's attempt to open one of its gadgets, live or as a snapshot, admitted or refused, or check refused by `isViewOnly()` |
 | `connection.failed` | each connection that failed a verification pass of an open, once, with the cause of its latest failure |
 
 | Column | Slot | Holds |
@@ -193,14 +193,15 @@ within Analytics Engine's 250 points per invocation.
 | `vendorId` | `blob13` | the connection's vendor |
 | `resourceType` | `blob14` | the connection's resource type id (`drive`, `drive-folder`, `drive-file`, …), `ambient` for an auto-provided singleton, or `legacy` for a record naming none |
 | `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike), `requirements_denied` or `requirements_check_failed` |
-| `disposition` | `blob16` | what became of a `connection.failed`: `refused` if it still failed when the open was refused, `repaired` if it passed a later pass (or left the open's scope) |
+| `disposition` | `blob16` | what became of a `connection.failed`: `refused` if it still failed when the open was refused, `repaired` if it passed a later pass (or left the open's scope). One still failing when an open ended in `error` is stale and not written |
 | `durationMs` | `double1` | an open's milliseconds, including the time its collaborator spent choosing accounts |
 | `present` | `double2` | 0 |
 | `connectionsInScope` | `double3` | the connections the open verified the collaborator against, not ambient ones |
 
 An open stopped before `scope` has 0 in `connectionsInScope`, so read it from points whose
-`stage` is `verify`, where a 0 means there was nothing to verify. The reasons, by the stage they
-stop an open at:
+`stage` is `verify`. There, 0 means no connections other than ambient ones, not nothing to
+verify: an open whose only connections are ambient still verifies them, and can be refused over
+them. The reasons, by the stage they stop an open at:
 
 | Stage | Reason | Why |
 |---|---|---|
@@ -208,7 +209,7 @@ stop an open at:
 | `redeem` | `share_links_disabled` | the workspace takes only collaborators its owner adds |
 | `access` | `key_unknown`, `link_revoked`, `grant_gone` | the share key opened with matches no link, its link is revoked, or none of the gadgets its link grants can still be shared; and the opener has no other access |
 | `access` | `access_denied` | the opener has no access, and no share key explains why |
-| `access` | `no_gadget_access`, `view_only` | a gadget's open that the opener's access does not include, or includes only as a snapshot |
+| `access` | `no_gadget_access`, `view_only` | a gadget's open, or a "use" collaborator's check of whether they may only view it (`isViewOnly()`, which clients ask before opening), that the opener's access does not include; or a live open of a gadget it includes only as a snapshot |
 | `access` | `snapshots_disabled` | a snapshot's open while the deployment forbids snapshots |
 | `scope` | `legacy_connection` | a connection in scope predates collaborator verification |
 | `verify` | `not_asked`, `cancelled`, `disconnected` | the open could not ask the collaborator to choose accounts or the client chose not to (including the user leaving), the user declined, or the connection was lost while asking |
@@ -226,17 +227,18 @@ WHERE blob1 = 'sharing/v1' AND blob2 = 'open' AND timestamp > NOW() - INTERVAL '
 GROUP BY grant, stage, outcome, reason
 ```
 
-The share of verified opens admitted, by how many connections they had to verify:
+The share of verified opens admitted, by how many connections other than ambient ones they had to
+verify:
 
 ```sql
 SELECT
-  blob8 AS grant, double3 AS connections,
+  blob8 AS grant, double3 AS non_ambient_connections,
   SUM(IF(blob7 = 'admitted', _sample_interval, 0)) / SUM(_sample_interval) AS admitted_rate
 FROM gadgets_metrics_v1
 WHERE blob1 = 'sharing/v1' AND blob2 = 'open' AND blob10 = 'verify'
   AND timestamp > NOW() - INTERVAL '7' DAY
-GROUP BY grant, connections
-ORDER BY grant, connections
+GROUP BY grant, non_ambient_connections
+ORDER BY grant, non_ambient_connections
 ```
 
 The connections that refused opens, by vendor and resource type:
