@@ -688,7 +688,8 @@ no button of their own: a template is used from its page. Each ends in who it is
 picture, or the organization's mark) and the services it needs connected as a stack of their
 logos (`TemplateByline`, `ServiceStack`).
 
-A template's own page (`/library/templates/<id>`, `TemplatePageView`) is laid out as a store's
+A template's own page (`/library/templates/<id>`, `TemplatePageView`), its header a back arrow to the
+templates (the one the templates' page has back to the Library, staying put) and its title, is laid out as a store's
 page for an app: what it makes on a tile beside its title, Use template and its star, what there
 is to know at a glance (`FactStrip`), a picture of what it makes (`TemplatePreview`, sketched by
 kind from Kumo's tokens until its creator gives a screenshot), what it is for, the services it
