@@ -8,7 +8,7 @@ import {
   X,
 } from '@phosphor-icons/react'
 import { RpcStub } from 'capnweb'
-import { Overseer, GadgetClient, GadgetBindingInfo, BoundHookInfo, AuthenticatedApi, WorkpieceId, GATEKEEPER_ERROR_CODES, getGatekeeperErrorCode, modelKind } from '@gadgets/workshop-shared/api'
+import { Overseer, GadgetClient, GadgetBindingInfo, BoundHookInfo, AuthenticatedApi, WorkpieceId, modelKind } from '@gadgets/workshop-shared/api'
 import GatekeeperModal, { type GatekeeperModalEditMode } from './GatekeeperModal'
 import { spawnerEnvFromRows, type SpawnerEnvRow } from './gatekeeper-modal/AgentSpawnerConfigForm'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
@@ -23,7 +23,7 @@ import {
   loadBindingCardData,
 } from './components/BlueprintBindingCard'
 import { reportIssue } from './errorReporting'
-import { classifyRpcError, rpcFailureDescription } from './rpcErrors'
+import { isCuredByReplacementSession, rpcFailureDescription } from './rpcErrors'
 import { useActions } from './useActions'
 import { useResolveAction } from './useResolveAction'
 import { unsavedConnections } from './features/approvals/pendingChangeGroups'
@@ -697,11 +697,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           try {
             await bindConnection(gatekeeperId, chatId)
           } catch (err) {
-            // Only the refusal and the browser losing its session are cured by the replacement
-            // session. A flagged reset can come from downstream (the vendor's describe()) over a
-            // healthy session that nothing replaces, so it stays with the modal like any other.
-            const pendingRestart = getGatekeeperErrorCode(err) === GATEKEEPER_ERROR_CODES.pendingRestart
-            if (!pendingRestart && classifyRpcError(err) !== 'connection') throw err
+            // Any other failure stays with the modal, which shows it.
+            if (!isCuredByReplacementSession(err)) throw err
             console.debug('Binding the new connection once the session is replaced:', err)
             pendingBind.current = { gatekeeperId, chatId }
           }

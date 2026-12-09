@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Badge } from '@cloudflare/kumo'
-import { ConnectIcon, RoboticIcon } from '@/components/icons'
+import { AiMagicIcon, ConnectIcon, RoboticIcon } from '@/components/icons'
 import { Button } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { usePending, type ActionResult } from './usePending'
@@ -8,10 +8,11 @@ import { usePending, type ActionResult } from './usePending'
 export type ConnectionRequestCardProps = {
   vendorName: string
   /**
-   * It asks for an agent of a gadget's own, which is set up rather than connected: it says so,
-   * with a robot, whatever the service it is asked through is called.
+   * It asks for what the Workshop has of its own rather than a service's: an agent of a gadget's
+   * own, which is set up, or one of the user's models, which is added. It says so, with a robot or
+   * the models' sparkle, whatever the service it is asked through is called.
    */
-  agent?: boolean
+  own?: 'agent' | 'model'
   logoUrl?: string
   /** What is being asked for: the kind of resource, or its address. */
   scope?: string
@@ -22,11 +23,15 @@ export type ConnectionRequestCardProps = {
   | { state: 'connected' | 'denied' }
 )
 
+// What the card asks for, and says once it is done, where it is the Workshop's own.
+const ASKS = { agent: 'Set up an agent', model: 'Add an AI model' }
+const DONE = { agent: 'Set up', model: 'Added' }
+
 /**
  * The agent asking for access to something the user has not connected. It stays a card once
  * answered, saying how, so the answer stands out in the conversation.
  */
-export const ConnectionRequestCard = ({ vendorName, agent = false, logoUrl, scope, reason, ...props }: ConnectionRequestCardProps) => {
+export const ConnectionRequestCard = ({ vendorName, own, logoUrl, scope, reason, ...props }: ConnectionRequestCardProps) => {
   const [pending, run] = usePending()
   const [logoFailed, setLogoFailed] = useState(false)
 
@@ -34,17 +39,16 @@ export const ConnectionRequestCard = ({ vendorName, agent = false, logoUrl, scop
     <Card>
       <div className="flex items-start gap-3">
         <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-kumo-fill text-kumo-default">
-          {agent
-            ? <RoboticIcon aria-hidden="true" className="size-5" />
-            : logoUrl && !logoFailed
-              ? <img src={logoUrl} alt="" className="size-6 object-contain" onError={() => setLogoFailed(true)} />
-              : <ConnectIcon aria-hidden="true" className="size-5" />}
+          {own === 'agent' ? <RoboticIcon aria-hidden="true" className="size-5" />
+            : own === 'model' ? <AiMagicIcon aria-hidden="true" className="size-5" />
+            : logoUrl && !logoFailed ? <img src={logoUrl} alt="" className="size-6 object-contain" onError={() => setLogoFailed(true)} />
+            : <ConnectIcon aria-hidden="true" className="size-5" />}
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-kumo-default">{agent ? 'Set up an agent' : `Connect ${vendorName}`}</span>
+            <span className="font-medium text-kumo-default">{own ? ASKS[own] : `Connect ${vendorName}`}</span>
             {scope && <Badge variant="outline">{scope}</Badge>}
-            {props.state === 'connected' && <Badge variant="success">{agent ? 'Set up' : 'Connected'}</Badge>}
+            {props.state === 'connected' && <Badge variant="success">{own ? DONE[own] : 'Connected'}</Badge>}
             {props.state === 'denied' && <Badge variant="error">Denied</Badge>}
           </div>
           {reason && <p className="text-sm text-kumo-subtle">{reason}</p>}

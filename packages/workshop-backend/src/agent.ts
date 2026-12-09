@@ -1,4 +1,4 @@
-import { AGENT_SPAWNER_CONNECTION_ID, AiChatMessage, AiChatAuthorInfo, AiToolCall, AiChatMessageBody, AiChatStreamEvent, AlwaysAvailableResource, BlueprintBinding, BlueprintMerge, BlueprintOutput, ChatGadgetPinRecord, MainlineMergeGadget, WorkpieceId, type AiModelConfig, isTextLikeAttachmentMimeType, validateBindingName } from '@gadgets/workshop-shared/api';
+import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, AiChatMessage, AiChatAuthorInfo, AiToolCall, AiChatMessageBody, AiChatStreamEvent, AlwaysAvailableResource, BlueprintBinding, BlueprintMerge, BlueprintOutput, ChatGadgetPinRecord, MainlineMergeGadget, WorkpieceId, type AiModelConfig, isTextLikeAttachmentMimeType, validateBindingName } from '@gadgets/workshop-shared/api';
 import { applyCodeChange, codeChangeSerializedSize, MAX_CODE_CHANGE_SIZE, replaceSpanChange, validateCodeChangeSchema,
   validateCodeChangeContent, type FileContent, type CodeContent, type CodeChange,
   type FileChange } from '@gadgets/workshop-shared/code-change';
@@ -1209,8 +1209,10 @@ export function formatMissingBlueprintBindings(
       `"${AGENT_SPAWNER_CONNECTION_ID}", give it each binding its agents get with ` +
       `setGadgetBinding on the spawner, under the name left of the \`=\`, then bind the spawner ` +
       `into ${gadget}; a binding marked "for agent spawners only" goes only into a spawner. ` +
-      `AI-model bindings cannot be created from chat; ask the user to add those from the ` +
-      `gadget's Connections panel.`];
+      `For an AI-model binding, use a model of the kind given from your env, or else request ` +
+      `one via requestConnection with vendorId "${AI_MODEL_CONNECTION_ID}" and the ` +
+      `resourceTypeId given; bind it into ${gadget}, or only into the spawner where it is for ` +
+      `agent spawners only.`];
   for (let [name, binding] of Object.entries(bindings)) {
     let details: string;
     switch (binding.type) {
@@ -1223,8 +1225,8 @@ export function formatMissingBlueprintBindings(
                 : ``);
         break;
       case "aiModel":
-        details = binding.modelKind === "decision"
-            ? `an AI decision model binding` : `an AI model binding`;
+        details = `${binding.modelKind === "decision" ? `an AI decision model binding`
+            : `an AI model binding`}; resourceTypeId "${binding.modelKind ?? "language"}"`;
         break;
       case "agentSpawner": {
         let env = Object.entries(binding.env).map(([envName, target]) =>
@@ -1568,6 +1570,8 @@ let REQUEST_CONNECTION_TOOL_DESCRIPTION = `
 Ask the user to connect a gatekeeper resource (e.g. a ClickHouse cluster, a GitHub repo). Pre-configure as much as you can: pass vendorId and the resourceTypeId from listConnectableResources, plus resourceUrl when you can infer it to prefill the picker. The stable ID selects the type even if its URL pattern changes. When resourceTypeId is omitted, selection falls back to the supplied URL, a whole-instance option, or a sole type; an ambiguous request is rejected with guidance and no card is shown. Fix the request and try again. You also choose \`bindingName\`: the name the resource will have in your env once connected (you know why you want the resource, so pick a name that reflects its role). On success this shows the user an accept/deny card in the chat. It does NOT block: your turn ends after a successful call, and you will be resumed once the user accepts (the resource becomes available as \`env.<bindingName>\`, which you can describeBinding and use from executeCode; wire it into a Gadget with setGadgetBinding only if the Gadget's code needs it) or denies (your turn simply ends; wait for the user's next message).
 
 For a Gadget that needs AI agents of its own, rather than calling back into this chat through \`self\`, request an agent spawner: pass vendorId "${AGENT_SPAWNER_CONNECTION_ID}" and no resourceUrl. Once it is accepted, give the spawner's agents the bindings they need with setGadgetBinding on the spawner.
+
+For a Gadget whose code calls an AI model itself, to write text from a prompt or to answer typed questions, request one of the user's models: pass vendorId "${AI_MODEL_CONNECTION_ID}", resourceTypeId "language" (the default) or "decision" for the kind its code calls, and no resourceUrl. The user picks the model when they accept. Then wire it into the Gadget with setGadgetBinding; describeBinding shows its API. If your env already holds a model of that kind, use it instead. An agent spawner's agents think with the model chosen when it is set up: do not request one for them.
 `.trim();
 
 let CREATE_EXTERNAL_RESOURCE_TOOL_DESCRIPTION = `
@@ -4389,8 +4393,9 @@ async function runAgentPass(
       description: REQUEST_CONNECTION_TOOL_DESCRIPTION,
       parameters: Type.Object({
         vendorId: Type.String({
-          description: "Vendor id, as listed in the system prompt (e.g. 'github'), or " +
-              `'${AGENT_SPAWNER_CONNECTION_ID}' for an agent spawner.`,
+          description: "Vendor id, as listed in the system prompt (e.g. 'github'), " +
+              `'${AGENT_SPAWNER_CONNECTION_ID}' for an agent spawner, or ` +
+              `'${AI_MODEL_CONNECTION_ID}' for an AI model.`,
         }),
         resourceTypeId: Type.Optional(Type.String({
           description: "Stable type ID from listConnectableResources; selects the type independently of its URL pattern.",

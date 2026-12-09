@@ -20,6 +20,10 @@ const testState = vi.hoisted(() => ({
   isAdmin: false,
   /** The chat models offered, in place of the one the tests otherwise share. */
   chatModels: null as AiChatAuthorInfo[] | null,
+  /** The decision models offered, likewise. */
+  decisionModels: null as AiChatAuthorInfo[] | null,
+  /** Holds every read of the models until it settles, where set. */
+  modelsRead: null as Promise<void> | null,
   authenticatedApi: null as RpcStub<AuthenticatedApi> | null,
   readinessEvents: [] as (boolean | null)[],
   ready: null as boolean | null,
@@ -156,7 +160,10 @@ function authenticatedApi({ resource = RESOURCE, otherResources = [], accountIds
     ui: { [Symbol.dispose]() {} },
   }))
   return {
-    listModels: async (kind?: ModelKind) => kind === 'decision' ? [DECISION_MODEL] : testState.chatModels ?? [CHAT_MODEL],
+    listModels: async (kind?: ModelKind) => {
+      await testState.modelsRead
+      return kind === 'decision' ? testState.decisionModels ?? [DECISION_MODEL] : testState.chatModels ?? [CHAT_MODEL]
+    },
     listGatekeeperVendors: async () => [{
       id: 'catalog',
       description: VENDOR,
@@ -186,6 +193,8 @@ afterEach(() => {
   testState.userId = undefined
   testState.isAdmin = false
   testState.chatModels = null
+  testState.decisionModels = null
+  testState.modelsRead = null
   localStorage.clear()
   testState.readinessEvents = []
   testState.ready = null
@@ -633,6 +642,63 @@ describe('GatekeeperModal agent spawner request', () => {
     await render()
 
     expect(picker()?.textContent).toContain('Other model')
+  })
+})
+
+describe('GatekeeperModal AI model request', () => {
+  // The two kinds' bindings have different APIs: the gadget's code calls only the kind asked for.
+  // A request naming no kind asks for a language model, as the kernel reads it.
+  it.each([
+    { kind: 'language', offered: ['Chat model'], starts: 'Chat model' },
+    { kind: 'decision', offered: ['Decision model'], starts: 'Decision model' },
+    { kind: undefined, offered: ['Chat model'], starts: 'Chat model' },
+  ])('offers $offered for a request of kind $kind, starting on the first', async ({ kind, offered, starts }) => {
+    await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: kind })
+    const picker = () => document.body.querySelector<HTMLButtonElement>('[aria-label="Select an AI model"]')
+
+    await vi.waitFor(() => expect(picker()?.textContent).toContain(starts))
+    await act(async () => picker()!.click())
+
+    expect(Array.from(document.body.querySelectorAll('[role="option"]'), option => option.textContent))
+      .toEqual(offered)
+  })
+  // The chat's accept flow keeps the modal mounted, holding the last open's models meanwhile.
+  it('offers no model on reopening until it has read the models again', async () => {
+    testState.authenticatedApi = authenticatedApi()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    const render = (open: boolean) => act(async () => root!.render(<GatekeeperModal
+      open={open}
+      onClose={() => {}}
+      getOverseer={() => { throw new Error('not called') }}
+      onCreated={() => Promise.resolve()}
+      initialVendorId={open ? 'ai-model' : undefined}
+      initialResourceTypeId={open ? 'language' : undefined}
+    />))
+    const picker = () => document.body.querySelector('[aria-label="Select an AI model"]')
+
+    await render(true)
+    await vi.waitFor(() => expect(picker()?.textContent).toContain('Chat model'))
+    await render(false)
+    let read!: () => void
+    testState.modelsRead = new Promise(resolve => { read = resolve })
+    await render(true)
+
+    await vi.waitFor(() => expect(picker()).not.toBeNull())
+    expect(picker()?.textContent).toBe('Select an AI model')
+    await act(async () => read())
+    await vi.waitFor(() => expect(picker()?.textContent).toContain('Chat model'))
+  })
+
+  // As in a shared workspace, where whoever accepts may have only the other kind.
+  it.each(['language', 'decision'] as const)('says so where the user has no %s models', async kind => {
+    if (kind === 'decision') testState.decisionModels = []
+    else testState.chatModels = []
+    await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: kind })
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain(`You have no ${kind} models.`))
+    expect(document.body.querySelector('[aria-label="Select an AI model"]')).toBeNull()
   })
 })
 

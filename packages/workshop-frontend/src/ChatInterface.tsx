@@ -1,4 +1,6 @@
-import { logRpcFailure, rpcFailureDescription } from "./rpcErrors";
+import { isCuredByReplacementSession, logRpcFailure, rpcFailureDescription } from "./rpcErrors";
+import { useDeferredConnectionAccept } from "./features/chat/useDeferredConnectionAccept";
+import { newCapsuleGatekeeper } from "./features/chat/composer/useComposerResources";
 import { ChatNotificationsMenu } from "./features/notifications/ChatNotificationsMenu";
 import { unreadCountOf, useUnreadState } from "./features/notifications/UnreadStateBridge";
 import { UnreadBadge } from "./features/notifications/UnreadBadge";
@@ -118,6 +120,7 @@ import { AlwaysApproveButton, ResolveButton } from "./components/ResolveButton";
 import { RestrictedApprovalNotice } from "./components/RestrictedApprovalNotice";
 import { PENDING_CHECKING_COPY, PENDING_ERROR_COPY, type ActivityView } from "./Activity";
 import { WorkshopButton, WorkshopIconButton, WorkshopInput } from "./components/WorkshopControls";
+import { ConnectionRequestCard } from "./features/chat/ConnectionRequestCard";
 import { WebFetchRequestCard } from "./features/web-fetch/WebFetchRequestCard";
 import { PendingChangesTray } from "./features/approvals/PendingChangesTray";
 import { CreatedResourceCard, type CreatedResourceKind } from "./features/approvals/CreatedResourceCard";
@@ -2845,19 +2848,36 @@ function ChatInterface({
   // pre-seeded with the agent's vendor/resource; on creation we finalize acceptConnectionRequest.
   const [connectionAccept, setConnectionAccept] = useState<{
     requestId: string;
+    /** Where the request's card is: the modal outlives a switch to another chat. */
+    card: { chatId: number; sequence: number };
     vendorId: string;
     resourceUrl?: string;
     resourceUrlPattern?: string;
     resourceTypeId?: string;
   } | null>(null);
-  // Read via this ref inside handleConnectionCreated to avoid a stale closure: that callback is
-  // passed as the `onCreated` prop to GatekeeperModal, so it would otherwise capture an outdated
-  // `connectionAccept`.
+  // The request being set up as it is now, for a denial to close its modal. Creation instead takes
+  // the request it was clicked for, which the modal may have moved on from by the time it lands.
   const connectionAcceptRef = useRef<typeof connectionAccept>(null);
   connectionAcceptRef.current = connectionAccept;
   const [processingConnections, setProcessingConnections] = useState<Set<string>>(
     new Set(),
   );
+  const deferConnectionAccept = useDeferredConnectionAccept(overseer, {
+    onStart: (requestId) => setProcessingConnections((prev) => new Set(prev).add(requestId)),
+    onSettled: (requestId) => setProcessingConnections((prev) => {
+      const next = new Set(prev);
+      next.delete(requestId);
+      return next;
+    }),
+    onError: (err) => {
+      console.error("Failed to finalize connection after the workspace reconnected:", err);
+      toasts.add({
+        title: "Failed to add connection",
+        description: rpcFailureDescription(err),
+        variant: "error",
+      });
+    },
+  });
   // Starts on what this browser last saw, so a new chat's selector doesn't wait on the server.
   const [availableModels, setAvailableModels] = useState<AiChatAuthorInfo[]>(() => getCachedModels(userId));
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
@@ -4984,6 +5004,7 @@ function ChatInterface({
   const handleAcceptConnection = (msg: AiChatMessage & { type: "connectionRequest" }) => {
     setConnectionAccept({
       requestId: msg.requestId,
+      card: { chatId: msg.chatId, sequence: msg.sequence },
       vendorId: msg.vendorId,
       resourceUrl: msg.resourceUrl,
       resourceUrlPattern: msg.resourceUrlPattern,
@@ -4991,26 +5012,39 @@ function ChatInterface({
     });
   };
 
-  // Invoked by the accept-flow GatekeeperModal once the user has connected + configured a resource.
-  // The gatekeeper is bound into no gadget; finalizing the request surfaces it to the agent as a
-  // binding in the chat's env, under the name the agent chose when it made the request (the agent
-  // wires it into a gadget itself if that gadget's code needs it).
-  const handleConnectionCreated = async (gk: RpcStub<GatekeeperClient<any>>) => {
-    const accept = connectionAcceptRef.current;
+  // Closes the accept-flow modal if it is still on this request, and not on one opened since.
+  const closeConnectionAccept = (requestId: string | undefined) =>
+    setConnectionAccept((current) => (current?.requestId === requestId ? null : current));
+
+  // Invoked by the accept-flow GatekeeperModal once the user has connected + configured a resource,
+  // with the request the modal showed when they did. The gatekeeper is bound into no gadget;
+  // finalizing the request surfaces it to the agent as a binding in the chat's env, under the name
+  // the agent chose when it made the request (the agent wires it into a gadget itself if that
+  // gadget's code needs it).
+  const handleConnectionCreated = async (
+    accept: typeof connectionAccept,
+    gk: RpcStub<GatekeeperClient<any>>,
+    gatekeeperId: WorkpieceId,
+  ) => {
     if (!accept) {
       gk[Symbol.dispose]();
       return;
     }
+    const session = overseer;
+    let deferred = false;
     setProcessingConnections((prev) => new Set(prev).add(accept.requestId));
     try {
-      const id = await gk.getId();
-      await overseer.acceptConnectionRequest(accept.requestId, {
-        gatekeeperId: id,
-      });
-      setConnectionAccept(null);
+      await session.acceptConnectionRequest(accept.requestId, { gatekeeperId });
+      closeConnectionAccept(accept.requestId);
     } catch (err) {
-      console.error("Failed to finalize connection:", err);
-      toasts.add({ title: "Failed to add connection", variant: "error" });
+      if (isCuredByReplacementSession(err)) {
+        console.debug("Accepting the connection request once the session is replaced:", err);
+        closeConnectionAccept(accept.requestId);
+        deferred = true;
+      } else {
+        console.error("Failed to finalize connection:", err);
+        toasts.add({ title: "Failed to add connection", variant: "error" });
+      }
     } finally {
       gk[Symbol.dispose]();
       setProcessingConnections((prev) => {
@@ -5018,6 +5052,9 @@ function ChatInterface({
         next.delete(accept.requestId);
         return next;
       });
+    }
+    if (deferred) {
+      deferConnectionAccept({ requestId: accept.requestId, gatekeeperId, card: accept.card, session });
     }
   };
 
@@ -5355,75 +5392,6 @@ function ChatInterface({
 
     return out;
   }, [currentMessages, messageStates, outputOfWorkpiece]);
-
-  const renderConnectionRequestCard = (
-    msg: AiChatMessage & { type: "connectionRequest" },
-  ) => {
-    const isPending = msg.state === "pending";
-    const isAccepted = msg.state === "accepted";
-    const isDenied = msg.state === "denied";
-    const isProc = processingConnections.has(msg.requestId);
-
-    const stateLabel = isAccepted ? "Connected" : isDenied ? "Denied" : null;
-    const stateLabelCls = isDenied ? "text-kumo-danger" : "text-kumo-success";
-    const scope = msg.resourceTitle ?? msg.resourceUrl;
-
-    return (
-      <div className="group/work max-w-[860px] text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle">
-        <div className="rounded-2xl border border-kumo-line bg-kumo-base px-4 py-3">
-          <div className="flex items-start gap-3">
-            <GatekeeperIcon
-              vendorId={msg.vendorId}
-              logoUrl={msg.vendorLogoUrl}
-              className="h-9 w-9 flex-shrink-0 rounded-lg"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-medium text-kumo-default">
-                  Connect {msg.vendorName}
-                </span>
-                {scope && (
-                  <span className="rounded-full bg-kumo-tint px-2 py-0.5 text-[11px] leading-4 text-kumo-subtle">
-                    {scope}
-                  </span>
-                )}
-                {stateLabel && (
-                  <span className={`text-[12px] font-medium ${stateLabelCls}`}>
-                    {stateLabel}
-                  </span>
-                )}
-              </div>
-              {msg.reason && (
-                <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
-                  {msg.reason}
-                </p>
-              )}
-            </div>
-            {isPending && (
-              <div className="ml-3 flex flex-shrink-0 items-center gap-2 self-center text-[13px] leading-4">
-                <button
-                  type="button"
-                  onClick={() => handleDenyConnection(msg.requestId)}
-                  disabled={isProc}
-                  className="cursor-pointer rounded-md px-2 py-1 font-medium text-kumo-inactive transition-colors duration-150 ease-out hover:text-kumo-danger focus-visible:text-kumo-danger focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Deny
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAcceptConnection(msg)}
-                  disabled={isProc}
-                  className="cursor-pointer rounded-md bg-kumo-brand px-3 py-1 font-medium text-white transition-[opacity,transform] duration-150 ease-out hover:opacity-90 focus-visible:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Set up
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  };
 
   const renderActionCard = (msg: ActionChatMessage) => {
     const log = msg.actionLog;
@@ -6061,9 +6029,10 @@ function ChatInterface({
             key={workspaceId}
             ownsWorkspace={ownsWorkspace}
             createCapsuleGatekeeper={(accountId, url) =>
-              overseer.newGatekeeper(accountId, url)
+              newCapsuleGatekeeper(overseer, accountId, url)
             }
             getOverseer={getOverseer}
+            deferToReplacementSession
             onSend={handleNewChatSend}
             focusOffer={focusForChat(unusedPaneFocus, null)}
             onFocusOfferUsed={onFocusOfferUsed}
@@ -6808,7 +6777,14 @@ function ChatInterface({
 
                         {msg.type === "action" && renderActionCard(msg)}
 
-                        {msg.type === "connectionRequest" && renderConnectionRequestCard(msg)}
+                        {msg.type === "connectionRequest" && (
+                          <ConnectionRequestCard
+                            request={msg}
+                            processing={processingConnections.has(msg.requestId)}
+                            onSetUp={() => handleAcceptConnection(msg)}
+                            onDeny={() => handleDenyConnection(msg.requestId)}
+                          />
+                        )}
 
                         {msg.type === "webFetchRequest" && (
                           <WebFetchRequestCard
@@ -7166,9 +7142,10 @@ function ChatInterface({
                     ownsWorkspace={ownsWorkspace}
                     chatKey={selectedChatId}
                     createCapsuleGatekeeper={(accountId, url) =>
-                      overseer.newGatekeeper(accountId, url)
+                      newCapsuleGatekeeper(overseer, accountId, url)
                     }
                     getOverseer={getOverseer}
+                    deferToReplacementSession
                     onSend={handleSend}
                     focusOffer={focusForChat(unusedPaneFocus, selectedChatId)}
                     onFocusOfferUsed={onFocusOfferUsed}
@@ -7352,11 +7329,13 @@ function ChatInterface({
 
       {/* Accept flow for an agent connection request: pre-seeds the gatekeeper modal and, on
           creation, finalizes the request so the agent resumes. */}
+      {/* Each render's callbacks name the request shown then: a creation finishing after the
+          modal has moved on to another request still finalizes, and closes, its own. */}
       <GatekeeperModal
         open={connectionAccept !== null}
-        onClose={() => setConnectionAccept(null)}
+        onClose={() => closeConnectionAccept(connectionAccept?.requestId)}
         getOverseer={getOverseer}
-        onCreated={handleConnectionCreated}
+        onCreated={(gk, id) => handleConnectionCreated(connectionAccept, gk, id)}
         initialVendorId={connectionAccept?.vendorId}
         initialResourceUrl={connectionAccept?.resourceUrl}
         initialResourceTypeId={connectionAccept?.resourceTypeId}
