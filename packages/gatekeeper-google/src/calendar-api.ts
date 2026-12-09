@@ -20,6 +20,12 @@ const MAX_LIST_EVENTS = 2500;
 /** Most calendars Google answers in one free/busy query. */
 export const MAX_FREE_BUSY_CALENDARS = 50;
 
+/**
+ * How the ID of Google's Birthdays calendar ends. Every account has it under the same ID but fills it
+ * with its own contacts, so nobody else's access to it says anything about this account's.
+ */
+export const CONTACTS_CALENDAR_SUFFIX = "#contacts@group.v.calendar.google.com";
+
 export type GoogleCalendarListOptions = {
   maxResults?: number;
 };

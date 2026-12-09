@@ -27,6 +27,7 @@ const BOB = "bob@example.com";
 const BOUND_FREE_BUSY = "calendar/freeBusy/team%40group.calendar.google.com";
 const ALICE_FREE_BUSY = "calendar/freeBusy/alice%40example.com";
 const HOLIDAYS_FREE_BUSY = "calendar/freeBusy/en.usa%23holiday%40group.v.calendar.google.com";
+const BIRTHDAYS = "addressbook#contacts@group.v.calendar.google.com";
 const BOUND_CALENDAR = "calendar/calendar/team%40group.calendar.google.com";
 const BOUND_EVENTS = "calendar/events/team%40group.calendar.google.com";
 const ALICE_CALENDAR = "calendar/calendar/alice%40example.com";
@@ -80,7 +81,7 @@ async function connectAccount(name: string, token: string): Promise<string> {
 
 function calendarHarness(
     availabilityMode: GoogleCalendarGatekeeperImplProps["availabilityMode"] = "allVisible",
-    marker: Pick<GoogleCalendarGatekeeperImplProps, "reportsSubresources"> = {}) {
+    marker: Partial<Pick<GoogleCalendarGatekeeperImplProps, "reportsSubresources" | "calendarId">> = {}) {
   const backend: CalendarBackend = {
     freeBusy: {owner: id => [BOUND, ALICE, HOLIDAYS].includes(id)},
     freeBusyStatus: {},
@@ -452,6 +453,15 @@ describe("Google Calendar verifyObserverAccess", () => {
     await expect(calendar.verify({reader: "reader"}, [BOUND_CALENDAR, BOUND_EVENTS, RETRO_EVENT]))
       .resolves.toEqual({allowedObserverIds: []});
     expect(calendar.backend.eventLookups).toEqual([]);
+  });
+
+  it("lets no collaborator observe the Birthdays calendar, which shows each account its own contacts", async () => {
+    const calendar = calendarHarness("thisCalendar", {calendarId: BIRTHDAYS, reportsSubresources: true});
+    calendar.backend.roles.reader = "reader";
+
+    await expect(calendar.verify({reader: "reader"}, ["calendar/events/addressbook%23contacts%40group.v.calendar.google.com"]))
+      .resolves.toEqual({allowedObserverIds: []});
+    await expect(calendar.addObserver("reader", "reader")).rejects.toThrow(/Birthdays/);
   });
 
   it("lets a reader in on the answers it needs when Google refuses the one it doesn't", async () => {

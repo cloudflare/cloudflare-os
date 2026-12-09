@@ -132,9 +132,9 @@ import {
   BigQueryQueryOptions, BigQueryQueryResult, BigQuerySession, BigQueryTable,
 } from "./bigquery-types";
 import {
-  calendarEventOverlaps, calendarEventSortKey, eventPatchToGoogle, GoogleCalendarApi,
-  GoogleCalendarApiError, hasCalendarPrivateAccessRole, hasCalendarReadRole, hasCalendarWriteRole,
-  MAX_FREE_BUSY_CALENDARS, validateCalendarTimeWindow,
+  calendarEventOverlaps, calendarEventSortKey, CONTACTS_CALENDAR_SUFFIX, eventPatchToGoogle,
+  GoogleCalendarApi, GoogleCalendarApiError, hasCalendarPrivateAccessRole, hasCalendarReadRole,
+  hasCalendarWriteRole, MAX_FREE_BUSY_CALENDARS, validateCalendarTimeWindow,
   type EventSharing, type LiveCalendarEvent,
 } from "./calendar-api";
 import {
@@ -2199,6 +2199,11 @@ export class GoogleCalendarGatekeeperImpl
   async addObserver(id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
     let verifier = user as unknown as Fetcher<GoogleVerifierApi>;
     let {calendarId, reportsSubresources} = this.ctx.props;
+    if (calendarId.endsWith(CONTACTS_CALENDAR_SUFFIX)) {
+      throw new Error(
+        "Google's Birthdays calendar shows each account its own contacts, so no collaborator can be " +
+        "allowed to observe this one.");
+    }
     if (reportsSubresources) {
       if (!(await verifier.hasCalendarReaderAccess(calendarId))) {
         throw new Error(
@@ -2231,6 +2236,10 @@ export class GoogleCalendarGatekeeperImpl
     // Refused here rather than by the account, which also checks other Google gatekeepers'
     // subresources.
     let parsed = subresources.map(parseCalendarSubresource);
+    // Nobody else's Birthdays calendar is this account's, whatever their role on its ID.
+    if (parsed.some(({calendarId}) => calendarId.endsWith(CONTACTS_CALENDAR_SUFFIX))) {
+      return {allowedObserverIds: []};
+    }
     let required = (shared: Set<string>) => [...new Set(subresources.map((subresource, index) => {
       let resource = parsed[index];
       return resource.kind !== "event" ? subresource
