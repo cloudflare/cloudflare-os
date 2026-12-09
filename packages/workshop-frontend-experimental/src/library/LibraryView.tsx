@@ -7,6 +7,7 @@ import { appPinSource } from '@/blocks/pinDrag'
 import type { SidebarPinning } from '@/blocks/SidebarPinning'
 import { Button, EmptyState, HeaderBubble, ListToolbar, type ListView, NoMatches, PageLayout, Tabs, formatActivity, useNarrowScreen } from '@gadgets/ui'
 import { CardGrid } from '@/components/CardGrid'
+import { resultKeys } from '@/hooks/resultKeys'
 import { GroupedList } from '@/components/GroupedList'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
 import { APP, outputDetail, outputKey, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
@@ -145,6 +146,8 @@ export const LibraryView = ({
       }}
       at={narrow ? 'bottom' : 'top'}
       inline={!narrow}
+      // Searched as soon as the page is there, but on a narrow screen, where that would bring up the keyboard.
+      searchAutoFocus={!narrow}
     />
   )
 
@@ -196,7 +199,7 @@ export const LibraryView = ({
           />
         </div>
       ) : (
-        <div className="mx-auto flex w-full max-w-3xl flex-col pt-2 pb-8">
+        <div onKeyDown={resultKeys} className="mx-auto flex w-full max-w-3xl flex-col pt-2 pb-8">
           <Tabs value={current} onValueChange={onTabChange} tabs={tabs} aria-label="Library" scrolls align="start" end={narrow ? undefined : toolbar} className="gap-4">
             {/* The one panel, whichever tab it is of: the list is the same one, of what the tab has. */}
             <Tabs.Panel value={current} className="flex flex-col gap-4">

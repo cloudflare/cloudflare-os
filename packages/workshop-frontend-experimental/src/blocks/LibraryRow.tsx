@@ -77,8 +77,10 @@ export const LibraryRow = ({ title, detail, icon, time, starred, onStarredChange
           <LinkButton
             href={href}
             onClick={onSelect}
+            data-result
             // The whole row opens the output, apart from the buttons over it.
-            className={cn(ROW, "after:absolute after:inset-0 after:content-['']")}
+            // Focused, it is drawn as pointed at, all of it, rather than ringed short of its star.
+            className={cn(ROW, "outline-none after:absolute after:inset-0 after:content-['']")}
           >
             {content(<span className="block truncate font-medium text-kumo-default">{title}</span>)}
           </LinkButton>

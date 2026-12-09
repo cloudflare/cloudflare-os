@@ -93,8 +93,10 @@ export const WorkspaceCard = ({ workspaceLabel, workspaceLook, title, time, memb
           <LinkButton
             href={href}
             onClick={onSelect}
+            data-result
             // The whole card opens the workspace, apart from the buttons over it.
-            className={cn(CARD, HIGHLIGHT)}
+            // Focused, it is drawn as pointed at, all of it, rather than ringed short of its star.
+            className={cn(CARD, HIGHLIGHT, 'outline-none')}
           >
             {content(<span className="line-clamp-2 font-medium wrap-anywhere text-kumo-default">{title}</span>)}
           </LinkButton>

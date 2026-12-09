@@ -42,7 +42,7 @@ export type LibraryCardProps = {
   pin?: Omit<PinSource, 'from'>
 }
 
-const CARD = 'flex flex-1 flex-col rounded-3xl p-1.5 text-left text-base group-hover:bg-kumo-contrast/5 group-has-focus-visible:bg-kumo-contrast/5 group-has-data-popup-open:bg-kumo-contrast/5'
+const CARD = 'flex flex-1 flex-col rounded-3xl p-1.5 text-left text-base group-hover:bg-kumo-contrast/5 group-has-focus-visible:bg-kumo-contrast/5 group-data-popup-open:bg-kumo-contrast/5'
 
 // A picture says nothing until its tooltip does, so it is not kept waiting.
 const TOOLTIP_DELAY = 150
@@ -106,8 +106,10 @@ export const LibraryCard = ({ title, kind, icon, workspace, owner, time, starred
           <LinkButton
             href={href}
             onClick={onSelect}
+            data-result
             // The whole card opens the output, apart from the buttons over it.
-            className={cn(CARD, 'cursor-pointer')}
+            // Focused, it is drawn as pointed at, all of it, rather than ringed short of its star.
+            className={cn(CARD, 'cursor-pointer outline-none')}
           >
             {content(<span className="line-clamp-2 font-medium wrap-anywhere text-kumo-default">{title}</span>)}
           </LinkButton>

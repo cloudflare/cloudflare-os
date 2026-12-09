@@ -10,6 +10,7 @@ import { workspacePinSource } from '@/blocks/pinDrag'
 import { CardGrid } from '@/components/CardGrid'
 import { GroupedList } from '@/components/GroupedList'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
+import { resultKeys } from '@/hooks/resultKeys'
 import { useUnread } from '@/notifications/UnreadContext'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
@@ -149,6 +150,8 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
       noun="workspaces"
       {...list.controls}
       at={narrow ? 'bottom' : 'top'}
+      // Searched as soon as the page is there, but on a narrow screen, where that would bring up the keyboard.
+      searchAutoFocus={!narrow}
       action={(
         <span className="flex gap-2">
           {/* While anything is unread, which the Unread filter narrows to. */}
@@ -177,7 +180,7 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
         </HeaderBubble>
       )}
     >
-      <div className={cn('mx-auto flex w-full max-w-3xl flex-col gap-4 pt-2 pb-8', nothing && 'flex-1')}>
+      <div onKeyDown={resultKeys} className={cn('mx-auto flex w-full max-w-3xl flex-col gap-4 pt-2 pb-8', nothing && 'flex-1')}>
         {!narrow && !nothing && toolbar}
         {workspaces.status === 'loading' && <p role="status" className="appears-late px-4 text-base text-kumo-subtle">Loading workspaces…</p>}
         {workspaces.status === 'failed' && <p className="px-4 text-base text-kumo-subtle">Couldn’t load workspaces: {workspaces.message}</p>}
