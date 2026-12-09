@@ -211,5 +211,19 @@ describe('useDeferredConnectionAccept', () => {
 
       expect(harness.callbacks.onError).toHaveBeenCalledWith(refusal)
     })
+
+    it('reports nothing once the workspace is left during the card read', async () => {
+      let answerRead!: () => void
+      const { harness } = await retryAgainst(() => new Promise((_resolve, reject) => {
+        answerRead = () => reject(new Error('Connection request is not pending: r1'))
+      }))
+
+      await act(async () => root!.unmount())
+      root = undefined
+      await act(async () => answerRead())
+
+      expect(harness.callbacks.onError).not.toHaveBeenCalled()
+      expect(harness.callbacks.onSettled).not.toHaveBeenCalled()
+    })
   })
 })

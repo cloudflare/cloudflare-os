@@ -55,35 +55,43 @@ export const useDeferredConnectionAccept = (
     if (!pending || pending.inFlight || current === pending.session) return
     pending.inFlight = true
     let requeued = false
+    let failure: { error: unknown } | undefined
     try {
       await current.acceptConnectionRequest(requestId, { gatekeeperId: pending.gatekeeperId })
     } catch (error) {
       requeued = isCuredByReplacementSession(error)
       if (!requeued) {
         try {
-          if (!await acceptanceLanded(current, pending)) callbacksRef.current.onError(error)
+          if (!await acceptanceLanded(current, pending)) failure = { error }
         } catch (readError) {
           requeued = isTransientRpcError(readError) || isCuredByReplacementSession(readError)
-          if (!requeued) callbacksRef.current.onError(error)
+          if (!requeued) failure = { error }
         }
       }
-    } finally {
-      pending.inFlight = false
-      if (requeued) {
-        pending.session = current
-      } else {
-        pendingRef.current.delete(requestId)
-        callbacksRef.current.onSettled(requestId)
-      }
     }
-    // A session published while this one failed takes the request at once.
-    if (requeued) void finish(requestId)
+    pending.inFlight = false
+    // Dropped on unmount: its result would land in whatever workspace the user opened since.
+    if (pendingRef.current.get(requestId) !== pending) return
+    if (requeued) {
+      pending.session = current
+      // A session published while this one failed takes the request at once.
+      void finish(requestId)
+      return
+    }
+    pendingRef.current.delete(requestId)
+    if (failure) callbacksRef.current.onError(failure.error)
+    callbacksRef.current.onSettled(requestId)
   }
 
   // Keyed on `overseer` alone: a new stub is a new session.
   useEffect(() => {
     for (const requestId of pendingRef.current.keys()) void finish(requestId)
   }, [overseer])
+
+  useEffect(() => {
+    const pending = pendingRef.current
+    return () => pending.clear()
+  }, [])
 
   return (request) => {
     if (pendingRef.current.get(request.requestId)?.inFlight) return
