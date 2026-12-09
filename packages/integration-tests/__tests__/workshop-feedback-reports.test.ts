@@ -10,7 +10,7 @@ import {
 } from "@gadgets/workshop-shared/api";
 import { ADMIN_USERNAME, startHarness, type Harness } from "../src/harness.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
-import { connect, nextUsernames, signUp, stubFor, waitFor, WorkpieceRecorder }
+import { connect, logIn, nextUsernames, signUp, stubFor, waitFor, WorkpieceRecorder }
     from "../src/rpc-client.js";
 
 // A second deployment admin, whose display name is not their account name: a reporter reads the
@@ -742,7 +742,7 @@ it("refuses an image to a report past its retention, and clears away an upload l
   const kept = await upload(reporter.api, aged.id, png());
 
   // Filed a minute before the retention in force began, as the store reads it.
-  const { effective: days } = (await admin.getSettings()).feedbackReportRetentionDays;
+  const { effective: days } = (await admin.getSettings()).feedbackReportRetentionDays!;
   expect(days).toBe(90);
   await store.exec("UPDATE reports SET filed_at = ? WHERE id = ?",
       Date.now() - days * 24 * 60 * 60 * 1000 - 60_000, aged.id);
@@ -783,4 +783,85 @@ it("adds no record to the admin audit log, whoever reads or writes a report", as
   // A report is written to admins, and its thread and status history are its own record. Every
   // case above ran against this log: none of its calls, the owners' grants included, added to it.
   expect(await auditRows()).toEqual(auditBaseline);
+});
+
+it("refuses every report method, and keeps every report, while a redeploy has FEEDBACK_REPORTS off",
+    async () => {
+  using stack = new DisposableStack();
+  const [username] = nextUsernames("switched");
+  const reporter = stack.use(await signUp(stack.use(connect(harness.url)), username!));
+  const { id: workspaceId } = await newWorkspace(stack, { api: reporter, name: username! });
+  const report = await file({ api: reporter, name: username! }, { context: { workspaceId } });
+  expect((await stack.use(connect(harness.url)).getServerConfig()).feedbackReports).toBe(true);
+
+  const redeploy = (value: string) => harness.redeployWorkshop(config => {
+    config.vars = {
+      ...config.vars, ADMINS: [ADMIN_USERNAME, DESK_USERNAME],
+      ADMIN_WORKSPACE_ACCESS_MAX: "content", FEEDBACK_REPORTS: value,
+    };
+  });
+  // No session survives a redeploy, so each side signs in again once it is done.
+  const signIn = (name: string) => waitFor(`${name} to log in again`, async () => {
+    try {
+      return stack.use(await logIn(stack.use(connect(harness.url)), name));
+    } catch {
+      return null;
+    }
+  });
+
+  await redeploy("off");
+  expect(await stack.use(connect(harness.url)).getServerConfig())
+      .not.toHaveProperty("feedbackReports");
+  const api = await signIn(username!);
+  const own: [string, () => PromiseLike<unknown>][] = [
+    ["submitFeedbackReport", () => file({ api, name: username! })],
+    ["submitFeedbackReport naming a workspace", () => file({ api, name: username! },
+        { context: { workspaceId } })],
+    ["addFeedbackReportImage", () => upload(api, report.id, png())],
+    ["listFeedbackReports", () => api.listFeedbackReports()],
+    ["getFeedbackReport", () => api.getFeedbackReport(report.id)],
+    ["readFeedbackReportImage", () => api.readFeedbackReportImage(report.id, "image")],
+    ["replyToFeedbackReport", () => api.replyToFeedbackReport(report.id, "Still broken.")],
+    ["getUnseenFeedbackReportCount", () => api.getUnseenFeedbackReportCount()],
+    ["markFeedbackReportSeen", () => api.markFeedbackReportSeen(report.id)],
+    ["grantAccountAdminAccess", () => api.grantAccountAdminAccess({ reportId: report.id })],
+  ];
+  for (let [name, call] of own) {
+    expect(await codeOf(call()), name).toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+  }
+  // A grant given with no report is given and ended as ever.
+  using ws = await api.openWorkspace(workspaceId);
+  expect(await codeOf(ws.grantAdminAccess({ reportId: report.id })))
+      .toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+  expect(await ws.grantAdminAccess()).toMatchObject({ scope: "workspace" });
+  await ws.revokeAdminAccess();
+  expect(await api.grantAccountAdminAccess()).toMatchObject({ scope: "account" });
+  await api.revokeAccountAdminAccess();
+
+  const adminApi = await (await signIn(ADMIN_USERNAME)).getAdminApi();
+  if (adminApi === null) throw new Error("The admin API was unavailable after the redeploy");
+  stack.use(adminApi);
+  const admins: [string, () => PromiseLike<unknown>][] = [
+    ["listFeedbackReports", () => adminApi.listFeedbackReports()],
+    ["getFeedbackReport", () => adminApi.getFeedbackReport(report.id)],
+    ["addFeedbackReportEntry", () => adminApi.addFeedbackReportEntry(report.id, "Looking.", "public")],
+    ["setFeedbackReportStatus", () => adminApi.setFeedbackReportStatus(report.id, "closed")],
+    ["claimFeedbackReport", () => adminApi.claimFeedbackReport(report.id)],
+    ["releaseFeedbackReport", () => adminApi.releaseFeedbackReport(report.id)],
+    ["setFeedbackReportLinks", () => adminApi.setFeedbackReportLinks(report.id, [])],
+    ["setFeedbackReportPriority", () => adminApi.setFeedbackReportPriority(report.id, "high")],
+    ["readFeedbackReportImage", () => adminApi.readFeedbackReportImage(report.id, "image")],
+    ["setFeedbackReportRetentionDays", () => adminApi.setFeedbackReportRetentionDays(120)],
+  ];
+  for (let [name, call] of admins) {
+    expect(await codeOf(call()), name).toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+  }
+  expect(await adminApi.getSettings()).not.toHaveProperty("feedbackReportRetentionDays");
+  expect((await adminApi.whoami()).id).toBe(ADMIN_USERNAME);
+
+  // Turned on again, the report is kept as it was.
+  await redeploy("on");
+  const again = await signIn(username!);
+  expect(await again.getFeedbackReport(report.id)).toMatchObject({ id: report.id, status: "new" });
+  expect((await stack.use(connect(harness.url)).getServerConfig()).feedbackReports).toBe(true);
 });

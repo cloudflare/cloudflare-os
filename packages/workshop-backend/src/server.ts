@@ -27,6 +27,7 @@ import { FetchLoopback } from "./fetch-loopback";
 import { UserDirectoryDurableObject } from "./user-directory.js";
 import { AdminAuditDurableObject } from "./admin-audit.js";
 import { FeedbackReportsDurableObject } from "./feedback-reports.js";
+import { feedbackReportsEnabled } from "./admin-access.js";
 import { RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { recordAnalytics } from "./analytics";
 import { handleClientErrorRequest } from "./client-errors.js";
@@ -153,8 +154,10 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return wrapDoStubForTelemetry(this.users.get(this.#userId));
   }
 
-  // The deployment's feedback reports. A new stub for every request, as for the user DO.
+  // The deployment's feedback reports. A new stub for every request, as for the user DO. Refused
+  // `off` while the deployment takes none: every report method reaches the store through here.
   get #feedbackReports(): DurableObjectStub<FeedbackReportsDurableObject> {
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
     return this.ctx.exports.FeedbackReportsDurableObject.getByName("");
   }
 
@@ -756,6 +759,8 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   // reads what, and holds the images: this Worker reads no byte of an image either way.
 
   async submitFeedbackReport(report: FeedbackReportInput): Promise<OwnFeedbackReport> {
+    // Before the workspace is asked about the report, which #feedbackReports would refuse after.
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
     let owner = false;
     let { workspaceId, chatId, gadgetId } = report.context ?? {};
     if (workspaceId !== undefined) {

@@ -1045,6 +1045,36 @@ describe("a grant given with a feedback report", () => {
     });
   }));
 
+  it("is refused while feedback reports are off, and still tells the store of a renewal and an end",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    await asOwner(ws, async client => {
+      let grant = await client.grantAdminAccess({ reportId });
+      setEnv(ws, { FEEDBACK_REPORTS: "off" });
+      store.calls.length = 0;
+
+      expect(await reportRefusalOf(client.grantAdminAccess({ reportId })))
+          .toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+      // Said first, as the account-wide grant says it, while content is off too.
+      ws.config.adminWorkspaceAccess = "metadata";
+      expect(await reportRefusalOf(client.grantAdminAccess({ reportId })))
+          .toBe(FEEDBACK_REPORT_ERROR_CODES.off);
+      ws.config.adminWorkspaceAccess = "content";
+      expect(ownGrant(ws)).toStrictEqual(grant);
+
+      // The grant names the report, and its copy takes the renewal and the end, so that the report
+      // shows them once reports are back on.
+      expect(await client.grantAdminAccess()).toMatchObject({ id: grant.id, reportId });
+      await client.revokeAdminAccess();
+      let ended = ownGrant(ws)!;
+      expect(ended).toMatchObject({ id: grant.id, revokedAt: expect.any(Date) });
+      expect(store.calls).toStrictEqual(["noteGrant", "noteGrant"]);
+      expect(await store.shown(reportId)).toStrictEqual(
+          { id: grant.id, scope: "workspace", expiresAt: ended.expiresAt, endedAt: ended.revokedAt });
+    });
+  }));
+
   it("calls the store not at all for a grant given with no report", () => withWorkspace(async ws => {
     let store = reportStore(ws);
     await asOwner(ws, async client => {

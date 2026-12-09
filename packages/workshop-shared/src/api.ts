@@ -1702,6 +1702,9 @@ export interface AuthenticatedApi extends RpcTarget {
   ): Promise<GatekeeperUserSelection | null>;
 
   // --- Feedback reports ---
+  //
+  // Each is refused `off` (FEEDBACK_REPORT_ERROR_CODES) while the deployment does not take feedback
+  // reports (see ServerConfig.feedbackReports), before it reads or stores a report.
 
   /**
    * File a feedback report for the deployment's admins: what went wrong and where the caller
@@ -1784,7 +1787,8 @@ export interface AuthenticatedApi extends RpcTarget {
    * one's end to that long from now, any number of times. `reportId` links a feedback report the
    * caller filed, as for Overseer.grantAdminAccess(); one grant can be linked to several
    * reports. A report that names a workspace the caller does not own is refused
-   * (FEEDBACK_REPORT_ERROR_CODES.notFound): the grant would not cover it. A workspace learns of the
+   * (FEEDBACK_REPORT_ERROR_CODES.notFound): the grant would not cover it, and a `reportId` while
+   * the deployment does not take feedback reports is refused `off`. A workspace learns of the
    * grant when an admin next asks it for content. Refused `contentOff`
    * (ADMIN_ACCESS_ERROR_CODES) as that method is.
    */
@@ -2043,8 +2047,9 @@ export type AdminSettingsView = {
     min: number;
   };
   /** How many days a feedback report is kept (see AdminApi.setFeedbackReportRetentionDays):
-   * `effective`. */
-  feedbackReportRetentionDays: {
+   * `effective`. Absent while the deployment does not take feedback reports (see
+   * ServerConfig.feedbackReports). */
+  feedbackReportRetentionDays?: {
     /** The retention enforced: the higher of `chosen` and `min`. */
     effective: number;
     /** The retention an admin set, DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS until one does. */
@@ -3066,8 +3071,11 @@ export const DEFAULT_FEEDBACK_REPORT_RETENTION_DAYS = 90;
 /** The longest retention an admin may set for feedback reports, in days: ten years. */
 export const MAX_FEEDBACK_REPORT_RETENTION_DAYS = 3650;
 
-/** Stable error codes attached to expected refusals of the feedback report methods. */
+/** Stable error codes attached to expected refusals of the feedback report methods. `off` is what
+ * each of them is refused with while the deployment's FEEDBACK_REPORTS environment variable is not
+ * "on" (see ServerConfig.feedbackReports). */
 export const FEEDBACK_REPORT_ERROR_CODES = {
+  off: "FEEDBACK_REPORTS_OFF",
   notFound: "FEEDBACK_REPORT_NOT_FOUND",
   contextNotFound: "FEEDBACK_REPORT_CONTEXT_NOT_FOUND",
   closed: "FEEDBACK_REPORT_CLOSED",
@@ -3087,6 +3095,9 @@ export type FeedbackReportErrorCode =
     typeof FEEDBACK_REPORT_ERROR_CODES[keyof typeof FEEDBACK_REPORT_ERROR_CODES];
 
 const feedbackReportErrors = codedErrorFamily<FeedbackReportErrorCode>({
+  [FEEDBACK_REPORT_ERROR_CODES.off]:
+      "Feedback reports are turned off on this deployment. Only its FEEDBACK_REPORTS environment " +
+      "variable can turn them on.",
   [FEEDBACK_REPORT_ERROR_CODES.notFound]: "No such feedback report.",
   [FEEDBACK_REPORT_ERROR_CODES.contextNotFound]:
       "This report names a workspace, chat or gadget you cannot open.",
@@ -3794,6 +3805,8 @@ export interface AdminApi {
    * Throws unless `days` is a whole number from the deployment's minimum
    * (AdminSettingsView.feedbackReportRetentionDays.min, set by its
    * FEEDBACK_REPORT_RETENTION_MIN_DAYS environment variable) to MAX_FEEDBACK_REPORT_RETENTION_DAYS.
+   * Refused `off` (FEEDBACK_REPORT_ERROR_CODES) while the deployment does not take feedback
+   * reports.
    */
   setFeedbackReportRetentionDays(days: number): Promise<void>;
 
@@ -3891,9 +3904,10 @@ export interface AdminApi {
 
   // --- Feedback reports ---
   //
-  // Each re-checks that the caller is still a deployment admin (refused `notAdmin`). None is
-  // recorded in the admin audit log: a report is written to admins, and its thread is its own
-  // record of who did what, when and how.
+  // Each re-checks that the caller is still a deployment admin (refused `notAdmin`), and each but
+  // whoami() is refused `off` (FEEDBACK_REPORT_ERROR_CODES) while the deployment does not take
+  // feedback reports (see ServerConfig.feedbackReports). None is recorded in the admin audit log: a
+  // report is written to admins, and its thread is its own record of who did what, when and how.
 
   /** The calling admin as feedback reports name them: the `id` a thread entry they wrote carries
    * as its author's and a report they hold as its assignee's, with their display name as it
@@ -4753,6 +4767,13 @@ export type ServerConfig = {
    * while this is absent is refused.
    */
   adminContentGrants?: true;
+
+  /**
+   * Present while the deployment takes feedback reports: its FEEDBACK_REPORTS environment variable
+   * is "on". The server decides: while this is absent every feedback report method is refused
+   * (FEEDBACK_REPORT_ERROR_CODES.off).
+   */
+  feedbackReports?: true;
 
   /**
    * The version id of the backend answering this connection, or undefined where it has none.
@@ -6127,7 +6148,8 @@ export interface Overseer extends RpcTarget {
    * grant, and the grant keeps it as its last report. A report that is not the caller's, names
    * another workspace or shows a live grant other than this one is refused
    * (FEEDBACK_REPORT_ERROR_CODES.notFound), and no grant is given or renewed; a report whose grant
-   * has ended can be given another.
+   * has ended can be given another. A `reportId` is refused `off` while the deployment does not
+   * take feedback reports (see ServerConfig.feedbackReports).
    *
    * Refused `contentOff` (ADMIN_ACCESS_ERROR_CODES) while the deployment does not allow content
    * to be read (see ServerConfig.adminContentGrants).

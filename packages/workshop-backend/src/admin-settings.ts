@@ -1,4 +1,4 @@
-import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser } from '@gadgets/workshop-shared/api';
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, UNRESOLVED_GATEKEEPER_TARGET, AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminInspectOptions, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUserPage, AdminUserQuery, AdminUserView, AdminVia, AdminWorkspaceAccess, AdminWorkspaceInspectOptions, AdminWorkspacePage, AdminWorkspaceQuery, AdminWorkspaceView, AdminWriteAction, AdminWriteArgs, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, createAdminAccessError, getAdminAccessErrorCode, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isHexColor, ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS, ADMIN_GRANT_ERROR_CODES, AdminContentRequest, AdminGrantMethod, MAX_ADMIN_AUDIT_ARG_LENGTH, MAX_PENDING_CONTENT_REQUESTS, createAdminGrantError, ADMIN_LIST_MAX_LIMIT, AdminContentRequestQuery, AdminFeedbackReport, AdminFeedbackReportPage, AdminFeedbackReportQuery, FeedbackReportEntry, FeedbackReportPriority, FeedbackReportStatus, MAX_FEEDBACK_REPORT_RETENTION_DAYS, AiChatAuthorInfo, FeedbackReportClaimOptions, NamedUser, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor, getResourceTypeId, findResourceType } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget, type RpcStub } from 'capnweb';
@@ -21,7 +21,7 @@ import type { UserDirectoryDurableObject } from './user-directory.js';
 import type { AdminAuditDurableObject } from './admin-audit.js';
 import type { OverseerDurableObject } from './overseer.js';
 import type { FeedbackReportsDurableObject } from './feedback-reports.js';
-import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays, namedUser } from './admin-access.js';
+import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays, namedUser } from './admin-access.js';
 import { isDeploymentAdmin, sameDeploymentAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
@@ -608,11 +608,13 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
         chosen: config.adminAuditRetentionDays,
         min: minAdminAuditRetentionDays(this.env),
       },
-      feedbackReportRetentionDays: {
-        effective: policy.feedbackReportRetentionDays,
-        chosen: config.feedbackReportRetentionDays,
-        min: minFeedbackReportRetentionDays(this.env),
-      },
+      ...(feedbackReportsEnabled(this.env) && {
+        feedbackReportRetentionDays: {
+          effective: policy.feedbackReportRetentionDays,
+          chosen: config.feedbackReportRetentionDays,
+          min: minFeedbackReportRetentionDays(this.env),
+        },
+      }),
     };
   }
 
@@ -652,9 +654,11 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   /**
    * Set how many days admins choose to keep feedback reports for, recording the change `actor`
    * makes. Throws unless a whole number from the minimum FEEDBACK_REPORT_RETENTION_MIN_DAYS sets to
-   * MAX_FEEDBACK_REPORT_RETENTION_DAYS.
+   * MAX_FEEDBACK_REPORT_RETENTION_DAYS. Refused `off` while the deployment takes no feedback
+   * reports.
    */
   async setFeedbackReportRetentionDays(days: number, actor: AdminSettingActor): Promise<void> {
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
     let min = minFeedbackReportRetentionDays(this.env);
     if (!Number.isInteger(days) || days < min || days > MAX_FEEDBACK_REPORT_RETENTION_DAYS) {
       throw new Error(`The feedback report retention must be a whole number of days from ${min}, ` +
@@ -2160,12 +2164,19 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     return namedUser(await this.#profile());
   }
 
+  // The deployment's feedback reports, refused `off` while it takes none: every method here but
+  // whoami() reaches them through this, before it reads a profile or a report.
+  #reports(): DurableObjectStub<FeedbackReportsDurableObject> {
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    return this.feedbackReports.getByName("");
+  }
+
   async listFeedbackReports(options: AdminFeedbackReportQuery = {}): Promise<AdminFeedbackReportPage> {
     this.#requireAdmin();
     let limit = adminListLimit(options.limit);
     let { status, priority, unprioritized, reporter, workspace, assignee, unassigned, cursor } =
         options;
-    return await this.feedbackReports.getByName("").list({
+    return await this.#reports().list({
       status, priority, unprioritized, reporter, workspace, assignee, unassigned, cursor, limit,
     });
   }
@@ -2173,47 +2184,47 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   async getFeedbackReport(reportId: string)
       : Promise<AdminFeedbackReport & { entries: FeedbackReportEntry[] }> {
     this.#requireAdmin();
-    return await this.feedbackReports.getByName("").get(reportId);
+    return await this.#reports().get(reportId);
   }
 
   async addFeedbackReportEntry(reportId: string, text: string,
       visibility: FeedbackReportEntry["visibility"]): Promise<FeedbackReportEntry> {
     this.#requireAdmin();
-    return await this.feedbackReports.getByName("").addEntry(
+    return await this.#reports().addEntry(
         await this.#profile(), this.via, reportId, text, visibility);
   }
 
   async setFeedbackReportStatus(reportId: string, status: FeedbackReportStatus): Promise<void> {
     this.#requireAdmin();
-    await this.feedbackReports.getByName("").setStatus(
+    await this.#reports().setStatus(
         await this.#profile(), this.via, reportId, status);
   }
 
   async claimFeedbackReport(reportId: string, options: FeedbackReportClaimOptions = {}): Promise<void> {
     this.#requireAdmin();
-    await this.feedbackReports.getByName("").claim(
+    await this.#reports().claim(
         await this.#profile(), this.via, reportId, options.takeOverFrom);
   }
 
   async releaseFeedbackReport(reportId: string): Promise<void> {
     this.#requireAdmin();
-    await this.feedbackReports.getByName("").release(await this.#profile(), this.via, reportId);
+    await this.#reports().release(await this.#profile(), this.via, reportId);
   }
 
   async setFeedbackReportLinks(reportId: string, links: string[]): Promise<void> {
     this.#requireAdmin();
-    await this.feedbackReports.getByName("").setLinks(reportId, links);
+    await this.#reports().setLinks(reportId, links);
   }
 
   async setFeedbackReportPriority(reportId: string, priority: FeedbackReportPriority | null)
       : Promise<void> {
     this.#requireAdmin();
-    await this.feedbackReports.getByName("").setPriority(reportId, priority);
+    await this.#reports().setPriority(reportId, priority);
   }
 
   async readFeedbackReportImage(reportId: string, imageId: string)
       : Promise<ReadableStream<Uint8Array>> {
     this.#requireAdmin();
-    return await this.feedbackReports.getByName("").readImage(reportId, imageId);
+    return await this.#reports().readImage(reportId, imageId);
   }
 }

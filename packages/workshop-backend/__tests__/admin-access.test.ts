@@ -14,7 +14,7 @@ import {
   adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, assertAdminViewLive,
   auditOwnerId, blueprintHoldsContent, chatHoldsContent, chatPageHoldsContent,
   chatStateHoldsContent, commitHoldsContent, creationHoldsContent, cutAdminAuditText,
-  fileHoldsContent, hookHoldsContent, lowerAdminWorkspaceAccess,
+  fileHoldsContent, hookHoldsContent, feedbackReportsEnabled, lowerAdminWorkspaceAccess,
   maxAdminWorkspaceAccess, minAdminAuditRetentionDays, minFeedbackReportRetentionDays, namedUser,
   redactAdminAuditArgs,
   validateAdminAccessReason, withholdActionContent, withholdBlueprintContent, withholdChatContent,
@@ -240,6 +240,45 @@ describe("adminWorkspaceWritesEnabled", () => {
   });
 });
 
+describe("feedbackReportsEnabled", () => {
+  const reports = (value: unknown) => feedbackReportsEnabled(envWith({ FEEDBACK_REPORTS: value }));
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is off while unset, blank or off, and on for on alone, in any case and trimmed", () => {
+    let logged = invalidReports();
+    expect(feedbackReportsEnabled(envWith({}))).toBe(false);
+    for (let value of [undefined, null, "", "  ", "off", " OFF "]) {
+      expect(reports(value), String(value)).toBe(false);
+    }
+    for (let value of ["on", " On ", "ON"]) expect(reports(value), value).toBe(true);
+    expect(logged()).toEqual([]);
+  });
+
+  it("is off for anything else, reported once per value, by its own name and never the value",
+      () => {
+    let logged = invalidReports();
+    // Values no other test here gives either switch, which reports a value once per isolate.
+    let values = ["enable", "0n", "si", 2, false, ["on"], { toString: () => "on" }];
+    for (let value of [...values, ...values]) expect(reports(value), String(value)).toBe(false);
+    expect(logged().map(report => report.message)).toEqual(values.map(() =>
+        "FEEDBACK_REPORTS is not on or off, so feedback reports are off"));
+    let text = JSON.stringify(logged());
+    for (let value of ["enable", "0n"]) expect(text, value).not.toContain(value);
+
+    // The same values on the writes switch are misconfigurations of their own.
+    for (let value of values) expect(writes(value), String(value)).toBe(false);
+    expect(logged()).toHaveLength(2 * values.length);
+  });
+
+  it("reads its own variable, not the writes switch's", () => {
+    expect(feedbackReportsEnabled(envWith({ ADMIN_WORKSPACE_WRITES: "on" }))).toBe(false);
+    expect(adminWorkspaceWritesEnabled(envWith({ FEEDBACK_REPORTS: "on" }))).toBe(false);
+  });
+});
+
 describe("adminAccessPolicy", () => {
   it("orders the levels", () => {
     expect(lowerAdminWorkspaceAccess("metadata", "off")).toBe("off");
@@ -329,6 +368,17 @@ describe("getServerConfig", () => {
     let config = await serverConfig(chosen, cap);
     logged.mockRestore();
     expect(config).not.toHaveProperty("adminContentGrants");
+  });
+
+  it("says that feedback reports are taken only while FEEDBACK_REPORTS is on", async () => {
+    let config = (value?: string) => getServerConfig(envWith({
+      FEEDBACK_REPORTS: value, BLUEPRINTS: { get: async () => null },
+    }));
+    expect((await config("on")).feedbackReports).toBe(true);
+    expect((await config(" ON ")).feedbackReports).toBe(true);
+    for (let value of [undefined, "", "off"]) {
+      expect(await config(value), String(value)).not.toHaveProperty("feedbackReports");
+    }
   });
 
   it("says nothing else about the admin access settings", async () => {
