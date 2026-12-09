@@ -1,4 +1,4 @@
-import { LibrariesIcon, DiscoverCircleIcon, HistoryIcon, PlusSignIcon } from '@/components/icons'
+import { LibrariesIcon, DiscoverCircleIcon, PlusSignIcon } from '@/components/icons'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import { LibraryCard } from '@/blocks/LibraryCard'
 import type { LibraryMoreActions } from '@/blocks/LibraryMoreMenu'
@@ -10,13 +10,12 @@ import { CardGrid } from '@/components/CardGrid'
 import { GroupedList } from '@/components/GroupedList'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
 import { APP, outputDetail, outputKey, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
-import { needingYou, recentOutputs } from './libraryRecent'
+import { needingYou } from './libraryRecent'
 import { withStar, withStarOrder } from './libraryStars'
 import { NewOutputItems, NewOutputMenu } from './NewOutputMenu'
 import type { LibraryState } from './OutputsFeed'
 
-/** The tab of what needs the user and what they opened last, and the tab of everything. The others are a type's id each. */
-export const RECENT_TAB = 'recent'
+/** The tab of everything. The others are a type's id each. */
 export const ALL_TAB = 'all'
 
 const TYPE = 'type:'
@@ -35,8 +34,6 @@ export type LibraryViewProps = {
   /** The keys of the starred outputs, in their order. */
   stars: string[]
   onStarsChange: (stars: string[]) => void
-  /** The keys of the outputs the user opened last, latest first, which the Recent tab lists. */
-  opened: readonly string[]
   onOpenOutput: (output: OutputSummary) => void
   /** An output's page, for its row to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputSummary) => string
@@ -66,14 +63,13 @@ export type LibraryViewProps = {
 }
 
 /**
- * The Library page: everything the user's workspaces have made, a tab each for all of it, for what
- * is recent, and for each type something has been made as, under the controls a list has. Recent
- * is what waits on the user, then what they opened last. Every other tab has the starred first,
- * which they can drag into an order of their own on All, then what else waits on the user, then
- * the rest. Its header ends in the way to the templates and the way to start something new.
+ * The Library page: everything the user's workspaces have made, a tab each for all of it and for
+ * each type something has been made as, under the controls a list has. Each has the starred
+ * first, which they can drag into an order of their own on All, then what else waits on the user,
+ * then the rest in the order chosen, the latest active first until another is. Its header ends in the way to the templates and the way to start something new.
  */
 export const LibraryView = ({
-  tab, onTabChange, library, list, formats, stars, onStarsChange, opened, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
+  tab, onTabChange, library, list, formats, stars, onStarsChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
   actionsOf, waitingOf, sidebarOf, problem,
 }: LibraryViewProps) => {
   const narrow = useNarrowScreen()
@@ -88,37 +84,29 @@ export const LibraryView = ({
   const typeTabs = filter.options
     .filter(({ facet, id }) => facet === 'type' && made.has(id.slice(TYPE.length)))
     .map(({ id, label }) => ({ value: id.slice(TYPE.length), label }))
-  const tabs = [{ value: ALL_TAB, label: 'All' }, { value: RECENT_TAB, label: 'Recent' }, ...(typeTabs.length > 1 ? typeTabs : [])]
+  const tabs = [{ value: ALL_TAB, label: 'All' }, ...(typeTabs.length > 1 ? typeTabs : [])]
   const current = tabs.some(({ value }) => value === tab) ? tab : ALL_TAB
-  const onRecent = current === RECENT_TAB
 
   // What the tab has, then what the search and the filters leave of it.
-  const recent = onRecent ? recentOutputs(all, opened, waitingCount) : undefined
-  const inTab = recent
-    ? [...recent.needsYou, ...recent.opened]
-    : current === ALL_TAB ? all : all.filter((output) => typeOf(output) === current)
+  const inTab = current === ALL_TAB ? all : all.filter((output) => typeOf(output) === current)
   const shown = list.narrow(inTab)
-  const shownKeys = new Set(shown.map(outputKey))
   const timeOf = (output: OutputSummary) => formatActivity(list.order.at(output))
   const entriesOf = (outputs: readonly OutputSummary[]) => outputs.map((output) => ({ value: output, time: timeOf(output) }))
-  // On Recent, what waits on the user, then what they opened last. On every other tab the starred
-  // come first, in their order, waiting or not, then what else waits on the user, then the rest in
-  // the order chosen.
-  const starredShown = recent ? [] : stars.flatMap((key) => shown.find((output) => outputKey(output) === key) ?? [])
-  const unstarred = recent ? shown : shown.filter((output) => !starredKeys.has(outputKey(output)))
-  const needsYou = recent ? recent.needsYou.filter((output) => shownKeys.has(outputKey(output))) : needingYou(unstarred, waitingCount)
+  // The starred come first, in their order, waiting or not, then what else waits on the user, then
+  // the rest in the order chosen.
+  const starredShown = stars.flatMap((key) => shown.find((output) => outputKey(output) === key) ?? [])
+  const unstarred = shown.filter((output) => !starredKeys.has(outputKey(output)))
+  const needsYou = needingYou(unstarred, waitingCount)
   const waitingKeys = new Set(needsYou.map(outputKey))
   const rest = unstarred.filter((output) => !waitingKeys.has(outputKey(output)))
   const groups = [
     ...(starredShown.length > 0 ? [{ key: 'starred', label: 'Starred', entries: entriesOf(starredShown) }] : []),
     ...(needsYou.length > 0 ? [{ key: 'waiting', label: 'Needs you', entries: entriesOf(needsYou) }] : []),
-    ...(recent
-      ? rest.length > 0 ? [{ key: 'opened', label: 'Opened lately', entries: entriesOf(rest) }] : []
-      : list.arrange(rest).map(({ key, label, entries }) => ({
-          key: `${list.order.id}:${key}`,
-          label,
-          entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
-        }))),
+    ...list.arrange(rest).map(({ key, label, entries }) => ({
+      key: `${list.order.id}:${key}`,
+      label,
+      entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
+    })),
   ]
   // Only with all of the starred there, on All: putting some of them in order would lose the
   // others' places.
@@ -224,9 +212,8 @@ export const LibraryView = ({
                 <EmptyState
                   size="section"
                   tinted
-                  icon={onRecent ? HistoryIcon : LibrariesIcon}
-                  title={onRecent ? 'Nothing recent' : 'Nothing here yet'}
-                  description={onRecent ? 'What needs you, and what you open, shows here, so you can find your way back to it.' : undefined}
+                  icon={LibrariesIcon}
+                  title="Nothing here yet"
                   actions={[{ label: 'Show all', onClick: () => onTabChange(ALL_TAB) }]}
                 />
               )}

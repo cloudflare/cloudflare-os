@@ -21,7 +21,6 @@ import { GadgetCodeView } from '@/gadgets/GadgetCodeView'
 import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
 import { useGadgetExports } from '@/gadgets/useGadgetExports'
 import { DEFAULT_GADGET_SETTINGS_TAB, type GadgetSettingsTab } from '@/gadgets/GadgetSettingsView'
-import { recordOpened } from '@/library/libraryRecent'
 import { CreateTemplate } from '@/library/CreateTemplate'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
@@ -143,13 +142,6 @@ export const AsidePane = (props: AsidePaneProps) => {
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
-  // Opened, beside a chat or a workspace or on its own page, for the Library's Recent tab: here,
-  // as wherever it is opened from shows it here.
-  const openedIn = gadget?.workspaceId
-  const openedId = gadget?.workpieceId
-  useEffect(() => {
-    if (openedIn !== undefined && openedId !== undefined) recordOpened(preferenceStore, { workspaceId: openedIn, workpieceId: openedId })
-  }, [preferenceStore, openedIn, openedId])
   // A gadget's settings, connections and code are its workspace's, which whoever it was shared
   // with to use does not build in, rename or delete there.
   const workspaces = useWorkspaces()

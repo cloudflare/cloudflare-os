@@ -13,9 +13,6 @@ export const MAX_SAVED_EXPORTS = 100
 /** The most outputs `AppPreferences.starredOutputs` holds. */
 export const MAX_STARRED_OUTPUTS = 200
 
-/** The most outputs `AppPreferences.openedOutputs` holds. */
-export const MAX_OPENED_OUTPUTS = 50
-
 /** The most workspaces `AppPreferences.workspaceStars` holds. */
 export const MAX_WORKSPACE_STARS = 200
 
@@ -110,8 +107,6 @@ export type AppPreferences = {
    * is not listed is kept, as the library may only not have read it yet. At most MAX_STARRED_OUTPUTS.
    */
   starredOutputs: OutputRef[]
-  /** The outputs the user opened last, latest first, each once. At most MAX_OPENED_OUTPUTS. */
-  openedOutputs: OutputRef[]
   /**
    * The workspaces the user starred on the Workspaces page, by their ids, in the order they put
    * them, the latest starred first: apart from those pinned to the sidebar, which is the account's
@@ -138,7 +133,6 @@ export const EMPTY_PREFERENCES: AppPreferences = {
   asideShown: {},
   savedExports: {},
   starredOutputs: [],
-  openedOutputs: [],
   workspaceStars: [],
   pinnedChats: [],
   pinnedApps: [],
@@ -208,7 +202,6 @@ export const decodePreferences = (stored: StoredPreferences): AppPreferences => 
   asideShown: entriesOf(parse(stored.asideShown), isString),
   savedExports: entriesOf(parse(stored.savedExports), isSavedExport),
   starredOutputs: listOf(parse(stored.starredOutputs), isOutputRef),
-  openedOutputs: listOf(parse(stored.openedOutputs), isOutputRef),
   workspaceStars: listOf(parse(stored.workspaceStars), isString),
   pinnedChats: listOfFound(parse(stored.pinnedChats), pinnedChatOf),
   pinnedApps: listOfFound(parse(stored.pinnedApps), pinnedAppOf),

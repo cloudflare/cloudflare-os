@@ -46,9 +46,8 @@ export type LibraryPaneProps = {
 export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, onOpenSettings }: LibraryPaneProps) => {
   const read = useLibrary()
   const preferences = usePreferences()
-  const { starredOutputs, openedOutputs } = usePreferencesSnapshot()
+  const { starredOutputs } = usePreferencesSnapshot()
   const stars = starredOutputs.map(outputKey)
-  const opened = openedOutputs.map(outputKey)
   const connection = useConnectionNotice()
   const offers = useOutputFormats()
   useDocumentTitle('Library')
@@ -86,7 +85,6 @@ export const LibraryPane = ({ tab, onTabChange, onOpenOutput, outputHref, onOpen
         formats={startableFormats(offers)}
         stars={stars}
         onStarsChange={changeStars}
-        opened={opened}
         onOpenOutput={onOpenOutput}
         outputHref={outputHref}
         onOpenWorkspace={onOpenWorkspace}

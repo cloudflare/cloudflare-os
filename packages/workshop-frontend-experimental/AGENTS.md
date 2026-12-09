@@ -63,7 +63,7 @@ enforces all of it (`vite.config.ts` at the repo root), by alias and by relative
 and layouts take plain typed props and callbacks.
 
 What the user last chose that should follow them (recent commands, what was last beside each page,
-the file each export save made, their Library stars and what they opened last, their starred
+the file each export save made, their Library stars, their starred
 workspaces, the apps pinned to the sidebar and the order of its tiles, and each workspace's icon) is kept in their User DO, whose `UserPreferences` is
 a map of strings the app owns: each field JSON under its own key, with the app's own bounds, read
 defensively (`prefs/preferenceFields.ts`). It is live through
@@ -646,16 +646,14 @@ workspace, each a menu of its own) and searched.
 It has a tab each (`?tab=`, kept in place in the history, at the start of the line, with the
 list's controls at its end (`Tabs`' `end`, `ListToolbar`'s `inline`, whose search is a button
 until it is opened into the room between), and scrolled along it where it is too short for both;
-on a narrow screen the controls are under the list): All, Recent, and one for each type something
-has been made as, once there is more than one. Recent is what waits on the user (the "N waiting"
-its row and card say), under Needs you, most waiting first, then what they opened last (the
-user's `opened` in the outputs feed, recorded through it where `AsidePane` shows a gadget,
-whichever page it is opened from; `library/libraryRecent.ts`, plain and tested), the twelve latest.
-It starts at All. Every tab is the same list under the
+on a narrow screen the controls are under the list): All, which it starts at, and one for each
+type something has been made as, once there is more than one. Every tab is the same list under the
 same controls, of what the tab has, so the types are tabs rather than filters, and the filter menu
-has the rest, Starred among them. On every tab but Recent, the starred come first, in their order,
-waiting or not, which is dragged on All while nothing narrows them, then what else waits on the
-user, then the rest in the order chosen. `LibraryPane` reads what the page shows and
+has the rest, Starred among them. On every tab the starred come first, in their order, waiting or
+not, which is dragged on All while nothing narrows them, then what else waits on the user (the "N
+waiting" its row and card say), under Needs you, most waiting first (`library/libraryRecent.ts`'s
+`needingYou`), then the rest in the order chosen, the latest active first until another is. There
+is no tab of what is recent apart from that. `LibraryPane` reads what the page shows and
 `LibraryView` draws it from plain props, which is what the gallery renders over fake outputs.
 
 Each row and card has a more menu (`LibraryMoreItems`), opened by right-clicking it as a
@@ -737,11 +735,10 @@ offered.
 
 The library (everything the user's workspaces have made) comes from one live subscription,
 `OutputsFeedProvider` (`subscribeToOutputs()`, kept by `library/OutputsFeed.ts`, plain and tested);
-read it with `useLibrary()`, and never call `listOutputs()` from the app. Stars, their order and
-what was opened last are the user's own, kept in their preferences (`starredOutputs`,
-`openedOutputs`), with the rules in `library/libraryStars.ts` (`keepStars`) and
-`library/libraryRecent.ts` (`recordOpened`, from the aside): shown at once, and given way to if
-refused, as any preference is. A star for an output that is not listed is kept: it may only not
+read it with `useLibrary()`, and never call `listOutputs()` from the app. Stars and their order
+are the user's own, kept in their preferences (`starredOutputs`), with the rules in
+`library/libraryStars.ts` (`keepStars`): shown at once, and given way to if refused, as any
+preference is. A star for an output that is not listed is kept: it may only not
 have been read yet, as while the index catches up; past the bound the last star goes.
 
 Its New button is a menu of the formats that can be started by asking for one (not those whose

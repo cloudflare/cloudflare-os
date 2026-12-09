@@ -103,7 +103,6 @@ describe('decoding', () => {
     const { store, server } = started()
     await server().updated({
       starredOutputs: JSON.stringify([{ workspaceId: 'w', workpieceId: 2 }, { workspaceId: 'w', workpieceId: 'x' }]),
-      openedOutputs: JSON.stringify({ not: 'a list' }),
       workspaceStars: JSON.stringify(['b', 3, 'a']),
       workspaceLooks: JSON.stringify({ a: { shape: 'rocket', color: 'blue' }, b: { shape: 'gone', color: 'red' }, c: 'not a look' }),
     })
