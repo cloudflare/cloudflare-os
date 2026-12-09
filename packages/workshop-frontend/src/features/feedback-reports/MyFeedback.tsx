@@ -18,6 +18,9 @@ const STATUS_VARIANTS: Record<FeedbackReportStatus, 'outline' | 'warning' | 'neu
   answered: 'outline',
   waitingOnReporter: 'warning',
   withAdmin: 'outline',
+  fixSuggested: 'outline',
+  fixInProgress: 'outline',
+  fixProposed: 'outline',
   closed: 'neutral',
 }
 
