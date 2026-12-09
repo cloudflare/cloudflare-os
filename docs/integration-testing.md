@@ -98,12 +98,13 @@ Run just these cases with `pnpm --filter @gadgets/integration-tests test:run __t
 drives it through the public RPC API and scripted agent turns whose code uses the built-in admin
 connection. It covers who can add the connection, how each read is observed and audited, what an
 agent is refused, who the observer check lets open a workspace that holds it, a spawned agent
-holding it through its spawner, and what demoting the owner or a collaborator does. Nothing of the connection or of
-the Admin API is faked.
+holding it through its spawner, and what demoting the owner or a collaborator does.
+`__tests__/admin-gatekeeper-actions.test.ts` covers its write, which waits for a person and is made
+once approved. Nothing of the connection or of the Admin API is faked.
 
 `__tests__/admin-gatekeeper-harness.ts` holds what the suite uses. The connection is added with
 `newAdminGatekeeper()`, as the picker adds it. Its scripted model (`turnModels()`) finds a turn's
-steps by a marker in the message that starts the turn, not by the order requests arrive in. Run it
+steps by a marker in the message that starts the turn, not by the order requests arrive in. Run one
 alone with `pnpm --filter @gadgets/integration-tests test:run __tests__/admin-gatekeeper.test.ts`.
 
 ### Storage isolation is by convention, because the alternative is worse
