@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CAPTURE_FRAME_WAIT_MS, canCaptureTab, captureTab } from './captureTab'
+import { CAPTURE_FRAME_WAIT_MS, CAPTURE_START_WAIT_MS, canCaptureTab, captureTab } from './captureTab'
 
 // The second animation frame's timestamp in every test: when the hidden dialog has been painted.
 const PAINTED_AT = 1016
@@ -56,7 +56,7 @@ const fakeCapture = (options: { frameCallbacks?: boolean } = {}) => {
     width: 0,
     height: 0,
     getContext: () => ({ drawImage }),
-    toBlob: (done: (blob: Blob) => void, type: string) => done(new Blob(['picture'], { type })),
+    toBlob: (done: (blob: Blob) => void, type: string) => { log.push('encode'); done(new Blob(['picture'], { type })) },
   }
   const createElement = document.createElement.bind(document)
   vi.spyOn(document, 'createElement').mockImplementation((tag: string) => (
@@ -236,7 +236,8 @@ describe('captureTab', () => {
       await capture.videoFrame({ captureTime: PAINTED_AT + 5, presentationTime: PAINTED_AT + 9 })
       await picture
 
-      expect(capture.log).toEqual(['hide', 'draw', 'stop', 'restore'])
+      // Sharing ends and the dialog is back before the frame is encoded.
+      expect(capture.log).toEqual(['hide', 'draw', 'stop', 'restore', 'encode'])
       expect(capture.restore).toHaveBeenCalledOnce()
       expect(capture.video.srcObject).toBeNull()
       expect(vi.getTimerCount()).toBe(0)
@@ -253,6 +254,36 @@ describe('captureTab', () => {
       await expect(picture).rejects.toThrow('The canvas is tainted.')
       expect(capture.log).toEqual(['hide', 'cancel-frame', 'stop', 'restore'])
       expect(capture.restore).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('when the page is given no animation frame, as one in the background is', async () => {
+      const capture = fakeCapture()
+      const picture = capture.start()
+      picture.catch(() => {})
+      await capture.answerPrompt()
+      await vi.advanceTimersByTimeAsync(CAPTURE_START_WAIT_MS - 1)
+      expect(capture.log).toEqual(['hide'])
+
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(picture).rejects.toThrow('The capture took too long to start.')
+      expect(capture.log).toEqual(['hide', 'stop', 'restore'])
+      expect(capture.video.srcObject).toBeNull()
+      expect(capture.drawImage).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('when the capture never plays', async () => {
+      const capture = fakeCapture()
+      capture.video.play.mockReturnValue(new Promise(() => {}))
+      const picture = capture.start()
+      picture.catch(() => {})
+      await capture.paintHidden()
+      await vi.advanceTimersByTimeAsync(CAPTURE_START_WAIT_MS)
+
+      await expect(picture).rejects.toThrow('The capture took too long to start.')
+      expect(capture.log).toEqual(['hide', 'stop', 'restore'])
+      expect(capture.drawImage).not.toHaveBeenCalled()
       expect(vi.getTimerCount()).toBe(0)
     })
 
@@ -303,7 +334,7 @@ describe('captureTab', () => {
     await capture.videoFrame({ captureTime: PAINTED_AT, presentationTime: PAINTED_AT + 4 })
 
     await expect(picture).resolves.toBeInstanceOf(Blob)
-    expect(capture.log).toEqual(['hide', 'draw', 'stop', 'restore'])
+    expect(capture.log).toEqual(['hide', 'draw', 'stop', 'restore', 'encode'])
   })
 
   it('rejects, without hiding the dialog, when the browser cannot capture', async () => {
