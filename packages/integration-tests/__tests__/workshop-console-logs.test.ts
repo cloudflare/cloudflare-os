@@ -171,7 +171,7 @@ it.concurrent("a call cut short by a code update is not logged, but the gadget's
     // Calls on one stub arrive in order, so hang() is running once this returns.
     await facet.greet("ready");
 
-    const update = await ws.newChat("Update", null);
+    const update = await ws.newChat("Update", null, "auto");
     await ws.submitCodeChange(update, {
       generation: 0, revision: 0, clientId: "update", seq: 1, pins: [{ gadgetId, baseCommit: head }],
       change: diffFiles(files(gadgetId, MAINLINE), files(gadgetId, server("updated", "log"))),
