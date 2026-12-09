@@ -31,6 +31,8 @@ const BOUND_CALENDAR = "calendar/calendar/team%40group.calendar.google.com";
 const BOUND_EVENTS = "calendar/events/team%40group.calendar.google.com";
 const ALICE_CALENDAR = "calendar/calendar/alice%40example.com";
 const STANDUP = `${BOUND_CALENDAR}/event/standup`;
+const STANDUP_EVENT = `${BOUND_EVENTS}/event/standup`;
+const RETRO_EVENT = `${BOUND_EVENTS}/event/retro`;
 
 const timeMin = new Date("2026-11-03T00:00:00Z");
 const timeMax = new Date("2026-11-04T00:00:00Z");
@@ -49,8 +51,14 @@ type CalendarBackend = {
   shared: Record<string, string>;
   /** HTTP status a token's calendar lookups fail with. */
   roleStatus: Record<string, number>;
-  /** The events Google lists on the bound calendar. */
-  events: Array<{id: string; summary: string; start: {dateTime: string}; end: {dateTime: string}}>;
+  /** The events Google lists on the bound calendar, as a role with private access sees them. */
+  events: Array<{
+    id: string; summary: string; start: {dateTime: string}; end: {dateTime: string};
+    visibility?: string; guestsCanSeeOtherGuests?: boolean; status?: string; recurringEventId?: string;
+    eventType?: string;
+  }>;
+  /** The events each token looked up one at a time. */
+  eventLookups: Array<{token: string; eventId: string}>;
   /** The calendars each free/busy query named. */
   queries: Array<{token: string; calendarIds: string[]}>;
   /** The calendars each token looked up its role on. */
@@ -83,7 +91,13 @@ function calendarHarness(
     ],
     queries: [],
     lookups: [],
+    eventLookups: [],
   };
+  // Google shows a role without private access only a private event's time.
+  const seen = (event: CalendarBackend["events"][number], role: string) =>
+    event.visibility === "private" && !["owner", "writer"].includes(role)
+      ? {id: event.id, start: event.start, end: event.end, visibility: event.visibility}
+      : event;
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     const token = new Headers(init.headers).get("Authorization")?.replace(/^Bearer /, "") ?? "";
@@ -121,11 +135,12 @@ function calendarHarness(
       const items = calendarId === BOUND
         ? backend.events.filter(event => Date.parse(event.end.dateTime) > min && Date.parse(event.start.dateTime) < max)
         : [];
-      return json({summary: "Team", accessRole: role, items});
+      return json({summary: "Team", accessRole: role, items: items.map(event => seen(event, role))});
     }
     const event = url.pathname.match(/^\/calendar\/v3\/calendars\/[^/]+\/events\/([^/]+)$/);
+    if (event) backend.eventLookups.push({token, eventId: decodeURIComponent(event[1])});
     const found = event && role && backend.events.find(item => item.id === decodeURIComponent(event[1]));
-    if (found) return json(found);
+    if (found) return json(seen(found, role));
     return json({error: {code: 404}}, 404);
   });
 
@@ -211,7 +226,7 @@ describe("Google Calendar subresources", () => {
     await calendar.addObserver("late", "writer");
   });
 
-  it("reports the calendar its metadata and its events came from", async () => {
+  it("reports the calendar its metadata came from, and each event whose details every reader sees", async () => {
     const calendar = calendarHarness();
     using session = await calendar.session();
 
@@ -219,21 +234,51 @@ describe("Google Calendar subresources", () => {
     await session.listEvents({timeMin, timeMax});
 
     expect((await calendar.observations()).map(observation => observation.subresources))
-      .toEqual([[BOUND_CALENDAR], [BOUND_CALENDAR]]);
+      .toEqual([[BOUND_CALENDAR], [BOUND_EVENTS, STANDUP_EVENT, RETRO_EVENT]]);
+  });
+
+  it("reports each shared event by itself, an untitled one too", async () => {
+    const calendar = calendarHarness();
+    // Google hides it from readers entirely once it is made private and marked free.
+    calendar.backend.events[1].summary = "";
+    using session = await calendar.session();
+
+    await session.listEvents({timeMin, timeMax});
+
+    expect((await calendar.observations()).map(observation => observation.subresources))
+      .toEqual([[BOUND_EVENTS, STANDUP_EVENT, RETRO_EVENT]]);
+  });
+
+  it.each([
+    ["a private event", {visibility: "private"}],
+    ["an event whose guest list its organizer hid", {guestsCanSeeOtherGuests: false}],
+    // Google hides some private events from readers entirely, one marked free among them.
+    ["an untitled private event", {visibility: "private", summary: ""}],
+    // Google shows readers only its name and time, and editors more.
+    ["an event Gmail added", {eventType: "fromGmail"}],
+  ])("reports the calendar for %s shown in full", async (_, hidden) => {
+    const calendar = calendarHarness();
+    Object.assign(calendar.backend.events[0], hidden);
+    using session = await calendar.session();
+
+    await session.listEvents({timeMin, timeMax});
+
+    expect((await calendar.observations()).map(observation => observation.subresources))
+      .toEqual([[BOUND_CALENDAR]]);
   });
 
   it.each(["reader", "writerWithoutPrivateAccess"])(
-    "reports a %s's metadata without private details, but any event shown with them", async role => {
+    "reports what a %s sees as any reader would: metadata, a private event's time, and shared events", async role => {
       const calendar = calendarHarness();
       calendar.backend.roles.owner = role;
+      calendar.backend.events[0].visibility = "private";
       using session = await calendar.session();
 
       await session.getCalendar();
-      // What Google shows such a role of an event now, it hides once the event is made private.
       await session.listEvents({timeMin, timeMax});
 
       expect((await calendar.observations()).map(observation => observation.subresources))
-        .toEqual([[BOUND_EVENTS], [BOUND_CALENDAR]]);
+        .toEqual([[BOUND_EVENTS], [BOUND_EVENTS, RETRO_EVENT]]);
     });
 
   it("reports a listing showing no event as every reader sees it, unless an action is pending in it", async () => {
@@ -254,15 +299,19 @@ describe("Google Calendar subresources", () => {
   it("reports the event a change is judged by, before any validation reveals it", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.owner = "writerWithoutPrivateAccess";
+    calendar.backend.events[1].visibility = "private";
     using session = await calendar.session();
 
     // The end it keeps from the event is what makes this start invalid.
     const start = {kind: "dateTime" as const, dateTime: new Date("2026-11-03T10:00:00Z")};
     await expect(Promise.resolve(session.updateEvent("standup", {start}))).rejects.toThrow(/end must be after start/);
     await session.updateEvent("standup", {title: "Daily standup"});
+    // The private retro shows only its time; the standup now has a change pending.
+    await session.updateEvent("retro", {title: "Retrospective"});
+    await session.updateEvent("standup", {location: "Room 4"});
 
     expect((await calendar.observations()).map(observation => observation.subresources))
-      .toEqual([[BOUND_CALENDAR], [BOUND_CALENDAR]]);
+      .toEqual([[BOUND_EVENTS, STANDUP_EVENT], [BOUND_EVENTS, STANDUP_EVENT], [BOUND_EVENTS], [BOUND_CALENDAR]]);
   });
 
   it("reports the bound calendar's free/busy on a binding limited to it", async () => {
@@ -351,6 +400,86 @@ describe("Google Calendar verifyObserverAccess", () => {
       .resolves.toEqual({allowedObserverIds: []});
   });
 
+  it("checks a shared event once, with the connected account, and each observer only for reading the calendar", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.roles.writer = "writer";
+    calendar.backend.roles.busy = "freeBusyReader";
+    const observers = {reader: "reader", writer: "writer", busy: "busy", absent: "absent"};
+
+    await expect(calendar.verify(observers, [BOUND_EVENTS, RETRO_EVENT]))
+      .resolves.toEqual({allowedObserverIds: ["reader", "writer"]});
+    await expect(calendar.verify({reader: "reader"}, [RETRO_EVENT]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+    // Asked of the connected account, once for everyone and both checks.
+    expect(calendar.backend.eventLookups).toEqual([{token: "owner", eventId: "retro"}]);
+  });
+
+  it("looks up no event for observers who see private details anyway", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.writer = "writer";
+
+    await expect(calendar.verify({owner: "owner", writer: "writer"}, [BOUND_EVENTS, RETRO_EVENT]))
+      .resolves.toEqual({allowedObserverIds: ["owner", "writer"]});
+    expect(calendar.backend.eventLookups).toEqual([]);
+  });
+
+  it("lets a reader in on the answers it needs when Google refuses the one it doesn't", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    vi.useFakeTimers({toFake: ["Date"]});
+    await expect(calendar.verify({reader: "reader"}, [BOUND_EVENTS, RETRO_EVENT]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+
+    // Whether the reader sees private details is asked again first, but only its role as a
+    // reader, still recent, decides.
+    vi.setSystemTime(Date.now() + 15_000);
+    calendar.backend.roleStatus.reader = 403;
+    await expect(calendar.verify({reader: "reader"}, [BOUND_EVENTS, RETRO_EVENT]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+  });
+
+  it.each([
+    ["made private", (backend: CalendarBackend) => { backend.events[1].visibility = "private"; }],
+    ["had its guest list hidden", (backend: CalendarBackend) => { backend.events[1].guestsCanSeeOtherGuests = false; }],
+    // A cancelled event keeps its details where Google can restore it.
+    ["been cancelled as a private event", (backend: CalendarBackend) => {
+      Object.assign(backend.events[1], {status: "cancelled", visibility: "private"});
+    }],
+    ["been cancelled as an occurrence of a private series", (backend: CalendarBackend) => {
+      Object.assign(backend.events[1], {status: "cancelled", recurringEventId: "series"});
+      backend.events.push({...backend.events[1], id: "series", status: undefined, recurringEventId: undefined, visibility: "private"});
+    }],
+    // Google answers 404 for every event on a calendar the account can no longer read, and for a
+    // private event marked free to a role without private access.
+    ["dropped out of the connected account's sight", (backend: CalendarBackend) => { delete backend.roles.owner; }],
+    ["vanished for a connected account without private access", (backend: CalendarBackend) => {
+      backend.roles.owner = "writerWithoutPrivateAccess";
+      backend.events.splice(1, 1);
+    }],
+  ])("lets only those who see private details observe an event that has since %s", async (_, change) => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    calendar.backend.roles.writer = "writer";
+    await calendar.observations(); // Bound before the account loses the calendar.
+    change(calendar.backend);
+
+    await expect(calendar.verify({reader: "reader", writer: "writer"}, [BOUND_EVENTS, RETRO_EVENT]))
+      .resolves.toEqual({allowedObserverIds: ["writer"]});
+  });
+
+  it.each([
+    ["deleted", (backend: CalendarBackend) => { backend.events.splice(1, 1); }],
+    ["been cancelled", (backend: CalendarBackend) => { backend.events[1].status = "cancelled"; }],
+  ])("keeps letting readers observe a shared event that has since %s", async (_, change) => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.reader = "reader";
+    change(calendar.backend);
+
+    await expect(calendar.verify({reader: "reader"}, [BOUND_EVENTS, RETRO_EVENT]))
+      .resolves.toEqual({allowedObserverIds: ["reader"]});
+  });
+
   it("caches each answer of a mixed verification under its own subresource", async () => {
     const calendar = calendarHarness();
     calendar.backend.roles.alice = "reader";
@@ -386,7 +515,7 @@ describe("Google Calendar verifyObserverAccess", () => {
     ["another Google gatekeeper's subresource", "bigquery/project/proj/dataset/sales"],
     ["no namespace", "freeBusy/alice%40example.com"],
     ["more than one resource", "calendar/freeBusy/alice%40example.com/freeBusy/bob%40example.com"],
-    ["an event", STANDUP],
+    ["an event of the calendar shown with private details", STANDUP],
     ["an event outside a calendar", "calendar/event/standup"],
     ["an unknown kind of calendar resource", "calendar/acl/alice%40example.com"],
   ])("denies everyone for an ID with %s", async (_, subresource) => {
