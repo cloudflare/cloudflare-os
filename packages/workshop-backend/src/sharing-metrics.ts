@@ -5,8 +5,8 @@
 // best-effort: nothing here can change how an open ends.
 
 import {
-  recordSharing, type SharingCause, type SharingGrant, type SharingMetricInput, type SharingReason,
-  type SharingSource, type SharingStage,
+  recordSharing, type SharingCause, type SharingGrant, type SharingReason, type SharingSource,
+  type SharingStage,
 } from "@gadgets/observability/metrics";
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, OPEN_WORKSPACE_ERROR_CODES, SNAPSHOT_SHARING_ERROR_CODES,
@@ -26,10 +26,8 @@ const MAX_FAILURE_POINTS = 32;
 /** The workspace an open is of (OverseerImpl). */
 export interface SharingOpenHost {
   readonly ctx: {readonly id: {toString(): string}};
-  /**
-   * Its stored owner, not OverseerImpl.ownerId, which deletion clears while the owner may still
-   * try to open it.
-   */
+  readonly ownerId?: string;
+  /** Its stored owner, for while deletion has cleared `ownerId` and the owner may still open it. */
   readonly storage: {readonly ownerId: {get(): string | undefined}};
 }
 
@@ -123,10 +121,15 @@ export class SharingOpen {
   // Records the open, refused with `refusal` if given. Logs rather than throws what that throws.
   #end(refusal?: {error: unknown}): void {
     try {
-      if (this.actorId === this.host.storage.ownerId.get()) return;
+      let ownerId = this.host.ownerId ?? this.host.storage.ownerId.get();
+      if (this.actorId === ownerId) return;
+      let open = {
+        actorId: this.actorId, ownerId, workspaceId: this.host.ctx.id.toString(),
+        grant: this.grant, gadgetId: this.details.gadgetId,
+      };
       let reason = refusal ? this.#reason ?? this.#refusalReason(refusal.error) : undefined;
-      this.#record({
-        eventType: "open", source: this.details.source, stage: this.stage,
+      recordSharing({
+        ...open, eventType: "open", source: this.details.source, stage: this.stage,
         outcome: refusal ? "refused" : "admitted", reason,
         durationMs: Date.now() - this.#startedAt,
         connectionsInScope: this.#connectionsInScope,
@@ -138,22 +141,14 @@ export class SharingOpen {
           .filter(failure => !failure.failing || reason !== "error")
           .toSorted((a, b) => Number(b.failing) - Number(a.failing));
       for (let {connection, cause, failing} of failures.slice(0, MAX_FAILURE_POINTS)) {
-        this.#record({
-          eventType: "connection.failed", cause, disposition: failing ? "refused" : "repaired",
-          ...connectionFields(connection),
+        recordSharing({
+          ...open, eventType: "connection.failed", cause,
+          disposition: failing ? "refused" : "repaired", ...connectionFields(connection),
         });
       }
     } catch (error) {
       logger.warn("failed to record a sharing metric", {event: "sharing.metrics.failed", error});
     }
-  }
-
-  #record(event: Omit<SharingMetricInput,
-      "actorId" | "ownerId" | "workspaceId" | "grant" | "gadgetId">): void {
-    recordSharing({
-      ...event, actorId: this.actorId, ownerId: this.host.storage.ownerId.get(),
-      workspaceId: this.host.ctx.id.toString(), grant: this.grant, gadgetId: this.details.gadgetId,
-    });
   }
 
   // Why the open was refused with `error`: its code says, or else how far it got.
