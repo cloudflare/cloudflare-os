@@ -14,6 +14,7 @@ import {
   PreviewOAuthConfigurationError,
   type PreviewOAuthState,
 } from "@gadgets/gatekeeper-kit/preview-oauth";
+import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { exchangeAuthCode, getAccessToken, getGoogleAccountDescription, getGoogleAccountProfile, getGoogleVerifiedEmail, GoogleAccessToken, GoogleUserInfoError, RefreshFailure, revokeGoogleToken } from "./google-api";
 import type { GoogleDocEditSession, GoogleDocReadSession } from "./docs-types";
@@ -889,9 +890,10 @@ export class UserAccount extends DurableObject<Env> {
       access.set(subresource, await this.#access.cached(subresource, ttl, () => api.hasCalendarRole(
           calendarId, kind === "events" ? hasCalendarReadRole : hasCalendarPrivateAccessRole)));
     }
-    // Google answers for one event per request, so a few run at a time.
+    // Google answers for one event per request, so a few run at a time, and once one fails no more
+    // start: the rest would only spend the account's quota.
     let eventEntries = [...events];
-    let eventAnswers = await mapWithConcurrency(eventEntries, DEFAULT_CONCURRENCY,
+    let eventAnswers = await mapLimit(eventEntries, DEFAULT_CONCURRENCY,
       ([subresource, {calendarId, eventId}]) =>
         this.#access.cached(subresource, ttl, () => api.readersSeeAsMuch(calendarId, eventId)));
     eventEntries.forEach(([subresource], index) => access.set(subresource, eventAnswers[index]));

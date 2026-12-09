@@ -325,7 +325,7 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
       if (matches.length > 0) return undefined;
       throw error;
     });
-    return calendar && hasCalendarReadRole(calendar) ? [...matches, calendarOption(calendar)] : matches;
+    return calendar && hasCalendarReadRole(calendar) ? [calendarOption(calendar), ...matches] : matches;
   }
 }
 
