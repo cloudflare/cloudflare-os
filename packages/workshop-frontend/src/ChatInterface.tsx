@@ -1,4 +1,6 @@
-import { logRpcFailure, rpcFailureDescription } from "./rpcErrors";
+import { isCuredByReplacementSession, logRpcFailure, rpcFailureDescription } from "./rpcErrors";
+import { useDeferredConnectionAccept } from "./features/chat/useDeferredConnectionAccept";
+import { newCapsuleGatekeeper } from "./features/chat/composer/useComposerResources";
 import { ChatNotificationsMenu } from "./features/notifications/ChatNotificationsMenu";
 import { unreadCountOf, useUnreadState } from "./features/notifications/UnreadStateBridge";
 import { UnreadBadge } from "./features/notifications/UnreadBadge";
@@ -2846,6 +2848,8 @@ function ChatInterface({
   // pre-seeded with the agent's vendor/resource; on creation we finalize acceptConnectionRequest.
   const [connectionAccept, setConnectionAccept] = useState<{
     requestId: string;
+    /** Where the request's card is: the modal outlives a switch to another chat. */
+    card: { chatId: number; sequence: number };
     vendorId: string;
     resourceUrl?: string;
     resourceUrlPattern?: string;
@@ -2858,6 +2862,22 @@ function ChatInterface({
   const [processingConnections, setProcessingConnections] = useState<Set<string>>(
     new Set(),
   );
+  const deferConnectionAccept = useDeferredConnectionAccept(overseer, {
+    onStart: (requestId) => setProcessingConnections((prev) => new Set(prev).add(requestId)),
+    onSettled: (requestId) => setProcessingConnections((prev) => {
+      const next = new Set(prev);
+      next.delete(requestId);
+      return next;
+    }),
+    onError: (err) => {
+      console.error("Failed to finalize connection after the workspace reconnected:", err);
+      toasts.add({
+        title: "Failed to add connection",
+        description: rpcFailureDescription(err),
+        variant: "error",
+      });
+    },
+  });
   // Starts on what this browser last saw, so a new chat's selector doesn't wait on the server.
   const [availableModels, setAvailableModels] = useState<AiChatAuthorInfo[]>(() => getCachedModels(userId));
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
@@ -4984,6 +5004,7 @@ function ChatInterface({
   const handleAcceptConnection = (msg: AiChatMessage & { type: "connectionRequest" }) => {
     setConnectionAccept({
       requestId: msg.requestId,
+      card: { chatId: msg.chatId, sequence: msg.sequence },
       vendorId: msg.vendorId,
       resourceUrl: msg.resourceUrl,
       resourceUrlPattern: msg.resourceUrlPattern,
@@ -5003,21 +5024,27 @@ function ChatInterface({
   const handleConnectionCreated = async (
     accept: typeof connectionAccept,
     gk: RpcStub<GatekeeperClient<any>>,
+    gatekeeperId: WorkpieceId,
   ) => {
     if (!accept) {
       gk[Symbol.dispose]();
       return;
     }
+    const session = overseer;
+    let deferred = false;
     setProcessingConnections((prev) => new Set(prev).add(accept.requestId));
     try {
-      const id = await gk.getId();
-      await overseer.acceptConnectionRequest(accept.requestId, {
-        gatekeeperId: id,
-      });
+      await session.acceptConnectionRequest(accept.requestId, { gatekeeperId });
       closeConnectionAccept(accept.requestId);
     } catch (err) {
-      console.error("Failed to finalize connection:", err);
-      toasts.add({ title: "Failed to add connection", variant: "error" });
+      if (isCuredByReplacementSession(err)) {
+        console.debug("Accepting the connection request once the session is replaced:", err);
+        closeConnectionAccept(accept.requestId);
+        deferred = true;
+      } else {
+        console.error("Failed to finalize connection:", err);
+        toasts.add({ title: "Failed to add connection", variant: "error" });
+      }
     } finally {
       gk[Symbol.dispose]();
       setProcessingConnections((prev) => {
@@ -5025,6 +5052,9 @@ function ChatInterface({
         next.delete(accept.requestId);
         return next;
       });
+    }
+    if (deferred) {
+      deferConnectionAccept({ requestId: accept.requestId, gatekeeperId, card: accept.card, session });
     }
   };
 
@@ -5999,9 +6029,10 @@ function ChatInterface({
             key={workspaceId}
             ownsWorkspace={ownsWorkspace}
             createCapsuleGatekeeper={(accountId, url) =>
-              overseer.newGatekeeper(accountId, url)
+              newCapsuleGatekeeper(overseer, accountId, url)
             }
             getOverseer={getOverseer}
+            deferToReplacementSession
             onSend={handleNewChatSend}
             focusOffer={focusForChat(unusedPaneFocus, null)}
             onFocusOfferUsed={onFocusOfferUsed}
@@ -7111,9 +7142,10 @@ function ChatInterface({
                     ownsWorkspace={ownsWorkspace}
                     chatKey={selectedChatId}
                     createCapsuleGatekeeper={(accountId, url) =>
-                      overseer.newGatekeeper(accountId, url)
+                      newCapsuleGatekeeper(overseer, accountId, url)
                     }
                     getOverseer={getOverseer}
+                    deferToReplacementSession
                     onSend={handleSend}
                     focusOffer={focusForChat(unusedPaneFocus, selectedChatId)}
                     onFocusOfferUsed={onFocusOfferUsed}
@@ -7303,7 +7335,7 @@ function ChatInterface({
         open={connectionAccept !== null}
         onClose={() => closeConnectionAccept(connectionAccept?.requestId)}
         getOverseer={getOverseer}
-        onCreated={(gk) => handleConnectionCreated(connectionAccept, gk)}
+        onCreated={(gk, id) => handleConnectionCreated(connectionAccept, gk, id)}
         initialVendorId={connectionAccept?.vendorId}
         initialResourceUrl={connectionAccept?.resourceUrl}
         initialResourceTypeId={connectionAccept?.resourceTypeId}
