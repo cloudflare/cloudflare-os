@@ -1,5 +1,5 @@
 import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, AiChatMessage, AiChatAuthorInfo, AiToolCall, AiChatMessageBody, AiChatStreamEvent, AlwaysAvailableResource, BlueprintBinding, BlueprintMerge, BlueprintOutput, ChatGadgetPinRecord, MainlineMergeGadget, WorkpieceId, type AiModelConfig, isTextLikeAttachmentMimeType, validateBindingName } from '@gadgets/workshop-shared/api';
-import { applyCodeChange, codeChangeSerializedSize, MAX_CODE_CHANGE_SIZE, replaceSpanChange, validateCodeChangeSchema,
+import { applyCodeChange, codeChangeSerializedSize, isGitlinkRef, MAX_CODE_CHANGE_SIZE, replaceSpanChange, validateCodeChangeSchema,
   validateCodeChangeContent, type FileContent, type CodeContent, type CodeChange,
   type FileChange } from '@gadgets/workshop-shared/code-change';
 import { PDF_MIME_TYPE, modelApiSupportsPdfAttachments } from './chat-attachment-pdf';
@@ -34,7 +34,7 @@ import { traceRejectedToolCall, traceTool } from "./agent-tracing";
 import { AgentTurnError, completeText, httpStatusFromError, zeroUsage } from "./ai-invoke";
 import type { CachedRequest, ModelHandle } from "./ai-models";
 import { blobOid } from "./git-codec";
-import { assertNoNul, type WholeTextReadOptions } from "./git-cache";
+import { assertNoNul, assertNotGitlink, assertOverlayRoomAt, type WholeTextReadOptions } from "./git-cache";
 import type {
   AiChatAgentContext, ChatBindingEntry, CompactionCheckpoint, StoredAssistantMessage,
   StoredChatMessage, StoredToolCall,
@@ -579,11 +579,13 @@ export interface AgentHooks {
 
   /**
    * Throws the same descriptive errors readFileAtCommit does when `path` names a symlink or
-   * submodule in the commit's tree -- the write side of the tree-entry modes rules. Absent
-   * paths (new files) and regular files pass, including ones whose content is unreadable
-   * (a whole-file write is coherent against any base).
+   * submodule in the commit's tree -- the write side of the tree-entry modes rules -- and when
+   * it lies beneath something that is not a directory, in the tree or in the worktree's
+   * uncommitted `overlay`. Absent paths (new files) and regular files pass, including ones whose
+   * content is unreadable (a whole-file write is coherent against any base).
    */
-  assertWorktreePathWritable(commit: string, path: string): Promise<void>;
+  assertWorktreePathWritable(
+      commit: string, path: string, overlay: ReadonlyMap<string, FileContent>): Promise<void>;
 
   /**
    * The grep tool's scan: the lines matching `pattern` in the searchable files under `path` in
@@ -1910,12 +1912,20 @@ async function runAgentPass(
       : Promise<string | undefined> => {
     let base = worktreeBase(worktreeId);
     if (base === undefined) return undefined;
+    let wasRemoved = worktreeRemovedPaths.get(worktreeId)?.has(filename) ?? false;
     let text = await hooks.readFileAtCommit(base, filename, options);
     // A re-root by a concurrent call of the same execution can move the base during the read,
     // whose text is then the old base's: read the new one instead.
     if (worktreeBase(worktreeId) !== base) {
       return await faultWorktreeBase(worktreeId, filename, options);
     }
+    // Such a call may also have written the path during the read, or deleted it: its change
+    // stands, where caching the base text over it would leave the session content holding
+    // what no recorded change made.
+    if (sessionContent.get(worktreeId)?.has(filename)) {
+      return await readSessionText(worktreeId, filename);
+    }
+    if (!wasRemoved && worktreeRemovedPaths.get(worktreeId)?.has(filename)) return undefined;
     if (text === undefined) return undefined;
     sessionContent = new Map(sessionContent);
     let files = new Map(sessionContent.get(worktreeId));
@@ -1938,6 +1948,7 @@ async function runAgentPass(
   // byte replacements still require a separate composition protocol.
   let readSessionText = async (id: WorkpieceId, filename: string): Promise<string | undefined> => {
     const value = sessionContent.get(id)?.get(filename);
+    assertNotGitlink(filename, value);
     return value === undefined || typeof value === "string" ? value
       : hooks.readBlobText(value.oid, filename);
   };
@@ -1963,6 +1974,7 @@ async function runAgentPass(
       }
     }
     let value = sessionContent.get(id)?.get(filename);
+    assertNotGitlink(filename, value);
     if (value !== undefined && typeof value !== "string") {
       return {source: {kind: "blob", reader: await hooks.openBlob(value.oid)}};
     }
@@ -2068,6 +2080,13 @@ async function runAgentPass(
         }
         let newContent = sessionContent.get(id)?.get(filename);
         if (oldContent === newContent) continue;
+        // A gitlink has no text to diff: its commit says what changed, and a file that replaced
+        // one is all new.
+        if (isGitlinkRef(newContent)) {
+          fileDiffParts.push(`${filename}: submodule pinned at commit ${newContent.commitId}`);
+          continue;
+        }
+        if (isGitlinkRef(oldContent)) oldContent = undefined;
         if ((newContent !== undefined && typeof newContent !== "string") ||
             (oldContent !== undefined && typeof oldContent !== "string")) {
           fileDiffParts.push(`${filename}: binary content changed`); continue;
@@ -2811,6 +2830,7 @@ async function runAgentPass(
                     const lastWrite = edits.findLastIndex(edit => edit.toolName === "writeFile");
                     const stored = sessionContent.get(workpieceId)?.get(toolCall.input.filename);
                     let source: LineSource;
+                    assertNotGitlink(toolCall.input.filename, stored);
                     if (edits.length === 0 && stored !== undefined && typeof stored !== "string") {
                       // A byte-backed file, which the live read rendered from its blob.
                       source = {kind: "blob", reader: await hooks.openBlob(stored.oid)};
@@ -3480,7 +3500,7 @@ async function runAgentPass(
       appendAgentEdit(id, {[id]: [[path, change]]});
       // A write leaves the caller knowing the file's exact content, so it counts as a read for
       // editFile's gate, exactly as the writeFile tool records its own writes.
-      if (!("remove" in change)) markFileRead(id, path);
+      if (!("remove" in change || "setGitlink" in change)) markFileRead(id, path);
     },
     appendCommit: (id, commit, previousHead) => {
       pendingWorktreeCommits.push({worktreeId: id, commit, previousHead});
@@ -3837,12 +3857,16 @@ async function runAgentPass(
           // descriptive error reading one gets, and a base *directory* path too -- such a
           // write could never commit (a whole-file write needs no readable *content*, so this
           // is the one base check the set path makes). A removed path is a new file: the base
-          // entry it displaced is already gone, so no check applies.
+          // entry it displaced is already gone, so no base check applies. What the session
+          // holds is checked either way (see assertOverlayRoomAt): a gitlink it added through
+          // the Worktree binding is rejected the same way, and so is a path it wrote beneath.
           let base = worktreeBase(resolved.workpieceId);
-          if (base !== undefined &&
-              !sessionContent.get(resolved.workpieceId)?.has(filename) &&
+          let overlay = sessionContent.get(resolved.workpieceId) ?? new Map<string, FileContent>();
+          if (base !== undefined && !overlay.has(filename) &&
               !worktreeRemovedPaths.get(resolved.workpieceId)?.has(filename)) {
-            await hooks.assertWorktreePathWritable(base, filename);
+            await hooks.assertWorktreePathWritable(base, filename, overlay);
+          } else {
+            assertOverlayRoomAt(filename, overlay);
           }
 
           // The first write to an unpinned gadget with committed code pins it at the current
@@ -3951,6 +3975,7 @@ async function runAgentPass(
           if (before === undefined) {
             throw new Error("File does not exist.");
           }
+          assertNotGitlink(filename, before);
           if (typeof before !== "string") {
             throw new Error("This file's content was set as raw bytes (by writeBytes() or an " +
                 "upload), so editFile cannot change it until the change is accepted. Replace it " +

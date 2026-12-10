@@ -3587,7 +3587,7 @@ export type ChatAttachmentInfo =
  * MAX_BUFFERED_BLOB_SIZE bytes; `stream` for a larger file or one that is not text, read from the
  * workspace's store as the caller pulls, never held whole on the server; `absent` for a path
  * naming nothing or a directory; `unreadable` for a symlink or a submodule, with a message that
- * can quote the link's target.
+ * can quote the link's target, and a submodule's commit (see FileAtCommit).
  */
 export type AdminFileContent =
   | Exclude<FileAtCommit, { kind: "blob" }>
@@ -5226,7 +5226,8 @@ export type TreeNode =
  * the file's UTF-8 content; `absent` means the path names no entry at that commit (or names a
  * directory); `unreadable` means the entry exists but is not a regular file -- a symlink or a
  * submodule -- and carries a descriptive, path-flavored message suitable for display in place
- * of the file.
+ * of the file. A submodule's also carries `commitId`, the commit it pins, which belongs to
+ * another repository and so has no content here.
  *
  * `blob` names a regular file by its git blob instead of carrying its content: the caller reads
  * the bytes with Overseer.readBlob(). It is how content that is not text arrives (a NUL byte, or
@@ -5237,7 +5238,7 @@ export type FileAtCommit =
   | { kind: "text"; text: string }
   | { kind: "blob"; blob: BytesRef }
   | { kind: "absent" }
-  | { kind: "unreadable"; message: string };
+  | { kind: "unreadable"; message: string; commitId?: GitOid };
 
 /**
  * Maximum number of paths one Overseer.readFilesAtCommit() call may name. Callers with more

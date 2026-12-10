@@ -21,7 +21,8 @@ import {
 } from "@gadgets/workshop-shared/api";
 import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
-  requireTextFiles, type BytesRef, type FileContent, type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
+  isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
+  type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
@@ -49,7 +50,8 @@ import {
 } from "./workspace-listing.js";
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import {
-  GitCacheImpl, WorkspaceGitCache, assertNoNul, commitIdentityForAuthor, isTreePath,
+  GitCacheImpl, WorkspaceGitCache, assertNoNul, assertNotGitlink, assertOverlayRoomAt,
+  commitIdentityForAuthor, isTreePath, overlayDirectories,
   type WholeTextReadOptions,
 } from "./git-cache";
 import {
@@ -1085,7 +1087,7 @@ const pinnedBaseFiles = new WeakMap<BytesRef, string>();
 
 // The commit of `file` when a narrowed fold holds it as a pin's base file, undefined otherwise.
 function pinnedBaseCommit(file: FileContent): string | undefined {
-  return typeof file === "string" ? undefined : pinnedBaseFiles.get(file);
+  return typeof file === "string" || isGitlinkRef(file) ? undefined : pinnedBaseFiles.get(file);
 }
 
 // `content` restricted to `only`'s file, as a narrowed fold gives it.
@@ -3617,8 +3619,9 @@ class OverseerImpl implements AgentHooks {
 
   // AgentHooks implementation: the write side of the tree-entry modes rules (see
   // WorkspaceGitCache.assertWorktreePathWritable).
-  assertWorktreePathWritable(commit: string, path: string): Promise<void> {
-    return this.gitCache.assertWorktreePathWritable(commit, path);
+  assertWorktreePathWritable(
+      commit: string, path: string, overlay: ReadonlyMap<string, FileContent>): Promise<void> {
+    return this.gitCache.assertWorktreePathWritable(commit, path, overlay);
   }
 
   // AgentHooks implementation: the grep tool's scan (see scanWorkpieceForGrep).
@@ -3812,6 +3815,7 @@ class OverseerImpl implements AgentHooks {
     }
     const value = turn.getOverlayFiles(id).get(path);
     if (value !== undefined) {
+      if (isGitlinkRef(value)) return undefined;  // not a file, as fileOidAtCommit answers
       return typeof value === "string" ? this.gitCache.writeBlob(new TextEncoder().encode(value)).oid : value.oid;
     }
     if (turn.getRemovedPaths(id).has(path)) return undefined;
@@ -4036,6 +4040,16 @@ class OverseerImpl implements AgentHooks {
       return undefined;
     }
     return rows;
+  }
+
+  // `change`, based at `afterRevision` of the chat's `generation`, transformed over that
+  // generation's rows through `throughRevision` (see listChatChangesSince).
+  #rebaseChange(chatId: number, generation: number, afterRevision: number,
+                throughRevision: number, change: CodeChange): CodeChange {
+    let rows = this.listChatChangesSince(chatId, generation, afterRevision, throughRevision);
+    if (rows === undefined) throw chatStreamGoneError();
+    for (let row of rows) change = transformCodeChange(row.change, change).b;
+    return change;
   }
 
   // The generation's live (unretired) rows, in revision order: the rows not yet materialized
@@ -4592,11 +4606,14 @@ class OverseerImpl implements AgentHooks {
   }
 
   // All publication paths validate durable sources before ACK. No text may hold a NUL, which
-  // the git store reads back as binary; and text-only gadgets cannot acquire byte state, which
-  // their runtime cannot compile or display.
-  #validateByteChanges(change: CodeChange): void {
+  // the git store reads back as binary; and text-only gadgets cannot acquire byte or gitlink
+  // state, which their runtime cannot compile or display.
+  #validateNonTextChanges(change: CodeChange): void {
     for (const [id, entries] of Object.entries(change)) for (const [path, file] of entries) {
       assertNoNul(path, file);
+      if ("setGitlink" in file && !this.isWorktree(Number(id))) {
+        throw new Error("Submodule mutations require a worktree.");
+      }
       if (!("setBytes" in file)) continue;
       if (!this.isWorktree(Number(id))) throw new Error("Binary mutations require a worktree.");
       this.gitCache.assertBlob(file.setBytes.oid, file.setBytes.byteLength);
@@ -4666,7 +4683,7 @@ class OverseerImpl implements AgentHooks {
         });
         throw error;
       }
-      this.#validateByteChanges(change);
+      this.#validateNonTextChanges(change);
     }
 
     // The worktrees this step pins: every worktree of this chat its rows or commits touch that
@@ -4892,7 +4909,13 @@ class OverseerImpl implements AgentHooks {
     if (changedGadgets(submission.change).some(id => !this.isWorktree(id))) {
       this.assertChatMayChangeGadget(chatId);
     }
-    this.#validateByteChanges(submission.change);
+    this.#validateNonTextChanges(submission.change);
+    // Gitlinks are managed only through the Worktree binding, which keeps `.gitmodules` in step
+    // with them; no client produces one.
+    if (Object.values(submission.change).some(entries =>
+        entries.some(([, file]) => "setGitlink" in file))) {
+      throw new Error("Submodules can only be changed through a worktree binding.");
+    }
     let digest = await submissionDigest(submission);
 
     // Dedupe by (user, clientId, seq) before anything that can reject the base: a retry of an
@@ -4939,14 +4962,22 @@ class OverseerImpl implements AgentHooks {
       // Prefetch the current content. (Pin validation reads git directly in the synchronous
       // tail: the gadgets' own history is always held locally, so those reads never await.)
       let content = await this.getCurrentChatContent(chatId, meta);
+      // The fold retries on its own when the chat moves, so its content can come from a
+      // generation `meta` predates; the pins and rebase below must describe the same one.
+      if (this.chatCodeBase(this.getChatMetaOrThrow(chatId)).generation !== codeBase.generation) {
+        if (attempt < 3) continue;
+        throw new Error("The chat is changing too quickly; please retry.");
+      }
 
       // Prefetch any worktree edit bases the change needs (worktree content is lazy; see
-      // seedWorktreeEditBases). Transforms only ever drop file changes, so prefetching for the
-      // submitted change covers the transformed one; the synchronous tail re-checks against
-      // fresh content and retries on a miss. A touched worktree the chat holds no pin for yet
-      // has exactly one possible base -- its accepted commit, which the tail requires the
-      // submission's declaration (or the bridge's boundary) to name -- so it is resolved here
-      // from the record.
+      // seedWorktreeEditBases), for the change rebased over the rows it hasn't seen as the tail
+      // will rebase it: that drops an edit to a file a newer row replaced -- by a gitlink, say,
+      // whose base reads as no text, even once a Keep has moved it into the accepted commit.
+      // Transforms only ever drop file changes, so rows landing meanwhile can only shrink the
+      // set; the synchronous tail re-checks against fresh content and retries on a miss. A
+      // touched worktree the chat holds no pin for yet has exactly one possible base -- its
+      // accepted commit, which the tail requires the submission's declaration (or the bridge's
+      // boundary) to name -- so it is resolved here from the record.
       let worktreeBases = this.worktreePinBases(meta);
       for (let id of changedGadgets(submission.change)) {
         let record = this.storage.gadgets.get(id);
@@ -4956,20 +4987,58 @@ class OverseerImpl implements AgentHooks {
       }
       let worktreeSeeds = new Map<string, string | null>();
       if (worktreeBases.size > 0) {
-        await this.#prefetchWorktreeSeeds(content, submission.change, worktreeBases,
+        let rebased = bridge === undefined ? submission.change : this.#rebaseChange(
+            chatId, bridge.generation, submission.revision, bridge.finalRevision,
+            submission.change);
+        rebased = this.#rebaseChange(chatId, codeBase.generation,
+            bridge === undefined ? submission.revision : 0, codeBase.revision, rebased);
+        await this.#prefetchWorktreeSeeds(content, rebased, worktreeBases,
                                           worktreeSeeds, this.#readNewEditBase);
         // Enforce the write side of the tree-entry modes on the submission's worktree `set`s
         // and `remove`s, the same check the agent's writeFile tool makes: a path the current
         // content doesn't hold still has its base entry live, and writing over -- or deleting --
         // a symlink, gitlink, or directory is rejected with the descriptive error. Edits need no
-        // separate check (their base seeding above throws it). Ingestion-only: recorded rows are
-        // never re-checked, so folds stay deterministic.
+        // separate check (their base seeding above throws it). Room in the content is left to
+        // the tail, which checks it against the batch's result. Ingestion-only: recorded rows
+        // are never re-checked, so folds stay deterministic.
+        //
+        // The exception is a base gitlink the chat deleted, whose path is free. The content
+        // holds nothing at a deleted path, so only the chat's change stream tells it from an
+        // untouched one, and it is read only for this: no other refused entry can be deleted.
+        // A Keep or revert landing during the prefetches starts a stream that `worktreeBases`
+        // no longer matches; the path is then let through, and the tail retries against the
+        // new stream.
+        let touched: Map<WorkpieceId, Set<string>> | "moved" | undefined;
+        let removedByChat = (id: WorkpieceId, path: string) => {
+          if (touched === undefined) {
+            if (this.chatCodeBase(this.getChatMetaOrThrow(chatId)).generation !==
+                codeBase.generation) {
+              touched = "moved";
+            } else {
+              // Nothing before the epoch survives its boundary, so the scan starts there, as
+              // buildChatContent's fold does.
+              let messages = [...this.storage.chats.list(
+                  {prefix: chatKeyPrefix(chatId), start: this.#epochStart(chatId)})];
+              touched = this.worktreeTouchedPaths(messages, chatChangeStatuses(messages),
+                  this.listLiveChatChanges(chatId, codeBase.generation));
+            }
+          }
+          return touched === "moved" || (touched.get(id)?.has(path) ?? false);
+        };
         for (let [key, entries] of Object.entries(submission.change)) {
-          let base = worktreeBases.get(Number(key));
+          let id = Number(key);
+          let base = worktreeBases.get(id);
           if (base === undefined) continue;
+          let files = content.get(id) ?? new Map<string, FileContent>();
           for (let [path, fileChange] of entries) {
-            if ("edit" in fileChange || content.get(Number(key))?.has(path)) continue;
-            await this.gitCache.assertWorktreePathWritable(base, path);
+            // An edit is checked after its transform, which drops it if a concurrent change
+            // replaced the file, say with a gitlink, and keeps the rest of the batch.
+            if ("edit" in fileChange) continue;
+            let held = files.get(path);
+            assertNotGitlink(path, held);
+            if (held !== undefined) continue;
+            await this.gitCache.assertWorktreePathWritable(
+                base, path, undefined, () => removedByChat(id, path));
           }
         }
       }
@@ -5066,12 +5135,8 @@ class OverseerImpl implements AgentHooks {
 
     if (bridge !== undefined) {
       // Transform over the closed generation's remaining rows to its tip...
-      let oldRows = this.listChatChangesSince(
-          chatId, bridge.generation, submission.revision, bridge.finalRevision);
-      if (oldRows === undefined) throw chatStreamGoneError();
-      for (let row of oldRows) {
-        transformed = transformCodeChange(row.change, transformed).b;
-      }
+      transformed = this.#rebaseChange(
+          chatId, bridge.generation, submission.revision, bridge.finalRevision, transformed);
       // ...then across the boundary. For every touched gadget the boundary map covers, the
       // cross-generation step is the identity map (the boundary commit's tree *is* the chat
       // content at the reset); a bridge-ineligible gadget, or one whose current-generation pin
@@ -5096,18 +5161,11 @@ class OverseerImpl implements AgentHooks {
         declarations.set(gadgetId, commitId);
       }
       // Land in the current generation: transform over all of its rows.
-      let newRows = this.listChatChangesSince(chatId, codeBase.generation, 0, codeBase.revision);
-      if (newRows === undefined) throw chatStreamGoneError();
-      for (let row of newRows) {
-        transformed = transformCodeChange(row.change, transformed).b;
-      }
+      transformed = this.#rebaseChange(chatId, codeBase.generation, 0, codeBase.revision,
+                                       transformed);
     } else {
-      let rows = this.listChatChangesSince(
-          chatId, codeBase.generation, submission.revision, codeBase.revision);
-      if (rows === undefined) throw chatStreamGoneError();
-      for (let row of rows) {
-        transformed = transformCodeChange(row.change, transformed).b;
-      }
+      transformed = this.#rebaseChange(chatId, codeBase.generation, submission.revision,
+                                       codeBase.revision, transformed);
     }
 
     // Establish pins: validate each declaration against the gadget's current head (tolerating
@@ -5193,6 +5251,24 @@ class OverseerImpl implements AgentHooks {
 
     // Content validation, against exactly what the change will apply to.
     validateCodeChangeContent(transformed, validationContent);
+    // What the prefetch's base checks saw may have moved meanwhile -- an agent step can have
+    // set a gitlink at a path -- so the same-path refusal runs again here, against the content
+    // before the batch. The batch's paths must then have room (see assertOverlayRoomAt) in its
+    // result, not the content before it: a rename into the path whose files the batch removes
+    // passes, two of its writes that overlap are refused, and a remove needs no room. The
+    // result's directories are listed once, so a large batch is checked in linear time.
+    let applied = applyCodeChange(validationContent, transformed);
+    for (let [key, entries] of Object.entries(transformed)) {
+      let id = Number(key);
+      if (!worktreeBases.has(id)) continue;
+      let before = validationContent.get(id);
+      let after = applied.get(id) ?? new Map<string, FileContent>();
+      let directories = overlayDirectories(after);
+      for (let [path] of entries) {
+        assertNotGitlink(path, before?.get(path));
+        if (after.has(path)) assertOverlayRoomAt(path, after, directories);
+      }
+    }
 
     // Materialize the pending window first when this row must not join it:
     //  - Attribution: the newest live rows belong to a different author who has gone idle, and
@@ -5217,9 +5293,7 @@ class OverseerImpl implements AgentHooks {
       codeBase = this.chatCodeBase(meta);
     }
 
-    let row = this.#appendChatChangeRow(
-        chatId, meta, author, transformed, newPins,
-        applyCodeChange(validationContent, transformed),
+    let row = this.#appendChatChangeRow(chatId, meta, author, transformed, newPins, applied,
         {clientId: submission.clientId, seq: submission.seq});
     return {generation: row.generation, revision: row.revision};
   }
@@ -5827,7 +5901,7 @@ class OverseerImpl implements AgentHooks {
       }
       let commitId: string;
       try {
-        // Ingestion refuses NUL (#validateByteChanges); a chat may hold rows from before it did.
+        // Ingestion refuses NUL (#validateNonTextChanges); a chat may hold rows from before it did.
         for (let [path, text] of files) assertNoNul(path, {set: text});
         commitId = await this.gitCache.writeFilesAsCommit(files, {
           parents,
@@ -8294,7 +8368,7 @@ class OverseerImpl implements AgentHooks {
   }
 
   async #prepareWorkspaceAttachmentFiles(
-      chatId: number, attachments: ChatAttachmentRef[] | undefined): Promise<Map<string, FileContent>> {
+      chatId: number, attachments: ChatAttachmentRef[] | undefined): Promise<Map<string, string | BytesRef>> {
     if (!attachments?.length) return new Map();
     let used = new Set<string>();
     // Names live in chat-scoped message metadata, not the workspace-wide payload collection.
@@ -8317,7 +8391,7 @@ class OverseerImpl implements AgentHooks {
       for (const path of content.get(worktree.id)?.keys() ?? []) used.add(path.split("/")[0]);
     }
 
-    let files = new Map<string, FileContent>();
+    let files = new Map<string, string | BytesRef>();
     for (let attachment of attachments) {
       if (attachment.oid !== undefined && attachment.size > MAX_BUFFERED_BLOB_SIZE) {
         // Named by its blob, unread. As a text OT it would be held whole wherever the chat's
@@ -8335,7 +8409,7 @@ class OverseerImpl implements AgentHooks {
       // exceed the OT record budget; use the same immutable byte ingress as binary files rather
       // than accepting it on the first message but rejecting it on later messages.
       const text = decodeChatAttachmentText(attachment.mimeType, data);
-      const value: FileContent = text !== undefined && (worktree === undefined ||
+      const value: string | BytesRef = text !== undefined && (worktree === undefined ||
           codeChangeSerializedSize({[worktree.id]: [[path, {set: text}]]}) <= MAX_CODE_CHANGE_SIZE) ? text
           : attachment.oid !== undefined ? {oid: attachment.oid, byteLength: data.byteLength}
           : this.gitCache.writeBlob(data);
@@ -8387,7 +8461,7 @@ class OverseerImpl implements AgentHooks {
       this.gitCache.writeBlob(await this.getChatAttachmentData(chatId, id)).oid;
     const projected = {...attachment, oid};
     const files = attachment.workspacePath === undefined
-      ? await this.#prepareWorkspaceAttachmentFiles(chatId, [projected]) : new Map<string, FileContent>();
+      ? await this.#prepareWorkspaceAttachmentFiles(chatId, [projected]) : new Map<string, string | BytesRef>();
     const worktree = this.#scratchWorktree(chatId);
     const prepared = await this.#prepareScratchWorktree(chatId, files, message.author);
     const changes = worktree && files.size
@@ -8471,7 +8545,7 @@ class OverseerImpl implements AgentHooks {
 
   // Validate the entire batch before any subscriber sees its message or first change row.
   #prepareWorkspaceAttachmentChanges(
-      chatId: number, worktree: WorktreeRecord, files: ReadonlyMap<string, FileContent>)
+      chatId: number, worktree: WorktreeRecord, files: ReadonlyMap<string, string | BytesRef>)
       : {change: CodeChange, content: CodeContent}[] {
     const current = this.storage.gadgets.get(worktree.id);
     if (current?.type !== "worktree" || current.chatId !== chatId || current.pinBase !== worktree.pinBase) {
@@ -17850,7 +17924,8 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
                   if (base !== undefined) removed.push(path);
                 } else if (base === undefined) {
                   added.push(path);
-                } else if (base.oid !== (typeof file === "string" ? blobOid(file) : file.oid)) {
+                } else if (base.oid !== (typeof file === "string" ? blobOid(file)
+                    : isGitlinkRef(file) ? file.commitId : file.oid)) {
                   modified.push(path);
                 }
               }
@@ -17885,6 +17960,11 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
           // A pin's base file the chat leaves as it was is read as that commit's file is.
           let baseCommit = pinnedBaseCommit(file);
           if (baseCommit !== undefined) return impl.gitCache.readLocalFileAtCommit(baseCommit, path);
+          // A submodule the chat set reads as one in a commit does (see readLocalFileAtCommit).
+          if (isGitlinkRef(file)) {
+            let {commitId} = file;
+            return {kind: "unreadable", message: submoduleMessage(path, commitId), commitId};
+          }
           if (typeof file !== "string") {
             // Bytes are streamed from the stored blob, never read whole.
             return {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import type { RpcStub } from "capnweb";
@@ -14,6 +14,7 @@ import { buildCompactionState, chatChangeStatuses } from "../src/agent-compactio
 import { OVERSEER_STORAGE_VERSION } from "../src/storage-schema/overseer-migrations";
 import { CodePreviewManager } from "../src/code-preview";
 import { COMMIT_1, FIXTURE_OBJECTS, PACKED_OIDS, b64Bytes } from "./git-cache-fixtures";
+import { WorkspaceGitCache } from "../src/git-cache";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -438,6 +439,136 @@ describe("worktrees in the chat change stream", () => {
     // A new path passes untouched.
     expect(await attempt(4, ["notes.txt", { set: "hello\n" }]))
         .toEqual({ generation: 0, revision: 1 });
+  }));
+
+  // The fixture repo, fully local (COMMIT_1 holds a gitlink `vendored`), as a worktree the chat
+  // pinned and then deleted `vendored` from in an agent step.
+  async function deletedGitlink(impl: any): Promise<number> {
+    addChat(impl, 1);
+    for (let object of FIXTURE_OBJECTS) {
+      if (PACKED_OIDS.includes(object.oid)) {
+        await impl.gitCache.putFromGatekeeper(999, object.type, b64Bytes(object.payload));
+      }
+    }
+    let { id } = await createThroughBarrier(impl, 1, COMMIT_1);
+    await submit(impl, 1, "cli-1", { [id]: [["notes.txt", { set: "n\n" }]] },
+        [{ gadgetId: id, baseCommit: COMMIT_1 }]);
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["vendored", { remove: true }]] } }] });
+    return id;
+  }
+
+  it("lets a client write a file where an agent step deleted a base gitlink",
+      () => withImpl(async impl => {
+    let id = await deletedGitlink(impl);
+    await submit(impl, 1, "cli-2", { [id]: [["vendored", { set: "now a file\n" }]] });
+    expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("now a file\n");
+  }));
+
+  it("carries a file at a deleted gitlink across a Keep that lands while it is checked",
+      () => withImpl(async impl => {
+    let id = await deletedGitlink(impl);
+    let check = vi.spyOn(impl.gitCache, "assertWorktreePathWritable").mockImplementationOnce(
+        async function (this: WorkspaceGitCache, ...args) {
+          expect(await impl.mergeChanges(1, USER_META, "client-user")).toEqual({ outcome: "merged" });
+          return WorkspaceGitCache.prototype.assertWorktreePathWritable.apply(this, args);
+        });
+    try {
+      await submit(impl, 1, "cli-2", { [id]: [["vendored", { set: "now a file\n" }]] });
+    } finally {
+      check.mockRestore();
+    }
+    expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("now a file\n");
+  }));
+
+  it("carries an edit of a file at a deleted gitlink across a Keep that lands in its fold",
+      () => withImpl(async impl => {
+    let id = await deletedGitlink(impl);
+    await submit(impl, 1, "cli-2", { [id]: [["vendored", { set: "t\n" }]] });
+    let before = codeBaseOf(impl, 1);
+    let fold = impl.getCurrentChatContent.bind(impl);
+    let spy = vi.spyOn(impl, "getCurrentChatContent").mockImplementationOnce(async (...args) => {
+      expect(await impl.mergeChanges(1, USER_META, "client-user")).toEqual({ outcome: "merged" });
+      return fold(...args);
+    });
+    try {
+      await impl.submitCodeChange(1, {
+        generation: before.generation, revision: before.revision, clientId: "cli-3", seq: 1,
+        change: editChange(id, "vendored", "t\n", "t!\n"),
+      }, USER, "user-do");
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("t!\n");
+  }));
+
+  it("refuses a client change over or beneath a gitlink an agent step set while it prefetched",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let base = await commitFiles(impl, { "x.txt": "x\n" });
+    let { id } = await createThroughBarrier(impl, 1, base);
+    await submit(impl, 1, "cli-1", { [id]: [["notes.txt", { set: "n\n" }]] },
+        [{ gadgetId: id, baseCommit: base }]);
+    let link = { commitId: "2".repeat(40) };
+    let racing = async (clientId: string, gitlinkPath: string, change: [string, FileChange]) => {
+      let check = vi.spyOn(impl.gitCache, "assertWorktreePathWritable").mockImplementationOnce(
+          async function (this: WorkspaceGitCache, ...args) {
+            await barrier(impl, 1, { changes: [{ change: { [id]: [[gitlinkPath, { setGitlink: link }]] } }] });
+            // A reader refreshes the content cache, so the submission's tail finds it current.
+            await impl.getCurrentChatContent(1, impl.storage.chatMeta.get(1)!);
+            return WorkspaceGitCache.prototype.assertWorktreePathWritable.apply(this, args);
+          });
+      try {
+        return await submit(impl, 1, clientId, { [id]: [change] });
+      } finally {
+        check.mockRestore();
+      }
+    };
+    await expect(racing("cli-2", "x.txt", ["x.txt", { remove: true }]))
+        .rejects.toThrow(/x\.txt is a submodule \(gitlink\)/);
+    await expect(racing("cli-3", "dep", ["dep/readme.txt", { set: "r\n" }]))
+        .rejects.toThrow("dep/readme.txt: dep is not a directory");
+    let content = (await impl.getCurrentChatContent(1, impl.storage.chatMeta.get(1)!)).get(id)!;
+    expect([content.get("x.txt"), content.get("dep"), content.has("dep/readme.txt")])
+        .toEqual([link, link, false]);
+  }));
+
+  it("checks a client batch's room against its own result", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let base = await commitFiles(impl, { "x.txt": "x\n" });
+    let { id } = await createThroughBarrier(impl, 1, base);
+    await submit(impl, 1, "cli-1", { [id]: [["notes/draft.txt", { set: "d\n" }]] },
+        [{ gadgetId: id, baseCommit: base }]);
+    // A rename into the path the batch empties, and back beneath it.
+    await submit(impl, 1, "cli-2",
+        { [id]: [["notes/draft.txt", { remove: true }], ["notes", { set: "d\n" }]] });
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes": "d\n" });
+    await submit(impl, 1, "cli-3",
+        { [id]: [["notes", { remove: true }], ["notes/a.md", { set: "d\n" }]] });
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes/a.md": "d\n" });
+    // Two writes that overlap within one batch, which no tree can hold.
+    await expect(submit(impl, 1, "cli-4",
+        { [id]: [["a", { set: "a\n" }], ["a/b", { set: "b\n" }]] })).rejects.toThrow("a is a directory");
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes/a.md": "d\n" });
+  }));
+
+  it("drops a queued client edit to a file an agent step made a gitlink, keeping its other edits",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let base = await commitFiles(impl, { "notes.txt": "n\n", "vendor": "v\n" });
+    let { id } = await createThroughBarrier(impl, 1, base);
+    await submit(impl, 1, "cli-1", { [id]: [["other.txt", { set: "o\n" }]] },
+        [{ gadgetId: id, baseCommit: base }]);
+    let queuedAt = codeBaseOf(impl, 1);
+    let link = { commitId: "2".repeat(40) };
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["vendor", { setGitlink: link }]] } }] });
+    // The client's batch, made before the agent step landed.
+    await impl.submitCodeChange(1, {
+      generation: queuedAt.generation, revision: queuedAt.revision, clientId: "cli-2", seq: 1,
+      change: { [id]: [...editChange(id, "notes.txt", "n\n", "n!\n")[id],
+                       ...editChange(id, "vendor", "v\n", "v!\n")[id]] },
+    }, USER, "user-do");
+    let content = (await impl.getCurrentChatContent(1, impl.storage.chatMeta.get(1)!)).get(id)!;
+    expect([content.get("notes.txt"), content.get("vendor")]).toEqual(["n!\n", link]);
   }));
 
   it("rejects another chat's touches and hides the worktree from other chats",
@@ -1333,6 +1464,28 @@ describe("epoch reset advances the accepted commit", () => {
         [{ gadgetId: id, baseCommit: accepted, mergedCommit: accepted }]);
     expect(await workpieceContent(impl, 1, id)).toEqual({ "b.txt": "bee!\n" });
     expect(await impl.readFileAtCommit(accepted, "a.txt")).toBe("one!\n");
+  }));
+
+  it("bridges a queued edit across the Keep of a file the agent made a gitlink, dropping only that edit",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "notes.txt": "n\n", "vendor": "v\n" });
+    let { id } = await createThroughBarrier(impl, 1, c1);
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["other.txt", { set: "o\n" }]] } }] });
+    let before = codeBaseOf(impl, 1);
+    let link = { commitId: "2".repeat(40) };
+    await barrier(impl, 1, { changes: [{ change: { [id]: [["vendor", { setGitlink: link }]] } }] });
+    await impl.mergeChanges(1, USER_META, "client-user");
+
+    // The client's batch, made before the agent step and arriving after the Keep: the gitlink
+    // now lives in the accepted commit, not the content.
+    let ack = await impl.submitCodeChange(1, {
+      generation: before.generation, revision: before.revision, clientId: "cli-straggler", seq: 1,
+      change: { [id]: [...editChange(id, "notes.txt", "n\n", "n!\n")[id],
+                       ...editChange(id, "vendor", "v\n", "v!\n")[id]] },
+    }, USER, "user-do");
+    expect(ack).toEqual({ generation: before.generation + 1, revision: 1 });
+    expect(await workpieceContent(impl, 1, id)).toEqual({ "notes.txt": "n!\n" });
   }));
 
   it("accepts a clean worktree as a no-op, and one matching its head at the head",

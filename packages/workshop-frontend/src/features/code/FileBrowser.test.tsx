@@ -23,6 +23,7 @@ const BASE: TreeNode[] = [
     { name: 'a.ts', kind: 'file' },
     { name: 'link', kind: 'symlink' },
   ] },
+  { name: 'vendor', kind: 'submodule' },
 ]
 
 describe('FileBrowser', () => {
@@ -183,6 +184,19 @@ describe('FileBrowser', () => {
       .find(button => button.textContent === 'gone/old.ts')!
     await act(async () => row.click())
     expect(onFileSelect).toHaveBeenCalledWith('gone/old.ts')
+  })
+
+  it('selects a changed submodule from the Changes list only, without file actions', async () => {
+    const onFileSelect = vi.fn<(path: string) => void>()
+    const { container } = await render({
+      onFileSelect, changes: [{ path: 'vendor', status: 'modified' }],
+    })
+    expect(container.querySelector('[aria-label="Actions for vendor"]')).toBeNull()
+    const [listed, ...others] = [...container.querySelectorAll('button')]
+      .filter(button => button.textContent === 'vendor')
+    expect(others).toEqual([])  // the Files tree's row is not a button
+    await act(async () => listed.click())
+    expect(onFileSelect).toHaveBeenCalledWith('vendor')
   })
 
   it('omits the Changes section outside diff mode', async () => {
