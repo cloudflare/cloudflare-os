@@ -573,10 +573,12 @@ async function submitChatAction(
 ): Promise<number> {
   // Settled again: an earlier submission still in flight when this write began, and skipped then,
   // may since have been left unconfirmed, and this change would otherwise wait on it. A reply's
-  // pending thread root may meanwhile have been rejected, which would strand the reply.
+  // pending thread root, or an edit's unsent target, may meanwhile have been rejected, which would
+  // strand the change, so each is checked again.
   try {
     await ctx.settle();
     if (action.type === "sendMessage" && action.threadName !== undefined) resolveThread(ctx, action.threadName);
+    if (action.type === "updateMessage") resolveMessage(ctx, action.messageName);
   } catch (error) {
     ctx.store.releaseFiles(action);
     throw error;

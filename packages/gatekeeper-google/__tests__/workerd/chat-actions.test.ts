@@ -41,6 +41,9 @@ type TestHooks = {
   waitForPausedHoldsAction(queueId: string): Promise<void>;
   failPausedHoldsAction(queueId: string): void;
   answerPausedHoldsAction(queueId: string): void;
+  pauseObservation(queueId: string, title: string): void;
+  waitForPausedObservation(queueId: string): Promise<void>;
+  releasePausedObservation(queueId: string): void;
   readQueue(queueId: string): Promise<{
     submissions: Array<{actionId: number; description: unknown}>;
     observations: unknown[];
@@ -537,6 +540,13 @@ function chatHarness(
       runHook(hook, instance => instance.failPausedHoldsAction(queueId))),
     answerHoldsAction: (): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.answerPausedHoldsAction(queueId))),
+    /** Hold the next observation with this title until `releaseObservation()`. */
+    pauseObservation: (title: string): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.pauseObservation(queueId, title))),
+    observationPaused: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.waitForPausedObservation(queueId))),
+    releaseObservation: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.releasePausedObservation(queueId))),
   };
 }
 
@@ -868,6 +878,33 @@ describe("Google Chat gatekeeper behaviors", () => {
     expect(await replying).toMatch(/first message was rejected/);
     expect((await chat.readQueue()).submissions.map(entry => entry.actionId)).toEqual([1, 2]);
     expect(await allocations(chat)).toEqual([]);
+  });
+
+  it("submits no edit whose unsent target is rejected while the edit settles", async () => {
+    const chat = chatHarness(chatBackend());
+    using space = await chat.session();
+    using root = (await space.post("Root")).message;
+    // An unrelated send is being submitted while the edit is prepared, and is left unconfirmed.
+    await chat.failSubmissionOf(2);
+    await chat.pauseNextSubmission();
+    const unrelated = Promise.resolve(space.post("Unrelated")).then(() => "sent", (error: Error) => error.message);
+    await chat.submissionPaused();
+    await chat.pauseObservation("Read a Google Chat message");
+    const editing = Promise.resolve(root.edit("Root, edited")).then(() => "edited", (error: Error) => error.message);
+    await chat.observationPaused();
+    await chat.pauseHoldsAction();
+    await chat.releaseSubmission();
+    await chat.holdsActionPaused();
+    await chat.failHoldsAction();
+    expect(await unrelated).toMatch(/submitAction\(\) call failed/);
+    // The edit's settling asks about it, and the edit's unsent target is rejected meanwhile.
+    await chat.pauseHoldsAction();
+    await chat.releaseObservation();
+    await chat.holdsActionPaused();
+    await chat.rejectAction(1);
+    await chat.answerHoldsAction();
+    expect(await editing).toMatch(/never created/);
+    expect((await chat.readQueue()).submissions.map(entry => entry.actionId)).toEqual([1, 2]);
   });
 
   it("builds the next edit on an earlier one the queue turns out to hold", async () => {
