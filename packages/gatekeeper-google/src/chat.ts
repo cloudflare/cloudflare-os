@@ -299,13 +299,13 @@ class ChatStore {
     if ((record?.state !== "pending" && record?.state !== "claimed") || this.#journal.wasApplied(id)) {
       return undefined;
     }
-    return this.resolved(id, record.action.payload);
+    return this.resolved(record.action.payload);
   }
 
   /** The pending actions this store's session simulates, resolved, in the order it replays them. */
   #pending(): PendingChatAction[] {
     if (!this.#session) throw new Error("Only a Google Chat session reads what it simulates.");
-    return this.#session.pending().map(({ id, action }) => ({ id, action: this.resolved(id, action.payload) }));
+    return this.#session.pending().map(({ id, action }) => ({ id, action: this.resolved(action.payload) }));
   }
 
   /**
@@ -314,24 +314,23 @@ class ChatStore {
    */
   pendingBefore(id: number): PendingChatAction[] {
     return this.#journal.pendingBefore(id)
-      .map(({ id: earlier, action }) => this.#listed(earlier, this.resolved(earlier, action.payload)));
+      .map(({ id: earlier, action }) => this.#listed(earlier, this.resolved(action.payload)));
   }
 
-  /** Whether an action queued after `id`, and read with it simulated, affects this conversation. */
+  /**
+   * Whether an action queued after `id` affects this conversation, so that it was read with `id`
+   * simulated. One still waiting for the approval queue's answer counts: it may yet be confirmed.
+   */
   hasLaterInSpace(id: number, spaceName: string): boolean {
-    return this.#journal.pendingAfter(id)
-      .some(({ id: later, action }) => this.#inSpace(this.resolved(later, action.payload), spaceName));
+    return this.#journal.listUnsettled()
+      .some(({ id: later, action }) => later > id && this.#inSpace(this.resolved(action.payload), spaceName));
   }
 
   /**
    * An action as it reads now: queued under the temporary name of a conversation a send created,
-   * it names that conversation, and an edit expects the text Chat stored for the change before it.
+   * it names that conversation.
    */
-  resolved(id: number, action: ChatAction): ChatAction {
-    if (action.type === "updateMessage") {
-      const previousText = this.#kv.get<string>(`chat:rebased:${id}`);
-      if (previousText !== undefined) action = { ...action, previousText };
-    }
+  resolved(action: ChatAction): ChatAction {
     if (!("spaceName" in action) || action.spaceName === undefined) return action;
     const requestId = pendingSpaceRequestId(action.spaceName);
     const spaceName = requestId === undefined ? undefined : this.#kv.get<string>(`chat:conversation:${requestId}`);
@@ -371,8 +370,23 @@ class ChatStore {
   /** Let go of what an action kept once it is applied or withdrawn: its files, and its marks. */
   release(id: number, action: ChatAction): void {
     for (const file of attachmentFiles(action)) this.#files.delete(file);
-    this.#kv.delete(`chat:rebased:${id}`);
     this.clearAttempt(id);
+  }
+
+  /**
+   * The submissions this store marked, before the journal kept its records, as not yet taken by
+   * the approval queue. The journal reads them as pending, so each is settled once (see #context).
+   */
+  legacyUnconfirmed(): number[] {
+    return [...this.#kv.list({ prefix: "chat:unsubmitted:" })]
+      .map(([key]) => Number(key.slice("chat:unsubmitted:".length)))
+      .filter(id => Number.isSafeInteger(id) && id > 0);
+  }
+
+  /** Drop the marks the store before the journal kept on a submission it had not seen confirmed. */
+  forgetLegacyMarks(id: number): void {
+    this.#kv.delete(`chat:unsubmitted:${id}`);
+    this.#kv.delete(`chat:filesReleased:${id}`);
   }
 
   clearAttempt(id: number): void {
@@ -423,18 +437,22 @@ class ChatStore {
   }
 
   /**
-   * Later edits queued against `from` now expect `to`, the form Chat stored it in. That includes
-   * one whose submission still waits for the approval queue's answer, which may yet be confirmed.
+   * Remember that Chat stored `stored` for the text `wrote` this connection last wrote to a
+   * message: Chat can store a mention in another form than it was written in.
    */
-  rebaseEdits(spaceName: string, messageName: string, from: string, to: string): void {
-    if (from === to) return;
-    for (const { id, action: stored } of this.#journal.listUnsettled()) {
-      const { action } = this.#listed(id, this.resolved(id, stored.payload));
-      if (action.type === "updateMessage" && chatActionSpaceName(action) === spaceName &&
-          action.messageName === messageName && action.previousText === from) {
-        this.#kv.put(`chat:rebased:${id}`, to);
-      }
-    }
+  noteStoredText(messageName: string, wrote: string, stored: string): void {
+    if (wrote === stored) this.#kv.delete(`chat:storedText:${messageName}`);
+    else this.#kv.put(`chat:storedText:${messageName}`, { wrote, stored });
+  }
+
+  /**
+   * The text an edit queued against `text` should find in the message now: the form Chat stored it
+   * in, when it is what this connection last wrote there. However late the edit was queued, it was
+   * read from what this connection wrote, so only someone else's edit leaves it unmatched.
+   */
+  storedForm(messageName: string, text: string): string {
+    const last = this.#kv.get<{ wrote: string; stored: string }>(`chat:storedText:${messageName}`);
+    return last?.wrote === text ? last.stored : text;
   }
 
   setRevert(id: number, info: ChatRevertInfo): void {
@@ -1847,6 +1865,10 @@ export class GoogleChatGatekeeperImpl
     apply: (id, action) => this.#applyApproved(id, action),
     withdraw: (id, action) => this.#withdraw(id, action),
   });
+  /** What each rejection in progress learns when the journal withdraws its action. */
+  #rejections = new Map<number, { restart: boolean }>();
+  /** Settling the submissions the store before the journal left unconfirmed; see #settleLegacy. */
+  #legacySettled?: Promise<void>;
   #tokens = new AccessTokenCache(async opts => {
     const account = this.ctx.exports.UserAccount.get(
       this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
@@ -1993,6 +2015,7 @@ export class GoogleChatGatekeeperImpl
     const kept = approvalQueue.dup();
     let session: ActionSession<ChatActions>;
     try {
+      await this.#settleLegacy(kept);
       // No branch: Chat has not adopted branches (see Storage), so a session sees every pending action.
       session = await this.#actions.session(kept);
     } catch (error) {
@@ -2012,6 +2035,27 @@ export class GoogleChatGatekeeperImpl
       subscribe: (spaceName, threadName, hook, options) =>
         this.#subscribe(queue, self, spaceName, threadName, hook, options),
     };
+  }
+
+  /**
+   * Settle, once per activation, the submissions the store before the journal marked as not yet
+   * taken by the approval queue: keep each the queue holds, and withdraw the rest with their files.
+   * Every session waits for this, as for the journal's own; if the queue can't answer, the next asks.
+   */
+  #settleLegacy(queue: RpcStub<ApprovalQueue>): Promise<void> {
+    this.#legacySettled ??= (async () => {
+      for (const id of this.#store.legacyUnconfirmed()) {
+        // One applied or rejected since was named by the Workshop, which settled it.
+        if (this.#journal.get(id) !== undefined && !await queue.holdsAction(id)) {
+          await this.#actions.reject(id);
+        }
+        this.#store.forgetLegacyMarks(id);
+      }
+    })().catch((error: unknown) => {
+      this.#legacySettled = undefined;
+      throw error;
+    });
+    return this.#legacySettled;
   }
 
   async #subscribe(
@@ -2050,7 +2094,7 @@ export class GoogleChatGatekeeperImpl
   /** Send one approved action, which the journal retires once this returns. */
   async #applyApproved(actionId: number, queued: ChatAction): Promise<void> {
     const store = this.#store;
-    const action = store.resolved(actionId, queued);
+    const action = store.resolved(queued);
     await this.#exclusively(actionId, async () => {
       const revert = await this.#perform(store, actionId, action, await this.#getSelf());
       store.setRevert(actionId, revert);
@@ -2058,8 +2102,16 @@ export class GoogleChatGatekeeperImpl
     });
   }
 
-  /** A send denied after an attempt may still have posted, which its capability then says. */
+  /**
+   * Let go of an action the journal withdraws. A send denied after an attempt may still have
+   * posted, which its capability then says. A rejection learns here, as it withdraws the action,
+   * whether later actions in its conversation were read with it simulated.
+   */
   #withdraw(actionId: number, action: ChatAction): void {
+    const rejection = this.#rejections.get(actionId);
+    if (rejection) {
+      rejection.restart = this.#store.hasLaterInSpace(actionId, chatActionSpaceName(this.#store.resolved(action)));
+    }
     if (action.type === "sendMessage" && this.#store.wasAttempted(actionId)) {
       this.#store.markWithdrawnAttempt(actionId);
     }
@@ -2219,7 +2271,7 @@ export class GoogleChatGatekeeperImpl
           throw error;
         }
         store.setSentMessage(actionId, created);
-        store.rebaseEdits(spaceName, created.id, action.text, created.formattedText);
+        store.noteStoredText(created.id, action.text, created.formattedText);
         return { type: "sentMessage", messageName: created.id };
       }
       case "updateMessage": {
@@ -2229,11 +2281,13 @@ export class GoogleChatGatekeeperImpl
           other.type === "updateMessage" && other.messageName === target.committed);
         const current = await readTarget(target.committed);
         requireMessageInScope(scope, current);
+        // What the edit was queued against, in the form Chat stored it in if this connection wrote it.
+        const previousText = store.storedForm(target.committed, action.previousText);
         let text = current.formattedText;
         if (text === action.text && !retried) return { type: "none" };
         if (text !== action.text) {
           // A retry can't tell Chat's rendering of its own lost write from an outside edit.
-          if (!retried && text !== action.previousText) {
+          if (!retried && text !== previousText) {
             throw new Error(
               "This message was edited in Google Chat after this change was queued, so applying it " +
               "would overwrite that edit. Reject this change and edit the message again.");
@@ -2241,10 +2295,8 @@ export class GoogleChatGatekeeperImpl
           text = await this.#spaceWrites.note(spaceOf(target.committed),
             () => store.attemptWrite(actionId, () => api.updateMessageText(target.committed, action.text)));
         }
-        store.rebaseEdits(chatActionSpaceName(action), target.committed, action.text, text);
-        return {
-          type: "updatedMessage", messageName: target.committed, previousText: action.previousText, text,
-        };
+        store.noteStoredText(target.committed, action.text, text);
+        return { type: "updatedMessage", messageName: target.committed, previousText, text };
       }
       case "addReaction": {
         // Re-fetching the message re-runs the private-message check at apply time.
@@ -2276,16 +2328,19 @@ export class GoogleChatGatekeeperImpl
     if (this.#inFlight.has(actionId)) {
       throw new Error("This Google Chat action is being applied and can no longer be rejected.");
     }
-    // Later actions in the same conversation were written against a simulation that included
-    // this one, so the gadget has to start again. One still waiting for the approval queue's
-    // answer was simulated to nobody.
-    const action = this.#store.get(actionId);
-    const restart = action !== undefined && this.#store.hasLaterInSpace(actionId, chatActionSpaceName(action));
     // The journal withdraws it, releasing its files (see #withdraw). One it holds no record of, such
     // as one it deleted when the approval queue said it did not hold it, is rejected as a no-op; one
     // it remembers applying is refused, and applying it again reports it applied.
-    await this.#actions.reject(actionId);
-    return restart ? { restart } : undefined;
+    const rejection = { restart: false };
+    this.#rejections.set(actionId, rejection);
+    try {
+      await this.#actions.reject(actionId);
+    } finally {
+      this.#rejections.delete(actionId);
+    }
+    // Later actions in the same conversation were written against a simulation that included
+    // this one, so the gadget has to start again.
+    return rejection.restart ? { restart: true } : undefined;
   }
 
   async revertAction(actionId: number): Promise<RevertResult> {

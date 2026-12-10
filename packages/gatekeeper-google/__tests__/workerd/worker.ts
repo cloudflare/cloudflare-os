@@ -789,6 +789,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return this.#chat(facetName, id, props).revertAction(actionId);
   }
 
+  async chatMakeLegacyUnconfirmed(
+      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number,
+  ): Promise<void> {
+    await (this.#chat(facetName, id, props) as unknown as TestChat).testMakeLegacyUnconfirmed(actionId);
+  }
+
   /** The facet's storage keys under a prefix, to see what it still holds. */
   async chatStorageKeys(
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string,
@@ -1721,6 +1727,7 @@ type TestChat = GoogleChatGatekeeperImpl & {
   testRestoreThrough(hooks: string, facet: ChatFacet): void;
   testStorageKeys(prefix: string): string[];
   testAgeAttachments(ms: number): void;
+  testMakeLegacyUnconfirmed(actionId: number): void;
 };
 
 const testChatPrototype = GoogleChatGatekeeperImpl.prototype as TestChat;
@@ -1751,6 +1758,18 @@ testChatPrototype.testAgeAttachments = function(ms) {
   for (const [key, allocation] of ctx.storage.kv.list<{ createdAt?: number }>({ prefix: "chat:attachmentAllocation:" })) {
     if (typeof allocation?.createdAt === "number") ctx.storage.kv.put(key, { ...allocation, createdAt: allocation.createdAt - ms });
   }
+};
+
+/**
+ * Rewrite a queued action as the store before the journal kept it, marked as not yet taken by the
+ * approval queue, as that store left a submission a restart cut off.
+ */
+testChatPrototype.testMakeLegacyUnconfirmed = function(actionId) {
+  const { ctx } = this as unknown as { ctx: DurableObjectState };
+  const record = ctx.storage.kv.get<{ action: { payload: unknown } }>(`chat:action:${actionId}`);
+  if (!record) throw new Error(`No queued Chat action ${actionId}.`);
+  ctx.storage.kv.put(`chat:action:${actionId}`, record.action.payload);
+  ctx.storage.kv.put(`chat:unsubmitted:${actionId}`, Date.now());
 };
 
 testChatPrototype.runChatTestOperation = async function(
