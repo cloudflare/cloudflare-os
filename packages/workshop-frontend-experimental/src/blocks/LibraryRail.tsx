@@ -97,6 +97,9 @@ const nearness = (distance: number, reach: number) => Math.exp(-((distance / rea
 /** How the icons are laid out: how many, how far apart from where, how big at rest, and in how much room. */
 type Dock = { count: number; pitch: number; top: number; icon: number; height: number; width: number }
 
+type DockSlot = { middle: number; size: number; amount: number }
+const EMPTY_SLOT: DockSlot = { middle: 0, size: ICON, amount: 0 }
+
 /**
  * Where each icon is and how big, as a dock lays them out: each grows towards the pointer, the
  * nearer the more, and pushes the others away from it, so that the one under the pointer stays
@@ -104,7 +107,8 @@ type Dock = { count: number; pitch: number; top: number; icon: number; height: n
  * They are pushed no further than the ends of the room they have: short of room, they
  * are pushed less, and overlap.
  */
-const layOut = ({ count, pitch, top, icon, height }: Dock, pointer: number, near: number) => {
+const layOut = ({ count, pitch, top, icon, height }: Dock, pointer: number, near: number): DockSlot[] => {
+  if (count === 0) return []
   const rest = (index: number) => top + pitch * (index + 0.5)
   const reach = (REACH * pitch) / MOST_PITCH
   const amounts = Array.from({ length: count }, (_, index) => near * nearness(Math.abs(pointer - rest(index)), reach))
@@ -125,38 +129,45 @@ const layOut = ({ count, pitch, top, icon, height }: Dock, pointer: number, near
   })
 }
 
-const Entry = ({ index, dock, covered, pointerY, near, item, tabbable, onSelect, onKeyDown }: {
+const Entry = ({ index, dockWidth, layout, covered, item, tabbable, onSelect, onKeyDown }: {
   index: number
-  dock: Dock
+  dockWidth: number
+  /** Shared layout for all entries, computed once per pointer update (`layOut`). */
+  layout: MotionValue<DockSlot[]>
   /** How far into the rail's box the page's edge is, which the icons are cut off at (`LibraryRailProps`). */
   covered?: MotionValue<number>
-  pointerY: MotionValue<number>
-  /** How far out the rail is for the pointer or focus, 0 to 1: while it is out only as a hint, there are icons alone. */
-  near: MotionValue<number>
   item: LibraryRailItem
   tabbable: boolean
   onSelect: () => void
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
 }) => {
-  const at = () => layOut(dock, pointerY.get(), near.get())[index]!
+  const at = () => layout.get()[index] ?? EMPTY_SLOT
   const size = useTransform(() => at().size)
-  const y = useTransform(() => at().middle - at().size / 2)
+  const y = useTransform(() => {
+    const slot = at()
+    return slot.middle - slot.size / 2
+  })
   const nameWidth = useTransform(() => WIDEST_NAME * at().amount)
   // The name is written into its bubble as it is fitted, as often as the pointer moves, rather than
   // rendered. How far it is there, 0 to 1, is how much room it has past the least it is shown in.
+  // Plain function (not `useEffectEvent`): `useTransform` synchronously sets `nameWidth` during
+  // render when `dock` changes, which fires `'change'` listeners during render.
   const nameBox = useRef<HTMLSpanElement>(null)
   const nameThere = useMotionValue(0)
-  const fitName = useEffectEvent((width: number) => {
+  const titleRef = useRef(item.title)
+  titleRef.current = item.title
+  const fitName = (width: number) => {
     const box = nameBox.current
     if (!box) return
+    const title = titleRef.current
     const measure = measureIn(getComputedStyle(box).font)
     const room = width - NAME_PADDING
-    const there = Math.min(1, Math.max(0, (room - leastRoom(item.title, measure)) / GOING_OVER))
+    const there = Math.min(1, Math.max(0, (room - leastRoom(title, measure)) / GOING_OVER))
     // Going, it keeps what it last said, rather than nothing.
-    const fitted = there > 0 ? fitMiddle(item.title, room, measure) : ''
+    const fitted = there > 0 ? fitMiddle(title, room, measure) : ''
     if (fitted && box.textContent !== fitted) box.textContent = fitted
     nameThere.set(fitted ? there : 0)
-  })
+  }
   useMotionValueEvent(nameWidth, 'change', fitName)
   useLayoutEffect(() => fitName(nameWidth.get()), [item.title, nameWidth])
   const nameScale = useTransform(() => (0.8 + 0.2 * at().amount) * (0.85 + 0.15 * nameThere.get()))
@@ -165,7 +176,7 @@ const Entry = ({ index, dock, covered, pointerY, near, item, tabbable, onSelect,
   // The nearest over the rest.
   const zIndex = useTransform(() => Math.round(at().amount * 100))
   // In the middle of the room, growing about its middle, with its name before it.
-  const right = useTransform(() => (dock.width - at().size) / 2)
+  const right = useTransform(() => (dockWidth - at().size) / 2)
   // Under the page's edge, as far as the page is over it.
   const iconClip = useTransform(() => {
     const under = (covered?.get() ?? 0) - right.get()
@@ -215,16 +226,21 @@ export const LibraryRail = ({ items, onSelect, hint = false, onReach, edgeInset 
   const [near, setNear] = useState(false)
   const [over, setOver] = useState(false)
   const [focused, setFocused] = useState<number>()
-  const [tabbable, setTabbable] = useState(0)
+  const [tabbableKey, setTabbableKey] = useState<string>()
   const pointerY = useMotionValue(-1000)
   const easedY = useSpring(pointerY, SMOOTH)
   const nearMotion = useMotionValue(0)
   const easedNear = useSpring(nearMotion, SMOOTH)
+  const activeFocused = focused !== undefined && focused < items.length ? focused : undefined
+  const activeTabbableKey = items.some(({ key }) => key === tabbableKey) ? tabbableKey : items[0]?.key
   const forPointer = near || over
-  const out = forPointer || focused !== undefined || hint
+  const out = forPointer || activeFocused !== undefined || hint
 
   const pitch = items.length === 0 ? 0 : Math.min(MOST_PITCH, Math.max(height - SPARE, height / 2) / items.length)
   const dock: Dock = { count: items.length, pitch, top: (height - pitch * items.length) / 2, icon: Math.min(ICON, pitch * 0.8), height, width }
+  const activePointerY = reduceMotion ? pointerY : easedY
+  // Computed once per pointer update and shared across all entries.
+  const layout = useTransform(() => layOut(dock, activePointerY.get(), easedNear.get()))
 
   useEffect(() => {
     const element = box.current!
@@ -236,15 +252,15 @@ export const LibraryRail = ({ items, onSelect, hint = false, onReach, edgeInset 
   const reached = useEffectEvent((isOut: boolean) => onReach?.(isOut))
   useEffect(() => reached(out), [out])
   useEffect(() => () => reached(false), [])
-  useEffect(() => nearMotion.set(forPointer || focused !== undefined ? 1 : 0), [forPointer, focused, nearMotion])
+  useEffect(() => nearMotion.set(forPointer || activeFocused !== undefined ? 1 : 0), [forPointer, activeFocused, nearMotion])
   // Without the pointer by it, what is focused is magnified as if the pointer were there.
   const pointTo = useEffectEvent((y: number) => {
     if (reduceMotion) easedY.jump(y)
     pointerY.set(y)
   })
   useEffect(() => {
-    if (focused !== undefined && !forPointer) pointTo(dock.top + pitch * (focused + 0.5))
-  }, [focused, forPointer, dock.top, pitch])
+    if (activeFocused !== undefined && !forPointer) pointTo(dock.top + pitch * (activeFocused + 0.5))
+  }, [activeFocused, forPointer, dock.top, pitch])
 
   const moved = useEffectEvent((event: PointerEvent) => {
     // A finger has nothing to bring it out with until it touches.
@@ -285,7 +301,7 @@ export const LibraryRail = ({ items, onSelect, hint = false, onReach, edgeInset 
         const index = [...box.current!.querySelectorAll('[data-rail-item]')].indexOf(event.target)
         if (index < 0) return
         setFocused(index)
-        setTabbable(index)
+        setTabbableKey(items[index]?.key)
       }}
       onBlur={(event) => {
         if (!box.current!.contains(event.relatedTarget)) setFocused(undefined)
@@ -303,12 +319,11 @@ export const LibraryRail = ({ items, onSelect, hint = false, onReach, edgeInset 
           <Entry
             key={item.key}
             index={index}
-            dock={dock}
+            dockWidth={width}
+            layout={layout}
             covered={covered}
             item={item}
-            pointerY={reduceMotion ? pointerY : easedY}
-            near={easedNear}
-            tabbable={tabbable === index}
+            tabbable={item.key === activeTabbableKey}
             onSelect={() => onSelect(item.key)}
             onKeyDown={keyed(index)}
           />

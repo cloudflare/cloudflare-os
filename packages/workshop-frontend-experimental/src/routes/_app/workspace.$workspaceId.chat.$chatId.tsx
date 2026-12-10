@@ -11,6 +11,8 @@ import { ChatPane } from '@/chat/ChatPane'
 import { useApproveCreation } from '@/connections/ApproveCreation'
 import { SetUpConnection, type ConnectionRequest } from '@/connections/SetUpConnection'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
+import { setChatPinned } from '@/workspaces/pinnedChats'
+import { recentChatKey } from '@/workspaces/recentChats'
 
 /**
  * One chat in a workspace, and what is shown beside it (`?open=`, see `asideItems`), which the
@@ -71,9 +73,10 @@ function WorkspaceChat() {
       }
       onOpenAgent={(agentKey) => navigate({ to: '/workspace/$workspaceId/agent/$agentKey', params: { workspaceId, agentKey } })}
       // To its workspace's page, which lists what is left, in the deleted chat's place in the history.
-      onDeleted={() =>
-        navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { open: carryAside(preferences, router.state.location.search.open, { workspaceId }) }, replace: true })
-      }
+      onDeleted={() => {
+        setChatPinned(preferences, { key: recentChatKey(workspaceId, chatId), title: '' }, false)
+        void navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { open: carryAside(preferences, router.state.location.search.open, { workspaceId }) }, replace: true })
+      }}
       onOpenSettings={() =>
         navigate({ to: '/workspace/$workspaceId/chat/$chatId/settings', params: { workspaceId, chatId }, search: {}, state: { fromChat: true } })
       }

@@ -35,4 +35,18 @@ describe('setAppPinned', () => {
     for (let index = 0; index <= MAX_PINNED_APPS; index++) setAppPinned(store, { ...board, workpieceId: index }, true)
     expect(store.getSnapshot().pinnedApps).toHaveLength(MAX_PINNED_APPS)
   })
+
+  it('reclaims slots for apps missing from a complete feed, without dropping pins while catching up', async () => {
+    const { store, server } = started()
+    await server().updated({})
+    for (let index = 0; index < MAX_PINNED_APPS; index++) setAppPinned(store, { ...board, workpieceId: index }, true)
+    const fresh = { ...board, workpieceId: 99, title: 'Fresh' }
+    // While the feed is still catching up (`listed` omitted), nothing is pruned and the cap holds.
+    expect(setAppPinned(store, fresh, true)).toBe(false)
+    expect(store.getSnapshot().pinnedApps).toHaveLength(MAX_PINNED_APPS)
+
+    // Once the complete feed shows only item 0 surviving, the 19 deleted slots are reclaimed.
+    expect(setAppPinned(store, fresh, true, [{ workspaceId: 'w', workpieceId: 0 }, { workspaceId: 'w', workpieceId: 99 }])).toBe(true)
+    expect(store.getSnapshot().pinnedApps.map(({ workpieceId }) => workpieceId)).toEqual([0, 99])
+  })
 })

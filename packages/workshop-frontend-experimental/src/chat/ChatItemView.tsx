@@ -92,10 +92,11 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   const joins = { above: joinsAbove, below: joinsBelow }
   const devMode = useDevMode()
   // How a reply came about is above it unless it was put away, or, where thinking is hidden, until
-  // it is opened by its brain button. Its steps are each open where thinking is expanded, and
-  // otherwise one line each.
+  // it is opened by its brain button — except a reply that arrived while the live steps were open,
+  // which keeps the trace it was handed until put away. Its steps are each open where thinking is
+  // expanded, and otherwise one line each.
   const [thinkingDisplay] = useThinkingDisplay()
-  const thinkingByDefault = thinkingDisplay !== 'hidden'
+  const thinkingByDefault = thinkingDisplay !== 'hidden' || tracedWhileShown === true
   const stepsOpen = thinkingDisplay === 'expanded'
   // In developer mode, what else a message's more menu copies.
   const developerCopies = devMode ? { id: String(item.id), json: () => handlers.rawMessage(item.id) } : undefined

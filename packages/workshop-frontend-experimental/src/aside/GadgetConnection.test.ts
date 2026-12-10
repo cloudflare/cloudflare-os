@@ -198,7 +198,7 @@ describe('GadgetConnection', () => {
   })
 
   it('connects only the page in its own frame, which has no origin', async () => {
-    const { connection, gadget, frame } = setUp()
+    const { connection, gadget, frame } = setUp({ branched: [3] })
     connection.start()
     handshake({})
     handshake(frame, 'https://example.com')
@@ -341,12 +341,51 @@ describe('GadgetConnection', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(gadget.getUiBundle).toHaveBeenCalledTimes(1)
     expect(gadget.connectToGadget).toHaveBeenCalledTimes(1)
+    expect(gadget.connectToGadget).toHaveBeenCalledWith(undefined)
     expect(statuses).toEqual([])
     expect(disposed).not.toContain('server 0')
     // What its page logs goes to the chat it is shown with now: none.
     const root = links()[0]! as unknown as { reportConsole(level: unknown, message: unknown): void }
     root.reportConsole('log', ['hi'])
     expect(onConsoleLog.mock.calls[0]![1]).toBeUndefined()
+    connection.stop()
+  })
+
+  it('reloads onto mainline when a branched chat leaves its branch, even if shown with none next', async () => {
+    const { connection, gadget, frame, chats } = setUp({ branched: [3] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenCalledWith(3))
+
+    // Fork switched to Review with no pending changes: metadata flips onBranch true -> false.
+    chats().metadata({ ...chat(0), branchGadgets: undefined })
+    connection.showWith(undefined)
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenLastCalledWith(undefined))
+    connection.stop()
+  })
+
+  it('refreshes a chat-attributed server link when moving to another clean chat if handshake beat metadata', async () => {
+    const meta = deferred<AiChatMetadata | undefined>()
+    const { connection, overseer, gadget, frame } = setUp()
+    vi.mocked(overseer.getChatMetadata).mockImplementationOnce(() => meta.promise)
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    // Handshake happens before metadata for chat 3 resolves, so the link is attributed to chat 3.
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenCalledWith(3))
+
+    meta.resolve({ ...chat(0), id: 3 })
+    await Promise.resolve()
+    // Moving to another clean chat refreshes so server errors are no longer tagged with chat 3.
+    connection.showWith(5)
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenLastCalledWith(undefined))
     connection.stop()
   })
 
@@ -365,7 +404,7 @@ describe('GadgetConnection', () => {
     connection.stop()
   })
 
-  it('loads it again once the chat a page kept from it was loaded with comes to have the gadget on its branch', async () => {
+  it('loads it again once the chat it is shown with comes to have the gadget on its branch', async () => {
     const { connection, gadget, chats } = setUp()
     connection.start()
     await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
@@ -373,12 +412,13 @@ describe('GadgetConnection', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(gadget.getUiBundle).toHaveBeenCalledTimes(1)
 
-    // A chat neither was loaded with changes nothing.
+    // Another chat gaining a branch does not disturb a mainline page kept for chat 5.
     chats().metadata({ ...chat(0), id: 9, branchGadgets: [41] })
+    chats().metadata({ ...chat(0), id: 3, branchGadgets: [41] })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(gadget.getUiBundle).toHaveBeenCalledTimes(1)
 
-    chats().metadata({ ...chat(0), branchGadgets: [41] })
+    chats().metadata({ ...chat(0), id: 5, branchGadgets: [41] })
     await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenLastCalledWith(5))
     connection.stop()
   })

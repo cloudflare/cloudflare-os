@@ -17,7 +17,7 @@ import { totalGadgetAsks } from '@/workspaces/WorkspaceSummaries'
 import { useWorkspaceSummaries } from '@/workspaces/WorkspaceSummariesContext'
 import { WorkspaceSummariesProvider } from '@/workspaces/WorkspaceSummariesProvider'
 import { OutputsFeedProvider } from '@/library/OutputsFeedProvider'
-import { useLibrary } from '@/library/OutputsFeedContext'
+import { useLibrarySnapshot } from '@/library/OutputsFeedContext'
 import { outputTitle } from '@/library/libraryList'
 import { setAppPinned } from '@/library/pinnedApps'
 import { appOfPinKey, appPinKey, workspacePinKey } from '@/prefs/pinKeys'
@@ -410,8 +410,9 @@ const AppFrame = () => {
   const pinnedWorkspaces = joined.filter(({ pinned }) => pinned).map(sidebarWorkspaceOf)
   // The apps pinned, as the library has them, or as they were pinned until it has read them; one
   // it no longer has is not shown. Only what was made as a format has an icon: an app has none.
-  const outputs = useLibrary()
+  const { library: outputs, catchingUp: libraryCatchingUp } = useLibrarySnapshot()
   const readOutputs = outputs.status === 'ready' ? outputs.outputs : undefined
+  const listedOutputs = !libraryCatchingUp ? readOutputs : undefined
   const pinnedApps = pinnedAppRefs.flatMap((ref) => {
     const found = readOutputs?.find((output) => output.workspaceId === ref.workspaceId && output.workpieceId === ref.workpieceId)
     if (readOutputs && !found) return []
@@ -484,8 +485,9 @@ const AppFrame = () => {
     onPinApp: ({ id, title, icon }, pinned, at = 0) => {
       const ref = appOfPinKey(id)
       if (!ref) return
-      setAppPinned(preferences, { ...ref, title, icon }, pinned)
-      keepPinOrder(preferences, withPinAt(pinKeys, id, pinned, at))
+      if (setAppPinned(preferences, { ...ref, title, icon }, pinned, listedOutputs)) {
+        keepPinOrder(preferences, withPinAt(pinKeys, id, pinned, at))
+      }
     },
   }
   const openPinnedApp = (id: string) => {

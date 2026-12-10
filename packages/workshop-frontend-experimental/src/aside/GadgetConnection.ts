@@ -242,9 +242,11 @@ export class GadgetConnection {
   #subscriptions: Promise<Disposable>[] = []
   #refresh: ReturnType<typeof setTimeout> | undefined
   // The page's connection to the gadget's server side, and which handshake made it: one that is
-  // overtaken by another, or by a reload, is let go as soon as it is made.
+  // overtaken by another, or by a reload, is let go as soon as it is made. `chatId` is the one
+  // `connectToGadget()` was called with (`undefined` for a chat-neutral mainline link), and `load`
+  // is the `#loads` counter it belongs to so an already-in-flight reload is not duplicated.
   #handshakes = 0
-  #link: { session: Disposable; server: Disposable; gone: AbortController } | undefined
+  #link: { session: Disposable; server: Disposable; gone: AbortController; chatId: number | undefined; load: number } | undefined
   // The modules of the page shown, by the data: URL each is loaded from, to name where a log came from.
   #pathsByUrl: ReadonlyMap<string, string> = new Map()
   #frame: () => Window | null | undefined = () => undefined
@@ -252,13 +254,16 @@ export class GadgetConnection {
   // Between attempts to connect again after the gadget was lost: how long the next waits.
   #retryDelay = 0
   #retry: ReturnType<typeof setTimeout> | undefined
-  // The chat it is shown with, and the one its page, shown or on its way, was loaded with: the
-  // page stays from one chat to another where both show the same gadget.
+  // The chat it is shown with, the one its page was loaded with, and the branch that page is
+  // actually on (`null` = mainline, a chat id = that chat's branch, `undefined` = still asking).
+  // Kept apart from `#chats` so a chat leaving its branch (such as Fork -> Review) still reloads
+  // a frame that connected to that branch.
   #chatId: number | undefined
   #pageChat: number | undefined
+  #pageBranch: number | null | undefined
   // What each chat heard of says: whether it has the gadget on its branch, and the generation of
-  // its changes. Asked for where a chat it is shown with was not heard of yet.
-  #chats = new Map<number, { onBranch: boolean; generation: number }>()
+  // its changes once heard from the stream. Asked for where a chat it is shown with was not heard of yet.
+  #chats = new Map<number, { onBranch: boolean; generation?: number }>()
   #asked = new Set<number>()
   #hearsChats = false
 
@@ -362,7 +367,9 @@ export class GadgetConnection {
       const run = this.#run
       overseer.getChatMetadata(chatId).then((chat) => {
         if (run !== this.#run || this.#chats.has(chatId)) return
-        this.#chats.set(chatId, { onBranch: chat ? onBranchOf(chat, this.workpieceId) : false, generation: chat?.codeBase?.generation ?? 0 })
+        const onBranch = chat ? onBranchOf(chat, this.workpieceId) : false
+        this.#chats.set(chatId, { onBranch })
+        if (chatId === this.#pageChat && this.#pageBranch === undefined) this.#pageBranch = onBranch ? chatId : null
         this.#follow()
       }, () => {})
     }
@@ -370,17 +377,19 @@ export class GadgetConnection {
   }
 
   /**
-   * Loads the page again where it was loaded with another chat than the one it is shown with, and
-   * that shows the gadget otherwise. Until what each chat has is known, it stays as it is.
+   * Loads the page again where the branch it was loaded on differs from what the current chat
+   * needs, or where a retained server link is still attributed to another chat. Until both sides
+   * are known, it stays as it is.
    */
   #follow() {
-    const shown = this.#pageChat
+    if (!this.#gadget || this.#snapshotHandle) return
     const wanted = this.#chatId
-    if (!this.#gadget || this.#snapshotHandle || shown === wanted) return
-    const before = this.#onBranch(shown)
     const now = this.#onBranch(wanted)
-    if (before === false && now === false) return
+    const before = this.#pageBranch
     if (before === undefined || now === undefined) return
+    const wantedBranch = now ? wanted! : null
+    const staleAttribution = this.#link !== undefined && this.#link.load === this.#loads && this.#link.chatId !== undefined && this.#link.chatId !== wanted
+    if (before === wantedBranch && !staleAttribution) return
     clearTimeout(this.#refresh)
     void this.#load(this.#run, this.#snapshot.ui.status === 'ready')
   }
@@ -395,16 +404,18 @@ export class GadgetConnection {
         const was = this.#chats.get(chat.id)
         const now = { onBranch: onBranchOf(chat, this.workpieceId), generation: chat.codeBase?.generation ?? 0 }
         this.#chats.set(chat.id, now)
-        // The changes of the chat its page was loaded with starting over: accepted, reverted or discarded.
-        if (chat.id === this.#pageChat && was && was.generation !== now.generation) return this.#changed(run)
-        if (was?.onBranch !== now.onBranch) this.#follow()
+        if (chat.id === this.#pageChat && this.#pageBranch === undefined && !was) {
+          this.#pageBranch = now.onBranch ? chat.id : null
+        }
+        // The changes of the chat shown starting over: accepted, reverted or discarded.
+        if (chat.id === this.#chatId && was?.generation !== undefined && was.generation !== now.generation) return this.#changed(run)
+        if (was?.onBranch !== now.onBranch || chat.id === this.#chatId || chat.id === this.#pageBranch) this.#follow()
       },
       changed: (chatId) => {
         if (run !== this.#run) return
         const was = this.#chats.get(chatId)
-        this.#chats.set(chatId, { onBranch: true, generation: was?.generation ?? 0 })
-        if (chatId === this.#pageChat) this.#changed(run)
-        else if (chatId === this.#chatId) this.#follow()
+        this.#chats.set(chatId, { onBranch: true, generation: was?.generation })
+        if (chatId === this.#chatId || chatId === this.#pageBranch) this.#changed(run)
       },
     }))
     subscription.catch(() => {})
@@ -517,6 +528,7 @@ export class GadgetConnection {
     this.#gadget?.[Symbol.dispose]()
     this.#overseer?.[Symbol.dispose]()
     this.#gadget = this.#overseer = this.#snapshotHandle = undefined
+    this.#pageBranch = undefined
     // Heard of again over the next connection.
     this.#hearsChats = false
     this.#chats.clear()
@@ -548,12 +560,17 @@ export class GadgetConnection {
       this.#publish({ ui: LOADING })
     }
     let timer: ReturnType<typeof setTimeout> | undefined
-    // The chat it is loaded with, which its page then connects with too.
+    // The chat it is loaded with, and whether it is on that chat's branch. Known clean chats load
+    // and connect chat-neutrally (`undefined`) so a retained mainline view attributes server errors
+    // to whichever chat shows it.
     const chatId = this.#snapshotHandle ? undefined : this.#chatId
-    this.#pageChat = chatId
+    const onBranch = this.#onBranch(chatId)
+    const loadChat = onBranch === false ? undefined : chatId
+    this.#pageChat = loadChat
+    this.#pageBranch = onBranch === undefined ? undefined : onBranch ? chatId : null
     try {
       const bundle = await Promise.race([
-        this.#gadget!.getUiBundle(chatId),
+        this.#gadget!.getUiBundle(loadChat),
         new Promise<never>((_, reject) => {
           const expire = () => {
             if (this.options.waitsOnViewer?.()) timer = setTimeout(expire, UI_TIMEOUT)
@@ -604,8 +621,10 @@ export class GadgetConnection {
     const handshake = this.#handshakes
     const run = this.#run
     // Not waited for: the page's first calls are pipelined on it, so that they go as soon as the
-    // page makes them rather than a round trip later.
-    const server = this.#gadget!.connectToGadget(this.#pageChat)
+    // page makes them rather than a round trip later. A page known to be on mainline connects
+    // chat-neutrally so server-side errors follow whichever chat shows the retained frame.
+    const connectChat = this.#pageBranch === null ? undefined : this.#pageChat
+    const server = this.#gadget!.connectToGadget(connectChat)
     let connected = false
     server.then(
       () => {
@@ -630,7 +649,7 @@ export class GadgetConnection {
       escape: () => this.options.onEscape?.(),
       pointerAt: (y) => this.options.onPointerAt?.(y),
     })
-    this.#link = { server, session: newMessagePortRpcSession(port, root), gone }
+    this.#link = { server, session: newMessagePortRpcSession(port, root), gone, chatId: connectChat, load: this.#loads }
     // The page's calls go to the gadget's server side, which can go without the rest. One that
     // never connected says so instead.
     server.onRpcBroken(() => {

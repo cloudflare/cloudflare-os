@@ -44,7 +44,8 @@ export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, output
   const { edits, actionsOf, problem, dialogs } = useLibraryActions({ read, outputHref, onOpenSettings })
   const outputs = withEdits(read, edits)
   const items = library.status === 'ready' ? workspaceAsideItems(workspaceId, undefined, outputs, []) : []
-  const outputOf = (item: AsideItem) => (item.kind === 'output' ? outputs.find(({ workpieceId }) => workpieceId === item.output.workpieceId) : undefined)
+  const outputOf = (item: AsideItem) =>
+    item.kind === 'output' ? outputs.find((output) => output.workspaceId === workspaceId && output.workpieceId === item.output.workpieceId) : undefined
   const moreOf = (item: AsideItem) => {
     const output = outputOf(item)
     return output && actionsOf(output)
