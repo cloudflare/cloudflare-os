@@ -23,6 +23,11 @@ const OWN_MODEL: ModelSource = {
   profile: { type: 'agent', id: 'gpt-proxy', name: 'GPT through our proxy' },
   config: { provider: 'openai', model: 'gpt-proxy', apiToken: null, apiUrl: 'https://proxy.example.com/v1', extraHeaders: { 'X-Proxy-Key': null, 'X-Team': 'design' }, contextWindow: 128000 },
 }
+// One that judges rather than chats (a decision model), which the form says of it.
+const OWN_DECISION_MODEL: ModelSource = {
+  profile: { type: 'agent', id: '@cf/cloudflare/clef', name: 'Clef (Workers AI)' },
+  config: { provider: 'cloudflare', model: '@cf/cloudflare/clef', apiToken: null, accountId: '0123456789abcdef0123456789abcdef' },
+}
 const PROVIDERS: ModelDialogProps['providers'] = ['anthropic', 'openai', 'google', 'cloudflare', 'ollama']
 
 // The model dialog's states, by the button that opens each.
@@ -31,6 +36,7 @@ const MODEL_DIALOGS: { label: string; props: Pick<ModelDialogProps, 'mode' | 'ga
   { label: 'Add own model, with AI Gateway', props: { mode: { kind: 'add' }, gateway: true, providers: ['anthropic', 'openai'] } },
   { label: 'Edit, key saved', props: { mode: { kind: 'edit', source: OWN_MODEL }, gateway: false, providers: PROVIDERS } },
   { label: 'Duplicate', props: { mode: { kind: 'duplicate', source: OWN_MODEL }, gateway: false, providers: PROVIDERS } },
+  { label: 'Edit a decision model', props: { mode: { kind: 'edit', source: OWN_DECISION_MODEL }, gateway: false, providers: PROVIDERS } },
   { label: 'Reading the model', props: { mode: { kind: 'edit', reading: true }, gateway: false, providers: PROVIDERS } },
   { label: 'Couldn’t read it', props: { mode: { kind: 'edit', reading: true, problem: 'Model not found.' }, gateway: false, providers: PROVIDERS } },
 ]
@@ -295,7 +301,7 @@ export const SettingsPreview = () => {
           </ul>
         </div>
       </Section>
-      <Section title="ModelListItem: the deployment's, the user's own with the way to remove it, what each is used for, one known only by its id, and one being removed">
+      <Section title="ModelListItem: the deployment's, the user's own with the way to remove it, what each is used for, one known only by its id, one being removed, and those that only decide, the user's own and the deployment's">
         <div className="flex w-full max-w-3xl flex-col gap-3">
           <SettingsGroup title="Models">
             <ul aria-label="Models" className="flex flex-col">
@@ -304,12 +310,14 @@ export const SettingsPreview = () => {
               <ModelListItem name="My local Llama, with a name long enough that it has to be cut off somewhere along the line" id="ollama/llama-with-an-id-that-is-long-too" roles={['quick']} onEdit={() => say('opened it to edit')} onDuplicate={() => say('opened a duplicate')} onRemove={() => say('removed the model')} />
               <ModelListItem name="gpt-5.1-pro" id="gpt-5.1-pro" onEdit={() => say('opened it to edit')} onDuplicate={() => say('opened a duplicate')} onRemove={() => say('removed the model')} />
               <ModelListItem name="Being removed" id="openai/going" onRemove={() => {}} busy />
+              <ModelListItem name="Clef (Workers AI)" id="@cf/cloudflare/clef" decides onEdit={() => say('opened it to edit')} onDuplicate={() => say('opened a duplicate')} onRemove={() => say('removed the model')} />
+              <ModelListItem name="Clef Flash (Workers AI)" id="@cf/cloudflare/clef-flash" decides builtIn />
             </ul>
           </SettingsGroup>
         </div>
         <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>
       </Section>
-      <Section title="ModelDialog: adding one of the user's own models, whose fields follow the provider (a key, Workers AI's account, Ollama's address, and under More options an address, extra headers and limits), with no keys asked for where AI Gateway has its own; changing one, whose saved key and header say Saved and are kept unless typed over (change the address and they must be typed again); duplicating one, its key copied; while the model is read, and where it could not be. Saving fails for a model called taken, and what can't be kept says why once Add model is pressed. Under them, the line shown where the administrator turned adding models off">
+      <Section title="ModelDialog: adding one of the user's own models, whose fields follow the provider (a key, Workers AI's account, Ollama's address, and under More options an address, extra headers and limits), with no keys asked for where AI Gateway has its own; changing one, whose saved key and header say Saved and are kept unless typed over (change the address and they must be typed again); duplicating one, its key copied; one that only decides, which the form says of it, as it does when Workers AI's Clef is chosen to add; while the model is read, and where it could not be. Saving fails for a model called taken, and what can't be kept says why once Add model is pressed. Under them, the line shown where the administrator turned adding models off">
         <div className="flex w-full max-w-3xl flex-col gap-3">
           <div className="flex flex-wrap gap-2">
             {MODEL_DIALOGS.map(({ label }, index) => (

@@ -973,7 +973,12 @@ Duplicate from a row's more menu, Remove beside it), its rules plain and tested 
 Gateway. A saved key or header is never had by the client: it reads as Saved, is sent as `null`
 to keep it only while the provider and address are unchanged, and a duplicate copies the
 original's (`copySecretsFrom`). Where the admin turned the user's models off, a line says so in
-place of Add model.
+place of Add model. A decision model, which judges rather than chats (`decides`, by the shared
+`modelKind`), is added there too: offered after the provider's models that chat, saying
+"· decides", or typed in, with a line under it saying what it is. Those the user has
+(`listModels('decision')`, read with the rest by `useModelSettings`) are listed after the ones
+that chat, each with Decides, and are edited, duplicated and removed the same way; none is
+offered as the default or the quick model, which only a model that chats can be.
 
 ### Admin
 

@@ -145,5 +145,5 @@ where the app's `WorkspacesProvider` already has it.
 | Making a template in an existing workspace; it is always a new one | no call from the app (the agent's `createGadget` takes a blueprint) | `createGadgetFromBlueprint` on the Overseer, with the bindings chosen |
 | ~~A screenshot when publishing~~, and service logos on template cards | the screenshot is done: Create template and a template's Edit details take a picture (`TemplateScreenshotField`); the logos are scope | none (the logos are on each vendor) |
 | One key per AI provider rather than per model | a key is a field of each model (`addModel(copySecretsFrom)` copies it); scope | a per-user provider credential |
-| The user's own decision models | the model form turns them away; scope | none (`addModel()` and `listModels("decision")` take them) |
+| ~~The user's own decision models~~ | — | done: the model form takes one, chosen or typed in, and Settings › Models lists, edits, duplicates and removes them after the ones that chat (`listModels("decision")`) |
 | A skill's Auto-use and exact casing kept past the visit, in the Context Library's app | the Context Library doesn't store them; Auto-use does nothing yet | none in the kernel; `gatekeeper-context` keeps a title apart from the skill's name, and Auto-use, used when skills are found |

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AiGatewayInfo } from '@gadgets/workshop-shared/api'
 import {
-  fieldsOf, formOf, headerIsSaved, keyIsSaved, knownModels, newHeaderRow, noProblems, parseTokens, problemsOf, providerChoices,
+  decides, fieldsOf, formOf, headerIsSaved, keyIsSaved, knownModels, newHeaderRow, noProblems, parseTokens, problemsOf, providerChoices,
   renameHeader, saveOf, userModelsAllowed, withProvider, type ModelDialogMode, type ModelForm, type ModelSource,
 } from './modelForm'
 
@@ -39,10 +39,21 @@ describe('userModelsAllowed and providerChoices', () => {
     expect(providerChoices(gateway)).toEqual(['anthropic', 'google'])
   })
 
-  it('offers known chat models by name without AI Gateway only, leaving out those that only decide', () => {
+  it('offers known models by name without AI Gateway only, those that only decide last and saying so', () => {
     expect(knownModels('anthropic', false).length).toBeGreaterThan(0)
+    expect(knownModels('anthropic', false).every((model) => !model.decides)).toBe(true)
     expect(knownModels('anthropic', true)).toEqual([])
-    expect(knownModels('cloudflare', false).map(({ id }) => id)).not.toContain('@cf/cloudflare/clef')
+    const cloudflare = knownModels('cloudflare', false)
+    expect(cloudflare.find(({ id }) => id === '@cf/cloudflare/clef')).toMatchObject({ decides: true })
+    const kinds = cloudflare.map((model) => model.decides)
+    expect(kinds.lastIndexOf(false)).toBeLessThan(kinds.indexOf(true))
+  })
+
+  it('tells a model that only decides by its provider and its name there', () => {
+    expect(decides('cloudflare', ' @cf/cloudflare/clef ')).toBe(true)
+    expect(decides('cloudflare', '@cf/unknown')).toBe(false)
+    expect(decides('anthropic', '@cf/cloudflare/clef')).toBe(false)
+    expect(decides(undefined, '@cf/cloudflare/clef')).toBe(false)
   })
 })
 
@@ -122,8 +133,14 @@ describe('problemsOf', () => {
     expect(noProblems(problemsOf(form({ provider: 'anthropic', model: 'claude-x' }), { gateway: true, mode: ADD }))).toBe(true)
   })
 
-  it('refuses a model that only decides, which would not be listed', () => {
-    expect(problemsOf(form({ provider: 'cloudflare', model: '@cf/cloudflare/clef', apiToken: 'k', accountId: 'a' }), { ...direct, mode: ADD }).model).toBeDefined()
+  it('takes a model that only decides, chosen or typed in', () => {
+    const decision = form({ provider: 'cloudflare', model: '@cf/cloudflare/clef', apiToken: 'k', accountId: 'a' })
+    expect(noProblems(problemsOf(decision, { ...direct, mode: ADD }))).toBe(true)
+    expect(saveOf(decision, { ...direct, mode: ADD })).toMatchObject({
+      kind: 'add',
+      profile: { type: 'agent', id: '@cf/cloudflare/clef', name: 'Clef (Workers AI)' },
+      config: { provider: 'cloudflare', model: '@cf/cloudflare/clef' },
+    })
   })
 
   it('asks for the key again once the address changes', () => {
