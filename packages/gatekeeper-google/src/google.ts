@@ -975,7 +975,7 @@ export class UserAccount extends DurableObject<Env> {
       // address Google hasn't verified is no one's.
       let addressIds = [...addresses.keys()];
       let answers = await this.#access.cachedMany(addressIds, ttl, async missing => {
-        let email = (await getGoogleVerifiedEmail((await this.getAccessToken()).token))?.toLowerCase();
+        let email = await verifiedEmailOf(getToken);
         return missing.map(subresource => email !== undefined && addresses.get(subresource) === email);
       });
       addressIds.forEach((subresource, index) => access.set(subresource, answers[index]));
@@ -1623,6 +1623,22 @@ async function hasGoogleGroupMembership(getToken: AccessTokenProvider, groupName
     if (error.reason === "SERVICE_DISABLED") throw error;
     return false;
   }
+}
+
+/**
+ * The address Google's userinfo verified for the account behind `getToken`, lowercase, if any. A
+ * token Google refuses (401) is replaced once, as {@link hasGoogleGroupMembership} does.
+ */
+async function verifiedEmailOf(getToken: AccessTokenProvider): Promise<string | undefined> {
+  let token = await getToken();
+  let email;
+  try {
+    email = await getGoogleVerifiedEmail(token);
+  } catch (error) {
+    if (!(error instanceof GoogleUserInfoError) || error.status !== 401) throw error;
+    email = await getGoogleVerifiedEmail(await getToken({forceRefresh: true, staleToken: token}));
+  }
+  return email?.toLowerCase();
 }
 
 /**

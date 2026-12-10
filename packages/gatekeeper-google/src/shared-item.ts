@@ -208,9 +208,12 @@ export class SharedItemGatekeeperImpl extends DurableObject<Env, SharedItemGatek
 
   async describe(): Promise<ResourceDescription> {
     const {groups, recipients} = await this.#audience();
+    // Counted, not named: a group can be one the owner Bcc'd, which the other readers never saw.
     const readers = [
-      ...groups.map(group => `the members of ${group.address}`),
-      ...(recipients.length > 0 ? [`the ${recipients.length} people it was sent to`] : []),
+      ...(groups.length === 1 ? ["the members of a Google Group"] : []),
+      ...(groups.length > 1 ? [`the members of ${groups.length} Google Groups`] : []),
+      ...(recipients.length === 1 ? ["the person it was sent to"] : []),
+      ...(recipients.length > 1 ? [`the ${recipients.length} people it was sent to`] : []),
     ];
     return {
       url: gmailMessageResourceUrl(this.ctx.props.messageId),
@@ -233,9 +236,11 @@ export class SharedItemGatekeeperImpl extends DurableObject<Env, SharedItemGatek
   /** Read-only, so the branch view, which decides only what pending actions a session sees, is unused. */
   async startSession(approvalQueue: RpcStub<ApprovalQueue>, _branch?: BranchView): Promise<GmailSharedMessageImpl> {
     const audience = await this.#audience();
+    // Everything that can fail comes before the queue is duplicated, so a failure leaks no stub.
+    const api = await this.#api();
     const queue = new SharedApprovalQueue(approvalQueue.dup(), [gmailMessageItemSubresourceId(audience.messageId)]);
     return new GmailSharedMessageImpl({
-      api: await this.#api(), audience, queue,
+      api, audience, queue,
       attachments: {approvalQueue: queue, convertPdf: pdfConverter(this.env, GMAIL_PDF)},
     });
   }

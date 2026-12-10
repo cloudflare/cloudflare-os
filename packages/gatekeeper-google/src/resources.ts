@@ -1050,7 +1050,7 @@ function parseGroupsUrl(url: string, parsed: URL): ResourceTarget {
       "Only Workspace groups, at groups.google.com/a/<domain>/g/<name>, can be connected.");
   }
   if (parsed.pathname === "/") {
-    if (url !== GOOGLE_GROUPS_RESOURCE.urlPattern && url !== "https://groups.google.com") {
+    if (url !== GOOGLE_GROUPS_RESOURCE.urlPattern) {
       throw new Error(`The resource URL for every Google Group is exactly ${GOOGLE_GROUPS_RESOURCE.urlPattern}`);
     }
     return { kind: "groupsAccount" };

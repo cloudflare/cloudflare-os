@@ -120,6 +120,8 @@ type DriveFake = {
   /** Whether readers, or editors too, may not download it. */
   restrictedForReaders?: boolean;
   restrictedForWriters?: boolean;
+  /** Whether only editors may download, print or copy it, an older setting of the same kind. */
+  copyRequiresWriterPermission?: boolean;
 };
 
 type Backend = {
@@ -275,9 +277,12 @@ function makeHarness(
         }});
       }
       if (url.searchParams.get("fields")?.startsWith("copyRequiresWriterPermission")) {
-        return json({downloadRestrictions: {effectiveDownloadRestrictionWithContext: {
-          restrictedForReaders: file.restrictedForReaders === true, restrictedForWriters: file.restrictedForWriters === true,
-        }}});
+        return json({
+          copyRequiresWriterPermission: file.copyRequiresWriterPermission === true,
+          downloadRestrictions: {effectiveDownloadRestrictionWithContext: {
+            restrictedForReaders: file.restrictedForReaders === true, restrictedForWriters: file.restrictedForWriters === true,
+          }},
+        });
       }
       return json({
         id: file.id, name: file.name, mimeType: file.mimeType, size: String(file.content.length),
@@ -676,6 +681,12 @@ describe.each(CLASSES)("Google Group members, served by %s", serving => {
     await expect(gmail.admits(["groups/user/owner-subject"])).rejects.toThrow(/Not a subresource this Google Group connection reports/);
     await expect(gmail.admits([GROUP_SUBRESOURCE, "chat/space/AAAA"])).rejects.toThrow();
     await expect(gmail.admits(["gmail/group/..%2F0abc123"])).rejects.toThrow();
+    // Another group's, which a member of this one may well be in too.
+    for (const other of ["gmail/group/0other", "groups/group/0other", "groups/members/0other"]) {
+      await expect(gmail.admits([other])).rejects.toThrow(/Not a subresource this Google Group connection reports/);
+    }
+    // The membership only its events and files report, which this connection doesn't include.
+    await expect(gmail.admits(["groups/member/0abc123"])).rejects.toThrow(/Not a subresource this Google Group connection reports/);
   });
 
   it("fails the check for an observer whose address Google hasn't verified", async () => {
@@ -783,6 +794,13 @@ describe("A Google Group connection without its mail", () => {
     await expect(harness().screen("a1")).rejects.toThrow("leaves out the group's mail");
   });
 
+  it("vouches for no mail read, which it never reports", async () => {
+    const group = harness();
+    group.backend.members.add(MEMBER);
+    await expect(group.admits([GROUP_SUBRESOURCE])).rejects.toThrow(/Not a subresource this Google Group connection reports/);
+    expect(await group.admits([DETAILS_SUBRESOURCE])).toBe(true);
+  });
+
   it("refuses the group's events and files, which it doesn't include either", async () => {
     using session = await harness().session();
     await expect(Promise.resolve(session.listEvents({timeMin: new Date("2026-03-01"), timeMax: new Date("2026-03-31")})))
@@ -884,10 +902,29 @@ describe("A Google Group connection with the group's events and files", () => {
     group.backend.files = [
       {id: "f1", name: "locked.txt", mimeType: "text/plain", content: "locked", group: "reader", restrictedForReaders: true},
       {id: "f3", name: "editable.txt", mimeType: "text/plain", content: "editable", group: "writer", restrictedForReaders: true},
+      {id: "f4", name: "sealed.txt", mimeType: "text/plain", content: "sealed", group: "writer", restrictedForWriters: true},
+      {id: "f5", name: "nocopy.txt", mimeType: "text/plain", content: "nocopy", group: "reader", copyRequiresWriterPermission: true},
+      {id: "f6", name: "editcopy.txt", mimeType: "text/plain", content: "editcopy", group: "writer", copyRequiresWriterPermission: true},
     ];
     using session = await group.session();
-    await expect(Promise.resolve(session.readFile("f1"))).rejects.toThrow("doesn't let the group's members download it");
-    expect(new TextDecoder().decode((await session.readFile("f3")).content)).toBe("editable");
+    const read = async (id: string) => new TextDecoder().decode((await session.readFile(id)).content);
+    for (const id of ["f1", "f4", "f5"]) {
+      await expect(read(id), id).rejects.toThrow("doesn't let the group's members download it");
+    }
+    expect(await read("f3")).toBe("editable");
+    expect(await read("f6")).toBe("editcopy");
+  });
+
+  it("stops reading files once the group's addresses change, as Drive names the group by them", async () => {
+    const group = harness();
+    group.backend.files = [{id: "f1", name: "plan.txt", mimeType: "text/plain", content: "the plan", group: "reader"}];
+    using session = await group.session();
+    using cursor = await session.listFiles() as unknown as Cursor<{id: string}> & Disposable;
+    group.backend.groupAddress = "renamed@example.com";
+    await expect(Promise.resolve(cursor.next())).rejects.toThrow("The connected Google Group's addresses have changed.");
+    await expect(Promise.resolve(session.getFile("f1"))).rejects.toThrow("The connected Google Group's addresses have changed.");
+    await expect(Promise.resolve(session.readFile("f1"))).rejects.toThrow("The connected Google Group's addresses have changed.");
+    expect(await group.observations()).toEqual([]);
   });
 
   it("describes the parts it includes", async () => {

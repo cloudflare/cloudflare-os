@@ -30,6 +30,11 @@ export type GroupDriveContext = {
   queue: SharedApprovalQueue;
   /** The group, as last resolved: its main address, lowercase, which Drive names it by. */
   group: { address: string };
+  /**
+   * Throws unless the group still answers at that address (see GmailGroupReadContext): files are
+   * found by it, and an address the group gave up may be another group's by now.
+   */
+  revalidate(force?: boolean): Promise<void>;
   /** What every read reports: the group's membership. */
   subresource: string;
 };
@@ -59,6 +64,8 @@ export function listGroupFiles(ctx: GroupDriveContext, options: GroupDriveListOp
   return new RpcCursor(new CursorPager<DriveFile, GroupDriveFile>({
     provider: "Google Drive",
     fetchPage: async pageToken => {
+      // A cursor outlives the read that opened it, and searches by the address it was opened with.
+      await ctx.revalidate(true);
       const page = await ctx.drive.listFiles({
         ...(name ? { namePrefix: name } : {}), pageSize: PAGE_SIZE, corpus: { kind: "allDrives" },
         ...(pageToken ? { pageToken } : {}),
@@ -89,6 +96,7 @@ async function sharedWithGroup(ctx: GroupDriveContext, file: DriveFile, writers 
 /** File `id`, refused unless it is still shared with the group. */
 async function groupFileById(ctx: GroupDriveContext, id: string): Promise<DriveFile> {
   if (!isDriveFileId(id)) throw new Error("Not a Google Drive file ID.");
+  await ctx.revalidate(true);
   let file: DriveFile;
   try {
     file = await ctx.drive.getFile(id);

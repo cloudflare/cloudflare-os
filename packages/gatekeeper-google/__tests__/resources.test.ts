@@ -602,8 +602,10 @@ describe("parseResourceUrl", () => {
 
     it("reads the bare host, and only that, as every group the account can see", () => {
       expect(parseResourceUrl("https://groups.google.com/")).toEqual({ kind: "groupsAccount" });
-      expect(parseResourceUrl("https://groups.google.com")).toEqual({ kind: "groupsAccount" });
-      for (const url of ["https://groups.google.com/?x=1", "https://groups.google.com/#x", "https://groups.google.com:443/"]) {
+      for (const url of [
+        "https://groups.google.com", "https://groups.google.com/?x=1", "https://groups.google.com/#x",
+        "https://groups.google.com:443/",
+      ]) {
         expect(() => parseResourceUrl(url), url).toThrow("exactly https://groups.google.com/");
       }
     });

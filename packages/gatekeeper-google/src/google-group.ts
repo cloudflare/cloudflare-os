@@ -277,7 +277,8 @@ export class GoogleGroupBinding {
         subresource: membership,
       }} : {}),
       ...(parts.drive ? {drive: {
-        drive: new DriveApi(this.#token), queue, group: read.group, subresource: membership,
+        drive: new DriveApi(this.#token), queue, group: read.group, revalidate: read.revalidate,
+        subresource: membership,
       }} : {}),
     });
   }
@@ -292,21 +293,43 @@ export class GoogleGroupBinding {
 
   /**
    * Checks the subresources a Google Group connection's reads report (see the top of this file),
-   * failing the whole call for any other ID. Each observer's UserAccount answers whether their own
-   * account is a direct member of the group, can see it, or can list its members (see
+   * failing the whole call for any other ID: one of another group, or of a part the connection
+   * doesn't include. Each observer's UserAccount answers whether their own account is a direct
+   * member of the group, can see it, or can list its members (see
    * UserAccount.checkSubresourceAccess).
    */
   async verifyObserverAccess(
       observers: {id: string; verifier: Fetcher<GatekeeperUserVerifier>}[],
       subresources: string[]): Promise<{allowedObserverIds: string[]}> {
-    for (const id of subresources) {
-      const {namespace} = parseSubresourceId(id);
-      const reported = namespace === GMAIL_SUBRESOURCE_NAMESPACE
-        ? parseGmailSubresource(id).kind === "gmailGroup"
-        : namespace === GROUPS_SUBRESOURCE_NAMESPACE && parseGroupsSubresource(id).kind !== "groupsUser";
-      if (!reported) throw new Error("Not a subresource this Google Group connection reports.");
+    if (subresources.length > 0) {
+      const group = await this.#pinnedGroupName();
+      for (const id of subresources) {
+        if (this.#reportedGroup(id) !== group) {
+          throw new Error("Not a subresource this Google Group connection reports.");
+        }
+      }
     }
     return verifyGoogleSubresourceAccess(observers, subresources);
+  }
+
+  /** The group subresource `id` names, when it is of a kind this connection's parts report. */
+  #reportedGroup(id: string): string | undefined {
+    const {mail, calendar, drive} = this.#host.parts;
+    const {namespace} = parseSubresourceId(id);
+    if (namespace === GMAIL_SUBRESOURCE_NAMESPACE) {
+      const parsed = parseGmailSubresource(id);
+      return parsed.kind === "gmailGroup" && mail ? parsed.groupName : undefined;
+    }
+    if (namespace !== GROUPS_SUBRESOURCE_NAMESPACE) return undefined;
+    const parsed = parseGroupsSubresource(id);
+    // A group's membership is what its Calendar and Drive reads report.
+    if (parsed.kind === "groupsUser" || (parsed.kind === "groupsMember" && !calendar && !drive)) return undefined;
+    return parsed.groupName;
+  }
+
+  /** The connected group's resource name: as pinned, or resolved (and pinned) when no read has yet. */
+  async #pinnedGroupName(): Promise<string> {
+    return new GmailGroupState(this.#host.ctx.storage).pinnedGroup?.name ?? (await this.#groupReadContext()).group.name;
   }
 
   #token = (opts?: Parameters<AccountPin["getAccessToken"]>[0]) => this.#host.account.getAccessToken(opts);

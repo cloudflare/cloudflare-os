@@ -38,8 +38,11 @@ const SIGNATURE = "J1MSAw4BYwbhRuTjoELVtm2BX1xZDrrrPB2pXf";
 const PEOPLE: Record<string, {sub: string; email: string; verified?: false}> = {
   owner: {sub: "owner-subject", email: OWNER},
   member: {sub: "member-subject", email: "member@example.com"},
+  otherMember: {sub: "other-member-subject", email: "other-member@example.com"},
   carol: {sub: "carol-subject", email: "carol@example.org"},
   unverified: {sub: "unverified-subject", email: "carol@example.org", verified: false},
+  // Carol again, through a token Google has stopped taking before it expires.
+  rotated: {sub: "carol-subject", email: "carol@example.org"},
   outsider: {sub: "outsider-subject", email: "eve@example.org"},
 };
 
@@ -78,18 +81,31 @@ const MAILBOX: Message[] = [
   {id: "c1", labelIds: ["SENT"], headers: [
     ["From", OWNER], ["To", TEAM], ["Bcc", "hidden@example.org"], ["Subject", "Kickoff"],
   ]},
+  // The owner's own mail to team@ and carol@, Bcc'ing other@, which its other readers never saw.
+  {id: "b1", labelIds: ["SENT"], headers: [
+    ["From", OWNER], ["To", `${TEAM}, carol@example.org`], ["Bcc", OTHER], ["Subject", "Budget"],
+  ]},
 ];
 
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
+/** Tokens Google refuses, though unexpired: each refresh mints `<who>-fresh-token` instead. */
+const REVOKED = new Set(["rotated-token"]);
+
 function fakeGoogle() {
+  const google = {refreshes: 0};
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.href === "https://oauth2.googleapis.com/token") {
+      google.refreshes++;
+      const refresh = new URLSearchParams(init.body as URLSearchParams).get("refresh_token") ?? "";
+      return json({access_token: `${refresh.replace(/-refresh$/, "")}-fresh-token`, expires_in: 3600});
+    }
     const token = (new Headers(init.headers).get("Authorization") ?? "").replace(/^Bearer /, "");
-    const who = token.replace(/-token$/, "");
+    const who = token.replace(/-token$/, "").replace(/-fresh$/, "");
     if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") {
-      const person = PEOPLE[who];
+      const person = REVOKED.has(token) ? undefined : PEOPLE[who];
       return person ? json({sub: person.sub, email: person.email, email_verified: person.verified !== false})
         : json({error: "invalid_token"}, 401);
     }
@@ -131,11 +147,12 @@ function fakeGoogle() {
     }
     throw new Error(`Unexpected request: ${url}`);
   });
+  return google;
 }
 
 /** A shared-email connection to `messageId`, owned by `owner`, opened as the Workshop does. */
 function sharedEmail(messageId: string) {
-  fakeGoogle();
+  const google = fakeGoogle();
   const name = `item-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name)) as unknown as TestHooks;
   const id = testEnv.SharedItemGatekeeperImpl.idFromName(name).toString();
@@ -152,6 +169,7 @@ function sharedEmail(messageId: string) {
     .then(() => hook.serveAsSharedItem(facetName, props))
     .then(() => hook.startSession(facetName, id, props, queueId));
   return {
+    google,
     session: () => ready.then(() => hook.openGmailSession(facetName, id, props, queueId)),
     observations: () => ready.then(() => hook.readQueue(queueId)).then(read => read.observations),
     describe: () => ready.then(() => hook.describe(facetName, id, props)),
@@ -176,7 +194,7 @@ describe("a shared email", () => {
     expect(await email.admits("carol")).toBe(false);
     expect(await email.describe()).toMatchObject({
       url: "https://mail.google.com/mail/#all/d1", title: "Shared email",
-      snippet: `One email, readable by the members of ${TEAM}`, tsType: "GmailSharedMessage",
+      snippet: "One email, readable by the members of a Google Group", tsType: "GmailSharedMessage",
     });
   });
 
@@ -184,6 +202,9 @@ describe("a shared email", () => {
     const email = sharedEmail("a1");
     expect(await email.admits("carol")).toBe(true);
     expect(await email.admits("unverified")).toBe(false);
+    // A token Google stopped taking is replaced, and the recipient asked again.
+    expect(await email.admits("rotated")).toBe(true);
+    expect(email.google.refreshes).toBe(1);
     // It names team@ from outside team@'s domain, which doesn't make it the group's.
     expect(await email.admits("member")).toBe(false);
   });
@@ -198,6 +219,16 @@ describe("a shared email", () => {
 
   it("opens the owner's own mail to a group to its members", async () => {
     expect(await sharedEmail("c1").admits("member")).toBe(true);
+  });
+
+  it("opens to a group the owner Bcc'd, without naming any group", async () => {
+    const email = sharedEmail("b1");
+    expect(await email.admits("member")).toBe(true);
+    expect(await email.admits("otherMember")).toBe(true);
+    expect(await email.admits("carol")).toBe(true);
+    expect(await email.admits("outsider")).toBe(false);
+    const {snippet} = await email.describe();
+    expect(snippet).toBe("One email, readable by the members of 2 Google Groups and the person it was sent to");
   });
 
   it("checks nothing but its own email", async () => {

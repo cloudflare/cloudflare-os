@@ -93,21 +93,29 @@ export type GroupDriveContent = {
 /**
  * One Google Group the connected account belongs to, shared with the group's direct members.
  *
- * Its details and direct members, as a `GoogleGroup`, and, unless the connection leaves them out,
- * the mail sent to it, as a `GmailGroupSession`, the events it is invited to, and the Drive files
- * shared with it. A method for what the connection leaves out throws.
+ * Every connection reads the group's details and direct members (the `GoogleGroup` methods). Each
+ * connection also includes some of these parts, which its description lists:
+ *
+ * - the mail sent to the group (the `GmailGroupSession` methods), unless it leaves the mail out;
+ * - the events the group is invited to (`listEvents()`), only when it includes them;
+ * - the Drive files shared with the group (`listFiles()`, `getFile()`, `readFile()`,
+ *   `exportFile()`), only when it includes them.
+ *
+ * A method of a part the connection doesn't include throws, saying so, without reading anything.
  */
 export interface GoogleGroupSession extends GoogleGroup, GmailGroupSession {
   /**
    * The events the group is invited to between `options.timeMin` and `options.timeMax`, in start
    * order, read from the connected account's own calendar. An event is the group's when the group
-   * itself is a guest, not when only some of its members are.
+   * itself is a guest, not when only some of its members are. Throws unless the connection
+   * includes the group's events.
    */
   listEvents(options: GroupCalendarListOptions): Promise<GroupCalendarEvent[]>;
 
   /**
    * The Drive files shared with the group, which it can read or edit, most recently modified
-   * first. Files shared with some of its members alone are not the group's.
+   * first. Files shared with some of its members alone are not the group's. This and the other
+   * file methods throw unless the connection includes the group's Drive files.
    */
   listFiles(options?: GroupDriveListOptions): Promise<Cursor<GroupDriveFile>>;
 

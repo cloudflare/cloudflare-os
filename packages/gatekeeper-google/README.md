@@ -400,10 +400,11 @@ API and outages fail the check rather than deny.
   shown as a member sees them: never the owner's own reminders or colour, no guest list where its
   guests may not see each other, and nothing where Google cut the guest list short.
 - **Files** are those Drive's search finds the group can read or edit (`'<group>' in readers or
-  '<group>' in writers`), across My Drive and shared drives. A file is opened only after the same
-  search, asked again, still finds it, and its content is read only where a reader in the group
-  (or an editor, for a group that edits it) could download it. Content comes whole, at most 10 MB;
-  Google Docs, Sheets and Slides are read by exporting them.
+  '<group>' in writers`), across My Drive and shared drives. Each read first checks the group still
+  has the addresses it was connected with, since Drive names a group by its address. A file is
+  opened only after the same search, asked again, still finds it, and its content is read only
+  where a reader in the group (or an editor, for a group that edits it) could download it. Content
+  comes whole, at most 10 MB; Google Docs, Sheets and Slides are read by exporting them.
 - **Grants.** The owner holds a private read-only grant for each part they include, asked for by
   the dialog's Allow access button: `gmail.readonly` for mail, `calendar.events.readonly` for
   events, `drive.readonly` for files. An owner holding the Gmail, Calendar or Drive resource
@@ -504,7 +505,11 @@ Every read reports `item/gmailMessage/<message ID>`, which the connection checks
 kept: a collaborator may see the email when their own Google account is the owner's, has a verified
 address the email was sent to (`gmail/address/<address>`), or is a direct member of one of its groups
 (`gmail/group/<groupId>`). An email that was for nobody else stays private to the owner. The connect
-dialog says who that will be before the connection is made.
+dialog says who that will be before the connection is made, and the connection's description counts
+the groups and people without naming them, since a group may be one the owner Bcc'd.
+
+Switching off the Gmail Mailbox resource doesn't stop Gmail Message connections, which read with the
+owner's mail grant as a Google Group connection does; switch off Gmail Message as well.
 
 ## Google Chat and Gmail new-message hooks (optional)
 
