@@ -636,8 +636,10 @@ describe("Google resource configurators", () => {
 
     await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/busy%40example.com/"))
       .rejects.toThrow("can't read that calendar's events");
+    // Minted to report what its reads show, so readers are admitted rather than held to the writer check
+    // of bindings made before reads did.
     await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/reader%40example.com/"))
-      .resolves.toMatchObject({ class: { calendarId: "reader@example.com" } });
+      .resolves.toMatchObject({ class: { calendarId: "reader@example.com", reportsSubresources: true } });
   });
 
   // A limited writer can edit the calendar but sees private events only as busy blocks, as a reader
