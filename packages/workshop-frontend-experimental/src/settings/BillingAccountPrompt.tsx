@@ -36,6 +36,9 @@ export const BillingAccountPrompt = () => {
       onChoose={async (id) => {
         if (connection?.blocked()) return
         await api.selectCloudflareAccount(id)
+        // Saved, so there is nothing left to ask: put away over what it was asked of, whether or
+        // not the usage can be read again, which only the other places that show it wait for.
+        setDismissed(state)
         refresh()
       }}
       onRetry={() => {
