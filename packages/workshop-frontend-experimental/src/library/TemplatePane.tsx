@@ -9,6 +9,7 @@ import { templateHold, templateNeeds, templateType, type Template } from './temp
 import { UseTemplate, type MadeFromTemplate } from './UseTemplate'
 import { useSharedTemplate, useTemplates } from './useTemplates'
 import { useTemplateDownload } from './useTemplateDownload'
+import { useTemplateFeaturing } from './useTemplateFeaturing'
 import { useTemplateOwner } from './useTemplateOwner'
 
 /** How many others of its kind a template's page goes on to. */
@@ -29,7 +30,8 @@ export type TemplatePaneProps = {
  * One template's page (`TemplatePageView`) over what it shows: the template, whether it is
  * starred, which of the services it needs the user has connected, and the latest created others of
  * its kind. One that is not listed, as one whose link was shared, is read on its own. Use template
- * sets up what it needs and makes it (`UseTemplate`).
+ * sets up what it needs and makes it (`UseTemplate`). Its more menu saves it as a file, and for a
+ * deployment admin features it (`useTemplateFeaturing`).
  */
 export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack, onMade }: TemplatePaneProps) => {
   const { state, setStars } = useTemplates()
@@ -51,6 +53,7 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   const owner = useTemplateOwner(madeIn, { onRemoved: onBack })
 
   const { download, downloading, problem: downloadProblem } = useTemplateDownload()
+  const { featuring, problem: featuringProblem } = useTemplateFeaturing(templateId)
 
   // A service is connected where the user has an account of it that can be used.
   const connected = connections.status === 'ready' && template
@@ -81,8 +84,8 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
           problem: owner.problem,
           orphaned: hold.kind === 'orphaned',
         }}
-        more={{ onDownload: template && download && (() => download(template)), downloading }}
-        problem={downloadProblem}
+        more={{ onDownload: template && download && (() => download(template)), downloading, featuring }}
+        problem={downloadProblem ?? featuringProblem}
         related={template ? recentlyAdded(templates).filter((other) => other.id !== template.id && templateType(other).id === templateType(template).id).slice(0, RELATED) : []}
         onOpenTemplate={onOpenTemplate}
         templateHref={templateHref}

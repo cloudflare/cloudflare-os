@@ -157,11 +157,14 @@ const TemplateStorePages = () => {
   // An upload under way, or why the last was refused: one whose name starts "bad" is.
   const [upload, setUpload] = useState<{ uploading?: true; problem?: string }>({})
   const [downloading, setDownloading] = useState(false)
+  // As a deployment admin sees a template's page, with which they feature. The Budget tracker cannot be featured.
+  const [admin, setAdmin] = useState(false)
+  const [featured, setFeatured] = useState<string[]>(['jira-dashboard'])
   const list = useListView('gallery-templates', templateList(templates, new Set(stars)))
   const open = templates.find(({ id }) => id === openId)
 
   return (
-    <Section title="TemplateStoreView, TemplatePageView, TemplateListing, ConnectionNeeds, FactStrip, Shelf (the templates, as a store lists what it has. Discover is its front: the latest created two to a line, then some of each kind, each with the way to the rest. All lists every one in the order chosen, and a tab each those of a kind; a search or a filter lists what it leaves in place of the front. The templates while they are read, and where they could not be. A template’s own page has what it makes on a tile beside its title and the way to use it, what there is to know of it at a glance, a picture of what it makes, sketched until its creator gives one, what it is for, the services it has to be connected to, each with whether it is and the way to connect it, the facts at length, and others of its kind; one that is the viewer’s own, the Budget tracker here, has an Edit button, for its title and what it is for, and a Delete button, which asks first, beside its star; one whose workspace is gone, Inbox triage here, says so and has only Delete. Upload, beside Create template, takes a template in from a .gadget file, saying so while it does and why where it is refused (a file named bad…); a template’s more menu, after its star, saves it as one)">
+    <Section title="TemplateStoreView, TemplatePageView, TemplateListing, ConnectionNeeds, FactStrip, Shelf (the templates, as a store lists what it has. Discover is its front: the latest created two to a line, then some of each kind, each with the way to the rest. All lists every one in the order chosen, and a tab each those of a kind; a search or a filter lists what it leaves in place of the front. The templates while they are read, and where they could not be. A template’s own page has what it makes on a tile beside its title and the way to use it, what there is to know of it at a glance, a picture of what it makes, sketched until its creator gives one, what it is for, the services it has to be connected to, each with whether it is and the way to connect it, the facts at length, and others of its kind; one that is the viewer’s own, the Budget tracker here, has an Edit button, for its title and what it is for, and a Delete button, which asks first, beside its star; one whose workspace is gone, Inbox triage here, says so and has only Delete. Upload, beside Create template, takes a template in from a .gadget file, saying so while it does and why where it is refused (a file named bad…); a template’s more menu, after its star, saves it as one, and for a deployment admin (As an admin) features it for everyone or stops, but for one that cannot be featured, the Budget tracker here)">
       <div className="flex w-full flex-col gap-3">
         {/* Wider than the gallery's column, as a page is. */}
         <div data-preview="templates" className="relative left-1/2 flex h-[64rem] w-[min(60rem,100vw-4rem)] shrink-0 -translate-x-1/2 rounded-3xl bg-kumo-base ring-1 ring-kumo-line">
@@ -217,6 +220,9 @@ const TemplateStorePages = () => {
                       }, 800)
                     },
                     downloading,
+                    featuring: admin && openId !== 'budget-tracker'
+                      ? { featured: featured.includes(openId), onFeaturedChange: (on) => setFeatured(on ? [...featured, openId] : featured.filter((id) => id !== openId)) }
+                      : undefined,
                   }}
                   related={open ? recentlyAdded(templates).filter((other) => other.id !== open.id && templateType(other).id === templateType(open).id).slice(0, 4) : []}
                   onOpenTemplate={({ id }) => setOpenId(id)}
@@ -231,6 +237,7 @@ const TemplateStorePages = () => {
               {each === 'ready' ? 'Read' : each === 'loading' ? 'Being read' : 'Couldn’t be read'}
             </Button>
           ))}
+          <Button aria-pressed={admin} onClick={() => setAdmin(!admin)}>As an admin</Button>
         </div>
         <p role="status" className="text-sm text-kumo-subtle">{report}</p>
       </div>

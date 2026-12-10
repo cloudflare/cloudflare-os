@@ -41,7 +41,7 @@ export type TemplatePageViewProps = {
    * be deleted.
    */
   owner?: { onEdit?: (fields: { title: string; description: string }) => Promise<void>; onDelete: () => void; busy?: boolean; problem?: string; orphaned?: boolean }
-  /** What else can be done with it, from a more menu after its star (`TemplateMoreMenu`), such as saving it as a file. */
+  /** What else can be done with it, from a more menu after its star (`TemplateMoreMenu`): saving it as a file, and featuring it, for a deployment admin. */
   more?: Omit<TemplateMoreMenuProps, 'title'>
   /** Why the last thing asked of it from that menu was not done. */
   problem?: string
