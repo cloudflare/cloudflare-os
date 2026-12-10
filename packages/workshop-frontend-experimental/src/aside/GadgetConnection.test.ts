@@ -444,6 +444,45 @@ describe('GadgetConnection', () => {
     connection.stop()
   })
 
+  it('reloads when switching from a no-UI mainline gadget to a chat that adds its UI on a branch', async () => {
+    const { connection, gadget } = setUp({ bundle: Promise.resolve(null), branched: [5] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui).toEqual({ status: 'none' }))
+
+    vi.mocked(gadget.getUiBundle).mockImplementationOnce(async () => ({ jsCode: 'render()' }))
+    connection.showWith(5)
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(5)
+    connection.stop()
+  })
+
+  it('ignores a late handshake from the old frame during a quiet reconnect until the replacement publishes', async () => {
+    const replacement = deferred<UiBundle | null>()
+    const { connection, gadget, frame } = setUp({ branched: [3] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+
+    vi.mocked(gadget.getUiBundle).mockImplementationOnce(() => replacement.promise)
+    connection.showWith(5)
+    connection.reconnect()
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+
+    // Old fork frame is still on screen while the quiet reconnect fetches mainline; reject its late handshake.
+    handshake(frame)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(gadget.connectToGadget).not.toHaveBeenCalled()
+
+    replacement.resolve({ jsCode: 'render()' })
+    await vi.waitFor(() => {
+      const ui = connection.getSnapshot().ui
+      expect(ui.status === 'ready' && ui.load).toBe(2)
+    })
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenCalledOnce())
+    expect(gadget.connectToGadget).toHaveBeenCalledWith(undefined)
+    connection.stop()
+  })
+
   it('loads it again quietly, the page shown staying, where the other chat has the gadget on its branch', async () => {
     const { connection, gadget } = setUp({ branched: [5] })
     connection.start()

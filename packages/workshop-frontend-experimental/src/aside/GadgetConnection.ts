@@ -261,7 +261,7 @@ export class GadgetConnection {
   // Fork -> Review) still reloads a frame connected to that branch and a quiet reload never changes
   // the connection context of the frame still on screen.
   #chatId: number | undefined
-  #published: { load: number; chat: number | undefined; branch: number | null | undefined } | undefined
+  #published: { load: number; chat: number | undefined; branch: number | null | undefined; hasPage: boolean } | undefined
   #loading: { load: number; chat: number | undefined; branch: number | null | undefined } | undefined
   // What each chat heard of says: whether it has the gadget on its branch, and the generation of
   // its changes once heard from the stream. Asked for where a chat it is shown with was not heard of yet.
@@ -601,12 +601,8 @@ export class GadgetConnection {
       this.#loading = undefined
       if (!bundle) this.#unlink()
       const page = bundle && gadgetPage(bundle, this.options.renderMode ?? (this.#snapshotHandle ? 'snapshot' : undefined))
-      if (page) {
-        this.#pathsByUrl = page.pathsByUrl
-        this.#published = entry
-      } else {
-        this.#published = undefined
-      }
+      if (page) this.#pathsByUrl = page.pathsByUrl
+      this.#published = { ...entry, hasPage: Boolean(page) }
       this.#publish({ ui: page ? { status: 'ready', page: page.html, load } : { status: 'none' } })
     } catch (error) {
       // Still loading, or showing what it did, until the connection is back.
@@ -643,10 +639,13 @@ export class GadgetConnection {
 
   #connect(port: MessagePort) {
     const published = this.#published
-    const target = published ?? this.#loading
+    // During a quiet reconnect, `#published` was cleared while the old frame stays shown; reject
+    // any late handshake from that old frame until the replacement load publishes.
+    const quietReconnect = this.#snapshot.ui.status === 'ready' && published === undefined
+    const target = published ? (published.hasPage ? published : undefined) : this.#loading
     const superseded = published !== undefined && this.#loading !== undefined
       && (this.#loading.branch !== published.branch || (published.branch === undefined && this.#loading.chat !== published.chat))
-    if (!target || superseded) {
+    if (quietReconnect || !target || superseded) {
       port.close()
       return
     }
