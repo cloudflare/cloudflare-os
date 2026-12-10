@@ -191,11 +191,32 @@ describe("Shared email configurator URLs", () => {
     resourceUrl, resourceUrlPattern: GMAIL_MESSAGE_RESOURCE.urlPattern, ui: noUi,
   });
 
-  it("mints the server's own URL for the chosen email, which reads back to it", () => {
-    const url = configurableUrl(gmailMessageConfigurator, { message: "18c2f0a1b2c3d4e5" });
+  /** The dialog's URL once it has checked `message` and found it the mail of `groups`. */
+  async function checkedUrl(message: string, groups: { id: string; address: string }[]): Promise<string> {
+    const ui = { canReadMail: async () => true, findMessages: async () => [], checkMessage: async () => ({ groups }) };
+    const context = { values: { message }, setValues() {}, ui, ensureResources: async () => true };
+    for (let pass = 0; pass < 2; pass++) {
+      gmailMessageConfigurator.render(context as never);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    return configurableUrl(gmailMessageConfigurator, { message });
+  }
+
+  it("mints the server's own URL for the chosen email, which reads back to it", async () => {
+    const url = await checkedUrl("18c2f0a1b2c3d4e5", []);
     expect(url).toBe(gmailMessageResourceUrl("18c2f0a1b2c3d4e5"));
-    expect(parseResourceUrl(url)).toEqual({ kind: "gmailMessage", messageId: "18c2f0a1b2c3d4e5" });
+    expect(parseResourceUrl(url)).toEqual({ kind: "gmailMessage", messageId: "18c2f0a1b2c3d4e5", groups: [] });
     expect(messageValues(url)).toEqual({ message: "18c2f0a1b2c3d4e5" });
+  });
+
+  // Connecting it approves sharing with the groups the dialog showed, which the URL names.
+  it("names the groups the dialog showed, as the server spells them", async () => {
+    const url = await checkedUrl("18c2f0a1b2c3d4e6",
+      [{ id: "0team", address: "team@example.com" }, { id: "0abc", address: "abc@example.com" }]);
+    expect(url).toBe(gmailMessageResourceUrl("18c2f0a1b2c3d4e6", ["groups/0team", "groups/0abc"]));
+    expect(parseResourceUrl(url)).toMatchObject({ groups: ["groups/0abc", "groups/0team"] });
+    // Prefilled from such a URL, the dialog works the groups out again for the owner to see.
+    expect(messageValues(url)).toEqual({ message: "18c2f0a1b2c3d4e6" });
   });
 
   it("refuses what isn't one email the server would accept", () => {

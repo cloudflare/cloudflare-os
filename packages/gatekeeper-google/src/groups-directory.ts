@@ -8,7 +8,7 @@ import { codeSpan, plainInline } from "@gadgets/gatekeeper-kit/action-descriptio
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { validateRpc } from "capnweb-validate";
 import {
-  GROUP_NAME_PREFIX, isCloudIdentityDisabled, isGroupRefusal, normalizeEmail, validateDomain, validateGroupName,
+  GROUP_NAME_PREFIX, isCloudIdentityDisabled, isGroupRefusal, normalizeEmail, validateGroupName,
   type CloudIdentityApi,
 } from "./cloud-identity-api";
 import { CursorPager, type CursorPagerOptions } from "./cursor";
@@ -21,15 +21,13 @@ export const GROUPS_SUBRESOURCE_NAMESPACE = "groups";
 /**
  * What a Groups read can depend on (see groupsSubresourceId): a group's details, which Google shows
  * whoever can see the group; its member list, which a group can show its members or managers
- * alone; membership of it, which is what the group's events and files are shared on; the domain of
- * a group's address, whose people alone Drive is taken to share the group's files with; or the
+ * alone; membership of it, which is what the group's events and files are shared on; or the
  * connected account, which only that same Google account can read.
  */
 export type GroupsSubresource =
   | { kind: "groupsGroup"; groupName: string }
   | { kind: "groupsMembers"; groupName: string }
   | { kind: "groupsMember"; groupName: string }
-  | { kind: "groupsDomain"; domain: string }
   | { kind: "groupsUser"; subject: string };
 
 /** The fragment each group kind of {@link GroupsSubresource} is written with. */
@@ -39,19 +37,16 @@ const GROUP_FRAGMENTS = { groupsGroup: "group", groupsMembers: "members", groups
  * The subresource ID a read reports for what it depends on: `groups/group/<groupId>` for a group's
  * details, `groups/members/<groupId>` for its member list and `groups/member/<groupId>` for what
  * its direct members are shared, naming the group by its Cloud Identity resource name
- * (`groups/<groupId>`), which no other group ever takes; `groups/domain/<domain>` for an email
- * domain, which an account is in when Google verified an address of it there; and
- * `groups/user/<sub>` for the connected account, named by its Google account's stable subject.
+ * (`groups/<groupId>`), which no other group ever takes, and `groups/user/<sub>` for the connected
+ * account, named by its Google account's stable subject.
  */
 export function groupsSubresourceId(resource: GroupsSubresource): string {
   const fragment = resource.kind === "groupsUser"
     ? { name: "user", id: resource.subject }
-    : resource.kind === "groupsDomain"
-      ? { name: "domain", id: validateDomain(resource.domain) }
-      : {
-        name: GROUP_FRAGMENTS[resource.kind],
-        id: validateGroupName(resource.groupName).slice(GROUP_NAME_PREFIX.length),
-      };
+    : {
+      name: GROUP_FRAGMENTS[resource.kind],
+      id: validateGroupName(resource.groupName).slice(GROUP_NAME_PREFIX.length),
+    };
   return formatSubresourceId({ namespace: GROUPS_SUBRESOURCE_NAMESPACE, fragments: [fragment] });
 }
 
@@ -61,7 +56,6 @@ export function parseGroupsSubresource(id: string): GroupsSubresource {
   if (namespace === GROUPS_SUBRESOURCE_NAMESPACE && fragments.length === 1) {
     const [{ name, id: value }] = fragments;
     if (name === "user") return { kind: "groupsUser", subject: value };
-    if (name === "domain") return { kind: "groupsDomain", domain: validateDomain(value) };
     for (const [kind, fragment] of Object.entries(GROUP_FRAGMENTS)) {
       if (name === fragment) {
         return {
@@ -189,9 +183,10 @@ export class GoogleGroupImpl extends ApprovalQueueRpcTarget implements GoogleGro
       throw cannotSeeMembers(error, group);
     });
     const label = refLabel(this.#group);
-    await observe(this.#ctx, "Look up a Google Group member", member
-      ? `Found that ${codeSpan(address)} is a direct ${member.role} of ${label}.`
-      : `Found that ${codeSpan(address)} is not a direct member of ${label}.`, this.#members());
+    // The action log outlives the connection, so it says that a lookup ran, never whom it was for
+    // or what it found: the answer is the caller's alone.
+    await observe(this.#ctx, "Look up a Google Group member",
+      `Looked up whether someone is a direct member of ${label}.`, this.#members());
     return member;
   }
 }

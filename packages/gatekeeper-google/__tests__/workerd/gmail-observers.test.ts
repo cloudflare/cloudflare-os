@@ -96,6 +96,7 @@ function gmailHarness(backend: GoogleBackend) {
     },
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
       hook.gmailVerifyObserverAccess(facetName, id, await props, observers, subresources),
+    history: async () => hook.getHistoricalSubresources(facetName, id, await props),
   };
 }
 
@@ -114,6 +115,16 @@ describe("Gmail observations", () => {
     expect(observations.map(observation => observation.title))
       .toEqual(["Read Gmail mailbox address", "Gmail message: Quarterly numbers"]);
     for (const observation of observations) expect(observation.subresources).toEqual([OWNER]);
+  });
+});
+
+describe("Gmail observer history", () => {
+  // Reads from before they reported the account recorded nothing, which addObserver still guards.
+  it("exports the mailbox's own account once it has read anything, which only its owner passes", async () => {
+    const gmail = gmailHarness(googleBackend());
+    const run = await gmail.session();
+    await run("session.getMailboxAddress");
+    expect(await gmail.history()).toEqual([OWNER]);
   });
 });
 

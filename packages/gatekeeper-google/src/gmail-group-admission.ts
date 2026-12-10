@@ -108,7 +108,7 @@ export function candidateGroupAddresses(message: GmailMessageFull): string[] {
   try {
     info = parseGmailMessageMetadata(message);
   } catch {
-    // Headers that don't parse name no one, as for authenticatedRecipients().
+    // Headers that don't parse name no group.
     return [];
   }
   const bounce = /^(.+)\+bnc[a-z0-9]+@(.+)$/i.exec(angleAddress(topmost(message.payload?.headers ?? [], "Return-Path")) ?? "");
@@ -118,27 +118,6 @@ export function candidateGroupAddresses(message: GmailMessageFull): string[] {
       .map(recipient => recipient.address),
   ];
   return [...new Set(addresses.map(address => address.toLowerCase()))];
-}
-
-/**
- * The people a message names as its recipients (`To` and `Cc`, never the owner's `Bcc`), when who
- * it names can be trusted: the owner sent it, or Google authenticated its sender. Anyone can name
- * anyone in a message they write, so no other message's recipients count.
- */
-export function authenticatedRecipients(message: GmailMessageFull): string[] {
-  try {
-    const labels = message.labelIds ?? [];
-    if (labels.some(label => UNADMITTED_LABELS.includes(label))) return [];
-    const info = parseGmailMessageMetadata(message);
-    const headers = message.payload?.headers ?? [];
-    if (!labels.includes("SENT")) {
-      const results = gmailAuthenticationResults(headers);
-      if (!results || !senderAuthenticated(info.from.address, headers, results)) return [];
-    }
-    return [...new Set([...info.to, ...info.cc].map(recipient => recipient.address.toLowerCase()))];
-  } catch {
-    return [];
-  }
 }
 
 function standing(group: GmailGroupIdentity, message: GmailMessageFull): GroupStanding {

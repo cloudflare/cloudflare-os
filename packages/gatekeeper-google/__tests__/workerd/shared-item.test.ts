@@ -41,8 +41,6 @@ const PEOPLE: Record<string, {sub: string; email: string; verified?: false}> = {
   otherMember: {sub: "other-member-subject", email: "other-member@example.com"},
   carol: {sub: "carol-subject", email: "carol@example.org"},
   unverified: {sub: "unverified-subject", email: "carol@example.org", verified: false},
-  // Carol again, through a token Google has stopped taking before it expires.
-  rotated: {sub: "carol-subject", email: "carol@example.org"},
   outsider: {sub: "outsider-subject", email: "eve@example.org"},
 };
 
@@ -50,6 +48,7 @@ const PEOPLE: Record<string, {sub: string; email: string; verified?: false}> = {
 const MEMBERS: Record<string, string[]> = {
   "groups/0team": ["member@example.com"],
   "groups/0other": ["other-member@example.com"],
+  "groups/0newteam": ["outsider-member@example.com"],
 };
 const GROUPS: Record<string, string> = {[TEAM]: "groups/0team", [OTHER]: "groups/0other"};
 
@@ -90,6 +89,9 @@ const MAILBOX: Message[] = [
     ["From", OWNER], ["To", `"Sales & Ops" <sales&ops@example.com>, carol@example.org`], ["Cc", TEAM],
     ["Subject", "Pricing"],
   ]},
+  // A draft, and mail in spam: neither can be shared.
+  {id: "ae1", labelIds: ["DRAFT"], headers: [["From", OWNER], ["To", TEAM], ["Subject", "Unsent"]]},
+  {id: "af1", labelIds: ["SPAM"], headers: [["From", "Spammer <spam@example.net>"], ["To", OWNER], ["Subject", "Win"]]},
   // The owner's own mail to a hundred people, then the group, then carol@: past what is looked up.
   {id: "ad1", labelIds: ["SENT"], headers: [
     ["From", OWNER], ["To", Array.from({length: 100}, (_, index) => `p${index}@example.net`).join(", ")],
@@ -100,11 +102,14 @@ const MAILBOX: Message[] = [
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
-/** Tokens Google refuses, though unexpired: each refresh mints `<who>-fresh-token` instead. */
-const REVOKED = new Set(["rotated-token"]);
-
 function fakeGoogle() {
-  const google = {refreshes: 0};
+  const google = {
+    refreshes: 0,
+    /** Tokens Google refuses, though unexpired: each refresh mints `<who>-fresh-token` instead. */
+    revoked: new Set<string>(),
+    /** Which group each address is now; another group can take an address over. */
+    groups: {...GROUPS} as Record<string, string>,
+  };
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.href === "https://oauth2.googleapis.com/token") {
@@ -115,17 +120,17 @@ function fakeGoogle() {
     const token = (new Headers(init.headers).get("Authorization") ?? "").replace(/^Bearer /, "");
     const who = token.replace(/-token$/, "").replace(/-fresh$/, "");
     if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") {
-      const person = REVOKED.has(token) ? undefined : PEOPLE[who];
+      const person = google.revoked.has(token) ? undefined : PEOPLE[who];
       return person ? json({sub: person.sub, email: person.email, email_verified: person.verified !== false})
         : json({error: "invalid_token"}, 401);
     }
     if (url.hostname === "cloudidentity.googleapis.com") {
       const path = url.pathname.slice("/v1/".length);
       if (path === "groups:lookup") {
-        const name = GROUPS[url.searchParams.get("groupKey.id") ?? ""];
+        const name = google.groups[url.searchParams.get("groupKey.id") ?? ""];
         return name ? json({name}) : json({error: {code: 404}}, 404);
       }
-      const address = Object.entries(GROUPS).find(([, name]) => name === path)?.[0];
+      const address = Object.entries(google.groups).find(([, name]) => name === path)?.[0];
       if (address) {
         return json({
           name: path, groupKey: {id: address}, displayName: address,
@@ -160,15 +165,21 @@ function fakeGoogle() {
   return google;
 }
 
-/** A shared-email connection to `messageId`, owned by `owner`, opened as the Workshop does. */
-function sharedEmail(messageId: string) {
+/**
+ * A shared-email connection to `messageId`, owned by `owner`, opened as the Workshop does, shared
+ * with `groups` as its connect dialog approved them.
+ */
+function sharedEmail(messageId: string, groups: string[] = [], setUp: (google: ReturnType<typeof fakeGoogle>) => void = () => {}) {
   const google = fakeGoogle();
+  setUp(google);
   const name = `item-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name)) as unknown as TestHooks;
   const id = testEnv.SharedItemGatekeeperImpl.idFromName(name).toString();
   const facetName = `item-${name}`;
   const account = (who: string) => testEnv.UserAccount.idFromName(`${name}-${who}`);
-  const props: SharedItemGatekeeperImplProps = {userObjectId: account("owner").toString(), messageId};
+  const props: SharedItemGatekeeperImplProps = {
+    userObjectId: account("owner").toString(), messageId, ...(groups.length > 0 ? {groups} : {}),
+  };
   const queueId = `queue-${crypto.randomUUID()}`;
   const seed = (who: string) =>
     runInDurableObject(testEnv.UserAccount.get(account(who)), (_instance: unknown, state: DurableObjectState) => {
@@ -197,64 +208,77 @@ afterEach(() => {
 
 describe("a shared email", () => {
   it("opens to the members of the group that delivered it, and nobody else", async () => {
-    const email = sharedEmail("d1");
+    const email = sharedEmail("d1", ["groups/0team"]);
     expect(await email.admits("member")).toBe(true);
     expect(await email.admits("outsider")).toBe(false);
-    // It names other@ and carol@ as well, but a sender nobody authenticated could name anyone.
+    // It names other@ and carol@ as well, which says whom it was addressed to, not who got it.
     expect(await email.admits("carol")).toBe(false);
-    expect(await email.describe()).toMatchObject({
-      url: "https://mail.google.com/mail/#all/d1", title: "Shared email",
-      snippet: "One email, readable by the members of a Google Group", tsType: "GmailSharedMessage",
+    expect(await email.admits("otherMember")).toBe(false);
+    expect(await email.describe()).toEqual({
+      url: "https://mail.google.com/mail/#all/d1?groups=0team", title: "Shared email",
+      snippet: "One email the connected account shared", suggestedBindingName: "SHARED_EMAIL", tsType: "GmailSharedMessage",
     });
   });
 
-  it("opens to the people an authenticated email was sent to, by their verified address", async () => {
-    const email = sharedEmail("a1");
-    expect(await email.admits("carol")).toBe(true);
-    expect(await email.admits("unverified")).toBe(false);
-    // A token Google stopped taking is replaced, and the recipient asked again.
-    expect(await email.admits("rotated")).toBe(true);
-    expect(email.google.refreshes).toBe(1);
-    // It names team@ from outside team@'s domain, which doesn't make it the group's.
+  it("opens to no one it was only addressed to", async () => {
+    // Sent to carol@, authenticated as its sender's, naming team@ only in Cc from outside its domain.
+    const email = sharedEmail("a1", ["groups/0team"]);
+    expect(await email.admits("carol")).toBe(false);
     expect(await email.admits("member")).toBe(false);
+    expect(await email.admits("owner")).toBe(true);
   });
 
   it("keeps forged mail to a group private to the owner", async () => {
-    const email = sharedEmail("f1");
+    const email = sharedEmail("f1", ["groups/0team"]);
     expect(await email.admits("member")).toBe(false);
     expect(await email.admits("outsider")).toBe(false);
     expect(await email.admits("owner")).toBe(true);
-    expect(await email.describe()).toMatchObject({snippet: "One email, readable by you alone"});
   });
 
-  it("opens the owner's own mail to a group to its members", async () => {
-    expect(await sharedEmail("c1").admits("member")).toBe(true);
+  it("opens the owner's own mail to a group to its members, once the owner approved the group", async () => {
+    expect(await sharedEmail("c1", ["groups/0team"]).admits("member")).toBe(true);
+    // Connected without approving any group: the owner's alone.
+    expect(await sharedEmail("c1").admits("member")).toBe(false);
+    // Approving a group it wasn't for gives that group nothing.
+    expect(await sharedEmail("c1", ["groups/0other"]).admits("otherMember")).toBe(false);
   });
 
-  it("opens to a group the owner Bcc'd, without naming any group", async () => {
-    const email = sharedEmail("b1");
+  it("opens to a group the owner Bcc'd and approved, naming no group in its description", async () => {
+    const email = sharedEmail("b1", ["groups/0other", "groups/0team"]);
     expect(await email.admits("member")).toBe(true);
     expect(await email.admits("otherMember")).toBe(true);
-    expect(await email.admits("carol")).toBe(true);
-    expect(await email.admits("outsider")).toBe(false);
-    const {snippet} = await email.describe();
-    expect(snippet).toBe("One email, readable by the members of 2 Google Groups and the person it was sent to");
-  });
-
-  it("leaves out an address Cloud Identity can't take, and opens to everyone else it was for", async () => {
-    const email = sharedEmail("ac1");
-    expect(await email.admits("member")).toBe(true);
-    expect(await email.admits("carol")).toBe(true);
-    expect(await email.admits("outsider")).toBe(false);
-    expect((await email.describe()).snippet)
-      .toBe("One email, readable by the members of a Google Group and the person it was sent to");
-  });
-
-  it("counts no address past the hundredth as a group or a person", async () => {
-    const email = sharedEmail("ad1");
-    expect(await email.admits("member")).toBe(false);
     expect(await email.admits("carol")).toBe(false);
-    expect((await email.describe()).snippet).toBe("One email, readable by the 100 people it was sent to");
+    const {snippet} = await email.describe();
+    expect(snippet).not.toContain(OTHER);
+  });
+
+  // An address can pass from one group to another; the group the owner approved is the one that counts.
+  it("leaves out an approved group whose address another group has taken since", async () => {
+    const email = sharedEmail("c1", ["groups/0team"], google => { google.groups[TEAM] = "groups/0newteam"; });
+    expect(await email.admits("member")).toBe(false);
+    expect(await email.admits("owner")).toBe(true);
+  });
+
+  it("leaves out an address Cloud Identity can't take, and opens to the group it was for", async () => {
+    const email = sharedEmail("ac1", ["groups/0team"]);
+    expect(await email.admits("member")).toBe(true);
+    expect(await email.admits("outsider")).toBe(false);
+  });
+
+  it("counts no address past the hundredth as a group", async () => {
+    expect(await sharedEmail("ad1", ["groups/0team"]).admits("member")).toBe(false);
+  });
+
+  it("refuses a draft, and mail in spam", async () => {
+    await expect(sharedEmail("ae1").session()).rejects.toThrow("A draft can't be shared");
+    await expect(sharedEmail("af1").session()).rejects.toThrow("An email in spam can't be shared.");
+  });
+
+  it("replaces an owner's token Google stopped taking when it opens", async () => {
+    const email = sharedEmail("c1", ["groups/0team"], google => { google.revoked.add("owner-token"); });
+    using session = await email.session();
+    expect(await session.getMetadata()).toMatchObject({id: "c1"});
+    expect(email.google.refreshes).toBe(1);
   });
 
   it("checks nothing but its own email", async () => {

@@ -596,6 +596,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       subresources);
   }
 
+  /** What the facet exports of its observer history, as a future kernel importer would ask. */
+  async getHistoricalSubresources(facetName: string, id: string, props: GmailGatekeeperImplProps): Promise<string[]> {
+    return (this.#gatekeeper(facetName, id, props) as unknown as {getHistoricalSubresources(): Promise<string[]>})
+      .getHistoricalSubresources();
+  }
+
   /** Opens a Gmail session the way the overseer does, for a test to drive over RPC. */
   async openGmailSession(
       facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string,

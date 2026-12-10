@@ -10,7 +10,7 @@ import { findResourceType } from "@gadgets/workshop-shared/gatekeeper";
 import type { AvatarImage, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import type { CalendarAvailabilityMode } from "./calendar-types";
 import { validateChatSpaceId, validateChatThreadId } from "./chat-api";
-import { groupPageUrl, normalizeEmail } from "./cloud-identity-api";
+import { GROUP_NAME_PREFIX, groupPageUrl, normalizeEmail, validateGroupName } from "./cloud-identity-api";
 import { validateGmailLabelName, validateGmailQueryForGrouping } from "./gmail-validate";
 
 /** Host serving the synthetic BigQuery resource URLs. */
@@ -40,9 +40,9 @@ export const GMAIL_MESSAGE_RESOURCE: SupportedResource = {
   title: "Gmail Message",
   description:
       "One email you received or sent, chosen in the connect dialog. Can be shared with the " +
-      "members of a Google Group it came through and with the people it was sent to, who see only " +
-      "that email. Request it with resourceTypeId \"gmail-message\" and no resourceUrl: the user " +
-      "picks the email.",
+      "members of the Google Groups it came through or was sent to, as the dialog shows before it " +
+      "is connected; they see only that email. Request it with resourceTypeId \"gmail-message\" and " +
+      "no resourceUrl: the user picks the email.",
   grantable: true,
 };
 
@@ -817,7 +817,7 @@ export type DriveAccessLevel = "write";
 /** A resource URL resolved to the binding parameters its gatekeeper takes. */
 export type ResourceTarget =
   | { kind: "gmail"; searchQuery?: string; labelName?: string }
-  | { kind: "gmailMessage"; messageId: string }
+  | { kind: "gmailMessage"; messageId: string; groups: string[] }
   | ({ kind: "group"; groupAddress: string } & GroupConnectionParts)
   | { kind: "doc"; documentId: string }
   | { kind: "sheets"; spreadsheetId: string }
@@ -958,24 +958,41 @@ function describeUrl(parsed: URL): string {
 const GMAIL_MESSAGE_HASH = "#all/";
 /** A Gmail API message ID, which Gmail's web app also opens a message by. */
 const GMAIL_MESSAGE_ID_RE = /^[0-9a-f]{1,32}$/;
+/** What follows the message ID when the owner shares the email with Google Groups. */
+const GMAIL_MESSAGE_GROUPS = "?groups=";
 
 /**
  * One email, at the one URL {@link gmailMessageResourceUrl} writes for it: any other spelling,
- * such as another account's `/u/<n>/` or an uppercase ID, is refused rather than taken for it, so
- * the URL a user approves is the grant.
+ * such as another account's `/u/<n>/`, an uppercase ID, or its groups in another order, is refused
+ * rather than taken for it, so the URL a user approves is the grant. It names, by Cloud Identity
+ * resource name, the groups whose members the owner approved sharing it with in the connect dialog.
  */
 function parseGmailMessageUrl(url: string, parsed: URL): ResourceTarget {
-  const messageId = parsed.hash.slice(GMAIL_MESSAGE_HASH.length);
-  if (!GMAIL_MESSAGE_ID_RE.test(messageId) || url !== gmailMessageResourceUrl(messageId)) {
-    throw new Error("A shared email's resource URL is https://mail.google.com/mail/#all/<message ID>.");
+  const [messageId, groupList] = parsed.hash.slice(GMAIL_MESSAGE_HASH.length).split(GMAIL_MESSAGE_GROUPS) as
+    [string, string | undefined];
+  const groups = groupList === undefined ? [] : groupList.split(",").map(id => GROUP_NAME_PREFIX + id);
+  let canonical: string | undefined;
+  try {
+    canonical = gmailMessageResourceUrl(messageId, groups);
+  } catch {
+    canonical = undefined;
   }
-  return { kind: "gmailMessage", messageId };
+  if (url !== canonical || (groupList !== undefined && groups.length === 0)) {
+    throw new Error("A shared email's resource URL is https://mail.google.com/mail/#all/<message ID>, " +
+      "with ?groups=<group IDs> when it is shared with Google Groups.");
+  }
+  return { kind: "gmailMessage", messageId, groups };
 }
 
-/** The resource URL of the shared email `messageId`, as {@link parseResourceUrl} reads it back. */
-export function gmailMessageResourceUrl(messageId: string): string {
+/**
+ * The resource URL of the shared email `messageId`, shared with the members of `groups` (by Cloud
+ * Identity resource name, `groups/<id>`), as {@link parseResourceUrl} reads it back.
+ */
+export function gmailMessageResourceUrl(messageId: string, groups: readonly string[] = []): string {
   if (!GMAIL_MESSAGE_ID_RE.test(messageId)) throw new Error("Not a Gmail message ID.");
-  return `https://mail.google.com/mail/${GMAIL_MESSAGE_HASH}${messageId}`;
+  const ids = [...new Set(groups.map(name => validateGroupName(name).slice(GROUP_NAME_PREFIX.length)))].toSorted();
+  return `https://mail.google.com/mail/${GMAIL_MESSAGE_HASH}${messageId}` +
+    (ids.length > 0 ? `${GMAIL_MESSAGE_GROUPS}${ids.join(",")}` : "");
 }
 
 /**

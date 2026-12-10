@@ -510,8 +510,15 @@ describe("parseResourceUrl", () => {
   describe("shared emails", () => {
     it("reads one email's URL as that message, and writes the URL it reads", () => {
       expect(parseResourceUrl("https://mail.google.com/mail/#all/18c2f0a1b2c3d4e5"))
-        .toEqual({ kind: "gmailMessage", messageId: "18c2f0a1b2c3d4e5" });
+        .toEqual({ kind: "gmailMessage", messageId: "18c2f0a1b2c3d4e5", groups: [] });
       expect(gmailMessageResourceUrl("18c2f0a1b2c3d4e5")).toBe("https://mail.google.com/mail/#all/18c2f0a1b2c3d4e5");
+    });
+
+    it("reads the groups the owner shares it with, in one order", () => {
+      const url = "https://mail.google.com/mail/#all/18c2f0a1b2c3d4e5?groups=0abc,0team";
+      expect(parseResourceUrl(url))
+        .toEqual({ kind: "gmailMessage", messageId: "18c2f0a1b2c3d4e5", groups: ["groups/0abc", "groups/0team"] });
+      expect(gmailMessageResourceUrl("18c2f0a1b2c3d4e5", ["groups/0team", "groups/0abc", "groups/0team"])).toBe(url);
     });
 
     it.each([
@@ -520,6 +527,10 @@ describe("parseResourceUrl", () => {
       "https://mail.google.com/mail/#all/",
       "https://mail.google.com/mail/#all/18c2f0a1/extra",
       "https://mail.google.com/mail/?x=1#all/18c2f0a1",
+      "https://mail.google.com/mail/#all/18c2f0a1?groups=",
+      "https://mail.google.com/mail/#all/18c2f0a1?groups=0team,0abc",
+      "https://mail.google.com/mail/#all/18c2f0a1?groups=0abc,0abc",
+      "https://mail.google.com/mail/#all/18c2f0a1?groups=../0abc",
     ])("refuses %s, which is another spelling or no message", url => {
       expect(() => parseResourceUrl(url)).toThrow("A shared email's resource URL is");
     });

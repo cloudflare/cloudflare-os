@@ -124,7 +124,8 @@ import type {
 } from "./drive-types";
 import { ChatApi, ChatApiError } from "./chat-api";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
-import { CloudIdentityApi, CloudIdentityApiError, emailDomain, isGroupRefusal } from "./cloud-identity-api";
+import { CloudIdentityApi, CloudIdentityApiError, isGroupRefusal } from "./cloud-identity-api";
+import { parseCalendarEventSubresource } from "./google-group-calendar";
 import { BigQueryApi, BigQueryApiError, DEFAULT_MAX_BYTES_BILLED } from "./bigquery-api";
 import {
   BigQueryDataset, BigQueryDryRunResult, BigQueryField, BigQueryProject,
@@ -196,7 +197,7 @@ import {
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_GROUPS_RESOURCE,
   RESOURCE_BY_KIND,
   SUPPORTED_RESOURCES, creatableKind, nativeFileUrl,
-  DRIVE_WRITES_GRANT, grantedResourceUrlPatterns, hasDriveResourceGrant, isPrivateGrant,
+  DRIVE_WRITES_GRANT, GROUP_DRIVE_GRANT, grantedResourceUrlPatterns, hasDriveResourceGrant, isPrivateGrant,
   parseResourceUrl, recordedResourceUrlPatterns, type DriveAccessLevel, type RecordedResourceGrant,
 } from "./resources";
 
@@ -610,6 +611,7 @@ const SUBRESOURCE_ACCESS_DENIED_TTL_MS = 15_000;
 /** A subresource whose access a UserAccount checks for itself (see parseAccountSubresource). */
 type AccountSubresource =
   | { kind: "calendar" | "freeBusy"; calendarId: string }
+  | { kind: "calendarEvent"; iCalUID: string }
   | { kind: "bigQueryDataset"; dataset: BigQueryDatasetRef }
   | GmailSubresource
   | ChatSubresource
@@ -618,7 +620,8 @@ type AccountSubresource =
 
 /**
  * What a subresource a Google gatekeeper asks an account about names: a calendar or its free/busy
- * (see parseCalendarSubresource), a BigQuery dataset, a Gmail mailbox's owner or a Google Group
+ * (see parseCalendarSubresource) or an event a Google Group connection read (see
+ * parseCalendarEventSubresource), a BigQuery dataset, a Gmail mailbox's owner or a Google Group
  * whose mail a Google Group connection shares (see parseGmailSubresource), a Google Chat
  * conversation, its member list or account (see parseChatSubresource), a Google Group's details,
  * its member list or a Groups account (see parseGroupsSubresource), or a Drive file, its content
@@ -627,8 +630,10 @@ type AccountSubresource =
  */
 function parseAccountSubresource(subresource: string): AccountSubresource {
   switch (parseSubresourceId(subresource).namespace) {
-    case CALENDAR_SUBRESOURCE_NAMESPACE:
-      return parseCalendarSubresource(subresource);
+    case CALENDAR_SUBRESOURCE_NAMESPACE: {
+      let iCalUID = parseCalendarEventSubresource(subresource);
+      return iCalUID === undefined ? parseCalendarSubresource(subresource) : { kind: "calendarEvent", iCalUID };
+    }
     case BIGQUERY_SUBRESOURCE_NAMESPACE:
       return { kind: "bigQueryDataset", dataset: parseBigQueryDatasetSubresource(subresource) };
     case GMAIL_SUBRESOURCE_NAMESPACE:
@@ -865,22 +870,20 @@ export class UserAccount extends DurableObject<Env> {
     let calendars = new Map<string, string>();
     let datasets = new Map<string, BigQueryDatasetRef>();
     let owners = new Map<string, string>();
-    let addresses = new Map<string, { address: string } | { domain: string }>();
     let groups = new Map<string, string>();
     let directory = new Map<string, { groupName: string; members: boolean }>();
     let conversations = new Map<string, { spaceName: string; members: boolean }>();
     let driveUnits = new Map<string, DriveUnit>();
     let nativeFiles = new Map<string, NativeFileSubresource>();
+    let events = new Map<string, string>();
     for (let [subresource, resource] of parsed) {
       if (resource.kind === "bigQueryDataset") datasets.set(subresource, resource.dataset);
       else if (resource.kind === "gmailUser" || resource.kind === "chatUser" || resource.kind === "groupsUser") {
         owners.set(subresource, resource.subject);
       } else if (resource.kind === "gmailGroup" || resource.kind === "groupsMember") {
         groups.set(subresource, resource.groupName);
-      } else if (resource.kind === "gmailAddress") {
-        addresses.set(subresource, { address: resource.address });
-      } else if (resource.kind === "groupsDomain") {
-        addresses.set(subresource, { domain: resource.domain });
+      } else if (resource.kind === "calendarEvent") {
+        events.set(subresource, resource.iCalUID);
       } else if (resource.kind === "groupsGroup" || resource.kind === "groupsMembers") {
         directory.set(subresource,
           { groupName: resource.groupName, members: resource.kind === "groupsMembers" });
@@ -913,6 +916,9 @@ export class UserAccount extends DurableObject<Env> {
       access.set(subresource, await this.#access.cached(subresource, ttl,
           () => hasCalendarDetailAccess(api, calendarId)));
     }
+    for (let [subresource, iCalUID] of events) {
+      access.set(subresource, await this.#access.cached(subresource, ttl, () => hasEventOnCalendar(api, iCalUID)));
+    }
     if (datasets.size > 0) {
       let bigQuery = new BigQueryApi(getToken);
       for (let [subresource, dataset] of datasets) {
@@ -931,12 +937,14 @@ export class UserAccount extends DurableObject<Env> {
     }
     if (driveUnits.size > 0) {
       // As verifyDriveObservations does, an account without a Drive grant is denied every Drive
-      // unit, and Drive is asked about each unit (100 to a batch) only for one with it.
+      // unit, and Drive is asked about each unit (100 to a batch) only for one with it. A Google
+      // Group connection's read-only Drive grant counts, for a member checked against its files.
       let drive = new DriveApi(getToken);
       let unitIds = [...driveUnits.keys()];
       let answers = await this.#access.cachedMany(unitIds, ttl, async missing => {
         let units = missing.map(subresource => driveUnits.get(subresource)!);
-        return hasDriveResourceGrant(await this.getGrantedResourceUrlPatterns())
+        let granted = await this.getGrantedResourceUrlPatterns();
+        return hasDriveResourceGrant(granted) || granted.includes(GROUP_DRIVE_GRANT)
           ? drive.checkObservations(units)
           : units.map(() => false);
       }, { batchSize: MAX_BATCH_FILES });
@@ -971,21 +979,6 @@ export class UserAccount extends DurableObject<Env> {
         return missing.map(subresource => owners.get(subresource) === sub);
       });
       ownerIds.forEach((subresource, index) => access.set(subresource, answers[index]));
-    }
-    if (addresses.size > 0) {
-      // A message's recipient is whoever Google has verified that address for, and a domain's
-      // person whoever Google has verified an address in it for; an account whose address Google
-      // hasn't verified is neither.
-      let addressIds = [...addresses.keys()];
-      let answers = await this.#access.cachedMany(addressIds, ttl, async missing => {
-        let email = await verifiedEmailOf(getToken);
-        return missing.map(subresource => {
-          let wanted = addresses.get(subresource)!;
-          return email !== undefined &&
-            ("address" in wanted ? wanted.address === email : emailDomain(email) === wanted.domain);
-        });
-      });
-      addressIds.forEach((subresource, index) => access.set(subresource, answers[index]));
     }
     return subresources.map(subresource => access.get(subresource)!);
   }
@@ -1235,7 +1228,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         return {class: this.ctx.exports.GoogleGroupGatekeeperImpl({props}), resource};
       }
       case "gmailMessage": {
-        let props: SharedItemGatekeeperImplProps = {userObjectId, messageId: target.messageId};
+        let props: SharedItemGatekeeperImplProps = {userObjectId, messageId: target.messageId, groups: target.groups};
         return {class: this.ctx.exports.SharedItemGatekeeperImpl({props}), resource};
       }
       case "doc": {
@@ -1633,19 +1626,21 @@ async function hasGoogleGroupMembership(getToken: AccessTokenProvider, groupName
 }
 
 /**
- * The address Google's userinfo verified for the account behind `getToken`, lowercase, if any. A
- * token Google refuses (401) is replaced once, as {@link hasGoogleGroupMembership} does.
+ * Whether the account behind `api` holds the event with iCalendar UID `iCalUID` on its own primary
+ * calendar, as a guest or as its organizer. A token Google refuses for lack of a Calendar scope says
+ * nothing about the invitation, so that throws, saying what to grant.
  */
-async function verifiedEmailOf(getToken: AccessTokenProvider): Promise<string | undefined> {
-  let token = await getToken();
-  let email;
+async function hasEventOnCalendar(api: GoogleCalendarApi, iCalUID: string): Promise<boolean> {
   try {
-    email = await getGoogleVerifiedEmail(token);
+    return await api.hasEventByICalUID(iCalUID);
   } catch (error) {
-    if (!(error instanceof GoogleUserInfoError) || error.status !== 401) throw error;
-    email = await getGoogleVerifiedEmail(await getToken({forceRefresh: true, staleToken: token}));
+    if (error instanceof GoogleCalendarApiError && error.status === 403 && /insufficient/i.test(error.message)) {
+      throw new Error("A collaborator's Google account hasn't let this app see their calendar, so it can't tell " +
+          "whether they're invited to a group's events. They need to grant it access to Google Calendar.",
+          { cause: error });
+    }
+    throw error;
   }
-  return email?.toLowerCase();
 }
 
 /**

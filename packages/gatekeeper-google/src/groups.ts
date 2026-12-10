@@ -16,17 +16,16 @@
 
 import { DurableObject, RpcStub, restore } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
-import { codeSpan } from "@gadgets/gatekeeper-kit/action-description";
 import type {
   ActionKind, ApprovalQueue, BranchView, Gatekeeper, GatekeeperUserVerifier, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { AccessTokenCache } from "./auth-retry";
+import { AccessTokenCache, type AccessTokenProvider } from "./auth-retry";
 import { AccountPin } from "./account-pin";
 import {
   CloudIdentityApi, GROUP_NAME_PREFIX, groupAddressFromLink, groupSearchQuery, normalizeEmail,
   validateGroupName, validateSearchText, type GroupMembershipRecord, type GroupSearchField,
 } from "./cloud-identity-api";
-import { getGoogleAccountProfile } from "./google-api";
+import { getGoogleAccountProfile, type GoogleAccountProfile } from "./google-api";
 import { verifyGoogleSubresourceAccess } from "./google-verifier-types";
 import { gmailAttachment } from "./gmail";
 import type { GmailHookDelivery, GmailHookParams } from "./gmail-hooks";
@@ -72,6 +71,28 @@ type GroupsContext = GroupReadContext & {
 
 function disposeGroups(entries: { group: GoogleGroup }[]): void {
   for (let entry of entries) (entry.group as GoogleGroupImpl)[Symbol.dispose]();
+}
+
+/**
+ * Access tokens from `tokens` for the Google account `subject` alone. Each new one is checked
+ * against it before anything uses it, a refresh on a live session included, and one a reconnect
+ * issued for another account is refused, as the Chat binding refuses one.
+ */
+function tokensOf(subject: string, tokens: AccessTokenProvider): AccessTokenProvider {
+  let verified: string | undefined;
+  return async opts => {
+    let token = await tokens(opts);
+    if (token === verified) return token;
+    let profile = await getGoogleAccountProfile(async retry => {
+      if (retry) token = await tokens(retry);
+      return token;
+    });
+    if (profile.sub !== subject) {
+      throw new Error("The connected Google account changed since this Google Groups session opened. Open it again.");
+    }
+    verified = token;
+    return token;
+  };
 }
 
 /**
@@ -147,9 +168,9 @@ export class GoogleGroupsSessionImpl extends ApprovalQueueRpcTarget implements G
       buildEntries: async records => records.map(({ info, role }) => ({
         info, role, group: this.#capability(info),
       })),
+      // As for a member lookup, the log never says whose groups they were (see GoogleGroupImpl.findMember).
       authorize: entries => observe(this.#ctx, "List the Google Groups someone belongs to",
-        `Read ${entries.length} group(s) that ${codeSpan(member)} directly belongs to, with ` +
-        "their role in each.", [this.#account]),
+        `Read ${entries.length} group(s) someone directly belongs to, with their role in each.`, [this.#account]),
       disposeEntries: disposeGroups,
     });
   }
@@ -191,7 +212,6 @@ export class GoogleGroupGatekeeperImpl
       this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
     return account.getAccessToken(opts);
   });
-  #api = new CloudIdentityApi(opts => this.#tokens.get(opts));
   #groupBinding?: GoogleGroupBinding;
 
   /** The one Google Group this connection is, or undefined for every group the account can see. */
@@ -210,26 +230,16 @@ export class GoogleGroupGatekeeperImpl
     });
   }
 
-  async #profile() {
-    return getGoogleAccountProfile(opts => this.#tokens.get(opts));
-  }
-
-  async #selfEmail(): Promise<string> {
-    let { email } = await this.#profile();
-    if (!email) throw new Error("The connected Google account did not report an email address.");
-    return normalizeEmail(email);
-  }
-
   /**
    * The connected account's organization, found once per Google account. A reconnect to a different
    * account finds it again, rather than searching the first account's organization.
    */
-  async #customer(): Promise<string> {
-    let { sub, email } = await this.#profile();
+  async #customer(api: CloudIdentityApi, profile: () => Promise<GoogleAccountProfile>): Promise<string> {
+    let { sub, email } = await profile();
     let cached = this.ctx.storage.kv.get<{ sub: string; customer: string }>(CUSTOMER_KEY);
     if (cached?.sub === sub) return cached.customer;
     if (!email) throw new Error("The connected Google account did not report an email address.");
-    let customer = await this.#api.findCustomer(normalizeEmail(email)).catch((error: unknown) => {
+    let customer = await api.findCustomer(normalizeEmail(email)).catch((error: unknown) => {
       throw explained(error);
     });
     if (customer === null) {
@@ -263,19 +273,33 @@ export class GoogleGroupGatekeeperImpl
     return [];
   }
 
-  /** Read-only, so the branch view, which decides only what pending actions a session sees, is unused. */
+  /**
+   * Read-only, so the branch view, which decides only what pending actions a session sees, is
+   * unused. A whole-account session reads only as the Google account it opened as, which is what
+   * every read reports: a reconnect to another account fails its reads rather than lending them
+   * that account's groups.
+   */
   async startSession(
     approvalQueue: RpcStub<ApprovalQueue>, _branch?: BranchView,
   ): Promise<GoogleGroupsSessionImpl | GoogleGroupSessionImpl> {
     let group = this.#group();
     if (group) return await group.startSession(approvalQueue);
-    let account = groupsSubresourceId({ kind: "groupsUser", subject: (await this.#profile()).sub });
+    let shared: AccessTokenProvider = opts => this.#tokens.get(opts);
+    let { sub } = await getGoogleAccountProfile(shared);
+    let tokens = tokensOf(sub, shared);
+    let api = new CloudIdentityApi(tokens);
+    let profile = () => getGoogleAccountProfile(tokens);
+    let account = groupsSubresourceId({ kind: "groupsUser", subject: sub });
     let ctx: GroupsContext = {
-      api: this.#api,
+      api,
       // Every read reports only the account, the groups it hands out included.
       queue: new SharedApprovalQueue(approvalQueue.dup(), [account]),
-      selfEmail: () => this.#selfEmail(),
-      customer: () => this.#customer(),
+      selfEmail: async () => {
+        let { email } = await profile();
+        if (!email) throw new Error("The connected Google account did not report an email address.");
+        return normalizeEmail(email);
+      },
+      customer: () => this.#customer(api, profile),
     };
     return new GoogleGroupsSessionImpl(ctx, account);
   }

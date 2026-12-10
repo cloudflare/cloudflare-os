@@ -5951,13 +5951,18 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
 
   /**
    * A Google Group binding's reads have all reported what they depend on, so it has no observer
-   * history to export. A mailbox, label or search binding exports none either: its reads from
-   * before then recorded nothing, which is why addObserver refuses every observer, and exporting
-   * nothing would read as having no requirement.
+   * history to export. A mailbox, label or search binding's reads from before they reported its
+   * account recorded nothing, which is why addObserver refuses every observer, so it exports the
+   * account itself, `gmail/user/<sub>`, which only that same Google account may read: nothing when
+   * it has read nothing. A binding that last read before subject pinning knows only an address,
+   * which names no account a verifier can check, and can't be exported until it is opened again.
    */
   async getHistoricalSubresources(): Promise<string[]> {
     if (this.ctx.props.groupAddress !== undefined) return [];
-    throw new Error("A Gmail mailbox binding's observer history isn't exported: it is shared with no one.");
+    const subject = this.#account.pinnedSubject;
+    if (subject !== undefined) return [gmailUserSubresourceId(subject)];
+    if (this.#account.lastEmail === undefined) return [];
+    throw new Error("This Gmail binding last read mail before it pinned its Google account. Open it once to export its history.");
   }
 
   /**

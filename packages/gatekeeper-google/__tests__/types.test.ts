@@ -10,7 +10,7 @@ import { RENDER_LIMITS } from "@gadgets/pdf-renderer/api";
 import { READ_AHEAD } from "../src/pdf-read-ahead";
 import {
   DOCS_TYPES_MODULE_PREFIX, DRIVE_READ_TYPES_MODULE_PREFIX, DRIVE_TYPES_MODULE_PREFIX,
-  GMAIL_TYPES_MODULE_PREFIX, GOOGLE_GROUP_TYPES_MODULE_PREFIX, GROUPS_TYPES_MODULE_PREFIX,
+  GMAIL_TYPES_MODULE_PREFIX, GOOGLE_GROUP_TYPES_MODULE_PREFIX, GROUPS_TYPES_MODULE_PREFIX, reachedDeclarations,
   SHEETS_RENDERING_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX,
   SLIDES_RENDERING_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX, stripTypeModulePrefix,
 } from "../src/type-bundle";
@@ -309,12 +309,11 @@ function vendorBundle(): string {
 
 /** A Google Group connection's bundle, as `GoogleGroupBinding.getTypeScriptTypes()` composes it. */
 function googleGroupBundle(): string {
-  return [
-    'import type { RpcStub, RpcTarget } from "cloudflare:workers";\n',
+  return 'import type { RpcStub, RpcTarget } from "cloudflare:workers";\n\n' + reachedDeclarations([
     stripTypeModulePrefix(source("types.txt"), GMAIL_TYPES_MODULE_PREFIX),
     stripTypeModulePrefix(source("groups-types.txt"), GROUPS_TYPES_MODULE_PREFIX),
     stripTypeModulePrefix(source("google-group-types.txt"), GOOGLE_GROUP_TYPES_MODULE_PREFIX),
-  ].join("\n");
+  ], ["GoogleGroupSession", "GmailGroupMessageHook"]);
 }
 
 describe("Google Groups declarations", () => {
@@ -331,6 +330,18 @@ const files: Promise<Cursor<GroupDriveFile>> = group.listFiles({namePrefix: "pla
 const exported: Promise<GroupDriveContent> = group.exportFile("abc", "md");
 // @ts-expect-error A group's files export only to the formats Drive exports to.
 group.exportFile("abc", "exe");
+`).filter(message => !message.includes("'cloudflare:workers'"))).toEqual([]);
+  });
+
+  it("give a Google Group connection nothing of the mailbox's API or the whole-account directory", () => {
+    const bundle = googleGroupBundle();
+    for (const name of ["GmailSession", "GmailScopedSession", "GmailMessage", "GoogleGroupsSession", "GoogleGroupEntry"]) {
+      expect(bundle, name).not.toMatch(new RegExp(`^export (type|interface) ${name}\\b`, "m"));
+    }
+    expect(compileAgentTypes(bundle + `
+declare const group: GoogleGroupSession;
+// @ts-expect-error A group's mail can't be sent from.
+group.listThreads().then(cursor => cursor.next()).then(page => page?.[0]?.thread.reply("hi"));
 `).filter(message => !message.includes("'cloudflare:workers'"))).toEqual([]);
   });
 

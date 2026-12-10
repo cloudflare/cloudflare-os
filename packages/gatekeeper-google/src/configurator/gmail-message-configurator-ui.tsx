@@ -53,13 +53,14 @@ async function allowMail({ ensureResources, ui, setValues }: Context): Promise<v
   asking = { waiting: true };
   setValues({});
   try {
-    let held = await asked;
+    // A host can answer as soon as Google's window opens, before anything is granted, so the grant
+    // itself is what's waited for.
+    await asked;
     const deadline = Date.now() + ACCESS_WAIT_MS;
-    while (!held) {
+    while (!await ui.canReadMail().catch(() => false)) {
+      if (ask !== asks) return;
       if (Date.now() >= deadline) throw new Error("Access wasn't confirmed. Try again.");
       await sleep(ACCESS_POLL_MS);
-      if (ask !== asks) return;
-      held = await ui.canReadMail().catch(() => false);
     }
     if (ask !== asks) return;
     mailAccess = { state: "ready", value: true };
@@ -114,19 +115,22 @@ function audienceNotice(context: Context, messageId: string) {
     };
     return <Notice tone="error" action={{ label: "Try again", onClick: retry }}>Couldn't check this email.</Notice>;
   }
-  const { groups, recipients } = audience.value;
-  const readers = [
-    ...groups.map(group => `the members of ${group}`),
-    ...(recipients > 0 ? [`the ${recipients === 1 ? "person" : `${recipients} people`} it was sent to`] : []),
-  ];
+  if ("refusal" in audience.value) return <Notice tone="error">{audience.value.refusal}</Notice>;
+  const readers = audience.value.groups.map(group => `the members of ${group.address}`);
   return <Notice>
     {readers.length > 0
       ? `Once you share a gadget using it, ${readers.join(" and ")} can read this email, and nothing else of your mailbox.`
-      : "Only you can read this email: it didn't come through a Google Group, and who it names can't be verified."}
+      : "Only you can read this email: it isn't the mail of a Google Group."}
   </Notice>;
 }
 
 const chosen = (values: Values) => MESSAGE_ID.test(values.message ?? "") ? values.message! : undefined;
+
+/** The groups the chosen email was checked to be for, which connecting it approves. */
+function checkedGroups(message: string): { id: string; address: string }[] | undefined {
+  const audience = audiences.get(message);
+  return audience?.state === "ready" && "groups" in audience.value ? audience.value.groups : undefined;
+}
 
 export default {
   initial: {},
@@ -134,20 +138,23 @@ export default {
   isReady({ values }) {
     const message = chosen(values);
     return message !== undefined && mailAccess?.state === "ready" && mailAccess.value &&
-      audiences.get(message)?.state === "ready";
+      checkedGroups(message) !== undefined;
   },
 
   // Must mirror `parseGmailMessageUrl` and `gmailMessageResourceUrl` in resources.ts, which is what
   // actually mints the capability. `__tests__/configurator-url.test.ts` keeps the copies honest.
+  // The groups a URL names are worked out again, so the owner approves the ones shown.
   initialValuesFromResourceUrl({ resourceUrl }) {
-    const match = /^https:\/\/mail\.google\.com\/mail\/#all\/([0-9a-f]{1,32})$/.exec(resourceUrl);
+    const match = /^https:\/\/mail\.google\.com\/mail\/#all\/([0-9a-f]{1,32})(?:\?groups=[^#]*)?$/.exec(resourceUrl);
     return match ? { message: match[1] } : {};
   },
 
   resourceUrl({ values }) {
     const message = chosen(values);
-    if (!message) throw new Error("Choose an email.");
-    return `https://mail.google.com/mail/#all/${message}`;
+    const groups = message && checkedGroups(message);
+    if (!message || !groups) throw new Error("Choose an email.");
+    const ids = [...new Set(groups.map(group => group.id))].toSorted();
+    return `https://mail.google.com/mail/#all/${message}` + (ids.length > 0 ? `?groups=${ids.join(",")}` : "");
   },
 
   render(context) {

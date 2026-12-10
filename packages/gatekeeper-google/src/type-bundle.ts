@@ -68,3 +68,66 @@ export function stripTypeModulePrefix(source: string, prefix: string): string {
   }
   return source.slice(prefix.length);
 }
+
+/** One top-level declaration of a `.d.ts`: the name it declares, and its text with its doc comment. */
+type Declaration = { name: string; text: string[] };
+
+/**
+ * The top-level declarations of `code`, a `.d.ts` of `export type` and `export interface`
+ * declarations with its module prefix stripped. A doc comment directly above a declaration is part
+ * of it; any other comment, such as a section heading, is dropped.
+ */
+function declarationsOf(code: string): Declaration[] {
+  const declarations: Declaration[] = [];
+  let comment: string[] = [];
+  let inComment = false;
+  let current: Declaration | undefined;
+  for (const line of code.split("\n")) {
+    const start = /^export (?:type|interface) (\w+)/.exec(line);
+    if (start) {
+      current = { name: start[1]!, text: [...comment, line] };
+      declarations.push(current);
+      comment = [];
+    } else if (inComment || /^(\/\*\*|\/\/)/.test(line)) {
+      // A comment at the top level, which belongs to the declaration it is directly above.
+      current = undefined;
+      comment.push(line);
+      inComment = line.startsWith("//") ? false : !line.includes("*/");
+    } else if (line.trim() === "") {
+      comment = [];
+    } else if (current) {
+      current.text.push(line);
+    } else {
+      throw new Error(`Agent type declaration has a top-level line outside any declaration: ${line}`);
+    }
+  }
+  return declarations;
+}
+
+/**
+ * The declarations of `files` (see declarationsOf) that `roots` reach, in file order: what a binding
+ * that exposes only those needs of declarations written for several, as its agent's types. A
+ * declaration is reached when its name appears as a word in one that is, so one named only in a
+ * comment is kept too, and one that is used is never left out; every declaration of a reached name
+ * is kept, as interfaces of one name merge.
+ */
+export function reachedDeclarations(files: readonly string[], roots: readonly string[]): string {
+  const declarations = files.flatMap(declarationsOf);
+  const names = new Set(declarations.map(declaration => declaration.name));
+  const reached = new Set<string>();
+  const pending = [...roots];
+  while (pending.length > 0) {
+    const name = pending.pop()!;
+    if (reached.has(name)) continue;
+    if (!names.has(name)) throw new Error(`Agent types declare no ${name}.`);
+    reached.add(name);
+    for (const declaration of declarations) {
+      if (declaration.name !== name) continue;
+      for (const word of declaration.text.join("\n").match(/\b[A-Z]\w*\b/g) ?? []) {
+        if (names.has(word) && !reached.has(word)) pending.push(word);
+      }
+    }
+  }
+  return declarations.filter(declaration => reached.has(declaration.name))
+    .map(declaration => declaration.text.join("\n")).join("\n\n") + "\n";
+}

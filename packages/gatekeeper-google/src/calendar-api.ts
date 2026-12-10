@@ -96,6 +96,8 @@ export type GoogleCalendarEventRaw = {
   /** The event's Google Meet link, when it has one. */
   hangoutLink?: string;
   organizer?: { self?: boolean; email?: string; displayName?: string };
+  /** The event's iCalendar UID, which every copy of it on every guest's calendar shares. */
+  iCalUID?: string;
   etag?: string;
 };
 
@@ -354,6 +356,17 @@ export class GoogleCalendarApi {
     } while (pageToken);
 
     return events;
+  }
+
+  /**
+   * Whether the account's own primary calendar holds an event with the iCalendar UID `iCalUID`
+   * that hasn't been cancelled: whether the account organized it or is one of its guests, directly
+   * or through a group Google expanded the invitation for.
+   */
+  async hasEventByICalUID(iCalUID: string): Promise<boolean> {
+    let params = new URLSearchParams({ iCalUID, maxResults: "5" });
+    let body = await this.#fetch<{items?: GoogleCalendarEvent[]}>(`/calendars/primary/events?${params}`);
+    return (body.items ?? []).some(event => event.status !== "cancelled");
   }
 
   async freeBusy(opts: {

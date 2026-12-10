@@ -13,12 +13,13 @@
 //     owner's mailbox (gmail-group.ts, `plans/gmail-group-sharing.md`): `gmail/group/<id>`, which
 //     an observer may read when their own account is a direct member.
 //   - The events it is invited to, when the URL includes them, read from the owner's calendar
-//     (google-group-calendar.ts): `groups/member/<id>`, which, as the mail, a direct member may read.
+//     (google-group-calendar.ts), only those the owner organized: `groups/member/<id>` and each
+//     event's `calendar/event/<iCalUID>`, so a direct member may read one only when their own
+//     calendar holds it.
 //   - The Drive files shared with it, when the URL includes those, read from the owner's Drive
-//     (google-group-drive.ts): `groups/member/<id>` and `groups/domain/<domain>`, the domain of the
-//     group's address, so a direct member may read them only with a verified address there. Drive
-//     can refuse a group's files to its members from outside the organization, and the files are
-//     read as the owner, so a member Drive might refuse is never shown them.
+//     (google-group-drive.ts): `groups/member/<id>` and each file's `drive/file/<fileId>`, with
+//     `drive/content/<fileId>` for its content, so a direct member may read one only when Drive lets
+//     their own account see it, or download it.
 
 import {RpcStub} from "cloudflare:workers";
 import {validateRpc} from "capnweb-validate";
@@ -28,12 +29,13 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import type {AccountPin} from "./account-pin";
 import {GoogleCalendarApi} from "./calendar-api";
-import {CloudIdentityApi, CloudIdentityApiError, emailDomain, type CloudIdentityGroup} from "./cloud-identity-api";
+import {CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup} from "./cloud-identity-api";
 import type {RpcCursor} from "./shared-approval-queue";
 import {GMAIL_PDF, pdfConverter, type PdfConverter} from "./drive-pdf";
+import {DRIVE_SUBRESOURCE_NAMESPACE, parseFileSubresource} from "./file-subresources";
 import {GmailApi, type GmailAttachmentSnapshot} from "./google-api";
 import {verifyGoogleSubresourceAccess} from "./google-verifier-types";
-import {listGroupEvents, type GroupCalendarContext} from "./google-group-calendar";
+import {listGroupEvents, parseCalendarEventSubresource, type GroupCalendarContext} from "./google-group-calendar";
 import {
   exportGroupFile, getGroupFile, listGroupFiles, readGroupFile, type GroupDriveContext,
 } from "./google-group-drive";
@@ -58,7 +60,7 @@ import {gmailHooksConfigured, type PushHooksEnv} from "./pubsub-push";
 import {groupResourceUrl} from "./resources";
 import {ApprovalQueueRpcTarget, SharedApprovalQueue} from "./shared-approval-queue";
 import {
-  GMAIL_TYPES_MODULE_PREFIX, GOOGLE_GROUP_TYPES_MODULE_PREFIX, GROUPS_TYPES_MODULE_PREFIX,
+  GMAIL_TYPES_MODULE_PREFIX, GOOGLE_GROUP_TYPES_MODULE_PREFIX, GROUPS_TYPES_MODULE_PREFIX, reachedDeclarations,
   stripTypeModulePrefix,
 } from "./type-bundle";
 import type {
@@ -84,12 +86,14 @@ let googleGroupTypesCode: string | undefined;
 
 /** A Google Group connection's declarations: Gmail's, for the group's mail, then the group's own. */
 function getGoogleGroupTypesCode(): string {
-  return googleGroupTypesCode ??= [
-    'import type { RpcStub, RpcTarget } from "cloudflare:workers";\n',
-    stripTypeModulePrefix(TYPES_CODE, GMAIL_TYPES_MODULE_PREFIX),
-    stripTypeModulePrefix(GROUPS_TYPES_CODE, GROUPS_TYPES_MODULE_PREFIX),
-    stripTypeModulePrefix(GOOGLE_GROUP_TYPES_CODE, GOOGLE_GROUP_TYPES_MODULE_PREFIX),
-  ].join("\n");
+  // Only what this binding's session and hook reach: not the mailbox API the Gmail declarations
+  // also hold, nor the whole-account Groups session.
+  return googleGroupTypesCode ??= 'import type { RpcStub, RpcTarget } from "cloudflare:workers";\n\n' +
+    reachedDeclarations([
+      stripTypeModulePrefix(TYPES_CODE, GMAIL_TYPES_MODULE_PREFIX),
+      stripTypeModulePrefix(GROUPS_TYPES_CODE, GROUPS_TYPES_MODULE_PREFIX),
+      stripTypeModulePrefix(GOOGLE_GROUP_TYPES_CODE, GOOGLE_GROUP_TYPES_MODULE_PREFIX),
+    ], ["GoogleGroupSession", "GmailGroupMessageHook"]);
 }
 
 /** What an attachment capability needs of the binding: the queue its reads report through, and PDF conversion. */
@@ -276,19 +280,12 @@ export class GoogleGroupBinding {
     return new GoogleGroupSessionImpl(queue, group, {
       ...(parts.mail ? {mail: new GmailGroupSessionImpl(this.#groupContext(read, approvalQueue))} : {}),
       ...(parts.calendar ? {calendar: {
-        calendar: new GoogleCalendarApi(this.#token), queue, group: read.group, revalidate: read.revalidate,
-        subresource: membership,
+        calendar: new GoogleCalendarApi(this.#token), queue, group: read.group, revalidate: read.revalidate, membership,
       }} : {}),
       ...(parts.drive ? {drive: {
-        drive: new DriveApi(this.#token), queue, group: read.group, revalidate: read.revalidate,
-        subresources: [membership, this.#domainSubresource()],
+        drive: new DriveApi(this.#token), queue, group: read.group, revalidate: read.revalidate, membership,
       }} : {}),
     });
-  }
-
-  /** The domain of the group's address, whose people alone its Drive files are shown (see the top of this file). */
-  #domainSubresource(): string {
-    return groupsSubresourceId({kind: "groupsDomain", domain: emailDomain(this.#host.groupAddress)});
   }
 
   restore(params: GmailHookParams): GmailHookDelivery {
@@ -303,8 +300,9 @@ export class GoogleGroupBinding {
    * Checks the subresources a Google Group connection's reads report (see the top of this file),
    * failing the whole call for any other ID: one of another group, or of a part the connection
    * doesn't include. Each observer's UserAccount answers whether their own account is a direct
-   * member of the group, can see it, can list its members, or has a verified address in the
-   * group's domain (see UserAccount.checkSubresourceAccess).
+   * member of the group, can see it or list its members, holds one of its events on their own
+   * calendar, or can see or download one of its files in Drive (see
+   * UserAccount.checkSubresourceAccess).
    */
   async verifyObserverAccess(
       observers: {id: string; verifier: Fetcher<GatekeeperUserVerifier>}[],
@@ -326,17 +324,21 @@ export class GoogleGroupBinding {
       const parsed = parseGmailSubresource(id);
       return mail && parsed.kind === "gmailGroup" && parsed.groupName === group;
     }
+    // Each event a Calendar read returns, and each file a Drive read returns.
+    if (namespace === "calendar") return calendar && parseCalendarEventSubresource(id) !== undefined;
+    if (namespace === DRIVE_SUBRESOURCE_NAMESPACE) {
+      const {kind} = parseFileSubresource(id);
+      return drive && (kind === "file" || kind === "content");
+    }
     if (namespace !== GROUPS_SUBRESOURCE_NAMESPACE) return false;
     const parsed = parseGroupsSubresource(id);
     switch (parsed.kind) {
       case "groupsGroup":
       case "groupsMembers":
         return parsed.groupName === group;
-      // What the group's Calendar and Drive reads report, and its domain the Drive reads' alone.
+      // What the group's Calendar and Drive reads report beside their events and files.
       case "groupsMember":
         return (calendar || drive) && parsed.groupName === group;
-      case "groupsDomain":
-        return drive && id === this.#domainSubresource();
       case "groupsUser":
         return false;
     }

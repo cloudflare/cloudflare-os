@@ -48,11 +48,13 @@ const DEFAULT_INCLUDE = "mail";
 const access = new Map<Part, Load<boolean>>();
 /** Each group's check, by address and who sends to it, so choosing one again doesn't repeat it. */
 const checks = new Map<string, Load<GroupCheck | Alias>>();
-/** Asking for a part's access: `waiting` while Google's window is open, `error` when asking failed. */
-const asking = new Map<Part, { waiting?: true; error?: string }>();
-// Each part's count of asks, bumped by every ask for it, so an earlier ask for the same part stops
-// waiting while one for another part goes on.
-const asks = new Map<Part, number>();
+/**
+ * Asking for the access the included parts lack, all in one Google window: `waiting` while it is
+ * open, `error` when asking failed. One window, since opening a second closes the first.
+ */
+let asking: { waiting?: true; error?: string } = {};
+// Bumped by every ask, so an earlier one's wait ends.
+let asks = 0;
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -92,60 +94,69 @@ function checkOf({ ui, values, setValues }: Context, address: string): Load<Grou
 }
 
 /**
- * Asks for a part's grant, which the connected account keeps for every connection made with it,
- * so an account that already holds it is never asked. Called from a click, so the browser lets
- * Workshop open Google's consent window; then watches for the grant to land, so nobody has to come
- * back and press anything.
+ * Asks for the grants of `parts`, which the connected account keeps for every connection made with
+ * it, so an account that already holds one is never asked for it. Called from a click, so the
+ * browser lets Workshop open Google's consent window, one for them all; then watches for each grant
+ * to land, so nobody has to come back and press anything. A host can answer as soon as the window
+ * opens, before anything is granted, so the grants themselves are what's waited for.
  */
-async function allow({ ensureResources, ui, setValues }: Context, part: (typeof PARTS)[number]): Promise<void> {
-  const asked = ensureResources([part.grant]);
-  const ask = (asks.get(part.value) ?? 0) + 1;
-  asks.set(part.value, ask);
-  const superseded = () => asks.get(part.value) !== ask;
-  asking.set(part.value, { waiting: true });
+async function allow({ ensureResources, ui, setValues }: Context, parts: (typeof PARTS)[number][]): Promise<void> {
+  const asked = ensureResources(parts.map(part => part.grant));
+  const ask = ++asks;
+  asking = { waiting: true };
   setValues({});
   try {
-    let held = await asked;
+    await asked;
     const deadline = Date.now() + ACCESS_WAIT_MS;
-    while (!held) {
+    let waiting = parts;
+    while (waiting.length > 0) {
+      const held = await Promise.all(waiting.map(part => ui.canRead(part.value).catch(() => false)));
+      if (ask !== asks) return;
+      waiting.forEach((part, index) => { if (held[index]) access.set(part.value, { state: "ready", value: true }); });
+      waiting = waiting.filter((_, index) => !held[index]);
+      if (waiting.length === 0) break;
       if (Date.now() >= deadline) throw new Error("Access wasn't confirmed. Try again.");
       await sleep(ACCESS_POLL_MS);
-      if (superseded()) return;
-      held = await ui.canRead(part.value).catch(() => false);
     }
-    if (superseded()) return;
-    access.set(part.value, { state: "ready", value: true });
-    asking.delete(part.value);
+    if (ask !== asks) return;
+    asking = {};
   } catch (error) {
-    if (superseded()) return;
-    asking.set(part.value, { error: error instanceof Error && error.message ? error.message : "Access wasn't allowed." });
+    if (ask !== asks) return;
+    asking = { error: error instanceof Error && error.message ? error.message : "Access wasn't allowed." };
   }
   setValues({});
 }
 
-/** Until the account lets this app read what `part` is read from. */
-function accessNotice(context: Context, part: (typeof PARTS)[number]) {
-  const held = access.get(part.value);
-  if (held === undefined || held.state === "loading") return null;
-  if (held.state === "failed") {
-    const retry = () => {
-      loadAccess(context, part.value);
-      context.setValues({});
-    };
-    return <Notice tone="error" action={{ label: "Try again", onClick: retry }}>
-      Couldn't check this account's {part.account} access.
-    </Notice>;
-  }
-  if (held.value) return null;
-  const ask = () => void allow(context, part);
-  const state = asking.get(part.value) ?? {};
-  if (state.waiting) {
+/** That `part`'s access couldn't be checked, when it couldn't. */
+function accessFailure(context: Context, part: (typeof PARTS)[number]) {
+  if (access.get(part.value)?.state !== "failed") return null;
+  const retry = () => {
+    loadAccess(context, part.value);
+    context.setValues({});
+  };
+  return <Notice tone="error" action={{ label: "Try again", onClick: retry }}>
+    Couldn't check this account's {part.account} access.
+  </Notice>;
+}
+
+/** The included parts the account doesn't let this app read yet, and one way to allow them all. */
+function accessNotice(context: Context) {
+  const missing = PARTS.filter(part => {
+    const held = access.get(part.value);
+    return includes(context.values, part.value) && held?.state === "ready" && !held.value;
+  });
+  if (missing.length === 0) return null;
+  const ask = () => void allow(context, missing);
+  if (asking.waiting) {
     return <Notice action={{ label: "Open it again", onClick: ask }}>
       Waiting for you to allow access in Google's window.
     </Notice>;
   }
-  if (state.error) return <Notice tone="error" action={{ label: "Allow access", onClick: ask }}>{state.error}</Notice>;
-  return <Notice action={{ label: "Allow access", onClick: ask }}>{part.needs}</Notice>;
+  if (asking.error) return <Notice tone="error" action={{ label: "Allow access", onClick: ask }}>{asking.error}</Notice>;
+  const titles = missing.map(part => part.title);
+  const needs = missing.length === 1 ? missing[0].needs
+    : `${titles.slice(0, -1).join(", ")} and ${titles.at(-1)} are read from your own Google account, which needs your permission.`;
+  return <Notice action={{ label: "Allow access", onClick: ask }}>{needs}</Notice>;
 }
 
 /** What the group's recent mail and settings say about connecting it. A group the account isn't in, or one that couldn't be checked, holds Connect back. */
@@ -289,9 +300,10 @@ export default {
           onChange={next => setValues({ senders: next === "anyone" ? "anyone" : null })}
         />
       </Field>}
-      {includes(values, "mail") && accessNotice(context, PARTS[0])}
-      {includes(values, "calendar") && accessNotice(context, PARTS[1])}
-      {includes(values, "drive") && accessNotice(context, PARTS[2])}
+      {includes(values, "mail") && accessFailure(context, PARTS[0])}
+      {includes(values, "calendar") && accessFailure(context, PARTS[1])}
+      {includes(values, "drive") && accessFailure(context, PARTS[2])}
+      {accessNotice(context)}
       {group && canRead(values) ? groupNotices(context, group) : null}
     </Section>;
   },

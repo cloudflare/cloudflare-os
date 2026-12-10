@@ -7,7 +7,7 @@ import { GoogleCalendarApi } from "./calendar-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
 import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken, parseGmailMessageMetadata } from "./google-api";
-import { CloudIdentityApi, CloudIdentityApiError, type CloudIdentityGroup } from "./cloud-identity-api";
+import { CloudIdentityApi, CloudIdentityApiError, GROUP_NAME_PREFIX, type CloudIdentityGroup } from "./cloud-identity-api";
 import {
   GMAIL_GROUP_ADMISSION_HEADERS, gmailGroupCandidates, groupStanding, type GmailGroupIdentity,
 } from "./gmail-group-admission";
@@ -25,7 +25,7 @@ import type { GmailConfiguratorRpc } from "./configurator/gmail-configurator-typ
 import type {
   GmailMessageConfiguratorAudience, GmailMessageConfiguratorRpc,
 } from "./configurator/gmail-message-configurator-types";
-import { audienceHeaders, messageAudience } from "./gmail-message-audience";
+import { audienceHeaders, messageGroups, unshareableReason } from "./gmail-message-audience";
 import type {
   GoogleGroupConfiguratorAlias, GoogleGroupConfiguratorCheckOptions, GoogleGroupConfiguratorGroupCheck,
   GoogleGroupConfiguratorPart, GoogleGroupConfiguratorRpc,
@@ -228,7 +228,7 @@ export class GmailMessageConfiguratorUI extends RpcTarget implements GmailMessag
     }
     let headers = await Promise.all(found.messages.map(message =>
       gmail.getMessageHeaders(message.id, ["From", "Subject", "Date"])));
-    return headers.map(message => {
+    return headers.filter(message => unshareableReason(message) === undefined).map(message => {
       let info = parseGmailMessageMetadata(message);
       let date = new Date(Number(message.internalDate));
       return {
@@ -243,8 +243,10 @@ export class GmailMessageConfiguratorUI extends RpcTarget implements GmailMessag
   async checkMessage(messageId: string): Promise<GmailMessageConfiguratorAudience> {
     if (!GMAIL_MESSAGE_ID_RE.test(messageId)) throw new Error("Not a Gmail message ID.");
     let message = await audienceHeaders(new GmailApi("", googleTokenProvider(this)), messageId);
-    let { groups, recipients } = await messageAudience(new CloudIdentityApi(googleTokenProvider(this)), message);
-    return { groups: groups.map(group => group.address), recipients: recipients.length };
+    let refusal = unshareableReason(message);
+    if (refusal) return { refusal };
+    let groups = await messageGroups(new CloudIdentityApi(googleTokenProvider(this)), message);
+    return { groups: groups.map(group => ({ id: group.name.slice(GROUP_NAME_PREFIX.length), address: group.address })) };
   }
 }
 

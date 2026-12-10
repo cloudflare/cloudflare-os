@@ -1,15 +1,17 @@
-// One item the connected account chose to share, and the people it was for: for now, one email.
+// One item the connected account chose to share, and the groups it was for: for now, one email.
 //
 // The owner picks the email in the connect dialog; the agent never searches the mailbox for it. The
-// first time it is opened, who it was for is worked out and kept (gmail-message-audience.ts): the
-// Google Groups it is the group's mail for, and the people it was sent to, when who it names can be
-// trusted. It never changes after that.
+// dialog shows the owner the Google Groups the email is the group's mail for
+// (gmail-message-audience.ts), and the connection's URL names those groups, so connecting it
+// approves sharing with them. The first time it is opened they are worked out again and kept: a
+// group the owner approved that the email is no longer the mail of, or whose address another group
+// has taken since, is left out. It never changes after that. Nobody else it was sent to counts.
 //
 // Every read reports one subresource for the item, `item/gmailMessage/<messageId>`, which this
 // class checks against what it kept: an observer may read it when their own Google account is the
-// owner's, has a verified address the email was sent to, or is a direct member of one of its
-// groups. Only the email itself is shown: nothing else of its conversation, and none of the owner's
-// own state on it (labels, whether it was read, their Bcc).
+// owner's, or a direct member of one of its groups. Only the email itself is shown: nothing else of
+// its conversation, and none of the owner's own state on it (labels, whether it was read, their
+// Bcc).
 
 import {DurableObject, RpcStub} from "cloudflare:workers";
 import {validateRpc} from "capnweb-validate";
@@ -27,10 +29,8 @@ import {
 } from "./google-api";
 import type {GoogleVerifierApi} from "./google-verifier-types";
 import {gmailAttachment} from "./gmail";
-import {audienceHeaders, messageAudience, type MessageAudience} from "./gmail-message-audience";
-import {
-  gmailAddressSubresourceId, gmailGroupSubresourceId, gmailUserSubresourceId,
-} from "./gmail-subresources";
+import {audienceHeaders, messageGroups, unshareableReason, type MessageGroups} from "./gmail-message-audience";
+import {gmailGroupSubresourceId, gmailUserSubresourceId} from "./gmail-subresources";
 import type {GmailAttachmentContext} from "./google-group";
 import {mapWithConcurrency, DEFAULT_CONCURRENCY} from "./observers";
 import type {PushHooksEnv} from "./pubsub-push";
@@ -47,6 +47,11 @@ export type SharedItemGatekeeperImplProps = {
   userObjectId: string;
   /** The shared email's Gmail message ID. */
   messageId: string;
+  /**
+   * The Google Groups, by Cloud Identity resource name, the owner approved sharing it with: those
+   * its connect dialog showed. Absent on a connection that shares it with nobody.
+   */
+  groups?: string[];
 };
 
 /** Where who the item was for is kept, once worked out. */
@@ -55,8 +60,10 @@ const AUDIENCE_KEY = "item:audience";
 const READ_ONLY = "A shared email is read-only and queues no changes.";
 const GONE = "The shared email is no longer in the mailbox.";
 
-/** What the item was for, and the owner's Google account it was read from. */
-type PinnedAudience = MessageAudience & {
+/** Who the item was for, and the owner's Google account it was read from. */
+type PinnedAudience = {
+  /** The groups whose members may read it: those the owner approved that it still was for. */
+  groups: MessageGroups;
   messageId: string;
   threadId: string;
   /** The owner's Google account subject, which may always read it. */
@@ -189,7 +196,10 @@ export class SharedItemGatekeeperImpl extends DurableObject<Env, SharedItemGatek
     return new GmailApi((await this.#account.getAccount()).email, this.#token);
   }
 
-  /** Who the email was for: worked out the first time it is opened, and kept from then on. */
+  /**
+   * Who the email was for: worked out the first time it is opened, and kept from then on. Of the
+   * groups it is the mail of now, only those the owner approved count.
+   */
   async #audience(): Promise<PinnedAudience> {
     const pinned = this.ctx.storage.kv.get<PinnedAudience>(AUDIENCE_KEY);
     if (pinned?.messageId === this.ctx.props.messageId) return pinned;
@@ -198,28 +208,23 @@ export class SharedItemGatekeeperImpl extends DurableObject<Env, SharedItemGatek
       if (error instanceof GmailApiError && error.status === 404) throw new Error(GONE, {cause: error});
       throw error;
     });
-    const audience: PinnedAudience = {
-      ...await messageAudience(new CloudIdentityApi(this.#token), message),
-      messageId: message.id, threadId: message.threadId, subject,
-    };
+    const refusal = unshareableReason(message);
+    if (refusal) throw new Error(refusal);
+    const approved = new Set(this.ctx.props.groups ?? []);
+    const groups = approved.size === 0 ? []
+      : (await messageGroups(new CloudIdentityApi(this.#token), message)).filter(group => approved.has(group.name));
+    const audience: PinnedAudience = {groups, messageId: message.id, threadId: message.threadId, subject};
     this.ctx.storage.kv.put(AUDIENCE_KEY, audience);
     return audience;
   }
 
   async describe(): Promise<ResourceDescription> {
-    const {groups, recipients} = await this.#audience();
-    // Counted, not named: a group can be one the owner Bcc'd, which the other readers never saw.
-    const readers = [
-      ...(groups.length === 1 ? ["the members of a Google Group"] : []),
-      ...(groups.length > 1 ? [`the members of ${groups.length} Google Groups`] : []),
-      ...(recipients.length === 1 ? ["the person it was sent to"] : []),
-      ...(recipients.length > 1 ? [`the ${recipients.length} people it was sent to`] : []),
-    ];
     return {
-      url: gmailMessageResourceUrl(this.ctx.props.messageId),
-      // Shown to every collaborator, whoever the email was for, so it names nothing of the email.
+      url: gmailMessageResourceUrl(this.ctx.props.messageId, this.ctx.props.groups),
+      // Shown to every collaborator, whoever the email was for, so it says nothing of the email nor
+      // of who may read it: a group can be one the owner Bcc'd. The connect dialog showed the owner.
       title: "Shared email",
-      snippet: readers.length > 0 ? `One email, readable by ${readers.join(" and ")}` : "One email, readable by you alone",
+      snippet: "One email the connected account shared",
       suggestedBindingName: "SHARED_EMAIL",
       tsType: "GmailSharedMessage",
     };
@@ -265,10 +270,9 @@ export class SharedItemGatekeeperImpl extends DurableObject<Env, SharedItemGatek
 
   /**
    * Checks the one subresource this connection's reads report, refusing any other ID. An observer
-   * may read it when their own Google account is the owner's, has a verified address the email was
-   * sent to, or is a direct member of one of its groups, as their UserAccount answers (see
-   * UserAccount.checkSubresourceAccess). The account and the recipients are asked first: neither
-   * needs Cloud Identity, which a recipient outside the organization may not have let this app see.
+   * may read it when their own Google account is the owner's, or a direct member of one of its
+   * groups, as their UserAccount answers (see UserAccount.checkSubresourceAccess). The account is
+   * asked first, which needs no Cloud Identity.
    */
   async verifyObserverAccess(
       observers: {id: string; verifier: Fetcher<GatekeeperUserVerifier>}[],
@@ -278,11 +282,11 @@ export class SharedItemGatekeeperImpl extends DurableObject<Env, SharedItemGatek
       if (parseGmailMessageItem(id) !== audience.messageId) throw new Error("Not a subresource this shared email reports.");
     }
     if (subresources.length === 0) return {allowedObserverIds: observers.map(observer => observer.id)};
-    const people = [gmailUserSubresourceId(audience.subject), ...audience.recipients.map(gmailAddressSubresourceId)];
+    const owner = [gmailUserSubresourceId(audience.subject)];
     const groups = audience.groups.map(group => gmailGroupSubresourceId(group.name));
     const allowed = await mapWithConcurrency(observers, DEFAULT_CONCURRENCY, async ({verifier}) => {
       const oracle = verifier as unknown as Fetcher<GoogleVerifierApi>;
-      if ((await oracle.checkSubresourceAccess(people)).some(Boolean)) return true;
+      if ((await oracle.checkSubresourceAccess(owner)).some(Boolean)) return true;
       return groups.length > 0 && (await oracle.checkSubresourceAccess(groups)).some(Boolean);
     });
     return {allowedObserverIds: observers.filter((_, index) => allowed[index]).map(observer => observer.id)};

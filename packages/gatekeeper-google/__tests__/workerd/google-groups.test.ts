@@ -75,6 +75,8 @@ class FakeGoogle {
   /** The Google account each test account's token stands for, when not its own. */
   subs = new Map<string, string>();
   searchPageSize = Infinity;
+  /** Accounts whose tokens Google has stopped taking, though they haven't expired. */
+  revoked = new Set<string>();
 
   install(): this {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -92,6 +94,7 @@ class FakeGoogle {
   }
 
   #answer(url: URL, account: string): Response {
+    if (this.revoked.has(account)) return Response.json({error: {code: 401}}, {status: 401});
     if (url.hostname === "www.googleapis.com" && url.pathname === "/oauth2/v3/userinfo") {
       return json({
         sub: this.subs.get(account) ?? `sub-${account}`,
@@ -261,8 +264,9 @@ describe("a Google Group capability", () => {
     expect(await group.findMember("Ada@Example.com")).toEqual({email: "ada@example.com", kind: "user", role: "manager"});
     expect(await group.findMember("zed@example.com")).toBeNull();
     expect(queue.observations.map(({description, subresources}) => [description, subresources])).toEqual([
-      ["Found that `ada@example.com` is a direct manager of `team@example.com` (`groups/g1`).", ["groups/members/g1"]],
-      ["Found that `zed@example.com` is not a direct member of `team@example.com` (`groups/g1`).", ["groups/members/g1"]],
+      // Never whom it was for, nor what it found: the log outlives the connection.
+      ["Looked up whether someone is a direct member of `team@example.com` (`groups/g1`).", ["groups/members/g1"]],
+      ["Looked up whether someone is a direct member of `team@example.com` (`groups/g1`).", ["groups/members/g1"]],
     ]);
   });
 
@@ -328,7 +332,7 @@ describe("a Google Groups account session", () => {
     expect(await entries[0].group.findMember("bob@example.com")).toMatchObject({role: "member"});
     expect(queue.observations[0]).toEqual({
       title: "List the Google Groups someone belongs to",
-      description: "Read 1 group(s) that `me@example.com` directly belongs to, with their role in each.",
+      description: "Read 1 group(s) someone directly belongs to, with their role in each.",
       subresources: [ACCOUNT],
     });
   });
@@ -451,6 +455,11 @@ function accountConnection() {
     session: () => ready.then(() => hook.openGmailSession(facetName, id, props, queueId)),
     observations: () => ready.then(() => hook.readQueue(queueId)).then(read => read.observations),
     describe: () => ready.then(() => hook.describe(facetName, id, props)),
+    /** The owner's account reconnected as `who`'s Google account: its stored token is `who`'s now. */
+    reconnectAs: (who: string) => ready.then(() =>
+      runInDurableObject(testEnv.UserAccount.get(account("owner")), (_instance: unknown, state: DurableObjectState) => {
+        state.storage.kv.put("accessToken", {token: tokenFor(who), expires: new Date(Date.now() + 3_600_000)});
+      })),
     /** Whether `who`'s own account may read `subresources`, as the Workshop asks. */
     admits: (who: string, subresources: string[]) => ready
       .then(() => hook.gmailVerifyObserverAccess(
@@ -507,6 +516,19 @@ describe("the whole-account Google Groups connection", () => {
     google.subs.set("owner", "sub-someone-else");
     await search();
     expect(discoveries()).toBe(2);
+  });
+
+  // A session reports the account it opened as, so a reconnect must not lend it another's groups.
+  it("fails a live session's reads once a reconnect hands its token to another Google account", async () => {
+    const connection = accountConnection();
+    using session = await connection.session();
+    const mine = await drain<GoogleGroupMembershipEntry>(await session.listGroupsOf() as Cursor<GoogleGroupMembershipEntry>);
+    for (const entry of mine) dispose(entry.group);
+    await connection.reconnectAs("intruder");
+    google.revoked.add("owner");
+    await expect(Promise.resolve(session.listGroupsOf()))
+      .rejects.toThrow("The connected Google account changed since this Google Groups session opened.");
+    expect(google.paths("intruder")).toEqual(["/oauth2/v3/userinfo"]);
   });
 
   it("explains why it can't search for an account in no group of its own organization", async () => {
