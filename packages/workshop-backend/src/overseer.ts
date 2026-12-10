@@ -14337,14 +14337,13 @@ class OverseerImpl implements AgentHooks {
   async preflightShare(
       recipientEmails: string[],
       grant: CollaboratorGrant,
-      options?: { allowLiveProbe?: boolean }): Promise<PreflightShareResult> {
+      allowLiveProbe: boolean): Promise<PreflightShareResult> {
     if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
     let scope = this.#observerScope(grant);
     if (scope.gatekeepers.length === 0) return { connections: [] };
 
     let deadline = Date.now() + OverseerImpl.#PREFLIGHT_TIMEOUT_MS;
     let remainingMs = () => Math.max(1, deadline - Date.now());
-    let allowLiveProbe = options?.allowLiveProbe ?? true;
 
     let emails = Array.from(new Set(
         recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean)))
@@ -17453,9 +17452,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       : Promise<PreflightShareResult> {
     let caller = this.#sharingCaller();
     let ownerId = await this.impl.getOwnerProfileId();
-    return this.impl.preflightShare(recipientEmails, grant, {
-      allowLiveProbe: caller.profileId === ownerId,
-    });
+    // Only the workspace owner may probe live owner-credential ACLs.
+    return this.impl.preflightShare(recipientEmails, grant, caller.profileId === ownerId);
   }
 
   async addCollaborator(username: string, grant: CollaboratorGrant, note?: string)

@@ -83,11 +83,11 @@ describe("OverseerImpl.preflightShare", () => {
       impl.getGatekeeperFacet = getFacet as unknown as Impl["getGatekeeperFacet"];
 
       // View-only snapshot grant needs no preflight.
-      let viewRes = await impl.preflightShare(["pjones@cloudflare.com"], { gadgetId: 10, mode: "view" });
+      let viewRes = await impl.preflightShare(["pjones@cloudflare.com"], { gadgetId: 10, mode: "view" }, true);
       expect(viewRes.connections).toEqual([]);
 
       // Workspace grant checks all 4 in-scope connections.
-      let res = await impl.preflightShare(["Alice@Cloudflare.com", "pjones@cloudflare.com"], "workspace");
+      let res = await impl.preflightShare(["Alice@Cloudflare.com", "pjones@cloudflare.com"], "workspace", true);
       expect(res.connections.map(c => [c.gatekeeperId, c.shareability])).toEqual([
         [1, "private"],
         [2, "unverifiable"],
