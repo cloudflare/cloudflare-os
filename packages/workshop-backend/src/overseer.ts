@@ -211,15 +211,22 @@ function sameChatFanoutStart(left: ChatFanoutStart, right: ChatFanoutStart): boo
     left.headState === right.headState;
 }
 
-// `request`, rejected with `message` if it has not settled within two seconds.
-async function boundedUserUpdate<T>(request: Promise<T>,
-                                    message = "User DO handoff timed out."): Promise<T> {
+// `request`, rejected with `message` if it has not settled within `timeoutMs`.
+// Uses explicit `clearTimeout` rather than `AbortSignal.timeout`, which leaves timers alive
+// after success and delays Durable Object eviction.
+async function withTimeout<T>(request: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([request, new Promise<never>((_, reject) => {
-      timeout = setTimeout(() => reject(new Error(message)), 2_000);
+      timeout = setTimeout(() => reject(new Error(message)), timeoutMs);
     })]);
   } finally { clearTimeout(timeout); }
+}
+
+// `request`, rejected with `message` if it has not settled within two seconds.
+function boundedUserUpdate<T>(request: Promise<T>,
+                              message = "User DO handoff timed out."): Promise<T> {
+  return withTimeout(request, 2_000, message);
 }
 
 /**
@@ -14327,16 +14334,12 @@ class OverseerImpl implements AgentHooks {
   // `checkRecipientsAccess()`. Never used for access control and never fails the share flow.
   async preflightShare(
       recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult> {
-    if (grant !== "workspace" && grant.mode === "view") {
-      return { connections: [] };
-    }
+    if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
+    let scope = this.#observerScope(grant);
+    if (scope.gatekeepers.length === 0) return { connections: [] };
+
     let emails = Array.from(new Set(
         recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean)));
-    let scope = this.#observerScope(grant);
-    if (scope.gatekeepers.length === 0) {
-      return { connections: [] };
-    }
-
     let vendors = await this.#listGatekeeperVendorsCached().catch((err) => {
       this.logger.warn("preflight failed to list gatekeeper vendors; falling back to unverifiable", {
         event: "sharing.preflight.vendors_failed", error: err,
@@ -14345,64 +14348,58 @@ class OverseerImpl implements AgentHooks {
     });
     let resourcesByVendor = new Map(vendors.map(v => [v.id, v.supportedResources]));
 
-    let connections = await Promise.all(scope.gatekeepers.map(async (gk): Promise<PreflightConnectionReport> => {
-      let vendorId = connectionVendorId(gk) ?? "unknown";
-      let resourceType = gk.creationSpec?.type === "gatekeeper"
-        ? gk.creationSpec.resourceTypeId : undefined;
-      let title = observerBindingTitle(gk);
-      let supported = resourcesByVendor.get(vendorId);
-      let matched = supported?.find(r =>
-          (resourceType && getResourceTypeId(r) === resourceType) ||
-          (gk.resourceUrl && matchesResourceUrlPattern(gk.resourceUrl, r.urlPattern)));
-      let shareability: ConnectionShareability = matched?.shareability ?? "unverifiable";
-
-      let fillAll = (status: PreflightConnectionStatus): Record<string, PreflightConnectionStatus> =>
-        Object.fromEntries(emails.map(e => [e, status]));
-
-      if (shareability === "private") {
-        return { gatekeeperId: gk.id, vendorId, resourceType, title, shareability, byRecipient: fillAll({ status: "private" }) };
-      }
-      if (shareability === "unverifiable" || emails.length === 0) {
-        return { gatekeeperId: gk.id, vendorId, resourceType, title, shareability, byRecipient: fillAll({ status: "unverifiable" }) };
-      }
-
-      try {
-        let facet = await this.getGatekeeperFacet(gk.id);
-        let subresources = scope.requirements.get(gk.id);
-        let checkFn = facet.checkRecipientsAccess as unknown as
-          ((recipientEmails: readonly string[], subresources?: readonly string[]) =>
-            Promise<Record<string, PreflightResult>>) | undefined;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        let result = await Promise.race([
-          checkFn ? checkFn.call(facet, emails, subresources) : Promise.resolve(undefined),
-          new Promise<undefined>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Preflight check timed out.")),
-                OverseerImpl.#PREFLIGHT_TIMEOUT_MS);
-          }),
-        ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
-
-        if (!result) {
-          return { gatekeeperId: gk.id, vendorId, resourceType, title, shareability, byRecipient: fillAll({ status: "unknown" }) };
-        }
-        let byRecipient = new Map<string, PreflightConnectionStatus>();
-        for (let email of emails) {
-          let entry = Object.hasOwn(result, email) ? result[email] : undefined;
-          byRecipient.set(email, entry ?? { status: "unknown" });
-        }
-        return {
-          gatekeeperId: gk.id, vendorId, resourceType, title, shareability,
-          byRecipient: Object.fromEntries(byRecipient),
-        };
-      } catch (err) {
-        this.logger.warn("preflight check failed; falling back to unknown", {
-          event: "sharing.preflight.failed",
-          gatekeeperId: gk.id, vendorId, error: err,
-        });
-        return { gatekeeperId: gk.id, vendorId, resourceType, title, shareability, byRecipient: fillAll({ status: "unknown" }) };
-      }
-    }));
-
+    let connections = await Promise.all(scope.gatekeepers.map(gk =>
+      this.#preflightConnection(gk, emails, scope.requirements.get(gk.id), resourcesByVendor)));
     return { connections };
+  }
+
+  async #preflightConnection(
+      gk: GatekeeperRecord,
+      emails: string[],
+      subresources: readonly string[] | undefined,
+      resourcesByVendor: Map<string, SupportedResource[]>): Promise<PreflightConnectionReport> {
+    let vendorId = connectionVendorId(gk) ?? "unknown";
+    let resourceType = gk.creationSpec?.type === "gatekeeper"
+      ? gk.creationSpec.resourceTypeId : undefined;
+    let matched = resourcesByVendor.get(vendorId)?.find(r =>
+        (resourceType && getResourceTypeId(r) === resourceType) ||
+        (gk.resourceUrl && matchesResourceUrlPattern(gk.resourceUrl, r.urlPattern)));
+    let shareability: ConnectionShareability = matched?.shareability ?? "unverifiable";
+    let base = { gatekeeperId: gk.id, vendorId, resourceType, title: observerBindingTitle(gk), shareability };
+    let fillAll = (status: PreflightConnectionStatus) =>
+      Object.fromEntries(emails.map(e => [e, status]));
+
+    if (shareability === "private") return { ...base, byRecipient: fillAll({ status: "private" }) };
+    if (shareability === "unverifiable" || emails.length === 0) {
+      return { ...base, byRecipient: fillAll({ status: "unverifiable" }) };
+    }
+
+    try {
+      let facet = await this.getGatekeeperFacet(gk.id);
+      let checkFn = facet.checkRecipientsAccess as unknown as
+        ((recipientEmails: readonly string[], subresources?: readonly string[]) =>
+          Promise<Record<string, PreflightResult>>) | undefined;
+      let result = checkFn
+        ? await withTimeout(
+            checkFn.call(facet, emails, subresources),
+            OverseerImpl.#PREFLIGHT_TIMEOUT_MS,
+            "Preflight check timed out.")
+        : undefined;
+      if (!result) return { ...base, byRecipient: fillAll({ status: "unknown" }) };
+
+      let byRecipient = new Map<string, PreflightConnectionStatus>(
+        emails.map(email => [
+          email,
+          (Object.hasOwn(result, email) ? result[email] : undefined) ?? { status: "unknown" },
+        ]),
+      );
+      return { ...base, byRecipient: Object.fromEntries(byRecipient) };
+    } catch (err) {
+      this.logger.warn("preflight check failed; falling back to unknown", {
+        event: "sharing.preflight.failed", gatekeeperId: gk.id, vendorId, error: err,
+      });
+      return { ...base, byRecipient: fillAll({ status: "unknown" }) };
+    }
   }
   // Render the observer verification failures as one line per binding, naming the connection and the
   // account that was refused: `<resourceTitle> (<account label>) — <reason>`. Cold path only (we're
