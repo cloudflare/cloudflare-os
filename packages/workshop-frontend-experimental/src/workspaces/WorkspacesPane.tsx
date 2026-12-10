@@ -129,7 +129,8 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
       onOpenSettings: onOpenSettings && (() => onOpenSettings(workspace.id)),
       mute: {
         muted: isWorkspaceMuted(workspace),
-        onMutedChange: (muted: boolean) => attempt(muted ? 'mute the workspace' : 'unmute the workspace', () => setMuted(workspace.id, muted)),
+        // On or off from here: one muted here stays so until it is turned back on.
+        onMutedChange: (muted: boolean) => attempt(muted ? 'mute the workspace' : 'unmute the workspace', () => setMuted(workspace.id, muted ? 'indefinite' : false)),
       },
     },
     href: workspaceHref?.(workspace.id),

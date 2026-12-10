@@ -1,19 +1,24 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { agentKeyOf, attentionWords } from '@/automations/agents'
 import { useWorkspaceAgents } from '@/automations/useWorkspaceAgents'
+import { AddConnection, type AddedConnection } from '@/connections/AddConnection'
+import { AGENT_ADDABLE, type AddableService } from '@/connections/connectionChoices'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
+import { useHandler } from '@/hooks/useHandler'
 import { CreateTemplate } from '@/library/CreateTemplate'
+import { templateScreenshot } from '@/library/templateScreenshot'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
 import { useTemplateOwner } from '@/library/useTemplateOwner'
+import { templateStore } from '@/library/useTemplates'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { GadgetSettingsView, type GadgetSettingsState, type GadgetSettingsTab } from './GadgetSettingsView'
-import { InvalidBindingName, type ServiceBindingEditInfo } from './GadgetSettings'
+import { boundConnections, InvalidBindingName, type ServiceBindingEditInfo } from './GadgetSettings'
 import { templateUpdateStatus } from './templateUpdate'
 import { UpdateFromTemplate } from './UpdateFromTemplate'
 import { useBindableModels } from './useBindableModels'
@@ -50,8 +55,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /**
  * A gadget's settings page (`GadgetSettingsView`) over what it shows: the gadget, live, what it is
- * bound to, the user's models its code can be given, its code as it was last kept, read once the Code tab is shown, and what its template
- * says of it, with whether it has a newer version to update it from (`UpdateFromTemplate`).
+ * bound to, with the way to add to it (`AddConnection`), the user's models its code can be given, its code as it was last kept, read once the Code tab is shown, and what its template
+ * says of it, with whether it has a newer version to update it from, or another template to update it from (`UpdateFromTemplate`).
  */
 export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab, onTabChange, onBack, onDeleted, onOpenWorkspace, namesTab = true, chatId, onUpdateProposed, onConnect, onOpenAgent, agentHref }: GadgetSettingsPaneProps) => {
   const { settings, snapshot } = useGadgetSettings(workspaceId, workpieceId)
@@ -67,10 +72,30 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
   const blueprintId = gadget?.upstream?.blueprintId
   const upstream = gadget?.upstream
   const { info: blueprint, refresh: refreshBlueprint } = useBlueprintInfo(workspace?.role === 'use' ? undefined : blueprintId, upstream?.commitId)
-  // Only a gadget with code of its own takes an update, from a template it follows: one still
-  // waiting in a chat has none, and one built from scratch follows none.
-  const follows = upstream?.blueprintId !== undefined && gadget?.commitId !== undefined ? { ...upstream, blueprintId: upstream.blueprintId } : undefined
-  const [updating, setUpdating] = useState(false)
+  // Only a gadget with code of its own takes an update: one still waiting in a chat has none.
+  const updatable = gadget?.commitId !== undefined
+  // From the template it follows, where it follows one: one built from scratch follows none.
+  const follows = updatable && upstream?.blueprintId !== undefined ? { ...upstream, blueprintId: upstream.blueprintId } : undefined
+  // The update dialog, from the template it follows or from another (`other`). Each opening is one
+  // of its own (`opening`), so that what was typed and how the last ask went start over.
+  const [updating, setUpdating] = useState({ open: false, other: false, opening: 0 })
+  const update = (other: boolean) => {
+    refreshBlueprint()
+    setUpdating((current) => ({ open: true, other, opening: current.opening + 1 }))
+  }
+  // Adding a connection: not there until it is first asked for, as it reads the user's services.
+  const [adding, setAdding] = useState<{ open: boolean; start?: AddableService }>()
+  // What was made for it is bound to it, as what its workspace already had is.
+  const onAdded = useHandler((made: AddedConnection) => settings.bind(made.gatekeeperId))
+  // What a connection is added to, the same from one drawing to the next, so that the dialog is
+  // drawn again only as what the gadget is bound to changes.
+  const onBind = useHandler((connectionId: number) => settings.bind(connectionId))
+  const boundItems = snapshot.status === 'ready' && snapshot.bindings.status === 'ready' ? snapshot.bindings.items : undefined
+  const pending = gadget?.chatId !== undefined
+  const addingTo = useMemo(
+    () => ({ id: workpieceId, title, bound: boundItems && boundConnections(boundItems, services), pending, onBind }),
+    [workpieceId, title, boundItems, services, pending, onBind],
+  )
   // Not there until it is first asked for, as it reads the templates.
   const [creating, setCreating] = useState<boolean>()
   const made = useMadeTemplates(workspaceId, workpieceId, creating === true || tab !== 'settings')
@@ -78,7 +103,7 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
     made.refresh()
     if (id === blueprintId) refreshBlueprint()
   }
-  const owner = useTemplateOwner(workspaceId, { onChange: templateChanged })
+  const owner = useTemplateOwner(workspaceId, { onChange: templateChanged, onFailed: made.refresh })
   const router = useRouter()
   // Only whoever builds in its workspace gets here, who may save it to their accounts too.
   const exports = useGadgetExports(gadget && { workspaceId, workpieceId, type: 'gadget', chatId }, title ?? '', { saves: true })
@@ -120,11 +145,10 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
         icon={gadget?.output?.icon}
         description={blueprint?.description}
         // The template gone, there is nothing to update it from.
-        templateUpdate={follows && blueprint !== null ? { status: templateUpdateStatus(follows, blueprint), onUpdate: () => {
-          refreshBlueprint()
-          setUpdating(true)
-        } } : undefined}
-        template={gadget && { made: made.templates, onCreate: () => setCreating(true), onEdit: owner.edit, onRelease: owner.release, onDelete: owner.remove, busy: owner.busy, problem: owner.problem, onOpen: (id) => void router.navigate({ to: '/library/templates/$templateId', params: { templateId: id } }) }}
+        templateUpdate={follows && blueprint !== null ? { status: templateUpdateStatus(follows, blueprint), onUpdate: () => update(false) } : undefined}
+        // From another, named by its link or ID: the only way for one that follows none, or whose template is gone.
+        templateSwitch={updatable ? { follows: follows !== undefined && blueprint !== null, onSwitch: () => update(true) } : undefined}
+        template={gadget && { made: made.templates?.map((each) => (owner.deleteStopped(each.id) ? { ...each, unfinished: 'delete' as const } : each)), onCreate: () => setCreating(true), onEdit: (id, edits) => owner.edit(id, edits, workpieceId), prepareScreenshot: templateScreenshot, readConnections: () => templateStore.connections({ workspaceId, workpieceId }), onRelease: owner.release, onRetry: owner.retry, onDelete: owner.remove, busy: owner.busy, problem: owner.problem, onOpen: (id) => void router.navigate({ to: '/library/templates/$templateId', params: { templateId: id } }) }}
         exports={exports.menu}
         status={exports.status}
         workspace={workspace && { id: workspaceId, title: workspace.title, label: workspaceLabel(workspace.title), look }}
@@ -138,6 +162,11 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
         bindings={snapshot.status === 'ready' ? snapshot.bindings : { status: 'loading' }}
         services={services}
         onConnect={onConnect && (() => onConnect(title))}
+        // Not tried over a lost connection, which says so itself.
+        onAdd={gadget && ((what) => {
+          setProblem(undefined)
+          if (!connection?.blocked()) setAdding({ open: true, start: what === 'agent' ? AGENT_ADDABLE : undefined })
+        })}
         onUnbind={(name) => attempt(`remove env.${name}`, () => settings.unbind(name))}
         // Said under the name, which keeps what was typed until it is put right.
         onRenameBinding={async (name, next) => {
@@ -223,15 +252,30 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab
       {gadget && creating !== undefined && (
         <CreateTemplate gadget={{ workspaceId, workpieceId, title: title ?? '' }} open={creating} onOpenChange={setCreating} onReleased={templateChanged} />
       )}
-      {follows && (
+      {gadget && adding !== undefined && (
+        <AddConnection
+          workspaceId={workspaceId}
+          open={adding.open}
+          // Put away, it keeps the page it was at, which is the one that closes.
+          onOpenChange={(open) => setAdding((current) => current && { ...current, open })}
+          to={title ? `“${title}”` : 'this app'}
+          start={adding.start}
+          onAdded={onAdded}
+          gadget={addingTo}
+        />
+      )}
+      {updatable && (
         <UpdateFromTemplate
-          open={updating}
-          onOpenChange={setUpdating}
+          // Each opening afresh, with nothing typed and nothing said of the last ask.
+          key={updating.opening}
+          open={updating.open}
+          onOpenChange={(open) => setUpdating((current) => ({ ...current, open }))}
           workspaceId={workspaceId}
           gadgetId={workpieceId}
           title={title ?? ''}
           upstream={follows}
-          template={blueprint}
+          template={follows ? blueprint : null}
+          other={updating.other}
           onChecked={refreshBlueprint}
           onProposed={onUpdateProposed}
         />

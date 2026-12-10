@@ -13,10 +13,20 @@ const own = (id: string, title: string, { pinned, version = 1 }: { pinned?: true
 const fakeApi = ({ featuredUnavailable = false } = {}) => {
   const disposed: string[] = []
   const created: [string | undefined, string | undefined][] = []
-  const updated: [string, { updateCode?: boolean; title?: string; description?: string }][] = []
+  const pictures: unknown[] = []
+  // What was asked of a gadget's connections and of its templates, in the order it was.
+  const calls: string[] = []
+  const updated: [string, { updateCode?: boolean; title?: string; description?: string; screenshot?: unknown }][] = []
   const deleted: string[] = []
+  const orphansDeleted: string[] = []
+  const retried: string[] = []
   const listeners: OwnBlueprintsSubscriber[] = []
   let reads = 0
+  // What the workspace lists as made from its gadgets, one that stopped part-way included once there is one.
+  const listed: { id: string; title: string; description: string; version: number; codeVersionDate: Date; gadgetId?: number; dirty?: boolean; unpublishedChanges?: { code: true } }[] =
+    [{ id: 'tpl-1', title: 'Counter', description: '', version: 2, codeVersionDate: new Date(0), unpublishedChanges: { code: true as const } }]
+  // Set to have a release stop part-way.
+  const stops = { releases: false }
   const api = {
     listFeaturedBlueprints: async () => {
       reads++
@@ -30,25 +40,56 @@ const fakeApi = ({ featuredUnavailable = false } = {}) => {
     },
     listGatekeeperVendors: async () => [],
     setBlueprintPinned: async () => {},
+    deleteOrphanedBlueprint: async (id: string) => {
+      orphansDeleted.push(id)
+    },
+    importBlueprint: async (file: ReadableStream<Uint8Array>) => {
+      const text = await new Response(file).text()
+      if (text !== 'a template') throw new Error('Not a template file.')
+      return 'tpl-uploaded'
+    },
     openWorkspace: (workspaceId: string) => ({
       getGadget: (workpieceId: number) => ({
-        createBlueprint: async (title?: string, description?: string) => {
+        createBlueprint: async (title?: string, description?: string, screenshot?: unknown) => {
+          // One whose making stops part-way, as one whose picture could not be written does: the
+          // workspace has it by then. And one that is refused before anything is made.
+          if (title === 'Stops') listed.push({ id: 'tpl-stopped', title, description: '', version: 1, codeVersionDate: new Date(0), gadgetId: workpieceId, dirty: true })
+          if (title === 'Stops') throw new Error('Stopped part-way.')
+          if (title === 'Refused') throw new Error('Not now.')
           created.push([title, description])
+          pictures.push(screenshot)
+          calls.push('create')
           return { id: 'tpl-1' }
+        },
+        listBindings: async () => [
+          { name: 'SHEET', target: 1, resourceTitle: 'Q3 budget', vendorId: 'google', kind: 'gatekeeper' as const },
+          { name: 'SKILLS', target: 2, resourceTitle: 'Skills', kind: 'ambient' as const },
+          { name: 'LLM', target: 3, resourceTitle: 'Claude Sonnet', kind: 'aiModel' as const },
+        ],
+        getBlueprintAnnotation: async (name: string) => (name === 'SHEET' ? { title: 'Budget sheet', description: 'The sheet it reads', suggestValue: true } : null),
+        setBlueprintAnnotation: async (name: string, annotation: { title: string; description: string; suggestValue?: boolean }) => {
+          if (annotation.title === 'Refused') throw new Error('That name is taken.')
+          calls.push(`note ${name}: ${annotation.title} / ${annotation.description} / ${annotation.suggestValue}`)
         },
         [Symbol.dispose]: () => disposed.push(`gadget ${workpieceId}`),
       }),
-      listBlueprints: async () => [{ id: 'tpl-1', title: 'Counter', description: '', version: 2, codeVersionDate: new Date(0), unpublishedChanges: { code: true as const } }],
-      updateBlueprint: async (id: string, options: { updateCode?: boolean; updateBindings?: boolean; title?: string; description?: string }) => {
+      listBlueprints: async () => [...listed],
+      updateBlueprint: async (id: string, options: { updateCode?: boolean; updateBindings?: boolean; title?: string; description?: string; screenshot?: unknown }) => {
+        // A change that stops part-way, as one whose picture could not be written does.
+        if (options.title === 'Stops' || (stops.releases && options.updateCode)) throw new Error('Stopped part-way.')
         updated.push([id, options])
+        calls.push('update')
       },
       deleteBlueprint: async (id: string) => {
         deleted.push(id)
       },
+      retryBlueprintPublish: async (id: string) => {
+        retried.push(id)
+      },
       [Symbol.dispose]: () => disposed.push(`workspace ${workspaceId}`),
     }),
   }
-  return { api: api as unknown as TemplatesApi, created, updated, deleted, disposed, listeners, reads: () => reads }
+  return { api: api as unknown as TemplatesApi, stops, created, pictures, calls, updated, deleted, orphansDeleted, retried, disposed, listeners, reads: () => reads }
 }
 
 const COUNTER = { workspaceId: 'ws', workpieceId: 7, title: 'Counter' }
@@ -181,6 +222,140 @@ describe('TemplateStore creating', () => {
     expect(disposed).toEqual(['workspace ws'])
   })
 
+  it('sends a template’s last change again from its workspace, then reads the featured again', async () => {
+    const { api, retried, updated, disposed, reads } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await store.retry('ws', 'tpl-1')
+    expect(retried).toEqual(['tpl-1'])
+    // Nothing new is released.
+    expect(updated).toEqual([])
+    expect(reads()).toBe(2)
+    expect(disposed).toEqual(['workspace ws'])
+  })
+
+  it('gives a template a picture as it is created, and changes or takes away the one it has', async () => {
+    const { api, pictures, updated } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    const screenshot = { mimeType: 'image/jpeg' as const, content: new Uint8Array([1, 2, 3]) }
+    await store.create(COUNTER, { screenshot })
+    await store.create(COUNTER)
+    await store.update('ws', 'tpl-1', { title: 'Tally', description: '', screenshot })
+    await store.update('ws', 'tpl-1', { title: 'Tally', description: '', screenshot: null })
+    expect(pictures).toEqual([screenshot, undefined])
+    expect(updated).toEqual([
+      ['tpl-1', { title: 'Tally', description: '', screenshot }],
+      ['tpl-1', { title: 'Tally', description: '', screenshot: null }],
+    ])
+  })
+
+  it('lists the connections a template carries, with what it says of each now', async () => {
+    const { api, disposed } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    expect((await store.connections(COUNTER)).map(({ name, kind, note }) => [name, kind, note])).toEqual([
+      ['SHEET', 'service', { title: 'Budget sheet', description: 'The sheet it reads', suggest: true }],
+      // What every gadget is given by itself is left out; what nothing was said of is named after what it reaches.
+      ['LLM', 'model', { title: 'Claude Sonnet', description: '', suggest: false }],
+    ])
+    expect(disposed).toEqual(['gadget 7', 'workspace ws'])
+  })
+
+  it('sends a picture after the change it was on its way with, when that is sent again', async () => {
+    const { api, retried, updated } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    const picture = { mimeType: 'image/jpeg' as const, content: new Uint8Array([1, 2, 3]) }
+    await expect(store.update('ws', 'tpl-1', { title: 'Stops', description: '', screenshot: picture })).rejects.toThrow('Stopped part-way.')
+
+    // The workspace sends the change again without the picture, which is then sent by itself.
+    await store.retry('ws', 'tpl-1')
+    expect(retried).toEqual(['tpl-1'])
+    expect(updated).toEqual([['tpl-1', { screenshot: picture }]])
+
+    // Once: the next time there is nothing waiting.
+    await store.retry('ws', 'tpl-1')
+    expect(updated).toHaveLength(1)
+  })
+
+  it('sends the picture a template was being made with after its making is sent again, to the one that stopped', async () => {
+    const { api, updated } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    const picture = { mimeType: 'image/jpeg' as const, content: new Uint8Array([1, 2, 3]) }
+    // Its id is not given when its making stops: the workspace lists it as stopped, of this gadget.
+    await expect(store.create(COUNTER, { title: 'Stops', screenshot: picture })).rejects.toThrow('Stopped part-way.')
+    // Another template's last change is not what the picture was on its way with.
+    await store.retry('ws', 'tpl-1')
+    expect(updated).toEqual([])
+    await store.retry('ws', 'tpl-stopped')
+    expect(updated).toEqual([['tpl-stopped', { screenshot: picture }]])
+  })
+
+  it('sends no picture after a change it was no part of', async () => {
+    const { api, updated, stops } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    const first = { mimeType: 'image/jpeg' as const, content: new Uint8Array([1]) }
+    const second = { mimeType: 'image/jpeg' as const, content: new Uint8Array([2]) }
+    // Refused before anything was made: there is no template for its picture to wait for.
+    await expect(store.create(COUNTER, { title: 'Refused', screenshot: first })).rejects.toThrow('Not now.')
+    // Made with another picture, then a release of its code stops, which is what is sent again.
+    const id = await store.create(COUNTER, { screenshot: second })
+    stops.releases = true
+    await expect(store.release('ws', id, { code: true })).rejects.toThrow('Stopped part-way.')
+    await store.retry('ws', id)
+    expect(updated).toEqual([])
+
+    // Nor one that waited for an earlier change, once a later one has stopped in its place.
+    stops.releases = false
+    await expect(store.update('ws', id, { title: 'Stops', description: '', screenshot: first })).rejects.toThrow('Stopped part-way.')
+    stops.releases = true
+    await expect(store.release('ws', id, { code: true })).rejects.toThrow('Stopped part-way.')
+    await store.retry('ws', id)
+    expect(updated).toEqual([])
+  })
+
+  it('keeps no note of a connection that is bound to something else than its writer saw', async () => {
+    const { api, calls } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    // SHEET reaches connection 1 in the workspace; the form was opened when it reached 8.
+    await expect(store.create(COUNTER, { notes: [['SHEET', { title: 'Budget sheet', description: '', suggestValue: true }, 8]] }))
+      .rejects.toThrow('“SHEET” is connected to something else')
+    await expect(store.update('ws', 'tpl-1', { title: 'Tally', description: '', notes: { workpieceId: 7, annotations: [['SHEET', { title: 'Budget sheet', description: '', suggestValue: true }, 8]] } }))
+      .rejects.toThrow('“SHEET” is connected to something else')
+    // Nothing was kept, made or released.
+    expect(calls).toEqual([])
+    // As its writer saw it, it is kept.
+    await store.create(COUNTER, { notes: [['SHEET', { title: 'Budget sheet', description: '', suggestValue: true }, 1]] })
+    expect(calls).toEqual(['note SHEET: Budget sheet /  / true', 'create'])
+  })
+
+  it('keeps what a new template is to say of its connections before it is made, and makes none if that is refused', async () => {
+    const { api, calls, disposed } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await store.create(COUNTER, { notes: [['SHEET', { title: 'Budget sheet', description: 'The plan', suggestValue: false }]] })
+    expect(calls).toEqual(['note SHEET: Budget sheet / The plan / false', 'create'])
+    await expect(store.create(COUNTER, { notes: [['SHEET', { title: 'Refused', description: '', suggestValue: false }]] })).rejects.toThrow('That name is taken.')
+    expect(calls).toHaveLength(2)
+    expect(disposed).toEqual(['gadget 7', 'workspace ws', 'gadget 7', 'workspace ws'])
+  })
+
+  it('keeps what a template is to say of its connections, then takes them with its title in one change', async () => {
+    const { api, calls, updated, disposed } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await store.update('ws', 'tpl-1', { title: 'Tally', description: '', notes: { workpieceId: 7, annotations: [['LLM', { title: 'Writer', description: '', suggestValue: true }]] } })
+    // With none changed, its connections are left as the template has them.
+    await store.update('ws', 'tpl-1', { title: 'Tally', description: '', notes: { workpieceId: 7, annotations: [] } })
+    expect(calls).toEqual(['note LLM: Writer /  / true', 'update', 'update'])
+    expect(updated).toEqual([['tpl-1', { title: 'Tally', description: '', updateBindings: true }], ['tpl-1', { title: 'Tally', description: '' }]])
+    expect(disposed).toEqual(['gadget 7', 'workspace ws', 'workspace ws'])
+  })
+
   it('deletes a template from its workspace', async () => {
     const { api, deleted, disposed } = fakeApi()
     const store = new TemplateStore()
@@ -188,6 +363,27 @@ describe('TemplateStore creating', () => {
     await store.remove('ws', 'tpl-1')
     expect(deleted).toEqual(['tpl-1'])
     expect(disposed).toEqual(['workspace ws'])
+  })
+
+  it('deletes one with no workspace from the user’s account, opening none, and reads the saved again', async () => {
+    const { api, orphansDeleted, deleted, disposed, reads } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    await store.removeOrphan('tpl-gone')
+    expect(orphansDeleted).toEqual(['tpl-gone'])
+    expect(deleted).toEqual([])
+    expect(disposed).toEqual([])
+    expect(reads()).toBe(2)
+  })
+
+  it('takes in a template from a file, gives its new id and reads the saved again; one that is refused reads nothing', async () => {
+    const { api, reads } = fakeApi()
+    const store = new TemplateStore()
+    store.connect(api, 'ada')
+    expect(await store.upload(new Blob(['a template']).stream())).toBe('tpl-uploaded')
+    expect(reads()).toBe(2)
+    await expect(store.upload(new Blob(['a picture']).stream())).rejects.toThrow('Not a template file.')
+    expect(reads()).toBe(2)
   })
 
   it('refuses to create before it is connected', async () => {

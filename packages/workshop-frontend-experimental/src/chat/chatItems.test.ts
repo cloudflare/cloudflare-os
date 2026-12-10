@@ -111,6 +111,25 @@ describe('toChatFeed', () => {
       expect(item).toMatchObject({ parts: [], attachments: [{ id: 'a', name: 'brief.pdf' }] })
     })
 
+    it('says what its sender was looking at, by the title the gadget had then, apart from what it says', () => {
+      const spot = { anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331' }
+      const [cell, whole, none] = only(feed(
+        user('Why is this so low?', { focus: { gadgetId: 7, gadgetTitle: 'Budget', bindingName: 'BUDGET', spot } }),
+        user('Tidy this up', { focus: { gadgetId: 7, gadgetTitle: 'Budget' } }),
+        user('Thanks'),
+      ), 'user')
+      expect(cell).toMatchObject({ text: 'Why is this so low?', parts: [{ type: 'text', text: 'Why is this so low?' }] })
+      expect(cell.focus).toEqual({ gadgetId: 7, title: 'Budget', spot })
+      expect(whole.focus).toEqual({ gadgetId: 7, title: 'Budget' })
+      expect(none.focus).toBeUndefined()
+    })
+
+    it('says what the sender of a message that waits for the agent was looking at', () => {
+      const focus = { gadgetId: 7, title: 'Budget', spot: { anchor: 'cell/B7', label: 'Q3 › cell B7' } }
+      const result = toChatFeed(history([user('go')]), { ...viewer, agentActive: true, steers: [{ text: 'Why is this so low?', unread: true, focus }] })
+      expect(only(result, 'user').at(-1)).toMatchObject({ text: 'Why is this so low?', unread: true, focus })
+    })
+
     it('says who sent a prompt that is not the viewer’s: a collaborator, or a gadget', () => {
       const gadget = { type: 'gadget', id: VIEWER.id, name: 'Inbox triage' } as const
       const other = { type: 'user', id: 'grace@example.com', name: 'Grace Hopper' } as const
@@ -508,6 +527,14 @@ describe('toChatFeed', () => {
       expect(only(feed(error('Out of credits', { code: 'usage_limit' })), 'error')).toMatchObject([{ usageLimit: true, recovery: 'continue' }])
     })
 
+    it('offers no Retry for a turn refused because the workspace is full, only the way on elsewhere, on the last', () => {
+      const full = error('This workspace’s storage is full (9.6 of 10 GB used), so the agent can’t run.', { code: 'storage_full' })
+      const messages = history([user('go'), full, user('again'), full])
+      expect(only(toChatFeed(messages), 'error').map(({ recovery }) => recovery)).toEqual([undefined, 'elsewhere'])
+      expect(only(toChatFeed(messages, { agentActive: true }), 'error').map(({ recovery }) => recovery)).toEqual([undefined, undefined])
+      expect(only(toChatFeed(messages), 'error')[1]).toMatchObject({ usageLimit: false, text: expect.stringContaining('9.6 of 10 GB used') })
+    })
+
     it('says the credits ran out only while the chat ends there and the agent is not at work', () => {
       const ranOut = [user('go'), error('Out of credits', { code: 'usage_limit' })]
       expect(outOfCreditsAt(feed(...ranOut).items)).toBe(only(feed(...ranOut), 'error')[0].key)
@@ -538,6 +565,21 @@ describe('toChatFeed', () => {
       expect(asked.items.at(-1)).toMatchObject({ marks: 'compaction', label: 'Context compacted' })
       // Until the compaction has happened there is nothing to say.
       expect(kinds(toChatFeed(messages))).toEqual(['user', 'assistant', 'user', 'assistant', 'user'])
+    })
+
+    it('says where a compaction cut, for its summary to be read by, and how much it left in full', () => {
+      const messages = history([user('old'), agent({ text: 'old answer' }), user('recent'), agent({ text: 'recent answer' }), compactCommand()])
+      // One that ran on its own is announced at the cut: everything above it is summed up.
+      expect(only(toChatFeed(messages.slice(0, 4), { compactedTo: 2 }), 'divider')).toMatchObject([{ compactedTo: 2, kept: 0 }])
+      // One asked for is announced under the command: what was said from the cut to there was kept.
+      expect(only(toChatFeed(messages, { compactedTo: 2 }), 'divider')).toMatchObject([{ compactedTo: 2, kept: 2 }])
+      expect(only(toChatFeed(messages, { compactedTo: 4 }), 'divider')).toMatchObject([{ compactedTo: 4, kept: 0 }])
+      // With the cut further back than is loaded, how much was kept cannot be counted.
+      const tail = toChatFeed(messages.slice(3), { compactedTo: 2 })
+      expect(only(tail, 'divider')).toMatchObject([{ compactedTo: 2 }])
+      expect(only(tail, 'divider')[0].kept).toBeUndefined()
+      // What people did to the changes has no summary.
+      expect(only(feed(user('go'), agent({ text: 'done' }), revert(1)), 'divider')[0].compactedTo).toBeUndefined()
     })
 
     it('keeps a gadget use with the agent’s other steps, once per run', () => {

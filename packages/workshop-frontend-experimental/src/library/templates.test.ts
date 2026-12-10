@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintPublicInfo, BlueprintSource, BlueprintUserSummary, GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { narrowList } from '@gadgets/ui'
 import { recentlyAdded, templateList, templatesByType } from './templateList'
-import { templateNeeds, templateSearchText, templatesOf, templateTypes, type Template } from './templates'
+import { templateHold, templateNeeds, templateSearchText, templatesOf, templateTypes, type Template } from './templates'
 
 const DOCUMENT: BlueprintOutput = { id: 'document', noun: 'Document', plural: 'Documents', icon: 'fileText' }
 
@@ -128,6 +128,29 @@ describe('templatesOf', () => {
     expect(templates.find(({ id }) => id === 'c')!.screenshotUrl).toMatch(/^\/blueprint-screenshot\/c\?v=/)
     expect(templates.find(({ id }) => id === 'b')!.metadata.title).toBe('Standup')
     expect(stars).toEqual(['a', 'b'])
+  })
+
+  it('says what the viewer has of one that is theirs: its workspace while that is there, else only their account', () => {
+    const { templates } = templatesOf({
+      featured: [info('a', 'Tip jar')],
+      library: [
+        { id: 'c', metadata: metadata('Planner'), addedAt: new Date(), uploaded: true },
+        { id: 'e', metadata: metadata('Saved'), addedAt: new Date(), uploaded: false },
+      ],
+      own: [
+        summary('b', 'Standup', { type: 'deletedWorkspace' }),
+        summary('d', 'Counter', { type: 'workspace', workspaceId: 'notes', workspaceTitle: 'Notes' }),
+      ],
+      vendors: [],
+    })
+    expect(templates.map((each) => [each.id, templateHold(each)])).toEqual([
+      ['a', undefined],
+      ['c', { kind: 'uploaded' }],
+      // Saved from someone else's link: theirs, not the viewer's.
+      ['e', undefined],
+      ['b', { kind: 'orphaned' }],
+      ['d', { kind: 'workspace', workspaceId: 'notes' }],
+    ])
   })
 
   it('names the services its bindings are to as the deployment does', () => {

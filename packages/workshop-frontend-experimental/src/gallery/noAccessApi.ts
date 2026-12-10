@@ -10,6 +10,7 @@ import {
   type ObserverConfigCallback,
   type WorkpiecesSubscriber,
   type WorkspaceMetadataWithTimestamps,
+  type WorkspacesSubscriber,
 } from '@gadgets/workshop-shared/api'
 import type { AccountDescription, SupportedResource } from '@gadgets/workshop-shared/gatekeeper'
 import { MockGadget, type Handle } from '@/chat/mock/MockGadget'
@@ -252,6 +253,11 @@ export const createNoAccessApi = (which: NoAccessCase, { template = true }: { te
       // The template made from it, which the backend tells only whoever builds there: offered as
       // it would be to whoever can't open the app, were it told to them too.
       listBlueprints: async () => (template ? [TEMPLATE] : []),
+      // Shared to use, not only to view: it opens live, once their access is confirmed.
+      isViewOnly: async () => {
+        if (!asks) throw failure
+        return false
+      },
       subscribeToChat: () => (asks ? lease() : refusal(failure)),
       subscribeToPresence: () => (asks ? lease() : refusal(failure)),
       onRpcBroken: () => {},
@@ -267,6 +273,10 @@ export const createNoAccessApi = (which: NoAccessCase, { template = true }: { te
 
   const implemented: Record<string | symbol, unknown> = {
     listWorkspaces: async () => workspaces,
+    subscribeToWorkspaces: async (subscriber: WorkspacesSubscriber) => {
+      void subscriber.snapshot(workspaces)
+      return { [Symbol.dispose]: () => {} }
+    },
     openWorkspace: open,
     listGatekeeperVendors: async () => VENDORS,
     // The templates the user has, for the store the offer's is read through: none of their own.
@@ -274,6 +284,8 @@ export const createNoAccessApi = (which: NoAccessCase, { template = true }: { te
     listLibraryBlueprints: async () => [],
     listOwnBlueprints: async () => [],
     listAddableGatekeepers: async () => [],
+    // Not one of the deployment's admins: nothing of the deployment's is offered.
+    amIAdmin: async () => false,
     subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
       subscribers.add(subscriber)
       for (const account of accounts.values()) tell(subscriber, account)

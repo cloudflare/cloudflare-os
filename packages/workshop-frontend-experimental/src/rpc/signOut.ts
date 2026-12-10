@@ -1,4 +1,5 @@
 import { browserPushSupport, disableBrowserPush } from '@/notifications/browserPush'
+import { forgetKeptDrafts } from '@/prefs/keptDrafts'
 import { readServerConfig } from './serverConfig'
 import { clearToken } from './token'
 
@@ -9,11 +10,13 @@ const CF_ACCESS_LOGOUT = '/cdn-cgi/access/logout'
  * Signs out of this device: the session's token is forgotten, this browser stops being sent the
  * account's notifications, which on a shared computer would show their chats to whoever is next,
  * and the app starts over from its first page, so that nothing the account had on screen or in
- * memory stays behind. Behind Cloudflare Access (`ServerConfig.authMode`), which would only sign
- * the user in again, it signs out of Access instead.
+ * memory stays behind, nor the drafts kept here between visits (`prefs/keptDrafts`). Behind
+ * Cloudflare Access (`ServerConfig.authMode`), which would only sign the user in again, it signs
+ * out of Access instead.
  */
 export const signOut = async () => {
   clearToken()
+  forgetKeptDrafts()
   if (browserPushSupport() === 'supported') await disableBrowserPush().catch(() => {})
   // Read when the user signed in, so it is known here.
   const config = await readServerConfig()?.catch(() => undefined)

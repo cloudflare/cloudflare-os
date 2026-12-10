@@ -8,6 +8,11 @@ import { messageOf } from './useAttempt'
 export type ModelSettings = {
   /** The language models offered to the user, in the order the server lists them. */
   models: AiChatAuthorInfo[]
+  /**
+   * The decision models offered to the user, which judge rather than chat: a gadget can be given
+   * one, but none answers a chat, so none is among `models` or chosen by default.
+   */
+  decisionModels: AiChatAuthorInfo[]
   /** The model chosen to answer by default, which may be one no longer offered, or none chosen. */
   preferred: string | null
   /** The model for quick tasks, such as titling a chat, or none: those are then not done. */
@@ -41,12 +46,13 @@ export const useModelSettings = (enabled = true) => {
     // Over a lost connection it could only fail; the new connection's `api` loads it.
     if (reconnecting || !enabled) return
     let cancelled = false
-    Promise.all([api.listModels(), api.getPreferredModel(), api.getQuickModel(), api.getAiConfig()]).then(
-      ([models, preferred, quick, config]) => {
+    Promise.all([api.listModels(), api.listModels('decision'), api.getPreferredModel(), api.getQuickModel(), api.getAiConfig()]).then(
+      ([models, decisionModels, preferred, quick, config]) => {
         if (cancelled) return
         setState({
           status: 'ready',
           models,
+          decisionModels,
           preferred,
           quick,
           builtIn: new Set(config.enabled ? config.builtInModelIds : []),
@@ -91,7 +97,12 @@ export const useModelSettings = (enabled = true) => {
     /** Removes a model the user added. What named it by default is the server's to sort out, so it is read again. */
     remove: async (id: string) => {
       if (state.status !== 'ready') return
-      await change({ models: state.models.filter((model) => model.id !== id) }, ({ models }) => ({ models }), () => api.deleteModel(id))
+      const without = (models: AiChatAuthorInfo[]) => models.filter((model) => model.id !== id)
+      await change(
+        { models: without(state.models), decisionModels: without(state.decisionModels) },
+        ({ models, decisionModels }) => ({ models, decisionModels }),
+        () => api.deleteModel(id),
+      )
       setAttempts((count) => count + 1)
     },
     /** Adds, changes or copies a model of the user's, then reads the list again for its name. Rejects with why it was not kept. */

@@ -3,7 +3,7 @@
 // `GadgetUI` and `sandboxDocument`, which explain more; the bundle is turned into modules by the
 // shared `prepareUiPage`, which an export builds its page from too.
 import { RpcTarget } from 'capnweb'
-import type { ConsoleLogEvent, GadgetHost, UiBundle } from '@gadgets/workshop-shared/api'
+import { MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, MAX_FOCUS_LABEL_LENGTH, type ConsoleLogEvent, type GadgetFocus, type GadgetHost, type UiBundle } from '@gadgets/workshop-shared/api'
 import { prepareUiPage, uiModuleKey } from '@gadgets/workshop-shared/ui-page'
 import { CAPNWEB_MODULE_URL, SANDBOX_HEAD } from '@/components/sandboxPage'
 
@@ -152,23 +152,65 @@ export type FrameEvents = {
 }
 
 /**
- * The app, as a gadget's page sees it (`GadgetHost`). The app keeps no spot within a gadget: what
- * the page reports of its focus is not kept, and there is never a spot to send it back to.
+ * How a gadget's page is sent to a spot, as the page registered it with its host: a stub, which is
+ * the host's only for the call it came in, so that keeping it is duplicating it. It answers false
+ * where the anchor no longer names a spot.
+ */
+export type NavigateStub = { (anchor: string): unknown; dup(): NavigateStub; [Symbol.dispose](): void }
+
+/** What one page's host passes on, once what it was called with has been checked. */
+export type HostEvents = {
+  /** Where the user is in the page, or null for nowhere more than the gadget itself. */
+  reportFocus(focus: GadgetFocus | null): void
+  /** Settled once the page has been sent to the spot it is to start at, where there is one. */
+  onNavigate(navigate: NavigateStub): Promise<void>
+  /** Says why a call was ignored, to whoever writes the gadget and to its agent, which reads its page's console. */
+  reportProblem(message: string): void
+  openAgentChat(chatToken: string): Promise<void>
+}
+
+/** Why what a page reported as its focus cannot be taken, or nothing where it can. */
+export const focusProblem = (focus: unknown): string | undefined => {
+  if (focus === null) return undefined
+  if (typeof focus !== 'object' || Array.isArray(focus)) return 'it is not a GadgetFocus object or null'
+  const { anchor, label, context } = focus as Record<string, unknown>
+  if (typeof anchor !== 'string') return 'its anchor is not a string'
+  if (anchor.length > MAX_FOCUS_ANCHOR_LENGTH) return `its anchor is longer than ${MAX_FOCUS_ANCHOR_LENGTH} characters`
+  if (typeof label !== 'string') return 'its label is not a string'
+  if (label.length > MAX_FOCUS_LABEL_LENGTH) return `its label is longer than ${MAX_FOCUS_LABEL_LENGTH} characters`
+  if (context !== undefined && typeof context !== 'string') return 'its context is not a string'
+  if (context !== undefined && context.length > MAX_FOCUS_CONTEXT_LENGTH) return `its context is longer than ${MAX_FOCUS_CONTEXT_LENGTH} characters`
+  return undefined
+}
+
+/**
+ * The app, as a gadget's page sees it (`GadgetHost`): one for each page. The page is not trusted
+ * and nothing checks what it sends here, so each call is checked by hand, and one that cannot be
+ * taken is dropped, saying why in the page's console.
  */
 export class WorkshopGadgetHost extends RpcTarget implements GadgetHost {
-  constructor(private readonly opensAgentChat: (chatToken: string) => Promise<void>) {
+  constructor(private readonly events: HostEvents) {
     super()
   }
 
-  reportFocus(): void {}
+  reportFocus(focus: unknown): void {
+    const problem = focusProblem(focus)
+    if (problem !== undefined) return this.events.reportProblem(`host.reportFocus() ignored a focus because ${problem}.`)
+    if (focus === null) return this.events.reportFocus(null)
+    // Copied, so that nothing but the three fields goes any further.
+    const { anchor, label, context } = focus as GadgetFocus
+    this.events.reportFocus(context === undefined ? { anchor, label } : { anchor, label, context })
+  }
 
-  /** Nothing to return to, so it is settled at once; the callback is let go of as the call ends. */
-  async onNavigate(): Promise<void> {}
+  async onNavigate(navigate: unknown): Promise<void> {
+    // A stub is callable, whatever it reaches.
+    if (typeof navigate !== 'function') return this.events.reportProblem('host.onNavigate() ignored a registration that is not a function.')
+    await this.events.onNavigate(navigate as NavigateStub)
+  }
 
   async openAgentChat(chatToken: string): Promise<void> {
-    // The page is not trusted, and nothing checks what it sends here.
     if (typeof chatToken !== 'string') throw new TypeError('chatToken must be a string.')
-    await this.opensAgentChat(chatToken)
+    await this.events.openAgentChat(chatToken)
   }
 }
 

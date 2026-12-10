@@ -4,7 +4,7 @@ import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, item
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { AsidePane } from '@/aside/AsidePane'
 import { rememberShown } from '@/aside/lastShown'
-import { carryAside, useAsideNavigation, type BesideRef } from '@/aside/useAsideNavigation'
+import { carryAside, useAsideNavigation, useSpotAddress, type BesideRef } from '@/aside/useAsideNavigation'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { waitingCountsOf, waitingWords } from '@/workspaces/waitingWords'
 import { ConnectionIsland, type ConnectionIslandState } from '@/blocks/ConnectionIsland'
@@ -45,6 +45,7 @@ import { sharedConnection } from '@/rpc/sharedConnection'
 import { useIsAdmin } from '@/settings/admin/useIsAdmin'
 import { SiteFrame } from '@/rpc/SiteFrame'
 import { siteLogoUrl } from '@/rpc/siteLook'
+import { BillingAccountPrompt } from '@/settings/BillingAccountPrompt'
 import { OnboardingGate } from '@/settings/OnboardingGate'
 import { FIRST_SECTION, isSettingsSection, settingsNavGroups } from '@/settings/settingsSections'
 import { useOwnAvatar } from '@/settings/useOwnAvatar'
@@ -95,6 +96,8 @@ export const Route = createFileRoute('/_app')({
                                 <PinDragProvider>
                                   <AppFrame />
                                 </PinDragProvider>
+                                {/* Which Cloudflare account to bill, asked wherever the user is. */}
+                                <BillingAccountPrompt />
                               </GatekeeperAppsProvider>
                             </OutputsFeedProvider>
                           </ChatSessionsProvider>
@@ -145,6 +148,8 @@ const AppFrame = () => {
   const navigate = useNavigate()
   const router = useRouter()
   const aside = useAsideNavigation()
+  // Where the user is within a gadget shown, which the address names (`?at=`).
+  const spot = useSpotAddress()
   // Asked first where the reload to the classic design would lose something unsent.
   const [askingClassic, setAskingClassic] = useState(false)
   const { workspaceId: pathWorkspaceId } = useParams({ strict: false })
@@ -234,8 +239,12 @@ const AppFrame = () => {
 
   // Its own page, as everyone sees it: a file names the chat it was sent in, which its bytes are
   // fetched through, and an output names none, as a chat's changes are only beside that chat.
+  // A gadget names the spot it is shown at, so that whoever follows the link sees what was looked at.
   const linkTo = (inWorkspace: string, item: AsideItem, fromChat: number | undefined) =>
-    absolute(router.buildLocation({ ...pageOf(inWorkspace, item), search: { chat: item.kind === 'file' ? fromChat : undefined } }).href)
+    absolute(router.buildLocation({
+      ...pageOf(inWorkspace, item),
+      search: { chat: item.kind === 'file' ? fromChat : undefined, at: item.kind === 'output' && item.output.type === 'gadget' ? spot.anchor : undefined },
+    }).href)
 
   // A gadget's own settings, which the way back from comes back to. Only for whoever may build in
   // its workspace, which they are about; the server checks again.
@@ -282,6 +291,7 @@ const AppFrame = () => {
       <AsidePane
         placement="page"
         item={item}
+        spot={spot}
         link={linkTo(pageWorkspaceId, item, fromChat)}
         fullScreen={fullScreen}
         onFullScreenChange={setFullScreen}
@@ -305,6 +315,7 @@ const AppFrame = () => {
       <AsidePane
         placement="beside"
         item={item}
+        spot={spot}
         link={linkTo(besideWorkspaceId, item, chatId)}
         fullScreen={fullScreen}
         onFullScreenChange={setFullScreen}
@@ -463,7 +474,7 @@ const AppFrame = () => {
       keepPinOrder(preferences, withPinAt(pinKeys, workspacePinKey(id), pinned, at))
       return setPinned(id, pinned)
     }),
-    onMuteWorkspace: (id, muted) => attempt(muted ? 'mute the workspace' : 'unmute the workspace', () => setWorkspaceMuted(id, muted)),
+    onMuteWorkspace: (id, mute) => attempt(mute === false ? 'unmute the workspace' : 'mute the workspace', () => setWorkspaceMuted(id, mute)),
     onMarkWorkspaceRead: unread === null ? undefined : (id) => attempt('mark the workspace read', () => unread.markWorkspaceRead(id)),
     onNewChat: (id) => {
       leaveSidebar()

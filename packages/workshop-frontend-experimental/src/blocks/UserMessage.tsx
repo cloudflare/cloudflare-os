@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { Link04Icon } from '@/components/icons'
+import { CrosshairIcon, Link04Icon } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Chip } from '@/components/Chip'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { CommandIcon } from './CommandIcon'
 import { commandTitle } from './composerCommand'
-import { linkSite } from './composerDraft'
+import { focusLabel, linkSite, type FocusName } from './composerDraft'
+import { focusAbout } from './ComposerPill'
 import { splitLinks } from './draftLinks'
 import { MessageAttachment } from './MessageAttachment'
 import { clampParts } from './clampParts'
@@ -23,6 +24,13 @@ export type UserMessageAttachment = { id: string; name: string; mimeType: string
 export type UserMessageProps = {
   parts: UserMessagePart[]
   attachments?: UserMessageAttachment[]
+  /**
+   * What the sender was looking at, which the agent was told with the message: a gadget, by the
+   * title it had then, and the spot in it. A pill ahead of the words, as it was in the draft.
+   * With `onOpenFocus`, choosing it goes there.
+   */
+  focus?: FocusName
+  onOpenFocus?: () => void
   /**
    * What whoever has the chat knows of something the message mentions, for the card over its
    * chip: what a skill is for and where it is kept, say. Asked as the card is about to show.
@@ -98,11 +106,12 @@ const LONG = 600
 /**
  * What a person sent: their words with what they mentioned as pills where the message names
  * them, and each link in them a pill of its site, and the files they attached in a bubble of their own above.
+ * What they were looking at as they sent it is a pill ahead of the words, which goes there.
  * The two bubbles join as a run does, and what can be done with the message is on
  * the last. One that runs long is cut short, with "more" right after what is left of it, which
  * shows the rest. Copied, it is what they wrote, whole.
  */
-export const UserMessage = ({ parts, attachments = [], describe, from, unread, onOpenAttachment, loadAttachment, joins, onMarkUnread, developerCopies, details }: UserMessageProps) => {
+export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, describe, from, unread, onOpenAttachment, loadAttachment, joins, onMarkUnread, developerCopies, details }: UserMessageProps) => {
   const [whole, setWhole] = useState(false)
   const linked = withLinks(parts)
   // A link's pill is as long as its site, which is what it shows.
@@ -116,6 +125,20 @@ export const UserMessage = ({ parts, attachments = [], describe, from, unread, o
       </button>
     </>
   )
+  const viewed = focus && (
+    <>
+      <Chip
+        icon={<CrosshairIcon aria-hidden="true" />}
+        action={onOpenFocus && { label: `Show ${focusLabel(focus)}`, onClick: onOpenFocus }}
+        about={focusAbout(focus, 'Was in view')}
+      >
+        {focusLabel(focus)}
+      </Chip>
+      {parts.length > 0 && ' '}
+    </>
+  )
+  // The words' bubble, which the focus is in too, and which has the message's actions where it has either.
+  const said = parts.length > 0 || focus !== undefined
   return (
     <div className={cn('flex flex-col gap-1 transition-opacity duration-300 motion-reduce:transition-none', unread && 'opacity-60')}>
       {from && <span className="px-2 text-end text-xs text-kumo-subtle">{from}</span>}
@@ -125,10 +148,10 @@ export const UserMessage = ({ parts, attachments = [], describe, from, unread, o
           <MessageBubble
             role="user"
             media
-            joins={{ above: joins?.above, below: parts.length === 0 && joins?.below }}
-            onMarkUnread={parts.length === 0 ? onMarkUnread : undefined}
-            developerCopies={parts.length === 0 ? developerCopies : undefined}
-            details={parts.length === 0 ? details : undefined}
+            joins={{ above: joins?.above, below: !said && joins?.below }}
+            onMarkUnread={said ? undefined : onMarkUnread}
+            developerCopies={said ? undefined : developerCopies}
+            details={said ? undefined : details}
           >
             <ul aria-label="Attachments" className="flex flex-wrap justify-end gap-[5px]">
               {attachments.map(({ id, ...attachment }) => (
@@ -139,7 +162,7 @@ export const UserMessage = ({ parts, attachments = [], describe, from, unread, o
             </ul>
           </MessageBubble>
         )}
-        {parts.length > 0 && (
+        {said && (
           <MessageBubble
             role="user"
             joins={{ above: attachments.length === 0 && joins?.above, below: joins?.below }}
@@ -150,7 +173,7 @@ export const UserMessage = ({ parts, attachments = [], describe, from, unread, o
           >
             {/* On lines a little taller than a reply's, with or without pills, which leave room
                 between pills on lines that follow. */}
-            <div className={cn('leading-[23px]', linked.some(({ type }) => type !== 'text') && 'chips-on-dark')}>{shown}{more}</div>
+            <div className={cn('leading-[23px]', (focus || linked.some(({ type }) => type !== 'text')) && 'chips-on-dark')}>{viewed}{shown}{more}</div>
           </MessageBubble>
         )}
       </div>

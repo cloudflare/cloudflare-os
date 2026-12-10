@@ -24,7 +24,23 @@ export type Template = BlueprintPublicInfo & {
   mine?: true
   /** Where one of the user's own was made from, which is where it is released to and deleted from. */
   source?: BlueprintSource
+  /** The user uploaded it from a file (`importBlueprint()`), so it is theirs to delete, though no workspace of theirs made it. */
+  uploaded?: true
   services?: Record<string, TemplateService>
+}
+
+/**
+ * What the viewer has of a template that is theirs to change, or nothing where it is not: the
+ * workspace it was made in, while that is there, which edits, releases and deletes it; else only
+ * their account, which can delete it and nothing more, as one whose workspace is gone
+ * (`orphaned`) and one they uploaded from a file (`uploaded`).
+ */
+export type TemplateHold = { kind: 'workspace'; workspaceId: string } | { kind: 'orphaned' } | { kind: 'uploaded' }
+
+export const templateHold = ({ mine, source, uploaded }: Template): TemplateHold | undefined => {
+  if (mine && source?.type === 'workspace') return { kind: 'workspace', workspaceId: source.workspaceId }
+  if (mine && source?.type === 'deletedWorkspace') return { kind: 'orphaned' }
+  return uploaded ? { kind: 'uploaded' } : undefined
 }
 
 /** A service a template has to be connected to before it can be used. */
@@ -111,8 +127,8 @@ export const templatesOf = ({ featured, library, own, vendors }: TemplateSources
   const stars = new Set<string>()
   const put = (info: BlueprintPublicInfo, extra: Partial<Template>) => byId.set(info.id, { ...(byId.get(info.id) ?? info), ...extra })
   for (const info of featured) put(info, { organization: true })
-  for (const { id, metadata, pinned } of library) {
-    if (!byId.has(id)) put({ id, metadata, screenshotUrl: blueprintScreenshotUrl(id, metadata) }, {})
+  for (const { id, metadata, pinned, uploaded } of library) {
+    put({ id, metadata, screenshotUrl: blueprintScreenshotUrl(id, metadata) }, uploaded ? { uploaded: true } : {})
     if (pinned) stars.add(id)
   }
   for (const { id, metadata, screenshotUrl, source, pinned } of own) {

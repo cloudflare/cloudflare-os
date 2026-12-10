@@ -25,6 +25,7 @@ import { CreateTemplate } from '@/library/CreateTemplate'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
+import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { formatActivity } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceChats } from '@/workspaces/useWorkspaceChats'
@@ -37,6 +38,7 @@ import { lastShown } from './lastShown'
 import { useFilePreview, type FileState } from './useFilePreview'
 import { carryAside } from './useAsideNavigation'
 import { useGadgetConnection } from './useGadgetConnection'
+import { useGadgetFocus, type SpotAddress } from './useGadgetFocus'
 import { SINCE_MADE, useWorktree } from './useWorktree'
 
 export type AsidePaneProps = {
@@ -57,6 +59,12 @@ export type AsidePaneProps = {
   onUpdateProposed?: (output: AsideOutput, chatId: number) => void
   /** A gadget shown was deleted from its settings: go somewhere that still is. */
   onDeleted?: (output: AsideOutput) => void
+  /**
+   * The spot within a gadget shown that the address names, which its page is sent to and changes
+   * as the user moves about in it (`useGadgetFocus`). Left out, the spot is kept only while the
+   * pane is there.
+   */
+  spot?: SpotAddress
 } & (
   | {
       /** Beside the page: one of what can be shown beside the chat. */
@@ -142,6 +150,15 @@ export const AsidePane = (props: AsidePaneProps) => {
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
+  // Where the user is in it, for the address and for the composer to offer a message. Titled only
+  // once its workspace has said it is one of its gadgets, which is when a message can name it.
+  useGadgetFocus({
+    connection,
+    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId },
+    spot: props.spot,
+    frame,
+    narrow: narrow === true,
+  })
   // A gadget's settings, connections and code are its workspace's, which whoever it was shared
   // with to use does not build in, rename or delete there.
   const workspaces = useWorkspaces()
@@ -240,6 +257,10 @@ export const AsidePane = (props: AsidePaneProps) => {
     <>
       {/* One or the other, never both: the gadget is hidden, not gone, while its code is shown, so it keeps running. */}
       <div className={cn('min-h-0 flex-1 flex-col', viewingCode ? 'hidden' : 'flex')}>
+        {/* On its own page there is no chat beside it to say how full its workspace is. */}
+        {props.placement === 'page' && listed?.storageBytes !== undefined && (
+          <div className="flex shrink-0 justify-center px-4 pt-4"><WorkspaceStorageNotice storageBytes={listed.storageBytes} className="max-w-full" /></div>
+        )}
         <GadgetView
           key={item.key}
           title={title}

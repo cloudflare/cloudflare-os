@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Cancel01Icon, Layout01Icon } from '@/components/icons'
-import { Banner, Button, Dialog, Select } from '@gadgets/ui'
+import { Banner, Button, Dialog, Select, TextField } from '@gadgets/ui'
 import type { SetupModel } from './UseTemplateDialog'
 
 /** The template a gadget follows, as it now stands. */
@@ -28,6 +28,14 @@ export type UpdateFromTemplateOutcome =
   | { outcome: 'baseUnavailable' }
   | { outcome: 'failed'; message: string }
 
+/**
+ * How far finding the template named by what was typed has got: nothing typed, not a link or an
+ * ID, being read, no such template, could not be read, or the template itself.
+ */
+export type OtherTemplateLookup =
+  | { status: 'empty' | 'invalid' | 'loading' | 'notFound' | 'failed' }
+  | { status: 'found'; template: UpdateTemplate }
+
 export type UpdateFromTemplateDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -35,6 +43,17 @@ export type UpdateFromTemplateDialogProps = {
   gadget: string
   /** The template it follows: undefined while it is read, null once it is not there any more. */
   template?: UpdateTemplate | null
+  /**
+   * It is updated from another template than the one it follows, or from one where it follows
+   * none: named by its link or ID, typed here (`reference`), and looked up as it is (`lookup`).
+   * `switches` says it follows one now, which it would stop following.
+   */
+  other?: {
+    reference: string
+    onReferenceChange: (reference: string) => void
+    lookup: OtherTemplateLookup
+    switches?: boolean
+  }
   /** The user's models, any of which can review the update; none given, they are still being read. */
   models?: readonly SetupModel[]
   /** The id of the model that reviews it, null for none, undefined until one is known. */
@@ -51,6 +70,14 @@ const NO_AGENT = ''
 const WORKING = 'Working out the update. This can take a few minutes for a template that has little in common with the gadget.'
 
 const STATUS = { available: 'Update available', upToDate: 'Up to date' }
+
+// What is said under the field while what is typed names no template.
+const LOOKUP: Partial<Record<OtherTemplateLookup['status'], string>> = {
+  invalid: 'That isn’t a template’s link or ID.',
+  loading: 'Looking up that template…',
+  notFound: 'No template was found with that ID.',
+  failed: 'That template couldn’t be looked up.',
+}
 
 type Ended = Exclude<UpdateFromTemplateOutcome, { outcome: 'proposed' | 'blocked' }>
 
@@ -72,9 +99,11 @@ const Footer = ({ pending, children }: { pending: boolean; children: ReactNode }
 )
 
 // What the dialog holds, which is only there while it is open: how the last ask went starts over each time.
-const UpdateContent = ({ gadget, template, models, reviewer, onReviewerChange, onUpdate }: Omit<UpdateFromTemplateDialogProps, 'open' | 'onOpenChange'>) => {
+const UpdateContent = ({ gadget, template: followed, other, models, reviewer, onReviewerChange, onUpdate }: Omit<UpdateFromTemplateDialogProps, 'open' | 'onOpenChange'>) => {
   const [pending, setPending] = useState(false)
   const [ended, setEnded] = useState<{ outcome: Ended; allowUnrelated: boolean }>()
+  // The one it is updated from: the one named, where it is named, else the one it follows.
+  const template = other ? (other.lookup.status === 'found' ? other.lookup.template : undefined) : followed
   const ready = template != null && reviewer !== undefined && !pending
 
   const update = async (allowUnrelated: boolean) => {
@@ -87,7 +116,7 @@ const UpdateContent = ({ gadget, template, models, reviewer, onReviewerChange, o
     }
   }
 
-  const name = template ? `“${template.title}”` : 'its template'
+  const name = template ? `“${template.title}”` : other ? 'that template' : 'its template'
   if (ended?.outcome.outcome === 'unrelated') {
     return (
       <>
@@ -115,35 +144,66 @@ const UpdateContent = ({ gadget, template, models, reviewer, onReviewerChange, o
   return (
     <>
       <Header
-        title="Update from template"
-        description={`Merge the latest version of ${name} into ${gadget || 'this gadget'}. The update opens in a new chat, where you can try it before accepting it.`}
+        title={other ? (other.switches ? 'Switch template' : 'Update from a template') : 'Update from template'}
+        description={other
+          ? `Merge the latest version of ${other.switches ? 'another' : 'a'} template into ${gadget || 'this gadget'}. The update opens in a new chat, where you can try it before accepting it.`
+          : `Merge the latest version of ${name} into ${gadget || 'this gadget'}. The update opens in a new chat, where you can try it before accepting it.`}
         pending={pending}
       />
-      <div className="flex min-h-0 flex-col overflow-y-auto px-6">
-        <div className="flex flex-col rounded-(--surface-radius) bg-kumo-tint p-2">
-          <div className="flex items-start gap-3 p-2 text-base">
-            <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full bg-kumo-fill text-kumo-default">
-              <Layout01Icon className="size-5" />
-            </span>
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-snug">
-              {template === undefined ? <span role="status" className="appears-late py-2.5 text-sm text-kumo-subtle">Reading the template…</span>
-                : template === null ? (
-                    <>
-                      <span className="font-medium text-kumo-default">Its template is gone</span>
-                      <span className="text-sm text-pretty text-kumo-subtle">The template this gadget follows is no longer available, so there is nothing to update it from.</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="font-medium wrap-anywhere text-kumo-default">{template.title}</span>
-                      <span className="text-sm text-kumo-subtle">
-                        Version {template.version}
-                        {template.status && <>{' · '}<span className={template.status === 'available' ? 'text-kumo-brand' : undefined}>{STATUS[template.status]}</span></>}
-                      </span>
-                      {template.description && <span className="line-clamp-2 text-sm text-pretty text-kumo-subtle">{template.description}</span>}
-                    </>
-                  )}
-            </span>
+      <div className="flex min-h-0 grow flex-col gap-4 overflow-y-auto px-6">
+        {other && (
+          <div className="flex shrink-0 flex-col gap-2">
+            <TextField
+              label="Template link or ID"
+              placeholder="Paste a template’s link or ID"
+              value={other.reference}
+              // What the last ask ended in was said of what was typed then.
+              onValueChange={(next) => {
+                setEnded(undefined)
+                other.onReferenceChange(next)
+              }}
+              invalid={other.lookup.status === 'invalid' || other.lookup.status === 'notFound'}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending}
+              autoFocus
+            />
+            {/* Always there, so that what comes to be said in it is read out. */}
+            <p role="status" className="px-1 text-sm text-pretty text-kumo-subtle empty:hidden">{LOOKUP[other.lookup.status]}</p>
+            <p className="px-1 text-sm text-pretty text-kumo-subtle">
+              {other.switches
+                ? 'It must share history with this gadget, such as a remix of the template it was made from. If the two share none, you’re warned before anything is merged. Once you accept the update, the gadget follows the new template.'
+                : 'It must share history with this gadget, such as the template it was made from or a remix of it. If the two share none, you’re warned before anything is merged. Once you accept the update, the gadget follows that template.'}
+            </p>
           </div>
+        )}
+        <div className="flex shrink-0 flex-col rounded-(--surface-radius) bg-kumo-tint p-2">
+          {/* Named, it is there once it is found. */}
+          {(!other || template) && (
+            <div className="flex items-start gap-3 p-2 text-base">
+              <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full bg-kumo-fill text-kumo-default">
+                <Layout01Icon className="size-5" />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-snug">
+                {template === undefined ? <span role="status" className="appears-late py-2.5 text-sm text-kumo-subtle">Reading the template…</span>
+                  : template === null ? (
+                      <>
+                        <span className="font-medium text-kumo-default">Its template is gone</span>
+                        <span className="text-sm text-pretty text-kumo-subtle">The template this gadget follows is no longer available, so there is nothing to update it from.</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-medium wrap-anywhere text-kumo-default">{template.title}</span>
+                        <span className="text-sm text-kumo-subtle">
+                          Version {template.version}
+                          {template.status && <>{' · '}<span className={template.status === 'available' ? 'text-kumo-brand' : undefined}>{STATUS[template.status]}</span></>}
+                        </span>
+                        {template.description && <span className="line-clamp-2 text-sm text-pretty text-kumo-subtle">{template.description}</span>}
+                      </>
+                    )}
+              </span>
+            </div>
+          )}
           <div className="flex items-center gap-3 p-2 text-base">
             <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-snug">
               <span className="font-medium text-kumo-default">Reviewing agent</span>
@@ -186,6 +246,10 @@ const UpdateContent = ({ gadget, template, models, reviewer, onReviewerChange, o
  * the two cannot be merged, or it could not be asked, with the way to try again. A gadget that
  * shares no history with its template is warned of first, in the dialog's place, and merged over a
  * guess only once Update anyway is chosen.
+ *
+ * Given `other`, it is updated from another template instead, as the old app's Switch blueprints
+ * was: one named by its link or ID in a field, looked up as it is typed and shown once found,
+ * which the gadget follows once the update is accepted.
  */
 export const UpdateFromTemplateDialog = ({ open, onOpenChange, ...props }: UpdateFromTemplateDialogProps) => {
   const [pending, setPending] = useState(false)

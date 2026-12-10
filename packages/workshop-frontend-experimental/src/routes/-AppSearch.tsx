@@ -14,6 +14,9 @@ import type { Connection } from '@/connections/connectionList'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
 import { libraryEntries } from '@/library/libraryEntries'
 import { useLibrary } from '@/library/OutputsFeedContext'
+import { formatEntries, templateEntries } from '@/library/templateSearchEntries'
+import { useOutputFormats } from '@/library/useOutputFormats'
+import { useTemplates } from '@/library/useTemplates'
 import { useSettingsSearchEntries } from '@/settings/search/useSettingsSearchEntries'
 import type { SettingsSection } from '@/settings/settingsSections'
 import { shareStanding } from '@/workspaces/sharingRules'
@@ -24,12 +27,14 @@ import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { joinedWorkspaces } from '@/workspaces/workspaceList'
 import { suggestedEntries, type SuggestedContext } from './-appSearchSuggestions'
+import type { NewChatSearch } from './_app/index'
 
 /**
  * Search, from the sidebar or ⌘K (Ctrl+K) anywhere: the app's own pages and every workspace, from
- * the list the sidebar already has, the connections, the settings that can be changed in place, and
- * everything the user has made, so that it is a control panel as well. What the settings and the
- * library need read from the server is read as it opens.
+ * the list the sidebar already has, the connections, the settings that can be changed in place,
+ * everything the user has made, something new as one of the deployment's formats, and the
+ * templates by name, so that it is a control panel as well. What the settings, the library, the
+ * formats and the templates need read from the server is read as it opens.
  */
 /**
  * Where the user is, if that is in a workspace's chat or on its page: what search can do there, which
@@ -60,6 +65,19 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   // Everything the user has made, found by typing, from the library the app keeps live.
   const library = useLibrary()
   const made = libraryEntries(library.status === 'ready' ? library.outputs : [], (output) => void navigate(outputPage(output)))
+  // Something new as one of the deployment's formats, and the templates by name, both found by
+  // typing, and read while search is open. A format is asked for by the first message of a new
+  // chat, as the library's New menu starts one: where one is being started already, in place, so
+  // that what is written and the workspace chosen stay.
+  const formats = useOutputFormats(open)
+  const templates = useTemplates(open)
+  const openTemplate = (templateId: string) => void navigate({ to: '/library/templates/$templateId', params: { templateId } })
+  const startAs = formatEntries(
+    formats,
+    (format) => void navigate(startsChat ? { to: '/', search: (previous: NewChatSearch) => ({ ...previous, format }), replace: true } : { to: '/', search: { format } }),
+    openTemplate,
+  )
+  const startFrom = templateEntries(templates.state.status === 'ready' ? templates.state.templates : [], openTemplate)
   // Each opens its own dialog on the Connections page, which is where what a service is given access to is chosen.
   const connect = connectionEntries(connections, (key) => void navigate({ to: '/connections', search: { open: key } }))
 
@@ -131,7 +149,7 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
     <SearchDialog
       open={open}
       onOpenChange={onOpenChange}
-      entries={[...(here ? [here.newChat, here.invite].filter((entry) => entry !== undefined) : []), newChatPage, ...mainPages, settingsPage, ...morePages, ...listed, ...made, ...settings.entries, ...connect]}
+      entries={[...(here ? [here.newChat, here.invite].filter((entry) => entry !== undefined) : []), newChatPage, ...startAs, ...mainPages, settingsPage, ...morePages, ...listed, ...made, ...startFrom, ...settings.entries, ...connect]}
       suggested={suggestedEntries({
         workspaces: listed,
         pages: mainPages,
@@ -140,8 +158,8 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
         settings: [...settings.suggested.settings, settingsPage],
         context: here,
       })}
-      reading={open && library.status === 'loading'}
-      placeholder="Search workspaces, library, pages and settings"
+      reading={open && (library.status === 'loading' || templates.state.status === 'loading')}
+      placeholder="Search workspaces, library, templates, pages and settings"
     />
   )
 }

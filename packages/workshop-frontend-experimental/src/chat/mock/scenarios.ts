@@ -1,6 +1,6 @@
 import type { ActionLogEntry, BlueprintOutput } from '@gadgets/workshop-shared/api'
 import { EXAMPLE_AGENT_SPAWNERS, EXAMPLE_GADGETS } from '@/automations/exampleAgents'
-import { PLANS_ANSWER } from './liveViews'
+import { PLANS_ANSWER, SPENDING_ANSWER, SPENDING_FILE, SPENDING_JSON, SPENDING_OID } from './liveViews'
 import { agentRuns, team } from './teamScenario'
 import { BUDGET_XLSX, Q2_REVIEW_PDF, Q3_PLAN_DOCX, ROADMAP_PPTX } from './officeFiles'
 import {
@@ -73,6 +73,31 @@ const liveView: Scenario = {
   script: [
     ...turn(say(agent({ reasoning: 'Three plans. Show them side by side so the choice is one click.', text: PLANS_ANSWER }))),
     ...when('onSend', turn(say(agent({ text: 'Done. The workspace is on **Team** now, with room for 25 people.' })))),
+  ],
+}
+
+const spendingRun = call(
+  'executeCode',
+  { code: 'const months = await env.EXPENSES.rpc.monthlyTotals()\nconst total = months.reduce((sum, [, amount]) => sum + amount, 0)\nawait env.OUTPUTS.writeBytes("spending.json", new TextEncoder().encode(JSON.stringify({ total, months })))\n' },
+  { output: '' },
+)
+
+const dataView: Scenario = {
+  id: 'data-view',
+  title: 'Spending this year',
+  description:
+    'An answer whose live view reads a data file. The agent works the figures out with code and writes them to a ' +
+    'file; its reply pins the file, and the view in it reads it (embeds.json) rather than having the figures ' +
+    'written into it. The reply also links the file, to download. Choose a month in the view, then Send.',
+  blobs: { [SPENDING_OID]: SPENDING_JSON },
+  history: history([user('How has our spending changed this year?')]),
+  script: [
+    ...turn(
+      streamTool(spendingRun),
+      { message: agent({ reasoning: 'Six months of totals: write them to a file and draw them from it.', toolCalls: [spendingRun] }), delay: 300 },
+      say(agent({ text: SPENDING_ANSWER, embeds: { [SPENDING_FILE]: SPENDING_OID } })),
+    ),
+    ...when('onSend', turn(say(agent({ text: 'Most of June went on the new region: $9,400 of compute and $3,100 of egress.' })))),
   ],
 }
 
@@ -395,7 +420,9 @@ const output: Scenario = {
     'The agent creates a document and keeps writing. The card stays under the answer, as a draft until the ' +
     'changes are kept, which the end of the conversation asks once the turn is over. The request has files ' +
     'attached: they and the document open beside the chat. The document follows a template with a newer ' +
-    'version, which its More menu offers to update it to, proposed in this chat.',
+    'version, which its More menu offers to update it to, proposed in this chat. The document says which of ' +
+    'its tasks the viewer is at, by a click on its words: the composer offers that to the next message as a ' +
+    'pill, and a message sent with it goes back there.',
   history: history([user('Write up the Q3 platform review as a doc.', { attachments: REVIEW_FILES })]),
   files: { 'q2-review': Q2_REVIEW_PDF, 'q3-notes': Q3_NOTES, 'q3-plan': Q3_PLAN_DOCX, roadmap: ROADMAP_PPTX, budget: BUDGET_XLSX },
   templateUpdate: true,
@@ -555,6 +582,24 @@ const outOfCredits: Scenario = {
   script: when('onSend', turn({ message: error('You’ve used all of today’s free requests.', { code: 'usage_limit' }), delay: 600 })),
 }
 
+const storageFull: Scenario = {
+  id: 'storage-full',
+  title: 'Design archive',
+  description:
+    'A workspace whose storage is full. Over the composer is how full it is, which opens to what no longer ' +
+    'works there. Send a message: the turn is refused, with no Retry, and what to do instead under it. Send ' +
+    'one with a file over 1 MB: it is not uploaded, and why is said over the composer.',
+  storageBytes: 9_640_000_000,
+  history: history([
+    user('How many of the scans in the archive are duplicates?'),
+    agent({ text: 'Of the 4,812 scans, 1,306 are exact duplicates of another. They take up 2.1 GB between them.' }),
+  ]),
+  script: when('onSend', turn({
+    message: error('This workspace’s storage is full (9.6 of 10 GB used), so the agent can’t run.', { code: 'storage_full' }),
+    delay: 600,
+  })),
+}
+
 const sendRefused: Scenario = {
   id: 'send-refused',
   title: 'Incident summary',
@@ -691,7 +736,16 @@ const steerSlash: Scenario = {
   title: 'Release notes',
   description:
     'A slash command, a switch of model, a message sent while the agent works (dimmed until it is read), and a ' +
-    'compaction. Send a message while it streams to queue one yourself.',
+    'compaction, whose divider opens to the summary the agent is left with. Send a message while it streams to ' +
+    'queue one yourself.',
+  compactionSummary:
+    '## What was asked\n\n' +
+    'Release notes for the dashboard, from the changes merged since Monday, grouped by area and written for customers.\n\n' +
+    '## Where it stands\n\n' +
+    '- Three changes merged: the tickets chart now covers **twelve weeks**, and CSV exports of large boards no longer time out.\n' +
+    '- The first draft was grouped under **Charts** and **Exports**.\n\n' +
+    '## Still to do\n\n' +
+    'Keep the notes under 100 words.',
   history: history([
     slashCommand({ name: 'release-notes', args: 'for the dashboard, since Monday', commandPosition: 0, expandsTo: 'Draft release notes from the merged changes since Monday.' }),
     agent({ author: FAST_AGENT, text: 'Three changes merged since Monday. Do you want them grouped by area?' }),
@@ -776,6 +830,7 @@ const agents: Scenario = {
 export const SCENARIOS: Scenario[] = [
   plain,
   liveView,
+  dataView,
   toolRun,
   approval,
   restrictedApproval,
@@ -786,6 +841,7 @@ export const SCENARIOS: Scenario[] = [
   worktree,
   errors,
   outOfCredits,
+  storageFull,
   sendRefused,
   workspaceRestart,
   connectionLost,

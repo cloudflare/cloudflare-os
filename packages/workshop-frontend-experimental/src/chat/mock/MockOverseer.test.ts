@@ -109,6 +109,21 @@ describe('MockOverseer', () => {
     expect(seen.messages).toMatchObject([{ message: 'Shorter please' }])
   })
 
+  it('keeps what a message’s sender was looking at, with the gadget’s title as it is, also on one that waits for the agent', async () => {
+    const overseer = new MockOverseer(scenario({ script: turn() }))
+    const seen = subscribed(overseer)
+    const spot = { anchor: 'task/Send for review', label: 'Send for review' }
+
+    await overseer.sendChatMessage(0, 'Is this one done?', 'model', { focus: { gadgetId: 41, spot } })
+    expect(seen.messages.at(-1)).toMatchObject({ message: 'Is this one done?', focus: { gadgetId: 41, gadgetTitle: 'Q3 platform review', spot } })
+
+    overseer.player.step()
+    await overseer.sendChatMessage(0, 'And this?', 'model', { focus: { gadgetId: 41 } })
+    expect(seen.metadata.at(-1)?.queuedSteers).toMatchObject([{ text: 'And this?', focus: { gadgetId: 41, gadgetTitle: 'Q3 platform review' } }])
+    overseer.player.step()
+    expect(seen.messages.at(-1)).toMatchObject({ message: 'And this?', focus: { gadgetId: 41, gadgetTitle: 'Q3 platform review' } })
+  })
+
   it('delivers a resolved connection request as its chat message again', async () => {
     const request = connectionRequest({ vendorName: 'ClickHouse', reason: 'Read error rates.' })
     const overseer = new MockOverseer(scenario({ history: history([request]) }))

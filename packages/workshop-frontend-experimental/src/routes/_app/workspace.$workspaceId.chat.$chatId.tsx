@@ -1,12 +1,13 @@
 import { useCallback, useState } from 'react'
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
 import { HeaderBubble } from '@gadgets/ui'
-import { formatAsideRef, isApp, itemPage, parseAsideRef, validateAsideParam } from '@/aside/asideItems'
+import { formatAsideRef, isApp, itemPage, parseAsideRef, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
+import { paneFocus } from '@/aside/PaneFocus'
 import { LIBRARY_PICKER, LibraryPicker } from '@/blocks/LibraryPicker'
-import type { ChatAttachment, ConnectionItem, OutputItem } from '@/chat/chatItems'
+import type { ChatAttachment, ConnectionItem, ItemFocus, OutputItem } from '@/chat/chatItems'
 import { ChatPane } from '@/chat/ChatPane'
 import { useApproveCreation } from '@/connections/ApproveCreation'
 import { SetUpConnection, type ConnectionRequest } from '@/connections/SetUpConnection'
@@ -16,7 +17,8 @@ import { recentChatKey } from '@/workspaces/recentChats'
 
 /**
  * One chat in a workspace, and what is shown beside it (`?open=`, see `asideItems`), which the
- * frame lays out (`_app`).
+ * frame lays out (`_app`): at the spot `?at=` names, where it is a gadget whose page said where
+ * the user was in it.
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId')({
   params: {
@@ -27,7 +29,10 @@ export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId'
     },
     stringify: ({ workspaceId, chatId }) => ({ workspaceId, chatId: String(chatId) }),
   },
-  validateSearch: (search: Record<string, unknown>): { open?: string } => ({ open: validateAsideParam(search.open) }),
+  validateSearch: (search: Record<string, unknown>): { open?: string; at?: string } => {
+    const open = validateAsideParam(search.open)
+    return { open, at: spotFor(search, open) }
+  },
   component: WorkspaceChat,
 })
 
@@ -45,6 +50,15 @@ function WorkspaceChat() {
   )
   const openOutput = useCallback(
     (output: OutputItem) => aside.show(formatAsideRef({ kind: 'output', workpieceId: output.workpieceId }), { workspaceId, chatId }),
+    [aside, workspaceId, chatId],
+  )
+  // What a sent message says its sender was looking at: the gadget beside the chat, at that spot,
+  // which the composer then offers again, as the message has it.
+  const openFocus = useCallback(
+    ({ gadgetId, spot }: ItemFocus) => {
+      paneFocus.open(workspaceId, { gadgetId, spot })
+      aside.show(formatAsideRef({ kind: 'output', workpieceId: gadgetId }), { workspaceId, chatId }, spot?.anchor)
+    },
     [aside, workspaceId, chatId],
   )
   const outputHref = useCallback(
@@ -83,6 +97,7 @@ function WorkspaceChat() {
       headerEnd={<ChatLibraryPicker workspaceId={workspaceId} chatId={chatId} />}
       onOpenAttachment={openAttachment}
       onOpenOutput={openOutput}
+      onOpenFocus={openFocus}
       outputHref={outputHref}
       onSetUpConnection={setUpConnection}
       onApproveCreation={approveCreation}

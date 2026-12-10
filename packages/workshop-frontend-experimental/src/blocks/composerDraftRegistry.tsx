@@ -1,7 +1,7 @@
 import { createReactItemDefinition } from '@/billow/react'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
-import { pillLabel, pillText, type DraftFormat, type DraftLink, type DraftRegistry } from './composerDraft'
+import { pillLabel, pillText, type DraftFocus, type DraftFormat, type DraftLink, type DraftRegistry } from './composerDraft'
 import { ComposerPill } from './ComposerPill'
 
 // What a pill was kept on the clipboard by, and what that stands for here: neither, where it is
@@ -22,7 +22,7 @@ const known = <Data,>(value: Data | undefined) => {
  * kept on the clipboard by what it is called (`find`), since what it stands for (a connection
  * made for this draft, a skill of this workspace) is the composer's to know, and anywhere else it
  * is pasted as its name. A format is whoever has the composer's to keep, so it is not had back
- * at all.
+ * at all, and nor is what the viewer is looking at, which is theirs to offer.
  */
 export const createDraftRegistry = (find: {
   command: (key: string) => ComposerCommand | undefined
@@ -48,6 +48,14 @@ export const createDraftRegistry = (find: {
     getLabel: (data) => pillLabel({ itemType: 'connection', data }),
     serialize: ({ key }) => ({ key }),
     deserialize: (value) => known(find.connection(keyOf(value))),
+  }),
+  // Whoever has the composer's to offer, as a format is theirs to keep: not had back from the clipboard.
+  focus: createReactItemDefinition<DraftFocus, null>({
+    render: (data) => <ComposerPill pill={{ itemType: 'focus', data }} />,
+    toPlainText: (data) => pillText({ itemType: 'focus', data }),
+    getLabel: (data) => pillLabel({ itemType: 'focus', data }),
+    serialize: () => null,
+    deserialize: () => known<DraftFocus>(undefined),
   }),
   // Had back from the clipboard wherever it is pasted, as it is the link it says.
   link: createReactItemDefinition<DraftLink, DraftLink>({

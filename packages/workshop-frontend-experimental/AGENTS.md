@@ -33,7 +33,8 @@ src/
                 messages to what is rendered, and `ChatPane`, which wires them to the UI blocks
   chat/code/    A chat's code, live: its stream of changes and the edits made here (`ChatCode`)
   chat/mock/    A scripted fake backend for chats, played at `/mock/<scenario>`. Development only
-  aside/        What is open beside the page (a file, an output), and the ways to open it
+  aside/        What is open beside the page (a file, an output), the ways to open it, and where
+                the user is in a gadget shown there (`PaneFocus`)
   library/      Everything the user's workspaces have made (`useLibrary`), and the Library page
   connections/  The services the user has connected and could connect (`useConnections`), the
                 Connections page, and the window a service is signed in to in
@@ -182,6 +183,13 @@ the deployment's own where it has one. A socket that outlived a deploy is made a
 five minutes) with what `VERSION_PATH` answers, and a version is left behind once at most
 (`rpc/staleSession.ts`, plain and tested), so that a rollout cannot loop it.
 
+The app is installed to a home screen or a dock by the manifest and the touch icon its page links
+(`index.html`), at the old app's addresses (`/manifest.webmanifest`, `/icons/`): the two are one
+app at one origin, whichever page the cookie draws, so there is one manifest between them. A
+deployment that serves both serves the old app's files there (`scripts/workshop-assets.ts` leaves
+this build's behind), and this app's own dev server and build serve the copies in `public/`,
+which that script fails the build over if they differ from the old app's. Change both together.
+
 What goes wrong is reported as the old app reports it (`rpc/errorReporting.ts`, ported, with its
 throttle tested), only in a build with `VITE_FRONTEND_ERROR_REPORTING=true`, which also gives the
 build hidden source maps: installed in `main.tsx` before the connection opens, with the root's
@@ -323,6 +331,16 @@ as what is said at length in a connection's dialog is (`ClampedText`): where a w
 many characters it has, what it mentions kept whole before the cut or left out after it
 (`blocks/clampParts.ts`, plain and tested). Copying it gives all of it.
 
+What its sender was looking at as they sent it (`AiChatMessageBody.focus`, `UserItem.focus`: a
+gadget by the title it had then, and the spot in it its page had said) is a pill ahead of its
+words, as it was in the draft (below, and Beside the page), with what was at the spot in its card.
+It is not among the words, and copying the message leaves it out. A message that waits for the
+agent says it too (`queuedSteers`). Choosing it shows that gadget beside the chat at that spot
+(`ChatPane`'s `onOpenFocus`, `aside.show` with the spot), which the composer then offers again as
+the message has it; what cannot be shown says so under the conversation (`canShowFocus`): a
+gadget since deleted, or a connection, which the old app shows in a gadget's place and this one
+does not.
+
 What the agent writes can say anything, so `Markdown` renders no HTML, links only web and mail
 addresses, and links an image from elsewhere instead of loading it, which would tell whoever is
 there what was read (one carried in the text, `data:` or `blob:`, is shown). Every link the app
@@ -346,10 +364,37 @@ theme's tokens, as tall as it draws, its module scripts run once written in full
 reply is drafted its views are only named (`InlineViewDraft`); a block the agent never closed is
 shown as code. The `live-view` scenario plays one.
 
+A view reads the files its reply pinned, and no others, through its host
+(`InlineViewHost.readFile`, which `MessageFiles.read` answers from `AiChatMessage.embeds` alone):
+a data file whole, with `embeds.json(url)` or `embeds.text(url)`, and an `<img>` whose `src` is a
+`worktree://` URL, which the frame's bootstrap reads and shows from an object URL of its own, typed
+as an SVG where its first bytes say it is one (`files/svgImage.ts`' `startsAsSvg`, which the
+bootstrap carries as text, so it stands on its own). A read that is refused rejects in the view's
+code; an image that could not be read is said under the view, and read again once the reply's
+files are given anew, as after a reconnect (`retryImages`). What a view's code sees (`agent`,
+`embeds`, those images) is the agent's contract, told to it in workshop-backend's `agent.ts`
+("Live views in your answers") and kept as workshop-frontend's `uiBlockFrame` has it, as a view is
+written once for both apps: change it in neither alone. Its frame's own policy only stops it
+fetching; what keeps it from carrying a file off by going to another address is the page's
+(`index.html`'s `frame-src srcdoc:`, as the old app's page has, which `framePolicy.test.ts`
+holds there). `InlineView.browser.test.tsx` runs it in a
+real frame, and the `data-view` scenario plays a view drawn from a data file.
+
 Points in the conversation that nobody said are lines across it (`FeedDivider`): what people did
 to the changes, and a compaction. A compaction asked for with `/compact` is announced under the
 command; one that ran on its own, at the cut. Another model taking over is not one: each message's
 details say which model wrote it.
+
+A compaction's line opens to the summary the agent now works from (`FeedDivider`'s `details`,
+`CompactionSummary`; what is open is the row's key in `DisclosureStore`), under what it stands in
+for and how much of what is above it the agent still has in full (`DividerItem.kept`,
+`blocks/compactionNote.ts`). It is read as the line opens and kept for the visit
+(`ChatSession.compactionSummary`): the workspace says a summary only with a page of history read
+as compactions bound it (`getChatHistory` with no `limit`), so the page asked for is the one
+before the message after the cut, which holds that one message. One that could not be read says
+why, with Try again; opened while the connection is down, the line stays shut
+(`ChatItemHandlers.blocked`). Only the chat's latest compaction is marked, as that is the one its
+metadata names (`compactedTo`). The `steer-slash` scenario ends on one.
 
 Nothing in the conversation jumps. A row that arrives while the chat is open opens to its height
 as the bubble or card in it grows in (`Arrival.css`; the message list marks the row), and a row of
@@ -377,6 +422,65 @@ A draft is only let go of once its message has gone: `Composer`'s `onSend` resol
 did, and until then the draft and its files stay, dimmed and unsendable. One
 that did not go stays as it was, under why.
 
+A draft is kept on this device as it is written, so that a reload has it back (`Composer`'s
+`draftKey`; `prefs/keptDrafts.ts`, plain and tested): each chat's under its own key
+(`chatDraftKey`), and one for the chat still to start, wherever it starts (`newChatDraftKey`), all
+by whose they are. What is kept is what says all there is to it (`keptDraftOf` and `draftFromKept`
+in `blocks/composerDraft.ts`, read as anything may be there): the words, the links among them
+where they were written, the skill or command, which is still sent only as the workspace offers
+it, and the format, which whoever has the composer is told of as if it were chosen. Files are not
+kept, nor connections, which were made for the page that had the draft: a link one was made from
+is a link again. Nor is what the viewer was looking at (below): it is of the gadget beside the
+draft as it was then, what was at the spot included, and the page that shows the gadget again,
+where it was left, offers it afresh, as it is by then. A draft given something to start with (`initialDraft`) is kept as that in place
+of what was there. Each is under a key of its own in `localStorage`, twenty at most, the ones kept
+longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
+them all, from the classic design too, which shares the sign-in (its `forgetNextUiDrafts`, by the
+same prefix). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
+A composer that went while its message was on its way forgets the draft once the message has gone
+only if what is kept is still its own keeping, the one it opened with or last made
+(`keptDraftRevision`, `forgetKeptDraftIf`): one kept under the same key since, as in another tab,
+stays. Which keeping it is, not what the draft says, is what is compared, as a draft read back
+and written out again need not come out the same. A message that did not go is put back in the
+draft (`initialDraft.unsent`) and kept again only in place of this page's own keeping
+(`keptDraftIsOwn`): what another tab kept under the key meanwhile is that tab's to have back.
+
+A draft's files go up as they are added to it, not as its message is sent, as a file can be
+100 MB (`chat/DraftUploads.ts`, plain and tested, held for the draft's page by `useDraftUploads`
+and given to `Composer` as `uploads`): each is streamed into the workspace the message goes to
+(`Overseer.uploadBlob`), a piece at a time and counted as the connection takes it, which is how
+far its tile says it has got (`ComposerAttachmentCard`: a bar along its foot, with no part said
+before it starts or once all of it is handed over and the workspace has yet to say it has it).
+Taking a file off calls its upload off, so the workspace stores no blob. One that did not get
+there says so on its tile, with why when pointed at and in the line over the draft
+(`ComposerNote`), and can be tried again, unless a message could not carry it (too large, or one
+more than five, which goes up once another is taken off). The draft cannot go while a file is on
+its way or did not get there. The message then carries each as the blob it is there
+(`Attachable`: a file still to upload, or its `ChatAttachmentHandle`), so nothing is uploaded
+twice; a composer without `uploads` leaves its files to whoever sends the message, as before. A
+blob is only in the workspace it was uploaded into: on the home page the workspace is made for
+the first file where there is none (`ensureWorkspace`), as for the first connection, and choosing
+another starts every file over there. Nothing is sent over a lost connection: the files wait, and
+start again once it is back. The composer under a first message that is still going from the
+greeting's is another one and is not given the draft's uploads, as it is not given its links: a
+file given to it is not the draft's, which comes back without it if the message does not go.
+
+A draft can be dictated where the browser recognises speech on the device, and only there, as
+what is said is not to leave it (`localRecognition`: a recognizer that knows `processLocally`):
+elsewhere there is no microphone. It is before the send button, in the end slot's room
+(`ComposerDictationButton`), and what is said waits in a line over the draft
+(`ComposerDictationLine`), the words the browser has settled on and then its latest guess,
+quieter, so that the draft, its cursor and what can be undone in it stay the writer's meanwhile.
+Pressing the microphone again lets the browser finish and then adds the words after the draft's,
+a space apart (`dictatedText`), with the cursor after them; the tick adds what is shown at once,
+the cross or Escape (in the draft, the line or on the microphone) puts it away, and sending takes
+it with the draft, in which it then stays if the message does not go. Recognition that stops by
+itself keeps only the settled words, and says why in the line where there is a reason; a language
+pack that has to be fetched first leaves the microphone off until it is pressed again. What waits
+is unsent work. All of it is `blocks/dictation.ts` (`Dictation`, plain and tested, ported from the
+old app's `useComposerDictation`), held for a composer by `useComposerDictation`. The gallery's
+composer dictates with a made-up recognizer.
+
 A turn the free requests ran out for (an error with the code `usage_limit`) ends on a row that
 offers Continue rather than Retry, and the way on opens by itself, once for each time they ran
 out, as the old app's did (`OutOfCredits`, drawn by `OutOfCreditsDialog`, which Continue opens
@@ -386,6 +490,27 @@ counting down (`settings/credits.ts`, plain and tested). It is mounted only whil
 the usage as it opens and each time the window is come back to (`useUsage`), as each step is
 taken in another window. It does not run the turn again: the next message does. The
 `out-of-credits` scenario plays every step, its connection made at once.
+
+A workspace says how much it stores only once it is filling up (`WorkspaceMetadata.storageBytes`),
+and only to whoever has it open, so that comes with what the open workspace says of itself
+(`LiveWorkspace`), laid over its row in the list. What to say of it is
+`workspaces/workspaceStorage.ts`' (plain and tested): how full it is and what it refuses from
+there (`storageNotice`), on one line wherever its workspace is what is on the page: over a
+chat's composer, over the home page's once a workspace is chosen there, under the title of the
+workspace's page, under an agent's name on its page, and over a gadget on its own page, which
+has no chat beside it to say so (`WorkspaceStorageNotice`, drawn by `StorageNotice`): a meter, what it has come
+to and how much is used, opening to what no longer works there and the way on, which is another
+workspace, as nothing frees storage yet. A file there is no room for is not uploaded only to be
+refused: a chat's uploads (`useDraftUploads`, given what the workspace last said it stores) ask
+`storageRefusal` as each file is added, which keeps the workspace's own rule (a new file over
+1 MiB that would take it past `WORKSPACE_FILE_QUOTA_BYTES`), and the file's tile and the line
+under the draft say so, with nothing to try again; one the workspace refuses all the same fails
+in the workspace's words. It is asked then and not as the message is sent, as by then the file is
+in the workspace and counted in what it stores. A turn
+refused because the workspace is full (an error with the code `storage_full`) is never offered
+Retry, which could only be refused again: the last one says the way on under it
+(`ErrorItem.recovery` `elsewhere`, `ErrorMessage`'s `storageFull`). The `storage-full` scenario
+plays it.
 
 What can be done with a message (how it came about, copy, details) shows beside it while it is pointed at, or
 reached by keyboard. A touch screen has nothing to point with, so there a tap on the message shows
@@ -436,6 +561,12 @@ workspace's crumb in its header, what is shown beside it (`?open=`, dropped as a
 since it was the other's), and the workspace marked in the sidebar; the chat then takes the empty
 one's place in the history. The old `/workspace/<id>/new` redirects there, for links made before.
 
+What the composer starts with written in it, unsent, is said by the page that goes there (the
+history state's `draft`) or by a link (`/?prompt=<text>`, as the old Workshop's home page took it;
+`chat/promptLink.ts`, plain and tested). It is the draft from then on, kept as any is, so home
+takes it out of the address and that step of the history once it is written
+(`routes/-useOpeningDraft.ts`): a reload has the draft as it was left, not as it started.
+
 The composer's + menu (`ComposerAddMenu`) has everything a draft can be given or started with, a
 line each: what it is, and at its end what choosing it does ("Make a document") or, where names
 clash, what tells it from another (a skill's collection, whose a template is). It opens on a short
@@ -470,7 +601,8 @@ its own.
 What a draft holds besides its words is a pill each (`components/Chip`, the same bubble a sent
 message draws it as) at the start of the draft, ahead of the words, in the order they were added:
 the skill or command it goes with, the format or template it starts with, one of each, the one
-chosen taking the place of the one it had, and its connections, by their service's logo. They are
+chosen taking the place of the one it had, its connections, by their service's logo, and what the
+viewer is looking at in a gadget beside it (next). They are
 not among the words, as a message is sent with what it holds named apart from what it says, not
 where it was written: once a message says where each was, they can be (`draftAllowed` in
 `blocks/composerDraft.ts` is what keeps them at the start, and `Composer`'s `keepInWords` the
@@ -522,6 +654,34 @@ not when the menu has finished going, so nothing typed straight through is lost:
 "/usr/bin" and "@zoe" are written as they are. Opened by its button, the menu does none of
 that. A command typed out in full after such a slash is still sent as one.
 
+What the viewer is looking at in a gadget beside the composer (Beside the page) is offered to the
+next message, so that "this" means something to the agent (`ChatMessageOptions.focus`): a pill at
+the start of the draft with the others (`Composer`'s `viewing`, a `DraftFocus`: the gadget's title
+and, where its page said one, the spot's label, `Budget › Q3 › cell B7`), with what is at the spot
+in its card, and taken off as any pill is. Whoever has the composer offers it (`useViewing`, from
+`aside/PaneFocus`, only what a message there may say: a gadget of the workspace the message goes
+to, and one still to be kept only to the chat that made it), and what the draft's pill holds is
+what is sent (`onSend`'s `focus`). The rules are the old app's. Each offer is given a pill once,
+so one taken off stays off until the next: the gadget shown, even again, another spot, the viewer
+going into the gadget's page, a sent message's focus opened. A first message that could not be
+sent is given back to a new composer, which is told the offer it had turned down
+(`initialDraft.declinedOffer`), so that it does not take it up again. What the spot's page said is
+there (`spot.context`) is all sent, and the pill's card shows it only to a mouse, cut short, so a
+line over the draft opens to the whole of it, scrolled, from a tap or the keyboard too
+(`ComposerFocusContext`). The same gadget through another connection, as in another chat, is
+another version of it: what the last one's page said of the spot is dropped
+(`useGadgetFocus`), and its link is copied with the spot it is shown at (`?at=`). The same spot said again, or the
+gadget's page starting over where it was, is the same offer, whose pill only says what it says
+now, in place, so that undoing what was written since does not bring an older one back. An offer
+goes with one message at most: a message sent, with the pill or without, turns down every offer
+made by then (`offersUpToNow`), in whichever composer, as a new chat's first message is sent from
+another; the next is likely about the same thing, and need not say so again. The pill is no reason
+to send by itself and holds nothing a reload would lose; it goes with words that steer the agent;
+and it steps aside while the draft goes with a skill, which the workspace refuses with one, and
+comes back with the skill gone. It is not kept with the draft (above). On a narrow screen, where
+the gadget is over the chat, putting the gadget away keeps what it showed on offer. The gallery's
+composer page has it beside a made-up gadget, and the `output` scenario beside a real one.
+
 A chat's notifications, read state and deletion are in its settings (`ChatOptionsTab`), for whoever
 may build in the workspace: someone who can only use it has no chats of it. Its row in the
 workspace's Chats tab has no menu of its own, only a dot while it has anything unread. A chat's
@@ -560,7 +720,14 @@ subscribed, so the account pushes it to the user's devices instead: this browser
 in the Notification settings (`notifications/browserPush.ts`, the old app's, sharing its service
 worker `public/sw.js` and its subscription). Its links are the old app's
 (`/workspace/<id>?chat=<n>`), which the workspace's route sends on to the chat. The workspace's
-mute and each chat's setting are the backend's to apply.
+mute and each chat's setting are the backend's to apply. A workspace is muted for a while or
+until it is turned back on (`blocks/muteDurations.ts` has the lengths a menu offers, the old
+app's; `muteFor` in `workspaces/workspaceMute.ts`, plain and tested, counts each from now, the
+end of the day being the viewer's next midnight): `useSetWorkspaceMuted()` takes one, or `false`
+to unmute. A mute that ends by itself is no longer one from then (`isWorkspaceMuted`), which the
+account does not say, so `WorkspacesProvider` draws what is beneath it again as the first of them
+ends (`nextMuteEnd`). The settings and search mute until turned back on, and the settings say
+when a mute ends by itself.
 
 The user's workspaces come from their account as they change (`WorkspacesProvider`, over
 `subscribeToWorkspaces()`, kept by `workspaces/WorkspacesFeed.ts`, plain and tested): renamed,
@@ -673,7 +840,11 @@ The header ends in Explore templates (Explore, on a narrow screen) and New, whos
 (`/library/templates`, `TemplateStoreView`) are what the backend calls blueprints, the way a store
 lists apps, with Create template at the header's end (`CreateTemplateMenu`: whatever the user may
 change, `templatable`, under a field to find one by; choosing one goes on as Create template…
-does). A template is made from any gadget but a worktree, as the old app's Publish as blueprint…
+does), and before it Upload, which takes a `.gadget` file in as a template of the user's own
+(`importBlueprint()`, `TemplateStore.upload()`) and goes to its page by the id it was given,
+whether or not the list has it yet, unless the Templates page was left meanwhile, which whoever
+went on to something else is not taken from; on a narrow screen it is its
+icon alone and Create template says Create. A template is made from any gadget but a worktree, as the old app's Publish as blueprint…
 was, and making one is publishing it: `GadgetClient.createBlueprint()` stores and propagates it in
 one step, so there is no draft, and "publish" is not said anywhere. A gadget has one from its
 Share menu (Create template, under Invite user), its settings, and its row's More menu, Create
@@ -683,7 +854,34 @@ the owner, `Overseer.listBlueprints()` on demand for other builders), with Relea
 releases what the gadget has kept since as its next version (`updateBlueprint` with `updateCode`),
 or Update connections where only its bindings changed (`updateBindings`, the same version),
 and no way to make another. Only the gadget's own templates count (each names its `gadgetId`; an
-owner's not yet backfilled one counts once the workspace is next opened); there is no step for a screenshot. And a banner of the organization's
+owner's not yet backfilled one counts once the workspace is next opened). The form also takes a picture
+(`TemplateScreenshotField`; `library/templateScreenshot.ts` crops the image chosen to 16 by 9 and
+compresses it, as the old app did) and what the template says of each connection it carries
+(`TemplateConnectionFields`: a name, a note for whoever uses it, and whether its creator's own is
+suggested to start with). The connections are read once the form shows (`TemplateStore.connections()`:
+`listBindings()` less what a template leaves out, `inTemplates`, each with its
+`getBlueprintAnnotation()`), and only what was changed is kept (`changedNotes`,
+`setBlueprintAnnotation()`), before the template is made. A note is kept under its connection's
+name, which may be bound to something else by then, so each goes with the connection the form
+showed (`target`) and the bindings are read again just before: one that has changed keeps nothing
+and says to open the form again (`staleNote`), as suggesting it would offer what its writer never
+chose to. A template whose last change stopped
+part-way is `unfinished` (the workspace's `dirty`, which the owner's account does not say, so
+`useMadeTemplates` reads `listBlueprints()` for the owner too, `withUnfinished`): the dialog and
+the gadget's settings say so, with Publish again (`retryBlueprintPublish()`, `unfinishedWords`) in
+place of releasing. The workspace sends the change again without its picture, which it does not
+keep, so the store holds the picture of a template's last change that stopped and sends it after
+(`TemplateStore.retry`), for as long as the page is open; one that cannot be sent then says to add
+it again from Edit details. It is that change's alone: any later change to the template takes its
+place or does away with it, and the picture of a creation that stopped waits for the one template
+of its gadget that the workspace then lists as stopped, or for none where nothing was made. The workspace marks a delete that stopped part-way the same way, and sending
+that again would publish what was being deleted, so the button says what it does, and a delete
+that stopped here is `unfinished: 'delete'` (`useTemplateOwner`), finished by deleting it again.
+A creation that stops part-way goes to it, under why, rather than offering a second. Only the
+workspace knows of one that stopped before it reached the account, so that a gadget has none is
+only said once its workspace has answered the last asking (`madeStateOf`; `useMadeTemplates` asks
+afresh at each look and after each change): until then the dialog is still checking, and where
+the check failed it has Try again and makes none. And a banner of the organization's
 own over everything else (`PromoCarousel`, in the workspace colours, moving on by itself while it
 is not pointed at or focused, and not with reduced motion): a tab each (`?tab=`) for its front (Discover: the latest created two
 to a line, then some of each kind they make, each a `Shelf` with the way to the rest), for all of
@@ -702,7 +900,15 @@ kind from Kumo's tokens until its creator gives a screenshot), what it is for, t
 needs connected in place of an app's privacy (`ConnectionNeeds`), the facts at length, and others
 of its kind. A template the user made, from a workspace that is still there (`Template.source`), ends
 in Your template, the same rows as its gadget's settings have, and goes back to the templates once
-deleted. A section's title is a group of settings' (`text-lg`).
+deleted. A section's title is a group of settings' (`text-lg`). After its star is a more menu
+(`TemplateMoreMenu`): Download, which saves it as a `.gadget` file another Workshop can upload
+(`PublicApi.downloadBlueprint()`, `useTemplateDownload`; the signed-out page has it too), and, for a
+deployment admin and nobody else, Feature for everyone or Stop featuring (`useTemplateFeaturing`
+over `TemplateFeaturing`, plain and tested, with an admin capability of its own for the visit),
+offered only where `isBlueprintFeatured()` says it can be; the templates are read again once it is
+changed, as the featured are the organization's own. A template of the user's with no workspace
+to change it from (`templateHold`: one whose workspace is gone, which the page says, or one they
+uploaded) has Delete alone, which takes it out of their account (`deleteOrphanedBlueprint()`).
 
 The templates are the deployment's featured blueprints (`listFeaturedBlueprints()`), which are the
 organization's own, then the user's saved and uploaded ones (`listLibraryBlueprints()`), then those
@@ -828,6 +1034,28 @@ transformed, so a configurator's frame goes along, cut to the surface. A `Dialog
 that page (`AddConnectionDialog`, `SetUpConnectionDialog` unchanged), and its `onOpenChange` puts
 the whole away. Focus goes into the new page. Use pages for the next dialog that goes on to another.
 
+Added to a gadget from its settings (see A gadget's settings), `AddConnection` lists what the
+gadget's workspace already has first (In this workspace), each given as it is:
+`connections/workspaceConnections.ts` (plain and tested, read by `useWorkspaceConnections` each
+time it opens) takes every service's resource and the admin connection from
+`listObserverRequirements('workspace')` and the agents from `listAgentSpawners()`. It leaves out
+what the deployment provides to every chat, and models, which nothing lists: a model's connection
+is made anew for whatever is given it.
+
+Besides the services' kinds, a model and an agent (see Agents), `AddConnection` offers the
+deployment's built-in admin connection (`AdminConnectionDialog`, `newAdminGatekeeper()`), which
+says before it is added that only deployment admins can open the workspace while it has it. A new
+chat that starts in another workspace than the one its connections were added in makes each again
+there, but not this one, nor an agent that was given connections (`startConversation`'s
+`cannotFollow`): the message stops, before anything is made there, and says to add it again in
+that workspace, where what adding it does is said. It
+is offered as the old app offered it (`useOffersAdminConnection`, over `mayOfferAdminConnection`,
+plain and tested): to a deployment admin (`amIAdmin()`), in a workspace of their own (the
+workspace list's `owner`), while the deployment has it on (`ServerConfig.adminConnectionEnabled`,
+read again each time it is wanted); the + menu lists it among the services too
+(`addableServices`' `admin`), and the server checks again. A gadget whose workspace has one
+already is offered that one, not another.
+
 `Banner` is the app's own, drawn from Kumo's colours: a rounded surface in the colour of what went
 wrong, with its icon and its action on the title's line, the action a button of the app's shape
 a shade deeper than the banner. A surface in a dialog, the banner or a list, is a step less round than
@@ -938,6 +1166,16 @@ its title and its kind, opening its own page. None is offered before anything is
 app's one library feed (`useLibrary()`), so a search before it has first been read that finds
 nothing says "Looking…" (`SearchDialog`'s `reading`).
 
+Something new is started as one of the deployment's formats, and a template found by its name, by
+typing too (`library/templateSearchEntries.tsx`, plain and tested), as the old app's palette did.
+Each format is an entry under New ("New document", found by its name or "new";
+`useOutputFormats(open)`), which starts a new chat with the format chosen (`/?format=<id>`, as the
+Library's New menu does; on the page that starts a chat, in place, so the draft and the workspace
+chosen stay), or, where its blueprint has something to set up first, goes to its template's page,
+saying so. Each template the Templates page lists (`useTemplates(open)`, the one store) is an
+entry under Templates, with who it is by at its end, found by its name and what it makes, going
+to its own page. None is offered before anything is typed.
+
 Where the user is only adds to what is found everywhere and never takes anything away: what a chat
 or a workspace's page adds is found by typing too, and comes first among equals, so that what is
 searched for is there on any page. The default model answers each message sent, in a new chat and in
@@ -949,8 +1187,28 @@ The `add-workshop-setting` skill is the checklist for adding one.
 
 There is no Approvals part: nothing the user sets for every workspace is kept yet. What a
 workspace approves without asking is listed in its own Settings tab, for whoever builds in it
-(`workspaces/WorkspaceStandingApprovals`, over `useStandingApprovals`), each with Stop, which makes
-it ask again: the one lasting way to take back an Always approve given from a chat or a gadget.
+(`workspaces/WorkspaceStandingApprovals`, over `useStandingApprovals`, drawn by
+`blocks/StandingApprovals`), each with Stop, which makes it ask again: the one lasting way to take
+back an Always approve given from a chat or a gadget. Across from its title is the way to approve
+a kind ahead of any request: a menu of what the workspace's connections offer and it does not
+approve yet (`approvalOffers`, plain and tested), under the connection each is on, which asks
+before the rule is set, as it lets a whole kind of action through from then on. A workspace that
+has read restricted data applies no rule, so it offers none and says why; what was approved
+before can still be stopped. The gallery has it on its Settings page, and a scripted chat's
+workspace page over the mock's rules (`gadget-asks` has a kind to approve).
+
+Which Cloudflare account to bill is asked wherever the user is (`settings/BillingAccountPrompt`,
+mounted once in `_app`, drawn by `BillingAccountDialog`), as the old app's `AccountSelectionModal`
+does: on a deployment that limits usage (`ServerConfig.cloudflareLimitsEnabled`), for as long as
+their connection has several accounts and none is chosen (`accountsToChoose`, in
+`settings/billingPrompt.ts`, plain and tested). Choosing one is the only way past it: Escape and
+a click beside it do nothing, and only with no account to choose from can it be put away, until
+the usage is read again, or the accounts read again. It comes up by itself, over whatever was
+being typed, so an account is picked and then said to be the one (Bill this account), none
+picked to begin with, rather than billed by one press. The out-of-credits dialog asks the same as a
+step of its own, so the prompt waits while that is open (`holdBillingPrompt`). Each thing that
+shows the usage reads its own (`useUsage`), and `refresh` tells them all (`usageChanged`), so an
+account chosen in one is chosen in the settings, search and the prompt alike.
 
 The user's own models are added, edited and duplicated in `settings/ModelDialog` (Edit and
 Duplicate from a row's more menu, Remove beside it), its rules plain and tested in
@@ -958,7 +1216,12 @@ Duplicate from a row's more menu, Remove beside it), its rules plain and tested 
 Gateway. A saved key or header is never had by the client: it reads as Saved, is sent as `null`
 to keep it only while the provider and address are unchanged, and a duplicate copies the
 original's (`copySecretsFrom`). Where the admin turned the user's models off, a line says so in
-place of Add model.
+place of Add model. A decision model, which judges rather than chats (`decides`, by the shared
+`modelKind`), is added there too: offered after the provider's models that chat, saying
+"· decides", or typed in, with a line under it saying what it is. Those the user has
+(`listModels('decision')`, read with the rest by `useModelSettings`) are listed after the ones
+that chat, each with Decides, and are edited, duplicated and removed the same way; none is
+offered as the default or the quick model, which only a model that chats can be.
 
 ### Admin
 
@@ -968,7 +1231,8 @@ says the user is an admin (`useIsAdmin`, `amIAdmin()` asked once a connection). 
 one is shown their first part instead. The parts are in `settings/admin/`, one file each, with
 their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `updates/`). Main's
 `/admin?tab=<tab>` is the part's `/settings?section=admin-*` here (`routes/-legacy.ts`), and back
-(`rpc/classicRoute.ts`).
+(`rpc/classicRoute.ts`). Main's AI models page, `/providers`, is the user's Models part
+(`/settings?section=models`) the same way, both ways.
 
 `AdminProvider`, round the settings page, holds the admin capability for the visit, so what an
 admin does there is one session in the audit log: the promise of `getAdminApi()`, never awaited,
@@ -991,10 +1255,17 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
 - Gateway models: main's Models tab, a line saying so outside AI Gateway mode. Each change is
   made and the settings read again, one at a time; what else is done to a provider or a model
   (Test, Settings…, moving it, Remove…) is in its more menu, so a row stays one line on a phone.
-- Access: sign-ups and finding people by name.
+- Access: sign-ups, finding people by name, and whether a gadget may be shared to view only
+  (`setSnapshotSharingEnabled`), which the share dialog follows from the server's config.
 - Audit: what admins did this week, the log a page at a time under a filter menu (`ListToolbar`'s
-  kind), which lasts for the visit as the address names only the part, and how far an admin may
-  inspect and how long records are kept. A backend older than the log says so
+  kind), and how far an admin may inspect and how long records are kept. What the log is narrowed
+  to is in the address beside the part, under main's names
+  (`?section=admin-audit&kind=grant&pending=true`, read by `auditFilterOf`, plain and tested), so
+  a narrowed log can be linked and lasts a reload; a filter replaces the address, as choosing a
+  part does, and no other part's address keeps one. The page reads them with `auditFilterOf`
+  again rather than from what the route leaves, as whatever else an address says reaches
+  `useSearch()` too. Main's `/admin?tab=audit&…` arrives narrowed the same way, and goes back so.
+  A backend older than the log says so
   (`auditSettingsOf`). A pending content access request is approved, denied or withdrawn in its
   record's details (`RequestDecision`), and what came of it is said above the log, as there are no toasts.
 - Updates: the release, Check now and the way to the deploy flow, after the backend is told the
@@ -1246,6 +1517,17 @@ run's message that names it (`actionsWaiting`, of people's chats as much as runs
 known only by runs older than that first page is not listed on the tab (its page still finds
 it by its id), and what the tab says of an agent's runs is of those read (`allRuns`).
 
+An agent is made with what its runs can use (`AgentSpawnerConfig.env`; `MakeAgent`,
+`SetUpAgentDialog`'s `access`, and `connections/agentAccess.ts`, plain and tested): each of its
+workspace's connections (`useWorkspaceConnections`) with a switch, off until switched on, and,
+made from a gadget's settings, the gadget itself (as `GADGET`) and what the gadget is bound to,
+by the names its own code has them, on unless switched off, as the old app's were. The name its
+runs' code knows each by is shown, and typed over, only in developer mode: two given things
+cannot share one, nor take `GIT`, which every run has for its files (`accessNameProblem`). With
+nothing to give it says it starts with access to nothing. An agent added to a new chat that then
+starts in another workspace is made again there with access to nothing, as what it was given was
+the first workspace's (`startConversation`).
+
 What waits on the user in each workspace they build in comes from the account, opening no
 workspace, as two kinds. The gadgets that ask something, and how much, are in the workspace's
 summary, which every workspace keeps up to date (`AuthenticatedApi.subscribeToWorkspaceSummaries()`;
@@ -1336,8 +1618,8 @@ their new places with the highlight under them, new ones fading in (`useRowSlide
 measures rows where they are laid out, not where a slide has them). A row's menu
 opens by right-clicking it, or pressing and holding it on a touch screen (`ContextMenu`, one for the
 whole list, `SidebarMenus`): a chat's has Open in new tab, Go to workspace, pinning its workspace,
-muting the chat or the workspace (until unmuted), and Hide from sidebar; a pinned workspace's has Open in new
-tab, New chat here, Mark all as read, Unpin and Mute. A hidden chat is kept out on this device
+muting the chat (until unmuted) or the workspace (for a while, or until it is turned back on: Mute's menu has This chat, then the lengths under This workspace), and Hide from sidebar; a pinned workspace's has Open in new
+tab, New chat here, Mark all as read, Unpin and Mute workspace, a menu of the same lengths, which is Unmute workspace while it is muted. A hidden chat is kept out on this device
 (`prefs/sidebarHidden.ts`) until it waits on the viewer again after more happened in it, or something is said in it while it is open (`useGhostChats`), and goes at once, with nothing left
 in its place. A row keeps its hover while its menu is open (`data-menu-open`). On the rail each workspace is its icon, the pinned first and
 apart, among the pinned apps in the tiles' order, then those the chats are in (`railWorkspacesOf`). Clicking one goes to it; pointing at one with
@@ -1366,6 +1648,12 @@ Beside a page whose room it took (see Beside the page), the header has no Chat, 
 button back to that page instead. The backend does not record
 which chat made a gadget, so nothing claims to know it. The design record is
 `plans/gadget-to-chat.md`; the gallery has it as "SidePane as a gadget's page".
+
+Where the user is in it is in the page's address too (`?at=`, Beside the page), so a link to the
+page opens the gadget there and a reload leaves it where it was. The page has no composer, but
+what its gadget says is kept: New chat finds the gadget still running beside it, at that spot,
+and its composer offers it to the first message (`NewChatPane`'s `useViewing`, for the workspace
+the chat starts in), which `newChat()` then carries.
 
 What a gadget asks to do through its connections is answered where the gadget is: beside a chat,
 as its page and in full screen, by `aside/GadgetAskDock.tsx` (UI `blocks/GadgetAsk.tsx`) over its
@@ -1418,12 +1706,16 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
   `subscribeToOwnBlueprints()` for the owner, so Release update shows once its gadget keeps changes
   in any chat. Other builders read `Overseer.listBlueprints()` on demand. Across from its title is
   View template, which goes to its page; its rows are Edit details (`EditTemplateDialog`: its title
-  and what it is for, `updateBlueprint`),
+  and what it is for, its picture, changed or taken away, and what it says of the gadget's
+  connections, as Create template asks; `updateBlueprint`, with `updateBindings` where a note was
+  changed, so that it reaches the template with the rest),
   Release update where its gadget has code to release (`unpublishedChanges.code`, sent with
   `updateCode`, which takes the bindings too), Update connections where only its bindings changed
   (`unpublishedChanges.bindings`: a binding renamed, rebound or given a new note, sent with
   `updateBindings`, no new version; `releaseWords` names both), else Updates with Up to date, and Delete template,
-  which asks "Delete template?" without the name, as the name would read as the gadget.
+  which asks "Delete template?" without the name, as the name would read as the gadget. One whose
+  last change stopped part-way has a row before them that says so, with Publish again, or Finish
+  deleting where deleting it is what stopped (see The Library page).
   `useTemplateOwner` does them, one at a time. Export is the More menu's
   (`ExportItems`) in a menu of its own.
 - Connections and Agents: what it is bound to (`GadgetSettings`, plain and tested,
@@ -1436,11 +1728,19 @@ opened from it (`fromItem`). Under them, a tab each (`?tab=`, kept in place in t
   (`BindingRow`'s `onRename`, `renameBinding()`): one the code could not reach it by, or that the
   gadget has another by, is refused with why before anything is asked (`bindingNameProblem`, by the
   API's own `validateBindingName()`), and stays in the field under why until it is put right or
-  Escape puts it back. One waiting in a chat is that chat's, and is not renamed here. Nothing is
-  added here, neither a service nor an AI model: the agent asks for what it needs in a chat, and a
-  model is added to a chat (`ChatModelDialog`, from Add a connection, or from the card of an agent
+  Escape puts it back. One waiting in a chat is that chat's, and is not renamed here. Each tab
+  adds to it (Add connection, Add agent, under its list or from its empty state), through the
+  chat's own flow (`AddConnection`, given the `gadget`; see The Connections page): a service's
+  resource, a model or an agent, made in the workspace and bound to the gadget under the name the
+  connection suggests (`GadgetSettings.bind`, `bindWithSuggestedName()`), on the gadget itself
+  and at once, as everything else here is, rather than as a draft of the chat beside it. What the
+  workspace already has and the gadget is not bound to is listed first, and bound as it is.
+  Making a service's connection restarts a workspace a collaborator has open, which refuses the
+  bind until it has (`GATEKEEPER_PENDING_RESTART`) or loses it with the workspace: it is then
+  bound once the workspace is back, as the old app did, and the dialog waits for that. A model is
+  also added to a chat (`ChatModelDialog`, from Add a connection, or from the card of an agent
   that asked for a model of a kind, which offers only that kind) for the agent to give to a
-  gadget, as an agent is (`MakeAgent`, named and given a model, with access to nothing). A model's row is titled by its model's name and changes model in place (`changeModel`,
+  gadget, as an agent is (`MakeAgent`; see Agents for what it is given). A model's row is titled by its model's name and changes model in place (`changeModel`,
   `ModelBindingDialog`): a connection to the new model, then the binding pointed at it in one step
   (`GadgetClient.rebind`), which keeps its blueprint annotation and is refused if the binding
   changed since it was read. A chat proposing a model says so in plain words when its changes wait to be
@@ -1461,7 +1761,14 @@ unless another, or No agent, is chosen. Where nothing was proposed the dialog sa
 to date, the two cannot be merged, or it could not be asked, with Try again. A gadget that shares
 no history with its template is warned of first, in the dialog's place, and merged over a guess
 only on Update anyway. Only a gadget with code of its own takes one: one still waiting in a chat
-has none. Settings reads the published record via KV-backed `PublicApi.getBlueprint()` and refreshes
+has none. It is updated from another template too, as the old app's Switch blueprints was (Switch
+template; Update from a template for one that follows none, or whose template is gone;
+`UpdateFromTemplate`'s `other`): the template's link or ID is typed in the dialog
+(`parseTemplateReference`: an ID, or a link to `/library/templates/<id>` or `/blueprint/<id>`),
+looked up in the published record as it is typed (`TemplateReference`, plain and tested, which
+keeps only the answer for what is typed now) and proposed the same way, and the gadget follows
+that template once the update is accepted. Each opening of the dialog is one of its own (keyed),
+so that nothing typed carries over. Settings reads the published record via KV-backed `PublicApi.getBlueprint()` and refreshes
 it on reconnect, entering Settings, checking or taking an update, and a relevant local template
 change. While mounted, `useBlueprintInfo` also reads it again as the window is focused and every
 minute the tab is not hidden, never while a read is still under way, so Update available shows
@@ -1470,8 +1777,7 @@ without a reload: a re-check, not a feed, as nothing says when a template is rel
 template a version behind, whose update is proposed in the scenario's own chat.
 
 Someone it was shared with to use is told its settings are not theirs. What the old app also had
-here (who has access, its automations, changing what it is drawn as,
-switching it to another template, and updating one whose template is not known) is not here yet.
+here (who has access, its automations, and changing what it is drawn as) is not here yet.
 
 The settings also have Export, as does the header's more, as the backend lets whoever can use a gadget export it
 (`useGadgetExports`, over `GadgetExports`, plain and tested): it opens to what the gadget can be
@@ -1599,7 +1905,14 @@ by the server as it turns it off (`revokeShareLink(linkId, "everyone")`).
 What it reads at other services is said at the dialog's foot (Protected resources, and how many),
 which goes on to a page of its own listing each once under its service's logo, however many of its
 connections read it (`protectedResources`, by its address, else its title): what whoever it is
-shared with will be asked about. They are asked as they open it (`connections/ObserverAccessProvider`,
+shared with will be asked about. A gadget's page says why each is, as a tree (`resourceTree`,
+plain and tested, drawn by `blocks/ProtectedResourceList`): what the gadget reads itself first,
+then, under each agent it can start, gadget it uses and automation that runs it, what that puts
+in scope, and last what it only read in the past (`ObserverBindingNeed.paths`, which the server
+gives only for a gadget shared to use). One reached more than one way is under each and still
+counted once; the routes are representative, so taking one away may leave a resource asked about.
+A workspace's have no routes and stay a flat list, and so does the question itself, whose needs
+carry none. They are asked as they open it (`connections/ObserverAccessProvider`,
 beneath `RpcGate`, which hands every `openWorkspace()` and `getGadget()` the overseer's
 `ObserverConfigCallback`), by `ConfirmAccessForm`, never in a dialog: as the page, in the pane of
 the gadget being opened, which shows it while it loads (`useAccessQuestion`), or, for a workspace
@@ -1609,10 +1922,19 @@ what it covers kept out of sight under it, the sidebar there to go elsewhere by,
 before the app's frame is there (a shared link being let in by) is it the whole window. A gadget's
 question is asked only in its own pane (`connections/accessQuestions.ts`, plain and tested): what
 reads a gadget in the background, such as its agents' bindings, waits unasked until it is shown or
-its workspace is left, and what can be asked meanwhile is. Each resource once with the account to show it with,
-a choice of theirs, or the way to connect one, what would make the one chosen do, and, asked again,
-which were refused; on a phone, a card for each service instead, its account and what is to be done
-about it once for the resources it reads, which are chips under it. Only the workspace on screen asks (`viewedWorkspace`): those the sidebar and the
+its workspace is left, and what can be asked meanwhile is. Each service once (`accessServices`, in
+`blocks/confirmAccess.ts`, plain and tested), with the account everything read there is shown
+with: chosen once for them all (`chooseForService`), a choice of theirs, or the way to connect
+one, and what would make the one chosen do, which is asked for once, for everything the account is
+chosen for (`requiredAccessFor`). Under it is what it reads, each resource once, which can be
+shown with another of their accounts from the chevron at its line's end. Once they differ, the
+service says Multiple accounts and each line says which, and choosing for the service again shows
+them all with the one. Asked again, a resource the account was refused for says so on its own
+line, with the way to switch it, and a service starts on the account that was refused for any of
+its resources (`defaultChoices`). The overseer is still answered with an account for each
+connection. On a phone, a card for each service instead, its account under its name and what is
+to be done about it at its end, the resources chips under it, or lines where there is more than
+one account to show each with. Only the workspace on screen asks (`viewedWorkspace`): those the sidebar and the
 sweeps open in the background are refused as not asked, as is what the user cancelled, until they ask again, and
 going to another workspace leaves what it asked unanswered, which is asked again on coming back; a
 cancelled question is refused as cancelled (`ACCESS_CONFIRMATION_ERROR_CODES`, which the overseer
@@ -1783,6 +2105,34 @@ one replaces it. What a page kept that way logs goes to the chat it is beside no
 workspace's runs), with the gadget kept beside it but on a narrow screen, for whoever builds in its
 workspace and only while the gadget is in sight, not behind its code or settings, when asked and
 once the run is found.
+
+A gadget's page says where the user is in it, and is sent back there (`GadgetHost.reportFocus`
+and `onNavigate`, whose contract with a gadget's code is `plans/focus-tracking.md`'s; the old app's
+`GadgetUI`, `useFocusUrl` and `usePaneFocus`, ported as plain classes, each tested). The host
+checks what the page sends by hand and says what it dropped in the page's console, which the
+gadget's agent reads. `FocusRelay`, one for each `GadgetConnection`, passes each report on to
+whoever keeps the spot (`keepFocus`) and sends each page there as it registers, which is the whole
+of how a gadget is where it was left once its code changes or the app is loaded again: a page's
+sends never overlap, one replaced while it waited is skipped, and one that fails or that the page
+says no longer resolves clears the spot, unless anything has happened since. `useGadgetFocus`
+(in `AsidePane`) keeps the spot in two places. In the address, as `?at=` beside `?open=` and on a
+gadget's own page (`AsidePane`'s `spot`, `useSpotAddress`; `validateSpotParam` and `spotFor`, so it
+goes with what it is a spot of): `FocusAddress` writes a report at once after a quiet spell and
+a burst at most every 300ms, in place, never as a step of the history, and tells its own writes
+coming back from the address being set any other way (a link, a sent message's focus, Back),
+which is when the page is sent there (`sendTo`). The old app's addresses carry it both ways
+(`legacyTarget`, `classicRoute`). And for the composer (`aside/PaneFocus.ts`, the app's one
+`paneFocus`, as there is one pane): the gadget shown, once its workspace has said it is one
+(`GadgetSnapshot.title`) and until it says the gadget is gone, as when someone else deletes it,
+since a message that names what the workspace does not have is refused whole, with the spot its
+page last reported or the one a sent message's focus sent it to, as an offer the next message may
+take (the composer's part is under Page headers).
+Putting the pane away withdraws it, but on a narrow screen. The address names no spot on a page
+come to with nothing said, such as another chat with the same gadget beside it, so where each
+gadget was left is also kept for the visit (`leftAt`): its page starts there, and says so, which
+writes the address. Where the gadget is still running, as from its own page to a new chat beside
+it, the address is told again where it is. `useGadgetFocus.browser.test.tsx` runs it in a real
+frame. The scripted chats' gadget says which task the viewer is at (`MockGadget`'s `UI_CODE`).
 
 Someone a gadget was shared with to view only (`CollaboratorGrant`'s `mode: "view"`) is shown a
 static snapshot of it in the same pane (docs/sharing.md, "Static snapshots"): unless the

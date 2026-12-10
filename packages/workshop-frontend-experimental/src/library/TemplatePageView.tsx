@@ -4,8 +4,11 @@ import {
   ArrowLeft01Icon, Building06Icon, Delete02Icon, PenIcon, StarIcon, UserIcon,
 } from '@/components/icons'
 import { ConnectionNeeds } from '@/blocks/ConnectionNeeds'
-import { EditTemplateDialog } from '@/blocks/EditTemplateDialog'
+import { EditTemplateDialog, type TemplateEdits } from '@/blocks/EditTemplateDialog'
+import { TemplateMoreMenu, type TemplateMoreMenuProps } from '@/blocks/TemplateMoreMenu'
 import { TemplatePreview } from '@/blocks/TemplatePreview'
+import type { ReadConnections } from '@/blocks/TemplateConnectionFields'
+import type { PreparePicture } from '@/blocks/TemplateScreenshotField'
 import { Button, ConfirmMenu, HeaderBubble, PageLayout } from '@gadgets/ui'
 import { ClampedText } from '@/components/ClampedText'
 import { FactStrip } from '@/components/FactStrip'
@@ -33,11 +36,27 @@ export type TemplatePageViewProps = {
   /** Connects a service that is known not to be. */
   onConnect?: (need: TemplateNeed) => void
   /**
-   * What its creator can do about it, where it is the viewer's and its workspace is still there:
-   * change its title and what it is for, and delete it, from buttons beside its star. `busy` is
-   * one of those under way, and `problem` why the last did not go through.
+   * What the viewer can do about it, where it is theirs: change its title, what it is for, its
+   * picture and what it says of its connections (`onEdit`, only while the workspace it was made in
+   * is there; `prepareScreenshot` makes the picture of an image chosen, and `readConnections`
+   * reads those of the gadget it was made from, where that is known), and delete it, from buttons
+   * beside its star. `busy` is one of those under way, and `problem` why the last did not go
+   * through. `orphaned` is one whose workspace is gone, which the page says, as it can then only
+   * be deleted.
    */
-  owner?: { onEdit: (fields: { title: string; description: string }) => Promise<void>; onDelete: () => void; busy?: boolean; problem?: string }
+  owner?: {
+    onEdit?: (edits: TemplateEdits) => Promise<void>
+    prepareScreenshot?: PreparePicture
+    readConnections?: ReadConnections
+    onDelete: () => void
+    busy?: boolean
+    problem?: string
+    orphaned?: boolean
+  }
+  /** What else can be done with it, from a more menu after its star (`TemplateMoreMenu`): saving it as a file, and featuring it, for a deployment admin. */
+  more?: Omit<TemplateMoreMenuProps, 'title'>
+  /** Why the last thing asked of it from that menu was not done. */
+  problem?: string
   /** Others of its kind, to go on to. */
   related: Template[]
   onOpenTemplate: (template: Template) => void
@@ -56,7 +75,7 @@ const HEADING = 'text-lg font-medium text-kumo-default'
  * of what it makes, what it is for, the services it has to be connected to, the same facts at
  * length, and others of its kind.
  */
-export const TemplatePageView = ({ template, status, starred, onStarredChange, onUse, connected, onConnect, owner, related, onOpenTemplate, templateHref, onBack }: TemplatePageViewProps) => {
+export const TemplatePageView = ({ template, status, starred, onStarredChange, onUse, connected, onConnect, owner, more, problem, related, onOpenTemplate, templateHref, onBack }: TemplatePageViewProps) => {
   const connectionsId = useId()
   const informationId = useId()
   const [editing, setEditing] = useState(false)
@@ -117,7 +136,7 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
           <div className="ms-auto flex items-center gap-2">
             {owner && (
               <>
-                <Button icon={PenIcon} aria-label="Edit template" title="Edit" disabled={owner.busy} onClick={() => setEditing(true)} />
+                {owner.onEdit && <Button icon={PenIcon} aria-label="Edit template" title="Edit" disabled={owner.busy} onClick={() => setEditing(true)} />}
                 <ConfirmMenu
                   icon={Delete02Icon}
                   aria-label="Delete template"
@@ -135,11 +154,14 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
               aria-pressed={starred}
               onClick={() => onStarredChange(!starred)}
             />
+            {more && <TemplateMoreMenu title={title} {...more} />}
             <Button variant="primary" disabled={!onUse} onClick={onUse}>Use template</Button>
           </div>
         </div>
 
+        {owner?.orphaned && <p className="-mt-4 text-base text-kumo-subtle">The workspace it was made in is gone, so it can’t be edited or updated. It can still be used, or deleted.</p>}
         {owner?.problem && <p role="alert" className="-mt-4 text-base text-kumo-danger">{owner.problem}</p>}
+        {problem && <p role="alert" className="-mt-4 text-base text-kumo-danger">{problem}</p>}
 
         <FactStrip
           facts={[
@@ -199,14 +221,16 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
           </div>
         )}
       </div>
-      {owner && (
+      {owner?.onEdit && (
         <EditTemplateDialog
           // Keyed, so that what was typed for one opening is not carried to the next.
-          key={`${title}:${description}`}
+          key={`${title}:${description}:${template.screenshotUrl}`}
           open={editing}
           onOpenChange={setEditing}
-          template={{ title, description }}
+          template={{ title, description, screenshotUrl: template.screenshotUrl }}
           onSave={owner.onEdit}
+          prepareScreenshot={owner.prepareScreenshot}
+          readConnections={owner.readConnections}
         />
       )}
     </PageLayout>
