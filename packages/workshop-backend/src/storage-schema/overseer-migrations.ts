@@ -149,7 +149,7 @@ export function migrateToMultiGadget(host: OverseerMigrationHost): void {
     // `creatorUserId` isn't recoverable from the record, so it is omitted, relying on the
     // documented legacy fallback to the workspace owner.
     for (let gk of allGatekeepers) {
-      if (gk.creationSpec.type !== "agentSpawner") continue;
+      if (gk.creationSpec?.type !== "agentSpawner") continue;
       // The stored (pre-migration) shape differs from the real type only in `env`; the
       // conflicting `env` types force the cast through `unknown`.
       let {env: legacyAllowlist, ...restConfig} =
@@ -360,7 +360,7 @@ export function migrateToSpawnerBindings(host: OverseerMigrationHost): void {
   if (host.storage.version.get() !== 5) return;
   host.ctx.storage.transactionSync(() => {
     for (let record of Array.from(host.storage.gatekeepers.list())) {
-      if (record.creationSpec.type !== "agentSpawner") continue;
+      if (record.creationSpec?.type !== "agentSpawner") continue;
       // The stored config still has the `env` the current type omits (see AgentSpawnerConfig).
       let stored: Omit<AgentSpawnerConfig, "env"> & {env?: Record<string, WorkpieceId>} =
           record.creationSpec.config;

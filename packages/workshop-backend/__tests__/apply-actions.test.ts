@@ -23,6 +23,7 @@ declare module "cloudflare:workers" {
 type Impl = OverseerDurableObject["impl"];
 
 const GK = 7;
+const SPEC = {type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*"} as const;
 const USER = {type: "user" as const, id: "approver", name: "Approver"};
 const STAGED: GatekeeperCaller = {from: "user"};
 const CHAT_A: GatekeeperCaller = {from: "user", chatId: 1};
@@ -44,7 +45,7 @@ async function workspace(facet: object) {
     impl.storage.version.put(OVERSEER_STORAGE_VERSION);
     impl.storage.ownerId.put(user.id.toString());
     impl.ownerId = user.id.toString();
-    impl.storage.gatekeepers.put({id: GK, class: {} as never});
+    impl.storage.gatekeepers.put({id: GK, class: {} as never, creationSpec: SPEC});
     for (const id of [1, 2]) {
       impl.storage.chatMeta.put({
           id, title: `Chat ${id}`, started: new Date(0), lastActive: new Date(id), mode: "auto"});
