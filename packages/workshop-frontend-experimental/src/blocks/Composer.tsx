@@ -14,6 +14,7 @@ import type { ComposerCommand } from './composerCommand'
 import { ComposerConnectionLines, type ComposerConnection } from './ComposerConnectionLines'
 import { ComposerDictationButton } from './ComposerDictationButton'
 import { ComposerDictationLine } from './ComposerDictationLine'
+import { ComposerFocusContext } from './ComposerFocusContext'
 import {
   appendedText, dictatedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFocus, draftFormat, draftFromKept, draftIsEmpty, draftOf, draftPills,
   draftWords, keptDraftOf, menuOpenerAt, pillLabel, sameFocus, withoutPill, withoutWordsAt, withLinkForWords, withPill, withPillForWords, wordsAround, type DraftChange,
@@ -76,7 +77,14 @@ export type ComposerProps = {
    * What the draft starts with, such as a message that did not go from a composer that has since
    * gone, with the connections it was given.
    */
-  initialDraft?: { text: string; files: readonly File[]; command?: ComposerCommand; connections?: readonly ComposerConnection[] }
+  initialDraft?: {
+    text: string
+    files: readonly File[]
+    command?: ComposerCommand
+    connections?: readonly ComposerConnection[]
+    /** The offer of what the viewer is looking at (`viewing`) that the draft had turned down, so that it is not given it again. */
+    declinedOffer?: number
+  }
   /**
    * Where the draft is kept on this device as it is written (`prefs/keptDrafts`), for a reload to
    * have it back: its words and links, the skill it goes with and the format it starts with. Its
@@ -196,6 +204,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const [draft, setDraft] = useState(opensWith)
   const words = draftWords(draft)
   const pills = draftPills(draft)
+  // What the viewer is looking at, where the draft has its pill: what its message will say of it.
+  const focusPill = pills.flatMap((pill) => (pill.itemType === 'focus' ? [pill.data] : []))[0]
   const removalHint = useId()
   // The skill or command the draft goes with, once chosen, the format it starts with, and the
   // connections it gives the chat.
@@ -424,7 +434,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   // goes when nothing is offered, and while the draft goes with a skill, which goes alone, after
   // which it is given again.
   const offered = command ? undefined : viewing
-  const givenOffer = useRef<number>(undefined)
+  const givenOffer = useRef<number | undefined>(initialDraft?.declinedOffer)
   useLayoutEffect(() => {
     const field = editor.current
     if (!field) return
@@ -630,6 +640,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             })}
           />
           <ComposerNote refusal={refusal} />
+          {/* Keyed by what it is of, so that another spot's opens shut. */}
+          <ComposerFocusContext key={focusPill && `${focusPill.offer}:${focusPill.spot?.anchor}`} focus={focusPill} />
           <ComposerDictationLine
             id={dictatedId}
             shown={dictation.shown}
