@@ -14,6 +14,14 @@ describe('legacyTarget', () => {
     expect(legacyTarget('/workspace/abc', { w: 12 })).toEqual({ href: '/workspace/abc?open=12' })
   })
 
+  it('keeps where the user was in that gadget, which is nothing without one', () => {
+    expect(legacyTarget('/workspace/abc', { chat: 4, w: 12, at: 'sheet/q3/cell/B7' })).toEqual({ href: '/workspace/abc/chat/4?open=12&at=sheet%2Fq3%2Fcell%2FB7' })
+    // A spot that is all digits is written so that it is read back as the words it is.
+    expect(legacyTarget('/workspace/abc', { w: 12, at: '42' })).toEqual({ href: '/workspace/abc?open=12&at=%2242%22' })
+    expect(legacyTarget('/workspace/abc', { w: 12, at: 42 })).toEqual({ href: '/workspace/abc?open=12' })
+    expect(legacyTarget('/workspace/abc', { chat: 4, at: 'sheet/q3' })).toEqual({ href: '/workspace/abc/chat/4' })
+  })
+
   it('keeps the fragment, which a shared link has its key in', () => {
     expect(legacyTarget('/workspace/abc', { w: 12 }, 'share=k3y')).toEqual({ href: '/workspace/abc?open=12#share=k3y' })
     expect(legacyTarget('/gadget/abc', {}, 'share=k3y')).toEqual({ href: '/workspace/abc#share=k3y' })
@@ -84,7 +92,7 @@ describe('legacyTarget', () => {
   })
 
   it('undoes the way the old UI is given an address of this one', () => {
-    for (const [pathname, search] of [['/workspace/ws1/chat/7', '?open=12'], ['/workspace/ws1', '?open=3'], ['/settings', '?section=admin-audit'], ['/settings', '?section=admin-services'], ['/settings', '?section=admin-audit&admin=ada&kind=grant&pending=true'], ['/settings', '?section=models']] as const) {
+    for (const [pathname, search] of [['/workspace/ws1/chat/7', '?open=12'], ['/workspace/ws1/chat/7', '?open=12&at=sheet%2Fq3%2Fcell%2FB7'], ['/workspace/ws1', '?open=3'], ['/settings', '?section=admin-audit'], ['/settings', '?section=admin-services'], ['/settings', '?section=admin-audit&admin=ada&kind=grant&pending=true'], ['/settings', '?section=models']] as const) {
       const url = new URL(classicRoute(pathname, search), 'https://workshop.example')
       expect(legacyTarget(url.pathname, defaultParseSearch(url.search))?.href).toBe(`${pathname}${search}`)
     }

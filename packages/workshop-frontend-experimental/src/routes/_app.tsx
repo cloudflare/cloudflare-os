@@ -3,7 +3,7 @@ import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams,
 import { asideItemFor, carriedOpen, formatAsideRef, itemPageId, keptVersion, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
 import { AsidePane, EmptyAsidePane } from '@/aside/AsidePane'
 import { lastShown, rememberShown } from '@/aside/lastShown'
-import { carryAside, useAsideNavigation, type BesideRef } from '@/aside/useAsideNavigation'
+import { carryAside, useAsideNavigation, useSpotAddress, type BesideRef } from '@/aside/useAsideNavigation'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { waitingCountsOf, waitingWords } from '@/workspaces/waitingWords'
 import { ConnectionIsland, type ConnectionIslandState } from '@/blocks/ConnectionIsland'
@@ -137,6 +137,8 @@ const AppFrame = () => {
   const navigate = useNavigate()
   const router = useRouter()
   const aside = useAsideNavigation()
+  // Where the user is within a gadget shown, which the address names (`?at=`).
+  const spot = useSpotAddress()
   // Asked first where the reload to the classic design would lose something unsent.
   const [askingClassic, setAskingClassic] = useState(false)
   const { workspaceId: pathWorkspaceId } = useParams({ strict: false })
@@ -285,6 +287,7 @@ const AppFrame = () => {
       <AsidePane
         placement="page"
         item={item}
+        spot={spot}
         link={linkTo(pageWorkspaceId, item, fromChat)}
         fullScreen={fullScreen}
         onFullScreenChange={setFullScreen}
@@ -308,6 +311,7 @@ const AppFrame = () => {
       <AsidePane
         placement="beside"
         item={item}
+        spot={spot}
         link={linkTo(besideWorkspaceId, item, chatId)}
         fullScreen={fullScreen}
         onFullScreenChange={setFullScreen}

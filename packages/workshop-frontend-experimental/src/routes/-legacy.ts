@@ -1,3 +1,5 @@
+import { defaultStringifySearch } from '@tanstack/react-router'
+import { validateSpotParam } from '@/aside/asideItems'
 import { auditFilterOf } from '@/settings/admin/audit/auditFilter'
 
 /**
@@ -57,14 +59,16 @@ const legacyPage = (pathname: string, search: Record<string, unknown>): string |
   if (app) return `/apps/${app[1]}${app[2] ?? ''}`
 
   // A workspace was once at /gadget/<id>, and a chat in it was ?chat=, with ?w= the gadget shown
-  // beside it and ?agent= an agent's run shown in place of the chat, which is a chat of its own
-  // here. `showChat` only said to show the chat, which a chat's own page does.
+  // beside it, ?at= where the user was in that gadget, as here, and ?agent= an agent's run shown
+  // in place of the chat, which is a chat of its own here. `showChat` only said to show the chat,
+  // which a chat's own page does.
   const workspace = /^\/(?:gadget|workspace)\/([^/]+)$/.exec(path)
   if (!workspace) return undefined
   const workspaceId = workspace[1]!
   const chat = id(search.agent) ?? id(search.chat)
   const open = id(search.w)
-  const query = open === undefined ? '' : `?open=${open}`
+  // Written as the router writes it, so that a spot that reads as a number is still the words it is.
+  const query = open === undefined ? '' : defaultStringifySearch({ open, at: validateSpotParam(search.at) })
   if (chat !== undefined) return `/workspace/${workspaceId}/chat/${chat}${query}`
   if (path.startsWith('/gadget/') || open !== undefined) return `/workspace/${workspaceId}${query}`
   return undefined

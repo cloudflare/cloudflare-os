@@ -18,6 +18,7 @@ import {
   type WorkpiecesSubscriber,
 } from '@gadgets/workshop-shared/api'
 import type { CodeChange } from '@gadgets/workshop-shared/code-change'
+import { FocusRelay, type FocusKeeper } from './FocusRelay'
 import { GadgetFrameRoot, HANDSHAKE_MESSAGE, WorkshopGadgetHost, gadgetPage, logLocation } from './gadgetSandbox'
 
 /** A gadget's UI, as far as it has got. */
@@ -51,6 +52,8 @@ export type GadgetSnapshot = {
   commitId?: string
   /** The template it follows, and how much of it it has taken, where the workspace says (to whoever builds there). */
   upstream?: GadgetUpstream
+  /** The chat it is still to be kept in, where it is one a chat made that nobody has kept yet (`GadgetSummary.chatId`). */
+  pendingChatId?: number
   /**
    * It is a static snapshot, as the viewer may only view it (`mayBeViewOnly`), taken at
    * `refreshedAt` once the workspace has said.
@@ -203,7 +206,7 @@ class HeadListener extends RpcTarget implements WorkpiecesSubscriber {
   constructor(
     private readonly gadgetId: number,
     private readonly changed: () => void,
-    private readonly summarized: (summary: { title: string; commitId?: string; upstream?: GadgetUpstream }) => void,
+    private readonly summarized: (summary: { title: string; commitId?: string; upstream?: GadgetUpstream; pendingChatId?: number }) => void,
   ) {
     super()
   }
@@ -212,7 +215,7 @@ class HeadListener extends RpcTarget implements WorkpiecesSubscriber {
 
   entry(summary: WorkpieceSummary) {
     if (summary.id !== this.gadgetId || summary.type !== 'gadget') return
-    this.summarized({ title: summary.title, commitId: summary.commitId, upstream: summary.upstream })
+    this.summarized({ title: summary.title, commitId: summary.commitId, upstream: summary.upstream, pendingChatId: summary.chatId })
     // Its other changes, such as a new title, leave the code as it was.
     if (this.#head && summary.commitId !== this.#head.commitId) this.changed()
     this.#head = { commitId: summary.commitId }
@@ -248,6 +251,10 @@ export class GadgetConnection {
   // The modules of the page shown, by the data: URL each is loaded from, to name where a log came from.
   #pathsByUrl: ReadonlyMap<string, string> = new Map()
   #frame: () => Window | null | undefined = () => undefined
+  // What a page asked of the app that could not be taken, said as the page's own errors are, for the gadget's agent to read.
+  #refused = (message: string) => this.options.onConsoleLog?.({ timestamp: new Date(), level: 'error', message: [message] })
+  // Between its pages and whoever keeps where the user is in it.
+  #focus = new FocusRelay(this.#refused)
   #started = false
   // Between attempts to connect again after the gadget was lost: how long the next waits.
   #retryDelay = 0
@@ -277,19 +284,30 @@ export class GadgetConnection {
     this.#frame = frame
   }
 
+  /**
+   * Says who keeps where the user is in the gadget (`GadgetHost.reportFocus`): they hear what its
+   * pages report, and each page is sent to the spot they keep as it asks how (`onNavigate`), which
+   * is how it is where it was left once it is loaded again. With no one, a page's reports go nowhere.
+   */
+  keepFocus = (keeper: FocusKeeper | undefined) => this.#focus.listen(keeper)
+
+  /** Sends the page shown to a spot the user went to some other way than in it, such as by a link (see `FocusRelay.sendTo`). */
+  sendTo = (anchor: string | undefined) => this.#focus.sendTo(anchor)
+
   start() {
     this.#started = true
     window.addEventListener('message', this.#received)
     this.#open(++this.#run, false)
   }
 
+  /** Lets the gadget go. Whoever keeps where the user was in it is not told its page went, so what they last heard stands. */
   stop() {
     this.#run++
     this.#started = false
     this.#retryDelay = 0
     clearTimeout(this.#retry)
     window.removeEventListener('message', this.#received)
-    this.#release()
+    this.#release(true)
   }
 
   /**
@@ -356,10 +374,10 @@ export class GadgetConnection {
     const { chatId } = this.options
     // Before the code is loaded, so that no change can come between.
     this.#subscriptions = [
-      overseer.subscribeToWorkpieces(new HeadListener(this.workpieceId, changed, ({ title, commitId, upstream }) => {
+      overseer.subscribeToWorkpieces(new HeadListener(this.workpieceId, changed, ({ title, commitId, upstream, pendingChatId }) => {
         const was = this.#snapshot
         const moved = upstream?.blueprintId !== was.upstream?.blueprintId || upstream?.commitId !== was.upstream?.commitId
-        if (run === this.#run && (title !== was.title || commitId !== was.commitId || moved)) this.#publish({ title, commitId, upstream })
+        if (run === this.#run && (title !== was.title || commitId !== was.commitId || moved || pendingChatId !== was.pendingChatId)) this.#publish({ title, commitId, upstream, pendingChatId })
       })),
       ...(chatId === undefined ? [] : [overseer.subscribeToChat(new ChangeListener(chatId, this.workpieceId, changed))]),
       overseer.subscribeToPresence(
@@ -418,9 +436,9 @@ export class GadgetConnection {
     gadget.onRpcBroken(() => this.#lost(run))
   }
 
-  #release() {
+  #release(stopping = false) {
     clearTimeout(this.#refresh)
-    this.#unlink()
+    this.#unlink(stopping)
     for (const subscription of this.#subscriptions.splice(0)) {
       void subscription.then(
         (lease) => lease[Symbol.dispose](),
@@ -525,8 +543,12 @@ export class GadgetConnection {
       },
     )
     const gone = new AbortController()
-    const host = new WorkshopGadgetHost(async (chatToken) => {
-      await this.options.onOpenAgentChat?.(chatToken, gone.signal)
+    const host = new WorkshopGadgetHost({
+      ...this.#focus.connect(),
+      reportProblem: this.#refused,
+      openAgentChat: async (chatToken) => {
+        await this.options.onOpenAgentChat?.(chatToken, gone.signal)
+      },
     })
     const root = new GadgetFrameRoot(server, host, {
       reportConsole: (level, message, at) => {
@@ -544,8 +566,9 @@ export class GadgetConnection {
     })
   }
 
-  #unlink() {
+  #unlink(stopping = false) {
     this.#handshakes++
+    this.#focus.disconnect(stopping)
     this.#link?.gone.abort(new Error('The gadget’s page was replaced.'))
     this.#link?.session[Symbol.dispose]()
     this.#link?.server[Symbol.dispose]()

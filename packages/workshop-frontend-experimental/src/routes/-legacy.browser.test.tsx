@@ -10,6 +10,9 @@ const opened = async (href: string) => {
   return router
 }
 
+// What the page an address names takes from it, which is what it then writes back.
+const taken = async (href: string) => (await opened(href)).state.matches.at(-1)!.search
+
 describe('old addresses', () => {
   it('takes a classic gadget share link to the gadget with its key', async () => {
     const router = await opened('/workspace/abc?w=3#share=k3y')
@@ -39,5 +42,28 @@ describe('old addresses', () => {
   it('opens a gatekeeper’s app where the old address was in it', async () => {
     const router = await opened('/gatekeepers/context/collections/c1')
     expect(router.state.location.pathname).toBe('/apps/context/collections/c1')
+  })
+
+  it('takes a classic link to a spot in a gadget to that spot, beside the chat it was beside', async () => {
+    const router = await opened('/workspace/abc?chat=3&w=41&at=sheet%2Fq3%2Fcell%2FB7')
+    const { pathname, search } = router.state.location
+    expect({ pathname, search }).toEqual({ pathname: '/workspace/abc/chat/3', search: { open: '41', at: 'sheet/q3/cell/B7' } })
+  })
+})
+
+describe('where the user is in a gadget shown', () => {
+  it('is in the address of each page that shows one: beside a chat, a new chat or a workspace, and as its own page', async () => {
+    for (const href of ['/workspace/abc/chat/3?open=41&at=cell%2FB7', '/workspace/abc?open=41&at=cell%2FB7', '/?workspace=abc&open=41&at=cell%2FB7']) {
+      expect(await taken(href)).toMatchObject({ open: '41', at: 'cell/B7' })
+    }
+    expect(await taken('/app/abc-41?at=cell%2FB7')).toEqual({ at: 'cell/B7' })
+    expect(await taken('/library/abc-41?chat=3&at=cell%2FB7')).toEqual({ chat: 3, at: 'cell/B7' })
+  })
+
+  it('is nothing with no gadget shown, or as no gadget could have said it', async () => {
+    expect(await taken('/workspace/abc/chat/3?at=cell%2FB7')).toEqual({})
+    expect(await taken('/?at=cell%2FB7')).toEqual({})
+    expect(await taken(`/workspace/abc/chat/3?open=41&at=${'a'.repeat(257)}`)).toEqual({ open: '41' })
+    expect(await taken('/workspace/abc/chat/3?open=41&at=12')).toEqual({ open: '41' })
   })
 })

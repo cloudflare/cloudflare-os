@@ -1,0 +1,112 @@
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useHandler } from '@/hooks/useHandler'
+import { FocusAddress } from './FocusAddress'
+import type { GadgetConnection } from './GadgetConnection'
+import { paneFocus, type ShownGadget } from './PaneFocus'
+
+/**
+ * The spot within what is shown that the address names (`?at=`), and the way to change it in
+ * place, which is no step of the history.
+ */
+export type SpotAddress = { anchor: string | undefined; onChange: (anchor: string | undefined) => void }
+
+// Where each gadget was left this visit, by its workspace and id: the address names no spot on a
+// page come to some other way, such as another chat with the same gadget beside it, or the
+// gadget's own page, and its page there starts where it was left all the same.
+const leftAt = new Map<string, string>()
+
+/**
+ * Keeps where the user is in the gadget the pane shows (`GadgetHost.reportFocus`, `onNavigate`):
+ * in the address, so that it is there again after a reload and from a link (`FocusAddress`), and
+ * for the composer to offer a message as its focus (`paneFocus`). The gadget's page is sent to the
+ * spot as it starts, and again whenever the address is set some other way, as by a sent message's
+ * focus being opened. With no address given, the spot is kept for as long as the pane is there.
+ */
+export const useGadgetFocus = ({ connection, gadget, spot, frame, narrow }: {
+  /** The gadget shown, live, and nothing for anything else. */
+  connection: GadgetConnection | undefined
+  /** What it is, as a message's focus names it. */
+  gadget: ShownGadget | undefined
+  spot?: SpotAddress
+  /** The frame its page is in, which the user going into is a sign of where they are. */
+  frame: RefObject<HTMLIFrameElement | null>
+  /** The pane is over the page rather than beside it, so that putting it away is the way to the composer. */
+  narrow: boolean
+}) => {
+  const [own, setOwn] = useState<string>()
+  const write = useHandler((anchor: string | undefined) => (spot ? spot.onChange(anchor) : setOwn(anchor)))
+  // One address for each gadget shown: what waits to be written for one never lands on the next.
+  const [held, setHeld] = useState<{ connection?: GadgetConnection; address?: FocusAddress }>({})
+  const fresh = held.connection !== connection
+  if (fresh) {
+    setHeld({ connection, address: connection && new FocusAddress(write, spot?.anchor) })
+    setOwn(undefined)
+  }
+  const address = fresh ? undefined : held.address
+  const anchor = spot ? spot.anchor : fresh ? undefined : own
+  const workspaceId = gadget?.workspaceId
+  const gadgetId = gadget?.gadgetId
+  const key = gadget && `${workspaceId}/${gadgetId}`
+  // Where the page shown last said the user is, while that stands.
+  const reported = useRef<string>(undefined)
+
+  useEffect(() => {
+    if (!connection || !address || key === undefined) return
+    connection.keepFocus({
+      latestAnchor: () => address.latestAnchor() ?? leftAt.get(key),
+      onReport: (focus) => {
+        reported.current = focus?.anchor
+        if (focus) leftAt.set(key, focus.anchor)
+        else leftAt.delete(key)
+        address.report(focus?.anchor)
+        paneFocus.report(focus)
+      },
+      onReset: () => {
+        reported.current = undefined
+        paneFocus.reset()
+      },
+    })
+    return () => {
+      connection.keepFocus(undefined)
+      address.stop()
+      reported.current = undefined
+    }
+  }, [connection, address, key])
+
+  // The address set by anything but the page's own report is where the page is to go. One that
+  // names no spot any more, as on another page come to with the gadget still running, is told
+  // again where the gadget is.
+  useEffect(() => {
+    if (!address?.addressed(anchor)) return
+    connection?.sendTo(anchor)
+    if (anchor === undefined && reported.current !== undefined) address.report(reported.current)
+  }, [connection, address, anchor])
+
+  const title = gadget?.title
+  const pendingChatId = gadget?.pendingChatId
+  useEffect(() => {
+    paneFocus.show(workspaceId === undefined || gadgetId === undefined ? undefined : { workspaceId, gadgetId, title, pendingChatId })
+    paneFocus.addressed(anchor)
+  }, [workspaceId, gadgetId, title, pendingChatId, anchor])
+
+  const isNarrow = useRef(narrow)
+  useLayoutEffect(() => {
+    isNarrow.current = narrow
+  }, [narrow])
+  useEffect(() => () => paneFocus.leave(isNarrow.current), [])
+
+  // The page hears of the user going into the gadget's frame, with a click or Tab, as its window
+  // losing the focus to it. What the gadget reports cannot say so: it may report the same spot
+  // again for reasons of its own.
+  useEffect(() => {
+    if (key === undefined) return
+    const blurred = () => {
+      // The frame is what has the focus only once the blur has been said.
+      setTimeout(() => {
+        if (frame.current && document.activeElement === frame.current) paneFocus.returned()
+      })
+    }
+    window.addEventListener('blur', blurred)
+    return () => window.removeEventListener('blur', blurred)
+  }, [key, frame])
+}

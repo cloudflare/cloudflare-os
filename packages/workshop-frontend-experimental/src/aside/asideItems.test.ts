@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { asideItemFor, carriedOpen, chatAsideItems, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseItemPageId, validateAsideParam, workspaceAsideItems } from './asideItems'
+import { asideItemFor, carriedOpen, chatAsideItems, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -20,6 +20,25 @@ describe('aside refs', () => {
   it('reads back what it writes', () => {
     expect(parseAsideRef(formatAsideRef({ kind: 'output', workpieceId: 0 }))).toEqual({ kind: 'output', workpieceId: 0 })
     expect(parseAsideRef(formatAsideRef({ kind: 'file', fileId: 'a-b:c' }))).toEqual({ kind: 'file', fileId: 'a-b:c' })
+  })
+
+  it('takes a spot only as a gadget’s page could have said it', () => {
+    expect(validateSpotParam('sheet/q3/cell/B7')).toBe('sheet/q3/cell/B7')
+    expect(validateSpotParam('')).toBe('')
+    expect(validateSpotParam('a'.repeat(256))).toHaveLength(256)
+    for (const value of [undefined, null, 12, true, { sheet: 'q3' }, 'a'.repeat(257)]) expect(validateSpotParam(value)).toBeUndefined()
+  })
+
+  it('keeps the spot the address names for as long as the same thing is shown, and takes one given', () => {
+    const shown = { open: 12, at: 'cell/B7' }
+    expect(spotFor(shown, '12')).toBe('cell/B7')
+    expect(spotFor(shown, '12', 'cell/C1')).toBe('cell/C1')
+    // A spot is one gadget's: it means nothing in another, nor with nothing shown.
+    expect(spotFor(shown, '13')).toBeUndefined()
+    expect(spotFor(shown, '13', 'slide/2')).toBe('slide/2')
+    expect(spotFor(shown, undefined)).toBeUndefined()
+    expect(spotFor(shown, undefined, 'cell/C1')).toBeUndefined()
+    expect(spotFor({ open: '12', at: 7 }, '12')).toBeUndefined()
   })
 
   it('takes what made it into the URL as a number', () => {

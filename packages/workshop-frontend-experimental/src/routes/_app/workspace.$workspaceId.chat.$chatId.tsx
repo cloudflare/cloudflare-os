@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
-import { formatAsideRef, isApp, itemPage, validateAsideParam } from '@/aside/asideItems'
+import { formatAsideRef, isApp, itemPage, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
 import type { ChatAttachment, ConnectionItem, OutputItem } from '@/chat/chatItems'
 import { ChatPane } from '@/chat/ChatPane'
@@ -10,7 +10,8 @@ import { usePreferences } from '@/prefs/UserPreferencesContext'
 
 /**
  * One chat in a workspace, and what is shown beside it (`?open=`, see `asideItems`), which the
- * frame lays out (`_app`).
+ * frame lays out (`_app`): at the spot `?at=` names, where it is a gadget whose page said where
+ * the user was in it.
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId')({
   params: {
@@ -21,7 +22,10 @@ export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId'
     },
     stringify: ({ workspaceId, chatId }) => ({ workspaceId, chatId: String(chatId) }),
   },
-  validateSearch: (search: Record<string, unknown>): { open?: string } => ({ open: validateAsideParam(search.open) }),
+  validateSearch: (search: Record<string, unknown>): { open?: string; at?: string } => {
+    const open = validateAsideParam(search.open)
+    return { open, at: spotFor(search, open) }
+  },
   component: WorkspaceChat,
 })
 

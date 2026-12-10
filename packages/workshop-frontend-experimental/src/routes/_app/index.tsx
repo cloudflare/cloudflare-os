@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
 import { createFileRoute, useNavigate, useRouterState } from '@tanstack/react-router'
-import { validateAsideParam } from '@/aside/asideItems'
+import { spotFor, validateAsideParam } from '@/aside/asideItems'
 import { rememberShown } from '@/aside/lastShown'
 import { carryAside } from '@/aside/useAsideNavigation'
 import { greeting } from '@/chat/greeting'
@@ -20,10 +20,11 @@ import { workspaceTitle } from '@/workspaces/workspaceList'
 import { useOpeningDraft } from '../-useOpeningDraft'
 
 /**
- * Where a new chat starts: in a workspace (`workspace`), with what is shown beside it (`open`), or
- * in a new one; and what a link to it asks for it to start with written (`prompt`).
+ * Where a new chat starts: in a workspace (`workspace`), with what is shown beside it (`open`, at
+ * the spot `at` where it is a gadget that said where the user was in it), or in a new one; and
+ * what a link to it asks for it to start with written (`prompt`).
  */
-export type NewChatSearch = { format?: string; workspace?: string; open?: string; prompt?: string }
+export type NewChatSearch = { format?: string; workspace?: string; open?: string; at?: string; prompt?: string }
 
 /**
  * The start of a new conversation: in the workspace `?workspace=` names, which the picker under
@@ -37,11 +38,13 @@ export type NewChatSearch = { format?: string; workspace?: string; open?: string
 export const Route = createFileRoute('/_app/')({
   validateSearch: (search: Record<string, unknown>): NewChatSearch => {
     const workspace = typeof search.workspace === 'string' && search.workspace !== '' ? search.workspace : undefined
+    // Only a workspace has anything to show beside it.
+    const open = workspace === undefined ? undefined : validateAsideParam(search.open)
     return {
       format: typeof search.format === 'string' ? search.format : undefined,
       workspace,
-      // Only a workspace has anything to show beside it.
-      open: workspace === undefined ? undefined : validateAsideParam(search.open),
+      open,
+      at: spotFor(search, open),
       prompt: promptFromSearch(search.prompt),
     }
   },

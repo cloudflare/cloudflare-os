@@ -14,6 +14,16 @@ describe('classicRoute', () => {
     expect(classicRoute('/workspace/ws1', '?open=0&tab=library')).toBe('/workspace/ws1?w=0')
   })
 
+  it('keeps where the user is in the gadget shown, which the old UI names the same way', () => {
+    expect(classicRoute('/workspace/ws1/chat/7', '?open=12&at=sheet%2Fq3%2Fcell%2FB7')).toBe('/workspace/ws1?chat=7&w=12&at=sheet%2Fq3%2Fcell%2FB7')
+    expect(classicRoute('/app/ws1-12', '?at=slide-3')).toBe('/workspace/ws1?w=12&at=slide-3')
+    // A spot that is all digits stays the words it is, as each router writes it.
+    expect(classicRoute('/workspace/ws1', '?open=12&at=%2242%22')).toBe('/workspace/ws1?w=12&at=%2242%22')
+    // It is the gadget's, and means nothing without one.
+    expect(classicRoute('/workspace/ws1/chat/7', '?at=sheet%2Fq3')).toBe('/workspace/ws1?chat=7')
+    expect(classicRoute('/workspace/ws1/chat/7', '?open=file-abc&at=sheet%2Fq3')).toBe('/workspace/ws1?chat=7')
+  })
+
   it('keeps a workspace page, a new chat in it and its agents on the workspace page', () => {
     expect(classicRoute('/workspace/ws1', '')).toBe('/workspace/ws1')
     expect(classicRoute('/workspace/ws1/', '')).toBe('/workspace/ws1')

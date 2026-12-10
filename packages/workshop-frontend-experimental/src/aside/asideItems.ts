@@ -1,4 +1,4 @@
-import type { OutputSummary } from '@gadgets/workshop-shared/api'
+import { MAX_FOCUS_ANCHOR_LENGTH, type OutputSummary } from '@gadgets/workshop-shared/api'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ChatAttachment, OutputFormat } from '@/chat/chatItems'
 
@@ -57,6 +57,20 @@ export const validateAsideParam = (value: unknown): string | undefined => {
   const ref = parseAsideRef(value)
   return ref && formatAsideRef(ref)
 }
+
+/**
+ * The `?at=` value for the URL: the spot within the gadget shown that its page last reported
+ * (`GadgetFocus.anchor`), which only the gadget reads, or nothing when it could not be one.
+ */
+export const validateSpotParam = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.length <= MAX_FOCUS_ANCHOR_LENGTH ? value : undefined
+
+/**
+ * The address's `?at=` once `open` is what is shown: a spot given (`at`), or else the one it
+ * names already where that is still what is shown. A spot is one gadget's, and means nothing in another.
+ */
+export const spotFor = (previous: { open?: unknown; at?: unknown }, open: string | undefined, at?: string): string | undefined =>
+  open === undefined ? undefined : at ?? (validateAsideParam(previous.open) === open ? validateSpotParam(previous.at) : undefined)
 
 /**
  * What stays shown from one page of a workspace to another, its own page and its chats, as its

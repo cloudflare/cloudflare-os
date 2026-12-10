@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, notFound, useNavigate } from '@tanstack/react-router'
 import { asideItemFor, formatAsideRef, keptVersion, parseAsideRef } from '@/aside/asideItems'
 import { AsidePane, EmptyAsidePane } from '@/aside/AsidePane'
+import { paneFocus } from '@/aside/PaneFocus'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { ConnectionIsland } from '@/blocks/ConnectionIsland'
 import { ChatPane, type ChatPaneProps } from '@/chat/ChatPane'
@@ -139,6 +140,16 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
 }) => {
   const [open, setOpen] = useState<string>()
   const named = parseAsideRef(open)
+  // What is shown, for the handlers below, which are made once.
+  const shown = useRef(open)
+  useLayoutEffect(() => {
+    shown.current = open
+  }, [open])
+  // Where the user is in a gadget shown, kept here as the app keeps it in its address (`?at=`):
+  // it is that gadget's, and means nothing once another is shown.
+  const [at, setAt] = useState<{ of?: string; anchor?: string }>({})
+  const anchor = at.of === open ? at.anchor : undefined
+  const spot = useMemo(() => ({ anchor, onChange: (next: string | undefined) => setAt({ of: open, anchor: next }) }), [open, anchor])
   // Had back before what the workspace has made is known: open empty while the library is read.
   const [askedEmpty, setAskedEmpty] = useState(false)
   if (askedEmpty && named) setAskedEmpty(false)
@@ -177,7 +188,12 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
   // Made once, so the chat's rows are not rendered again for them.
   const [handlers] = useState(() => ({
     onOpenAttachment: (file: { id: string }) => setOpen(formatAsideRef({ kind: 'file', fileId: file.id })),
-    onOpenOutput: (output: { workpieceId: number }) => setOpen(formatAsideRef({ kind: 'output', workpieceId: output.workpieceId })),
+    // Choosing to show what is shown already is coming back to it, as in the app (`useAsideNavigation`).
+    onOpenOutput: (output: { workpieceId: number }) => {
+      const next = formatAsideRef({ kind: 'output', workpieceId: output.workpieceId })
+      if (shown.current === next) paneFocus.returned()
+      setOpen(next)
+    },
     // The scenario's chat is the one the update is proposed in: back to it from the gadget's page.
     onUpdateProposed: () => {
       setFullScreen(false)
@@ -200,6 +216,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
     <AsidePane
       placement="page"
       item={keptVersion(asideItemFor(CHAT.workspaceId, named, CHAT.chatId, known))}
+      spot={spot}
       fullScreen={fullScreen}
       onFullScreenChange={setFullScreen}
       // Its Chat goes back to the scenario's chat, which is the only one there is.
@@ -213,6 +230,7 @@ const MockLayout = ({ onOpenScenarios, onSetUpConnection, onAlwaysApprove, statu
     <AsidePane
       placement="beside"
       item={asideItemFor(CHAT.workspaceId, named, CHAT.chatId, known)}
+      spot={spot}
       onHide={() => setOpen(undefined)}
       onOpenPage={() => toPage(true)}
       expanded={filling}

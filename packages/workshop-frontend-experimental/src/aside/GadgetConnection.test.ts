@@ -100,6 +100,12 @@ const handshake = (source: unknown, origin = 'null') => {
   return port1
 }
 
+// How a page registers to be sent to a spot, as its host is handed it: a stub, which is the host's only for the call.
+const registration = (navigate: (anchor: string) => unknown) => {
+  const make = (): unknown => Object.assign((anchor: string) => navigate(anchor), { dup: make, [Symbol.dispose]: () => {} })
+  return make()
+}
+
 describe('GadgetConnection', () => {
   it('loads the gadget’s UI, with the changes of the chat it was opened from, into a page', async () => {
     const { connection, overseer, gadget } = setUp()
@@ -427,5 +433,97 @@ describe('GadgetConnection', () => {
     presence().remove('3')
     expect(connection.getSnapshot().people).toEqual([person('alan')])
     connection.stop()
+  })
+
+  describe('where the user is in it', () => {
+    // The page's host, as its code is handed it.
+    type Host = { reportFocus(focus: unknown): void; onNavigate(navigate: unknown): Promise<void> }
+    const hostOf = (root: object | undefined) => (root as { host: Host }).host
+    const connected = async (anchor?: string) => {
+      const made = setUp()
+      const kept = { anchor }
+      const reports: unknown[] = []
+      const onReset = vi.fn<() => void>()
+      made.connection.keepFocus({ latestAnchor: () => kept.anchor, onReport: (focus) => void reports.push(focus), onReset })
+      made.connection.start()
+      await vi.waitFor(() => expect(made.connection.getSnapshot().ui.status).toBe('ready'))
+      handshake(made.frame)
+      return { ...made, kept, reports, onReset, host: () => hostOf(made.links().at(-1)) }
+    }
+
+    it('passes on what its page reports, as only the fields a focus has', async () => {
+      const { connection, host, reports } = await connected()
+      host().reportFocus({ anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue', more: 'left out' })
+      host().reportFocus({ anchor: 'cell/C1', label: 'Q3 › cell C1' })
+      host().reportFocus(null)
+      expect(reports).toEqual([{ anchor: 'cell/B7', label: 'Q3 › cell B7', context: 'Net revenue' }, { anchor: 'cell/C1', label: 'Q3 › cell C1' }, null])
+      connection.stop()
+    })
+
+    it('drops a report that is not a focus, or is longer than one may be, saying why where the gadget’s agent reads it', async () => {
+      const { connection, host, reports, onConsoleLog } = await connected()
+      host().reportFocus('cell/B7')
+      host().reportFocus({ anchor: 7, label: 'B7' })
+      host().reportFocus({ anchor: 'a'.repeat(257), label: 'B7' })
+      host().reportFocus({ anchor: 'cell/B7', label: 'b'.repeat(121) })
+      host().reportFocus({ anchor: 'cell/B7', label: 'B7', context: 'c'.repeat(2001) })
+      await host().onNavigate('cell/B7')
+      expect(reports).toEqual([])
+      expect(onConsoleLog.mock.calls.map(([log]) => [log.level, log.message[0]])).toEqual([
+        ['error', 'host.reportFocus() ignored a focus because it is not a GadgetFocus object or null.'],
+        ['error', 'host.reportFocus() ignored a focus because its anchor is not a string.'],
+        ['error', 'host.reportFocus() ignored a focus because its anchor is longer than 256 characters.'],
+        ['error', 'host.reportFocus() ignored a focus because its label is longer than 120 characters.'],
+        ['error', 'host.reportFocus() ignored a focus because its context is longer than 2000 characters.'],
+        ['error', 'host.onNavigate() ignored a registration that is not a function.'],
+      ])
+      connection.stop()
+    })
+
+    it('sends its page to the spot kept as the page asks how, and each page that takes its place', async () => {
+      const { connection, frame, host, links, chats, onReset } = await connected('cell/B7')
+      const first = vi.fn<(anchor: string) => boolean>(() => true)
+      await host().onNavigate(registration(first))
+      expect(first).toHaveBeenCalledWith('cell/B7')
+      // Its code changed: the page that takes its place is sent there too, and what the old one said no longer stands.
+      chats().changeApplied(3, 0, 1, person('agent'), { 41: {} } as never)
+      await vi.waitFor(() => expect(connection.getSnapshot().ui).toMatchObject({ status: 'ready', load: 2 }))
+      handshake(frame)
+      expect(links()).toHaveLength(2)
+      expect(onReset).toHaveBeenCalledTimes(1)
+      const second = vi.fn<(anchor: string) => boolean>(() => true)
+      await host().onNavigate(registration(second))
+      expect(second).toHaveBeenCalledWith('cell/B7')
+      connection.stop()
+    })
+
+    it('sends its page to a spot the user went to some other way', async () => {
+      const { connection, host, onReset } = await connected()
+      const navigate = vi.fn<(anchor: string) => boolean>(() => true)
+      await host().onNavigate(registration(navigate))
+      expect(navigate).not.toHaveBeenCalled()
+      connection.sendTo('cell/C1')
+      await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('cell/C1'))
+      expect(onReset).toHaveBeenCalledTimes(1)
+      connection.stop()
+    })
+
+    it('says nothing of its page going as it is let go, so what was last reported stands', async () => {
+      const { connection, host, onReset } = await connected()
+      host().reportFocus({ anchor: 'cell/B7', label: 'B7' })
+      connection.stop()
+      expect(onReset).not.toHaveBeenCalled()
+    })
+
+    it('says which chat a gadget is still to be kept in', async () => {
+      const { connection, workpieces } = setUp()
+      connection.start()
+      await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+      workpieces().entry({ ...head('a'), chatId: 3 } as WorkpieceSummary)
+      expect(connection.getSnapshot().pendingChatId).toBe(3)
+      workpieces().entry(head('a'))
+      expect(connection.getSnapshot().pendingChatId).toBeUndefined()
+      connection.stop()
+    })
   })
 })
