@@ -656,6 +656,11 @@ describe("Google resource configurators", () => {
     // of bindings made before reads did.
     await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/reader%40example.com/"))
       .resolves.toMatchObject({ class: { calendarId: "reader@example.com", reportsSubresources: true } });
+    // The binding, not just the URL, carries a connection kept to reading.
+    await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/reader%40example.com/?access=read"))
+      .resolves.toMatchObject({ class: { readOnly: true } });
+    await expect(user.getGatekeeperClassFor("https://calendar.google.com/calendar/reader%40example.com/"))
+      .resolves.toMatchObject({ class: expect.not.objectContaining({ readOnly: expect.anything() }) });
   });
 
   // A limited writer can edit the calendar but sees private events only as busy blocks, as a reader
