@@ -314,9 +314,10 @@ class ChatStore {
     const session = this.#session;
     if (!session) throw new Error("Google Chat actions are queued only from a session.");
     return this.#submissions.run(async () => {
-      // The journal counts only the actions queued through a session, never those this store queued
-      // before it, nor one still waiting for the queue's answer, which the Workshop may hold.
-      if (this.#journal.listUnsettled().length >= MAX_PENDING_ACTIONS) {
+      // Every action the Workshop may hold counts: those this store queued before the journal, one
+      // still waiting for the queue's answer, and one that failed, which the Workshop keeps pending
+      // until it is denied. The journal's own count leaves each of these out.
+      if (this.#journal.listOutstanding().length + this.#journal.listUnconfirmed().length >= MAX_PENDING_ACTIONS) {
         throw new Error("Too many pending actions; approve or reject some in the approval queue first.");
       }
       recheck();
@@ -1901,8 +1902,11 @@ class ChatHookDeliveryImpl extends RpcTarget implements ChatHookDelivery {
 type ChatActionHost = {
   /** Send an approved action to Google. */
   apply(id: number, action: ChatAction): Promise<void>;
-  /** Let go of an action that will never apply: one rejected, or one left unconfirmed that the queue doesn't hold. */
-  withdraw(id: number, action: ChatAction): void;
+  /**
+   * Let go of an action that will never apply: one rejected, or one left unconfirmed that the queue
+   * doesn't hold. `unconfirmed` when it was still waiting for the queue's answer, shown to nobody.
+   */
+  withdraw(id: number, action: ChatAction, unconfirmed: boolean): void;
 };
 
 function approvalOf(action: ChatAction): ChatApproval {
@@ -1927,7 +1931,7 @@ function chatAction<A extends ChatAction>(
       return { title: approval.title, ...describe(action, approval), implementsRevert: true };
     },
     apply: (action, host, { id }) => host.apply(id, action),
-    reject: async (action, host, { id }) => host.withdraw(id, action),
+    reject: async (action, host, { id, unconfirmed }) => host.withdraw(id, action, unconfirmed === true),
   };
 }
 
@@ -1979,10 +1983,10 @@ export class GoogleChatGatekeeperImpl
   }));
   #actions = CHAT_ACTIONS.bind(this.#journal, {
     apply: (id, action) => this.#applyApproved(id, action),
-    withdraw: (id, action) => this.#withdraw(id, action),
+    withdraw: (id, action, unconfirmed) => this.#withdraw(id, action, unconfirmed),
   });
   /** What each rejection in progress learns when the journal withdraws its action. */
-  #rejections = new Map<number, { shown: boolean; restart: boolean }>();
+  #rejections = new Map<number, { restart: boolean }>();
   /** Settling the submissions the store before the journal left unconfirmed; see #settleLegacy. */
   #legacySettled?: Promise<void>;
   #tokens = new AccessTokenCache(async opts => {
@@ -2229,9 +2233,10 @@ export class GoogleChatGatekeeperImpl
    * posted, which its capability then says. A rejection learns here, as it withdraws the action,
    * whether later actions in its conversation were read with it simulated.
    */
-  #withdraw(actionId: number, action: ChatAction): void {
+  #withdraw(actionId: number, action: ChatAction, unconfirmed: boolean): void {
     const rejection = this.#rejections.get(actionId);
-    if (rejection?.shown) {
+    // One still waiting for the approval queue's answer was shown to no session, so nothing was built on it.
+    if (rejection && !unconfirmed) {
       rejection.restart = this.#store.hasLaterInSpace(actionId, chatActionSpaceName(this.#store.resolved(action)));
     }
     if (action.type === "sendMessage" && this.#store.wasAttempted(actionId)) {
@@ -2461,13 +2466,7 @@ export class GoogleChatGatekeeperImpl
     // The journal withdraws it, releasing its files (see #withdraw). One it holds no record of, such
     // as one it deleted when the approval queue said it did not hold it, is rejected as a no-op; one
     // it remembers applying is refused, and applying it again reports it applied.
-    // One still waiting for the approval queue's answer was shown to no session, so nothing was built
-    // on it. The journal confirms it before it withdraws it, so its state is read first.
-    const shown = await this.#actions.runExclusive(() => {
-      const record = this.#journal.get(actionId);
-      return record !== undefined && record.state !== "staged";
-    });
-    const rejection = { shown, restart: false };
+    const rejection = { restart: false };
     this.#rejections.set(actionId, rejection);
     try {
       await this.#actions.reject(actionId);

@@ -1106,6 +1106,21 @@ describe("Google Chat gatekeeper behaviors", () => {
     await expect(Promise.resolve(space.post("Note 51"))).rejects.toThrow(/Too many pending actions/);
   });
 
+  it("counts a failed action the Workshop still holds toward the 50 a connection holds", async () => {
+    const chat = chatHarness(chatBackend());
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await message.edit("Done");
+    await chat.rejectAction(2);
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied/);
+    for (let n = 1; n <= 49; n++) {
+      using _queued = (await space.post(`Note ${n}`)).message;
+    }
+    await expect(Promise.resolve(space.post("Note 50"))).rejects.toThrow(/Too many pending actions/);
+  });
+
   it("holds at most 50 actions awaiting approval on a connection", async () => {
     const chat = chatHarness(chatBackend());
     using space = await chat.session();
