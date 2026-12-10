@@ -20,6 +20,11 @@ export const signOut = async () => {
   // Before anything is waited for, as the page is still up meanwhile. It is sure to go unless
   // the browser asks first, which it does over a gadget's unsaved code, and is told to stay.
   endKeptDrafts(!codeDrafts.any)
+  // Code may be changed while this waits, so it is asked again as the page starts to go, which
+  // is when the browser decides whether to ask: a page that may stay keeps what is written in it.
+  window.addEventListener('beforeunload', () => {
+    if (codeDrafts.any) endKeptDrafts(false)
+  }, { once: true })
   if (browserPushSupport() === 'supported') await disableBrowserPush().catch(() => {})
   // Read when the user signed in, so it is known here.
   const config = await readServerConfig()?.catch(() => undefined)

@@ -440,7 +440,8 @@ same prefix). The page is still up for a moment after that, and what a composer 
 meanwhile would outlast the sign-out: a message that did not go, given back to a new composer,
 or a draft changed by what was only read now, as the format it starts with. So a page that is
 sure to go keeps nothing more at all (`endKeptDrafts`). One that may yet stay, as the browser
-asks before leaving over a gadget's unsaved code (`codeDrafts.any`) and may be told to stay,
+asks before leaving over a gadget's unsaved code and may be told to stay (`codeDrafts.any`, asked
+as signing out begins and again as the page starts to go, since code may be changed in between),
 keeps what is written in it as ever, and only what is put back with no one writing it is not
 kept again (`keptDraftIsOwn`); signing in on it again puts it back as any other
 (`resumeKeptDrafts`). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
