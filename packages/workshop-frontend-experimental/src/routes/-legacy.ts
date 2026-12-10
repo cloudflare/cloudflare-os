@@ -1,3 +1,5 @@
+import { auditFilterOf } from '@/settings/admin/audit/auditFilter'
+
 /**
  * Where an address of the old Workshop goes now, so that links people kept, and those the server
  * still sends in notifications and emails, land somewhere sensible. Undefined for an address that
@@ -17,7 +19,8 @@ const RENAMED: Record<string, string> = {
   '/outputs': '/library',
   '/context': '/library',
   '/gatekeepers': '/connections',
-  '/providers': '/connections',
+  // The old UI's AI models page, which is a part of the settings here.
+  '/providers': '/settings?section=models',
   '/profile': '/settings',
   '/unread': '/',
 }
@@ -43,7 +46,11 @@ const legacyPage = (pathname: string, search: Record<string, unknown>): string |
   if (RENAMED[path]) return RENAMED[path]
   if (path === '/admin') {
     const tab = String(search.tab)
-    return `/settings?section=${Object.hasOwn(ADMIN_SECTIONS, tab) ? ADMIN_SECTIONS[tab] : 'admin-general'}`
+    const section = Object.hasOwn(ADMIN_SECTIONS, tab) ? ADMIN_SECTIONS[tab]! : 'admin-general'
+    // The audit log's filters were in the old page's address under the names they have in this
+    // one's, so a link to a narrowed log arrives narrowed. Each is a name, an id or `true`.
+    const filter = section === 'admin-audit' ? auditFilterOf(search) : {}
+    return `/settings?${new URLSearchParams(Object.entries({ section, ...filter }).map(([name, value]) => [name, String(value)]))}`
   }
   // A gatekeeper's app was at /gatekeepers/<id>, and a place in it after that, which the app is opened at.
   const app = /^\/gatekeepers\/([^/]+)(\/.*)?$/.exec(path)

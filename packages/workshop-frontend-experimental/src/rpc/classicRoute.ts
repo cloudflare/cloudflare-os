@@ -1,5 +1,6 @@
-import { defaultParseSearch } from '@tanstack/react-router'
+import { defaultParseSearch, defaultStringifySearch } from '@tanstack/react-router'
 import { parseAsideRef, parseItemPageId } from '@/aside/asideItems'
+import { auditFilterOf } from '@/settings/admin/audit/auditFilter'
 
 /** Pages that are a page of their own in the old UI too, under the name they have there. */
 const PAGES: Record<string, string> = {
@@ -46,8 +47,13 @@ export const classicRoute = (pathname: string, search: string): string => {
   const query: Record<string, unknown> = defaultParseSearch(search)
   if (PAGES[path]) return PAGES[path]
   if (path === '/settings') {
+    // Its AI models page, which is a part of the settings here.
+    if (query.section === 'models') return '/providers'
     const tab = typeof query.section === 'string' ? ADMIN_TABS[query.section] : undefined
-    return tab ? `/admin?tab=${tab}` : '/profile'
+    if (!tab) return '/profile'
+    // The audit log's filters are in its address there too, under the same names, written as its
+    // router writes them.
+    return `/admin${defaultStringifySearch({ tab, ...(tab === 'audit' && auditFilterOf(query)) })}`
   }
   // A new chat in a workspace starts on that workspace's page there.
   if (path === '/') return query.workspace ? workspacePage(encodeURIComponent(String(query.workspace)), undefined, query.open) : '/'

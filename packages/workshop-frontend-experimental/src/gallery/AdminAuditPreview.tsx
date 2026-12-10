@@ -3,6 +3,7 @@ import { ADMIN_ACCESS_ERROR_CODES, type AdminAuditRecord, type AdminContentReque
 import { Button } from '@gadgets/ui'
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import { AdminAuditSettings } from '@/settings/admin/AdminAuditSettings'
+import type { AuditFilter } from '@/settings/admin/audit/auditFilter'
 import { AdminCapabilityProvider } from '@/settings/admin/AdminContext'
 import { never, PREVIEW_ADMIN_SETTINGS, previewAdmin, previewDelay } from './adminPreview'
 import { Section } from './Section'
@@ -159,19 +160,21 @@ const fakeFor = (state: State) => {
 /** The deployment's Audit part, over a fake deployment, in each of its states. */
 export const AdminAuditPreview = () => {
   const [state, setState] = useState<State>('ready')
+  // The address's, in the app.
+  const [filter, setFilter] = useState<AuditFilter>({})
   return (
     <Section title="AdminAuditSettings (an admin’s Audit part: what admins did this week, a most active admin narrowing the log to them; the log two to a page, narrowed by its filter menu or from a record’s details, each record opening to them: setting changes with a long value cut to six lines and JSON laid out, a call into a workspace, a content read under a grant, and a refused one into an account; two pending requests to read a workspace’s content, another admin’s to approve or deny and one’s own to withdraw, and Pending requests only in the filter menu; inspection access and how long records are kept, 50 days refused; with no records; a backend older than the audit log; access held down by the deployment’s maximum and a retention under its minimum; while it loads; and when it could not be read)">
       <div className="flex w-full flex-col gap-3">
         <div className="flex flex-wrap gap-1.5">
           {Object.entries(STATES).map(([key, label]) => (
-            <Button key={key} variant={key === state ? 'primary' : 'secondary'} onClick={() => setState(key as State)}>{label}</Button>
+            <Button key={key} variant={key === state ? 'primary' : 'secondary'} onClick={() => { setState(key as State); setFilter({}) }}>{label}</Button>
           ))}
         </div>
         <div className="flex w-full max-w-3xl flex-col gap-12 rounded-3xl bg-kumo-base py-6 ring-1 ring-kumo-line">
           {/* A deployment of its own for each state, as the part reads it once. */}
           <ApiContext value={SESSION}>
             <AdminCapabilityProvider key={state} admin={fakeFor(state)}>
-              <AdminAuditSettings />
+              <AdminAuditSettings filter={filter} onFilterChange={setFilter} />
             </AdminCapabilityProvider>
           </ApiContext>
         </div>

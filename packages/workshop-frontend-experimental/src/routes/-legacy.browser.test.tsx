@@ -24,6 +24,18 @@ describe('old addresses', () => {
     expect(router.state.matches.map(({ routeId }) => routeId)).toEqual(['__root__', '/blueprint/$templateId'])
   })
 
+  it('opens the old audit log narrowed as its address said', async () => {
+    const router = await opened('/admin?tab=audit&kind=grant&admin=ada&pending=true&exposed=nothing')
+    const { pathname, search } = router.state.location
+    expect({ pathname, search }).toEqual({ pathname: '/settings', search: { section: 'admin-audit', admin: 'ada', kind: 'grant', pending: true } })
+  })
+
+  it('opens the old AI models page as the models part of the settings', async () => {
+    const router = await opened('/providers')
+    const { pathname, search } = router.state.location
+    expect({ pathname, search }).toEqual({ pathname: '/settings', search: { section: 'models' } })
+  })
+
   it('opens a gatekeeper’s app where the old address was in it', async () => {
     const router = await opened('/gatekeepers/context/collections/c1')
     expect(router.state.location.pathname).toBe('/apps/context/collections/c1')

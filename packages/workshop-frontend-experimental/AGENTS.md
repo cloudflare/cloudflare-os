@@ -988,7 +988,8 @@ says the user is an admin (`useIsAdmin`, `amIAdmin()` asked once a connection). 
 one is shown their first part instead. The parts are in `settings/admin/`, one file each, with
 their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `updates/`). Main's
 `/admin?tab=<tab>` is the part's `/settings?section=admin-*` here (`routes/-legacy.ts`), and back
-(`rpc/classicRoute.ts`).
+(`rpc/classicRoute.ts`). Main's AI models page, `/providers`, is the user's Models part
+(`/settings?section=models`) the same way, both ways.
 
 `AdminProvider`, round the settings page, holds the admin capability for the visit, so what an
 admin does there is one session in the audit log: the promise of `getAdminApi()`, never awaited,
@@ -1014,8 +1015,14 @@ length is saved or discarded by hand (`SettingText`), as Enter is a new line the
 - Access: sign-ups, finding people by name, and whether a gadget may be shared to view only
   (`setSnapshotSharingEnabled`), which the share dialog follows from the server's config.
 - Audit: what admins did this week, the log a page at a time under a filter menu (`ListToolbar`'s
-  kind), which lasts for the visit as the address names only the part, and how far an admin may
-  inspect and how long records are kept. A backend older than the log says so
+  kind), and how far an admin may inspect and how long records are kept. What the log is narrowed
+  to is in the address beside the part, under main's names
+  (`?section=admin-audit&kind=grant&pending=true`, read by `auditFilterOf`, plain and tested), so
+  a narrowed log can be linked and lasts a reload; a filter replaces the address, as choosing a
+  part does, and no other part's address keeps one. The page reads them with `auditFilterOf`
+  again rather than from what the route leaves, as whatever else an address says reaches
+  `useSearch()` too. Main's `/admin?tab=audit&…` arrives narrowed the same way, and goes back so.
+  A backend older than the log says so
   (`auditSettingsOf`). A pending content access request is approved, denied or withdrawn in its
   record's details (`RequestDecision`), and what came of it is said above the log, as there are no toasts.
 - Updates: the release, Check now and the way to the deploy flow, after the backend is told the
