@@ -40,6 +40,11 @@ const connectionOf = ({ connection }: { connection: string }) => connection || '
  * one asks first, as it lets a whole kind of action through from then on. A workspace that has
  * read sensitive data approves nothing by itself, so it offers no more, and says why; what was
  * approved before can still be stopped.
+ *
+ * A rule is used only for what a chat in Review mode does, where the action is one that may go
+ * without a person (`Overseer.setAutoApprovedActionKind()`), and the words here say so. A chat in
+ * Auto mode and what a gadget does outside a chat go by rules of their own, which one here does
+ * not change: Stop is not to be read as making those ask.
  */
 export const StandingApprovals = ({ approved, offers = [], failure, restricted = false, problem, onApprove, onStop }: StandingApprovalsProps) => {
   // The kind asked about, kept while its question closes, so that its words do not go before it has.
@@ -52,7 +57,7 @@ export const StandingApprovals = ({ approved, offers = [], failure, restricted =
         title="Always approved"
         description={restricted
           ? 'This workspace has read sensitive data, so every action asks first. What was approved before doesn’t apply while it has, and can still be stopped.'
-          : 'What anything in this workspace does without asking first. Stop one and it asks again.'}
+          : 'What chats in Review mode may do in this workspace without asking first. Stop one and they ask again. Nothing here changes a chat in Auto mode, or what a gadget does outside a chat.'}
         action={!restricted && offers.length > 0 && (
           <DropdownMenu icon={PlusSignIcon} label="Always approve" inPlace align="end">
             {offers.map((group) => (
@@ -84,7 +89,7 @@ export const StandingApprovals = ({ approved, offers = [], failure, restricted =
             <Button onClick={failure.onRetry}>Try again</Button>
           </SettingRow>
         )}
-        {approved?.length === 0 && <p className="py-4 text-kumo-subtle">Nothing. Every action asks first.</p>}
+        {approved?.length === 0 && <p className="py-4 text-kumo-subtle">Nothing. Chats in Review mode ask before every action.</p>}
         {approved?.map((approval) => (
           <SettingRow
             key={approval.key}
@@ -106,7 +111,7 @@ export const StandingApprovals = ({ approved, offers = [], failure, restricted =
           <div className="flex min-w-0 flex-1 flex-col gap-1 leading-snug">
             <Dialog.Title className="text-lg font-medium wrap-anywhere text-kumo-default">Always approve “{asked?.label}”?</Dialog.Title>
             <Dialog.Description className="text-sm text-pretty text-kumo-subtle">
-              From now on, anything in this workspace can do this {asked?.connection ? `on ${asked.connection}` : 'through its connection'} without asking first. Stop it here to have it ask again.
+              From now on, chats in Review mode may do this {asked?.connection ? `on ${asked.connection}` : 'through its connection'} without asking first. Stop it here to have them ask again. It changes nothing for a chat in Auto mode, or for what a gadget does outside a chat.
             </Dialog.Description>
           </div>
           <Dialog.Close render={(props) => <Button {...props} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />

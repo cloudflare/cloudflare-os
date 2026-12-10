@@ -1,5 +1,6 @@
 import { defaultParseSearch, defaultStringifySearch } from '@tanstack/react-router'
 import { parseAsideRef, parseItemPageId, validateSpotParam } from '@/aside/asideItems'
+import { asRouted } from '@/routedSearch'
 import { auditFilterOf } from '@/settings/admin/audit/auditFilter'
 
 /** Pages that are a page of their own in the old UI too, under the name they have there. */
@@ -35,17 +36,6 @@ const workspacePage = (id: string, chat: unknown, open: unknown, at?: unknown) =
   if (ref?.kind === 'output' && spot !== undefined) query.set('at', asRouted(spot))
   const written = query.toString()
   return `/workspace/${id}${written ? `?${written}` : ''}`
-}
-
-// A string as a router writes it in an address: quoted where it would otherwise be read back as
-// something else, such as a spot that is all digits.
-const asRouted = (value: string) => {
-  try {
-    JSON.parse(value)
-  } catch {
-    return value
-  }
-  return JSON.stringify(value)
 }
 
 /**

@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { OutputsFeedProvider } from '@/library/OutputsFeedProvider'
-import { forgetKeptDrafts, readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
+import { endKeptDrafts, forgetKeptDrafts, readKeptDraft, resumeKeptDrafts, writeKeptDraft } from '@/prefs/keptDrafts'
 import { ApiContext } from '@/rpc/ApiContext'
 import { ConnectionNotice } from '@/rpc/ConnectionNotice'
 import { ConnectionNoticeContext } from '@/rpc/ConnectionNoticeContext'
@@ -31,6 +31,8 @@ afterEach(() => {
   root.unmount()
   container.remove()
   forgetKeptDrafts()
+  // As on a page nobody is signing out of.
+  resumeKeptDrafts()
 })
 
 type Start = NewChatPaneProps['start']
@@ -143,6 +145,40 @@ it('puts a message that did not go back in the draft without writing over one an
   // This tab has its own words back, and the other's are still what a reload there opens with.
   await expect.poll(words, SOON).toBe('the first message')
   expect(readKeptDraft('ada/new')).toEqual(['a second thought'])
+})
+
+it('keeps no draft again for a first message that fails once signing out has begun', async () => {
+  let fail!: (error: Error) => void
+  const start = vi.fn<Start>(() => new Promise((_, reject) => { fail = reject }))
+  render({ start, draftKey: 'ada/new' })
+  await expect.poll(field, SOON).not.toBeNull()
+  field()!.focus()
+  await userEvent.keyboard('the first message{Enter}')
+  await expect.poll(() => start.mock.calls.length, SOON).toBe(1)
+  // Signing out forgets the drafts, and the page, which may yet stay, is still up for a moment.
+  endKeptDrafts(false)
+  fail(new Error('Could not start.'))
+  // The words are back in the draft, for a page that stays, and are not kept to outlast the sign-out.
+  await expect.poll(words, SOON).toBe('the first message')
+  expect(readKeptDraft('ada/new')).toBeUndefined()
+})
+
+it('keeps nothing of a draft that is changed by what is only read once signing out has begun', async () => {
+  let fail!: (error: Error) => void
+  const start = vi.fn<Start>(() => new Promise((_, reject) => { fail = reject }))
+  render({ start, draftKey: 'ada/new' })
+  await expect.poll(field, SOON).not.toBeNull()
+  field()!.focus()
+  await userEvent.keyboard('the first message{Enter}')
+  await expect.poll(() => start.mock.calls.length, SOON).toBe(1)
+  // Signing out, from a page that is sure to go.
+  endKeptDrafts(true)
+  fail(new Error('Could not start.'))
+  await expect.poll(words, SOON).toBe('the first message')
+  // The format the page asked for is only known now, and becomes the draft's: a change nobody wrote.
+  render({ start, draftKey: 'ada/new', format: { noun: 'Document', icon: 'fileText', onRemove: () => {} } })
+  await expect.poll(() => container.querySelector('[data-billow-item]'), SOON).not.toBeNull()
+  expect(readKeptDraft('ada/new')).toBeUndefined()
 })
 
 const file = (name: string) => new File([name], `${name}.txt`, { type: 'text/plain' })

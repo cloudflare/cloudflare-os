@@ -49,6 +49,10 @@ it('sets a rule only once the question it asks is confirmed', async () => {
 
   await vi.waitFor(() => expect(question()?.textContent).toContain('Always approve “Post a message”?'))
   expect(question()!.textContent).toContain('on #platform-leads')
+  // What a rule covers, and that it changes nothing else, so that it is not taken for more.
+  expect(question()!.textContent).toContain('chats in Review mode may do this')
+  expect(question()!.textContent).toContain('changes nothing for a chat in Auto mode, or for what a gadget does outside a chat')
+  expect(container.textContent).toContain('Nothing here changes a chat in Auto mode, or what a gadget does outside a chat')
   expect(onApprove).not.toHaveBeenCalled()
 
   await userEvent.click(answer('Cancel'))

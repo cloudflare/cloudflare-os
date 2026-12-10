@@ -436,7 +436,18 @@ where it was left, offers it afresh, as it is by then. A draft given something t
 of what was there. Each is under a key of its own in `localStorage`, twenty at most, the ones kept
 longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
 them all, from the classic design too, which shares the sign-in (its `forgetNextUiDrafts`, by the
-same prefix). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
+same prefix). The page is still up for a moment after that, and what a composer on it keeps
+meanwhile would outlast the sign-out: a message that did not go, given back to a new composer,
+or a draft changed by what was only read now, as the format it starts with. So a page that is
+sure to go keeps nothing more at all (`endKeptDrafts`). One that may yet stay, as the browser
+asks before leaving over a gadget's unsaved code and may be told to stay (`codeDrafts.any`, asked
+as signing out begins and again as the page starts to go, since code may be changed in between),
+keeps what is written in it as ever, and only what is put back with no one writing it is not
+kept again (`keptDraftIsOwn`); signing in on it again puts it back as any other
+(`resumeKeptDrafts`). A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
+A change that leaves what is kept as it was keeps nothing again (`Composer`'s `lastKept`): what
+the viewer is looking at comes and goes in the draft without a word being written, and writing
+the same out again would be in place of what another tab has kept of the chat since.
 A composer that went while its message was on its way forgets the draft once the message has gone
 only if what is kept is still its own keeping, the one it opened with or last made
 (`keptDraftRevision`, `forgetKeptDraftIf`): one kept under the same key since, as in another tab,
@@ -1189,7 +1200,14 @@ There is no Approvals part: nothing the user sets for every workspace is kept ye
 workspace approves without asking is listed in its own Settings tab, for whoever builds in it
 (`workspaces/WorkspaceStandingApprovals`, over `useStandingApprovals`, drawn by
 `blocks/StandingApprovals`), each with Stop, which makes it ask again: the one lasting way to take
-back an Always approve given from a chat or a gadget. Across from its title is the way to approve
+back an Always approve given from a chat or a gadget. A rule is used only for what a chat in
+Review mode does, where the action may go without a person (`Overseer.setAutoApprovedActionKind()`).
+A chat in Auto mode goes by what is auto-approvable, and what a gadget does outside a chat goes
+by the backend's rules for staged actions, which apply most as they are submitted and hold some
+for a person, as those of a gadget used by someone it was only shared with to use: a rule
+changes neither. The list and
+the question say what a rule covers and that it changes nothing for those, without saying what
+they do, so that Stop is not read as making them ask. Across from its title is the way to approve
 a kind ahead of any request: a menu of what the workspace's connections offer and it does not
 approve yet (`approvalOffers`, plain and tested), under the connection each is on, which asks
 before the rule is set, as it lets a whole kind of action through from then on. A workspace that
@@ -1650,7 +1668,10 @@ which chat made a gadget, so nothing claims to know it. The design record is
 `plans/gadget-to-chat.md`; the gallery has it as "SidePane as a gadget's page".
 
 Where the user is in it is in the page's address too (`?at=`, Beside the page), so a link to the
-page opens the gadget there and a reload leaves it where it was. The page has no composer, but
+page opens the gadget there and a reload leaves it where it was. A spot is a string whatever it
+looks like, so it is written to read back as one (`routedSearch.ts`: `?at=%2242%22` for a spot
+called `42`), where the address's other strings are written bare (`?open=12`) and read as what
+they look like. The page has no composer, but
 what its gadget says is kept: New chat finds the gadget still running beside it, at that spot,
 and its composer offers it to the first message (`NewChatPane`'s `useViewing`, for the workspace
 the chat starts in), which `newChat()` then carries.

@@ -209,8 +209,18 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   // made. One that kept nothing leaves the last as it was, which is then what may still be there.
   const [openedAt] = useState(() => (initialDraft || draftKey === undefined ? undefined : keptDraftRevision(draftKey)))
   const keptAt = useRef(openedAt)
-  const keep = (kept: DraftDocument) => {
-    if (draftKey !== undefined) keptAt.current = writeKeptDraft(draftKey, keptDraftOf(kept)) ?? keptAt.current
+  // What of the draft was last kept, as it is written out. A change that leaves that as it was,
+  // as what the viewer is looking at coming or going does, keeps nothing again: writing the same
+  // out once more would only be in place of what another tab has kept under the key since.
+  const [openedAs] = useState(() => JSON.stringify(keptDraftOf(opensWith)))
+  const lastKept = useRef(openedAs)
+  const keep = (kept: DraftDocument, again = false) => {
+    if (draftKey === undefined) return
+    const next = keptDraftOf(kept)
+    const written = JSON.stringify(next)
+    if (!again && written === lastKept.current) return
+    lastKept.current = written
+    keptAt.current = writeKeptDraft(draftKey, next) ?? keptAt.current
   }
   // The draft as its editor has it, which says each change.
   const [draft, setDraft] = useState(opensWith)
@@ -255,7 +265,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const pressed = useRef(false)
   useLayoutEffect(() => {
     fieldRef.current = editor.current?.getElement() ?? null
-    if (initialDraft && (!initialDraft.unsent || draftKey === undefined || keptDraftIsOwn(draftKey))) keep(opensWith)
+    // What it was given to start with is kept as that, whatever was kept there.
+    if (initialDraft && (!initialDraft.unsent || draftKey === undefined || keptDraftIsOwn(draftKey))) keep(opensWith, true)
     if (autoFocus) editor.current?.focus()
     // Only as it opens: where the focus is after that is the user's.
   }, [])

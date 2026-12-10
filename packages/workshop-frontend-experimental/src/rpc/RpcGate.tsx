@@ -16,6 +16,7 @@ import { ConnectionNotice } from './ConnectionNotice'
 import { ConnectionNoticeContext } from './ConnectionNoticeContext'
 import { setReportedUserId } from './errorReporting'
 import { SignInPane } from './SignInPane'
+import { resumeKeptDrafts } from '@/prefs/keptDrafts'
 import { clearToken, readToken, storeToken } from './token'
 
 type Session =
@@ -62,6 +63,8 @@ export const RpcGate = ({ connection, startsAt, children }: RpcGateProps) => {
   // Stable, as the sign-in page starts over on a new one.
   const [tokenReceived] = useState(() => (token: string) => {
     storeToken(token)
+    // Signed in on a page that stayed after signing out began: its drafts are kept as on any other.
+    resumeKeptDrafts()
     setSignIns((n) => n + 1)
   })
   const config = useServerConfig()

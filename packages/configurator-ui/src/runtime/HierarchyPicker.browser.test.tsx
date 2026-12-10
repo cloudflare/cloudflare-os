@@ -841,7 +841,9 @@ describe("search", () => {
 
     await userEvent.fill(page.getByRole("searchbox", { name: "Search Drive" }), "reports");
     await expect.element(list()).toHaveAccessibleName("Search results");
-    expect(page.getByRole("option").elements().map(row => row.textContent)).toEqual(["Reports"]);
+    // The list is named for the search before its results are in, so they are waited for. Not by
+    // an option called Reports, which "Everything in Reports" in the listing before it also is.
+    await expect.poll(() => page.getByRole("option").elements().map(row => row.textContent)).toEqual(["Reports"]);
   });
 
   it("tells same-named results apart by where they live and what they say of themselves", async () => {
