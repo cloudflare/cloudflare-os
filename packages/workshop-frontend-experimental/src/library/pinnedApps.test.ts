@@ -36,16 +36,24 @@ describe('setAppPinned', () => {
     expect(store.getSnapshot().pinnedApps).toHaveLength(MAX_PINNED_APPS)
   })
 
-  it('reclaims slots for apps missing from a complete feed, without dropping pins while catching up', async () => {
+  it('keeps unlisted newly pinned apps under the cap, and reclaims missing slots only at the cap', async () => {
     const { store, server } = started()
     await server().updated({})
+    // Pinning an app whose async library listing has not arrived yet must not be dropped when pinning another under the cap.
+    const newlyKept = { ...board, workpieceId: 77, title: 'New' }
+    const other = { ...board, workpieceId: 88, title: 'Other' }
+    expect(setAppPinned(store, newlyKept, true, [{ workspaceId: 'w', workpieceId: 88 }])).toBe(true)
+    expect(setAppPinned(store, other, true, [{ workspaceId: 'w', workpieceId: 88 }])).toBe(true)
+    expect(store.getSnapshot().pinnedApps.map(({ workpieceId }) => workpieceId)).toEqual([77, 88])
+
+    // Fill to the cap.
     for (let index = 0; index < MAX_PINNED_APPS; index++) setAppPinned(store, { ...board, workpieceId: index }, true)
     const fresh = { ...board, workpieceId: 99, title: 'Fresh' }
     // While the feed is still catching up (`listed` omitted), nothing is pruned and the cap holds.
     expect(setAppPinned(store, fresh, true)).toBe(false)
     expect(store.getSnapshot().pinnedApps).toHaveLength(MAX_PINNED_APPS)
 
-    // Once the complete feed shows only item 0 surviving, the 19 deleted slots are reclaimed.
+    // Once at the cap with a complete feed showing only item 0 surviving, missing slots are reclaimed.
     expect(setAppPinned(store, fresh, true, [{ workspaceId: 'w', workpieceId: 0 }, { workspaceId: 'w', workpieceId: 99 }])).toBe(true)
     expect(store.getSnapshot().pinnedApps.map(({ workpieceId }) => workpieceId)).toEqual([0, 99])
   })

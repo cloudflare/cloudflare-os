@@ -79,9 +79,9 @@ export class RecentChats {
           threads.set(key, chat)
           this.#publish({ threads })
         } else {
-          const existed = threads.delete(key)
+          threads.delete(key)
           this.#publish({ threads })
-          if (existed && chat === null) onRemoved?.(key)
+          if (chat === null) onRemoved?.(key)
         }
       },
       released,

@@ -48,18 +48,18 @@ describe('RecentChats', () => {
     stop()
   })
 
-  it('reports a tracked chat removed by the server, and not one merely absent from the snapshot', async () => {
+  it('reports any chat explicitly removed by the server, even outside the initial snapshot, without firing on the snapshot itself', async () => {
     const removed: string[] = []
     const { stop, listener } = started((key) => removed.push(key))
     await Promise.resolve()
     await listener().updated({ ...summary, chats: [thread(1), thread(2)] })
     expect(removed).toEqual([])
-    // Unknown chat removed: ignored.
+    // Live removal of a chat outside the initial bounded snapshot (e.g. deleted by a collaborator): reported.
     await listener().chatUpdated('w', 99, null, update)
-    expect(removed).toEqual([])
+    expect(removed).toEqual(['w:99'])
     // Tracked chat deleted: reported.
     await listener().chatUpdated('w', 2, null, update)
-    expect(removed).toEqual(['w:2'])
+    expect(removed).toEqual(['w:99', 'w:2'])
     stop()
   })
 })

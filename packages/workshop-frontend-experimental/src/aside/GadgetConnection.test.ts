@@ -361,7 +361,7 @@ describe('GadgetConnection', () => {
     // Fork switched to Review with no pending changes: metadata flips onBranch true -> false.
     chats().metadata({ ...chat(0), branchGadgets: undefined })
     connection.showWith(undefined)
-    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(connection.getSnapshot().ui).toMatchObject({ status: 'ready', load: 2 }))
     expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
     handshake(frame)
     await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenLastCalledWith(undefined))
@@ -386,6 +386,61 @@ describe('GadgetConnection', () => {
     expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
     handshake(frame)
     await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenLastCalledWith(undefined))
+    connection.stop()
+  })
+
+  it('replaces an in-flight forked load when switching to a clean chat even if an edit replay beats metadata', async () => {
+    const meta3 = deferred<AiChatMetadata | undefined>()
+    const bundle3 = deferred<UiBundle | null>()
+    const { connection, overseer, gadget, chats } = setUp()
+    vi.mocked(overseer.getChatMetadata).mockImplementation((chatId) => (chatId === 3 ? meta3.promise : Promise.resolve({ ...chat(0), id: chatId })))
+    vi.mocked(gadget.getUiBundle)
+      .mockImplementationOnce(() => bundle3.promise)
+      .mockImplementationOnce(async () => ({ jsCode: 'render()' }))
+    connection.start()
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledWith(3))
+
+    // Switch to clean chat 5 while chat 3 is still loading, then replay an edit for chat 3 before metadata resolves.
+    connection.showWith(5)
+    chats().changeApplied(3, 0, 1, person('agent'), { 41: [] })
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
+
+    // Even if chat 3's deferred bundle and metadata settle afterwards, mainline stays shown for chat 5.
+    meta3.resolve({ ...chat(0), id: 3, branchGadgets: [41] })
+    bundle3.resolve({ jsCode: 'render()' })
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    const ui = connection.getSnapshot().ui
+    expect(ui.status === 'ready' && ui.load).toBe(2)
+    connection.stop()
+  })
+
+  it('ignores a late handshake from a published fork frame once a mainline replacement load is in flight', async () => {
+    const replacement = deferred<UiBundle | null>()
+    const { connection, gadget, frame } = setUp({ branched: [3] })
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    vi.mocked(gadget.getUiBundle).mockImplementationOnce(() => replacement.promise)
+
+    // Switch to clean chat 5: quiet reload starts fetching mainline while load 1's fork frame is still published.
+    connection.showWith(5)
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+    expect(gadget.getUiBundle).toHaveBeenLastCalledWith(undefined)
+
+    // A late handshake from load 1's fork iframe must not connect to load 2's mainline server.
+    handshake(frame)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(gadget.connectToGadget).not.toHaveBeenCalled()
+
+    // Once load 2 publishes, its iframe connects cleanly to mainline.
+    replacement.resolve({ jsCode: 'render()' })
+    await vi.waitFor(() => {
+      const ui = connection.getSnapshot().ui
+      expect(ui.status === 'ready' && ui.load).toBe(2)
+    })
+    handshake(frame)
+    await vi.waitFor(() => expect(gadget.connectToGadget).toHaveBeenCalledOnce())
+    expect(gadget.connectToGadget).toHaveBeenCalledWith(undefined)
     connection.stop()
   })
 

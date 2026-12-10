@@ -20,6 +20,8 @@ export type ContextMenuProps = {
   onOpenChange?: (open: boolean) => void
 }
 
+const IN_TEXT_INPUT = 'input, textarea, [contenteditable]'
+
 // Chromium disables native Shift+F10 contextmenu dispatch on macOS; dispatch one at the focused
 // control so keyboard users can open row, card and sidebar menus without a Menu key.
 const openFromKeyboard = (event: KeyboardEvent<HTMLElement>) => {
@@ -27,7 +29,7 @@ const openFromKeyboard = (event: KeyboardEvent<HTMLElement>) => {
   const isShortcut = event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey)
   if (!isShortcut) return
   const target = event.target instanceof Element ? event.target : event.currentTarget
-  if (target.closest('input, textarea, [contenteditable]')) return
+  if (target.closest(IN_TEXT_INPUT)) return
   event.preventDefault()
   const rect = target.getBoundingClientRect()
   target.dispatchEvent(new MouseEvent('contextmenu', {
@@ -45,7 +47,17 @@ const openFromKeyboard = (event: KeyboardEvent<HTMLElement>) => {
  */
 export const ContextMenu = ({ trigger, 'aria-label': label, children, open, onOpenChange }: ContextMenuProps) => (
   <BaseContextMenu.Root open={open} onOpenChange={onOpenChange && ((next) => onOpenChange(next))}>
-    <BaseContextMenu.Trigger render={trigger} onKeyDown={openFromKeyboard} />
+    <BaseContextMenu.Trigger
+      render={trigger}
+      onKeyDown={openFromKeyboard}
+      onContextMenu={(event) => {
+        // Leave text inputs' own context menu alone (for example Shift+F10 or right-click while renaming).
+        if (event.target instanceof Element && event.target.closest(IN_TEXT_INPUT)) {
+          event.preventBaseUIHandler()
+          event.nativeEvent.stopPropagation()
+        }
+      }}
+    />
     <BaseContextMenu.Portal>
       <BaseContextMenu.Positioner collisionPadding={12} className="z-50">
         <BaseContextMenu.Popup

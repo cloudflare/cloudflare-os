@@ -62,6 +62,7 @@ describe('ContextMenu keyboard access', () => {
     const input = container.querySelector('input')!
     input.focus()
     await userEvent.keyboard('{Shift>}{F10}{/Shift}')
+    input.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(document.querySelector('[role="menu"]')).toBeNull()
   })

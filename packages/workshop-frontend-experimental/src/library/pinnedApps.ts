@@ -14,18 +14,22 @@ const same = (a: OutputRef, b: OutputRef) => a.workspaceId === b.workspaceId && 
 /**
  * Pins an app to the sidebar, keeping its title and icon to draw it by until the library has it,
  * or unpins it. Its place among what is pinned is `pinOrder`'s (`workspaces/pinOrder.ts`). When
- * `listed` is given (a complete library feed, not still catching up), pins for apps no longer in it
- * are dropped first so deleted apps do not keep occupying slots past `MAX_PINNED_APPS`. Returns
- * whether the change was made.
+ * at `MAX_PINNED_APPS` and `listed` is given (a complete library feed, not still catching up),
+ * pins for apps absent from it are reclaimed first so deleted apps do not permanently block new
+ * pins, without dropping newly pinned live apps while under the cap. Returns whether the change
+ * was made.
  */
 export const setAppPinned = (preferences: UserPreferences, app: PinnedAppRef, pinned: boolean, listed?: readonly OutputRef[]): boolean => {
   const { pinnedApps } = preferences.getSnapshot()
-  const active = pinned && listed ? pinnedApps.filter((other) => listed.some((entry) => same(other, entry))) : pinnedApps
-  if (active.some((other) => same(other, app)) === pinned || app.workspaceId.length > MAX_PREFERENCE_LENGTH) return false
+  if (pinnedApps.some((other) => same(other, app)) === pinned || app.workspaceId.length > MAX_PREFERENCE_LENGTH) return false
+  const atCap = pinned && pinnedApps.length >= MAX_PINNED_APPS
+  const active = atCap && listed ? pinnedApps.filter((other) => listed.some((entry) => same(other, entry))) : pinnedApps
   if (pinned && active.length >= MAX_PINNED_APPS) return false
   const kept: PinnedAppRef = { workspaceId: app.workspaceId, workpieceId: app.workpieceId, title: app.title.slice(0, MAX_PINNED_APP_TITLE), icon: app.icon }
   preferences.change(({ pinnedApps: current }) => {
-    const base = pinned && listed ? current.filter((other) => listed.some((entry) => same(other, entry))) : current
+    const base = pinned && listed && current.length >= MAX_PINNED_APPS
+      ? current.filter((other) => listed.some((entry) => same(other, entry)))
+      : current
     const others = base.filter((other) => !same(other, app))
     return { pinnedApps: pinned ? [...others, kept] : others }
   })
