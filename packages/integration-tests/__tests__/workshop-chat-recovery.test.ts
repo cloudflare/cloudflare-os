@@ -343,7 +343,7 @@ it.concurrent("after a chat compacts, the agent can search the messages that wer
   await api.addModel(model.userModel.profile, model.userModel.config);
   using ws = await api.newWorkspace();
 
-  const chatId = await ws.newChat("First question", SCRIPTED_MODEL_ID);
+  const chatId = await ws.newChat("First question", SCRIPTED_MODEL_ID, "auto");
   await waitFor("the first model request", async () => model.requests.length === 1 || null);
   await waitForIdleChat(ws, chatId);
   await ws.sendChatMessage(chatId, "Second question.", SCRIPTED_MODEL_ID);
