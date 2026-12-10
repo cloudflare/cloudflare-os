@@ -35,6 +35,7 @@ import { AutomationsPreview } from '@/gallery/AutomationsPreview'
 import { CardBlocksPreview } from '@/gallery/CardBlocksPreview'
 import { ChatMenuPreview } from '@/gallery/ChatMenuPreview'
 import { CodePreview } from '@/gallery/CodePreview'
+import { ComposerDraftPreview } from '@/gallery/ComposerDraftPreview'
 import { DeveloperPreview } from '@/gallery/DeveloperPreview'
 import { EmptyStatePreview } from '@/gallery/EmptyStatePreview'
 import { ExportPreview } from '@/gallery/ExportPreview'
@@ -673,6 +674,7 @@ const ComposerPage = () => {
       <Section title="Attachments (image, PDF, spreadsheet, code, and long filename)">
         <AttachmentPreview />
       </Section>
+      <ComposerDraftPreview />
       <Section title="Composer (in-place add menu)">
         <div className="flex w-full flex-col gap-3">
           <p className="text-sm text-kumo-subtle">

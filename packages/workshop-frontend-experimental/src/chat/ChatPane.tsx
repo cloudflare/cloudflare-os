@@ -44,6 +44,7 @@ import { THINKING, WRITING } from './statusWords'
 import { useLinkConnections } from './useLinkConnections'
 import { startWithFormat, type StartFormat } from './startWithFormat'
 import { useComposerOffers } from './useComposerOffers'
+import { useDraftUploads } from './useDraftUploads'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { useChatSession } from './useChatSession'
 import { useOpenNewOutputs } from './useOpenNewOutputs'
@@ -150,6 +151,8 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const composer = useRef<ComposerHandle>(null)
   // The viewer's own draft of the next message, kept on this device as it is written.
   const draftKey = chatDraftKey(useApi().user.id, workspaceId, chatId)
+  // Its files go up as they are added, and the message then carries them as they are there.
+  const uploads = useDraftUploads(workspaceId)
   const list = useRef<MessageListHandle>(null)
   const [sentFirst] = useState(() => firstMessageOf(workspaceId, chatId))
   const work = chat.status === 'ready' ? chat.work : EMPTY_FEED.work
@@ -384,7 +387,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     // The connections after the words, each where its capsule shows it.
     const given = connections?.flatMap(({ key }) => added.current.get(key) ?? []) ?? []
     const { text: written, capsules } = withCapsules(words, given)
-    const sent = await actions.send(request ?? written, model.id, files, capsules.length ? capsules : undefined, formats)
+    const sent = await actions.send(request ?? written, model.id, uploads?.attachable(files) ?? files, capsules.length ? capsules : undefined, formats)
     // Unless another format has been chosen to start with meanwhile.
     if (sent) setStartsWith((current) => (current === asked ? undefined : current))
     return sent
@@ -429,6 +432,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const agentActive = ready && chat.agentActive
   const waiting = ready ? chat.waiting : undefined
   const composerCommands = commands.commands
+  const draftUploads = uploads?.composer
   const commandsLoading = commands.loading
   const { summary: logged, take: takeLogs, peek: peekLogs, discard: discardLogs } = useCapturedLogs(workspaceId, chatId)
   const addLogs = useHandler(() => {
@@ -448,6 +452,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       ref={composer}
       onSend={sendMessage}
       draftKey={draftKey}
+      uploads={draftUploads}
       commands={composerCommands}
       commandsLoading={commandsLoading}
       onCommandsWanted={wantOffers}
@@ -459,7 +464,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     />
     <ChatStatusLine usage={usage} modelId={modelId} />
     </div>
-  ), [usage, modelId, logged, peekLogs, discardLogs, addLogs, sendMessage, draftKey, composerCommands, commandsLoading, wantOffers, draftLinks, addActions, startsWithFormat, agentActive, waiting, stopAgent, sendProblem, dismissProblem])
+  ), [usage, modelId, logged, peekLogs, discardLogs, addLogs, sendMessage, draftKey, draftUploads, composerCommands, commandsLoading, wantOffers, draftLinks, addActions, startsWithFormat, agentActive, waiting, stopAgent, sendProblem, dismissProblem])
 
   const hasEarlier = ready && chat.hasEarlier
   const loadingEarlier = ready && chat.loadingEarlier

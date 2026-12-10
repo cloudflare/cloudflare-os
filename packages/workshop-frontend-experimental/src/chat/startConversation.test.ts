@@ -77,6 +77,16 @@ describe('startConversation', () => {
     })
   })
 
+  it('starts the chat with a file that is in the workspace already as it is', async () => {
+    const fake = fakeOverseer()
+    const uploaded = { oid: 'oid-before', mimeType: 'text/csv', name: 'data.csv' }
+
+    await startConversation(() => fake.overseer, 'Chart this', [uploaded], 'model-1')
+
+    expect(fake.uploadBlob).not.toHaveBeenCalled()
+    expect(fake.newChat).toHaveBeenCalledExactlyOnceWith('Chart this', 'model-1', 'review', { attachments: [uploaded] })
+  })
+
   it('opens no workspace for files that are more than a message can carry', async () => {
     const open = vi.fn<() => NewConversationOverseer>(() => fakeOverseer().overseer)
     const files = Array.from({ length: 6 }, (_, index) => new File(['x'], `${index}.txt`))

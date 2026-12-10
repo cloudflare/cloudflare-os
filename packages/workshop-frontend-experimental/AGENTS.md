@@ -422,6 +422,24 @@ of what was there. Each is under a key of its own in `localStorage`, twenty at m
 longest ago going first, and none longer than 50,000 characters as it is kept; signing out forgets
 them all. A kept draft is still unsent work (`unsentWork`): the classic design does not read it.
 
+A draft's files go up as they are added to it, not as its message is sent, as a file can be
+100 MB (`chat/DraftUploads.ts`, plain and tested, held for the draft's page by `useDraftUploads`
+and given to `Composer` as `uploads`): each is streamed into the workspace the message goes to
+(`Overseer.uploadBlob`), a piece at a time and counted as the connection takes it, which is how
+far its tile says it has got (`ComposerAttachmentCard`: a bar along its foot, with no part said
+before it starts or once all of it is handed over and the workspace has yet to say it has it).
+Taking a file off calls its upload off, so the workspace stores no blob. One that did not get
+there says so on its tile, with why when pointed at and in the line over the draft
+(`ComposerNote`), and can be tried again, unless a message could not carry it (too large, or one
+more than five, which goes up once another is taken off). The draft cannot go while a file is on
+its way or did not get there. The message then carries each as the blob it is there
+(`Attachable`: a file still to upload, or its `ChatAttachmentHandle`), so nothing is uploaded
+twice; a composer without `uploads` leaves its files to whoever sends the message, as before. A
+blob is only in the workspace it was uploaded into: on the home page the workspace is made for
+the first file where there is none (`ensureWorkspace`), as for the first connection, and choosing
+another starts every file over there. Nothing is sent over a lost connection: the files wait, and
+start again once it is back.
+
 A turn the free requests ran out for (an error with the code `usage_limit`) ends on a row that
 offers Continue rather than Retry, and the way on opens by itself, once for each time they ran
 out, as the old app's did (`OutOfCredits`, drawn by `OutOfCreditsDialog`, which Continue opens

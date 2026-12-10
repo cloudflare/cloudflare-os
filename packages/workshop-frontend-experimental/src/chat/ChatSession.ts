@@ -23,7 +23,7 @@ import { liveToolLabel, liveToolSections, toolIcon } from './toolCalls'
 import { messageOptions } from './messageOptions'
 import { messageFiles } from './messageFiles'
 import { readAttachment } from './readAttachment'
-import { uploadAttachments } from './uploadAttachments'
+import { uploadAttachments, type Attachable } from './uploadAttachments'
 import { ActionUpdates, ChatSubscriber, type ChatEvents } from './ChatSubscriber'
 import { NO_USAGE, sameUsage, usageOf, type ChatUsage } from './chatUsage'
 
@@ -540,9 +540,10 @@ export class ChatSession {
    * uploaded for it to carry and the connections in `capsules` given to the chat, `formats` saying
    * where its words name a format or a template, and resolves to whether it went, so that whoever
    * drafted it can keep the draft when it did not. The message and the reply come back through the
-   * subscription, not from here; a failure is reported in the snapshot's `sendError`.
+   * subscription, not from here; a failure is reported in the snapshot's `sendError`. A file that
+   * was uploaded as the draft was written (`DraftUploads`) goes as it is.
    */
-  send = async (message: string | SlashCommandRequest, modelId: string, files: readonly File[] = [], capsules?: CapsuleSpecifier[], formats?: MessageFormatRef[]): Promise<boolean> => {
+  send = async (message: string | SlashCommandRequest, modelId: string, files: readonly Attachable[] = [], capsules?: CapsuleSpecifier[], formats?: MessageFormatRef[]): Promise<boolean> => {
     if (this.options.connection?.blocked()) return false
     const overseer = this.#overseer
     if (!overseer || !this.#loaded) {

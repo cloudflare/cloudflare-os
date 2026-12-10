@@ -24,7 +24,7 @@ import { ComposerPillTooltip } from './ComposerPillTooltip'
 import { ComposerProblem } from './ComposerProblem'
 import { linkEndedAt, linksIn } from './draftLinks'
 import { leadingCommand } from './slashCommands'
-import { useComposerAttachments } from './useComposerAttachments'
+import { attachmentsLabel, holdsDraft, uploadProblem, useComposerAttachments, type ComposerUploads } from './useComposerAttachments'
 import { useComposerAttachmentDrop } from './useComposerAttachmentDrop'
 import '@/billow/styles.css'
 import './Composer.css'
@@ -62,9 +62,9 @@ export type ComposerLinks = {
 
 export type ComposerProps = {
   /**
-   * Files are local draft attachments; uploading is the caller's responsibility. Resolves to
-   * whether the message went: the draft is cleared only once it has, and is kept, unsendable,
-   * while it is going.
+   * Files are local draft attachments; uploading is the caller's responsibility, as they are
+   * added (`uploads`) or as the message is sent. Resolves to whether the message went: the draft
+   * is cleared only once it has, and is kept, unsendable, while it is going.
    */
   onSend: (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[]) => boolean | Promise<boolean>
   /**
@@ -102,6 +102,13 @@ export type ComposerProps = {
    * with, and is told when the draft changes it: its pill deleted, or had back by undoing that.
    */
   format?: { value?: DraftFormat; onChange: (format: DraftFormat | undefined) => void }
+  /**
+   * The draft's files on their way up, where whoever has the composer uploads each as it is
+   * added rather than as the message is sent: its tile says how far it has got, taking it off
+   * calls it off, and one that failed can be tried again. The draft cannot go while one is still
+   * on its way or did not get there.
+   */
+  uploads?: ComposerUploads
   /** Why the last message did not go, shown over the composer until dismissed. */
   problem?: { message: string; onDismiss: () => void }
   /**
@@ -152,7 +159,7 @@ const formatKey = (format: DraftFormat | undefined) => format && `${format.templ
  * holds besides its words (the skill it goes with, the format it starts with, its connections) is
  * a pill each at its start, ahead of the words, which is deleted as a character is.
  */
-export const Composer = ({ onSend, initialDraft, draftKey, commands = [], commandsLoading, onCommandsWanted, format, problem, stop, addActions, endSlot, links, addMenuInPlace, autoFocus, ref }: ComposerProps) => {
+export const Composer = ({ onSend, initialDraft, draftKey, commands = [], commandsLoading, onCommandsWanted, format, uploads, problem, stop, addActions, endSlot, links, addMenuInPlace, autoFocus, ref }: ComposerProps) => {
   const editor = useRef<BillowEditorHandle<DraftRegistry>>(null)
   // The connections this draft was given, by their keys: one cut from it is had back as it was.
   const [given] = useState(() => new Map(initialDraft?.connections?.map((connection) => [connection.key, connection])))
@@ -188,7 +195,9 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   // Asked to stop and not yet stopped: steering would be refused, and asking again is no use.
   const [stopping, setStopping] = useState(false)
   if (stopping && !stop) setStopping(false)
-  const { attachments, addFiles, removeAttachment, clearAttachments } = useComposerAttachments(initialDraft?.files)
+  const { attachments, addFiles, removeAttachment, clearAttachments } = useComposerAttachments(initialDraft?.files, uploads)
+  // A file still on its way up holds the draft, as one that did not get there does until it is taken off.
+  const filesHeld = attachments.some(holdsDraft)
   // What a reload would lose: its words, its files and the connections made for it, or a message on its way.
   useUnsentWork(words !== '' || attachments.length > 0 || ready.length > 0 || sending)
   const addDraftFiles = (files: FileList | File[]) => {
@@ -236,7 +245,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const connectionsRefused = !!command && ready.length > 0
   // Steering the agent takes words alone: whatever else the draft holds waits for it to finish.
   const canSteer = !!stop && !stopping && !!words && attachments.length === 0 && ready.length === 0 && !command && !startsAs
-  const canSend = !sending && !connecting && !filesRefused && !connectionsRefused &&
+  const canSend = !sending && !connecting && !filesHeld && !filesRefused && !connectionsRefused &&
     (stop ? canSteer : !!command || !!words || attachments.length > 0 || ready.length > 0 || startsAs !== undefined)
   const showSend = !stop || canSteer
   // Why the draft cannot go as it is, where that is for what it holds rather than for want of words.
@@ -246,6 +255,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     if (filesRefused || connectionsRefused) return `${filesRefused ? 'Files' : 'Connections'} can’t go with a ${kind}. Remove them, or the ${kind}.`
     if (command && stop) return `${command.title} can be used once the agent has finished.`
     if (startsAs && stop) return `${startsAs.template ? 'Templates' : 'Formats'} can be used once the agent has finished.`
+    const notUploaded = uploadProblem(attachments)
+    if (notUploaded) return notUploaded
     return ready.length > 0 && stop ? 'Connections can be added once the agent has finished.' : undefined
   })()
   // Those chosen last first: with many skills, the + menu's few are those the user goes back to,
@@ -546,13 +557,18 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
               removeAttachment(id)
               editor.current?.focus()
             }}
+            // Its button goes as it is tried again, so the draft is where to carry on from.
+            onRetry={uploads && ((file) => {
+              uploads.onRetry(file)
+              editor.current?.focus()
+            })}
           />
           <ComposerNote refusal={refusal} />
         </div>
         {/* What the draft holds besides its words, said as it changes: its pills are out of the
             cursor's reach, so they are not come across by reading the draft. */}
         <span className="sr-only" role="status">
-          {[...pills.map(pillLabel), ...(attachments.length > 0 ? [`${attachments.length} ${attachments.length === 1 ? 'file' : 'files'} attached`] : [])].join(', ')}
+          {[...pills.map(pillLabel), ...(attachments.length > 0 ? [attachmentsLabel(attachments)] : [])].join(', ')}
         </span>
         <span id={removalHint} className="sr-only">Backspace at the start of the message removes what it holds, the last added first.</span>
         <div

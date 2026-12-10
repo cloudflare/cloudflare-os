@@ -5,7 +5,7 @@ import type { AddedConnection, ConnectionSource } from '@/connections/AddConnect
 import { withCapsules } from './capsules'
 import { messageOptions } from './messageOptions'
 import { missingCommand, slashRequestFor } from './slashCommands'
-import { assertAttachable, uploadAttachments } from './uploadAttachments'
+import { assertAttachable, uploadAttachments, type Attachable } from './uploadAttachments'
 
 /** The part of a workspace's Overseer that starting a conversation uses. */
 export type NewConversationOverseer = Pick<Overseer, 'newChat' | 'getMetadata' | 'uploadBlob' | 'listSlashCommands' | 'newGatekeeper' | 'newAiModelGatekeeper' | 'newAgentSpawnerGatekeeper' | 'newAdminGatekeeper'> & Disposable
@@ -33,8 +33,9 @@ const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSo
 }
 
 /**
- * Starts a conversation: a chat that begins with `text` and carries `files`, answered by `modelId`,
- * in the workspace `open` creates or opens; or, with `command`, one that begins with the skill or
+ * Starts a conversation: a chat that begins with `text` and carries `files`, each uploaded here
+ * unless it was into that workspace already, answered by `modelId`, in the workspace `open`
+ * creates or opens; or, with `command`, one that begins with the skill or
  * command given `text`, as that workspace offers it, which it may not. `formats` says where the
  * text names a format, for it to be drawn as one, and `connections` the connections it carries,
  * after its words: each made in another workspace than the one it starts in (one chosen after it
@@ -45,7 +46,7 @@ const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSo
 export const startConversation = async (
   open: () => NewConversationOverseer,
   text: string,
-  files: readonly File[],
+  files: readonly Attachable[],
   modelId: string,
   command?: ComposerCommand,
   formats?: MessageFormatRef[],

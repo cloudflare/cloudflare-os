@@ -11,6 +11,7 @@ import { Composer, type ComposerHandle, type ComposerProps } from './Composer'
 import type { ComposerCommand } from './composerCommand'
 import type { ComposerConnection } from './ComposerConnectionLines'
 import type { DraftFormat } from './composerDraft'
+import type { AttachmentUpload, ComposerUploads } from './useComposerAttachments'
 // As the app draws it: how a draft keeps its spaces, for one, is its styles' doing.
 import '@/styles.css'
 
@@ -235,4 +236,79 @@ it('tells whoever has the composer of the format a draft was kept with', async (
   await render({ draftKey: 'ada/new', format: { onChange } })
   await expect.poll(pills).toEqual(['Document'])
   await expect.poll(() => onChange.mock.calls).toEqual([[asDocument]])
+})
+
+// A draft whose files are uploaded as they are added, by a keeper the test stands in for: what
+// it was told, and the composer drawn again with how far each file has got.
+const uploading = async (props: Partial<ComposerProps> = {}) => {
+  const told = { onAdd: vi.fn<ComposerUploads['onAdd']>(), onRemove: vi.fn<ComposerUploads['onRemove']>(), onRetry: vi.fn<ComposerUploads['onRetry']>() }
+  const onSend = await render({ ...props, uploads: { of: new Map(), ...told } })
+  await userEvent.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, new File(['notes'], 'notes.txt', { type: 'text/plain' }))
+  await expect.poll(() => told.onAdd.mock.calls.length).toBe(1)
+  const file = told.onAdd.mock.calls[0][0][0]
+  const got = (state: AttachmentUpload) => root.render(<Composer {...props} onSend={onSend} uploads={{ of: new Map([[file, state]]), ...told }} />)
+  return { onSend, told, file, got }
+}
+const progress = () => container.querySelector('[role="progressbar"]')
+const button = (name: string) => container.querySelector<HTMLElement>(`button[aria-label="${name}"]`)
+
+it('holds a draft whose file is still on its way up, saying how far it has got, and sends it once it is there', async () => {
+  const { onSend, file, got } = await uploading()
+  field()!.focus()
+  await type('see this{Enter}')
+  // Still to start: no part of it to say.
+  await expect.poll(() => progress()?.getAttribute('aria-label')).toBe('Uploading notes.txt')
+  expect(progress()!.hasAttribute('aria-valuenow')).toBe(false)
+  expect(button('Send')!.hasAttribute('disabled')).toBe(true)
+  got({ status: 'uploading', sent: 2 })
+  await expect.poll(() => progress()?.getAttribute('aria-valuenow')).toBe('40')
+  await type('{Enter}')
+  expect(onSend).not.toHaveBeenCalled()
+  got({ status: 'uploaded' })
+  await expect.poll(progress).toBeNull()
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['see this', [file], undefined, undefined]])
+})
+
+it('says why a file did not get there, tries it again when asked, and lets the draft go once it is taken off', async () => {
+  const { onSend, told, file, got } = await uploading()
+  got({ status: 'failed', message: 'Couldn’t upload notes.txt: The connection was lost.' })
+  await expect.poll(() => container.querySelector('[role="alert"]')?.textContent).toBe('Couldn’t upload notes.txt: The connection was lost.')
+  field()!.focus()
+  await type('see this{Enter}')
+  expect(onSend).not.toHaveBeenCalled()
+  button('Try uploading notes.txt again')!.click()
+  expect(told.onRetry.mock.calls).toEqual([[file]])
+  // Its button goes as it is tried, so the draft has the focus.
+  await expect.poll(focused).toBe('Message')
+  button('Remove notes.txt')!.click()
+  await expect.poll(() => told.onRemove.mock.calls).toEqual([[[file]]])
+  await expect.poll(() => container.querySelector('[role="alert"]')).toBeNull()
+  // Back in the draft, to carry on.
+  await expect.poll(focused).toBe('Message')
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['see this', [], undefined, undefined]])
+})
+
+it('offers no way to try again a file a message cannot carry, and calls off one that is taken off on its way', async () => {
+  const { told, file, got } = await uploading()
+  got({ status: 'uploading', sent: 1 })
+  await expect.poll(() => button('Cancel uploading notes.txt')).not.toBeNull()
+  got({ status: 'failed', message: 'notes.txt is larger than 100 MB, the most a file can be.', final: true })
+  await expect.poll(() => container.querySelector('[role="alert"]')?.textContent).toBe('notes.txt is larger than 100 MB, the most a file can be.')
+  expect(button('Try uploading notes.txt again')).toBeNull()
+  got({ status: 'uploading', sent: 1 })
+  await expect.poll(() => button('Cancel uploading notes.txt')).not.toBeNull()
+  button('Cancel uploading notes.txt')!.click()
+  await expect.poll(() => told.onRemove.mock.calls).toEqual([[[file]]])
+})
+
+it('tells whoever uploads them of the files a draft opens with, and that they went with its message', async () => {
+  const told = { onAdd: vi.fn<ComposerUploads['onAdd']>(), onRemove: vi.fn<ComposerUploads['onRemove']>(), onRetry: vi.fn<ComposerUploads['onRetry']>() }
+  const file = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+  const onSend = await render({ initialDraft: { text: 'see this', files: [file] }, uploads: { of: new Map([[file, { status: 'uploaded' }]]), ...told } })
+  expect(told.onAdd.mock.calls).toEqual([[[file]]])
+  await type('{Enter}')
+  await expect.poll(() => onSend.mock.calls).toEqual([['see this', [file], undefined, undefined]])
+  await expect.poll(() => told.onRemove.mock.calls).toEqual([[[file]]])
 })

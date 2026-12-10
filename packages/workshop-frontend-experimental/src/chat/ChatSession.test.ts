@@ -1383,6 +1383,19 @@ describe('ChatSession', () => {
       })
     })
 
+    it('sends a file that was uploaded as the draft was written as it is, and uploads the rest', async () => {
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
+      const session = await started(fake)
+      const uploaded = { oid: 'oid-before', mimeType: 'image/png', name: 'chart.png' }
+
+      await session.send('see these', 'model-1', [uploaded, new File(['notes'], 'notes.txt', { type: 'text/plain' })])
+
+      expect(fake.uploadBlob).toHaveBeenCalledOnce()
+      expect(fake.sendChatMessage).toHaveBeenCalledExactlyOnceWith(0, 'see these', 'model-1', {
+        attachments: [uploaded, { oid: 'oid-5', mimeType: 'text/plain', name: 'notes.txt' }],
+      })
+    })
+
     it('does not send the message when a file cannot be uploaded', async () => {
       const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]))
       fake.uploadBlob.mockRejectedValueOnce(new Error('Blob too large'))

@@ -1,0 +1,114 @@
+/* eslint-disable react/react-in-jsx-scope */
+// The home page's composer over a made-up backend, as the app draws it: what it opens with, what
+// it keeps, and how the files of a chat that does not exist yet get to the workspace it starts in.
+
+import { useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { OutputsFeedProvider } from '@/library/OutputsFeedProvider'
+import { forgetKeptDrafts, readKeptDraft } from '@/prefs/keptDrafts'
+import { ApiContext } from '@/rpc/ApiContext'
+import { ConnectionNotice } from '@/rpc/ConnectionNotice'
+import { ConnectionNoticeContext } from '@/rpc/ConnectionNoticeContext'
+import { PublicApiContext } from '@/rpc/PublicApiContext'
+import { WorkspacesProvider } from '@/workspaces/WorkspacesProvider'
+import { createMockApi, MOCK_WORKSPACE_ID } from './mock/mockApi'
+import { SCENARIOS } from './mock/scenarios'
+import { NewChatPane, type NewChatPaneProps } from './NewChatPane'
+import '@/styles.css'
+
+let container: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  root.unmount()
+  container.remove()
+  forgetKeptDrafts()
+})
+
+type Start = NewChatPaneProps['start']
+
+// Home, with no workspace chosen: one is made when it is asked for, and is then where the chat starts.
+const Home = ({ start, ensured, ...props }: Partial<NewChatPaneProps> & { start: Start; ensured?: () => void }) => {
+  const [made, setMade] = useState<string>()
+  return (
+    <NewChatPane
+      greeting="Hello Ada"
+      listCommands={async () => []}
+      onStarted={async () => {}}
+      startIn={made}
+      ensureWorkspace={async () => {
+        ensured?.()
+        setMade(MOCK_WORKSPACE_ID)
+      }}
+      {...props}
+      start={start}
+    />
+  )
+}
+
+const render = (props: Parameters<typeof Home>[0]) => {
+  const { session, publicApi } = createMockApi(SCENARIOS.find(({ id }) => id === 'plain')!)
+  root.render(
+    <ConnectionNoticeContext value={new ConnectionNotice()}>
+      <ApiContext value={session}>
+        <WorkspacesProvider>
+          <OutputsFeedProvider>
+            <PublicApiContext value={publicApi}>
+              <Home {...props} />
+            </PublicApiContext>
+          </OutputsFeedProvider>
+        </WorkspacesProvider>
+      </ApiContext>
+    </ConnectionNoticeContext>,
+  )
+}
+
+const field = () => container.querySelector<HTMLElement>('[aria-label="Message"]')
+// What is written in it, without the editor's own marks.
+const words = () => field()?.textContent?.replaceAll('\u200b', '')
+const sendButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')
+// The whole page is drawn over a backend that answers in its own time, so it is given longer than a block is.
+const SOON = { timeout: 5000 }
+
+it('opens with what a link asked for, which is the draft from then on, and has it back after a reload', async () => {
+  const start = vi.fn<Start>()
+  render({ start, initialText: 'Create a daily brief.', draftKey: 'ada/new' })
+  await expect.poll(words, SOON).toBe('Create a daily brief.')
+  await expect.poll(() => readKeptDraft('ada/new'), SOON).toEqual(['Create a daily brief.'])
+  field()!.focus()
+  await userEvent.keyboard(' For Mondays.')
+  // The page goes and comes back, at home's own address by now.
+  root.unmount()
+  root = createRoot(container)
+  render({ start, draftKey: 'ada/new' })
+  await expect.poll(words, SOON).toBe('Create a daily brief. For Mondays.')
+  expect(start).not.toHaveBeenCalled()
+})
+
+it('makes the workspace for a file added before the chat exists, uploads it there, and starts the chat with it as it is there', async () => {
+  const ensured = vi.fn<() => void>()
+  const start = vi.fn<Start>(async () => ({ workspaceId: MOCK_WORKSPACE_ID, chatId: 1 }))
+  render({ start, ensured })
+  await expect.poll(field, SOON).not.toBeNull()
+  // Seen, and nothing asked of it yet: no workspace is made for a page that is only opened.
+  expect(ensured).not.toHaveBeenCalled()
+  await userEvent.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, new File(['notes'], 'notes.txt', { type: 'text/plain' }))
+  await expect.poll(() => ensured.mock.calls.length, SOON).toBe(1)
+  // There once the workspace has it: only then can it go.
+  await expect.poll(() => container.querySelector('[role="progressbar"]'), SOON).toBeNull()
+  await expect.poll(() => sendButton()?.disabled, SOON).toBe(false)
+  field()!.focus()
+  await userEvent.keyboard('see this{Enter}')
+  await expect.poll(() => start.mock.calls.length, SOON).toBe(1)
+  const [text, files] = start.mock.calls[0]
+  expect(text).toBe('see this')
+  expect(files).toEqual([{ oid: expect.stringMatching(/^blob-/), mimeType: 'text/plain', name: 'notes.txt' }])
+  expect(ensured).toHaveBeenCalledOnce()
+})

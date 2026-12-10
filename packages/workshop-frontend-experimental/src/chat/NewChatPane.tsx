@@ -24,6 +24,8 @@ import { describeModelProblem, useDefaultModel } from './useDefaultModel'
 import { useChatCommands } from './useChatCommands'
 import { useLinkConnections } from './useLinkConnections'
 import { useComposerOffers } from './useComposerOffers'
+import { useDraftUploads } from './useDraftUploads'
+import type { Attachable } from './uploadAttachments'
 
 // The words of a message, as the parts it is drawn in, those there are.
 const words = (text: string): UserMessagePart[] => (text ? [{ type: 'text', text }] : [])
@@ -66,11 +68,12 @@ export type NewChatPaneProps = {
   /** The workspace the conversation starts in, where that is still to choose, under the greeting's composer. */
   workspace?: ChatStartProps['workspace']
   /**
-   * Starts the conversation with its first message and the files it carries, `formats` saying
-   * where the message names a format and `connections` what it is given, wherever each was made;
-   * or with a skill and the words it is given (see `startConversation`).
+   * Starts the conversation with its first message and the files it carries, each as it is in
+   * the workspace it starts in where it was uploaded there already, `formats` saying where the
+   * message names a format and `connections` what it is given, wherever each was made; or with a
+   * skill and the words it is given (see `startConversation`).
    */
-  start: (text: string, files: File[], modelId: string, command?: ComposerCommand, formats?: MessageFormatRef[], connections?: DraftConnection[]) => Promise<StartedChat>
+  start: (text: string, files: Attachable[], modelId: string, command?: ComposerCommand, formats?: MessageFormatRef[], connections?: DraftConnection[]) => Promise<StartedChat>
   /**
    * The workspace the conversation starts in, where it exists already, as one chosen or one made
    * for it (`ensureWorkspace`): its commands are offered, and where the user builds in it,
@@ -163,6 +166,8 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   }
   // A link in the first message is a connection as in any other, the workspace made for the first of them.
   const links = useLinkConnections(startIn, composer, added, ensureWorkspace)
+  // Its files go up as they are added, into the workspace it starts in, made for the first of them.
+  const uploads = useDraftUploads(startIn, ensureWorkspace)
   const linkForm = links?.form && <ConnectResource {...links.form} />
   // A failure leaves the commands unread; sending still makes the workspace as it goes.
   const onCommandsWanted = () => {
@@ -185,7 +190,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
       const message = asked ? startWithFormat(asked, text) : { text, formats: undefined }
       // The connections after the words, each where its capsule shows it. A skill takes none.
       const given = command ? [] : connections?.flatMap(({ key }) => added.current.get(key) ?? []) ?? []
-      const started = await start(message.text, files, model.id, command, message.formats, given)
+      const started = await start(message.text, uploads?.attachable(files) ?? files, model.id, command, message.formats, given)
       // Drawn by the chat as it is here until its history is read, so it doesn't blink out.
       handOverFirstMessage(started.workspaceId, started.chatId, shownOf({ text, files, command, format: asked }))
       await onStarted(started)
@@ -207,7 +212,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   if (greeting !== undefined && !pending) {
     return (
       <StartLayout header={header}>
-        <ChatStart ref={composer} greeting={greeting} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} problem={composerProblem} workspace={workspace} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
+        <ChatStart ref={composer} greeting={greeting} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} uploads={uploads?.composer} problem={composerProblem} workspace={workspace} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
         {startIn !== undefined && <AddConnection workspaceId={startIn} open={adding.open} start={adding.start} onOpenChange={changeAdding} to="this chat" onAdded={onAdded} />}
         {linkForm}
       </StartLayout>
@@ -217,7 +222,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   return (
     // The message being sent has its format in it, so the composer under it starts with none.
     // Its links are the greeting's composer's, where that is what was sent from.
-    <ChatLayout header={sendingHeader} composer={<Composer ref={composer} onSend={send} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={pending ? undefined : composerFormat} problem={composerProblem} addActions={addActions} links={greeting === undefined ? links?.draft : undefined} endSlot={modelPicker} />}>
+    <ChatLayout header={sendingHeader} composer={<Composer ref={composer} onSend={send} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={pending ? undefined : composerFormat} uploads={uploads?.composer} problem={composerProblem} addActions={addActions} links={greeting === undefined ? links?.draft : undefined} endSlot={modelPicker} />}>
       {/* In the conversation's own list, so it is where the conversation this becomes will be. */}
       <MessageList messages={[]}>
         {pending && <UserMessage {...shownOf(pending)} />}
