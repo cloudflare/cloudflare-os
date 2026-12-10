@@ -1,3 +1,4 @@
+import { ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
 import { readGoogleJson } from "./google-response";
 
@@ -7,16 +8,17 @@ export const GOOGLE_FORM_MIME_TYPE = "application/vnd.google-apps.form";
 const API_BASE = "https://forms.googleapis.com/v1/forms";
 // A form of a few hundred questions is some hundreds of KiB; 10 MiB matches the Docs bound.
 const MAX_FORM_BYTES = 10 * 1024 * 1024;
-// A page of responses holds at most RESPONSES_PAGE_SIZE of them, each a few KiB unless it answers
-// long paragraphs, so a page this large means a form of unusually long answers.
+// A page of responses holds at most RESPONSES_PAGE_SIZES[0] of them, each a few KiB unless it
+// answers long paragraphs, so a page this large means a form of unusually long answers.
 const MAX_RESPONSES_BYTES = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30_000;
 
 /**
- * Responses one page asks Google for. Google returns at most 5,000 unasked, which a form of long
- * answers could not fit in one cursor page.
+ * Responses one page asks Google for, fewest last. Google returns at most 5,000 unasked, which a
+ * form of long answers could not fit in one cursor page; a page over the byte cap is asked for again
+ * in the next size, and Google lets a continuation change its size.
  */
-export const RESPONSES_PAGE_SIZE = 100;
+export const RESPONSES_PAGE_SIZES = [100, 20, 4, 1];
 
 /** A choice question's `Option`. */
 export type RestOption = {
@@ -128,16 +130,26 @@ export class GoogleFormsApi {
 
   /**
    * One page of responses, `submittedAfter` (an RFC 3339 UTC timestamp) keeping only those last
-   * submitted after it. A continuation must repeat the first page's filter.
+   * submitted after it. A continuation must repeat the first page's filter. A page too large to read
+   * is asked for again with fewer responses (see {@link RESPONSES_PAGE_SIZES}), so a run of long
+   * answers cannot stop a listing at one place for good.
    */
-  listResponses(
+  async listResponses(
     formId: string, options: { pageToken?: string; submittedAfter?: string } = {},
   ): Promise<RestResponsePage> {
-    return this.#get<RestResponsePage>(`${encodeURIComponent(formId)}/responses`, {
-      pageSize: String(RESPONSES_PAGE_SIZE),
-      ...(options.pageToken ? { pageToken: options.pageToken } : {}),
-      ...(options.submittedAfter ? { filter: `timestamp > ${options.submittedAfter}` } : {}),
-    }, "list responses", MAX_RESPONSES_BYTES);
+    for (let [attempt, pageSize] of RESPONSES_PAGE_SIZES.entries()) {
+      try {
+        return await this.#get<RestResponsePage>(`${encodeURIComponent(formId)}/responses`, {
+          pageSize: String(pageSize),
+          ...(options.pageToken ? { pageToken: options.pageToken } : {}),
+          ...(options.submittedAfter ? { filter: `timestamp > ${options.submittedAfter}` } : {}),
+        }, "list responses", MAX_RESPONSES_BYTES);
+      } catch (error) {
+        let tooLarge = error instanceof Error && error.cause instanceof ResponseTooLargeError;
+        if (!tooLarge || attempt === RESPONSES_PAGE_SIZES.length - 1) throw error;
+      }
+    }
+    throw new Error("unreachable");
   }
 
   /**

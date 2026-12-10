@@ -124,9 +124,6 @@ export class GoogleFormsGatekeeperImpl
   }
 }
 
-/** A form's title and what its answers are labelled by, read once for a cursor or a response. */
-type FormLabels = { title: string; labels: QuestionLabels };
-
 @validateRpc()
 export class GoogleFormSessionImpl extends ApprovalQueueRpcTarget implements GoogleFormSession {
   #api: GoogleFormsApi;
@@ -140,16 +137,19 @@ export class GoogleFormSessionImpl extends ApprovalQueueRpcTarget implements Goo
     this.#queue = queue;
   }
 
-  async #labels(): Promise<FormLabels> {
-    let form = await this.#api.getForm(this.#formId);
-    return { title: formOf(form).title, labels: questionLabels(form) };
+  /** What the form's answers are labelled by, read once for a cursor or a response. */
+  async #labels(): Promise<QuestionLabels> {
+    return questionLabels(await this.#api.getForm(this.#formId));
   }
+
+  // Observation descriptions never name the form. The workspace keeps them in its activity log
+  // after the connection is removed, when no observer check guards the form's title any longer.
 
   async getForm(): Promise<GoogleForm> {
     let form = formOf(await this.#api.getForm(this.#formId));
     await this.#queue.authorizeObservation({
       title: "Read Google Form",
-      description: `Read the questions and settings of the form "${form.title}".`,
+      description: "Read the questions and settings of a Google Form.",
     });
     return form;
   }
@@ -159,7 +159,7 @@ export class GoogleFormSessionImpl extends ApprovalQueueRpcTarget implements Goo
       ? undefined : rfc3339(options.submittedAfter);
     // The form is read once for the cursor, when its first page needs it, to label every page; a
     // read that fails is tried again by the next page rather than failing every one after it.
-    let form: Promise<FormLabels> | undefined;
+    let form: Promise<QuestionLabels> | undefined;
     let labels = () => form ??= this.#labels().catch((error: unknown) => {
       form = undefined;
       throw error;
@@ -171,14 +171,13 @@ export class GoogleFormSessionImpl extends ApprovalQueueRpcTarget implements Goo
         return { items: page.responses ?? [], nextPageToken: page.nextPageToken };
       },
       buildEntries: async responses => {
-        let { labels: byQuestion } = await labels();
+        let byQuestion = await labels();
         return responses.map(response => responseOf(response, byQuestion));
       },
       authorize: async entries => {
-        let { title } = await labels();
         await this.#queue.authorizeObservation({
           title: "Read Google Form responses",
-          description: `Read ${entries.length} response(s) to the form "${title}"` +
+          description: `Read ${entries.length} response(s) to a Google Form` +
             (submittedAfter ? `, submitted after ${submittedAfter}.` : "."),
         });
       },
@@ -189,7 +188,7 @@ export class GoogleFormSessionImpl extends ApprovalQueueRpcTarget implements Goo
   async getResponse(responseId: string): Promise<FormResponse> {
     // An ID is checked before it is put in the request's path, where `..` would name another one.
     if (!RESPONSE_ID.test(responseId)) throw noResponse(responseId);
-    let [response, { title, labels }] = await Promise.all([
+    let [response, labels] = await Promise.all([
       this.#api.getResponse(this.#formId, responseId).catch((error: unknown) => {
         // A response ID is Google's long random one, so saying there is none discloses nothing.
         if (error instanceof GoogleApiError && error.httpStatus === 404) throw noResponse(responseId);
@@ -200,7 +199,7 @@ export class GoogleFormSessionImpl extends ApprovalQueueRpcTarget implements Goo
     if (response.responseId !== responseId) throw new Error("Google Forms returned a different response");
     await this.#queue.authorizeObservation({
       title: "Read a Google Form response",
-      description: `Read one response to the form "${title}".`,
+      description: "Read one response to a Google Form.",
     });
     return responseOf(response, labels);
   }
@@ -212,24 +211,34 @@ function noResponse(responseId: string): Error {
 }
 
 /**
- * An RFC 3339 timestamp: a date, a time with up to nine fractional digits, as Google writes
- * `lastSubmittedTime`, and `Z` or an offset.
+ * An RFC 3339 timestamp: a date, then a time with up to nine fractional digits, as Google writes
+ * `lastSubmittedTime`, and `Z` or an offset. The time may be left out, for the start of a UTC day.
  */
-const RFC3339 = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(\.\d{1,9})?([Zz]|[+-]\d{2}:\d{2})$/;
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(?:[Zz]|([+-])(\d{2}):(\d{2})))?$/;
+
+/** Whether `year`-`month`-`day` is a day the calendar has, so February 30 isn't read as March 2. */
+function isCalendarDay(year: number, month: number, day: number): boolean {
+  let date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
 
 /**
- * `timestamp` as the RFC 3339 UTC form the Forms API filters by, or an agent-readable refusal. An
- * RFC 3339 timestamp keeps all its fractional digits: a `lastSubmittedAt` passed back as a cutoff
- * names that response's own moment, which rounding down to milliseconds would put before it, so
- * every poll would return it again.
+ * `timestamp` as the RFC 3339 UTC form the Forms API filters by, or an agent-readable refusal. It
+ * keeps all its fractional digits: a `lastSubmittedAt` passed back as a cutoff names that response's
+ * own moment, which rounding down to milliseconds would put before it, so every poll would return
+ * it again.
  */
 function rfc3339(timestamp: string): string {
   let parts = RFC3339.exec(timestamp);
-  let time = Date.parse(parts ? `${parts[1]}T${parts[2]}${parts[4]!.toUpperCase()}` : timestamp);
-  if (Number.isNaN(time)) {
+  // A part left out (the time, or the offset of a time in UTC) is 0.
+  let [year, month, day, hour, minute, second, offsetHours, offsetMinutes] =
+    [1, 2, 3, 4, 5, 6, 9, 10].map(group => Number(parts?.[group] ?? 0));
+  if (!parts || !isCalendarDay(year, month, day) || hour > 23 || minute > 59 || second > 59 ||
+      offsetHours > 23 || offsetMinutes > 59) {
     throw new Error(
       '"submittedAfter" must be an ISO 8601 timestamp, such as "2026-12-01T00:00:00Z".');
   }
-  let utc = new Date(time).toISOString();
-  return parts ? `${utc.slice(0, 19)}${parts[3] ?? ""}Z` : utc;
+  let offset = (parts[8] === "-" ? -1 : 1) * (offsetHours * 60 + offsetMinutes) * 60_000;
+  let utc = Date.UTC(year, month - 1, day, hour, minute, second) - offset;
+  return `${new Date(utc).toISOString().slice(0, 19)}${parts[7] ?? ""}Z`;
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { matchesResourceUrlPattern } from "@gadgets/workshop-shared/gatekeeper";
 import {
   BIGQUERY_RESOURCE, CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GMAIL_RESOURCE, GOOGLE_CALENDAR_RESOURCE,
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
@@ -38,7 +39,7 @@ describe("resource declarations", () => {
       "https://docs.google.com/document/d/:docId/*",
       "https://docs.google.com/spreadsheets/d/:spreadsheetId/*",
       "https://docs.google.com/presentation/d/:presentationId/*",
-      "https://docs.google.com/forms/d/:formId/*",
+      "https://docs.google.com/forms/d/:formId([A-Za-z0-9_\\-]{2,})/*",
       "https://calendar.google.com/calendar/:calendarId/*",
       "https://drive.google.com/drive/my-drive",
       "https://drive.google.com/drive/folders/:folderId",
@@ -712,6 +713,18 @@ describe("parseResourceUrl", () => {
     it.each(["a%2Fb", "a%20b", "a.b"])("refuses a form ID outside Drive's alphabet: %s", id => {
       expect(() => parseResourceUrl(`https://docs.google.com/forms/d/${id}/edit`))
         .toThrow("Invalid Google Forms URL: no form ID found");
+    });
+
+    // The Workshop takes an agent's request for a URL its pattern matches, so a respondents' link
+    // must not match the form type's, or the request would open a picker it cannot fill.
+    it("matches its editors' link, and not the respondents' link", () => {
+      let pattern = GOOGLE_FORM_RESOURCE.urlPattern;
+      expect(matchesResourceUrlPattern(pattern, "https://docs.google.com/forms/d/1FAIpQLSd-x_9/edit")).toBe(true);
+      for (let link of [
+        "https://docs.google.com/forms/d/e/1FAIpQLSd-x_9/viewform", "https://docs.google.com/forms/d/e/",
+      ]) {
+        expect(matchesResourceUrlPattern(pattern, link), link).toBe(false);
+      }
     });
 
     it("is read-only, on the Drive card, and creates nothing", () => {

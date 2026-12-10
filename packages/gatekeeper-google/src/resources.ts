@@ -138,10 +138,15 @@ export const GOOGLE_SLIDES_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_FORM_RESOURCE: SupportedResource = {
   id: "form",
-  urlPattern: "https://docs.google.com/forms/d/:formId/*",
+  // A form ID is a Drive file ID, never one letter, so the respondents' link, `/forms/d/e/<id>/…`,
+  // doesn't match: an agent's request for one is refused before it reaches the user.
+  urlPattern: "https://docs.google.com/forms/d/:formId([A-Za-z0-9_\\-]{2,})/*",
   title: "Google Form",
   icon: fileIcon("#7248b9", "M8 11h1.5v1.5H8zm3 0h5v1.5h-5zm-3 3h1.5v1.5H8zm3 0h5v1.5h-5zm-3 3h1.5v1.5H8zm3 0h5v1.5h-5z"),
-  description: "Read a form you choose, its questions and settings, and the responses submitted to it.",
+  description:
+      "Read a form you choose, its questions and settings, and the responses submitted to it. " +
+      "Request it by the link its editors open it at, https://docs.google.com/forms/d/<formId>/edit, " +
+      "not the link respondents fill it in at.",
   grantable: true,
   groupedWith: "drive",
 };

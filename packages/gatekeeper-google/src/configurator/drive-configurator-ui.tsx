@@ -35,7 +35,7 @@ const EDITORS: Record<OfficeKind, { pattern: string; path: string; title: string
  * A Google Form's type, which a form binds as. A form is never an Office upload, so unlike an
  * editor's file it binds as it is, with no check or conversion.
  */
-const FORM_PATTERN = "https://docs.google.com/forms/d/:formId/*";
+const FORM_PATTERN = "https://docs.google.com/forms/d/:formId([A-Za-z0-9_\\-]{2,})/*";
 const FORM_MIME_TYPE = "application/vnd.google-apps.form";
 
 /** Must equal `OFFICE_IMPORT_GRANT` in resources.ts. */

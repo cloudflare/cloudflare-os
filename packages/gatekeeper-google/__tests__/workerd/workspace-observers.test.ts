@@ -91,6 +91,8 @@ type WorkspaceBackendState = {
   formReadFailures: number;
   /** What a read of one response answers instead of the response, when set. */
   responseOverride?: unknown;
+  /** The page size whose first page of responses comes back larger than the gatekeeper reads. */
+  oversizedPageSize?: string;
   /** Each file lookup an observer token made, as `<token> <host> <fileId>`. */
   lookups: string[];
 };
@@ -299,6 +301,9 @@ function formsResponse(
   }
   if (url.searchParams.get("fields") === "nextPageToken") return json({nextPageToken: "p2"});
   const second = url.searchParams.get("pageToken") === "p2";
+  if (!second && url.searchParams.get("pageSize") === state.oversizedPageSize) {
+    return json({responses: [FORM_RESPONSES[0]], nextPageToken: "p2", padding: "x".repeat(17 * 1024 * 1024)});
+  }
   return json(second ? {responses: [FORM_RESPONSES[1]]} : {responses: [FORM_RESPONSES[0]], nextPageToken: "p2"});
 }
 
@@ -840,12 +845,32 @@ describe("a Google Form binding's observations and observers", () => {
     expect(await session.getResponse("r2")).toMatchObject({
       responseId: "r2", answers: [{questionId: "q1", question: "Name", values: ["Ana"]}],
     });
-    expect((await form.observations()).map(({title, subresources}) => [title, subresources])).toEqual([
+    const observations = await form.observations();
+    expect(observations.map(({title, subresources}) => [title, subresources])).toEqual([
       ["Read Google Form", [SUBRESOURCE]],
       ["Read Google Form responses", [SUBRESOURCE]],
       ["Read Google Form responses", [SUBRESOURCE]],
       ["Read a Google Form response", [SUBRESOURCE]],
     ]);
+    // The workspace keeps these after the connection goes, when nothing checks the form's title.
+    expect(JSON.stringify(observations)).not.toContain("Survey");
+  });
+
+  // A run of long answers must not stop a listing at one page for good.
+  it("asks again with fewer responses for a page too large to read", async () => {
+    const backend = workspaceBackend();
+    const form = workspaceHarness(backend, "form", {formId: FORM});
+    backend.state.oversizedPageSize = "100";
+    using session = await form.formSession();
+    using cursor = await session.listResponses();
+    const ids = [];
+    for (let page = await cursor.next(); page !== null; page = await cursor.next()) {
+      ids.push(...page.map(response => response.responseId));
+    }
+    expect(ids).toEqual(["r1", "r2"]);
+    expect(backend.state.formRequests.filter(url => url.pathname.endsWith("/responses"))
+      .map(url => [url.searchParams.get("pageSize"), url.searchParams.get("pageToken")]))
+      .toEqual([["100", null], ["20", null], ["100", "p2"]]);
   });
 
   // A response's own lastSubmittedAt, passed back as the cutoff, keeps all nine of Google's
@@ -864,10 +889,15 @@ describe("a Google Form binding's observations and observers", () => {
     let listed = backend.state.formRequests.filter(url => url.pathname.endsWith("/responses"));
     expect([...new Set(listed.map(url => url.searchParams.get("filter")))]).toEqual([
       "timestamp > 2026-12-01T10:00:00Z", "timestamp > 2026-12-02T10:00:00.045123456Z",
-      "timestamp > 2026-12-01T10:00:00.5Z", "timestamp > 2026-12-01T00:00:00.000Z",
+      "timestamp > 2026-12-01T10:00:00.5Z", "timestamp > 2026-12-01T00:00:00Z",
     ]);
-    await expect(Promise.resolve(session.listResponses({submittedAfter: "last week"}))).rejects.toThrow(
-      '"submittedAfter" must be an ISO 8601 timestamp, such as "2026-12-01T00:00:00Z".');
+    // A day the calendar lacks is refused, not read as the day it would roll over to.
+    for (const submittedAfter of [
+      "last week", "2026-02-30T00:00:00Z", "2026-02-30", "2026-12-01T24:00:00Z", "2026-12-01T10:00:00+24:00",
+    ]) {
+      await expect(Promise.resolve(session.listResponses({submittedAfter})), submittedAfter).rejects.toThrow(
+        '"submittedAfter" must be an ISO 8601 timestamp, such as "2026-12-01T00:00:00Z".');
+    }
   });
 
   it("refuses a malformed response ID unasked, and says an unknown one has no response", async () => {
