@@ -4,7 +4,7 @@ import {
   GOOGLE_CHAT_RESOURCE, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE,
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
-  GROUP_CALENDAR_GRANT, GROUP_DRIVE_GRANT, GROUP_MAIL_GRANT, IDENTITY_SCOPES,
+  GROUP_MAIL_GRANT, IDENTITY_SCOPES,
   LEGACY_GRANTED_RESOURCE_URL_PATTERNS, OFFICE_IMPORT_GRANT, RESOURCE_BY_KIND, RESOURCE_SCOPES,
   SCOPE_DERIVED_RESOURCE_URL_PATTERNS, SHARED_DRIVES_GRANT, SUPPORTED_RESOURCES, creatableKind,
   driveResourceUrl, gmailMessageResourceUrl, grantedResourceUrlPatterns, groupResourceUrl, hasDriveResourceGrant, isPrivateGrant,
@@ -323,7 +323,7 @@ describe("resourceUrlPatternsToOAuthScopes", () => {
         "https://www.googleapis.com/auth/calendar.events",
       ],
     };
-    expect(grantedResources(grant)).toEqual([]);
+    expect(grantedResourceUrlPatterns(grant)).toEqual([]);
     expect(recordedResourceUrlPatterns(grant)).toEqual([GOOGLE_CALENDAR_RESOURCE.urlPattern]);
   });
 
@@ -587,18 +587,6 @@ describe("parseResourceUrl", () => {
       expect(groupResourceUrl("team@example.com", { mail: false })).toBe(url);
       expect(() => parseResourceUrl("https://groups.google.com/a/example.com/g/team?senders=anyone&mail=off"))
         .toThrow("without mail takes no senders");
-    });
-
-    it("reads calendar=on and drive=on as the group's events and files, in one order only", () => {
-      const url = "https://groups.google.com/a/example.com/g/team?senders=anyone&calendar=on&drive=on";
-      expect(parseResourceUrl(url)).toEqual({
-        kind: "group", groupAddress: "team@example.com", outsideSenders: true, calendar: true, drive: true,
-      });
-      expect(groupResourceUrl("team@example.com", { outsideSenders: true, calendar: true, drive: true })).toBe(url);
-      for (const query of ["?drive=on&calendar=on", "?calendar=yes", "?drive=on&mail=off", "?calendar=on&calendar=on"]) {
-        expect(() => parseResourceUrl(`https://groups.google.com/a/example.com/g/team${query}`), query)
-          .toThrow("A Google Group resource URL is");
-      }
     });
 
     it("explains that a consumer group can't be connected", () => {
@@ -979,7 +967,7 @@ describe("recorded account grants", () => {
     const events = "https://www.googleapis.com/auth/calendar.events";
     const grant = { oauthScopes: [...IDENTITY_SCOPES, calendarList, events] };
     expect(recordedResourceUrlPatterns(grant)).toEqual([GOOGLE_CALENDAR_RESOURCE.urlPattern]);
-    expect(grantedResources(grant)).toEqual([]);
+    expect(grantedResourceUrlPatterns(grant)).toEqual([]);
     for (const scope of [calendarList, events]) {
       expect(recordedResourceUrlPatterns({ oauthScopes: [...IDENTITY_SCOPES, scope] })).toEqual([]);
     }
@@ -1117,25 +1105,6 @@ describe("group mail grant", () => {
   });
 });
 
-describe("group calendar and Drive grants", () => {
-  it.each([GROUP_CALENDAR_GRANT, GROUP_DRIVE_GRANT])("%s is a private grant nothing can list, offer or bind", grant => {
-    expect(isPrivateGrant(grant)).toBe(true);
-    expect(SUPPORTED_RESOURCES.map(resource => resource.urlPattern)).not.toContain(grant);
-    expect(messageFor(grant)).toBeTruthy();
-  });
-
-  it("asks for read-only scopes, which the Calendar and Drive resources' scopes cover", () => {
-    expect(resourceUrlPatternsToOAuthScopes([GROUP_CALENDAR_GRANT]))
-      .toEqual([...IDENTITY_SCOPES, "https://www.googleapis.com/auth/calendar.events.readonly"]);
-    expect(resourceUrlPatternsToOAuthScopes([GROUP_DRIVE_GRANT]))
-      .toEqual([...IDENTITY_SCOPES, "https://www.googleapis.com/auth/drive.readonly"]);
-    expect(resourcesCoveredByScopes([GROUP_CALENDAR_GRANT],
-      resourceUrlPatternsToOAuthScopes([GOOGLE_CALENDAR_RESOURCE.urlPattern]))).toEqual([GROUP_CALENDAR_GRANT]);
-    expect(resourcesCoveredByScopes([GROUP_DRIVE_GRANT],
-      resourceUrlPatternsToOAuthScopes([GOOGLE_DRIVE_RESOURCE.urlPattern]))).toEqual([GROUP_DRIVE_GRANT]);
-  });
-});
-
 describe("shared drives grant", () => {
   const DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly";
 
@@ -1157,8 +1126,7 @@ describe("shared drives grant", () => {
       resourceUrlPatterns: [SHARED_DRIVES_GRANT],
       oauthScopes: resourceUrlPatternsToOAuthScopes([SHARED_DRIVES_GRANT]),
     };
-    // A Google Group connection's Drive grant asks for the same scope, so it counts as held too.
-    expect(grantedResourceUrlPatterns(grant)).toEqual([SHARED_DRIVES_GRANT, GROUP_DRIVE_GRANT]);
+    expect(grantedResourceUrlPatterns(grant)).toEqual([SHARED_DRIVES_GRANT]);
     expect(hasDriveResourceGrant(grantedResourceUrlPatterns(grant))).toBe(false);
   });
 });
@@ -1316,7 +1284,7 @@ describe("Drive writes grant", () => {
       resourceUrlPatterns, oauthScopes: [...IDENTITY_SCOPES, DRIVE],
     })).toEqual([
       GOOGLE_SHEETS_RESOURCE.urlPattern, OFFICE_IMPORT_GRANT, SHARED_DRIVES_GRANT,
-      CREATED_FILES_GRANT, DRIVE_WRITES_GRANT, GROUP_DRIVE_GRANT,
+      CREATED_FILES_GRANT, DRIVE_WRITES_GRANT,
     ]);
     expect(grantedResourceUrlPatterns({ resourceUrlPatterns, oauthScopes: IDENTITY_SCOPES }))
       .toEqual([]);

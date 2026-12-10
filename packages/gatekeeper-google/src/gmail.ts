@@ -5279,7 +5279,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
     if (groupAddress === undefined) return undefined;
     return this.#groupBinding ??= new GoogleGroupBinding({
       ctx: this.ctx, env: this.env, userObjectId, account: this.#account, groupAddress,
-      parts: {mail: true, outsideSenders: groupOutsideSenders === true, calendar: false, drive: false},
+      parts: {mail: true, outsideSenders: groupOutsideSenders === true},
       attachment: gmailAttachment,
       suggestedBindingName: "GMAIL_GROUP",
     });

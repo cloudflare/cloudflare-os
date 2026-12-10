@@ -125,7 +125,6 @@ import type {
 import { ChatApi, ChatApiError } from "./chat-api";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import { CloudIdentityApi, CloudIdentityApiError, isGroupRefusal } from "./cloud-identity-api";
-import { parseCalendarEventSubresource } from "./google-group-calendar";
 import { BigQueryApi, BigQueryApiError, DEFAULT_MAX_BYTES_BILLED } from "./bigquery-api";
 import {
   BigQueryDataset, BigQueryDryRunResult, BigQueryField, BigQueryProject,
@@ -197,7 +196,7 @@ import {
   GOOGLE_DRIVE_RESOURCE, GOOGLE_GROUP_RESOURCE, GOOGLE_GROUPS_RESOURCE,
   RESOURCE_BY_KIND,
   SUPPORTED_RESOURCES, creatableKind, nativeFileUrl,
-  DRIVE_WRITES_GRANT, GROUP_DRIVE_GRANT, grantedResourceUrlPatterns, hasDriveResourceGrant, isPrivateGrant,
+  DRIVE_WRITES_GRANT, grantedResourceUrlPatterns, hasDriveResourceGrant, isPrivateGrant,
   parseResourceUrl, recordedResourceUrlPatterns, type DriveAccessLevel, type RecordedResourceGrant,
 } from "./resources";
 
@@ -611,7 +610,6 @@ const SUBRESOURCE_ACCESS_DENIED_TTL_MS = 15_000;
 /** A subresource whose access a UserAccount checks for itself (see parseAccountSubresource). */
 type AccountSubresource =
   | { kind: "calendar" | "freeBusy"; calendarId: string }
-  | { kind: "calendarEvent"; iCalUID: string }
   | { kind: "bigQueryDataset"; dataset: BigQueryDatasetRef }
   | GmailSubresource
   | ChatSubresource
@@ -620,8 +618,7 @@ type AccountSubresource =
 
 /**
  * What a subresource a Google gatekeeper asks an account about names: a calendar or its free/busy
- * (see parseCalendarSubresource) or an event a Google Group connection read (see
- * parseCalendarEventSubresource), a BigQuery dataset, a Gmail mailbox's owner or a Google Group
+ * (see parseCalendarSubresource), a BigQuery dataset, a Gmail mailbox's owner or a Google Group
  * whose mail a Google Group connection shares (see parseGmailSubresource), a Google Chat
  * conversation, its member list or account (see parseChatSubresource), a Google Group's details,
  * its member list or a Groups account (see parseGroupsSubresource), or a Drive file, its content
@@ -630,10 +627,8 @@ type AccountSubresource =
  */
 function parseAccountSubresource(subresource: string): AccountSubresource {
   switch (parseSubresourceId(subresource).namespace) {
-    case CALENDAR_SUBRESOURCE_NAMESPACE: {
-      let iCalUID = parseCalendarEventSubresource(subresource);
-      return iCalUID === undefined ? parseCalendarSubresource(subresource) : { kind: "calendarEvent", iCalUID };
-    }
+    case CALENDAR_SUBRESOURCE_NAMESPACE:
+      return parseCalendarSubresource(subresource);
     case BIGQUERY_SUBRESOURCE_NAMESPACE:
       return { kind: "bigQueryDataset", dataset: parseBigQueryDatasetSubresource(subresource) };
     case GMAIL_SUBRESOURCE_NAMESPACE:
@@ -875,15 +870,12 @@ export class UserAccount extends DurableObject<Env> {
     let conversations = new Map<string, { spaceName: string; members: boolean }>();
     let driveUnits = new Map<string, DriveUnit>();
     let nativeFiles = new Map<string, NativeFileSubresource>();
-    let events = new Map<string, string>();
     for (let [subresource, resource] of parsed) {
       if (resource.kind === "bigQueryDataset") datasets.set(subresource, resource.dataset);
       else if (resource.kind === "gmailUser" || resource.kind === "chatUser" || resource.kind === "groupsUser") {
         owners.set(subresource, resource.subject);
-      } else if (resource.kind === "gmailGroup" || resource.kind === "groupsMember") {
+      } else if (resource.kind === "gmailGroup") {
         groups.set(subresource, resource.groupName);
-      } else if (resource.kind === "calendarEvent") {
-        events.set(subresource, resource.iCalUID);
       } else if (resource.kind === "groupsGroup" || resource.kind === "groupsMembers") {
         directory.set(subresource,
           { groupName: resource.groupName, members: resource.kind === "groupsMembers" });
@@ -916,9 +908,6 @@ export class UserAccount extends DurableObject<Env> {
       access.set(subresource, await this.#access.cached(subresource, ttl,
           () => hasCalendarDetailAccess(api, calendarId)));
     }
-    for (let [subresource, iCalUID] of events) {
-      access.set(subresource, await this.#access.cached(subresource, ttl, () => hasEventOnCalendar(api, iCalUID)));
-    }
     if (datasets.size > 0) {
       let bigQuery = new BigQueryApi(getToken);
       for (let [subresource, dataset] of datasets) {
@@ -937,14 +926,12 @@ export class UserAccount extends DurableObject<Env> {
     }
     if (driveUnits.size > 0) {
       // As verifyDriveObservations does, an account without a Drive grant is denied every Drive
-      // unit, and Drive is asked about each unit (100 to a batch) only for one with it. A Google
-      // Group connection's read-only Drive grant counts, for a member checked against its files.
+      // unit, and Drive is asked about each unit (100 to a batch) only for one with it.
       let drive = new DriveApi(getToken);
       let unitIds = [...driveUnits.keys()];
       let answers = await this.#access.cachedMany(unitIds, ttl, async missing => {
         let units = missing.map(subresource => driveUnits.get(subresource)!);
-        let granted = await this.getGrantedResourceUrlPatterns();
-        return hasDriveResourceGrant(granted) || granted.includes(GROUP_DRIVE_GRANT)
+        return hasDriveResourceGrant(await this.getGrantedResourceUrlPatterns())
           ? drive.checkObservations(units)
           : units.map(() => false);
       }, { batchSize: MAX_BATCH_FILES });
@@ -1479,9 +1466,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 //     account as a `gmail/user/<sub>` subresource, which checkSubresourceAccess grants only to that
 //     same Google account. addObserver still always throws, for reads made before they reported it.
 //   - Google Group — strategy B by part, kernel-checked: mail reads report the group as
-//     `gmail/group/<groupId>`, and reads of the events it is invited to and the files shared with
-//     it as `groups/member/<groupId>`, which checkSubresourceAccess grants only to an account that
-//     is a direct member of it, as Cloud Identity answers that account's own token (see
+//     `gmail/group/<groupId>`, which checkSubresourceAccess grants only to an account that is a
+//     direct member of it, as Cloud Identity answers that account's own token (see
 //     hasGoogleGroupMembership); reads of its details report `groups/group/<groupId>`, and of its
 //     members `groups/members/<groupId>`, granted to an account that can see the group, or list
 //     its members (see hasGroupDirectoryAccess). A whole-account Google Groups binding reports the
@@ -1622,24 +1608,6 @@ async function hasGoogleGroupMembership(getToken: AccessTokenProvider, groupName
     }
     if (error.reason === "SERVICE_DISABLED") throw error;
     return false;
-  }
-}
-
-/**
- * Whether the account behind `api` holds the event with iCalendar UID `iCalUID` on its own primary
- * calendar, as a guest or as its organizer. A token Google refuses for lack of a Calendar scope says
- * nothing about the invitation, so that throws, saying what to grant.
- */
-async function hasEventOnCalendar(api: GoogleCalendarApi, iCalUID: string): Promise<boolean> {
-  try {
-    return await api.hasEventByICalUID(iCalUID);
-  } catch (error) {
-    if (error instanceof GoogleCalendarApiError && error.status === 403 && /insufficient/i.test(error.message)) {
-      throw new Error("A collaborator's Google account hasn't let this app see their calendar, so it can't tell " +
-          "whether they're invited to a group's events. They need to grant it access to Google Calendar.",
-          { cause: error });
-    }
-    throw error;
   }
 }
 

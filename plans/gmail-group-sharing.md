@@ -5,9 +5,9 @@ group's members mail read from the owner's mailbox. How to use and deploy it is 
 README.
 
 The mail is now one part of a Google Group connection, which also reads the group's details and
-members and, as its URL chooses, the events it is invited to and the Drive files shared with it,
-and can leave the mail out (`?mail=off`). Those parts, and what each reports for observers, are in
-the README's Google Groups section. This record covers the mail, which works as it did.
+members, and can leave the mail out (`?mail=off`). Those parts, and what each reports for
+observers, are in the README's Google Groups section. This record covers the mail, which works as
+it did.
 
 A Google Group connection reads only mail sent to one group, from the owner's mailbox.
 Collaborators who are direct members of that group can open a gadget that uses it; nobody else

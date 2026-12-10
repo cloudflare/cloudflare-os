@@ -89,9 +89,8 @@ Across all resource types, the gatekeeper can request:
 - `drive.readonly` for the shared-drives grant (`https://drive.google.com/drive/shared-drives`), which lets the Drive picker list the shared drives the account belongs to, since Drive's `drives.list` accepts no narrower scope. Only the picker's **Allow access** button asks for it, by incremental consent, the first time an account without `drive.readonly` opens Shared drives; once asked for, it is recorded, so a reconnect asks for it again. It is private to the gatekeeper as the Office import grant is. An account whose scopes already include `drive.readonly`, as a Drive resource type's or the Office import grant's do, holds it without being asked, but has not recorded it, so a reconnect does not ask for it and it lapses with those scopes.
 - `drive.file` for the created-files grant (`https://drive.google.com/drive/created-files`), which lets the gatekeeper put what a creation makes where its approver chose: move a new Doc, spreadsheet or presentation out of My Drive into a folder, or make a new Drive folder. `drive.file` reaches only files this OAuth client created or the user opened or shared with it. Only the creation dialog's **Allow access** button asks for it, by incremental consent, the first time an approver picks a folder (or approves a new folder), and only of an account without the Drive writes grant, whose `drive` covers it; a file kept in My Drive needs no Drive call and asks for nothing. Saving a file to Drive (see [Saving files](#saving-files)) uploads it under this grant too, and asks for it in every folder. It is private to the gatekeeper as the Office import grant is.
 - `drive` for the Drive writes grant (`https://drive.google.com/drive/writes`), which lets a Drive binding with read and write access change files (see [Drive comments](#drive-comments), [Moving and sharing](#moving-and-sharing), [Copies](#copies), [Uploads](#uploads) and [Editing Docs, Sheets and Slides](#editing-docs-sheets-and-slides)): edits, comment writes, sharing, moves, renames, copies and uploads need full `drive`, and `drive.file` does not reach a file picked in Drive. Every consent that asks for a Drive resource type (Google Drive, Drive Folder or Drive File) asks for it too, so a Drive account can make read and write connections without a second consent, and **Read only** in the connect dialog is how one connection is kept from changing anything. An account that declined it on Google's consent screen, or was connected without it, gets it from the Drive connect dialog's **Allow changes** action, by incremental consent; an account with no Drive resource type is never asked. Once a consent asking for it has completed, the grant is among the account's recorded grants whether or not Google granted `drive`, so every later consent for the account asks for `drive` again: a reconnect, **Allow editing**, **Allow access**, **Convert**, or granting another Google resource type. A deployment that keeps Google Drive read-only asks for it at no consent (see [Keeping Drive read-only](#keeping-drive-read-only)). One grant covers every Drive write on the account. It is private to the gatekeeper as the Office import grant is, so Workshop does not list it among an account's grants and the admin page cannot turn it off separately from the Drive resource types; a deployment turns Drive writes off with `GOOGLE_DRIVE_ACCESS` (see [Keeping Drive read-only](#keeping-drive-read-only)). The token it yields can read and write every Drive file the account can, and every Google binding of the account uses that token, so a binding's scope, its access level and the grant itself are enforced in the gatekeeper's code, when a write is queued and again when it is approved. The Drive writes a binding's session can queue are comments and replies, permission changes (`permissions.create`, `permissions.update`, `permissions.delete`), a move (`files.update` of a file's parents), a rename (`files.update` of a file's name), a copy (`files.copy`, under an ID reserved with `files.generateIds` where Drive takes one, or for an exported copy `files.export` uploaded as a new file under such an ID), an upload (a resumable `files.create`, or a resumable `files.update` of a file's content after `revisions.update` keeps its current revision), and the edits of a Doc, Sheet or Slides presentation it reaches (each editor's `batchUpdate`), and no other. The grant counts only while the scopes Google last returned for the account include `drive`: a consent that comes back without it withdraws the grant, and the account keeps its read and write bindings, which go on reading while it still holds a Drive read scope and whose writes are refused until **Allow changes** succeeds again; a write queued before that stays pending when it is approved, and is posted by an approval made after. Disconnecting the Google account revokes its token and forgets its recorded grants, this one included; what the app may do is shown, and can be removed, on the Google Account's own page of third-party access. Because the gatekeeper takes `drive` to cover `drive.readonly`, `drive.file` and `spreadsheets`, an account that holds it also satisfies those scopes: the Office import, shared-drives and created-files grants count as held whether or not the account recorded them, so none of their buttons asks it again, though a reconnect asks again only for those it recorded, and a Sheets grant whose `spreadsheets` scope was declined or retracted, so a spreadsheet then binds as its editable type with no **Allow editing** step, while a Docs or Slides grant still needs its own scope. A verified OAuth app must add `drive` to its consent screen, where Google words it as "See, edit, create, and delete all your Google Drive files"; it is a restricted scope.
-- `cloud-identity.groups.readonly` for the Google Group and Google Groups Account resources, their only scope. The owner's account uses it to read groups, their details and direct members, the groups someone belongs to, and to search the organization's groups; each member's own account uses it, on every open of a shared gadget, to show its own membership or that it can see the group or its members. A member is asked for nothing else, never for Gmail, Calendar or Drive. A `cloud-identity.groups` grant covers it, but nothing here asks for a scope that can change a group. Google classifies this as a sensitive scope, so a verified OAuth app must add it to its verification.
+- `cloud-identity.groups.readonly` for the Google Group and Google Groups Account resources, their only scope. The owner's account uses it to read groups, their details and direct members, the groups someone belongs to, and to search the organization's groups; each member's own account uses it, on every open of a shared gadget, to show its own membership or that it can see the group or its members. A member is asked for nothing else, never for Gmail. A `cloud-identity.groups` grant covers it, but nothing here asks for a scope that can change a group. Google classifies this as a sensitive scope, so a verified OAuth app must add it to its verification.
 - `gmail.readonly` for the group mail grant (`https://groups.google.com/mail`), which the owner's Google Group connections read their mail with. Private as the Office import grant is: only the Google Group dialog's **Allow access** button asks for it, by incremental consent, and an owner holding the Gmail Mailbox grant, whose scopes read mail too, is never asked.
-- `calendar.events.readonly` for the group calendar grant (`https://groups.google.com/calendar`) and `drive.readonly` for the group Drive grant (`https://groups.google.com/drive`), which a Google Group connection that includes the group's events or files reads them with. Private, and asked for, as the group mail grant is; an owner holding a Google Calendar or Google Drive grant, whose scopes cover these, is never asked.
 - `spreadsheets` to read metadata, bounded cell ranges and their formatting from directly selected spreadsheets, edit their values, sheets, rows, columns and formatting with approval, and create spreadsheets. The switch from `spreadsheets.readonly` retracted every existing Sheets grant, including one derived from `drive.readonly`: owners re-consent the next time they connect a spreadsheet, and collaborators observing an existing Sheets binding are asked to grant read-write `spreadsheets` the next time they open its workspace. A `spreadsheets` grant covers the Drive resources' `spreadsheets.readonly`.
 - `spreadsheets.readonly` to read native Sheets opened from account-wide, folder, or exact-file Drive bindings.
 - `presentations` to read, edit, and create directly selected presentations, and to render slide thumbnails; `presentations.readonly` to read and render native Slides opened from account-wide, folder, or exact-file Drive bindings. Google counts each thumbnail as an expensive read, limited to 60 a minute per user and 300 per project.
@@ -366,11 +365,10 @@ Identity's Groups API:
 
 - **Google Group** (`https://groups.google.com/a/<domain>/g/<name>`, `GoogleGroupSession` in
   `src/google-group-types.d.ts`) is one group the owner belongs to, shareable with its direct
-  members. It reads the group's details and direct members, and as its URL says, the mail sent to
-  it (on unless `?mail=off`), the events it is invited to (`calendar=on`) and the Drive files shared
-  with it (`drive=on`), each read from the owner's own account. The query terms come in that one
-  order, and only the canonical lowercase URL binds: another spelling of the same group is refused,
-  not normalized, so the URL a user approves is the grant.
+  members. It reads the group's details and direct members, and the mail sent to it, from the
+  owner's own mailbox, unless its URL ends in `?mail=off`. Only the canonical lowercase URL binds:
+  another spelling of the same group is refused, not normalized, so the URL a user approves is the
+  grant.
 - **Google Groups Account** (`https://groups.google.com/`, `GoogleGroupsSession` in
   `src/groups-types.d.ts`) searches the organization's groups, lists the groups someone directly
   belongs to, and opens any group the account can see. It cannot be shared: every read through it
@@ -391,47 +389,15 @@ Each part of a Google Group connection is shared on what governs it (see
 | The group's details | `groups/group/<groupId>` | can see the group |
 | Its direct members | `groups/members/<groupId>` | can list its members |
 | Its mail | `gmail/group/<groupId>` | is a direct member |
-| Its events | `groups/member/<groupId>`, each event's `calendar/event/<iCalUID>` | is a direct member, and has that event on their own calendar |
-| Its files | `groups/member/<groupId>`, each file's `drive/file/<fileId>` (and `drive/content/<fileId>` for its content) | is a direct member, and Drive lets them see (and download) that file |
 
 Each account's answer is reused for up to 15 minutes. A missing Google Groups grant, a disabled
-API and outages fail the check rather than deny.
+API and outages fail the check rather than deny. A member is asked for Cloud Identity alone; the
+owner reads the mail with a private read-only Gmail grant, which the dialog's Allow access button
+asks for and an owner holding the Gmail Mailbox resource already holds. The action log says that a
+member lookup ran, never whom it was for.
 
-- **Events** are those the owner organized on their own calendar with the group itself among the
-  guests, shown as a member sees them: never the owner's own reminders or colour, no guest list
-  where its guests may not see each other, and nothing where Google cut the guest list short. An
-  organizer's copy is the one every guest's copy follows; a copy of someone else's event can hold
-  changes the owner made to it alone, and isn't read. Google stops updating a past group event's
-  guests from the group's membership, so a member is shown an event only when their own calendar
-  holds it.
-- **Files** are those Drive's search finds the group can read or edit (`'<group>' in readers or
-  '<group>' in writers`), across My Drive and shared drives. Each read first checks the group still
-  has the addresses it was connected with, since Drive names a group by its address. A file is
-  opened only after the same search, asked again, still finds it, and its content is read only
-  where a reader in the group (or an editor, for a group that edits it) could download it. Content
-  comes whole, at most 10 MB; Google Docs, Sheets and Slides are read by exporting them. An export
-  carries the comments and suggested edits the owner sees, which a viewer is never shown, so a file
-  the owner can comment on is exported only for a group that can comment on it or edit it too. A
-  member is shown a file only while Drive lets their own account see it, so one unshared since, or
-  one their organization keeps from members outside it, isn't.
-- **Grants.** The owner holds a private read-only grant for each part they include, asked for by
-  the dialog's Allow access button, one Google window for every part that lacks one:
-  `gmail.readonly` for mail, `calendar.events.readonly` for events, `drive.readonly` for files.
-  An owner holding the Gmail, Calendar or Drive resource already holds them. A member is asked for
-  Cloud Identity alone, which is all the details, members and mail need; to see the events or files
-  they need a calendar or Drive grant on their own Google account as well, such as a Google
-  Calendar or Google Drive connection, or else they're refused them. The Workshop doesn't ask them
-  for it.
-- **The action log** says how many files, events or memberships a read touched, never which file or
-  whose membership, since it outlives the connection.
-- **Admin switches.** A Google Group connection's events and files are read even when an admin has
-  switched off the Google Calendar or Google Drive resource types; only the Google Group type's own
-  switch applies.
-
-Not yet confirmed against a live Workspace: that a group invited to an event appears under its own
-address on the owner's copy, that a Google Docs export carries the comments and suggested edits its
-exporter sees, that Drive's `in readers` search matches access inherited from a folder or a shared
-drive, and that Cloud Identity answers `groups.search` with `view=FULL` for a non-administrator.
+Not yet confirmed against a live Workspace: that Cloud Identity answers `groups.search` with
+`view=FULL` for a non-administrator.
 
 ### A group's mail
 

@@ -63,17 +63,13 @@ export function calendarPickerRank(calendar: GoogleCalendarInfo): number {
   return CALENDAR_ACCESS_ROLE_RANK[calendar.accessRole ?? ""] ?? 6;
 }
 
-/** A date or time as Google Calendar's API writes one. */
-export type GoogleCalendarTimeRaw = {
+type GoogleCalendarTime = {
   date?: string;
   dateTime?: string;
   timeZone?: string;
 };
 
-type GoogleCalendarTime = GoogleCalendarTimeRaw;
-
-/** An event as Google Calendar's API returns it, as far as this gatekeeper reads one. */
-export type GoogleCalendarEventRaw = {
+type GoogleCalendarEvent = {
   id: string;
   summary?: string;
   description?: string;
@@ -91,17 +87,9 @@ export type GoogleCalendarEventRaw = {
   recurringEventId?: string;
   eventType?: string;
   attendeesOmitted?: boolean;
-  /** Whether guests other than the organizer may see who else is invited. Google's default is true. */
-  guestsCanSeeOtherGuests?: boolean;
-  /** The event's Google Meet link, when it has one. */
-  hangoutLink?: string;
-  organizer?: { self?: boolean; email?: string; displayName?: string };
-  /** The event's iCalendar UID, which every copy of it on every guest's calendar shares. */
-  iCalUID?: string;
+  organizer?: { self?: boolean };
   etag?: string;
 };
-
-type GoogleCalendarEvent = GoogleCalendarEventRaw;
 
 /**
  * An event as one read reports it, with the fields that decide whether changing it reaches anyone
@@ -322,16 +310,7 @@ export class GoogleCalendarApi {
 
   /** Lists all events in the window, paginating fully. */
   async listEvents(calendarId: string, opts: CalendarListEventsOptions): Promise<CalendarEvent[]> {
-    return (await this.listRawEvents(calendarId, opts)).map(event => calendarEventFromGoogle(event, {
-      includeDescriptions: opts.includeDescriptions,
-    }));
-  }
-
-  /** Lists all events in the window as Google returns them, paginating fully, in start order. */
-  async listRawEvents(
-    calendarId: string, opts: Pick<CalendarListEventsOptions, "timeMin" | "timeMax">,
-  ): Promise<GoogleCalendarEventRaw[]> {
-    let events: GoogleCalendarEventRaw[] = [];
+    let events: CalendarEvent[] = [];
     let pageToken: string | undefined;
 
     do {
@@ -351,22 +330,15 @@ export class GoogleCalendarApi {
         throw new Error(
           "Too many events in the requested window. Narrow timeMin/timeMax and try again.");
       }
-      events.push(...items);
+      for (let event of items) {
+        events.push(calendarEventFromGoogle(event, {
+          includeDescriptions: opts.includeDescriptions,
+        }));
+      }
       pageToken = body.nextPageToken;
     } while (pageToken);
 
     return events;
-  }
-
-  /**
-   * Whether the account's own primary calendar holds an event with the iCalendar UID `iCalUID`
-   * that hasn't been cancelled: whether the account organized it or is one of its guests, directly
-   * or through a group Google expanded the invitation for.
-   */
-  async hasEventByICalUID(iCalUID: string): Promise<boolean> {
-    let params = new URLSearchParams({ iCalUID, maxResults: "5" });
-    let body = await this.#fetch<{items?: GoogleCalendarEvent[]}>(`/calendars/primary/events?${params}`);
-    return (body.items ?? []).some(event => event.status !== "cancelled");
   }
 
   async freeBusy(opts: {

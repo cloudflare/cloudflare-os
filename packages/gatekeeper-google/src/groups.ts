@@ -216,16 +216,13 @@ export class GoogleGroupGatekeeperImpl
 
   /** The one Google Group this connection is, or undefined for every group the account can see. */
   #group(): GoogleGroupBinding | undefined {
-    let { groupAddress, userObjectId, outsideSenders, mail, calendar, drive } = this.ctx.props;
+    let { groupAddress, userObjectId, outsideSenders, mail } = this.ctx.props;
     if (groupAddress === undefined) return undefined;
     return this.#groupBinding ??= new GoogleGroupBinding({
       ctx: this.ctx, env: this.env, userObjectId, groupAddress,
       account: new AccountPin(this.ctx.storage, opts => this.#tokens.get(opts)),
       attachment: gmailAttachment,
-      parts: {
-        mail: mail !== false, outsideSenders: outsideSenders === true, calendar: calendar === true,
-        drive: drive === true,
-      },
+      parts: { mail: mail !== false, outsideSenders: outsideSenders === true },
       suggestedBindingName: "GOOGLE_GROUP",
     });
   }

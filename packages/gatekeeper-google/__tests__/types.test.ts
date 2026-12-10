@@ -325,11 +325,6 @@ const members: Promise<Cursor<GoogleGroupMember>> = group.listMembers();
 const member: Promise<GoogleGroupMember | null> = group.findMember("ada@example.com");
 const threads: Promise<Cursor<GmailGroupThreadEntry>> = group.listThreads();
 const address: Promise<EmailAddress> = group.getGroupAddress();
-const events: Promise<GroupCalendarEvent[]> = group.listEvents({timeMin: new Date(), timeMax: new Date()});
-const files: Promise<Cursor<GroupDriveFile>> = group.listFiles({namePrefix: "plan"});
-const exported: Promise<GroupDriveContent> = group.exportFile("abc", "md");
-// @ts-expect-error A group's files export only to the formats Drive exports to.
-group.exportFile("abc", "exe");
 `).filter(message => !message.includes("'cloudflare:workers'"))).toEqual([]);
   });
 

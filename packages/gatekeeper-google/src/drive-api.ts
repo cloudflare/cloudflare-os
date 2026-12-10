@@ -300,11 +300,6 @@ export const MY_DRIVE_ROOT = "root";
 type InternalDriveQuery = {
   /** Files whose {@link CONVERTED_FROM_PROPERTY} names this source. */
   convertedFrom?: string;
-  /**
-   * Files shared with the group or person at `address`: ones it can read or edit, or with
-   * `writers`, edit. The address is the gatekeeper's, from a connection's resolved group.
-   */
-  sharedWith?: { address: string; writers?: true };
 };
 
 /** Structured Drive search clauses. Every populated field is AND-ed. */
@@ -895,11 +890,6 @@ export function buildDriveQuery(query: DriveFileQuery, internal: InternalDriveQu
     clauses.push(`appProperties has { key='${CONVERTED_FROM_PROPERTY}' and value='${
       escapeDriveQueryLiteral(internal.convertedFrom)}' }`);
   }
-  if (internal.sharedWith !== undefined) {
-    let address = escapeDriveQueryLiteral(internal.sharedWith.address);
-    clauses.push(internal.sharedWith.writers
-      ? `'${address}' in writers` : `('${address}' in readers or '${address}' in writers)`);
-  }
   return clauses.join(" and ");
 }
 
@@ -1382,13 +1372,11 @@ export class DriveApi {
 
   /**
    * One page of matching files, most recently modified first by default, given up on when
-   * `signal` aborts. `internal` adds clauses only the gatekeeper's own lookups pass.
+   * `signal` aborts.
    */
-  async listFiles(
-    options: DriveListFilesOptions = {}, signal?: AbortSignal, internal: InternalDriveQuery = {},
-  ): Promise<DriveFileList> {
+  async listFiles(options: DriveListFilesOptions = {}, signal?: AbortSignal): Promise<DriveFileList> {
     let params = new URLSearchParams({
-      q: buildDriveQuery(options, internal),
+      q: buildDriveQuery(options),
       pageSize: String(options.pageSize ?? 100),
       fields: DRIVE_FILE_FIELDS,
       spaces: "drive",
@@ -1419,30 +1407,6 @@ export class DriveApi {
   async getFile(fileId: string): Promise<DriveFile> {
     let params = new URLSearchParams({ fields: DRIVE_FILE_ITEM_FIELDS, supportsAllDrives: "true" });
     return parseDriveFile(await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params));
-  }
-
-  /**
-   * Whether one file's owner or administrator forbids its readers, and its editors, to download,
-   * print or copy it: `copyRequiresWriterPermission`, and the effective download restrictions,
-   * which an organization's policy can set too.
-   */
-  async getDownloadRestrictions(fileId: string): Promise<{ forReaders: boolean; forWriters: boolean }> {
-    requireDriveFileId(fileId);
-    let params = new URLSearchParams({
-      fields: "copyRequiresWriterPermission,downloadRestrictions(effectiveDownloadRestrictionWithContext)",
-      supportsAllDrives: "true",
-    });
-    let body = await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params);
-    if (!isRecord(body)) throw new Error("Invalid Google Drive file response");
-    let effective = isRecord(body.downloadRestrictions) &&
-      isRecord(body.downloadRestrictions.effectiveDownloadRestrictionWithContext)
-      ? body.downloadRestrictions.effectiveDownloadRestrictionWithContext : {};
-    let forWriters = optionalBoolean(effective.restrictedForWriters, "restrictedForWriters") === true;
-    return {
-      forReaders: forWriters || optionalBoolean(effective.restrictedForReaders, "restrictedForReaders") === true ||
-        optionalBoolean(body.copyRequiresWriterPermission, "copyRequiresWriterPermission") === true,
-      forWriters,
-    };
   }
 
   /**

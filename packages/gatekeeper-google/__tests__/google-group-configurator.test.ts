@@ -25,28 +25,26 @@ function notices(node: unknown): Array<{ text: string; action?: { label: string;
   return (item.children ?? []).flatMap(notices);
 }
 
-/** The dialog with Mail and Calendar included, on an account that holds neither grant. */
-async function dialog(answer: (urls: string[]) => Promise<boolean>) {
+/** The dialog with `values`, on an account that doesn't let this app read its mail yet. */
+async function dialog(answer: (urls: string[]) => Promise<boolean>, values: Record<string, string> = {}) {
   vi.resetModules();
   const spec = (await import("../src/configurator/google-group-configurator-ui")).default;
-  const held = new Set<string>();
+  let held = false;
   const asked: string[][] = [];
+  const canReadMail = vi.fn(async () => held);
   const context = {
-    values: { include: "mail,calendar" },
+    values,
     setValues: vi.fn(),
     ensureResources: (urls: string[]) => {
       asked.push(urls);
       return answer(urls);
     },
-    ui: {
-      canRead: async (part: string) => held.has(`https://groups.google.com/${part}`),
-      listGroups: async () => [],
-    },
+    ui: { canReadMail, listGroups: async () => [] },
   };
   const render = () => notices(spec.render(context as never));
   render();
   await vi.advanceTimersByTimeAsync(0);
-  return { held, asked, render };
+  return { grant: () => { held = true; }, asked, canReadMail, render };
 }
 
 afterEach(() => {
@@ -54,36 +52,23 @@ afterEach(() => {
 });
 
 describe("the Google Group connect dialog", () => {
-  // Opening a second consent window closes the first, so every part waiting goes in one.
-  it("asks for the access every included part lacks in one Google window", async () => {
-    vi.useFakeTimers();
-    let grant!: () => void;
-    const page = await dialog(urls => new Promise(resolve => {
-      grant = () => {
-        for (const url of urls) page.held.add(url);
-        resolve(true);
-      };
-    }));
-    const asks = page.render().filter(notice => notice.action?.label === "Allow access");
-    expect(asks).toHaveLength(1);
-    expect(asks[0].text).toContain("Mail and Calendar are read from your own Google account");
-    asks[0].action!.onClick();
-    expect(page.asked).toEqual([["https://groups.google.com/mail", "https://groups.google.com/calendar"]]);
-    grant();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(page.render()).toEqual([]);
-  });
-
   // A host can answer as soon as Google's window opens, before anything is granted.
-  it("waits for the grants themselves, not the host's answer", async () => {
+  it("waits for the Gmail grant itself, not the host's answer", async () => {
     vi.useFakeTimers();
     const page = await dialog(async () => true);
     page.render().find(notice => notice.action?.label === "Allow access")!.action!.onClick();
+    expect(page.asked).toEqual([["https://groups.google.com/mail"]]);
     await vi.advanceTimersByTimeAsync(0);
     expect(page.render().map(notice => notice.text)).toEqual([JSON.stringify(["Waiting for you to allow access in Google's window."])]);
-    page.held.add("https://groups.google.com/mail");
-    page.held.add("https://groups.google.com/calendar");
+    page.grant();
     await vi.advanceTimersByTimeAsync(2000);
     expect(page.render()).toEqual([]);
+  });
+
+  it("asks for no Gmail access for a connection that leaves the group's mail out", async () => {
+    vi.useFakeTimers();
+    const page = await dialog(async () => true, { mail: "off" });
+    expect(page.render()).toEqual([]);
+    expect(page.canReadMail).not.toHaveBeenCalled();
   });
 });

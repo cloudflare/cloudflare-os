@@ -5,7 +5,6 @@ import {
 import type {
   GoogleGroupConfiguratorAlias as Alias,
   GoogleGroupConfiguratorGroupCheck as GroupCheck,
-  GoogleGroupConfiguratorPart as Part,
   GoogleGroupConfiguratorRpc as Rpc,
   GoogleGroupConfiguratorValues as Values,
 } from "./google-group-configurator-types";
@@ -15,43 +14,20 @@ type Load<T> = { state: "loading" } | { state: "ready"; value: T } | { state: "f
 
 // Mirrors `validateGroupMemberAddress` in cloud-identity-api.ts.
 const GROUP_ADDRESS = /^[a-z0-9._%+'-]{1,64}@[a-z0-9.-]{1,253}$/;
+/** Must match `GROUP_MAIL_GRANT` in resources.ts: read-only Gmail, which the group's mail is read with. */
+const GMAIL_GRANT = "https://groups.google.com/mail";
 const ACCESS_POLL_MS = 1500;
 const ACCESS_WAIT_MS = 3 * 60_000;
-
-/**
- * What the connection includes beyond the group's details and members, each read from the owner's
- * own account with a grant of its own. `grant` must match `GROUP_MAIL_GRANT`, `GROUP_CALENDAR_GRANT`
- * and `GROUP_DRIVE_GRANT` in resources.ts. A new connection includes mail.
- */
-const PARTS: Array<{ value: Part; title: string; subtitle: string; grant: string; account: string; needs: string }> = [
-  {
-    value: "mail", title: "Mail", subtitle: "Mail sent to the group, read from your Gmail inbox",
-    grant: "https://groups.google.com/mail", account: "Gmail",
-    needs: "Group mail is read from your Gmail inbox, which needs your permission.",
-  },
-  {
-    value: "calendar", title: "Calendar", subtitle: "Events the group is invited to, read from your calendar",
-    grant: "https://groups.google.com/calendar", account: "Calendar",
-    needs: "The group's events are read from your calendar, which needs your permission.",
-  },
-  {
-    value: "drive", title: "Drive", subtitle: "Files shared with the group, read from your Drive",
-    grant: "https://groups.google.com/drive", account: "Drive",
-    needs: "Files shared with the group are read from your Drive, which needs your permission.",
-  },
-];
-const DEFAULT_INCLUDE = "mail";
+/** The one option of the Include list. */
+const MAIL_OPTION = { value: "mail", title: "Mail", subtitle: "Mail sent to the group, read from your Gmail inbox" };
 
 // Module state, as the runtime keeps none for a module.
 
-/** Whether the account lets this app read what each part is read from. */
-const access = new Map<Part, Load<boolean>>();
+/** Whether the account lets this app read its mail; the group's mail comes from the owner's inbox. */
+let mailAccess: Load<boolean> | undefined;
 /** Each group's check, by address and who sends to it, so choosing one again doesn't repeat it. */
 const checks = new Map<string, Load<GroupCheck | Alias>>();
-/**
- * Asking for the access the included parts lack, all in one Google window: `waiting` while it is
- * open, `error` when asking failed. One window, since opening a second closes the first.
- */
+/** Asking for Gmail access: `waiting` while Google's window is open, `error` when asking failed. */
 let asking: { waiting?: true; error?: string } = {};
 // Bumped by every ask, so an earlier one's wait ends.
 let asks = 0;
@@ -72,53 +48,47 @@ function track<T>(
   request.then(value => settle({ state: "ready", value }), () => settle({ state: "failed" }));
 }
 
-function loadAccess({ ui, setValues }: Context, part: Part): void {
-  track(ui.canRead(part), entry => { access.set(part, entry); }, () => access.get(part), () => setValues({}));
+function loadMailAccess({ ui, setValues }: Context): void {
+  track(ui.canReadMail(), entry => { mailAccess = entry; }, () => mailAccess, () => setValues({}));
 }
 
-function includes(values: Values, part: Part): boolean {
-  return (values.include ?? DEFAULT_INCLUDE).split(",").includes(part);
-}
-
-const outside = (values: Values) => includes(values, "mail") && values.senders === "anyone";
+/** Whether the connection includes the group's mail, as a new one does. */
+const withMail = (values: Values) => values.mail !== "off";
+const outside = (values: Values) => withMail(values) && values.senders === "anyone";
 const checkKey = (address: string, values: Values) =>
-  `${address} ${includes(values, "mail") ? "mail" : ""} ${outside(values) ? "anyone" : ""}`;
+  `${address} ${withMail(values) ? "mail" : ""} ${outside(values) ? "anyone" : ""}`;
 
 function checkOf({ ui, values, setValues }: Context, address: string): Load<GroupCheck | Alias> {
   const key = checkKey(address, values);
   if (!checks.has(key)) {
-    const options = { mail: includes(values, "mail"), outsideSenders: outside(values) };
+    const options = { mail: withMail(values), outsideSenders: outside(values) };
     track(ui.checkGroup(address, options), entry => { checks.set(key, entry); }, () => checks.get(key), () => setValues({}));
   }
   return checks.get(key)!;
 }
 
 /**
- * Asks for the grants of `parts`, which the connected account keeps for every connection made with
- * it, so an account that already holds one is never asked for it. Called from a click, so the
- * browser lets Workshop open Google's consent window, one for them all; then watches for each grant
- * to land, so nobody has to come back and press anything. A host can answer as soon as the window
- * opens, before anything is granted, so the grants themselves are what's waited for.
+ * Asks for the Gmail grant, which the connected account keeps for every connection made with it,
+ * so an account that already holds it is never asked. Called from a click, so the browser lets
+ * Workshop open Google's consent window; then watches for the grant to land, so nobody has to come
+ * back and press anything. A host can answer as soon as the window opens, before anything is
+ * granted, so the grant itself is what's waited for.
  */
-async function allow({ ensureResources, ui, setValues }: Context, parts: (typeof PARTS)[number][]): Promise<void> {
-  const asked = ensureResources(parts.map(part => part.grant));
+async function allowMail({ ensureResources, ui, setValues }: Context): Promise<void> {
+  const asked = ensureResources([GMAIL_GRANT]);
   const ask = ++asks;
   asking = { waiting: true };
   setValues({});
   try {
     await asked;
     const deadline = Date.now() + ACCESS_WAIT_MS;
-    let waiting = parts;
-    while (waiting.length > 0) {
-      const held = await Promise.all(waiting.map(part => ui.canRead(part.value).catch(() => false)));
+    while (!await ui.canReadMail().catch(() => false)) {
       if (ask !== asks) return;
-      waiting.forEach((part, index) => { if (held[index]) access.set(part.value, { state: "ready", value: true }); });
-      waiting = waiting.filter((_, index) => !held[index]);
-      if (waiting.length === 0) break;
       if (Date.now() >= deadline) throw new Error("Access wasn't confirmed. Try again.");
       await sleep(ACCESS_POLL_MS);
     }
     if (ask !== asks) return;
+    mailAccess = { state: "ready", value: true };
     asking = {};
   } catch (error) {
     if (ask !== asks) return;
@@ -127,36 +97,29 @@ async function allow({ ensureResources, ui, setValues }: Context, parts: (typeof
   setValues({});
 }
 
-/** That `part`'s access couldn't be checked, when it couldn't. */
-function accessFailure(context: Context, part: (typeof PARTS)[number]) {
-  if (access.get(part.value)?.state !== "failed") return null;
-  const retry = () => {
-    loadAccess(context, part.value);
-    context.setValues({});
-  };
-  return <Notice tone="error" action={{ label: "Try again", onClick: retry }}>
-    Couldn't check this account's {part.account} access.
-  </Notice>;
-}
-
-/** The included parts the account doesn't let this app read yet, and one way to allow them all. */
-function accessNotice(context: Context) {
-  const missing = PARTS.filter(part => {
-    const held = access.get(part.value);
-    return includes(context.values, part.value) && held?.state === "ready" && !held.value;
-  });
-  if (missing.length === 0) return null;
-  const ask = () => void allow(context, missing);
+/** Until the account lets this app read its mail, which the group's mail is read from. */
+function mailNotice(context: Context) {
+  if (mailAccess === undefined || mailAccess.state === "loading") return null;
+  if (mailAccess.state === "failed") {
+    const retry = () => {
+      loadMailAccess(context);
+      context.setValues({});
+    };
+    return <Notice tone="error" action={{ label: "Try again", onClick: retry }}>
+      Couldn't check this account's Gmail access.
+    </Notice>;
+  }
+  if (mailAccess.value) return null;
+  const allow = () => void allowMail(context);
   if (asking.waiting) {
-    return <Notice action={{ label: "Open it again", onClick: ask }}>
+    return <Notice action={{ label: "Open it again", onClick: allow }}>
       Waiting for you to allow access in Google's window.
     </Notice>;
   }
-  if (asking.error) return <Notice tone="error" action={{ label: "Allow access", onClick: ask }}>{asking.error}</Notice>;
-  const titles = missing.map(part => part.title);
-  const needs = missing.length === 1 ? missing[0].needs
-    : `${titles.slice(0, -1).join(", ")} and ${titles.at(-1)} are read from your own Google account, which needs your permission.`;
-  return <Notice action={{ label: "Allow access", onClick: ask }}>{needs}</Notice>;
+  if (asking.error) return <Notice tone="error" action={{ label: "Allow access", onClick: allow }}>{asking.error}</Notice>;
+  return <Notice action={{ label: "Allow access", onClick: allow }}>
+    Group mail is read from your Gmail inbox, which needs your permission.
+  </Notice>;
 }
 
 /** What the group's recent mail and settings say about connecting it. A group the account isn't in, or one that couldn't be checked, holds Connect back. */
@@ -209,12 +172,8 @@ function groupNotices(context: Context, address: string) {
 
 const validGroup = (values: Values) => GROUP_ADDRESS.test(values.group ?? "") ? values.group! : undefined;
 
-/** Whether the account can read every part the connection includes, each from its own account. */
-const canRead = (values: Values) => PARTS.every(part => {
-  if (!includes(values, part.value)) return true;
-  const held = access.get(part.value);
-  return held?.state === "ready" && held.value;
-});
+/** Whether the account can read what the connection includes: the group's mail needs Gmail access. */
+const canRead = (values: Values) => !withMail(values) || (mailAccess?.state === "ready" && mailAccess.value);
 
 export default {
   initial: {},
@@ -235,11 +194,9 @@ export default {
     const match = /^\/a\/([^/]+)\/g\/([^/]+)\/?$/.exec(url.pathname);
     if (!match) return {};
     const query = url.searchParams;
-    const include = PARTS.map(part => part.value)
-      .filter(part => part === "mail" ? query.get("mail") !== "off" : query.get(part) === "on");
     return {
       group: `${decodeURIComponent(match[2])}@${decodeURIComponent(match[1])}`.toLowerCase(),
-      include: include.join(","),
+      ...(query.get("mail") === "off" ? { mail: "off" } : {}),
       ...(query.get("senders") === "anyone" ? { senders: "anyone" } : {}),
     };
   },
@@ -248,25 +205,19 @@ export default {
     const address = validGroup(values);
     if (!address) throw new Error("Choose a group.");
     const at = address.lastIndexOf("@");
-    const terms = [
-      ...(outside(values) ? ["senders=anyone"] : []),
-      ...(includes(values, "mail") ? [] : ["mail=off"]),
-      ...(includes(values, "calendar") ? ["calendar=on"] : []),
-      ...(includes(values, "drive") ? ["drive=on"] : []),
-    ];
+    const terms = [...(outside(values) ? ["senders=anyone"] : []), ...(withMail(values) ? [] : ["mail=off"])];
     return `https://groups.google.com/a/${encodeURIComponent(address.slice(at + 1))}/g/${encodeURIComponent(address.slice(0, at))}` +
       (terms.length > 0 ? `?${terms.join("&")}` : "");
   },
 
   render(context) {
     const { values, setValues, ui } = context;
-    const included = PARTS.filter(part => includes(values, part.value));
-    for (const part of included) if (!access.has(part.value)) loadAccess(context, part.value);
+    if (withMail(values) && mailAccess === undefined) loadMailAccess(context);
     const group = validGroup(values);
     return <Section>
       <Field
         label="Group"
-        description="Choose a group you're in. The connection reads its details and members, and what you include below. Nothing can be sent or changed."
+        description="Choose a group you're in. The connection reads its details and members, and its mail if you include it. Nothing can be sent or changed."
       >
         <Autocomplete
           name="group"
@@ -278,13 +229,13 @@ export default {
       </Field>
       <Field label="Include" description="The group's members see the same, once you share a gadget with them.">
         <CheckboxList
-          name="include"
-          value={values.include ?? DEFAULT_INCLUDE}
-          loadOptions={() => Promise.resolve(PARTS.map(({ value, title, subtitle }) => ({ value, title, subtitle })))}
-          onChange={next => setValues({ include: next ?? "" })}
+          name="mail"
+          value={withMail(values) ? MAIL_OPTION.value : null}
+          loadOptions={() => Promise.resolve([MAIL_OPTION])}
+          onChange={next => setValues({ mail: next === MAIL_OPTION.value ? null : "off" })}
         />
       </Field>
-      {includes(values, "mail") && <Field label="Who emails this group?">
+      {withMail(values) && <Field label="Who emails this group?">
         <RadioCards
           value={outside(values) ? "anyone" : "organization"}
           options={[
@@ -300,10 +251,7 @@ export default {
           onChange={next => setValues({ senders: next === "anyone" ? "anyone" : null })}
         />
       </Field>}
-      {includes(values, "mail") && accessFailure(context, PARTS[0])}
-      {includes(values, "calendar") && accessFailure(context, PARTS[1])}
-      {includes(values, "drive") && accessFailure(context, PARTS[2])}
-      {accessNotice(context)}
+      {withMail(values) && mailNotice(context)}
       {group && canRead(values) ? groupNotices(context, group) : null}
     </Section>;
   },

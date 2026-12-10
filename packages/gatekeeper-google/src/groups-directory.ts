@@ -21,24 +21,21 @@ export const GROUPS_SUBRESOURCE_NAMESPACE = "groups";
 /**
  * What a Groups read can depend on (see groupsSubresourceId): a group's details, which Google shows
  * whoever can see the group; its member list, which a group can show its members or managers
- * alone; membership of it, which is what the group's events and files are shared on; or the
- * connected account, which only that same Google account can read.
+ * alone; or the connected account, which only that same Google account can read.
  */
 export type GroupsSubresource =
   | { kind: "groupsGroup"; groupName: string }
   | { kind: "groupsMembers"; groupName: string }
-  | { kind: "groupsMember"; groupName: string }
   | { kind: "groupsUser"; subject: string };
 
 /** The fragment each group kind of {@link GroupsSubresource} is written with. */
-const GROUP_FRAGMENTS = { groupsGroup: "group", groupsMembers: "members", groupsMember: "member" } as const;
+const GROUP_FRAGMENTS = { groupsGroup: "group", groupsMembers: "members" } as const;
 
 /**
  * The subresource ID a read reports for what it depends on: `groups/group/<groupId>` for a group's
- * details, `groups/members/<groupId>` for its member list and `groups/member/<groupId>` for what
- * its direct members are shared, naming the group by its Cloud Identity resource name
- * (`groups/<groupId>`), which no other group ever takes, and `groups/user/<sub>` for the connected
- * account, named by its Google account's stable subject.
+ * details and `groups/members/<groupId>` for its member list, naming the group by its Cloud
+ * Identity resource name (`groups/<groupId>`), which no other group ever takes, and
+ * `groups/user/<sub>` for the connected account, named by its Google account's stable subject.
  */
 export function groupsSubresourceId(resource: GroupsSubresource): string {
   const fragment = resource.kind === "groupsUser"

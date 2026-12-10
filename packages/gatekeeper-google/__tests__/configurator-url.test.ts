@@ -130,39 +130,28 @@ describe("Google Group configurator URLs", () => {
       const url = groupUrl(group);
       expect(url).toBe(groupResourceUrl(group));
       expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: group });
-      expect(groupValues(url)).toEqual({ group, include: "mail" });
+      expect(groupValues(url)).toEqual({ group });
     });
 
   it("mints and reads back a group that takes outside mail as the server does", () => {
     const url = configurableUrl(googleGroupConfigurator, { group: "team@example.com", senders: "anyone" });
     expect(url).toBe(groupResourceUrl("team@example.com", { outsideSenders: true }));
     expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", outsideSenders: true });
-    expect(groupValues(url)).toEqual({ group: "team@example.com", include: "mail", senders: "anyone" });
+    expect(groupValues(url)).toEqual({ group: "team@example.com", senders: "anyone" });
   });
 
   it("mints and reads back a connection that leaves mail out, dropping who sends to it", () => {
-    const url = configurableUrl(googleGroupConfigurator, { group: "team@example.com", include: "", senders: "anyone" });
+    const url = configurableUrl(googleGroupConfigurator, { group: "team@example.com", mail: "off", senders: "anyone" });
     expect(url).toBe(groupResourceUrl("team@example.com", { mail: false }));
     expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", mail: false });
-    expect(groupValues(url)).toEqual({ group: "team@example.com", include: "" });
-  });
-
-  it.for([
-    ["mail,calendar,drive", { calendar: true, drive: true }],
-    ["calendar", { mail: false, calendar: true }],
-    ["drive", { mail: false, drive: true }],
-  ] as const)("mints and reads back a connection including %s as the server does", ([include, parts]) => {
-    const url = configurableUrl(googleGroupConfigurator, { group: "team@example.com", include });
-    expect(url).toBe(groupResourceUrl("team@example.com", parts));
-    expect(parseResourceUrl(url)).toEqual({ kind: "group", groupAddress: "team@example.com", ...parts });
-    expect(groupValues(url)).toEqual({ group: "team@example.com", include });
+    expect(groupValues(url)).toEqual({ group: "team@example.com", mail: "off" });
   });
 
   // The dialog only prefills from a pasted page, and then mints the one spelling the server binds.
   it("prefills from a pasted Google Groups page in any case, and mints the canonical URL", () => {
     const pasted = "https://groups.google.com/a/Example.com/g/Team/";
 
-    expect(groupValues(pasted)).toEqual({ group: "team@example.com", include: "mail" });
+    expect(groupValues(pasted)).toEqual({ group: "team@example.com" });
     expect(() => parseResourceUrl(pasted)).toThrow("A Google Group resource URL is");
     expect(groupUrl("team@example.com")).toBe("https://groups.google.com/a/example.com/g/team");
   });
