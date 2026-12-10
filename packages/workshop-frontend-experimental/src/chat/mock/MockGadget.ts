@@ -1,6 +1,5 @@
-import { RpcTarget } from 'capnweb'
+import { RpcStub, RpcTarget } from 'capnweb'
 import type { GadgetExportFormat, UiBundle } from '@gadgets/workshop-shared/api'
-import { pipelined } from './pipelined'
 
 // What a gadget's UI takes to load, so that loading can be seen.
 const LOAD_TIME = 500
@@ -46,6 +45,21 @@ class MockGadgetServer extends RpcTarget {
   }
 
   [Symbol.dispose]() {}
+}
+
+/**
+ * The way to a gadget's server side, asked through a stub as a workspace's is: what comes back is
+ * then a stub too, before it is reached, which is the only kind of promise a page's connection
+ * can hand its page (`GadgetFrameRoot.gadget`).
+ */
+class MockGadgetDoor extends RpcTarget {
+  constructor(private readonly reach: () => Promise<MockGadgetServer>) {
+    super()
+  }
+
+  connect() {
+    return this.reach()
+  }
 }
 
 /**
@@ -142,11 +156,11 @@ export class MockGadget {
         if (text === undefined) throw new Error('Browser rendering isn’t available in a scripted chat.')
         return new Blob([text]).stream()
       },
-      connectToGadget: () => pipelined((async () => {
+      // What breaks it is said through the gadget itself (`onRpcBroken` below), which whoever connects listens to as well.
+      connectToGadget: () => new RpcStub(new MockGadgetDoor(async () => {
         await reachable()
-        const server = new MockGadgetServer(this.#document, this.onDone)
-        return Object.assign(server, { onRpcBroken: (callback: (error: unknown) => void) => void handle.onBroken.add(callback) })
-      })()),
+        return new MockGadgetServer(this.#document, this.onDone)
+      })).connect(),
       onRpcBroken: (callback: (error: unknown) => void) => (handle.broken ? callback(handle.broken) : void handle.onBroken.add(callback)),
       // Nothing to release: the fake workspace keeps its gadgets.
       [Symbol.dispose]: () => {},
