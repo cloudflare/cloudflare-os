@@ -31,6 +31,8 @@ describe('legacyTarget', () => {
     expect(legacyTarget('/workspace/abc/chat/4', { chat: 4 })).toBeUndefined()
     expect(legacyTarget('/library', {})).toBeUndefined()
     expect(legacyTarget('/', {})).toBeUndefined()
+    // A prompt link, whose words home's own search keeps (`promptFromSearch`).
+    expect(legacyTarget('/', { prompt: 'Create a daily brief.' })).toBeUndefined()
     // A template's shared link, which whoever is signed out reads too.
     expect(legacyTarget('/blueprint/b-1', {})).toBeUndefined()
   })

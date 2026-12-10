@@ -497,6 +497,12 @@ workspace's crumb in its header, what is shown beside it (`?open=`, dropped as a
 since it was the other's), and the workspace marked in the sidebar; the chat then takes the empty
 one's place in the history. The old `/workspace/<id>/new` redirects there, for links made before.
 
+What the composer starts with written in it, unsent, is said by the page that goes there (the
+history state's `draft`) or by a link (`/?prompt=<text>`, as the old Workshop's home page took it;
+`chat/promptLink.ts`, plain and tested). It is the draft from then on, kept as any is, so home
+takes it out of the address and that step of the history once it is written
+(`routes/-useOpeningDraft.ts`): a reload has the draft as it was left, not as it started.
+
 The composer's + menu (`ComposerAddMenu`) has everything a draft can be given or started with, a
 line each: what it is, and at its end what choosing it does ("Make a document") or, where names
 clash, what tells it from another (a skill's collection, whose a template is). It opens on a short
