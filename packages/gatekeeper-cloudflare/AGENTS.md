@@ -2,18 +2,19 @@
 
 Cloudflare OAuth, serving three unrelated purposes from one connected account — sign-in
 (`AUTH_GATEKEEPERS`), AI Gateway billing, and **Workers Observability** read-only telemetry
-resources. Two resource granularities (whole account, or one Worker) both map to the single
-indivisible `workers-observability.read` scope, so the capability boundary is the *binding*, not the
-grant.
+resources. Both observability resource types request `workers-observability.read` and
+`workers-scripts.metadata_read`. The metadata scope includes `com.cloudflare.edge.worker.script.analytics.read`,
+which Cloudflare uses for per-Worker IAM, without granting script source access. The binding still
+sets the read boundary (a whole account or one Worker).
 
 - Layering: `observability-api.ts` is the only place that talks HTTP; `observability-parse.ts`
   validates every response (no blind casts); `observability-session.ts` is the agent-facing session,
   where every read funnels through one `#observe` so no path returns data unaudited;
   `observability-discovery.ts` derives field names/values from a sampled events query.
 - Scopes fail closed to `BILLING_SCOPES`, and an omitted `resourceUrlPatterns` ("all resource types")
-  is distinct from `[]` ("none"): a billing-only connection must not silently acquire telemetry
-  access, and recording a wider grant than was made would make `ensureResources` short-circuit into a
-  binding that 403s with no way to re-prompt.
+  is distinct from `[]` ("none"). Billing-only connections request neither observability scope.
+  Legacy `workers-observability.read`-only grants still cover account observability;
+  `ensureResources` prompts for fresh consent for Worker observability.
 - Three provider behaviours return wrong-but-plausible data with no error, so none is trusted (all
   verified against a live account):
   - `telemetry/keys`/`values` **ignore** the `filters` they accept, so a constrained discovery call is
@@ -39,15 +40,20 @@ grant.
   are logged — filter *values* stay out of the audit trail (`summarizeFilter`), and the message
   travels to the caller who caused it.
 - Observers: every read, through either binding, reports one subresource, `account/<accountId>`.
-  `verifyObserverAccess` allows an observer only if their own connection's account-wide telemetry
-  probe succeeds there; any other ID fails the whole call. Nothing checks an individual Worker, so a
-  Worker binding's collaborators need the account's telemetry. The kernel asks on every read, so the
-  observer's `UserAccount` caches each answer (`checkTelemetryAccess`: allowed 15 minutes, denied 15
-  seconds), invalidated by every credential install in `#writeGrant` and bypassed when no usable
-  token or no `workers-observability.read` remains (scopes are read after the token, since a refresh
-  can narrow them); a check a reconnect overtakes throws, and failures are never cached.
-  `addObserver` keeps its earlier, uncached checks (`hasObservabilityAccess`) for reads made before
-  they reported a subresource.
+  `verifyObserverAccess` requires the collaborator's own credentials to pass
+  `GET /workers/observability/queries?perPage=5` (account-level observability permission) and then
+  `POST /workers/observability/telemetry/keys` with `limit: 1` (live telemetry permission).
+  `addObserver` uses the same checks without caching. `UserAccount` reads scopes after obtaining a
+  token, since refresh can narrow the grant. It denies without probing if either the token or
+  account observability grant is missing. It caches verification per account (allow: 15 minutes;
+  deny: 15 seconds), clears the cache on credential install, and throws if a reconnect overtakes
+  the check. Indeterminate results throw and are never cached.
+- Worker-only collaborator sharing requires a public, read-only per-Worker telemetry authorization
+  endpoint from wobs/vega. Telemetry endpoints can return `200` with data silently filtered by
+  IAM, so a successful read does not prove the collaborator can see the binding's telemetry.
+  `/workers/scripts/{name}/settings` checks `script.read`, whereas Worker telemetry requires
+  `script.analytics.read`; the account-level queries check prevents a Worker-only collaborator
+  from passing on the strength of a successful telemetry request alone.
 
 ## Tests and configurators
 

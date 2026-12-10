@@ -86,22 +86,17 @@ describe("Cloudflare observability subresource IDs", () => {
 describe("Cloudflare observability OAuth scopes", () => {
   it("keeps billing-only connections free of observability access", () => {
     expect(persistentScopesForResources([])).toEqual(BILLING_SCOPES);
-    expect(persistentScopesForResources()).toContain("workers-observability.read");
+    expect(observabilityScopesForResources([])).toEqual([]);
   });
 
-  it("does not request observability for an explicit empty resource list", () => {
-    expect(observabilityScopesForResources([])).not.toContain("workers-observability.read");
-  });
-
-  it("requests observability for either binding granularity", () => {
-    expect(observabilityScopesForResources([ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern]))
-      .toContain("workers-observability.read");
-    expect(observabilityScopesForResources([WORKER_OBSERVABILITY_RESOURCE.urlPattern]))
-      .toContain("workers-observability.read");
-  });
-
-  it("treats an omitted resource list as all supported resources", () => {
-    expect(observabilityScopesForResources()).toContain("workers-observability.read");
+  it.each([
+    { target: "account", patterns: [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern] },
+    { target: "Worker", patterns: [WORKER_OBSERVABILITY_RESOURCE.urlPattern] },
+    { target: "all", patterns: undefined },
+  ])("requests both observability scopes for $target", ({ patterns }) => {
+    const scopes = ["workers-observability.read", "workers-scripts.metadata_read"];
+    expect(observabilityScopesForResources(patterns)).toEqual(scopes);
+    expect(persistentScopesForResources(patterns)).toEqual([...BILLING_SCOPES, ...scopes]);
   });
 
   it("rejects unknown resource patterns", () => {
@@ -109,12 +104,24 @@ describe("Cloudflare observability OAuth scopes", () => {
       .toThrow("Unsupported Cloudflare resource type");
   });
 
-  it("maps the shared OAuth permission back to both resource types", () => {
-    expect(grantedObservabilityResourcePatterns(["workers-observability.read"]))
+  it.each([
+    { scopes: ["workers-scripts.metadata_read"] },
+    { scopes: ["workers-observability.read", "workers-scripts.metadata_read"] },
+  ])("grants both resource types with $scopes", ({ scopes }) => {
+    expect(grantedObservabilityResourcePatterns(scopes))
       .toEqual([
         ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern,
         WORKER_OBSERVABILITY_RESOURCE.urlPattern,
       ]);
+  });
+
+  it("retains only account observability for a legacy grant", () => {
+    expect(grantedObservabilityResourcePatterns(["workers-observability.read"]))
+      .toEqual([ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern]);
+  });
+
+  it("grants neither resource type without an observability scope", () => {
     expect(grantedObservabilityResourcePatterns([])).toEqual([]);
+    expect(grantedObservabilityResourcePatterns(BILLING_SCOPES)).toEqual([]);
   });
 });
