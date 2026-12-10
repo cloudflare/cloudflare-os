@@ -1,4 +1,4 @@
-import type { ActionLogEntry, AiChatAuthorInfo, AiChatMessage, AiToolCall, OutputIcon } from '@gadgets/workshop-shared/api'
+import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { AnswerPart } from '@/blocks/AssistantMessage'
 import { webUrl } from '@gadgets/ui'
@@ -141,10 +141,12 @@ export type ConnectionItem = Row & {
   logoUrl?: string
   /** What is being asked for: the kind of resource, or its address. */
   scope?: string
-  /** The kind of resource asked for (`SupportedResource.urlPattern`); absent for an agent. */
+  /** The kind of resource asked for (`SupportedResource.urlPattern`); absent for an agent or a model. */
   resourceUrlPattern?: string
   /** Which one, as far as the agent could tell. */
   resourceUrl?: string
+  /** The kind of model asked for, where it is one of the user's models. */
+  modelKind?: ModelKind
   reason: string
   state: 'pending' | 'connected' | 'denied'
 }
@@ -423,6 +425,9 @@ const connectionItem = (message: Message<'connectionRequest'>): Omit<ConnectionI
   scope: message.resourceTitle ?? message.resourceUrl,
   resourceUrlPattern: message.resourceUrlPattern,
   resourceUrl: message.resourceUrl,
+  // The kernel names a model's kind as the kind of resource asked for.
+  modelKind: message.vendorId !== AI_MODEL_CONNECTION_ID ? undefined
+    : message.resourceTypeId === 'decision' ? 'decision' : 'language',
   reason: message.reason,
   state: message.state === 'accepted' ? 'connected' : message.state,
 })

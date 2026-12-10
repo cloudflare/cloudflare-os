@@ -1,10 +1,10 @@
-import { StrictMode, useState, useEffect } from 'react'
+import { StrictMode, useCallback, useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from '@tanstack/react-router'
 import { RpcPromise, RpcStub, newWebSocketRpcSession } from 'capnweb'
 import { PublicApi, ServerConfig } from '@gadgets/workshop-shared/api'
 import { RpcContext } from './RpcContext'
-import { ServerConfigContext, ServerConfigErrorContext } from './ServerConfigContext'
+import { ServerConfigContext, ServerConfigErrorContext, ServerConfigRefreshContext } from './ServerConfigContext'
 import { ThemeProvider } from './ThemeContext'
 import { createRouter } from './router'
 import AnnouncementBanner from './components/AnnouncementBanner'
@@ -225,8 +225,12 @@ function AppWithConnection() {
     return () => { subscribers.delete(cb); };
   }, []);
 
+  // Bumped by a view that needs a setting an admin may since have changed (useRefreshServerConfig).
+  const [serverConfigRequest, setServerConfigRequest] = useState(0);
+  const refreshServerConfig = useCallback(() => setServerConfigRequest((request) => request + 1), []);
+
   // Fetch deployment config once the (re)connected stub is available. Re-fetch on reconnect so a
-  // server restart with changed config is picked up.
+  // server restart with changed config is picked up, and whenever a view asks.
   useEffect(() => {
     let cancelled = false;
     setServerConfigError(false);
@@ -242,7 +246,7 @@ function AppWithConnection() {
       })
       .catch(() => { if (!cancelled) setServerConfigError(true); });
     return () => { cancelled = true; };
-  }, [rpcState.stub]);
+  }, [rpcState.stub, serverConfigRequest]);
 
   // Apply the deployment's admin-chosen accent color (overrides brand CSS vars at runtime).
   useEffect(() => {
@@ -261,12 +265,14 @@ function AppWithConnection() {
       <RpcContext.Provider value={rpcState}>
         <ServerConfigErrorContext.Provider value={serverConfigError}>
           <ServerConfigContext.Provider value={serverConfig}>
+          <ServerConfigRefreshContext.Provider value={refreshServerConfig}>
             <div className="app-viewport flex min-w-0 flex-col overflow-hidden">
               <AnnouncementBanner />
               <div className="h-full min-h-0 flex-1">
                 <RouterProvider router={router} />
               </div>
             </div>
+          </ServerConfigRefreshContext.Provider>
           </ServerConfigContext.Provider>
         </ServerConfigErrorContext.Provider>
       </RpcContext.Provider>

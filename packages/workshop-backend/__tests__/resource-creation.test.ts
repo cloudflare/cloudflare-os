@@ -8,7 +8,8 @@ import type { OverseerDurableObject } from "../src/overseer";
 import { UserDurableObject } from "../src/user";
 import { AdminSettings } from "../src/admin-settings";
 import type { AdminSettingActor } from "../src/admin-access";
-import type { AdminConfig } from "../src/storage-schema/admin-settings-storage";
+import { DEFAULT_ADMIN_CONFIG, type AdminConfig } from "../src/storage-schema/admin-settings-storage";
+import { serializeAdminConfig } from "../src/admin-config";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -28,6 +29,12 @@ const CREATION: SupportedResource = {
 const ACTOR: AdminSettingActor =
     { admin: "admin", sessionId: "session", via: "cli", method: "setResourceEnabled" };
 let counter = 0;
+
+// The admin connection's row, which the admin's gatekeeper list ends with.
+const ADMIN_CONNECTION_ROW = {
+  vendorId: "deployment-admin", displayName: "Deployment admin (read-only Admin API)",
+  autoProvisions: false, enabled: true, resources: [],
+};
 
 function fixture(resources: SupportedResource[] = [CREATION], config: Partial<AdminConfig> = {}) {
   const description: VendorDescription = {
@@ -152,8 +159,24 @@ describe("independent creation and connection discovery", () => {
       vendorId: "example", resources: [
         { urlPattern: EXISTING.urlPattern }, { urlPattern: CREATION.urlPattern },
       ],
-    }]);
+    }, ADMIN_CONNECTION_ROW]);
     expect(view.resourceVendors[0]).toHaveProperty("resources.length", 2);
+  });
+});
+
+describe("the admin connection's switch", () => {
+  it("is listed with the gatekeepers, last, and turns the connection off and on under its id", async () => {
+    const { inAdmin } = fixture([EXISTING]);
+    const row = async () => (await inAdmin(admin => admin.getSettings("admin"))).resourceVendors.at(-1);
+    expect(await row()).toEqual(ADMIN_CONNECTION_ROW);
+
+    await inAdmin(admin => admin.setGatekeeperMode("deployment-admin", "disabled", ACTOR));
+    expect(await row()).toEqual({ ...ADMIN_CONNECTION_ROW, enabled: false });
+    await expect(inAdmin(admin => admin.setGatekeeperMode("deployment-admin", "optional", ACTOR)))
+      .rejects.toThrow("use 'enabled' or 'disabled'");
+
+    await inAdmin(admin => admin.setGatekeeperMode("deployment-admin", "enabled", ACTOR));
+    expect(await row()).toEqual(ADMIN_CONNECTION_ROW);
   });
 });
 
@@ -280,6 +303,70 @@ describe("agent resource discovery", () => {
         .toMatchObject({ requested: true });
     });
   });
+
+  it("lists the kinds of AI model by the resourceTypeId that requests each", async () => {
+    await withDiscovery([], async impl => {
+      const text = await impl.listConnectableResources("ai-model");
+      expect(text).toContain("Language model — resourceTypeId: language");
+      expect(text).toContain("Decision model — resourceTypeId: decision");
+    });
+  });
+
+  // The two kinds' bindings have different APIs, so the request records which the gadget calls.
+  it.each([
+    { resourceTypeId: undefined, kind: "language", title: "Language model" },
+    { resourceTypeId: "decision", kind: "decision", title: "Decision model" },
+  ])("records an AI model request for a $kind model", async ({ resourceTypeId, kind, title }) => {
+    await withDiscovery([], async impl => {
+      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "MODEL",
+        reason: "Summarize notes", resourceTypeId })).toMatchObject({ requested: true });
+      expect(impl.consumeCapturedDecisionRequests(1)).toMatchObject([{
+        type: "connectionRequest", vendorId: "ai-model", vendorName: "AI model",
+        resourceTypeId: kind, resourceTitle: title, bindingName: "MODEL", state: "pending",
+      }]);
+    });
+  });
+
+  // On an AI Gateway deployment that lets no one use models of their own, a kind the gateway offers
+  // none of could never be accepted, so the agent hears so at once and carries on. Where users may,
+  // a builder's saved model could be of any kind, so nothing is refused.
+  it.each([
+    { providers: "anthropic", userModelsEnabled: true, decision: true },
+    { providers: "anthropic", userModelsEnabled: false, decision: false },
+    { providers: "anthropic,cloudflare", userModelsEnabled: false, decision: true },
+  ])("asks for a decision model only where the gateway offers one: $providers, users add " +
+      "models: $userModelsEnabled", async ({ providers, userModelsEnabled, decision }) => {
+    await withDiscovery([], async impl => {
+      impl.env = { ...impl.env, CF_AI_GATEWAY: "platform-gateway",
+        CF_AI_GATEWAY_ACCOUNT_ID: "account-id", CF_AI_GATEWAY_API_TOKEN: "gateway-token",
+        CF_AI_GATEWAY_PROVIDERS: providers,
+        BLUEPRINTS: { get: async () =>
+          serializeAdminConfig({ ...DEFAULT_ADMIN_CONFIG, userModelsEnabled }) },
+      };
+      expect((await impl.listConnectableResources("ai-model")).includes("resourceTypeId: decision"))
+        .toBe(decision);
+      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "TRIAGE",
+        reason: "Sort tickets", resourceTypeId: "decision" })).toMatchObject(decision
+        ? { requested: true }
+        : { requested: false, message: expect.stringContaining("offers no decision models") });
+      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "SUMMARY",
+        reason: "Summarize tickets" })).toMatchObject({ requested: true });
+    });
+  });
+
+  it.each([
+    { resourceTypeId: "vision" },
+    { resourceTypeId: "toString" },
+    { resourceUrl: "https://models.example/claude" },
+  ])("rejects an AI model request for no kind of model: %o", async extra => {
+    await withDiscovery([], async impl => {
+      expect(await impl.requestConnection(1, { vendorId: "ai-model", bindingName: "MODEL",
+        reason: "Summarize notes", ...extra })).toMatchObject({
+        requested: false, message: expect.stringContaining(`"language" or "decision"`),
+      });
+      expect(impl.consumeCapturedDecisionRequests(1)).toEqual([]);
+    });
+  });
 });
 
 
@@ -313,13 +400,14 @@ describe("stable resource type IDs", () => {
     const before = await inAdmin(admin => admin.getSettings("admin"));
     expect(before.resourceVendors).toMatchObject([{
       resources: [{ resourceTypeId: "environment", enabled: false }, { urlPattern: retired, enabled: false }],
-    }]);
+    }, ADMIN_CONNECTION_ROW]);
     await inAdmin(admin => admin.setResourceEnabled("example", "environment", true, ACTOR));
     expect((await inAdmin(admin => admin.getSettings("admin"))).resourceVendors)
       .toMatchObject([{ resources: [{ resourceTypeId: "environment", enabled: false },
-        { urlPattern: retired, enabled: false }] }]);
+        { urlPattern: retired, enabled: false }] }, ADMIN_CONNECTION_ROW]);
     await inAdmin(admin => admin.setResourceEnabled("example", retired, true, ACTOR));
     expect((await inAdmin(admin => admin.getSettings("admin"))).resourceVendors)
-      .toMatchObject([{ resources: [{ resourceTypeId: "environment", enabled: true }] }]);
+      .toMatchObject([{ resources: [{ resourceTypeId: "environment", enabled: true }] },
+        ADMIN_CONNECTION_ROW]);
   });
 });

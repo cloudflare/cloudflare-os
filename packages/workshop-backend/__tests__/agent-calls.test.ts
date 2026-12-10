@@ -51,7 +51,7 @@ function seedChat(impl: any): void {
   impl.storage.version.put(OVERSEER_STORAGE_VERSION);
   impl.ownerId = OWNER_USER_ID;
   impl.storage.chatMeta.put(
-      { id: CHAT_ID, title: "Callable agent", started: new Date(0), lastActive: new Date(0) });
+      { id: CHAT_ID, title: "Callable agent", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 }
 
 // Replaces the user DO namespace with a fake that resolves the owner's profile, takes the
@@ -580,7 +580,7 @@ describe("durable agent calls", () => {
     }
 
     let spawners = [...impl.storage.gatekeepers.list()]
-        .filter(record => record.creationSpec?.type === "agentSpawner")
+        .filter(record => record.creationSpec.type === "agentSpawner")
         .map(record => record.id);
     let chats = [...impl.storage.chatMeta.list()];
     expect(new Set(spawners).size).toBe(2);
@@ -595,7 +595,7 @@ describe("durable agent calls", () => {
     impl.startAgent = () => {};
     await (await spawnerBinding(impl)).spawnCallable("By hand", SPAWNER_TYPES);
     let [spawner] = [...impl.storage.gatekeepers.list()]
-        .filter(record => record.creationSpec?.type === "agentSpawner");
+        .filter(record => record.creationSpec.type === "agentSpawner");
     let fromGadget: AgentSpawnerBinding = await impl.openGatekeeperSession(
         spawner.id, await impl.getGatekeeperFacet(spawner.id), {from: "gadget", gadgetId: 7});
     await fromGadget.spawnCallable("By gadget", SPAWNER_TYPES);

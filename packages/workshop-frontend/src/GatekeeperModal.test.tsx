@@ -7,15 +7,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RpcStub } from 'capnweb'
 import type {
   AiChatAuthorInfo, AuthenticatedApi, ConnectedAccountsSubscriber, ConnectFlowStart, ModelKind,
+  ServerConfig,
 } from '@gadgets/workshop-shared/api'
 import type { SupportedResource } from '@gadgets/workshop-shared/gatekeeper'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
+import { ServerConfigContext, ServerConfigRefreshContext } from './ServerConfigContext'
 
 const testState = vi.hoisted(() => ({
   /** The confirmed signed-in user, if any. */
   userId: undefined as string | undefined,
+  /** Whether the user is a deployment admin. */
+  isAdmin: false,
   /** The chat models offered, in place of the one the tests otherwise share. */
   chatModels: null as AiChatAuthorInfo[] | null,
+  /** The decision models offered, likewise. */
+  decisionModels: null as AiChatAuthorInfo[] | null,
+  /** Holds every read of the models until it settles, where set. */
+  modelsRead: null as Promise<void> | null,
   authenticatedApi: null as RpcStub<AuthenticatedApi> | null,
   readinessEvents: [] as (boolean | null)[],
   ready: null as boolean | null,
@@ -48,6 +56,7 @@ vi.mock('./AuthContext', () => ({
     authenticatedApi: testState.authenticatedApi,
     currentUser: testState.userId === undefined ? null : { type: 'user', id: testState.userId, name: 'Alice' },
     isCurrentUserConfirmed: testState.userId !== undefined,
+    isAdmin: testState.isAdmin,
   }),
 }))
 
@@ -151,7 +160,10 @@ function authenticatedApi({ resource = RESOURCE, otherResources = [], accountIds
     ui: { [Symbol.dispose]() {} },
   }))
   return {
-    listModels: async (kind?: ModelKind) => kind === 'decision' ? [DECISION_MODEL] : testState.chatModels ?? [CHAT_MODEL],
+    listModels: async (kind?: ModelKind) => {
+      await testState.modelsRead
+      return kind === 'decision' ? testState.decisionModels ?? [DECISION_MODEL] : testState.chatModels ?? [CHAT_MODEL]
+    },
     listGatekeeperVendors: async () => [{
       id: 'catalog',
       description: VENDOR,
@@ -179,7 +191,10 @@ afterEach(() => {
   container?.remove()
   testState.authenticatedApi = null
   testState.userId = undefined
+  testState.isAdmin = false
   testState.chatModels = null
+  testState.decisionModels = null
+  testState.modelsRead = null
   localStorage.clear()
   testState.readinessEvents = []
   testState.ready = null
@@ -202,13 +217,16 @@ async function renderModal(props: Partial<ComponentProps<typeof GatekeeperModal>
   document.body.appendChild(container)
   root = createRoot(container)
 
-  await act(async () => root!.render(<GatekeeperModal
-    open
-    onClose={() => {}}
-    getOverseer={() => { throw new Error('not called') }}
-    onCreated={() => Promise.resolve()}
-    {...props}
-  />))
+  await act(async () => root!.render(
+    <ServerConfigContext.Provider value={{ adminConnectionEnabled: true } as ServerConfig}>
+      <GatekeeperModal
+        open
+        onClose={() => {}}
+        getOverseer={() => { throw new Error('not called') }}
+        onCreated={() => Promise.resolve()}
+        {...props}
+      />
+    </ServerConfigContext.Provider>))
 }
 
 describe('GatekeeperModal configurator readiness', () => {
@@ -491,6 +509,91 @@ describe('GatekeeperModal grouped resource types', () => {
   })
 })
 
+describe('GatekeeperModal admin connection', () => {
+  const offered = () => document.body.textContent?.includes('Deployment admin') ?? false
+
+  it.each([
+    { isAdmin: true, ownsWorkspace: true, shown: true },
+    { isAdmin: true, ownsWorkspace: false, shown: false },
+    { isAdmin: false, ownsWorkspace: true, shown: false },
+  ])('is offered only to an owner who is a deployment admin: $isAdmin, $ownsWorkspace',
+    async ({ isAdmin, ownsWorkspace, shown }) => {
+      testState.isAdmin = isAdmin
+      await renderModal({ ownsWorkspace })
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Service catalog'))
+      expect(offered()).toBe(shown)
+    })
+
+  it.each([
+    { isAdmin: true, ownsWorkspace: true, refreshes: 1 },
+    { isAdmin: true, ownsWorkspace: false, refreshes: 0 },
+    { isAdmin: false, ownsWorkspace: true, refreshes: 0 },
+  ])('reads the deployment\'s switch again as it opens, only when it could offer it: $isAdmin, $ownsWorkspace',
+    async ({ isAdmin, ownsWorkspace, refreshes }) => {
+      testState.isAdmin = isAdmin
+      testState.authenticatedApi = authenticatedApi({})
+      const refresh = vi.fn<() => void>()
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      root = createRoot(container)
+      const modal = (open: boolean) => (
+        <ServerConfigRefreshContext.Provider value={refresh}>
+          <GatekeeperModal open={open} ownsWorkspace={ownsWorkspace} onClose={() => {}}
+            onCreated={() => Promise.resolve()} getOverseer={() => { throw new Error('not called') }} />
+        </ServerConfigRefreshContext.Provider>)
+      await act(async () => root!.render(modal(false)))
+      expect(refresh).not.toHaveBeenCalled()
+      await act(async () => root!.render(modal(true)))
+      expect(refresh).toHaveBeenCalledTimes(refreshes)
+    })
+
+  it.each([
+    { config: { adminConnectionEnabled: false }, why: 'turned off' },
+    { config: {}, why: 'from a backend without it' },
+    { config: null, why: 'not read yet' },
+  ])('is left out while the deployment\'s config is $why', async ({ config }) => {
+    testState.isAdmin = true
+    testState.authenticatedApi = authenticatedApi({})
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => root!.render(
+      <ServerConfigContext.Provider value={config as ServerConfig | null}>
+        <GatekeeperModal open ownsWorkspace onClose={() => {}} onCreated={() => Promise.resolve()}
+          getOverseer={() => { throw new Error('not called') }} />
+      </ServerConfigContext.Provider>))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Service catalog'))
+    expect(offered()).toBe(false)
+  })
+
+  it('opens on the admin connection when asked and adds it through the overseer', async () => {
+    testState.isAdmin = true
+    const gatekeeper = { [Symbol.dispose]() {} }
+    const newAdminGatekeeper = vi.fn<() => Promise<typeof gatekeeper>>(() =>
+      Object.assign(Promise.resolve(gatekeeper), { getId: () => Promise.resolve(7) }))
+    const onCreated = vi.fn<(gk: unknown, id: number) => Promise<void>>(() => Promise.resolve())
+    await renderModal({
+      ownsWorkspace: true,
+      initialVendorId: 'deployment-admin',
+      getOverseer: () => ({ newAdminGatekeeper }) as never,
+      onCreated,
+    })
+    const create = await vi.waitFor(() => {
+      const button = [...document.body.querySelectorAll('button')]
+        .find(candidate => candidate.textContent === 'Create connection')
+      expect(button).toBeDefined()
+      return button!
+    })
+    expect(document.body.querySelector('h2')?.textContent ?? document.body.textContent)
+      .toContain('Deployment admin')
+
+    await act(async () => create.click())
+
+    expect(newAdminGatekeeper).toHaveBeenCalledTimes(1)
+    expect(onCreated).toHaveBeenCalledWith(gatekeeper, 7)
+  })
+})
+
 describe('GatekeeperModal agent spawner request', () => {
   // The chat's accept flow keeps the modal mounted and opens it for each request.
   it('opens on the Agent form when reopened for an agent spawner request', async () => {
@@ -539,6 +642,63 @@ describe('GatekeeperModal agent spawner request', () => {
     await render()
 
     expect(picker()?.textContent).toContain('Other model')
+  })
+})
+
+describe('GatekeeperModal AI model request', () => {
+  // The two kinds' bindings have different APIs: the gadget's code calls only the kind asked for.
+  // A request naming no kind asks for a language model, as the kernel reads it.
+  it.each([
+    { kind: 'language', offered: ['Chat model'], starts: 'Chat model' },
+    { kind: 'decision', offered: ['Decision model'], starts: 'Decision model' },
+    { kind: undefined, offered: ['Chat model'], starts: 'Chat model' },
+  ])('offers $offered for a request of kind $kind, starting on the first', async ({ kind, offered, starts }) => {
+    await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: kind })
+    const picker = () => document.body.querySelector<HTMLButtonElement>('[aria-label="Select an AI model"]')
+
+    await vi.waitFor(() => expect(picker()?.textContent).toContain(starts))
+    await act(async () => picker()!.click())
+
+    expect(Array.from(document.body.querySelectorAll('[role="option"]'), option => option.textContent))
+      .toEqual(offered)
+  })
+  // The chat's accept flow keeps the modal mounted, holding the last open's models meanwhile.
+  it('offers no model on reopening until it has read the models again', async () => {
+    testState.authenticatedApi = authenticatedApi()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    const render = (open: boolean) => act(async () => root!.render(<GatekeeperModal
+      open={open}
+      onClose={() => {}}
+      getOverseer={() => { throw new Error('not called') }}
+      onCreated={() => Promise.resolve()}
+      initialVendorId={open ? 'ai-model' : undefined}
+      initialResourceTypeId={open ? 'language' : undefined}
+    />))
+    const picker = () => document.body.querySelector('[aria-label="Select an AI model"]')
+
+    await render(true)
+    await vi.waitFor(() => expect(picker()?.textContent).toContain('Chat model'))
+    await render(false)
+    let read!: () => void
+    testState.modelsRead = new Promise(resolve => { read = resolve })
+    await render(true)
+
+    await vi.waitFor(() => expect(picker()).not.toBeNull())
+    expect(picker()?.textContent).toBe('Select an AI model')
+    await act(async () => read())
+    await vi.waitFor(() => expect(picker()?.textContent).toContain('Chat model'))
+  })
+
+  // As in a shared workspace, where whoever accepts may have only the other kind.
+  it.each(['language', 'decision'] as const)('says so where the user has no %s models', async kind => {
+    if (kind === 'decision') testState.decisionModels = []
+    else testState.chatModels = []
+    await renderModal({ initialVendorId: 'ai-model', initialResourceTypeId: kind })
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain(`You have no ${kind} models.`))
+    expect(document.body.querySelector('[aria-label="Select an AI model"]')).toBeNull()
   })
 })
 

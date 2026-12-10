@@ -1,6 +1,6 @@
 import type { TreeNode } from '@gadgets/workshop-shared/api'
 import type { CommitFile } from './commitFileStore'
-import type { FileContent } from '@gadgets/workshop-shared/code-change'
+import { isGitlinkRef, type FileContent } from '@gadgets/workshop-shared/code-change'
 
 // The displayed shape of a workpiece's files: the content base's tree (Overseer.listTree(), see
 // TreeNode) with the chat's overlay folded in. Pure derivations, kept apart from the view so the
@@ -46,18 +46,21 @@ type Dir = Map<string, Dir | LeafKind>
  * directory lists its subdirectories first and then its leaves, each group by name.
  *
  * A present path that names an existing base leaf keeps the leaf's kind, so an edited executable
- * stays marked executable. `null` for the base means it has not loaded (or there is none, as for a
+ * stays marked executable, except across a submodule: a path in `submodules` is one the chat set
+ * a gitlink at, whatever was there, and any other present path at a base submodule is a file
+ * that replaced it. `null` for the base means it has not loaded (or there is none, as for a
  * pending gadget): the tree is then the overlay alone.
  */
 export function buildBrowserTree(
   base: readonly TreeNode[] | null,
   present: Iterable<string>,
   removed: ReadonlySet<string>,
+  submodules: ReadonlySet<string> = new Set(),
 ): BrowserTree {
   const root: Dir = new Map()
   if (base !== null) addBaseNodes(root, base)
   for (const path of removed) deleteLeaf(root, path.split('/'))
-  for (const path of present) insertLeaf(root, path.split('/'))
+  for (const path of present) insertLeaf(root, path.split('/'), submodules.has(path))
   const leaves = new Map<string, LeafKind>()
   const roots = toNodes(root, '', leaves)
   return { roots, leaves }
@@ -88,11 +91,12 @@ function deleteLeaf(dir: Dir, segments: string[]): void {
 
 // A path whose ancestor is an existing leaf (`a` a file, inserting `a/b`) replaces that leaf with
 // a directory: the server would have rejected the change, so this only keeps the walk total.
-function insertLeaf(dir: Dir, segments: string[]): void {
+function insertLeaf(dir: Dir, segments: string[], submodule: boolean): void {
   const [head, ...rest] = segments
   const entry = dir.get(head)
   if (rest.length === 0) {
-    if (entry === undefined || entry instanceof Map) dir.set(head, 'file')
+    if (submodule) dir.set(head, 'submodule')
+    else if (entry === undefined || entry instanceof Map || entry === 'submodule') dir.set(head, 'file')
     return
   }
   let child: Dir
@@ -102,7 +106,7 @@ function insertLeaf(dir: Dir, segments: string[]): void {
     child = new Map()
     dir.set(head, child)
   }
-  insertLeaf(child, rest)
+  insertLeaf(child, rest, submodule)
 }
 
 function toNodes(dir: Dir, prefix: string, leaves: Map<string, LeafKind>): BrowserNode[] {
@@ -181,7 +185,8 @@ export function resolveRenamePath(path: string, name: string): string | null {
  *
  * A removal of a path the review base lacks (added, then deleted, within the chat) is nothing to
  * review and reads as unchanged; an unreadable original (a symlink or submodule the chat
- * overwrote) can only be reported as modified.
+ * overwrote) can only be reported as modified, except a submodule the chat pinned back to the
+ * review base's commit, which is unchanged.
  */
 export function fileChangeStatus(
   displayed: FileContent | null,
@@ -195,8 +200,10 @@ export function fileChangeStatus(
   if (original.kind === 'absent') return displayed !== null ? 'added' : 'unchanged'
   if (displayed === null) return 'deleted'
   if (original.kind === 'text') return original.text === displayed ? 'unchanged' : 'modified'
-  if (original.kind === 'blob' && typeof displayed !== 'string' &&
+  if (original.kind === 'blob' && typeof displayed !== 'string' && 'oid' in displayed &&
       displayed.oid === original.blob.oid) return 'unchanged'
+  if (original.kind === 'unreadable' && isGitlinkRef(displayed) &&
+      displayed.commitId === original.commitId) return 'unchanged'
   return 'modified'
 }
 

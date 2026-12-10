@@ -1,4 +1,6 @@
-import { logRpcFailure, rpcFailureDescription } from "./rpcErrors";
+import { isCuredByReplacementSession, logRpcFailure, rpcFailureDescription } from "./rpcErrors";
+import { useDeferredConnectionAccept } from "./features/chat/useDeferredConnectionAccept";
+import { newCapsuleGatekeeper } from "./features/chat/composer/useComposerResources";
 import { ChatNotificationsMenu } from "./features/notifications/ChatNotificationsMenu";
 import { unreadCountOf, useUnreadState } from "./features/notifications/UnreadStateBridge";
 import { UnreadBadge } from "./features/notifications/UnreadBadge";
@@ -69,8 +71,10 @@ import styles from "./ChatInterface.module.css";
 import {
   cacheModels,
   getCachedModels,
+  newChatMode,
   getStoredSelectedModel,
   persistSelectedModel,
+  storeChatMode,
   syncSelectedModel,
 } from "./modelSelection";
 import {
@@ -90,16 +94,16 @@ import {
   SlashCommandRequest,
   ChatCodeBase,
   ChatMessageOptions,
-  MessageFocus,
   WorkpieceId,
   BlueprintMerge,
   BlueprintOutput,
   MessageFormatRef,
+  ChatMode,
+  WorkpieceSummary,
 } from "@gadgets/workshop-shared/api";
 import { composeEpochChanges, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import type { ChatChangeRow, ChatContentReader } from "./features/code/otClient";
 import { commitFileStore, type CommitFileReader } from "./features/code/commitFileStore";
-import { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
   useSlashCommandChoice, type OverseerSource,
 } from "./components/chat/slash-command-catalog";
@@ -114,18 +118,25 @@ import DeleteConfirmationDialog from "./components/DeleteConfirmationDialog";
 import AutoApproveConfirmDialog from "./components/AutoApproveConfirmDialog";
 import { AlwaysApproveButton, ResolveButton } from "./components/ResolveButton";
 import { RestrictedApprovalNotice } from "./components/RestrictedApprovalNotice";
-import { PENDING_CHECKING_COPY, PENDING_ERROR_COPY } from "./Activity";
+import { PENDING_CHECKING_COPY, PENDING_ERROR_COPY, type ActivityView } from "./Activity";
 import { WorkshopButton, WorkshopIconButton, WorkshopInput } from "./components/WorkshopControls";
+import { ConnectionRequestCard } from "./features/chat/ConnectionRequestCard";
 import { WebFetchRequestCard } from "./features/web-fetch/WebFetchRequestCard";
 import { PendingChangesTray } from "./features/approvals/PendingChangesTray";
+import { CreatedResourceCard, type CreatedResourceKind } from "./features/approvals/CreatedResourceCard";
+import { StagedChangesBar } from "./features/approvals/StagedChangesBar";
+import { chatsWithChanges, type ChatWithChanges } from "./features/approvals/chatsWithChanges";
+import { previewKey, previewOf, type ConnectionPreview } from "./features/connection-preview/connectionPreview";
 import {
-  chatRequestIds, pendingChangeGroups, type PendingChange,
+  acceptThrough, canApproveAlone, chatBranchPending, chatRequestIds, pendingChangeEntries,
+  pendingChangeGroups, unsavedConnections, awaitsSave, branchChatId, needsReview, retryTarget,
+  OUTCOME_UNKNOWN_COPY,
+  type PendingChange,
 } from "./features/approvals/pendingChangeGroups";
 import {
   canOfferAlwaysApprove, type AutoApprovalRules,
 } from "./features/approvals/autoApprovalRules";
-import { useBulkResolve } from "./features/approvals/useBulkResolve";
-import { useActionOutcomes } from "./features/approvals/useActionOutcomes";
+import type { AutoApprovalChannel } from "./features/approvals/autoApprovalChannel";
 import { AgentListRow } from "./features/chat/agents/AgentListRow";
 import { AgentRunsPane } from "./features/chat/agents/AgentRunsPane";
 import { ChatListTabs, type ChatListTab } from "./features/chat/agents/ChatListTabs";
@@ -136,11 +147,11 @@ import { actionLogResumed, useActionEntries, useActions } from "./useActions";
 import { useAlwaysApproveTag } from "./useAlwaysApproveTag";
 import { useStandingRules } from "./features/approvals/useStandingRules";
 import { useResolveAction } from "./useResolveAction";
-import type { ActivityView } from "./Activity";
-import type { AutoApprovalChannel } from "./features/approvals/autoApprovalChannel";
 import { safeExternalUrl } from "./utils/safeExternalUrl";
 import { useAuthenticatedApi } from "./AuthContext";
 import { useVendorBranding } from "./useVendorBranding";
+import { useGatekeeperVendors } from "./useGatekeeperVendors";
+import { findResourceType, type ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import OutOfCreditsModal from "./components/billing/OutOfCreditsModal";
 import { formatFullTimestamp } from "./utils/formatTimestamp";
 import { copyToClipboard } from "./clipboard";
@@ -1197,7 +1208,7 @@ function FormatMention({ format }: { format: MessageFormatRef }) {
 // What a sent message told the agent the user was focused on, under its bubble.
 function MessageFocusChip({ focus, onOpenFocus }: {
   focus: TitledFocus;
-  onOpenFocus: (focus: MessageFocus) => void;
+  onOpenFocus: (focus: TitledFocus) => void;
 }) {
   return (
     <div className="mt-1 flex max-w-[min(680px,78%)] justify-end">
@@ -2412,9 +2423,15 @@ function fallbackToStoredModelSelection(
 interface ChatInterfaceProps {
   workspaceId: string | undefined;
   overseer: RpcStub<Overseer>;
-  // True once the workspace has read restricted data (WorkspaceMetadata.containsRestrictedData).
-  // Latched actions are never auto-approved, so the always-approve affordance is hidden.
+  // True once the workspace has read restricted data (WorkspaceMetadata.containsRestrictedData),
+  // which does not permit a chat in Auto.
   restricted?: boolean;
+  // True for a collaborator who may not change a chat's mode (Overseer.setChatMode() refuses the
+  // "use" role), who is shown it read-only.
+  modeReadOnly?: boolean;
+  // Whether the user owns the workspace: only an owner who is a deployment admin is offered the
+  // admin connection.
+  ownsWorkspace?: boolean;
   selectedChatId: number | null;
   // The chat whose code the host's code view shows, when that isn't the selected chat: the
   // Workshop shows a spawned agent's chat over the chat the user works in, whose code it keeps
@@ -2458,22 +2475,36 @@ interface ChatInterfaceProps {
   autoApproval?: AutoApprovalChannel;
   // Opens the Activity pane, which is where a standing auto-approval rule is turned off again.
   onViewActivity?: (view: ActivityView) => void;
+  // The previews offered of what has changes waiting, and what opens one beside the chat.
+  connectionPreviews?: { offered: readonly ConnectionPreview[]; onOpen: (preview: ConnectionPreview) => void };
   sidebarMode?: boolean;
   sidebarWidth?: number;
   onSidebarResize?: (width: number) => void;
   renderExtraTab?: () => React.ReactNode;
   // The workpieces any chat proposes changes to (see AiChatMetadata.proposedChangeWorkpieces).
   onAnyChatProposedChangesChange?: (workpieceIds: readonly WorkpieceId[]) => void;
-  // The workpieces the selected chat proposes changes to (empty when none is selected or it
-  // proposes nothing); see AiChatMetadata.proposedChangeWorkpieces.
+  // The chats with requests or code changes waiting to be accepted, for the Activity page's
+  // review tab.
+  onChatsWithChangesChange?: (chats: readonly ChatWithChanges[]) => void;
+  // The gadgets that run on the selected chat's branch (empty when none is selected or none
+  // does); see AiChatMetadata.branchGadgets, which include those it proposes changes to.
   onSelectedChatProposedChangesChange?: (workpieceIds: readonly WorkpieceId[]) => void;
+  // Whether the selected chat is forked, as the backend rules it: in Fork, or with anything to
+  // accept. What is opened for a forked chat runs on its branch.
+  onSelectedChatForkedChange?: (forked: boolean) => void;
   constrainChatWidth?: boolean;
   // Opens a workpiece the transcript offers (a created gadget's app, a created worktree's code).
   onOpenGadget: (workpieceId: WorkpieceId) => void;
+  // Opens a workpiece's code, for the pending changes listing what the chat changed.
+  onOpenWorkpieceCode: (workpieceId: WorkpieceId) => void;
+  // The workspace's workpiece by id, for surfaces that only know the id.
+  workpieceOf: (workpieceId: WorkpieceId) => WorkpieceSummary | undefined;
   // What the workspace pane is showing, which the composers offer to send as the message's focus.
   paneFocus?: PaneFocus;
+  // The last focus offer either pane has made, shown or not, which a message sent turns down too.
+  latestFocusOffer?: number;
   // Opens a sent message's focus: its gadget and, if it has one, the spot within it.
-  onOpenFocus: (focus: MessageFocus) => void;
+  onOpenFocus: (focus: TitledFocus) => void;
 
   // The output format a workpiece was built as, so a created-app card can name and draw it as the
   // Document (or whatever) it is rather than a generic app.
@@ -2649,6 +2680,8 @@ function ChatInterface({
   workspaceId,
   overseer,
   restricted,
+  modeReadOnly,
+  ownsWorkspace = false,
   selectedChatId,
   codeChatId: codeChatIdProp,
   returnChatId,
@@ -2668,22 +2701,30 @@ function ChatInterface({
   onAgentActiveChange,
   autoApproval,
   onViewActivity,
+  connectionPreviews,
   sidebarMode,
   sidebarWidth = 280,
   onSidebarResize,
   renderExtraTab,
   onAnyChatProposedChangesChange,
+  onChatsWithChangesChange,
   onSelectedChatProposedChangesChange,
+  onSelectedChatForkedChange,
   constrainChatWidth,
   onOpenGadget,
+  onOpenWorkpieceCode,
+  workpieceOf,
   outputOfWorkpiece,
   paneFocus,
+  latestFocusOffer,
   onOpenFocus,
 }: ChatInterfaceProps) {
   // The focus offer a sent message already had, with its chip or without. Kept here rather than in
   // a composer, because a new chat's first message opens the chat, whose composer is another one.
+  // An earlier offer is spent with it: closing a preview shows the gadget's again.
   const [usedFocusOffer, setUsedFocusOffer] = useState<number | null>(null);
-  const unusedPaneFocus = paneFocus?.offerId === usedFocusOffer ? undefined : paneFocus;
+  const unusedPaneFocus = paneFocus && usedFocusOffer !== null && paneFocus.offerId <= usedFocusOffer
+    ? undefined : paneFocus;
   // Offers only count up, and sends in two chats can finish out of order.
   const onFocusOfferUsed = (offerId: number) =>
     setUsedFocusOffer((used) => used !== null && used > offerId ? used : offerId);
@@ -2782,8 +2823,12 @@ function ChatInterface({
   const [staleAcceptChatId, setStaleAcceptChatId] = useState<number | null>(null);
   const [isUpdatingFromMainline, setIsUpdatingFromMainline] = useState(false);
   // The conflict markers that held up an accept of the selected chat's changes, awaiting the
-  // user's decision in the unresolved-conflicts dialog.
-  const [unresolvedConflicts, setUnresolvedConflicts] = useState<UnresolvedConflict[] | null>(null);
+  // user's decision in the unresolved-conflicts dialog, with the accept's bound, taken when the
+  // user clicked (see handleMergeChanges).
+  const [unresolvedConflicts, setUnresolvedConflicts] = useState<{
+    conflicts: UnresolvedConflict[];
+    through: number;
+  } | null>(null);
 
   const [expandedToolCalls, setExpandedToolCalls] = useState<Set<string>>(
     new Set(),
@@ -2803,19 +2848,36 @@ function ChatInterface({
   // pre-seeded with the agent's vendor/resource; on creation we finalize acceptConnectionRequest.
   const [connectionAccept, setConnectionAccept] = useState<{
     requestId: string;
+    /** Where the request's card is: the modal outlives a switch to another chat. */
+    card: { chatId: number; sequence: number };
     vendorId: string;
     resourceUrl?: string;
     resourceUrlPattern?: string;
     resourceTypeId?: string;
   } | null>(null);
-  // Read via this ref inside handleConnectionCreated to avoid a stale closure: that callback is
-  // passed as the `onCreated` prop to GatekeeperModal, so it would otherwise capture an outdated
-  // `connectionAccept`.
+  // The request being set up as it is now, for a denial to close its modal. Creation instead takes
+  // the request it was clicked for, which the modal may have moved on from by the time it lands.
   const connectionAcceptRef = useRef<typeof connectionAccept>(null);
   connectionAcceptRef.current = connectionAccept;
   const [processingConnections, setProcessingConnections] = useState<Set<string>>(
     new Set(),
   );
+  const deferConnectionAccept = useDeferredConnectionAccept(overseer, {
+    onStart: (requestId) => setProcessingConnections((prev) => new Set(prev).add(requestId)),
+    onSettled: (requestId) => setProcessingConnections((prev) => {
+      const next = new Set(prev);
+      next.delete(requestId);
+      return next;
+    }),
+    onError: (err) => {
+      console.error("Failed to finalize connection after the workspace reconnected:", err);
+      toasts.add({
+        title: "Failed to add connection",
+        description: rpcFailureDescription(err),
+        variant: "error",
+      });
+    },
+  });
   // Starts on what this browser last saw, so a new chat's selector doesn't wait on the server.
   const [availableModels, setAvailableModels] = useState<AiChatAuthorInfo[]>(() => getCachedModels(userId));
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
@@ -3134,6 +3196,16 @@ function ChatInterface({
     // oxlint-disable-next-line exhaustive-deps -- anyProposedWorkpieces is covered by its key.
   }, [anyProposedWorkpiecesKey, chatListReady]);
 
+  // Keyed on content for the same reason.
+  const onChatsWithChangesChangeRef = useRef(onChatsWithChangesChange);
+  onChatsWithChangesChangeRef.current = onChatsWithChangesChange;
+  const withChanges = chatsWithChanges(chatList);
+  const withChangesKey = JSON.stringify(withChanges);
+  useEffect(() => {
+    if (chatListReady) onChatsWithChangesChangeRef.current?.(withChanges);
+    // oxlint-disable-next-line exhaustive-deps -- withChanges is covered by its key.
+  }, [withChangesKey, chatListReady]);
+
   // In sidebar mode, auto-select the most recent chat when none is selected.
   useEffect(() => {
     if (
@@ -3290,7 +3362,7 @@ function ChatInterface({
   const returnChat =
     returnChatId != null ? cacheRef.current.chats.get(returnChatId) : undefined;
   const backLabel = returnChat ? `Back to ${returnChat.title}` : "Back to conversations";
-  const codeProposedWorkpieces = codeChatMetadata?.proposedChangeWorkpieces;
+  const codeProposedWorkpieces = codeChatMetadata?.branchGadgets;
   const codeProposedWorkpiecesKey = codeProposedWorkpieces?.join(",") ?? "";
   const codeMetadataLoaded = codeChatMetadata !== undefined;
   useEffect(() => {
@@ -3301,6 +3373,14 @@ function ChatInterface({
     onSelectedChatProposedChangesChangeRef.current?.(codeProposedWorkpieces ?? []);
     // oxlint-disable-next-line exhaustive-deps -- codeProposedWorkpieces is covered by its key.
   }, [codeProposedWorkpiecesKey, codeMetadataLoaded, codeChatId]);
+
+  const onSelectedChatForkedChangeRef = useRef(onSelectedChatForkedChange);
+  onSelectedChatForkedChangeRef.current = onSelectedChatForkedChange;
+  const codeChatForked = !!codeChatMetadata && (codeChatMetadata.mode === "fork" ||
+    (codeChatMetadata.pendingActions ?? 0) > 0 || chatHasProposedChanges(codeChatMetadata));
+  useEffect(() => {
+    onSelectedChatForkedChangeRef.current?.(codeChatForked);
+  }, [codeChatForked]);
 
   const currentRowBuffer =
     selectedChatId !== null ? (chatChangeRowsRef.current.get(selectedChatId) ?? null) : null;
@@ -4164,6 +4244,41 @@ function ChatInterface({
 
   loadEarlierRef.current = () => { void handleShowEarlierMessages(); };
 
+  // The open chat's mode is the chat's, changed as soon as the chooser changes, even mid-turn
+  // (see Overseer.setChatMode()). The choice shows until the call settles, by which time the
+  // chat's metadata carries it; a refusal puts back what the chat says.
+  const [chatModeChange, setChatModeChange] = useState<{ chatId: number; mode: ChatMode } | null>(null);
+  const openChatMode: ChatMode =
+    (chatModeChange !== null && chatModeChange.chatId === selectedChatId ? chatModeChange.mode : undefined) ??
+    // Until the chat's metadata arrives, nothing is shown as accepting itself.
+    currentChatMetadata?.mode ?? "review";
+  const handleChatModeChange = async (mode: ChatMode) => {
+    if (selectedChatId === null) return;
+    const change = { chatId: selectedChatId, mode };
+    setChatModeChange(change);
+    try {
+      await overseer.setChatMode(change.chatId, mode);
+    } catch (err) {
+      console.error("Failed to change the chat's mode:", err);
+      toasts.add({
+        title: "Failed to change the mode",
+        description: rpcFailureDescription(err),
+        variant: "error",
+      });
+    } finally {
+      setChatModeChange((current) => current === change ? null : current);
+    }
+  };
+
+  // A new chat starts in the mode the user last started one in. Restricted-data mode does not
+  // permit Auto, so a remembered Auto starts it in Review, and stays remembered for other
+  // workspaces: only a mode the user chose here is remembered when the chat starts.
+  const [newChatModeChoice, setNewChatModeChoice] = useState<ChatMode | null>(null);
+  const startMode = newChatMode(userId, restricted === true, newChatModeChoice);
+  const rememberNewChatMode = () => {
+    if (newChatModeChoice === startMode) storeChatMode(userId, startMode);
+  };
+
   // Handle sending a message (always called from ChatComposer with explicit messageText)
   const handleSend = async (
     messageText?: string | SlashCommandRequest,
@@ -4179,7 +4294,8 @@ function ChatInterface({
     try {
       if (selectedChatId === null) {
         // Create a new chat (with optional capsules).
-        const newChatId = await overseer.newChat(message, model, options);
+        const newChatId = await overseer.newChat(message, model, startMode, options);
+        rememberNewChatMode();
         onNavigateToChatRef.current(newChatId);
       } else {
         // Send message to existing chat.
@@ -4207,7 +4323,8 @@ function ChatInterface({
     if (!message && !options?.attachments?.length) return;
     const model = modelId !== undefined ? modelId : selectedModel;
     try {
-      const newChatId = await overseer.newChat(message, model, options);
+      const newChatId = await overseer.newChat(message, model, startMode, options);
+      rememberNewChatMode();
       onNavigateToChatRef.current(newChatId);
     } catch (err) {
       if (!logRpcFailure("Failed to create new chat:", err, { reportSite: "chat.new" })) {
@@ -4341,13 +4458,27 @@ function ChatInterface({
   // Overseer.mergeChanges()). Accepting is only ever a fast-forward; a "stale" outcome (mainline
   // advanced past the chat's pins) is expected control flow that opens the update-from-mainline
   // dialog rather than an error.
-  const handleMergeChanges = async () => {
+  //
+  // The accept applies the chat's requests too, first. A request that fails to apply stops it
+  // with nothing merged, and the tray shows which one and what is waiting on it. A resource the
+  // chat created is accepted unsaved, and its card in the transcript then offers saving it.
+  //
+  // `through` bounds the accept by what the tray showed when the user clicked, so that a request
+  // arriving meanwhile, which they never saw, waits for the next accept.
+  const handleMergeChanges = async (through = acceptThrough(branchRequests)) => {
     if (selectedChatId === null) return;
-
     try {
-      const result = await overseer.mergeChanges(selectedChatId);
+      const result = await overseer.mergeChanges(selectedChatId, { through });
       if (result.outcome === "stale") {
         setStaleAcceptChatId(selectedChatId);
+        return;
+      }
+      if (result.outcome === "failed") {
+        toasts.add({
+          title: "A request could not be applied",
+          description: "The chat's code changes were not accepted.",
+          variant: "error",
+        });
         return;
       }
       toasts.add({ title: "Changes accepted", variant: "success" });
@@ -4373,7 +4504,13 @@ function ChatInterface({
     readBlob: (oid) => overseer.readBlob(oid),
   };
   const handleAcceptChanges = async () => {
+    // The banner's button is disabled meanwhile; the tray's Retry gets here too.
+    if (acceptBlocked !== undefined) {
+      toasts.add({ title: acceptBlocked });
+      return;
+    }
     const chatId = selectedChatId;
+    const through = acceptThrough(branchRequests);
     const reader = chatContent?.chatId === chatId ? chatContent : undefined;
     const content = reader?.read();
     if (reader !== undefined && content !== undefined) {
@@ -4401,12 +4538,16 @@ function ChatInterface({
       }
       if (selectedChatIdRef.current !== chatId) return;
       if (unresolved.length > 0) {
-        setUnresolvedConflicts(unresolved);
+        setUnresolvedConflicts({ conflicts: unresolved, through });
         return;
       }
     }
-    void handleMergeChanges();
+    void handleMergeChanges(through);
   };
+
+  // For the tray's Retry, which an accept performs.
+  const acceptChangesRef = useRef(handleAcceptChanges);
+  acceptChangesRef.current = handleAcceptChanges;
 
   // Merge mainline commits that landed after this chat's pins into the chat's uncommitted state
   // (see Overseer.updateChatFromMainline()). Offered when an accept comes back stale. Conflicts
@@ -4608,9 +4749,9 @@ function ChatInterface({
       actionKind: ActionKind; actionLabel: string } | null
   >(null);
 
-  // Enable auto-approval of an action tag on its connection (gated by the confirm dialog). The
-  // server applies the now-eligible pending action(s) via its drain, and the action state flips to
-  // "approved" through the actions subscription -- so we don't optimistically mutate it here.
+  // Enable auto-approval of an action tag on its connection (gated by the confirm dialog). It
+  // applies nothing pending now: a chat in Review applies what rules cover when its agent next
+  // finishes a turn (see Overseer.setAutoApprovedActionKind()).
   const { alwaysApproveTag, isTagAutoApproved, forgetOptimisticTags } =
     useAlwaysApproveTag(overseer, setProcessingActions, autoApproval?.changed);
 
@@ -4619,35 +4760,33 @@ function ChatInterface({
       if (applyOptimisticActionState(actionId, state)) forceUpdate();
     });
 
-  // Everything the workspace is waiting on, grouped by the resource it touches, for the tray
-  // above the composer. Workspace-scoped rather than chat-scoped: a hook firing, a scheduled
-  // task, or another conversation queues requests that wait on a decision just as much, and the
-  // chat surfaces never showed them at all. The open chat's action messages mark which ones this
-  // conversation asked for -- `ActionLogEntry` carries no caller, so that is the only record.
-  const { pending: workspacePending, status: workspacePendingStatus } = useActions(overseer);
+  // What the workspace is waiting on, grouped by the resource it touches, for the tray above the
+  // composer: what accepting the open chat applies, or, outside any chat, what no chat's accept
+  // covers. The open chat's action messages mark which ones this conversation asked for.
+  const { status: workspacePendingStatus, pending: workspacePending } = useActions(overseer);
+  // An accept applies every request on its branch, so it waits until all of them are known and
+  // shown: a partial or failed load would apply requests the user was never shown.
+  const acceptBlocked = workspacePendingStatus === "ready" ? undefined
+    : workspacePendingStatus === "error" ? PENDING_ERROR_COPY : PENDING_CHECKING_COPY;
   const openChatRequestIds = useMemo(() => chatRequestIds(currentMessages), [currentMessages]);
+  const trayPending = useMemo(
+    () => chatBranchPending(workspacePending, selectedChatId),
+    [workspacePending, selectedChatId],
+  );
+  const unsavedResources = useMemo(() => unsavedConnections(workspacePending), [workspacePending]);
   const trayGroups = useMemo(
-    () => pendingChangeGroups(workspacePending, openChatRequestIds, !hasEarlierMessages),
-    [workspacePending, openChatRequestIds, hasEarlierMessages],
+    () => pendingChangeGroups(trayPending, openChatRequestIds, !hasEarlierMessages),
+    [trayPending, openChatRequestIds, hasEarlierMessages],
   );
-  // Which requests the tray can actually show. Having loaded a queue is not the same as holding
-  // this request: `pendingChangeGroups` drops anything that is not an action or has no
-  // gatekeeperId, and the workspace subscription can lag the chat message that announced it.
-  // Deferring to the tray in either case leaves the card saying "Waiting for review" while no
-  // surface offers the decision at all.
-  const trayActionIds = useMemo(
-    () => new Set(trayGroups.flatMap(group => group.entries.map(entry => entry.id))),
-    [trayGroups],
-  );
+  // What the open chat's accept applies, for its banner.
+  const branchRequests = selectedChatId !== null ? pendingChangeEntries(trayGroups) : [];
 
-  // The real rule list, not an inference from a request still being pending: the drain stops at
-  // the first manual gate and never skips ahead, so a covered request can sit behind an uncovered
-  // one indefinitely.
+  // The real rule list, not an inference from a request still being pending: a chat is accepted
+  // automatically only when rules cover everything it would apply, so a covered request can sit
+  // behind an uncovered one indefinitely.
   const {
     enabledRuleKeys,
     vendorIdByGatekeeper,
-    isLoading: autoApprovalLoading,
-    loadError: autoApprovalLoadError,
     refresh: refreshAutoApproval,
   } = useStandingRules(overseer, trayGroups.length > 0);
   const autoApproveReload = autoApproval?.reloadTrigger;
@@ -4673,32 +4812,29 @@ function ChatInterface({
     restricted: restricted === true,
   }), [enabledRuleKeys, isTagAutoApproved, restricted]);
 
-  // The pending snapshot pages in, and a run that trusted a partial one could apply a later
-  // request while earlier ones on the same connection were still out of sight.
-  const pendingSnapshotReady = workspacePendingStatus === "ready";
-  // A queue that has not finished loading -- or failed, which leaves the store empty for the life
-  // of the connection -- gives the tray nothing to show and nothing to decide with. The
-  // transcript takes its own requests back until the queue is settled, rather than leaving them
-  // reading "Waiting for review" with no way to answer them.
-  const trayUnavailable = workspacePendingStatus !== "ready";
-  // Bulk needs the rule list too. Half-loaded it reports every request as a manual gate, and a
-  // run reading it that way races the drain to the requests it is about to take. The run reads
-  // this as it goes, not only at the click, since a refresh that fails mid-run clears the list.
-  // Only the rule list: the vendor catalog beside it is for logos and gates nothing.
-  const autoApprovalRulesReady = !autoApprovalLoading && !autoApprovalLoadError;
-  const bulkReady = pendingSnapshotReady && autoApprovalRulesReady;
-  const actionOutcome = useActionOutcomes(overseer);
-  const bulkResolve = useBulkResolve(overseer, {
-    pending: workspacePending,
-    pendingReady: pendingSnapshotReady,
-    rules: autoApprovalRules,
-    rulesReady: autoApprovalRulesReady,
-    outcome: actionOutcome,
-  });
-
   // Vendor logos for the tray's group rows; a connection with no known vendor falls back to its
   // resource title's initial.
   const vendorBranding = useVendorBranding(authenticatedApi);
+
+  // What each resource this chat created is, from the call that created it, for its card.
+  const vendors = useGatekeeperVendors(authenticatedApi);
+  const createdResourceKinds = useMemo(() => {
+    const kinds = new Map<WorkpieceId, CreatedResourceKind>();
+    for (const msg of currentMessages) {
+      if (msg.type !== "message") continue;
+      for (const call of msg.toolCalls ?? []) {
+        if (call.toolName !== "createExternalResource" || !call.output) continue;
+        const vendor = vendors.find((candidate) => candidate.id === call.input.vendorId);
+        kinds.set(call.output.gatekeeperId, {
+          vendorId: call.input.vendorId,
+          vendorName: vendor?.description.displayName,
+          typeTitle: vendor && findResourceType(
+            vendor.supportedResources, call.input.resourceTypeId, call.input.resourceUrlPattern)?.title,
+        });
+      }
+    }
+    return kinds;
+  }, [currentMessages, vendors]);
 
   const trayActions = useMemo(() => ({
     processing: processingActions,
@@ -4711,28 +4847,60 @@ function ChatInterface({
         gatekeeperId: entry.gatekeeperId,
         resourceTitle: entry.resourceTitle,
         actionKind: entry.description.actionKind,
-        actionLabel: entry.description.title,
+        actionLabel: entry.description.actionKind.label,
       });
     },
     onManageRules: () => onViewActivity?.("auto"),
-  }), [processingActions, resolveAction, onViewActivity]);
+    canApprove: (entry: PendingChange) => canApproveAlone(entry, unsavedResources),
+    // A chat's other requests apply only with its accept, which resumes at the failed one.
+    onRetry: (entry: PendingChange) => {
+      const target = retryTarget(entry, trayPending);
+      if (target) {
+        void resolveAction(target, "approve");
+      } else {
+        acceptChangesRef.current();
+      }
+    },
+  }), [processingActions, resolveAction, unsavedResources, onViewActivity, trayPending]);
 
   // The queue belongs to the workspace, not to whichever conversation happens to be open, so it
   // docks above the new-chat composer as well as the in-chat one. Going back to the conversation
   // list otherwise hid an outstanding queue, and a request from a hook or a scheduled task --
-  // which belongs to no conversation at all -- reached that screen only through Activity. A
-  // stopped run's message keeps it mounted after the queue empties (see `PendingChangesTray`).
-  const workspaceTray = trayGroups.length === 0 && bulkResolve.failure === null ? null : (
+  // which belongs to no conversation at all -- reached that screen only through Activity.
+  //
+  // In a chat it lists the chat's code changes too, a row per gadget or worktree. The chat's
+  // proposed workpieces also name a gatekeeper it changes a binding of, such as an agent
+  // spawner's, which has no code to open, so only known gadgets and worktrees get a row.
+  const trayCodeChanges = selectedChatId === null || currentChatMetadata?.id !== selectedChatId
+    ? []
+    : (currentChatMetadata.proposedChangeWorkpieces ?? []).flatMap((workpieceId) => {
+      const workpiece = workpieceOf(workpieceId);
+      return workpiece ? [{ workpieceId, title: workpiece.title, type: workpiece.type }] : [];
+    });
+  const workspaceTray = trayGroups.length === 0 && trayCodeChanges.length === 0 ? null : (
     <PendingChangesTray
       groups={trayGroups}
+      code={{ changes: trayCodeChanges, onOpen: onOpenWorkpieceCode }}
       rules={autoApprovalRules}
-      ready={bulkReady}
       vendorIdByGatekeeper={vendorIdByGatekeeper}
       vendorBranding={vendorBranding}
       actions={trayActions}
-      bulk={bulkResolve}
+      // Of the oldest request, which is the one approved first.
+      previewFor={group => {
+        const key = previewKey(previewOf(group.gatekeeperId, group.entries[0]));
+        const preview = connectionPreviews?.offered.find(offered => previewKey(offered) === key);
+        return preview && { title: preview.title, onOpen: () => connectionPreviews?.onOpen(preview) };
+      }}
     />
   );
+
+  // Outside any chat, the tray holds the requests no chat made that are waiting (while the
+  // workspace has read restricted data, or behind one left from before they applied at once or
+  // one that failed), and this bar under it accepts or discards them, as a chat's bar does the
+  // chat's.
+  const stagingBar = selectedChatId === null && trayPending.length > 0
+    ? <StagedChangesBar overseer={overseer} requests={trayPending} blocked={acceptBlocked} />
+    : null;
 
   // The gadget's own code draft, docked under the tray. Accepting always merges everything the
   // chat proposes (drafts swept in, no partial accepts -- see Overseer.mergeChanges()), so the
@@ -4744,37 +4912,66 @@ function ChatInterface({
   const renderCodeDraftBar = (chat: AiChatMetadata, isTop: boolean) => {
     const isDiscardingChanges = discardingChangesChatIds.has(chat.id);
     const changesActionsDisabled = isAgentActive || isDiscardingChanges;
+    // The kernel refuses an accept while the agent's turn is stopped on a decision, which would
+    // resume the turn in the middle of the accept. Discarding rejects an awaited request too.
+    const awaitingDecision = chat.awaitingDecision === true;
+    // A chat in Fork shows the bar from the start, so the user sees its changes are held before
+    // there are any.
+    const nothingHeld = !chatHasProposedChanges(chat) && !hasPendingBlueprintProposal &&
+      branchRequests.length === 0 && (chat.pendingActions ?? 0) === 0;
+    // In Auto, the end of a turn accepts what the agent changed unless something needs the user,
+    // so while the turn runs the buttons wait until something does: a request its author did not
+    // judge auto-approvable, or one no chat made, which no automatic accept applies. A turn that
+    // stopped or failed accepts nothing, so once the agent is idle they are offered again.
+    const acceptsItself = openChatMode === "auto" && isAgentActive &&
+      !branchRequests.some((entry) => needsReview(entry) || branchChatId(entry) === undefined);
     return (
       <div className={`themed-surface-inset relative flex items-center gap-2 overflow-hidden border-b border-kumo-line bg-kumo-elevated px-3.5 py-2 ${isTop ? "rounded-t-[calc(1rem-1px)]" : ""}`}>
         <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-kumo-brand/40 to-transparent" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium leading-4 tracking-[-0.2px] text-kumo-default">
-          Pending changes
+          {nothingHeld ? "No pending changes" : "Pending changes"}
+          {acceptsItself && !nothingHeld && (
+            <span className="font-normal text-kumo-inactive">
+              {" · accepted when the agent finishes"}
+            </span>
+          )}
         </span>
-        <DiscardPendingChangesPopover
-          open={discardChangesTarget?.chatId === chat.id}
-          disabled={changesActionsDisabled}
-          isDiscarding={isDiscardingChanges}
-          onOpenChange={(open) => {
-            if (isDiscardingChanges) return;
-            setDiscardChangesTarget(open ? { chatId: chat.id } : null);
-          }}
-          onConfirm={handleDiscardPendingChanges}
-        />
-        <Tooltip content={isAgentActive
-          ? "Wait for the agent to finish before accepting changes."
-          : isDiscardingChanges
-            ? "Wait for pending changes to finish discarding."
-            : "Keep this draft and make it the gadget's current version."} asChild>
-          <WorkshopButton
-            disabled={changesActionsDisabled}
-            onClick={() => { void handleAcceptChanges(); }}
-            tone="primary"
-            className="!h-7 !cursor-pointer !rounded-md !border-transparent !shadow-none gap-1 text-[12px]"
-          >
-            <Check size={11} weight="bold" />
-            Accept changes
-          </WorkshopButton>
-        </Tooltip>
+        {!acceptsItself && (
+          <>
+            <DiscardPendingChangesPopover
+              open={discardChangesTarget?.chatId === chat.id}
+              disabled={changesActionsDisabled || nothingHeld}
+              isDiscarding={isDiscardingChanges}
+              onOpenChange={(open) => {
+                if (isDiscardingChanges) return;
+                setDiscardChangesTarget(open ? { chatId: chat.id } : null);
+              }}
+              onConfirm={handleDiscardPendingChanges}
+            />
+            <Tooltip content={isAgentActive
+              ? "Wait for the agent to finish before accepting changes."
+              : isDiscardingChanges
+                ? "Wait for pending changes to finish discarding."
+                : awaitingDecision
+                  ? "Decide what the agent is waiting on first."
+                  : acceptBlocked ?? (branchRequests.length > 0
+                    ? "Apply the requests above, then keep any code changes as the gadget's current version."
+                    : "Keep this draft and make it the gadget's current version.")} asChild>
+              <span className="inline-flex flex-shrink-0 [&>button:disabled]:pointer-events-none">
+                <WorkshopButton
+                  disabled={nothingHeld || changesActionsDisabled || awaitingDecision ||
+                    acceptBlocked !== undefined}
+                  onClick={() => { void handleAcceptChanges(); }}
+                  tone="primary"
+                  className="!h-7 !cursor-pointer !rounded-md !border-transparent !shadow-none gap-1 text-[12px]"
+                >
+                  <Check size={11} weight="bold" />
+                  Accept changes
+                </WorkshopButton>
+              </span>
+            </Tooltip>
+          </>
+        )}
       </div>
     );
   };
@@ -4807,6 +5004,7 @@ function ChatInterface({
   const handleAcceptConnection = (msg: AiChatMessage & { type: "connectionRequest" }) => {
     setConnectionAccept({
       requestId: msg.requestId,
+      card: { chatId: msg.chatId, sequence: msg.sequence },
       vendorId: msg.vendorId,
       resourceUrl: msg.resourceUrl,
       resourceUrlPattern: msg.resourceUrlPattern,
@@ -4814,26 +5012,39 @@ function ChatInterface({
     });
   };
 
-  // Invoked by the accept-flow GatekeeperModal once the user has connected + configured a resource.
-  // The gatekeeper is bound into no gadget; finalizing the request surfaces it to the agent as a
-  // binding in the chat's env, under the name the agent chose when it made the request (the agent
-  // wires it into a gadget itself if that gadget's code needs it).
-  const handleConnectionCreated = async (gk: RpcStub<GatekeeperClient<any>>) => {
-    const accept = connectionAcceptRef.current;
+  // Closes the accept-flow modal if it is still on this request, and not on one opened since.
+  const closeConnectionAccept = (requestId: string | undefined) =>
+    setConnectionAccept((current) => (current?.requestId === requestId ? null : current));
+
+  // Invoked by the accept-flow GatekeeperModal once the user has connected + configured a resource,
+  // with the request the modal showed when they did. The gatekeeper is bound into no gadget;
+  // finalizing the request surfaces it to the agent as a binding in the chat's env, under the name
+  // the agent chose when it made the request (the agent wires it into a gadget itself if that
+  // gadget's code needs it).
+  const handleConnectionCreated = async (
+    accept: typeof connectionAccept,
+    gk: RpcStub<GatekeeperClient<any>>,
+    gatekeeperId: WorkpieceId,
+  ) => {
     if (!accept) {
       gk[Symbol.dispose]();
       return;
     }
+    const session = overseer;
+    let deferred = false;
     setProcessingConnections((prev) => new Set(prev).add(accept.requestId));
     try {
-      const id = await gk.getId();
-      await overseer.acceptConnectionRequest(accept.requestId, {
-        gatekeeperId: id,
-      });
-      setConnectionAccept(null);
+      await session.acceptConnectionRequest(accept.requestId, { gatekeeperId });
+      closeConnectionAccept(accept.requestId);
     } catch (err) {
-      console.error("Failed to finalize connection:", err);
-      toasts.add({ title: "Failed to add connection", variant: "error" });
+      if (isCuredByReplacementSession(err)) {
+        console.debug("Accepting the connection request once the session is replaced:", err);
+        closeConnectionAccept(accept.requestId);
+        deferred = true;
+      } else {
+        console.error("Failed to finalize connection:", err);
+        toasts.add({ title: "Failed to add connection", variant: "error" });
+      }
     } finally {
       gk[Symbol.dispose]();
       setProcessingConnections((prev) => {
@@ -4841,6 +5052,9 @@ function ChatInterface({
         next.delete(accept.requestId);
         return next;
       });
+    }
+    if (deferred) {
+      deferConnectionAccept({ requestId: accept.requestId, gatekeeperId, card: accept.card, session });
     }
   };
 
@@ -5179,75 +5393,6 @@ function ChatInterface({
     return out;
   }, [currentMessages, messageStates, outputOfWorkpiece]);
 
-  const renderConnectionRequestCard = (
-    msg: AiChatMessage & { type: "connectionRequest" },
-  ) => {
-    const isPending = msg.state === "pending";
-    const isAccepted = msg.state === "accepted";
-    const isDenied = msg.state === "denied";
-    const isProc = processingConnections.has(msg.requestId);
-
-    const stateLabel = isAccepted ? "Connected" : isDenied ? "Denied" : null;
-    const stateLabelCls = isDenied ? "text-kumo-danger" : "text-kumo-success";
-    const scope = msg.resourceTitle ?? msg.resourceUrl;
-
-    return (
-      <div className="group/work max-w-[860px] text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle">
-        <div className="rounded-2xl border border-kumo-line bg-kumo-base px-4 py-3">
-          <div className="flex items-start gap-3">
-            <GatekeeperIcon
-              vendorId={msg.vendorId}
-              logoUrl={msg.vendorLogoUrl}
-              className="h-9 w-9 flex-shrink-0 rounded-lg"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-medium text-kumo-default">
-                  Connect {msg.vendorName}
-                </span>
-                {scope && (
-                  <span className="rounded-full bg-kumo-tint px-2 py-0.5 text-[11px] leading-4 text-kumo-subtle">
-                    {scope}
-                  </span>
-                )}
-                {stateLabel && (
-                  <span className={`text-[12px] font-medium ${stateLabelCls}`}>
-                    {stateLabel}
-                  </span>
-                )}
-              </div>
-              {msg.reason && (
-                <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
-                  {msg.reason}
-                </p>
-              )}
-            </div>
-            {isPending && (
-              <div className="ml-3 flex flex-shrink-0 items-center gap-2 self-center text-[13px] leading-4">
-                <button
-                  type="button"
-                  onClick={() => handleDenyConnection(msg.requestId)}
-                  disabled={isProc}
-                  className="cursor-pointer rounded-md px-2 py-1 font-medium text-kumo-inactive transition-colors duration-150 ease-out hover:text-kumo-danger focus-visible:text-kumo-danger focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Deny
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAcceptConnection(msg)}
-                  disabled={isProc}
-                  className="cursor-pointer rounded-md bg-kumo-brand px-3 py-1 font-medium text-white transition-[opacity,transform] duration-150 ease-out hover:opacity-90 focus-visible:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Set up
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  };
-
   const renderActionCard = (msg: ActionChatMessage) => {
     const log = msg.actionLog;
     if (!log) return null;
@@ -5256,12 +5401,22 @@ function ChatInterface({
     const state = log.state;
     const open = expandedActions.has(msg.actionId);
     const isProc = processingActions.has(msg.actionId);
-    // A blocking request reaches the tray's queue too -- `pendingChangeGroups` does not filter
-    // out `awaitDecision` -- so a bulk run may be about to decide it. The run owns the view it is
-    // shown in, and this callout is in that view: locked for the same reason as the tray's rows
-    // (see `PendingChangesTray`).
-    const decisionLocked = isProc || bulkResolve.progress !== null;
     const safeResourceUrl = safeExternalUrl(log.resourceUrl);
+
+    if (log.type === "action" && log.creation) {
+      const kind = log.gatekeeperId === undefined
+        ? undefined : createdResourceKinds.get(log.gatekeeperId);
+      return (
+        <CreatedResourceCard
+          creation={log}
+          kind={kind}
+          branding={kind && vendorBranding.get(kind.vendorId)}
+          processing={isProc}
+          onSave={() => void resolveAction(log, "approve")}
+          onDeny={() => void resolveAction(log, "deny")}
+        />
+      );
+    }
 
     if (log.type === "bindHook") {
       const isDeleted = log.hookId === undefined;
@@ -5380,38 +5535,43 @@ function ChatInterface({
     // A blocking (awaitDecision) pending action suspends the agent turn and blocks the composer, so
     // present it as a prominent callout with its details expanded by default.
     const isBlocking = isPending && log.description.awaitDecision === true;
-    // Every other pending request is decided in the tray above the composer, which groups them by
-    // resource and can resolve them together. The transcript keeps a quiet trace of where the
-    // request was made, so the conversation still reads correctly, but repeating the decision here
-    // would split the queue across two surfaces with no way to see it whole in either. Unless the
-    // tray never loaded its queue, or does not hold this request, in which case the transcript is
-    // the only surface left.
-    const decidedInTray = isPending && !isBlocking && !trayUnavailable && trayActionIds.has(log.id);
-    // Where the decision is taken: the blocking callout, or any pending request the tray cannot
-    // show.
-    const decideHere = isPending && !decidedInTray;
-    // A request answered here is never collapsed: its description is the thing the user has to
-    // read in order to answer it, so hiding it behind a disclosure would just add a step before
-    // the decision -- and leave Approve in the header of a card showing nothing. That covers the
-    // blocking callout and every fallback the tray cannot show. Everything else is history or a
-    // trace, and collapses so a long thread stays scannable.
-    const showDescription = decideHere || open;
+    // One accepted on a resource that is still unsaved waits for the resource to be saved, which
+    // its creation's card (CreatedResourceCard) offers once that is accepted too.
+    const unsaved = isPending && awaitsSave(log, unsavedResources);
+    // One accepted while its resource was unsaved, still pending once it is saved, is what a save
+    // that did not finish left: held in staging, where it is retried on its own.
+    const heldAfterSave = isPending && !unsaved && log.accepted !== undefined;
+    const saveError = heldAfterSave ? log.applyError : undefined;
+    // Why the last attempt to apply it failed. Shown beside every Deny: one whose outcome is
+    // unknown may have been applied anyway.
+    const failure = isPending ? log.applyError : undefined;
+    // Every other pending request applies when its chat's changes are accepted, so it reads as
+    // pending until then, and can only be denied on its own. The tray above the composer lists
+    // them all, grouped by resource.
+    const awaitsAccept = isPending && !isBlocking && !unsaved && !heldAfterSave;
+    // The blocking callout is never collapsed: its description is the thing the user has to read
+    // in order to answer it, so hiding it behind a disclosure would just add a step before the
+    // decision -- and leave Approve in the header of a card showing nothing. Everything else is
+    // history or a trace, and collapses so a long thread stays scannable.
+    const showDescription = isBlocking || open;
     const metadata = log.resourceTitle;
     const stateLabel = isApproved
       ? "Approved"
       : isRejected
         ? "Denied"
-        : decidedInTray
-          ? "Waiting for review"
-          : null;
-    const stateLabelCls = isRejected
+        : saveError
+          ? "Save did not finish"
+          : heldAfterSave ? "Accepted" : null;
+    const stateLabelCls = isRejected || saveError
       ? "text-kumo-danger"
       : "text-kumo-inactive";
-    // Auto-approval target: offer "Always approve this type" only when enabling a rule would
-    // actually apply this action. Same check the tray makes, against the same rule list -- a
-    // request a rule already covers can still be pending, queued behind a manual gate the drain
-    // stops at, and offering a rule that exists would do nothing.
+    // Auto-approval target: offer "Always approve this type" on the blocking callout (the tray
+    // offers it for the rest) where a rule could apply this kind of action: not one waiting on
+    // its resource's save, nor one staging holds. Same check the tray makes, against the same rule
+    // list -- a request a rule already covers can still be pending, behind one no rule covers, and
+    // offering a rule that exists would do nothing.
     const autoApproveTarget =
+      isBlocking && !unsaved && !heldAfterSave &&
       log.gatekeeperId !== undefined && log.description.actionKind !== undefined &&
       canOfferAlwaysApprove(
         { gatekeeperId: log.gatekeeperId, description: log.description }, autoApprovalRules)
@@ -5420,14 +5580,14 @@ function ChatInterface({
             gatekeeperId: log.gatekeeperId,
             resourceTitle: log.resourceTitle,
             actionKind: log.description.actionKind,
-            actionLabel: log.description.title,
+            actionLabel: log.description.actionKind.label,
           }
         : undefined;
-
     // While restricted the notices and the request follow the controls in DOM order, so the
     // approve/deny buttons name them as their description. Ids derive from the action id: this is
     // a render closure, not a component, so useId is unavailable, and one card renders per action.
-    const restrictedReview = restricted && decideHere;
+    // Only while the request is on screen: the controls name it as their description.
+    const restrictedReview = restricted && isPending && showDescription;
     const noticeId = `action-${msg.actionId}-restricted-notice`;
     const requestId = `action-${msg.actionId}-request`;
     const fieldsId = `action-${msg.actionId}-fields`;
@@ -5443,17 +5603,14 @@ function ChatInterface({
       ].join(" ")
       : undefined;
 
-    // Only a request the tray is not going to show still decides itself inline; everything else
-    // is decided there, where the whole queue is visible at once. That covers both a tray whose
-    // queue never loaded and one whose queue loaded without this request in it.
-    const actionControls = decideHere ? (
+    const actionControls = isPending ? (
       <>
         {autoApproveTarget && (
           <Tooltip content="Always approve this type of action on this connection, without future prompts." asChild>
             <span className="flex">
               <AlwaysApproveButton
                 onClick={() => setAutoApproveConfirm(autoApproveTarget)}
-                disabled={decisionLocked}
+                disabled={isProc}
               />
             </span>
           </Tooltip>
@@ -5461,16 +5618,19 @@ function ChatInterface({
         <ResolveButton
           tone="deny"
           onClick={() => void resolveAction(log, "deny")}
-          disabled={decisionLocked}
+          disabled={isProc}
           describedBy={describedBy}
         />
-        <ResolveButton
-          tone="approve"
-          variant={isBlocking ? "filled" : "quiet"}
-          onClick={() => void resolveAction(log, "approve")}
-          disabled={decisionLocked}
-          describedBy={describedBy}
-        />
+        {!awaitsAccept && !unsaved && (!failure || failure.retryable) && (
+          <ResolveButton
+            tone="approve"
+            label={failure ? "Retry" : undefined}
+            variant={isBlocking ? "filled" : "quiet"}
+            onClick={() => void resolveAction(log, "approve")}
+            disabled={isProc}
+            describedBy={describedBy}
+          />
+        )}
       </>
     ) : null;
 
@@ -5526,6 +5686,12 @@ function ChatInterface({
                   </div>
                 )}
                 {incomplete && <IncompleteDescriptionNotice id={incompleteId} className="mt-2" />}
+                {failure && (
+                  <p role="alert" className="m-0 mt-2 text-[12px] leading-4 break-words text-kumo-danger">
+                    Could not apply: {failure.message}
+                    {failure.outcomeUnknown && ` ${OUTCOME_UNKNOWN_COPY}`}
+                  </p>
+                )}
               </div>
               <div className="ml-3 flex flex-shrink-0 items-center gap-1 self-center">
                 {actionControls}
@@ -5576,6 +5742,12 @@ function ChatInterface({
             <div className="flex flex-shrink-0 items-center gap-1">{actionControls}</div>
           )}
         </div>
+        {failure && (
+          <p role="alert" className="m-0 ml-8 text-[12px] leading-4 break-words text-kumo-danger">
+            Could not apply: {failure.message}
+            {failure.outcomeUnknown && ` ${OUTCOME_UNKNOWN_COPY}`}
+          </p>
+        )}
         {showDescription && (
           <div className="themed-surface-inset ml-8 mt-1 space-y-1.5 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3 text-[13px] leading-[19px] tracking-[-0.25px] text-kumo-subtle">
             {restrictedReview && <RestrictedApprovalNotice id={noticeId} />}
@@ -5855,23 +6027,31 @@ function ChatInterface({
           {/* Attachments and pending resource operations belong to this workspace's composer. */}
           <ChatComposer
             key={workspaceId}
+            ownsWorkspace={ownsWorkspace}
             createCapsuleGatekeeper={(accountId, url) =>
-              overseer.newGatekeeper(accountId, url)
+              newCapsuleGatekeeper(overseer, accountId, url)
             }
             getOverseer={getOverseer}
+            deferToReplacementSession
             onSend={handleNewChatSend}
             focusOffer={focusForChat(unusedPaneFocus, null)}
             onFocusOfferUsed={onFocusOfferUsed}
+            latestFocusOffer={latestFocusOffer}
             isAgentActive={false}
             models={availableModels}
             selectedModel={selectedModel === null ? null : { id: selectedModel }}
             modelsLoading={modelsLoading}
             onModelChange={handleModelChange}
+            mode={{
+              mode: startMode,
+              restricted: restricted === true,
+              onModeChange: setNewChatModeChoice,
+            }}
             showThinkingTraces={showThinkingTraces}
             onToggleThinkingTraces={toggleShowThinkingTraces}
             minRows={2}
             newChat
-            draftUpdateBanner={workspaceTray}
+            draftUpdateBanner={stagingBar ? <>{workspaceTray}{stagingBar}</> : workspaceTray}
             draftStorageKey={currentUser && workspaceId
               ? composerDraftStorageKey(currentUser.id, `workspace:${workspaceId}:new`)
               : undefined}
@@ -6597,7 +6777,14 @@ function ChatInterface({
 
                         {msg.type === "action" && renderActionCard(msg)}
 
-                        {msg.type === "connectionRequest" && renderConnectionRequestCard(msg)}
+                        {msg.type === "connectionRequest" && (
+                          <ConnectionRequestCard
+                            request={msg}
+                            processing={processingConnections.has(msg.requestId)}
+                            onSetUp={() => handleAcceptConnection(msg)}
+                            onDeny={() => handleDenyConnection(msg.requestId)}
+                          />
+                        )}
 
                         {msg.type === "webFetchRequest" && (
                           <WebFetchRequestCard
@@ -6952,14 +7139,17 @@ function ChatInterface({
                   {/* Remount all transient composer state when the conversation changes. */}
                   <ChatComposer
                     key={`${workspaceId}:${selectedChatId}`}
+                    ownsWorkspace={ownsWorkspace}
                     chatKey={selectedChatId}
                     createCapsuleGatekeeper={(accountId, url) =>
-                      overseer.newGatekeeper(accountId, url)
+                      newCapsuleGatekeeper(overseer, accountId, url)
                     }
                     getOverseer={getOverseer}
+                    deferToReplacementSession
                     onSend={handleSend}
                     focusOffer={focusForChat(unusedPaneFocus, selectedChatId)}
                     onFocusOfferUsed={onFocusOfferUsed}
+                    latestFocusOffer={latestFocusOffer}
                     isAgentActive={isAgentActive}
                     models={availableModels}
                     selectedModel={selectedModel === null ? null : {
@@ -6968,6 +7158,13 @@ function ChatInterface({
                     }}
                     modelsLoading={modelsLoading}
                     onModelChange={handleModelChange}
+                    mode={{
+                      mode: openChatMode,
+                      restricted: restricted === true,
+                      onModeChange: modeReadOnly
+                        ? undefined
+                        : (mode) => { void handleChatModeChange(mode); },
+                    }}
                     pendingConsoleLogCount={pendingConsoleLogCount}
                     consoleLogPreview={consoleLogPreview}
                     consoleLogSeverity={consoleLogSeverity}
@@ -6985,15 +7182,15 @@ function ChatInterface({
                       : undefined}
                     blockedReason={sendBlockedReason}
                     draftUpdateBanner={(() => {
-                      // Two unrelated things dock here, and both are "changes" in plain English:
-                      // the gadget's own code draft, and requests waiting on someone else's
-                      // service. They are kept apart by language ("Pending changes" against "N
-                      // requests waiting") and by weight -- only the local, reversible accept
-                      // carries a filled primary. The tray sits above, nearer the transcript the
-                      // requests came from.
+                      // The tray lists what the chat changed, code and requests alike, nearer
+                      // the transcript they came from; the bar under it accepts or discards them
+                      // all. The bar shows while there is anything to accept, and whenever the
+                      // chat is forked: in Fork, before there is anything to accept.
                       const codeDraft = currentChatMetadata &&
                         (chatHasProposedChanges(currentChatMetadata) ||
-                          hasPendingBlueprintProposal);
+                          hasPendingBlueprintProposal || branchRequests.length > 0 ||
+                          (currentChatMetadata.pendingActions ?? 0) > 0 ||
+                          openChatMode === "fork");
                       if (!workspaceTray && !codeDraft) return null;
 
                       return (
@@ -7088,11 +7285,12 @@ function ChatInterface({
 
       {unresolvedConflicts !== null && (
         <UnresolvedConflictsDialog
-          conflicts={unresolvedConflicts}
+          conflicts={unresolvedConflicts.conflicts}
           onCancel={() => setUnresolvedConflicts(null)}
           onAcceptAnyway={() => {
+            const { through } = unresolvedConflicts;
             setUnresolvedConflicts(null);
-            void handleMergeChanges();
+            void handleMergeChanges(through);
           }}
         />
       )}
@@ -7131,11 +7329,13 @@ function ChatInterface({
 
       {/* Accept flow for an agent connection request: pre-seeds the gatekeeper modal and, on
           creation, finalizes the request so the agent resumes. */}
+      {/* Each render's callbacks name the request shown then: a creation finishing after the
+          modal has moved on to another request still finalizes, and closes, its own. */}
       <GatekeeperModal
         open={connectionAccept !== null}
-        onClose={() => setConnectionAccept(null)}
+        onClose={() => closeConnectionAccept(connectionAccept?.requestId)}
         getOverseer={getOverseer}
-        onCreated={handleConnectionCreated}
+        onCreated={(gk, id) => handleConnectionCreated(connectionAccept, gk, id)}
         initialVendorId={connectionAccept?.vendorId}
         initialResourceUrl={connectionAccept?.resourceUrl}
         initialResourceTypeId={connectionAccept?.resourceTypeId}

@@ -194,7 +194,8 @@ A worktree's submissions run one at a time. Each one:
    it, which rejects invalid names such as `..`. A new `.git` entry is refused, and so is a new
    name that macOS or Windows filesystems take for one (`.git` with an invisible character,
    `git~1`, `.git.`), as the workspace's own tree writer refuses them. So is a changed symlink or
-   submodule, as the file tools refuse them.
+   submodule: the file tools refuse them too, and a submodule changes only through the Worktree
+   binding's `setSubmodule()` and `deleteSubmodule()`.
 3. **Merges.** If the worktree's files are still the base tree, the result is the submitted
    tree. Otherwise it is a three-way merge on just the paths both sides changed, with the
    base tree as the merge base, the worktree's current files as one side and the submitted files
@@ -209,6 +210,9 @@ A worktree's submissions run one at a time. Each one:
      it, even if the command changed only its mode.
    - All of these are reported as conflicts.
    - A file's mode merges on its own: one side's `chmod +x` survives the other side's edit.
+   - A submodule the agent's code set or deleted while the command ran stands as the worktree
+     has it. If the command changed that path too, the submission is refused, with a message
+     that says to take a new snapshot and run the command again.
    - A merge that would make a path both a file and a directory (the command replaced a file
      with a directory while the agent's code edited the file) is refused, with an error saying
      to take a new snapshot and run the command again.
@@ -389,7 +393,8 @@ index stay at the head.
 - **After a command changes files,** the rest of the step can't use the file tools or run
   `executeCode` again; the agent continues in its next step.
 - **Symlinks and submodules** can't be changed by a command, and `.git` entries can't be
-  submitted.
+  submitted, nor new directories named `.gitmodules` or `.gitattributes`, which Git requires to
+  be files. The agent's code changes a submodule through the Worktree binding instead.
 - **Large text files** changed on both sides are merged in memory, all three versions whole.
 - **Binary files** changed on both sides keep the command's version; a file-versus-directory
   conflict with concurrent edits is refused.

@@ -1,10 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { RpcPromise } from 'capnweb'
-import { AGENT_SPAWNER_CONNECTION_ID, type GatekeeperClient } from '@gadgets/workshop-shared/api'
+import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type GatekeeperClient, type ModelKind } from '@gadgets/workshop-shared/api'
 import { getResourceTypeId, type ResourceConfiguratorFrame as Frame } from '@gadgets/workshop-shared/gatekeeper'
+import { ChatModelDialog } from '@/blocks/ChatModelDialog'
 import { SetUpAgentDialog, type AgentModel, type AgentSetup } from '@/blocks/SetUpAgentDialog'
 import { SetUpConnectionDialog } from '@/blocks/SetUpConnectionDialog'
 import { useDefaultModel } from '@/chat/useDefaultModel'
+import { useBindableModels } from '@/gadgets/useBindableModels'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { openConnectWindow } from './connectHandoff'
@@ -21,10 +23,12 @@ export type ConnectionRequest = {
   /** What is asked for, as the card says it. */
   scope?: string
   reason: string
-  /** The kind of resource asked for (`SupportedResource.urlPattern`); absent for an agent. */
+  /** The kind of resource asked for (`SupportedResource.urlPattern`); absent for an agent or a model. */
   resourceUrlPattern?: string
   /** Which one, as far as the agent could tell, to fill the service's form in with. */
   resourceUrl?: string
+  /** The kind of model asked for, where it is one of the user's models. */
+  modelKind?: ModelKind
 }
 
 export type SetUpConnectionProps = {
@@ -45,10 +49,13 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * none, with access to the kind of resource asked for; the service's own form for which one,
  * filled in with what the agent knew; then a gatekeeper for it in the workspace (`newGatekeeper`),
  * handed to the agent (`acceptConnectionRequest`). An agent the chat can call on (an agent
- * spawner) is named and given a model instead.
+ * spawner) is named and given a model instead, and a model is one of the user's of the kind asked
+ * for.
  */
 export const SetUpConnection = (props: SetUpConnectionProps) =>
-  props.request.vendorId === AGENT_SPAWNER_CONNECTION_ID ? <SetUpAgent {...props} /> : <SetUpService {...props} />
+  props.request.vendorId === AGENT_SPAWNER_CONNECTION_ID ? <SetUpAgent {...props} />
+    : props.request.vendorId === AI_MODEL_CONNECTION_ID ? <SetUpModel {...props} />
+    : <SetUpService {...props} />
 
 /** The models an agent can think with, read while `open`; undefined until they are. */
 const useAgentModels = (open: boolean) => {
@@ -126,6 +133,39 @@ const SetUpAgent = ({ workspaceId, request, open, onOpenChange }: SetUpConnectio
     }}
   />
 )
+
+// Only the kind asked for: the gadget's code calls that kind's binding, which the other does not offer.
+const SetUpModel = ({ workspaceId, request, open, onOpenChange }: SetUpConnectionProps) => {
+  const { api } = useApi()
+  const connection = useConnectionNotice()
+  // Its card stays mounted when closed, and a model may have been added meanwhile.
+  const models = useBindableModels(open)
+  const kind = request.modelKind ?? 'language'
+  return (
+    <ChatModelDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      reason={request.reason}
+      models={models?.models}
+      only={kind}
+      unread={models?.unread.includes(kind)}
+      stale={models !== undefined && models.api !== api}
+      initialModel={models?.initial}
+      onAdd={async (modelId) => {
+        if (connection?.blocked()) return false
+        // Disposed by hand: `using` is not lowered for every browser this runs in.
+        const overseer = api.openWorkspace(workspaceId)
+        const model = overseer.newAiModelGatekeeper(modelId)
+        try {
+          await overseer.acceptConnectionRequest(request.requestId, { gatekeeperId: model.getId() })
+        } finally {
+          model[Symbol.dispose]()
+          overseer[Symbol.dispose]()
+        }
+      }}
+    />
+  )
+}
 
 const SetUpService = ({ workspaceId, request, open, onOpenChange }: SetUpConnectionProps) => {
   const { api } = useApi()

@@ -6,6 +6,7 @@
 import type { GrepFileError, GrepMatch } from "./worktree-binding";
 import type { WorkpieceId } from "@gadgets/workshop-shared/api";
 import { MAX_BUFFERED_BLOB_SIZE, type GitOid } from "@gadgets/workshop-shared/gatekeeper";
+import { isGitlinkRef } from "@gadgets/workshop-shared/code-change";
 import { UnreadableContentError, decodeBlobText, type WorkspaceGitCache } from "./git-cache";
 import type { BlobReader } from "./git-chunked-blob";
 import type { WorktreeTurnAccess } from "./agent";
@@ -75,6 +76,10 @@ export async function scanWorkpieceForGrep(
 
   for (let scope of scopes) {
     let overlayText = overlay.get(scope);
+    if (scope !== "" && isGitlinkRef(overlayText)) {
+      failedScopes.set(scope, `${scope} is a submodule`);
+      continue;
+    }
     if (scope !== "" && overlayText !== undefined) {
       candidates.set(scope, { path: scope });
       namedFiles.add(scope);
@@ -105,17 +110,21 @@ export async function scanWorkpieceForGrep(
       for (let treeEntry of await gitCache.listCommitTreePaths(
           base, scope === "" ? undefined : scope, { recursive: true })) {
         if (treeEntry.kind === "dir") continue;
+        if (removed.has(treeEntry.path) || overlay.has(treeEntry.path)) continue;
         if (treeEntry.kind === "symlink" || treeEntry.kind === "submodule") {
           errorByFile.set(treeEntry.path, `${treeEntry.path} is a ${treeEntry.kind}`);
           continue;
         }
-        if (removed.has(treeEntry.path) || overlay.has(treeEntry.path)) continue;
         candidates.set(treeEntry.path, { path: treeEntry.path, oid: treeEntry.oid, base });
       }
     }
-    for (let overlayPath of overlay.keys()) {
+    for (let [overlayPath, value] of overlay) {
       if (prefix === "" || overlayPath.startsWith(prefix)) {
-        candidates.set(overlayPath, { path: overlayPath });
+        if (isGitlinkRef(value)) {
+          errorByFile.set(overlayPath, `${overlayPath} is a submodule`);
+        } else {
+          candidates.set(overlayPath, { path: overlayPath });
+        }
         found = true;
       }
     }
@@ -143,6 +152,7 @@ export async function scanWorkpieceForGrep(
       .toSorted((a, b) => a.path < b.path ? -1 : 1)) {
     try {
       let value = "oid" in candidate ? candidate : overlay.get(candidate.path)!;
+      if (isGitlinkRef(value)) continue;  // never a candidate (see above)
       let skipped = { lines: 0 };
       let found = typeof value === "string" ? matchingLines(value, pattern)
           : matchingBlobLines(
@@ -194,6 +204,19 @@ export async function scanWorkpieceForGrep(
       .map(([file, message]) => ({ file, error: message }))
       .toSorted((a, b) => a.file < b.file ? -1 : 1);
   return { matches, errors, single, ...omitted > 0 ? { omitted } : {} };
+}
+
+/**
+ * The grep tool's pattern string as a RegExp. A leading inline flag group such as `(?i)`, the
+ * PCRE/Python way of asking for a case-insensitive match that models often write, is taken as
+ * the RegExp's flags, since JavaScript accepts only the scoped `(?i:...)` form. Its letters are
+ * limited to those meaning the same in both (`i`, `m`, `s`); any other is left in the source
+ * for RegExp to reject.
+ */
+export function grepPattern(pattern: string): RegExp {
+  let inline = /^\(\?([ims]+)\)/.exec(pattern);
+  return inline === null ? new RegExp(pattern)
+      : new RegExp(pattern.slice(inline[0].length), [...new Set(inline[1])].join(""));
 }
 
 /**

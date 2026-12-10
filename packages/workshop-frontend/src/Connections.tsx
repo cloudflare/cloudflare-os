@@ -8,7 +8,7 @@ import {
   X,
 } from '@phosphor-icons/react'
 import { RpcStub } from 'capnweb'
-import { Overseer, GadgetClient, GadgetBindingInfo, BoundHookInfo, AuthenticatedApi, WorkpieceId, GATEKEEPER_ERROR_CODES, getGatekeeperErrorCode } from '@gadgets/workshop-shared/api'
+import { Overseer, GadgetClient, GadgetBindingInfo, BoundHookInfo, AuthenticatedApi, WorkpieceId } from '@gadgets/workshop-shared/api'
 import GatekeeperModal from './GatekeeperModal'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
 import { HookToggle, hookToggleFailureToast } from './components/HookToggle'
@@ -18,11 +18,15 @@ import { EmptyState } from './components/EmptyState'
 import {
   BindingCardData,
   BlueprintBindingCard,
+  inBlueprints,
   loadBindingCardData,
 } from './components/BlueprintBindingCard'
 import { reportIssue } from './errorReporting'
-import { classifyRpcError, rpcFailureDescription } from './rpcErrors'
+import { isCuredByReplacementSession, rpcFailureDescription } from './rpcErrors'
 import { isImeComposing } from './keyboardEvent'
+import { useActions } from './useActions'
+import { useResolveAction } from './useResolveAction'
+import { unsavedConnections } from './features/approvals/pendingChangeGroups'
 
 interface ConnectionsProps {
   overseer: RpcStub<Overseer>
@@ -35,13 +39,15 @@ interface ConnectionsProps {
   onConnectionsChange?: () => void
   isVisible?: boolean
   onHasGatekeepersChange?: (hasGatekeepers: boolean) => void
+  // Whether the user owns the workspace (see GatekeeperModal's ownsWorkspace).
+  ownsWorkspace?: boolean
 }
 
 /**
  * Auto-approval rules live in Activity because they apply across the workspace, while this view is
  * scoped to one gadget.
  */
-export default function Connections({ overseer, gadget, chatId, authenticatedApi, onConnectionsChange, isVisible, onHasGatekeepersChange }: ConnectionsProps) {
+export default function Connections({ overseer, gadget, chatId, authenticatedApi, onConnectionsChange, isVisible, onHasGatekeepersChange, ownsWorkspace }: ConnectionsProps) {
   const [bindings, setBindings] = useState<GadgetBindingInfo[]>([])
   // Identity of the gadget this tab is showing, needed to offer it to agent spawners.
   const [gadgetInfo, setGadgetInfo] = useState<{ id: WorkpieceId; title: string } | null>(null)
@@ -56,6 +62,12 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const [togglingHooks, setTogglingHooks] = useState<Set<number>>(new Set())
   const [annotationTarget, setAnnotationTarget] = useState<GadgetBindingInfo | null>(null)
   const toasts = useKumoToastManager()
+  // A resource an agent created is unsaved until someone saves it to an account, which is offered
+  // here as on its creation's card in the chat, once the chat's changes are accepted.
+  const { pending } = useActions(overseer)
+  const unsaved = useMemo(() => unsavedConnections(pending), [pending])
+  const [savingActions, setSavingActions] = useState<Set<number>>(new Set())
+  const { resolveAction, creationAccountModal } = useResolveAction(overseer, setSavingActions)
   // A connection created here whose bind the restart interrupted. Creating a vendor connection
   // restarts the workspace while any "build" collaborator is live, the creator's own session
   // included, and the doomed session refuses to bind it, so it is bound once the session is replaced.
@@ -271,6 +283,13 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                 // Still provisional to the open chat (see GadgetBindingInfo.chatId). Blueprint
                 // annotations are excluded, since a blueprint only ever exports permanent edges.
                 const isPending = gk.chatId !== undefined
+                const creation = unsaved.get(gk.target)
+                const canSave = creation?.type === 'action' && creation.accepted !== undefined
+                const unsavedPill = (
+                  <span className="flex-shrink-0 rounded-full bg-kumo-fill px-1.5 py-0.5 text-[10px] leading-none font-medium text-kumo-subtle">
+                    Unsaved
+                  </span>
+                )
 
                 return (
                   <div
@@ -346,12 +365,29 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                                 </span>
                               </Tooltip>
                             )}
+                            {creation && (canSave ? unsavedPill : (
+                              <Tooltip
+                                content="Exists only in this workspace. Accept the chat's changes, then save it to an account"
+                                asChild
+                              >
+                                {unsavedPill}
+                              </Tooltip>
+                            ))}
                           </p>
                           <p className="mt-0.5 truncate text-[11px] leading-4 tracking-[-0.1px] text-kumo-inactive">
                             Referenced in code as: <span className="font-mono text-kumo-subtle">{gk.name}</span>
                           </p>
                         </div>
                         <div className="ml-auto flex shrink-0 items-center gap-1">
+                          {creation && canSave && (
+                            <WorkshopButton
+                              className="!h-8"
+                              disabled={savingActions.has(creation.id)}
+                              onClick={() => void resolveAction(creation, 'approve')}
+                            >
+                              Save to account
+                            </WorkshopButton>
+                          )}
                           <Tooltip content="Edit name used in code" asChild>
                             <WorkshopIconButton
                               onClick={() => handleEditStart(gk.name)}
@@ -488,21 +524,21 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         onClose={() => setIsNewConnectionModalVisible(false)}
         getOverseer={() => overseer}
         spawnerEnvCandidates={spawnerEnvCandidates}
+        ownsWorkspace={ownsWorkspace}
         onCreated={async (gk, gatekeeperId) => {
           gk[Symbol.dispose]()
           try {
             await bindConnection(gatekeeperId, chatId)
           } catch (err) {
-            // Only the refusal and the browser losing its session are cured by the replacement
-            // session. A flagged reset can come from downstream (the vendor's describe()) over a
-            // healthy session that nothing replaces, so it stays with the modal like any other.
-            const pendingRestart = getGatekeeperErrorCode(err) === GATEKEEPER_ERROR_CODES.pendingRestart
-            if (!pendingRestart && classifyRpcError(err) !== 'connection') throw err
+            // Any other failure stays with the modal, which shows it.
+            if (!isCuredByReplacementSession(err)) throw err
             console.debug('Binding the new connection once the session is replaced:', err)
             pendingBind.current = { gatekeeperId, chatId }
           }
         }}
       />
+
+      {creationAccountModal}
 
       <BlueprintAnnotationModal
         target={annotationTarget}
@@ -608,6 +644,10 @@ function BlueprintAnnotationModal({
               <div className="text-[13px] text-kumo-subtle">{loadError}</div>
             ) : !data ? (
               <div className="py-2 text-center text-[13px] text-kumo-subtle">Loading...</div>
+            ) : !inBlueprints(data.creationSpec) ? (
+              <div className="text-[13px] text-kumo-subtle">
+                Blueprints leave this connection out, so it has no blueprint settings.
+              </div>
             ) : (
               <>
                 <BlueprintBindingCard
@@ -637,7 +677,7 @@ function BlueprintAnnotationModal({
               <WorkshopButton
                 tone="primary"
                 onClick={handleSave}
-                disabled={saving || !data}
+                disabled={saving || !data || !inBlueprints(data.creationSpec)}
               >
                 {saving ? 'Saving...' : 'Save'}
               </WorkshopButton>

@@ -6,7 +6,7 @@ import { saveCode, type SaveCodeOptions, type SavingOverseer } from './saveCode'
 const GADGET = 7
 const text = (value: string) => ({ kind: 'text', text: value }) as const
 
-const chat = (id: number, extra: Partial<AiChatMetadata> = {}): AiChatMetadata => ({ id, title: 'Chat', started: new Date(0), lastActive: new Date(0), ...extra })
+const chat = (id: number, extra: Partial<AiChatMetadata> = {}): AiChatMetadata => ({ id, title: 'Chat', started: new Date(0), lastActive: new Date(0), mode: 'review', ...extra })
 
 /**
  * A workspace holding one gadget, whose head is `heads` in turn, one for each read of it, and whose
@@ -133,7 +133,7 @@ describe('saveCode', () => {
     const overseer = fakeWorkspace({ chats: [] })
     const onChatMade = vi.fn<(chatId: number) => void>()
     expect((await save(overseer, { chat: { title: 'Counter' }, onChatMade })).status).toBe('saved')
-    expect(overseer.newChat).toHaveBeenCalledWith('Edited client.ts and styles.css', null)
+    expect(overseer.newChat).toHaveBeenCalledWith('Edited client.ts and styles.css', null, 'review')
     expect(overseer.setChatTitle).toHaveBeenCalledWith(9, 'Edits to Counter')
     expect(onChatMade).toHaveBeenCalledWith(9)
     expect(overseer.submitCodeChange.mock.calls[0]?.[0]).toBe(9)
@@ -149,6 +149,10 @@ describe('saveCode', () => {
     const busy = fakeWorkspace({ chats: [chat(4, { proposedChangeWorkpieces: [GADGET] })] })
     await save(busy, { chat: { title: 'Counter', reuse: 4 } })
     expect(busy.newChat).toHaveBeenCalled()
+
+    const acting = fakeWorkspace({ chats: [chat(4, { pendingActions: 1 })] })
+    await save(acting, { chat: { title: 'Counter', reuse: 4 } })
+    expect(acting.newChat).toHaveBeenCalled()
   })
 
   it('says why a gadget still waiting in a chat cannot be saved', async () => {

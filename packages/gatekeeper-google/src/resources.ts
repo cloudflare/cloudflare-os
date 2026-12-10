@@ -477,7 +477,8 @@ export const SHARED_DRIVES_GRANT = "https://drive.google.com/drive/shared-drives
  * folder; a new folder is made in place, My Drive included.
  *
  * Private, as {@link OFFICE_IMPORT_GRANT} is, and asked for only by the creation configurator, so
- * an approver who keeps a new Doc, Sheet or Presentation in My Drive is never asked for it.
+ * an approver who keeps a new Doc, Sheet or Presentation in My Drive is never asked for it. One
+ * whose Drive consent allowed {@link DRIVE_WRITES_GRANT} holds it already.
  */
 export const CREATED_FILES_GRANT = "https://drive.google.com/drive/created-files";
 
@@ -494,8 +495,8 @@ export const CREATED_FILES_GRANT = "https://drive.google.com/drive/created-files
  * write.
  * The token it yields reaches every file the account can, so a binding's scope and access level
  * stay enforced by the gatekeeper's code. Its scope also covers, through {@link SCOPE_COVERED_BY},
- * the `spreadsheets`, `drive.file` and `drive.readonly` requirements of grants the account has
- * recorded, which then count as held.
+ * the `spreadsheets`, `drive.file` and `drive.readonly` requirements of the resources the account
+ * has recorded and of every private grant, which then count as held.
  */
 export const DRIVE_WRITES_GRANT = "https://drive.google.com/drive/writes";
 
@@ -712,14 +713,18 @@ export function recordedResourceUrlPatterns(grant: RecordedResourceGrant): strin
 }
 
 /**
- * The subset of {@link recordedResourceUrlPatterns} whose every OAuth scope is currently held.
+ * The subset of {@link recordedResourceUrlPatterns} whose every OAuth scope is currently held, and
+ * every private grant whose scopes are held, recorded or not: a private grant asks for nothing but
+ * scopes, so an account that allowed full `drive` is not asked again for the `drive.file` of
+ * {@link CREATED_FILES_GRANT}.
  *
  * This is what `ensureResources` decides against, so it fails closed: a scope the user declined,
  * or one a resource gained after it was granted, retracts the grant that needed it and re-prompts.
  */
 export function grantedResourceUrlPatterns(grant: RecordedResourceGrant): string[] {
   if (grant.oauthScopes === undefined) return [...LEGACY_GRANTED_RESOURCE_URL_PATTERNS];
-  return resourcesCoveredByScopes(recordedResourceUrlPatterns(grant), grant.oauthScopes);
+  return resourcesCoveredByScopes(
+    [...recordedResourceUrlPatterns(grant), ...PRIVATE_GRANT_PATTERNS], grant.oauthScopes);
 }
 
 /** The query parameter of a Drive resource URL that carries the connection's access level. */

@@ -7,7 +7,7 @@ import { chatStatesOf } from './chatStates'
 // Wednesday 28 October 2026, 09:00 local time.
 const now = new Date(2026, 9, 28, 9)
 const at = (minutes: number) => new Date(now.getTime() - minutes * 60_000)
-const chat = (id: number, minutes: number, more: Partial<AiChatMetadata> = {}): AiChatMetadata => ({ id, title: `Chat ${id}`, started: at(minutes + 5), lastActive: at(minutes), ...more })
+const chat = (id: number, minutes: number, more: Partial<AiChatMetadata> = {}): AiChatMetadata => ({ id, title: `Chat ${id}`, started: at(minutes + 5), lastActive: at(minutes), mode: 'review', ...more })
 const ask = (id: number) => ({ id, type: 'action', resourceTitle: 'Thing', createdAt: at(10), state: 'pending', description: { title: 'Post', description: '', implementsRevert: false, autoApprovable: true } }) as AttentionGroup['asks'][number]
 const waiting = (chatId: number, asks: number): AttentionGroup => ({ key: `chat:${chatId}`, place: { kind: 'chat', chatId, title: `Chat ${chatId}` }, blocking: true, since: at(5), asks: Array.from({ length: asks }, (_, index) => ask(chatId * 10 + index)) })
 

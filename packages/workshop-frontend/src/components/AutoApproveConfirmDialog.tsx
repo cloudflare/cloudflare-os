@@ -15,7 +15,7 @@ interface AutoApproveConfirmDialogProps {
 
 /**
  * Confirmation for enabling auto-approval of an action type on a connection. Enabling is a standing
- * policy change -- it removes human review for a whole class of future actions
+ * policy change -- it removes human review for a whole class of future actions in chats in Review.
  */
 export default function AutoApproveConfirmDialog({
   open,
@@ -44,7 +44,8 @@ export default function AutoApproveConfirmDialog({
             <Dialog.Description className="mt-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
               Future <span className="font-medium text-kumo-default">{actionLabel}</span> actions on{' '}
               <span className="font-medium text-kumo-default">{resourceTitle}</span> will be applied
-              automatically, without asking for approval. This action will be applied now too.
+              automatically in chats in Review, without asking for approval. This takes effect when
+              the agent next finishes a turn.
             </Dialog.Description>
           </div>
           <Dialog.Close

@@ -229,6 +229,33 @@ describe("restarting sessions when verification scope widens", () => {
     expect(restarts).toEqual([]);
   }));
 
+  it("adding the admin connection restarts a connected build collaborator and blocks it",
+      () => withImpl(async (impl, restarts) => {
+    joinSession(impl);
+    stubFacets(impl);
+
+    // It verifies each collaborator as themselves (observerVerifierSource() is "kernel"), so it
+    // is in every "build" collaborator's scope as an account-requiring connection is.
+    let id = await (await impl.addGatekeeper({} as any, { type: "admin" })).getId();
+
+    expect(restarts).toHaveLength(1);
+    expect(() => impl.assertGatekeeperUsable(id)).toThrow(/restarting/);
+  }));
+
+  it("binding the admin connection into a gadget restarts a connected use collaborator",
+      () => withImpl(async (impl, restarts) => {
+    joinSession(impl, 100);
+    impl.storage.gatekeepers.put({
+      id: 1, resourceTitle: "Deployment admin", class: {} as any, creationSpec: { type: "admin" },
+    });
+    seedGadget(impl, 100);
+
+    impl.bindWorkpiece(100, "ADMIN", 1);
+
+    expect(restarts).toHaveLength(1);
+    expect(() => impl.assertGatekeeperUsable(1)).toThrow(/restarting/);
+  }));
+
   it("binding a connection into a gadget restarts a connected use collaborator holding it",
       () => withImpl(async (impl, restarts) => {
     joinSession(impl, 100);
@@ -313,7 +340,7 @@ describe("restarting sessions when verification scope widens", () => {
     seedVendorlessGatekeeper(impl, 1);
     seedGadget(impl, 100);
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     impl.bindWorkpiece(100, "MODEL", 1, 1);
     await impl.commitAgentStep(1, AGENT, [{ type: "message", message: "bound a model" }], {
@@ -464,50 +491,6 @@ describe("restarting sessions when verification scope widens", () => {
     expect(restarts).toEqual([]);
   }));
 
-  // A pre-creationSpec record, which observerVendorId() refuses to classify: nobody can be
-  // verified against it, so sharing anything that reaches it requires the owner to remove it first.
-  function seedLegacyGatekeeper(impl: any, id: number): void {
-    impl.storage.gatekeepers.put({ id, resourceTitle: `Legacy ${id}`, class: {} as any });
-  }
-
-  it("an unrelated legacy connection does not block a use collaborator",
-      () => withImpl(async (impl) => {
-    seedLegacyGatekeeper(impl, 1);
-    seedGadget(impl, 100);
-
-    // Nothing binds the legacy record and no hook feeds it, so a session holding the gadget can't
-    // reach it: the scope filter must drop it before the legacy check throws, or one stale record
-    // would block every gadget open in the workspace.
-    expect(impl.listObserverRequirements({ gadgetId: 100 })).toEqual([]);
-    let fakeClientUser = { listProvidedAccounts: async () => [] } as any;
-    await expect(impl.ensureObserver("alice", fakeClientUser, { gadgetId: 100 }))
-        .resolves.toBeUndefined();
-  }));
-
-  it("...but a legacy connection still blocks a build collaborator",
-      () => withImpl(async (impl) => {
-    seedLegacyGatekeeper(impl, 1);
-
-    // "Build" scope is everything, so the record is in scope and the intended fail-closed error
-    // still fires: the owner must remove it before the workspace can be shared at that level.
-    expect(() => impl.listObserverRequirements("workspace")).toThrow(/cannot verify collaborators/);
-  }));
-
-  it("...and still blocks opening the gadget that binds it, and only that one",
-      () => withImpl(async (impl) => {
-    seedLegacyGatekeeper(impl, 1);
-    seedGadget(impl, 100);
-    seedGadget(impl, 101);
-
-    // Bound, the record is genuinely in gadget 100's scope, and verification can't proceed without
-    // knowing what to verify against -- same fail-closed refusal as "build". Gadget 101 can't reach
-    // it, so opening that one is unaffected.
-    impl.bindWorkpiece(100, "DB", 1);
-    expect(() => impl.listObserverRequirements({ gadgetId: 100 }))
-        .toThrow(/cannot verify collaborators/);
-    expect(impl.listObserverRequirements({ gadgetId: 101 })).toEqual([]);
-  }));
-
   it("lists no requirements for a gadget that can't be opened",
       () => withImpl(async (impl) => {
     seedGatekeeper(impl, 1);
@@ -520,23 +503,6 @@ describe("restarting sessions when verification scope widens", () => {
     // binds.
     expect(() => impl.listObserverRequirements({ gadgetId: 100 })).toThrow(/No such gadget/);
     expect(() => impl.listObserverRequirements({ gadgetId: 999 })).toThrow(/No such gadget/);
-  }));
-
-  it("binding a legacy connection restarts a connected use collaborator and quarantines it",
-      () => withImpl(async (impl, restarts) => {
-    joinSession(impl, 100);
-    seedLegacyGatekeeper(impl, 1);
-    seedGadget(impl, 100);
-
-    // A legacy record has no vendor, so nobody CAN be verified against it -- but that must make
-    // it count on the widening diff, not vanish from both sides of it: binding it is still the
-    // moment live use sessions gain a route to it. The restart severs them and the quarantine
-    // holds until the reset; fresh use opens then fail closed (/cannot verify collaborators/,
-    // above).
-    impl.bindWorkpiece(100, "DB", 1);
-
-    expect(restarts).toHaveLength(1);
-    expect(() => impl.assertGatekeeperUsable(1)).toThrow(/restarting/);
   }));
 });
 
@@ -658,7 +624,7 @@ describe("hooks widen the scope of the gadget they wake", () => {
     seedPendingGadget(impl, 100, 1);
     seedHook(impl, { gadgetId: 100 });
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     impl.enableHookRecord(impl.storage.boundHooks.get(5));
     expect(restarts).toEqual([]);
@@ -960,7 +926,7 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
     joinSession(impl, 100);
     seedGatekeeper(impl, 1);
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     // Proposed: no agent the spawner starts gets the binding yet.
     impl.addGadgetBinding(2, "DB", 1, 1);
@@ -1078,7 +1044,7 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
     seedGadget(impl, 100);
     seedSpawner(impl, 2, { DESK: 100 });
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
     let spawner = impl.storage.gatekeepers.get(2);
     spawner.bindings.AGAIN = { target: 100, pending: { chatId: 1 } };
     impl.storage.gatekeepers.put(spawner);
@@ -1155,7 +1121,7 @@ describe("subscriptions count as sessions", () => {
         description: { title: "Create", description: "Create", implementsRevert: false },
       };
       impl.storage.actions.put(record);
-      await impl.applyPendingAction(record, { type: "user", id: "owner", name: "Owner" }, false,
+      await impl.applyPendingAction(record, { type: "user", id: "owner", name: "Owner" },
           { creator: {}, configuration: null });
     };
     (client as any)[Symbol.dispose]();
@@ -1313,7 +1279,7 @@ describe("connections blocked pending restart", () => {
     let added = await impl.addGatekeeper({} as any, CONNECTION_SPEC);
     let id = await added.getId();
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     // The id is client-supplied: without the gate this would read the connection and mint an
     // observation on behalf of a session the reset is about to sever.
@@ -1376,7 +1342,7 @@ describe("connections blocked pending restart", () => {
         usable.class, { type: "ambient", vendorId: "v2" });
     let blockedId = await added.getId();
     impl.storage.chatMeta.put(
-        { id: 1, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+        { id: 1, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 
     let prepare = (): Promise<SeedBindingInfo[]> => impl.prepareChatBindings(1, []);
     let failed = await prepare();
@@ -1413,7 +1379,7 @@ describe("ambient catalogs", () => {
     }
     for (let chatId of [1, 2]) {
       impl.storage.chatMeta.put(
-          { id: chatId, title: "Chat", started: new Date(0), lastActive: new Date(chatId) });
+          { id: chatId, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(chatId) });
     }
 
     await impl.prepareChatBindings(1, []);
@@ -1444,7 +1410,7 @@ describe("ambient resources a chat gains", () => {
     addAmbient(1);
     for (let chatId of [1, 2]) {
       impl.storage.chatMeta.put(
-          { id: chatId, title: "Chat", started: new Date(0), lastActive: new Date(chatId) });
+          { id: chatId, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(chatId) });
     }
     impl.storage.chatContext.put({
       chatId: 2, spawnerConfig: { displayName: "Spawner", modelId: "m", env: {} }, bindings: {},
@@ -1593,7 +1559,7 @@ async function replayOwnerSteps(steps: Step[], from = 0): Promise<void> {
     for (let id of GADGETS) seedGadget(impl, id);
     for (let id of CHATS) {
       impl.storage.chatMeta.put(
-          { id, title: "Chat", started: new Date(0), lastActive: new Date(id) });
+          { id, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(id) });
     }
     using notifyClosed = new NativeRpcStub<() => void>(() => {});
     // (The interface open() returns is disposable, which the Overseer type does not say.)

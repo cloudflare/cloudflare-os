@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { ADMIN_ACCESS_ERROR_CODES, type AdminAuditRecord, type AdminSettingsView } from '@gadgets/workshop-shared/api'
+import { ADMIN_ACCESS_ERROR_CODES, type AdminAuditRecord, type AdminContentRequest, type AdminSettingsView } from '@gadgets/workshop-shared/api'
 import { Button } from '@gadgets/ui'
+import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import { AdminAuditSettings } from '@/settings/admin/AdminAuditSettings'
 import { AdminCapabilityProvider } from '@/settings/admin/AdminContext'
 import { never, PREVIEW_ADMIN_SETTINGS, previewAdmin, previewDelay } from './adminPreview'
@@ -8,14 +9,46 @@ import { Section } from './Section'
 
 const at = (hoursAgo: number) => new Date(Date.UTC(2026, 10, 17, 12) - hoursAgo * 3_600_000)
 
+// The admin the part is shown to.
+const SESSION: ApiSession = {
+  api: {} as ApiSession['api'],
+  user: { type: 'user', id: 'ada', name: 'Ada Lovelace' },
+  userChanged: () => {},
+  reconnecting: false,
+}
+
+// Two requests to read a workspace's content, pending: one another admin filed, and one of the
+// admin's own, which they can only withdraw.
+const REQUESTS: AdminContentRequest[] = [
+  {
+    id: 'req-roadmap', workspaceId: 'ws-roadmap', workspaceTitle: 'Roadmap', workspaceOwner: 'margaret', reason: 'Their export keeps failing',
+    requestedBy: 'grace', via: 'cli', requestedAt: at(0.5), expiresAt: at(-23.5), state: 'pending',
+  },
+  {
+    id: 'req-notes', workspaceId: 'ws-notes', workspaceTitle: 'Meeting notes', workspaceOwner: 'linus', reason: 'A chat won’t load',
+    requestedBy: 'ada', via: 'api', requestedAt: at(0.75), expiresAt: at(-23.25), state: 'pending',
+  },
+]
+
+const requestRecord = ({ id, workspaceId, workspaceTitle, workspaceOwner, reason, requestedBy, via, requestedAt }: AdminContentRequest): AdminAuditRecord => ({
+  kind: 'grant', at: requestedAt, admin: requestedBy, sessionId: 's5', via, workspaceId, workspaceTitle, workspaceOwner, reason,
+  method: 'requestContentAccess', requestId: id, requestedBy,
+})
+
 const RECORDS: AdminAuditRecord[] = [
+  ...REQUESTS.map(requestRecord),
+  {
+    kind: 'workspace', at: at(2), admin: 'grace', sessionId: 's2', via: 'cli', workspaceId: 'ws-quarterly', workspaceOwner: 'linus',
+    workspaceTitle: 'Quarterly report', method: 'getChat', args: { chatId: 3 }, reason: 'Their agent stopped answering',
+    requested: 'content', access: 'content', exposed: 'content', grantId: 'grant-7f3a',
+  },
   {
     kind: 'setting', at: at(1), admin: 'ada', sessionId: 's1', via: 'api', method: 'setInstanceInstructions',
     changes: [{ setting: 'instanceInstructions', before: 'ACME Corp is a logistics company.', after: 'ACME Corp is a logistics company. Prefer metric units.\n'.repeat(9), excerpt: { offset: 0, beforeLength: 34, afterLength: 495 } }],
   },
   {
     kind: 'workspace', at: at(3), admin: 'grace', sessionId: 's2', via: 'cli', workspaceId: 'ws-quarterly', workspaceOwner: 'linus',
-    workspaceTitle: 'Quarterly report', method: 'describe', args: { depth: 2 }, reason: 'Their agent stopped answering', access: 'metadata',
+    workspaceTitle: 'Quarterly report', method: 'describe', args: { depth: 2 }, reason: 'Their agent stopped answering', requested: 'metadata', access: 'metadata', exposed: 'metadata',
   },
   {
     kind: 'user', at: at(5), admin: 'grace', sessionId: 's2', via: 'cli', userId: 'margaret', method: 'inspectUser', args: {},
@@ -32,7 +65,7 @@ const RECORDS: AdminAuditRecord[] = [
 ]
 
 const STATES = {
-  ready: 'With records',
+  ready: 'With records, at Content',
   empty: 'With none',
   older: 'Older backend',
   limited: 'Held down by the maximum',
@@ -50,6 +83,7 @@ const settingsOf = (state: State): AdminSettingsView => {
   if (state === 'limited') {
     return { ...PREVIEW_ADMIN_SETTINGS, adminWorkspaceAccess: { effective: 'off', chosen: 'metadata', max: 'off' }, adminAuditRetentionDays: { effective: 120, chosen: 30, min: 120 } }
   }
+  if (state === 'ready') return { ...PREVIEW_ADMIN_SETTINGS, adminWorkspaceAccess: { effective: 'content', chosen: 'content', max: 'content' } }
   return PREVIEW_ADMIN_SETTINGS
 }
 
@@ -57,7 +91,17 @@ const settingsOf = (state: State): AdminSettingsView => {
 // records as the server would, two to a page.
 const fakeFor = (state: State) => {
   let settings = settingsOf(state)
-  const records = state === 'empty' ? [] : RECORDS
+  let records = state === 'empty' ? [] : RECORDS
+  const pending = new Map(REQUESTS.map((request) => [request.id, request]))
+  // A decision's own record, at the top of the log, as the server keeps it.
+  const resolve = (id: string, method: 'approveContentAccess' | 'denyContentAccess') => {
+    const request = pending.get(id)
+    if (!request) throw new Error('This request is no longer pending.')
+    pending.delete(id)
+    const { workspaceId, workspaceTitle, workspaceOwner, reason, requestedBy } = request
+    records = [{ kind: 'grant', at: new Date(), admin: 'ada', sessionId: 's1', via: 'api', workspaceId, workspaceTitle, workspaceOwner, reason, method, requestId: id, requestedBy, ...(method === 'approveContentAccess' && { grantId: `grant-${id}` }) }, ...records]
+    return request
+  }
   return previewAdmin({
     getSettings: async () => {
       if (state === 'loading') return never()
@@ -71,6 +115,7 @@ const fakeFor = (state: State) => {
         days: 7,
         totalEvents: records.length,
         writes: 0,
+        contentReads: records.filter((record) => record.kind === 'workspace' && record.exposed === 'content').length,
         byDay: ['2026-11-11', '2026-11-12', '2026-11-13', '2026-11-14', '2026-11-15', '2026-11-16', '2026-11-17'].map((day, index) => ({ day, count: state === 'empty' ? 0 : [0, 0, 0, 1, 1, 0, 3][index] })),
         topAdmins: state === 'empty' ? [] : [{ admin: 'ada', count: 3 }, { admin: 'grace', count: 2 }],
       }
@@ -81,10 +126,24 @@ const fakeFor = (state: State) => {
         (!query.admin || record.admin === query.admin)
         && (!query.method || record.method === query.method)
         && (!query.kind || record.kind === query.kind)
-        && (!query.workspace || (record.kind === 'workspace' && record.workspaceId === query.workspace))
-        && (!query.owner || (record.kind === 'user' ? record.userId : record.kind === 'workspace' ? record.workspaceOwner : undefined) === query.owner))
+        && (!query.workspace || ((record.kind === 'workspace' || record.kind === 'grant') && record.workspaceId === query.workspace))
+        && (!query.owner || (record.kind === 'user' ? record.userId : record.kind === 'workspace' || record.kind === 'grant' ? record.workspaceOwner : undefined) === query.owner)
+        && (!query.exposed || (record.kind === 'workspace' ? record.exposed === query.exposed : record.kind === 'user' && query.exposed === 'metadata'))
+        && (!query.pending || (record.kind === 'grant' && record.method === 'requestContentAccess' && pending.has(record.requestId))))
       const from = Number(query.cursor ?? 0)
       return { records: matching.slice(from, from + 2), nextCursor: from + 2 < matching.length ? String(from + 2) : undefined }
+    },
+    listContentAccessRequests: async (query = {}) => {
+      await previewDelay()
+      return [...pending.values()].filter((request) => !query.ids || query.ids.includes(request.id))
+    },
+    approveContentAccess: async (id) => {
+      await previewDelay()
+      return { ...resolve(id, 'approveContentAccess'), state: 'approved', resolvedBy: 'ada', resolvedAt: new Date() }
+    },
+    denyContentAccess: async (id) => {
+      await previewDelay()
+      resolve(id, 'denyContentAccess')
     },
     setAdminWorkspaceAccess: async (level) => {
       await previewDelay()
@@ -101,7 +160,7 @@ const fakeFor = (state: State) => {
 export const AdminAuditPreview = () => {
   const [state, setState] = useState<State>('ready')
   return (
-    <Section title="AdminAuditSettings (an admin’s Audit part: what admins did this week, a most active admin narrowing the log to them; the log two to a page, narrowed by its filter menu or from a record’s details, each record opening to them: setting changes with a long value cut to six lines and JSON laid out, a call into a workspace, and a refused one into an account; inspection access and how long records are kept, 50 days refused; with no records; a backend older than the audit log; access held down by the deployment’s maximum and a retention under its minimum; while it loads; and when it could not be read)">
+    <Section title="AdminAuditSettings (an admin’s Audit part: what admins did this week, a most active admin narrowing the log to them; the log two to a page, narrowed by its filter menu or from a record’s details, each record opening to them: setting changes with a long value cut to six lines and JSON laid out, a call into a workspace, a content read under a grant, and a refused one into an account; two pending requests to read a workspace’s content, another admin’s to approve or deny and one’s own to withdraw, and Pending requests only in the filter menu; inspection access and how long records are kept, 50 days refused; with no records; a backend older than the audit log; access held down by the deployment’s maximum and a retention under its minimum; while it loads; and when it could not be read)">
       <div className="flex w-full flex-col gap-3">
         <div className="flex flex-wrap gap-1.5">
           {Object.entries(STATES).map(([key, label]) => (
@@ -110,9 +169,11 @@ export const AdminAuditPreview = () => {
         </div>
         <div className="flex w-full max-w-3xl flex-col gap-12 rounded-3xl bg-kumo-base py-6 ring-1 ring-kumo-line">
           {/* A deployment of its own for each state, as the part reads it once. */}
-          <AdminCapabilityProvider key={state} admin={fakeFor(state)}>
-            <AdminAuditSettings />
-          </AdminCapabilityProvider>
+          <ApiContext value={SESSION}>
+            <AdminCapabilityProvider key={state} admin={fakeFor(state)}>
+              <AdminAuditSettings />
+            </AdminCapabilityProvider>
+          </ApiContext>
         </div>
       </div>
     </Section>

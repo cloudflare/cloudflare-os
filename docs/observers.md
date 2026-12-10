@@ -50,7 +50,7 @@ observation marked **`containsRestrictedData`**
 puts the workspace into a restricted mode — web fetches reach only the hosts an admin trusts with
 that data (`AdminConfig.restrictedWebFetchHosts`, none by default) or, where the admin allows it
 (`AdminConfig.restrictedWebFetchApprovals`, off by default), a URL a user approves for the turn, and
-every action requires manual approval (auto-approval rules are suspended), the approver checking
+every action requires manual approval (a chat in Auto is treated as in Review), the approver checking
 the action text for restricted
 data. An action whose description is not complete (`ActionDescription.descriptionIsComplete`)
 is accepted and flagged to the approver; only git pushes are refused. Its coverage rests on admission: nobody can open the workspace without being verified
@@ -136,13 +136,21 @@ seen by its members: `OverseerDurableObject.openForAdmin()` skips `authorizeColl
 observer verification by explicit policy, and the admin is never registered as an observer. So
 `excludeObservers` never names an admin, and no observation is blocked on an admin's account.
 
-The exception is bounded to metadata. The view never returns chat messages and attachments, file
-contents, commit messages, the arguments of queued agent calls, the descriptions and fields of
-actions, observations and hooks, or blueprint ids (see
+Without a grant the exception stays within metadata. The view withholds chat messages and
+attachments, file contents, commit messages, the arguments of queued agent calls, the descriptions
+and fields of actions, observations and hooks, and blueprint ids (see
 [What the metadata level withholds](admin-access.md#what-the-metadata-level-withholds) for each
-call). `ADMIN_WORKSPACE_ACCESS_MAX=off` turns inspection off whatever admins choose, and a value
-that is not a level counts as `off`. Titles, names, notes and blueprint descriptions stay visible,
-and can echo content.
+call). Titles, names, notes and blueprint descriptions stay visible, and can echo content.
+
+Under a live grant the view returns that content. A grant lasts 72 hours and comes from the
+workspace's owner or from a second admin's approval of another admin's request (see
+[Grants](admin-access.md#grants)). It is used only through a view opened for content, while the
+deployment's level in force is `content`, and each call made under it is recorded with the
+grant's id.
+
+`ADMIN_WORKSPACE_ACCESS_MAX` has three values. `off` turns inspection off whatever admins choose.
+`content` is needed before any grant can be given or used, and admins must then choose that level
+too. Unset, it is `metadata`. A value that is not a level counts as `off`.
 
 What a connection supplied is read only as the workspace stores it, and the connection is never
 asked. That includes a repository: a worktree can be a checkout through a connection, and the view
@@ -153,25 +161,53 @@ each attachment's name, type, size and `oid` (a hash of its bytes, which `listCh
 returns), and which collaborators hold an observer record, with the id of the account each chose
 for each connection; the account itself is in the collaborator's own user account and is not read.
 
+A grant widens this to content. Content that reached the workspace through a connection (a
+repository's files and commit messages that the workspace pulled, an attachment a gatekeeper
+supplied, a queued call's arguments) is readable under a grant by an admin who was never verified
+against that connection, as far as the workspace stores it. The connection is still never asked,
+and nothing is pulled for an admin. A grant is the decision of the workspace's owner, or of two
+admins, and not the connection's: an observer's access check is exactly what it bypasses.
+
 The compensating controls are:
 
-- the admin list and the access cap are environment variables, out of reach of an admin session;
+- the admin list and the access cap are environment variables, out of reach of an admin session,
+  and the operator must raise the cap to `content` before any content can be read;
+- content is read only under a grant: it lasts 72 hours, the workspace's owner can end the one
+  they gave (a workspace's own at once, the one for all their workspaces within a minute), and
+  where the owner did not give it, a second admin approved another admin's request;
+- a view reads content only when it was opened for content, so looking at metadata never reads a
+  chat because a grant happened to be live;
 - every inspection takes a reason, recorded with every call made through the view;
 - a view expires (15 minutes by default, an hour at most);
 - every call re-checks that the view is live and its admin still an admin;
 - every call is recorded, before anything it read leaves the server, in the deployment-wide audit
   log (nothing is written to the workspace); a call whose record cannot be written fails,
   returning nothing;
-- `ADMIN_AUDIT_RETENTION_MIN_DAYS` sets a floor on how long those records are kept.
+- `ADMIN_AUDIT_RETENTION_MIN_DAYS` sets a floor on how long those records are kept. They include
+  every content read, with its grant's id. An owner's grant itself is the owner's record and is
+  not among them.
 
 An admin write (`AdminApi.writeWorkspace()`, run by
 `OverseerDurableObject.applyAdminWrite()`) also runs without the admin being verified as an
-observer or registered with the workspace's gatekeepers. It does what its operation does for a
-member, and the workspace's members see only that effect, with nothing naming an admin. No write
-gives the admin access to anything in the workspace. Its compensating controls are its own:
+observer or registered with the workspace's gatekeepers. The two writes (stop an agent, restart
+the workspace) each do what their operation does for a member, and the workspace's members see
+only that effect, with nothing naming an admin. They give the admin access to nothing in the
+workspace. Their compensating controls are their own:
 
 - `ADMIN_WORKSPACE_WRITES`, off by default and out of an admin session's reach;
 - the record written before the effect, in the deployment-wide audit log.
+
+A grant a second admin approves (`AdminApi.requestContentAccess()` and `approveContentAccess()`,
+given by `OverseerDurableObject.grantAdminContent()`) changes nothing in the workspace and gives
+admins access to its content for 72 hours, without its owner. It is silent in the workspace: no
+activity entry, no event, no notification, and nothing a member can call shows that the grant
+exists. What stands in for the owner's knowledge there:
+
+- the cap at `content`, out of an admin session's reach;
+- a second admin's approval: the admin who asked cannot approve their own request;
+- the reason the request carries;
+- the audit records of the request, the approval and every read made under the grant, and of an
+  admin ending it.
 
 [admin-access.md](admin-access.md) is the design record.
 
@@ -362,8 +398,9 @@ Logic:
      `#enabledHookConnections`, `ObserverLedger.gadgetProducers` — a hook recorded for a
      still-provisional gadget reaches nothing until promotion; the merge diff reports that
      widening).
-   - A `creationSpec` with a `vendorId` requires an account; other specs need no verifier or account
-     choice.
+   - A `creationSpec` with a `vendorId` requires an account. The admin connection (`{type:
+     "admin"}`, built in) verifies who the collaborator is with a `KernelObserverVerifier` the
+     Workshop mints for them, and asks no account. Other specs need no verifier or account choice.
 
 2. **Load the observer record** for `profileId`, reserving it if absent: a fresh random
    `observerId` and no `accountChoices`, written before anything awaits. Concurrent admissions by
@@ -376,9 +413,10 @@ Logic:
    asked again. A choice is never proof of verification: every open re-checks.
 
 3. **Determine uncovered bindings**: in-scope account-requiring gatekeepers with no
-   `accountChoices` entry in the record. Before prompting, automatically fill ambient bindings from
-   the collaborator's matching provided singleton accounts. Ordinary bindings, missing ambient
-   accounts, and bindings being re-prompted after a failed verification remain uncovered.
+   `accountChoices` entry in the record. Before prompting, cover a kernel-verified connection with
+   `null` and automatically fill ambient bindings from the collaborator's matching provided
+   singleton accounts. Ordinary bindings, missing ambient accounts, and bindings being re-prompted
+   after a failed verification remain uncovered.
 
 4. **If there are uncovered bindings**, invoke `configureCb.configure(needs)` with one
    `ObserverBindingNeed` per uncovered binding. If `configureCb` is absent (e.g. a non-interactive
@@ -415,6 +453,10 @@ Logic:
    - A denial ends only this open. Sessions the collaborator already holds are untouched, and keep
      the access their own opens verified until they next re-open — the lazy-revocation residual
      described under "Known gaps" below.
+   - A kernel-verified connection is handed the Workshop's verifier instead. Its refusal has no
+     account to repair, so it denies the open at once, with no re-prompt, and `configure()` is
+     never asked about it. `listObserverRequirements()` still lists it, under
+     `ADMIN_CONNECTION_ID`, so the Share dialog can say who can open what is shared.
 
 6. **Publish the verified choices** only after every in-scope binding verified: they are merged
    into the record as it stands then, so concurrent admissions keep each other's choices. A record
@@ -531,7 +573,7 @@ Five events trigger it:
 | Event | What grows |
 |---|---|
 | `addGatekeeper()` with a vendor-backed `creationSpec` | **build** scope — a live `build` session can `getGatekeeperById()`/`openSession()` on it with no observer check |
-| `bindWorkpiece()` for a permanent (non-`chatId`) edge onto a vendor-backed connection — or onto a legacy (pre-`creationSpec`) one, which nobody *can* be verified against, so it restarts and quarantines and fresh gadget opens then fail closed on the reconnect-required error — or onto an agent spawner that binds a gadget the binding gadget did not reach | that gadget's scope, and the scope of every gadget whose agent spawners reach it — the gadget UI a session holding it drives can now invoke the connection, or drive the newly reached gadget, whose recorded history its holders were never verified against |
+| `bindWorkpiece()` for a permanent (non-`chatId`) edge onto a vendor-backed connection — or onto an agent spawner that binds a gadget the binding gadget did not reach | that gadget's scope, and the scope of every gadget whose agent spawners reach it — the gadget UI a session holding it drives can now invoke the connection, or drive the newly reached gadget, whose recorded history its holders were never verified against |
 | A merge that promotes a pending binding edge, or a pending gadget's bindings, into a permanent gadget's reach — or promotes the gadget an enabled hook was recorded for | those gadgets' scopes, same reason (a newly promoted gadget's own scope widens too, but nobody can have opened it yet, so it severs nobody); a promoted hook gadget makes the hook live, widening the scopes that reach that gadget, as `enableHook` does |
 | `enableHook` on a vendor-backed connection the hook's gadget does not already reach | that gadget's scope (and its spawner readers') — the hook delivers the connection's data into the gadget it wakes, which is `BoundHookRecord.gadgetId` (or `defaultGadgetId`), trusted as it is for the firing's attribution (§10); a hook naming no gadget counts as waking every gadget, and one recorded for a still-provisional gadget reaches nothing until promotion (the merge diff reports that widening) |
 | Approving a creation queued by the agent's `createExternalResource` | every role's scope — the connection was published without a restart because until now it only simulated its resource, so nobody was verified against the real one. The restart is unconditional on role, since the connection may already be bound |
@@ -789,7 +831,7 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    scope widens"). Setting `containsRestrictedData` also
    puts the workspace into a restricted mode: web fetches reach only the hosts an admin trusts with
    that data or, where the admin allows it, a URL a user approves, and every action requires manual
-   approval (auto-approval rules are suspended), the
+   approval (a chat in Auto is treated as in Review), the
    approver checking the action text for restricted data. An action whose description is not complete
    (`ActionDescription.descriptionIsComplete`) is accepted and flagged to the approver; only git
    pushes are refused.
@@ -834,11 +876,22 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    reachable) is the different case Step 5's scope test handles: the gatekeeper still knows the
    id, but the observer can no longer reach what it produces, so they are de-registered from it
    instead of blocking.
-8. **Removing a connection that read restricted data** — removal is not guarded by
-   `containsRestrictedData`. The record is what observer verification runs against, so removing a
-   producer drops the check for data that outlives it in chat history and storage. The intended
-   remedy is that a future connection-removal UI asks the owner to certify that no sensitive data
-   from that connection has been retained in the workspace, for any connection.
+8. **Removing a connection that read restricted data** — by design, `GatekeeperClient.remove()`
+   lets any `build` member delete a connection without owner approval, even when the workspace
+   has read restricted data from it. Deleting the connection removes its observer check, including
+   for data it supplied that remains in gadget storage or in chats that recorded no requirement
+   (`remove()` is refused while a chat that did exists; see "Removal" in §10). The
+   workspace share dialog offers it to whoever may invite, which is every `build` member unless
+   `ownerInvitesOnly` is set and then only the owner, on its Protected resources page for each
+   non-ambient connection listed there, behind a confirmation that says recipients will no longer
+   be verified against it, that gadgets and agents can no longer read from it, and which chats
+   that read through it (`GatekeeperClient.listChatsUsing()`) are deleted with it. The
+   confirmation does not mention the data that stays in the workspace.
+   The page lists what `listObserverRequirements()` returns, which is connections to a vendor:
+   never an AI-model connection or an agent spawner.
+   When a user removes a connection, Workshop records its queued actions as rejected by that
+   user without asking the gatekeeper to reject them. They stay in action history but cannot be
+   approved. A removal is refused while a decision on one of them is in flight.
 
 ---
 
@@ -906,7 +959,7 @@ its resource types.
   For data that must additionally never leak back out, the `containsRestrictedData` restricted
   mode (web fetches reach only admin-trusted hosts or user-approved URLs, and every action requires
   manual approval —
-  auto-approval rules are suspended — the approver checking the action text for restricted data) is
+  a chat in Auto is treated as in Review — the approver checking the action text for restricted data) is
   available separately; combined with strategy A it makes the workspace effectively private once
   sensitive data is observed.
   `getVerifier()` must still exist (the overseer mints one on every open) but is never consulted,
@@ -1140,6 +1193,9 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   id, account and watermark, the choice was not denied meanwhile, and they are still "build",
   advances the watermark to the batch's end; a record changed meanwhile ends the check
   unrecorded, and the handoff judges the record as it now stands.
+  A connection whose verifier the Workshop mints (the admin connection) is also checked locally at
+  every handoff, watermark current or not: it admits deployment admins only, so one no longer an
+  admin is sent nothing, with nothing marked.
 
   A denial, whichever handoff finds it, keeps the watermark and marks the choice `denied`. The
   collaborator's User DO keeps the chat state it was handed, which was verified when sent, and
@@ -1165,9 +1221,8 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   same rule; one refused keeps the hooks they hold until their next admitted open, whose resync
   replaces the whole set. A failure or timeout
   of a background check records nothing and throws: the open owes the seeding to a later one, and
-  fanout keeps them as a failed recipient. A workspace with a legacy connection admits no
-  collaborator. Requirements at or below a watermark are not checked again, so a vendor-side
-  revocation of a resource already checked waits for the next open.
+  fanout keeps them as a failed recipient. Requirements at or below a watermark are not checked
+  again, so a vendor-side revocation of a resource already checked waits for the next open.
 - **Races.** After verifying, admission recomputes what it must verify and runs the pass again
   (at most three times) if a connection in its scope appeared or disappeared, or its requirements
   changed: one recorded meanwhile, one a gadget it newly reaches had recorded, or one dropped
@@ -1188,6 +1243,13 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   subresources.
 - **Removal.** A disconnected connection's audit records stay, but admission ignores them: its
   checks go with it, even when data it read survives (edge case 8).
+  `GatekeeperClient.remove()` throws, keeping the connection, while a chat that recorded
+  requirements through it exists (`listChatsUsing()`), so no removal leaves such a chat behind.
+  A caller deletes those chats first (`Overseer.deleteChat()`), while admission still checks the
+  connection; `remove()` checks and removes in one step, so a chat that records a requirement
+  meanwhile keeps the connection. Chats already deleted stay deleted. Reads that reported no
+  subresources, gadget-attributed reads, copies in gadgets, gadget storage, committed code and
+  the action audit log are not deleted.
 - **Direct contexts only.** A chat binding read records requirements only on that chat, checked
   against "build" collaborators; a gadget binding read only on that gadget, checked against
   "build" collaborators and those holding a gadget that reaches it. Gadget session access, root

@@ -232,11 +232,14 @@ export const CardBlocksPreview = () => {
           <HookCard title="Old webhook" description="Removed from the gadget." enabled={false} />
         </Column>
       </Section>
-      <Section title="ConnectionRequestCard (pending, connected, denied, no logo)">
+      <Section title="ConnectionRequestCard (pending, connected, denied, no logo, an agent, a model, a model added)">
         <Column>
           <ConnectionRequestCard vendorName="Cloudflare" logoUrl="/favicon.svg" scope="Workers account" reason="To read last week’s error rates." state="pending" onSetUp={after('set up')} onDeny={after('connection denied')} />
           <ConnectionRequestCard vendorName="Cloudflare" logoUrl="/favicon.svg" scope="Workers account" reason="To read last week’s error rates." state="connected" />
           <ConnectionRequestCard vendorName="Grafana" logoUrl="/missing.svg" scope="Grafana dashboard" reason="To overlay deploy markers on the error-rate chart." state="denied" />
+          <ConnectionRequestCard vendorName="Agent spawner" own="agent" reason="To triage each new ticket on its own." state="pending" onSetUp={after('set up')} onDeny={after('agent denied')} />
+          <ConnectionRequestCard vendorName="AI model" own="model" scope="Language model" reason="To summarize each note as it is saved." state="pending" onSetUp={after('set up')} onDeny={after('model denied')} />
+          <ConnectionRequestCard vendorName="AI model" own="model" scope="Language model" reason="To summarize each note as it is saved." state="connected" />
         </Column>
       </Section>
       <Section title="WebFetchRequestCard (pending, restricted with approve all, approved, denied)">

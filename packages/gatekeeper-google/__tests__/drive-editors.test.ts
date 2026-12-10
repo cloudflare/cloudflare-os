@@ -76,6 +76,8 @@ describe("Slides definitions reused through Drive", () => {
         { label: "File name", kind: "inline", value: "Q3 deck" },
         ...own.fields ?? [],
       ],
+      // What a preview of the change is of: the file, by its kind and its way in.
+      location: { anchor: "slides:deck-1", label: "Q3 deck" },
     });
     expect(own.descriptionIsComplete).toBe(true);
     expect(card.descriptionIsComplete).toBe(true);

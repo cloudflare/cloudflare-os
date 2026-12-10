@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionLogEntry } from '@gadgets/workshop-shared/api'
-import { blockedBy, canOfferAlwaysApprove, isAutoApproved } from './autoApprovalRules'
+import { canOfferAlwaysApprove, isAutoApproved } from './autoApprovalRules'
 import type { PendingChange } from './pendingChangeGroups'
 
 const APPEND = { tag: 'append', label: 'Append a slide' }
@@ -64,31 +64,5 @@ describe('canOfferAlwaysApprove', () => {
 
   it('offers nothing while restricted, where no rule can apply', () => {
     expect(canOfferAlwaysApprove(request(1), rules([], true))).toBe(false)
-  })
-})
-
-describe('blockedBy', () => {
-  const covered = rules(['append'])
-
-  it('names the oldest uncovered request ahead of it in the group', () => {
-    const gate = request(2, { autoApprovable: false })
-    const group = [request(1, { autoApprovable: false }), gate, request(3)]
-
-    // The drain stops at the first manual gate, so the one at the head of the queue is the
-    // reason, not the nearest one.
-    expect(blockedBy(request(3), group, covered)?.id).toBe(1)
-    expect(blockedBy(request(3), [gate, request(3)], covered)?.id).toBe(2)
-  })
-
-  it('ignores requests queued behind it', () => {
-    // Nothing older gates it, and what came after is drained after it either way.
-    expect(blockedBy(request(3), [request(3), request(4, { autoApprovable: false })], covered))
-      .toBeUndefined()
-  })
-
-  it('says nothing about a request that no rule covers', () => {
-    // It is not waiting on anything: the user is what it is waiting for.
-    expect(blockedBy(request(2), [request(1, { autoApprovable: false })], rules([])))
-      .toBeUndefined()
   })
 })

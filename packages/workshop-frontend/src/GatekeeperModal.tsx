@@ -8,12 +8,15 @@ import {
   Database,
   MagnifyingGlass,
   Robot,
+  ShieldCheck,
   Sparkle,
   X,
 } from '@phosphor-icons/react'
 import { RpcPromise, RpcStub } from 'capnweb'
 import {
+  ADMIN_CONNECTION_ID,
   AGENT_SPAWNER_CONNECTION_ID,
+  AI_MODEL_CONNECTION_ID,
   AgentSpawnerConfig,
   AiChatAuthorInfo,
   GatekeeperClient,
@@ -23,6 +26,7 @@ import {
 import { SupportedResource, VendorDescription, matchesResourceUrlPattern, getResourceTypeId, findResourceType, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper'
 import { ResourceConfiguratorFrame } from '@gadgets/workshop-shared/gatekeeper'
 import { useAuthenticatedApi } from './AuthContext'
+import { useRefreshServerConfig, useServerConfig } from './ServerConfigContext'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import ResourceConfiguratorHost from './ResourceConfiguratorHost'
 import { disposeConfiguratorFrame } from './disposeConfiguratorFrame'
@@ -68,8 +72,9 @@ export interface GatekeeperModalProps {
   spawnerEnvCandidates?: Omit<SpawnerEnvRow, 'enabled'>[]
   /**
    * Optional pre-seed: when the modal opens, auto-select the resource connection for this vendor,
-   * or the Agent form for AGENT_SPAWNER_CONNECTION_ID. Used by the agent's requestConnection
-   * accept flow so the user lands on the right connection with minimal clicks.
+   * the Agent form for AGENT_SPAWNER_CONNECTION_ID, or the AI Model form for AI_MODEL_CONNECTION_ID,
+   * offering only the kind of model `initialResourceTypeId` names. Used by the agent's
+   * requestConnection accept flow so the user lands on the right connection with minimal clicks.
    * `initialResourceTypeId` selects the type; old messages use an exact `initialResourceUrlPattern`.
    * Only messages without either reference infer a type from `initialResourceUrl` or the vendor's
    * available types. The concrete URL also prefills the chosen configurator.
@@ -84,11 +89,17 @@ export interface GatekeeperModalProps {
    * it is not a valid account of `initialVendorId` that supports that connection.
    */
   initialAccountId?: number
+  /**
+   * Whether the user owns the workspace the connection is for. Only an owner who is a deployment
+   * admin is offered the admin connection, which reads the Admin API as them.
+   */
+  ownsWorkspace?: boolean
 }
 
 type ConnectionTypeId =
-  | 'ai-model'
+  | typeof AI_MODEL_CONNECTION_ID
   | typeof AGENT_SPAWNER_CONNECTION_ID
+  | typeof ADMIN_CONNECTION_ID
   | `resource:${string}:${string}`
 
 type ConnectionType = {
@@ -135,10 +146,23 @@ type ConfiguratorFrameState = {
   resourceUrlPattern: string
 }
 
-function platformConnectionTypes(siteName: string): ConnectionType[] {
+// What the admin connection is, as the picker offers it.
+const ADMIN_CONNECTION: ConnectionType = {
+  id: ADMIN_CONNECTION_ID,
+  groupKey: 'platform:deployment-admin',
+  groupLabel: 'Deployment admin',
+  title: 'Deployment admin',
+  vendor: 'Admin API',
+  description: "Let agents, and the code of any gadget it is bound to, read this deployment's " +
+    'settings, users, workspaces and admin audit log, as you. While the workspace holds it, only ' +
+    'deployment admins can open the workspace.',
+  icon: ShieldCheck,
+}
+
+function platformConnectionTypes(siteName: string, offersAdmin: boolean): ConnectionType[] {
   return [
   {
-    id: 'ai-model',
+    id: AI_MODEL_CONNECTION_ID,
     groupKey: 'platform:ai-model',
     groupLabel: 'AI Model',
     title: 'AI Model',
@@ -159,6 +183,7 @@ function platformConnectionTypes(siteName: string): ConnectionType[] {
     accent: '#f2f0ff',
     iconColor: '#7c3aed',
   },
+  ...(offersAdmin ? [ADMIN_CONNECTION] : []),
   ]
 }
 
@@ -232,8 +257,9 @@ function accountSupportsConnection(account: AccountOption, connection: Connectio
 export default function GatekeeperModal({
   open, onClose, getOverseer, onCreated, spawnerEnvCandidates,
   initialVendorId, initialResourceUrl, initialResourceTypeId, initialResourceUrlPattern, initialAccountId,
+  ownsWorkspace = false,
 }: GatekeeperModalProps) {
-  const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
+  const { authenticatedApi, currentUser, isCurrentUserConfirmed, isAdmin } = useAuthenticatedApi()
   const userId = isCurrentUserConfirmed ? currentUser?.id : undefined
   const toasts = useKumoToastManager()
 
@@ -250,6 +276,19 @@ export default function GatekeeperModal({
   const [availableModels, setAvailableModels] = useState<AiChatAuthorInfo[]>([])
   const [decisionModels, setDecisionModels] = useState<AiChatAuthorInfo[]>([])
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>()
+  const [modelsLoaded, setModelsLoaded] = useState(false)
+  // An agent's request for an AI model names the kind its gadget's code calls, whose binding the
+  // other kind does not offer, so only that kind is offered; as the kernel reads it, a request
+  // naming no kind asks for a language model. Until the user picks, the first is, but none until
+  // this open has read the models: the lists kept from the last open may offer one gone since.
+  const requestedModelKind = initialVendorId !== AI_MODEL_CONNECTION_ID ? undefined
+    : initialResourceTypeId === 'decision' ? 'decision' : 'language'
+  const offeredChatModels = requestedModelKind === 'decision' ? [] : availableModels
+  const offeredDecisionModels = requestedModelKind === 'language' ? [] : decisionModels
+  const aiModelId = !modelsLoaded ? undefined
+    : [...offeredChatModels, ...offeredDecisionModels].some(model => model.id === selectedModelId)
+      ? selectedModelId
+      : (offeredChatModels[0] ?? offeredDecisionModels[0])?.id
 
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null)
   const [configuratorFrameState, setConfiguratorFrameState] = useState<ConfiguratorFrameState | null>(null)
@@ -304,10 +343,20 @@ export default function GatekeeperModal({
   }, [])
 
   const siteName = useSiteName()
+  // Offered only while the deployment has it turned on (ServerConfig.adminConnectionEnabled),
+  // which is read again as the picker opens for a user it could be offered to, since an admin may
+  // have changed it since the page loaded. A config not yet read, or from a backend without it,
+  // offers none.
+  const adminConnectionEnabled = useServerConfig()?.adminConnectionEnabled === true
+  const refreshServerConfig = useRefreshServerConfig()
+  useEffect(() => {
+    if (open && isAdmin && ownsWorkspace) refreshServerConfig()
+  }, [open, isAdmin, ownsWorkspace, refreshServerConfig])
+  const offersAdmin = isAdmin && ownsWorkspace && adminConnectionEnabled
   const allConnections = useMemo(() => [
-    ...platformConnectionTypes(siteName),
+    ...platformConnectionTypes(siteName, offersAdmin),
     ...vendors.flatMap(connectionsForVendor),
-  ], [siteName, vendors])
+  ], [siteName, offersAdmin, vendors])
 
   const selectedConnection = useMemo(
     () => allConnections.find(connection => connection.id === selectedConnectionId) ?? null,
@@ -321,9 +370,14 @@ export default function GatekeeperModal({
   // unresolved; only messages without either reference may infer a type from the URL or catalog.
   useEffect(() => {
     if (!open || !initialVendorId || selectedConnectionId !== null) return
-    // A platform connection type (the Agent form) has no vendor; its id stands in for one.
+    // A platform connection type (the Agent or AI Model form) has no vendor; its id stands in for
+    // one, and it is a single form whatever the request's type.
     const vendorConnections = allConnections.filter(c => (c.vendorId ?? c.id) === initialVendorId)
     if (vendorConnections.length === 0) return  // vendors may not be loaded yet
+    if (vendorConnections[0].vendorId === undefined) {
+      setSelectedConnectionId(vendorConnections[0].id)
+      return
+    }
 
     let match: ConnectionType | undefined
     if (initialResourceTypeId !== undefined || initialResourceUrlPattern !== undefined) {
@@ -419,6 +473,7 @@ export default function GatekeeperModal({
     setConfiguratorError(null)
     setConfiguratorSelectionReady(null)
     setSelectedModelId(undefined)
+    setModelsLoaded(false)
     setSpawnerDisplayName('')
     setSpawnerModelPick(null)
     setSpawnerEnv(
@@ -429,7 +484,7 @@ export default function GatekeeperModal({
       if (cancelled) return
       setAvailableModels(models)
       setDecisionModels(decisions)
-      setSelectedModelId((models[0] ?? decisions[0])?.id)
+      setModelsLoaded(true)
     }).catch(err => {
       if (cancelled) return
       console.error('Failed to load models:', err)
@@ -732,14 +787,14 @@ export default function GatekeeperModal({
   }
 
   const handleCreateAiModel = async () => {
-    if (!selectedModelId) {
+    if (!aiModelId) {
       toasts.add({ title: 'Please select an AI model', variant: 'warning' })
       return
     }
     setCreating(true)
     try {
       const overseer = await getOverseer()
-      await handOff(overseer.newAiModelGatekeeper(selectedModelId))
+      await handOff(overseer.newAiModelGatekeeper(aiModelId))
     } catch (err) {
       console.error('Failed to create AI model gatekeeper:', err)
       toasts.add({ title: 'Failed to create AI model connection', variant: 'error' })
@@ -770,6 +825,19 @@ export default function GatekeeperModal({
     } catch (err) {
       console.error('Failed to create agent spawner gatekeeper:', err)
       toasts.add({ title: 'Failed to create agent spawner connection', variant: 'error' })
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  const handleCreateAdmin = async () => {
+    setCreating(true)
+    try {
+      const overseer = await getOverseer()
+      await handOff(overseer.newAdminGatekeeper())
+    } catch (err) {
+      console.error('Failed to create the admin connection:', err)
+      toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to add the admin connection', variant: 'error' })
     } finally {
       setCreating(false)
     }
@@ -810,10 +878,11 @@ export default function GatekeeperModal({
 
   const canCreate = (() => {
     if (!selectedConnection) return false
-    if (selectedConnection.id === 'ai-model') return Boolean(selectedModelId)
+    if (selectedConnection.id === AI_MODEL_CONNECTION_ID) return Boolean(aiModelId)
     if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
       return Boolean(spawnerDisplayName.trim()) && !spawnerEnvError
     }
+    if (selectedConnection.id === ADMIN_CONNECTION_ID) return true
     if (selectedConnection.resourceUrlPattern) {
       const resourceUrlPattern = configuratorResourceUrlPattern
       return Boolean(
@@ -831,10 +900,12 @@ export default function GatekeeperModal({
 
   const handleCreate = () => {
     if (!selectedConnection) return
-    if (selectedConnection.id === 'ai-model') {
+    if (selectedConnection.id === AI_MODEL_CONNECTION_ID) {
       handleCreateAiModel()
     } else if (selectedConnection.id === AGENT_SPAWNER_CONNECTION_ID) {
       handleCreateAgentSpawner()
+    } else if (selectedConnection.id === ADMIN_CONNECTION_ID) {
+      handleCreateAdmin()
     } else if (selectedConnection.resourceUrlPattern) {
       handleCreateResourceConnection()
     }
@@ -926,11 +997,15 @@ export default function GatekeeperModal({
                   />
                 )}
 
-                {selectedConnection.id === 'ai-model' && (
+                {selectedConnection.id === AI_MODEL_CONNECTION_ID && (
                   <AiModelConnectionConfig
-                    chatModels={availableModels}
-                    decisionModels={decisionModels}
-                    selectedModelId={selectedModelId}
+                    chatModels={offeredChatModels}
+                    decisionModels={offeredDecisionModels}
+                    selectedModelId={aiModelId}
+                    // Only a model of the kind asked for will do, and an empty picker would not say why.
+                    emptyNote={modelsLoaded && requestedModelKind !== undefined &&
+                      (requestedModelKind === 'decision' ? decisionModels : availableModels).length === 0
+                      ? `You have no ${requestedModelKind} models.` : undefined}
                     onSelectedModelIdChange={setSelectedModelId}
                     selectContainer={selectPortalContainer}
                   />

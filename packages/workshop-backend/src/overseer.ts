@@ -1,25 +1,29 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-shared/api";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
-  ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH,
+  ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
+  ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, MAX_ADMIN_AUDIT_ARG_LENGTH,
   SNAPSHOT_SHARING_ERROR_CODES,
-  createAccessConfirmationError, createAdminAccessError, createSnapshotSharingError,
-  getAccessConfirmationErrorCode,
+  createAccessConfirmationError, createAdminAccessError, createAdminGrantError,
+  createSnapshotSharingError, getAccessConfirmationErrorCode,
   type AccessConfirmationErrorCode,
-  type AdminAccessRecord, type AdminAutoApproval, type AdminChatState,
+  type AdminAccessExposure, type AdminAccessGrant, type AdminAccessRecord,
+  type AdminAutoApproval, type AdminChatState, type AdminFileContent,
   type AdminGatekeeperInfo, type AdminObserver, type AdminPendingChange,
-  type AdminWorkspaceDescription, type AdminWorkspaceDiagnostics, type AdminWorkspaceMethod,
-  type AdminWorkspaceView, type AdminWriteAction, type AdminWriteArgs, type AdminWriteRecord,
-  type ObserverBindingPathStep,
+  type AdminWorkspaceAccess, type AdminWorkspaceDescription, type AdminWorkspaceDiagnostics,
+  type AdminWorkspaceMethod, type AdminWorkspaceView, type AdminWriteAction, type AdminWriteArgs,
+  type AdminWriteRecord, type ObserverBindingPathStep,
   type AgentSpawnerInfo,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
+  type AdminGrantRecord,
 } from "@gadgets/workshop-shared/api";
 import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
-  requireTextFiles, type FileContent, type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
-import { type AgentCatalog, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
+  isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
+  type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
+import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
   RpcTarget as NativeRpcTarget, restore,
@@ -27,10 +31,11 @@ import {
 import { keyString } from "@gadgets/typed-storage";
 import type { ListOptions } from "@gadgets/typed-storage";
 import {
-  actionLastChangedKey, chatChangeClientKey, chatKey,
-  chatKeyPrefix, chatListingSpawnerKey, connectionVendorId,
-  makeOverseerStorage,
-  type ActionRecord, type ActiveAgentRecord, type AgentSpawnerBindingProps,
+  actionBranch, actionLastChangedKey, branchOf, chatChangeClientKey, chatKey, chatKeyPrefix,
+  chatListingSpawnerKey, connectionVendorId, makeOverseerStorage, observerVerifierSource,
+  STAGING_KEY,
+  type ActionRecord, type ActiveAgentRecord, type ApplyError, type AgentSpawnerBindingProps,
+  type AutoApproveTagRecord,
   type AiChatAgentContext, type BindingRecord,
   type BlueprintGadgetRecord, type BoundHookRecord, type ChatBindingEntry,
   type ChatChangeBoundaryRecord, type ChatChangeRecord, type ChatFanoutStart, type CompactionCheckpoint,
@@ -45,13 +50,19 @@ import {
 } from "./workspace-listing.js";
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import {
-  GitCacheImpl, WorkspaceGitCache, assertNoNul, commitIdentityForAuthor, type WholeTextReadOptions,
+  GitCacheImpl, WorkspaceGitCache, assertNoNul, assertNotGitlink, assertOverlayRoomAt,
+  commitIdentityForAuthor, isTreePath, overlayDirectories,
+  type WholeTextReadOptions,
 } from "./git-cache";
-import { blobByteStream, type BlobReader } from "./git-chunked-blob";
+import {
+  blobByteStream, bytesStream, textByteStream, utf8ByteLength, type BlobReader,
+} from "./git-chunked-blob";
 import {
   OVERSEER_STORAGE_VERSION, migrateToActionIndexes, migrateToBlueprintUpstreams,
-  migrateToChatIndexes, migrateToFrozenGadgetGrants, migrateToGitStorage, migrateToMultiGadget,
-  migrateToSpawnerBindings, migrateToWorkpieceTypes,
+  migrateToBranchIndex, migrateToChatIndexes, migrateToCreationSpecs, migrateToFrozenGadgetGrants,
+  migrateToGitStorage,
+  migrateToHeldStaging, migrateToMultiGadget, migrateToRejectedOrphans, migrateToSpawnerBindings,
+  migrateToWorkpieceTypes,
 } from "./storage-schema/overseer-migrations";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
@@ -64,6 +75,7 @@ import {
   AiGatewayLogRetryableError,
   getAiGatewayConfig,
   getAiGatewayLogCost,
+  getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
 import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
@@ -77,23 +89,34 @@ import { GadgetExportsImpl } from "./exports-session";
 import { scanWorkpieceForGrep, type GrepScan } from "./grep";
 import WORKTREE_BINDING_TYPES from "./worktree-binding.txt";
 import EXPORTS_BINDING_TYPES from "./exports-binding.txt";
-import { deploymentOutputForBlueprint, FormatOffer, listFormatOffers, readAdminConfig } from "./admin-config";
+import { adminConnectionEnabled, deploymentOutputForBlueprint, FormatOffer, listFormatOffers, readAdminConfig } from "./admin-config";
 import { canonicalJson } from "./canonical-json.js";
 import {
-  adminCommitLogDepth, adminWorkspaceWritesEnabled, assertAdminViewLive, cutAdminAuditText, redactAdminAuditArgs, validateAdminAccessReason, withholdActionContent,
-  withholdBlueprintContent, withholdChatContent, withholdCommitContent, withholdCreationContent,
-  withholdHookContent,
-  type AdminViewTerms,
+  ADMIN_METHOD_ANSWERS, actionHoldsContent, adminAccessPolicy, adminCommitLogDepth,
+  adminContentRefusal, adminWorkspaceWritesEnabled, assertAdminViewLive, auditOwnerId,
+  blueprintHoldsContent, chatHoldsContent, chatPageHoldsContent, chatStateHoldsContent,
+  commitHoldsContent, creationHoldsContent, cutAdminAuditText, fileHoldsContent,
+  hookHoldsContent, namedUser, redactAdminAuditArgs,
+  validateAdminAccessReason, withholdActionContent, withholdBlueprintContent,
+  withholdChatContent, withholdChatStateContent, withholdCommitContent, withholdCreationContent,
+  withholdHookContent, workpieceHoldsContent,
+  type AdminAccessPolicy, type AdminContentGrantCall, type AdminGrantActor,
+  type AdminWorkspaceViewTerms,
 } from "./admin-access";
 import { adminViewCall } from "./admin-view";
 import type { AdminAuditDurableObject } from "./admin-audit";
+import {
+  isAdminGrantLive, isAdminGrantPrunable, isLiveAccountGrant, newAdminGrant,
+  newestAdminGrantFirst,
+} from "./admin-grants";
 import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
-import { isDeploymentAdmin } from "./auth/config";
+import { isDeploymentAdmin, sameDeploymentAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
 import {
   chatChangeStatuses, foldCompactedCode, isCompactionTurn, isDecisionBoundary, isTurnPrompt,
 } from "./agent-compaction";
 import type { CachedRequest } from "./ai-models";
+import { ADMIN_CONNECTION_OFF, type AdminGatekeeperProps } from "./admin-gatekeeper";
 import { ChatCacheWarmer } from "./chat-cache-warming";
 import { ambientGatekeeperMode } from "./provisioning-policy";
 import {
@@ -117,22 +140,24 @@ import type {
 } from "./agent-spawner-binding";
 import { recordAnalytics } from "./analytics";
 import { reportIssue } from "@gadgets/observability/error-reporting";
+import { SharingOpen, type VerificationFailureCause } from "./sharing-metrics";
 import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from "./analytics";
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
 import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
+  type UnredeemedShareKey,
 } from "./sharing";
 import {
   MAX_VERIFICATION_PASSES, ObserverLedger, sameObserverScope, type ObserverScope,
 } from "./observer-ledger";
-import { AutoApprovalDrainer, autoApprovalRule } from "./auto-approval";
+import { AutoApprovalDrainer, type ApplyItem } from "./auto-approval";
 import { collectSlashCommands, invokeSlashCommand } from "./slash-commands";
 import { createWorkshopLogger, obsContext } from "./observability";
 import { traceAgentTurn, traceToolApproval } from "./agent-tracing";
 import { isLoopLimitError, retryOnDoReset, shouldRetryAfterReset, wrapDoStubForTelemetry } from "./do-retry";
-import type { CreationApproval, GadgetExportFormat } from "@gadgets/workshop-shared/api";
+import type { ChatMode, CreationApproval, GadgetExportFormat, MergeChangesOptions } from "@gadgets/workshop-shared/api";
 import {
   assertChatAttachmentSize,
   CHAT_ATTACHMENT_SIGNATURE_BYTES,
@@ -317,6 +342,13 @@ function gadgetModules(files: ReadonlyMap<string, string>): Record<string, strin
   return modules;
 }
 
+// What restarting a gadget's facet aborts it with. The calls in flight then fail with a copy
+// keeping `gadgetRestart`, which facetRpcStub doesn't log as the gadget's error. The copy loses it
+// only when the Overseer runs in a process sandbox, where abortFacet() passes on just the text.
+function gadgetRestartError(reason: string): Error {
+  return Object.assign(new Error(reason), { gadgetRestart: true });
+}
+
 // Wrap a gadget facet stub so it can be returned to a client. Since facet stubs currently can't
 // be sent over RPC, the stub is wrapped in a Proxy to make it look like an RpcTarget instead.
 // `onDispose` runs when the client disposes the stub, and `onError` receives each error one of
@@ -357,6 +389,7 @@ function facetRpcStub(facet: Fetcher<DurableObject>, onDispose?: () => void,
         let result: Promise<unknown> = Reflect.apply(method, target, args);
         if (!onError) return result;
         return result.catch((err: unknown) => {
+          if (err instanceof Error && "gadgetRestart" in err) throw err;
           let msg = err;
           if (err instanceof Error) {
             // Sadly the caught errors are missing any useful stack at the moment. Perhaps if
@@ -466,6 +499,23 @@ type PreparedScratchWorktree = {
 type CatalogGatekeeperFacet =
     Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "getAgentCatalog">>>;
 
+// How the approver of a creation chose to make it (see OverseerImpl.applyPendingAction): the
+// verifier of the account they chose to create it in, and what they chose in that account's
+// creation configurator.
+type CreationChoice = {creator: Fetcher<GatekeeperUserVerifier>, configuration: string | null};
+
+// Each apply method is optional on Gatekeeper, which implements one or the other; adoptsBranches()
+// says which. A facet is viewed through this derived shape to call the one it implements.
+type ApplyingGatekeeperFacet = Fetcher<Gatekeeper<any> &
+    Required<Pick<Gatekeeper<any>, "applyActions" | "applyAction" | "stageActions">>>;
+
+// Whether `error` is how Workers RPC refuses a member the gatekeeper does not implement, such as an
+// optional one of Gatekeeper's.
+function isMissingMethod(error: unknown, name: string): boolean {
+  return error instanceof TypeError &&
+      error.message === `The RPC receiver does not implement the method "${name}".`;
+}
+
 function defaultBlueprintBindingTitle(record: GatekeeperRecord, bindingName?: string): string {
   return record.resourceTitle || bindingName || "Connection";
 }
@@ -538,30 +588,24 @@ function assertBindingNameFree(
   if (existing) throw new Error(`There is already a binding named "${name}".`);
 }
 
-function observerVendorId(record: GatekeeperRecord): string | null {
-  if (!record.creationSpec) {
-    throw new Error(
-        "This workspace has a legacy connection that cannot verify collaborators' access. Its " +
-        "owner must remove the connection before the workspace can be shared, or start a new " +
-        "workspace.");
-  }
-  return connectionVendorId(record) ?? null;
-}
-
 // Human-readable title for an observer binding -- what the user sees both in the config modal and in
 // a verification-failure message, so both must derive it the same way.
 function observerBindingTitle(record: GatekeeperRecord): string {
   return record.resourceTitle || "Connection";
 }
 
+// The need for a connection whose collaborators choose an account of its vendor, or, for the
+// connection whose verifier the Workshop mints, the need ADMIN_CONNECTION_ID names.
 function observerBindingNeed(record: GatekeeperRecord): ObserverBindingNeed {
   return {
     gatekeeperId: record.id,
-    vendorId: observerVendorId(record)!,
+    vendorId: observerVerifierSource(record) === "kernel"
+      ? ADMIN_CONNECTION_ID : connectionVendorId(record)!,
     resourceTitle: observerBindingTitle(record),
     resourceUrl: record.resourceUrl,
-    resourceTypeId: record.creationSpec?.type === "gatekeeper"
+    resourceTypeId: record.creationSpec.type === "gatekeeper"
       ? record.creationSpec.resourceTypeId : undefined,
+    ...(record.creationSpec.type === "ambient" ? {ambient: true as const} : {}),
   };
 }
 
@@ -584,13 +628,13 @@ function oneLineReason(reason: string): string {
 }
 
 function connectionTypeFromCreationSpec(
-    type: GatekeeperCreationSpec["type"] | undefined): ProductAnalyticsConnectionType | undefined {
+    type: GatekeeperCreationSpec["type"]): ProductAnalyticsConnectionType | undefined {
   switch (type) {
     case "gatekeeper": return "gatekeeper";
     case "aiModel": return "ai_model";
     case "agentSpawner": return "agent_spawner";
+    case "admin": return "admin";
     case "ambient": return undefined;   // auto-provided, not a user-initiated connection
-    case undefined: return undefined;
   }
 }
 
@@ -612,6 +656,15 @@ function describeBindingKind(binding: BlueprintBinding): string {
     default: return binding satisfies never;
   }
 }
+
+// The kinds of model the agent may request with AI_MODEL_CONNECTION_ID, each named by its kind as
+// the request's resourceTypeId, as listConnectableResources() describes them to it.
+const AI_MODEL_KINDS: {kind: ModelKind, title: string, description: string}[] = [
+  {kind: "language", title: "Language model",
+   description: "Writes text from a prompt; the gadget gets a LanguageModelBinding."},
+  {kind: "decision", title: "Decision model",
+   description: "Answers typed questions with probabilities; the gadget gets a DecisionModelBinding."},
+];
 
 const MAX_BLUEPRINT_SCREENSHOT_BYTES = 1024 * 1024;
 function validateBlueprintScreenshotUpload(screenshot: BlueprintScreenshotUpload): BlueprintScreenshotUpload {
@@ -831,7 +884,10 @@ function actionRecordToLog(record: ActionRecord): ActionLogEntry {
         },
         resolvedBy: record.resolvedBy,
         autoApproved: record.autoApproved,
+        applyError: record.applyError,
         creation: record.action === "create" || undefined,
+        // Once it has left its branch (see ActionRecord.moving).
+        accepted: record.state === "pending" && !record.moving ? record.accepted : undefined,
       };
     case "bindHook":
       return {
@@ -1003,19 +1059,53 @@ export function sanitizeMessageFormatRefs(
 // owner's sessions are never counted, since the owner is never an observer.
 type SessionHolder = {kind: CollaboratorRole, profileId: string};
 
+// How long after a "use" session on a gadget ends the gadget's actions are still held for review
+// (see OverseerImpl.#usedByCollaborator): longer than a gadget call it left running should take.
+const USE_SESSION_COOLDOWN_MS = 60_000;
+
 // How folding a chat's content reads the base text of a worktree edit (see
 // OverseerImpl.seedWorktreeEditBases): one file of a commit as text, undefined when the commit has
 // no file there.
 type BaseTextReader =
     (commit: string, path: string) => string | undefined | Promise<string | undefined>;
 
+// The one file of one workpiece a narrowed fold of a chat's content is restricted to (see
+// OverseerImpl.buildChatContent).
+type ContentPath = {gadgetId: WorkpieceId, path: string};
+
+// `change` restricted to `only`'s file. A change touching the workpiece at other paths keeps an
+// empty entry list, so the fold still records the workpiece as present. Every file change names
+// one path and nothing else, so folding the restricted changes gives that file exactly.
+function narrowChange(change: CodeChange, only: ContentPath | undefined): CodeChange {
+  if (only === undefined) return change;
+  let entries = change[only.gadgetId];
+  return entries === undefined ? {}
+      : {[only.gadgetId]: entries.filter(([path]) => path === only.path)};
+}
+
+// A gadget pin's base file in a narrowed fold, held as its blob until an edit needs its text (see
+// OverseerImpl.#pinBaseFiles), with the commit it is read from.
+const pinnedBaseFiles = new WeakMap<BytesRef, string>();
+
+// The commit of `file` when a narrowed fold holds it as a pin's base file, undefined otherwise.
+function pinnedBaseCommit(file: FileContent): string | undefined {
+  return typeof file === "string" || isGitlinkRef(file) ? undefined : pinnedBaseFiles.get(file);
+}
+
+// `content` restricted to `only`'s file, as a narrowed fold gives it.
+function narrowContent(content: CodeContent, only: ContentPath): CodeContent {
+  let files = content.get(only.gadgetId);
+  if (files === undefined) return new Map();
+  let file = files.get(only.path);
+  return new Map([[only.gadgetId, new Map(file === undefined ? [] : [[only.path, file]])]]);
+}
+
 // What admitting collaborators to background chat-state reads depends on, read once per delivery
 // pass (see OverseerImpl.mayReadChatState): the sharing manager; the latest action id when what is
 // published was read, in the same synchronous block, so every requirement it may reflect is
-// verified first; and, scanned on first need, the in-scope gatekeepers, undefined while a legacy
-// connection can verify no one.
+// verified first; and, scanned on first need, the in-scope gatekeepers.
 type ChatStateReaders = {
-  sharing: SharingManager, throughActionId: number, gatekeepers(): GatekeeperRecord[] | undefined,
+  sharing: SharingManager, throughActionId: number, gatekeepers(): GatekeeperRecord[],
 };
 
 class OverseerImpl implements AgentHooks {
@@ -1072,6 +1162,14 @@ class OverseerImpl implements AgentHooks {
 
   // Actions with a decision in flight (see claimDecision).
   #deciding = new Set<number>();
+
+  // The highest action ID each connection has submitted since this object started (see
+  // submitAction).
+  #lastSubmitted = new Map<WorkpieceId, number>();
+
+  // Each connection's look for Gatekeeper.applyActions() in flight before a submission (see
+  // beforeSubmission), settling to its failure, if it failed.
+  #adoptionLooks = new Map<WorkpieceId, Promise<{error: unknown} | undefined>>();
 
   #preparingChatMessages = new Map<number, Promise<void>>();
 
@@ -1209,7 +1307,23 @@ class OverseerImpl implements AgentHooks {
   joinSession(holder: SessionHolder, gadgetId?: WorkpieceId): () => void {
     let session = {holder, gadgetId: holder.kind === "use" ? gadgetId : undefined};
     this.#liveSessions.add(session);
-    return () => { this.#liveSessions.delete(session); };
+    return () => {
+      this.#liveSessions.delete(session);
+      if (session.gadgetId !== undefined) this.#useSessionEnded.set(session.gadgetId, Date.now());
+    };
+  }
+
+  // When a "use" session holding each gadget last ended (see joinSession). In memory, like the
+  // gadget work such a session began, which a restart of the workspace ends too.
+  #useSessionEnded = new Map<WorkpieceId, number>();
+
+  // Whether a "use" collaborator may have caused what the gadget does now: one holds a session on
+  // it, or did within USE_SESSION_COOLDOWN_MS, since a call made just before leaving may still be
+  // running. The kernel cannot tell whose request a gadget is serving, so presence stands in for
+  // it. A "build" collaborator is not counted: they may apply any action themselves.
+  #usedByCollaborator(gadgetId: WorkpieceId | undefined): boolean {
+    return gadgetId !== undefined && this.#hasCollaboratorSession(new Set([gadgetId])) ||
+        Date.now() - (this.#useSessionEnded.get(gadgetId!) ?? -Infinity) < USE_SESSION_COOLDOWN_MS;
   }
 
   /** The collaborators holding a live session (see joinSession), each profile id once. */
@@ -1539,6 +1653,7 @@ class OverseerImpl implements AgentHooks {
     this.#listingAcks.clear();
     this.#userRetryAt.clear();
     this.ownerId = undefined;
+    this.#accountGrant = undefined;
     this.#userUpdatesRetryAt = 0;
     this.#updateAlarm();
   }
@@ -2092,15 +2207,17 @@ class OverseerImpl implements AgentHooks {
   // What a chat waits on (see ChatTimelineHead.waiting): an action of its own while one is pending,
   // asking by that action's title if any is one; otherwise, while its agent is stopped, the
   // request its decision wait is pending on, unless `requests` is false (just past a decision
-  // boundary, which ends that wait). `approval` is what its own pending actions ask (see
-  // #approvalsByChat()). Scans the chat: run only when its state changes.
+  // boundary, which ends that wait); otherwise the code and binding changes it proposes, if any.
+  // `approval` is what its own pending actions ask (see #approvalsByChat()). Scans the chat: run
+  // only when its state changes.
   #chatWaiting(meta: AiChatMetadata, requests: boolean, approval: ChatTimelineHead["waiting"]): ChatTimelineHead["waiting"] {
-    if (approval || meta.activeAgent || !requests) return approval;
-    let request = this.#decisionWait(meta.id)?.request;
+    if (approval) return approval;
+    let request = meta.activeAgent || !requests ? undefined : this.#decisionWait(meta.id)?.request;
     let ask: WaitingAsk | undefined = request?.type === "connectionRequest"
       ? {type: "connection", vendorName: request.vendorName.slice(0, 240), reason: request.reason.slice(0, 240)}
       : request?.type === "webFetchRequest" ? {type: "webFetch", url: request.url.slice(0, 240)} : undefined;
-    return ask && {kind: "action", ask};
+    if (ask) return {kind: "action", ask};
+    return this.proposedChangeWorkpieceIds(meta.id, meta).length > 0 ? {kind: "approval"} : undefined;
   }
 
   // Note that a chat's head changed other than by a new message (see `headStateAt` on
@@ -2198,19 +2315,19 @@ class OverseerImpl implements AgentHooks {
   // notifications) read through action `readers.throughActionId` may be handed to `userId`'s User
   // DO: the owner always; a collaborator while "build", with an account chosen for every in-scope
   // gatekeeper, each verified by a workspace admission and then against every requirement recorded
-  // through that action (see ObserverAccountChoice.verifiedThroughActionId). One behind
+  // through that action (see ObserverAccountChoice.verifiedThroughActionId), and while the
+  // workspace holds the admin connection, a deployment admin now. One behind
   // waits for the profile's check in flight, or starts one through the latest action, then judges
   // again, so concurrent publishes share one set of calls and a record changed meanwhile is judged
-  // as it now stands. False, calling nothing, for a legacy connection, an unconfigured gatekeeper,
-  // or a choice marked denied or that no workspace admission has verified (no watermark), until
-  // an admission replaces or re-verifies it (see #chatAccessRequired()). Throws, deciding and
+  // as it now stands. False, calling nothing, for an unconfigured gatekeeper, or a choice marked
+  // denied or that no workspace admission has verified (no watermark), until an admission
+  // replaces or re-verifies it (see #chatAccessRequired()). Throws, deciding and
   // recording nothing, if a check fails. The single rule for every such handoff, and its
   // exceptions: "Background reads" in docs/observers.md §10.
   async mayReadChatState(userId: string, profileId: string, readers: ChatStateReaders): Promise<boolean> {
     if (!this.ownerId) return false;
     if (userId === this.ownerId) return true;
     let gatekeepers = readers.gatekeepers();
-    if (!gatekeepers) return false;
     for (;;) {
       if (readers.sharing.getEffectiveAccess(profileId)?.role !== "build") return false;
       let choices = this.storage.observers.get(profileId)?.accountChoices ?? {};
@@ -2220,7 +2337,13 @@ class OverseerImpl implements AgentHooks {
         if (!choice || choice.denied || choice.verifiedThroughActionId === undefined) return false;
         if (choice.verifiedThroughActionId < readers.throughActionId) behind = true;
       }
-      if (!behind) return true;
+      // The admin connection, the one the Workshop verifies itself, admits deployment admins only
+      // (AdminGatekeeper.verifyObserverAccess()): its watermark says what was verified, not that
+      // the collaborator still is one, so that is checked locally at every handoff.
+      if (!behind) {
+        return gatekeepers.every(gk => observerVerifierSource(gk) !== "kernel") ||
+            isDeploymentAdmin(this.env, profileId);
+      }
       let check = this.#backgroundChecks.get(profileId);
       if (!check) {
         check = this.#checkInBackground(
@@ -2234,15 +2357,9 @@ class OverseerImpl implements AgentHooks {
 
   // The readers a delivery pass decides admission with (see ChatStateReaders), read now.
   chatStateReaders(sharing: SharingManager): ChatStateReaders {
-    let scan: {gatekeepers: GatekeeperRecord[] | undefined} | undefined;
-    return {sharing, throughActionId: this.storage.nextActionId.get() - 1, gatekeepers: () => {
-      if (!scan) {
-        // A legacy connection throws: no collaborator is admitted until the owner removes it.
-        try { scan = {gatekeepers: this.#inScopeGatekeepers("workspace")}; }
-        catch { scan = {gatekeepers: undefined}; }
-      }
-      return scan.gatekeepers;
-    }};
+    let gatekeepers: GatekeeperRecord[] | undefined;
+    return {sharing, throughActionId: this.storage.nextActionId.get() - 1,
+      gatekeepers: () => gatekeepers ??= this.#inScopeGatekeepers("workspace")};
   }
 
   // The background check in flight for each profile, through the latest action when it started
@@ -2278,7 +2395,10 @@ class OverseerImpl implements AgentHooks {
         let allowed = true;
         if (batch.subresources.length > 0) {
           let user = this.wrapUserDo(this.users.get(this.users.idFromName(profileId)));
-          let verifier = await boundedUserUpdate(user.getVerifier(accountId, observerVendorId(gk)!));
+          let source = observerVerifierSource(gk);
+          let verifier = source === "kernel"
+              ? await this.observerLedger.verifierFor(gk, user, profileId, null)
+              : await boundedUserUpdate(user.getVerifier(accountId!, source!.vendorId));
           allowed = !!verifier && await boundedUserUpdate(this.observerLedger.allowsAccess(
               verifier, observer.observerId, gk, batch.subresources),
               "This service's access check timed out.");
@@ -2315,17 +2435,18 @@ class OverseerImpl implements AgentHooks {
   // by opening the workspace, before mayReadChatState() admits them again: those with no choice,
   // those whose choice is denied, and those whose choice no workspace admission has verified (no
   // watermark: one from before version 8, or published by a narrower admission). A choice merely
-  // behind is checked in the background, so requires nothing of them. None while a legacy
-  // connection admits nobody: that is the owner's to remove.
+  // behind is checked in the background, so requires nothing of them.
   #chatAccessRequired(profileId: string): ChatAccessRequirement[] {
-    let gatekeepers: GatekeeperRecord[];
-    try { gatekeepers = this.#inScopeGatekeepers("workspace"); } catch { return []; }
+    let gatekeepers = this.#inScopeGatekeepers("workspace");
     let choices = this.storage.observers.get(profileId)?.accountChoices ?? {};
     return gatekeepers.flatMap(gk => {
       let choice = choices[gk.id];
       if (choice && !choice.denied && choice.verifiedThroughActionId !== undefined) return [];
       let reason: ChatAccessRequirement["reason"] = !choice ? "notChosen" : choice.denied ? "denied" : "unverified";
-      return [{gatekeeperId: gk.id, vendorId: observerVendorId(gk)!, reason}];
+      // ADMIN_CONNECTION_ID names the one connection whose verifier the Workshop mints.
+      let source = observerVerifierSource(gk);
+      let vendorId = source === "kernel" ? ADMIN_CONNECTION_ID : source!.vendorId;
+      return [{gatekeeperId: gk.id, vendorId, reason}];
     });
   }
 
@@ -2375,7 +2496,12 @@ class OverseerImpl implements AgentHooks {
     this.storage.chatMeta.subscribe({
       add: meta => this.markChatDirty(meta.id),
       update: (old, meta) => {
-        if (!old.activeAgent !== !meta.activeAgent) this.#headStateChanged(meta.id, {meta});
+        // Its first code or binding change proposed while it waited on nothing, or its last one
+        // gone while it waited on those alone. Each writes the chat (see #rebroadcastChatMeta()).
+        let waiting = this.storage.nextChatSequences.get(meta.id)?.waiting;
+        let proposals = this.proposedChangeWorkpieceIds(meta.id, meta).length > 0 ? !waiting
+            : waiting?.kind === "approval" && !waiting.ask && !this.#pendingOnBranch(`chat:${meta.id}`).length;
+        if (!old.activeAgent !== !meta.activeAgent || proposals) this.#headStateChanged(meta.id, {meta});
         // A rename is a head change too: one stamped no later than the head before it would be
         // refused as stale (see chatHeadUpdatedAt()).
         else if (old.title !== meta.title) this.#headStateChanged(meta.id, {meta, rename: true});
@@ -2587,11 +2713,11 @@ class OverseerImpl implements AgentHooks {
     migrateToMultiGadget(this);
     this.defaultGadgetId = this.storage.defaultGadgetId.get();
 
+    // The drain applies staged actions at once (see #stagedRun); a chat's actions wait for its
+    // branch to be accepted.
     this.#autoApprovalDrainer = new AutoApprovalDrainer(
-        this.storage,
-        (record, resolvedBy, autoApproved) =>
-            this.applyPendingAction(record, resolvedBy, autoApproved),
-        id => this.#deciding.has(id));
+        (gatekeeperId, select) => this.#applyStaged(gatekeeperId, select),
+        gatekeeperId => this.#stagedRun(gatekeeperId));
     this.cacheWarmer = new ChatCacheWarmer(ctx.id.toString(), (chatId, resent) =>
         this.#addRequestCost(
             chatId, resent.usage, resent.aiGatewayLogId, resent.aiGatewayLogRoute, false));
@@ -2601,7 +2727,14 @@ class OverseerImpl implements AgentHooks {
     // deletion all propagate without each call site remembering to. (Workspace deletion is handled
     // by UserDurableObject.deleteWorkspace(), which drops the whole workspace's entries.)
     this.storage.gadgets.subscribe({
-      add: () => this.markListingDirty("outputs"),
+      add: () => {
+        this.markListingDirty("outputs");
+        // A new gadget runs on the branch of every forked chat (see branchGadgetIds), which
+        // those chats' metadata must say. Subscribers run before the write, so after it.
+        this.ctx.waitUntil(Promise.resolve().then(() => this.#rebroadcastChatMeta(
+            [...this.storage.chatMeta.list()].flatMap(meta =>
+                this.isForked(meta.id, meta) ? [meta.id] : []))));
+      },
       update: () => this.markListingDirty("outputs"),
       remove: () => this.markListingDirty("outputs"),
     });
@@ -2628,11 +2761,19 @@ class OverseerImpl implements AgentHooks {
       migrateToSpawnerBindings(this);
       migrateToFrozenGadgetGrants(this);
       migrateToChatIndexes(this);
+      migrateToBranchIndex(this);
+      migrateToRejectedOrphans(this);
+      migrateToHeldStaging(this);
       // A snapshot dies with the instance whose sessions used it (see createGadgetSnapshot).
       for (let {facetName} of Array.from(this.storage.gadgetSnapshots.list())) {
         this.deleteGadgetSnapshot(facetName);
       }
-      // Do not replace an existing alarm during constructor recovery: setAlarm would reset the
+      // So does the result of an apply it had in flight, whose actions still carry the mark.
+      this.#recordLostApply(
+          Array.from(this.storage.actions.byHistoryFilter.get("pending"))
+              .flatMap(record => record.type === "action" && record.applying ? [record.id] : []),
+          "The workspace restarted while this was being applied.");
+            // Do not replace an existing alarm during constructor recovery: setAlarm would reset the
       // platform's retry budget. Cache its time before registering any recovered executions.
       this.#scheduledAlarm = await this.ctx.storage.getAlarm();
       if ([...this.storage.activeAgents.list()].some(r => this.storage.chatMeta.get(r.chatId)?.activeAgent)) {
@@ -2648,6 +2789,9 @@ class OverseerImpl implements AgentHooks {
       for (let {chatId, headState} of Array.from(this.storage.dirtyChats.list())) {
         if (headState && !this.storage.nextChatSequences.get(chatId)?.headStateAt) this.#headStateChanged(chatId);
       }
+      // Last, through the removal path, once interrupted applies are recorded and the tracking it
+      // announces through is installed (see migrateToCreationSpecs).
+      migrateToCreationSpecs(this);
       if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.#userUpdatesRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
         this.#updateAlarm();
@@ -3477,8 +3621,9 @@ class OverseerImpl implements AgentHooks {
 
   // AgentHooks implementation: the write side of the tree-entry modes rules (see
   // WorkspaceGitCache.assertWorktreePathWritable).
-  assertWorktreePathWritable(commit: string, path: string): Promise<void> {
-    return this.gitCache.assertWorktreePathWritable(commit, path);
+  assertWorktreePathWritable(
+      commit: string, path: string, overlay: ReadonlyMap<string, FileContent>): Promise<void> {
+    return this.gitCache.assertWorktreePathWritable(commit, path, overlay);
   }
 
   // AgentHooks implementation: the grep tool's scan (see scanWorkpieceForGrep).
@@ -3515,8 +3660,9 @@ class OverseerImpl implements AgentHooks {
   // themselves (getCurrentChatContent).
   //
   // `readBase` is the reader seedWorktreeEditBases takes for the base texts of worktree edits.
-  async buildChatContent(chatId: number, through?: number, readBase?: BaseTextReader)
-      : Promise<CodeContent> {
+  // `only` folds that one file alone, reading no other file of a pin's base.
+  async buildChatContent(chatId: number, through?: number, readBase?: BaseTextReader,
+                         only?: ContentPath): Promise<CodeContent> {
     let messages = [...this.storage.chats.list(
         {prefix: chatKeyPrefix(chatId), start: this.#epochStart(chatId, through)})];
     if (through !== undefined) {
@@ -3541,6 +3687,7 @@ class OverseerImpl implements AgentHooks {
         // whose tree was the chat's content at the reset). Still honored so those epochs fold
         // as they were written; nothing writes the field anymore (see mergeChanges).
         for (let pin of msg.worktreePins ?? []) {
+          if (only !== undefined && pin.worktreeId !== only.gadgetId) continue;
           worktreeBases.set(pin.worktreeId, pin.baseCommit);
           content.set(pin.worktreeId, new Map());
         }
@@ -3553,6 +3700,7 @@ class OverseerImpl implements AgentHooks {
         worktreeBases.clear();
       }
       for (let pin of msg.pins ?? []) {
+        if (only !== undefined && pin.gadgetId !== only.gadgetId) continue;
         if (this.isWorktree(pin.gadgetId)) {
           // A worktree's base is a whole repository tree, so it is never materialized: the entry
           // starts empty and holds only touched paths, with edits' base texts seeded on demand
@@ -3560,15 +3708,46 @@ class OverseerImpl implements AgentHooks {
           worktreeBases.set(pin.gadgetId, pin.baseCommit);
           content.set(pin.gadgetId, new Map());
         } else {
-          content.set(pin.gadgetId, this.gitCache.readCommitFiles(pin.baseCommit));
+          content.set(pin.gadgetId, this.#pinBaseFiles(pin.baseCommit, only));
         }
       }
       if (msg.change !== undefined) {
-        content = await this.seedWorktreeEditBases(content, msg.change, worktreeBases, readBase);
-        content = applyCodeChange(content, msg.change);
+        let change = narrowChange(msg.change, only);
+        content = this.#withEditedBaseText(content, change, only);
+        content = await this.seedWorktreeEditBases(content, change, worktreeBases, readBase);
+        content = applyCodeChange(content, change);
       }
     }
     return content;
+  }
+
+  // A gadget pin's base files: the commit's whole tree, or with `only` that one file, read only
+  // from stored objects like the whole tree. The one file is held as its blob, unread, so a change
+  // that sets or removes it never reads it whole; #withEditedBaseText reads it for an edit.
+  #pinBaseFiles(baseCommit: string, only: ContentPath | undefined): Map<string, FileContent> {
+    if (only === undefined) return this.gitCache.readCommitFiles(baseCommit);
+    let entry = isTreePath(only.path)
+        ? this.gitCache.localPathEntryAtCommit(baseCommit, only.path) : undefined;
+    if (entry === undefined || entry.kind === "dir") return new Map();
+    // Not opened, so its size is unknown: an edit and the final read each read it from the commit.
+    let file: BytesRef = {oid: entry.oid, byteLength: NaN};
+    pinnedBaseFiles.set(file, baseCommit);
+    return new Map([[only.path, file]]);
+  }
+
+  // `content` with `only`'s pinned base file read as text when `change` edits it (see
+  // #pinBaseFiles).
+  #withEditedBaseText(content: CodeContent, change: CodeChange, only: ContentPath | undefined)
+      : CodeContent {
+    if (only === undefined) return content;
+    let files = content.get(only.gadgetId);
+    let file = files?.get(only.path);
+    let commit = file === undefined ? undefined : pinnedBaseCommit(file);
+    if (commit === undefined || !change[only.gadgetId]?.some(([, edit]) => "edit" in edit)) {
+      return content;
+    }
+    let text = this.gitCache.readLocalFileAtCommitIfExists(commit, only.path)!;
+    return new Map(content).set(only.gadgetId, new Map(files).set(only.path, text));
   }
 
   // The lazy half of worktree chat content: for each `edit` in `change` that targets a worktree
@@ -3638,6 +3817,7 @@ class OverseerImpl implements AgentHooks {
     }
     const value = turn.getOverlayFiles(id).get(path);
     if (value !== undefined) {
+      if (isGitlinkRef(value)) return undefined;  // not a file, as fileOidAtCommit answers
       return typeof value === "string" ? this.gitCache.writeBlob(new TextEncoder().encode(value)).oid : value.oid;
     }
     if (turn.getRemovedPaths(id).has(path)) return undefined;
@@ -3701,30 +3881,33 @@ class OverseerImpl implements AgentHooks {
   // `readBase` reads the base texts of worktree edits (see seedWorktreeEditBases). The cache holds
   // the same content whichever reader filled it: a commit is immutable, so every reader that
   // reads a base returns the same text, and one that cannot throws before anything is cached.
-  async getCurrentChatContent(chatId: number, meta: AiChatMetadata, readBase?: BaseTextReader)
-      : Promise<CodeContent> {
+  // `only` gives that one file alone (see buildChatContent), from the cache or else a narrowed
+  // fold that leaves the cache as it is.
+  async getCurrentChatContent(chatId: number, meta: AiChatMetadata, readBase?: BaseTextReader,
+                              only?: ContentPath): Promise<CodeContent> {
     for (let attempt = 0; ; attempt++) {
       let codeBase = this.chatCodeBase(meta);
       let cached = this.#chatContentCache.get(chatId);
       if (cached !== undefined && cached.generation === codeBase.generation &&
           cached.revision === codeBase.revision) {
-        return cached.content;
+        return only === undefined ? cached.content : narrowContent(cached.content, only);
       }
 
       // The builds below await; the sequence token detects a message landing mid-build (e.g. a
       // materialization retiring rows out from under the row scan), and the re-reads pick up
       // rows appended meanwhile.
       let token = this.nextChatSequencePeek(chatId);
-      let content = await this.buildChatContent(chatId, undefined, readBase);
+      let content = await this.buildChatContent(chatId, undefined, readBase, only);
       // Pins established by live rows are not yet declared in any message; their bases enter
       // the content before the rows apply. (Rows before the establishing row never touch the
       // gadget, so establishing all of them up front is equivalent to establishing in order.)
       for (let pin of this.undeclaredMetaPins(chatId, meta)) {
+        if (only !== undefined && pin.gadgetId !== only.gadgetId) continue;
         if (this.isWorktree(pin.gadgetId)) {
           // Lazy, like buildChatContent's worktree pins.
           if (!content.has(pin.gadgetId)) content.set(pin.gadgetId, new Map());
         } else {
-          content.set(pin.gadgetId, this.gitCache.readCommitFiles(pin.baseCommit));
+          content.set(pin.gadgetId, this.#pinBaseFiles(pin.baseCommit, only));
         }
       }
 
@@ -3733,12 +3916,13 @@ class OverseerImpl implements AgentHooks {
       // the awaits that needs an unprefetched base is caught in the tail and retried.
       let worktreeBases = this.worktreePinBases(meta);
       let seeds = new Map<string, FileContent | null>();
-      if (worktreeBases.size > 0) {
+      // A fold narrowed to a gadget prefetches nothing: its changes touch no worktree.
+      if (worktreeBases.size > 0 && (only === undefined || worktreeBases.has(only.gadgetId))) {
         let probe = content;
         for (let row of this.listLiveChatChanges(chatId, codeBase.generation)) {
-          probe = await this.#prefetchWorktreeSeeds(
-              probe, row.change, worktreeBases, seeds, readBase);
-          probe = applyCodeChange(probe, row.change);
+          let change = narrowChange(row.change, only);
+          probe = await this.#prefetchWorktreeSeeds(probe, change, worktreeBases, seeds, readBase);
+          probe = applyCodeChange(probe, change);
         }
       }
 
@@ -3758,20 +3942,24 @@ class OverseerImpl implements AgentHooks {
         continue;
       }
       for (let row of this.listLiveChatChanges(chatId, freshBase.generation)) {
-        let seeded = this.#applyPrefetchedWorktreeSeeds(content, row.change, worktreeBases, seeds);
+        let change = narrowChange(row.change, only);
+        let seeded = this.#applyPrefetchedWorktreeSeeds(
+            this.#withEditedBaseText(content, change, only), change, worktreeBases, seeds);
         if (seeded === null) {
           missedSeed = true;  // a row landed during the prefetches; re-resolve
           break;
         }
-        content = applyCodeChange(seeded, row.change);
+        content = applyCodeChange(seeded, change);
       }
       if (missedSeed) {
         if (attempt >= 4) throw new Error("The chat is changing too quickly; please retry.");
         meta = freshMeta;
         continue;
       }
-      this.#chatContentCache.set(chatId,
-          {generation: freshBase.generation, revision: freshBase.revision, content});
+      if (only === undefined) {
+        this.#chatContentCache.set(chatId,
+            {generation: freshBase.generation, revision: freshBase.revision, content});
+      }
       return content;
     }
   }
@@ -3856,6 +4044,16 @@ class OverseerImpl implements AgentHooks {
     return rows;
   }
 
+  // `change`, based at `afterRevision` of the chat's `generation`, transformed over that
+  // generation's rows through `throughRevision` (see listChatChangesSince).
+  #rebaseChange(chatId: number, generation: number, afterRevision: number,
+                throughRevision: number, change: CodeChange): CodeChange {
+    let rows = this.listChatChangesSince(chatId, generation, afterRevision, throughRevision);
+    if (rows === undefined) throw chatStreamGoneError();
+    for (let row of rows) change = transformCodeChange(row.change, change).b;
+    return change;
+  }
+
   // The generation's live (unretired) rows, in revision order: the rows not yet materialized
   // into a "changes" message.
   listLiveChatChanges(chatId: number, generation: number): ChatChangeRecord[] {
@@ -3919,7 +4117,94 @@ class OverseerImpl implements AgentHooks {
     if (!stored.activeAgent && this.#decisionWait(stored.id)?.pending) {
       meta.awaitingDecision = true;
     }
+    let pending = this.#pendingOnBranch(`chat:${stored.id}`).length;
+    if (pending > 0) meta.pendingActions = pending;
+    let gadgets = this.branchGadgetIds(stored.id, stored);
+    if (gadgets.length > 0) meta.branchGadgets = gadgets;
+    meta.mode = this.chatMode(stored);
     return meta;
+  }
+
+  // Refuses Auto (see chatMode) while the workspace has latched restricted-data mode, in which
+  // every change must be reviewed.
+  assertChatModePermitted(mode: ChatMode): void {
+    if (mode === "auto" && this.storage.containsRestrictedData.get()) {
+      throw new Error("This workspace has read restricted data, so every change must be " +
+          "reviewed. Choose Review or Fork.");
+    }
+  }
+
+  // A chat's mode (see AiChatMetadata.mode), as it stands: Review in place of Auto while the
+  // workspace has latched restricted-data mode, which permits no Auto. The latch can set at any
+  // time, so it is applied here, where the mode is read, rather than to stored chats.
+  chatMode(meta: AiChatMetadata): ChatMode {
+    let restricted = this.storage.containsRestrictedData.get();
+    return meta.mode === "auto" && restricted ? "review" : meta.mode;
+  }
+
+  // Whether chat `chatId` is forked: its mode is Fork, its branch has a pending action, or it
+  // proposes a code or binding change. Every gadget in a forked chat runs on its branch (see
+  // branchGadgetIds), and a turn that leaves its chat forked leaves it to the user.
+  isForked(chatId: number, meta: AiChatMetadata): boolean {
+    return this.chatMode(meta) === "fork" || this.#hasChanges(chatId, meta);
+  }
+
+  // Whether chat `chatId` has anything for a user to accept: a pending action on its branch, or a
+  // code or binding change it proposes.
+  #hasChanges(chatId: number, meta: AiChatMetadata): boolean {
+    return this.#pendingOnBranch(`chat:${chatId}`).length > 0 ||
+        this.proposedChangeWorkpieceIds(chatId, meta).length > 0;
+  }
+
+  // The gadgets a request in chat `chatId`'s context runs on the chat's branch (see
+  // #resolveGadgetChatId and AiChatMetadata.branchGadgets): every one, with the workpieces it
+  // proposes changes to, while the chat is forked (isForked), and those an agent turn in it has
+  // invoked, until the turn ends.
+  branchGadgetIds(chatId: number, meta: AiChatMetadata): WorkpieceId[] {
+    let ids = new Set(this.#invokedGadgets.get(chatId));
+    if (this.isForked(chatId, meta)) {
+      for (let id of this.proposedChangeWorkpieceIds(chatId, meta)) ids.add(id);
+      for (let record of this.storage.gadgets.list()) {
+        if (record.type === "gadget") ids.add(record.id);
+      }
+    }
+    return [...ids].toSorted((a, b) => a - b);
+  }
+
+  // The gadgets each chat's running agent turn has invoked (see branchGadgetIds), by chat ID.
+  #invokedGadgets = new Map<number, Set<WorkpieceId>>();
+
+  // Records that chat `chatId`'s agent turn called gadget `gadgetId`, or exported it: either runs
+  // the gadget on the chat's branch, where it stays until the turn ends (see branchGadgetIds).
+  #gadgetInvoked(chatId: number, gadgetId: WorkpieceId): void {
+    this.#getOrCreateCapturedActions(chatId).accessedGadget = true;
+    let invoked = this.#invokedGadgets.get(chatId);
+    if (!invoked?.has(gadgetId)) {
+      this.#invokedGadgets.set(chatId, (invoked ?? new Set()).add(gadgetId));
+      this.#rebroadcastChatMeta([chatId]);
+    }
+  }
+
+  // How many actions staging holds for a user's decision (see WorkspaceMetadata.stagedActions),
+  // less those accepted already on a resource still unsaved (#awaitsSave): undefined when none.
+  stagedActionCount(): number | undefined {
+    return this.#pendingOnBranch(null).filter(record => !this.#awaitsSave(record)).length ||
+        undefined;
+  }
+
+  // The pending actions on `branch`, or on staging for null, in ID order.
+  #pendingOnBranch(branch: BranchId | null): (ActionRecord & {type: "action"})[] {
+    return [...this.storage.actions.pendingByBranch.get(branch ?? STAGING_KEY)].filter(
+        (record): record is ActionRecord & {type: "action"} => record.type === "action");
+  }
+
+  // Sends the metadata of the chat whose branch `record` is on again, once the record has become
+  // or stopped being pending: the metadata shows the chat's pending actions, which also decide
+  // where its gadgets run (see chatMetaForClient).
+  #branchChanged(record: ActionRecord): void {
+    if (record.type !== "action") return;
+    let chatId = record.caller.from !== "hook" ? record.caller.chatId : undefined;
+    if (chatId !== undefined) this.#rebroadcastChatMeta([chatId]);
   }
 
   // Broadcast one accepted row to chat subscribers (see AiChatSubscriber.changeApplied).
@@ -4182,7 +4467,7 @@ class OverseerImpl implements AgentHooks {
   proposedChangesChanged(chatId: number) {
     for (let [gadgetId, runningChatId] of this.#runningChatIds) {
       if (runningChatId === chatId) {
-        this.ctx.facets.abort(this.gadgetFacetName(gadgetId), new Error(
+        this.ctx.facets.abort(this.gadgetFacetName(gadgetId), gadgetRestartError(
             "Gadget restarted because the proposed changes changed."));
       }
     }
@@ -4323,11 +4608,14 @@ class OverseerImpl implements AgentHooks {
   }
 
   // All publication paths validate durable sources before ACK. No text may hold a NUL, which
-  // the git store reads back as binary; and text-only gadgets cannot acquire byte state, which
-  // their runtime cannot compile or display.
-  #validateByteChanges(change: CodeChange): void {
+  // the git store reads back as binary; and text-only gadgets cannot acquire byte or gitlink
+  // state, which their runtime cannot compile or display.
+  #validateNonTextChanges(change: CodeChange): void {
     for (const [id, entries] of Object.entries(change)) for (const [path, file] of entries) {
       assertNoNul(path, file);
+      if ("setGitlink" in file && !this.isWorktree(Number(id))) {
+        throw new Error("Submodule mutations require a worktree.");
+      }
       if (!("setBytes" in file)) continue;
       if (!this.isWorktree(Number(id))) throw new Error("Binary mutations require a worktree.");
       this.gitCache.assertBlob(file.setBytes.oid, file.setBytes.byteLength);
@@ -4397,7 +4685,7 @@ class OverseerImpl implements AgentHooks {
         });
         throw error;
       }
-      this.#validateByteChanges(change);
+      this.#validateNonTextChanges(change);
     }
 
     // The worktrees this step pins: every worktree of this chat its rows or commits touch that
@@ -4623,7 +4911,13 @@ class OverseerImpl implements AgentHooks {
     if (changedGadgets(submission.change).some(id => !this.isWorktree(id))) {
       this.assertChatMayChangeGadget(chatId);
     }
-    this.#validateByteChanges(submission.change);
+    this.#validateNonTextChanges(submission.change);
+    // Gitlinks are managed only through the Worktree binding, which keeps `.gitmodules` in step
+    // with them; no client produces one.
+    if (Object.values(submission.change).some(entries =>
+        entries.some(([, file]) => "setGitlink" in file))) {
+      throw new Error("Submodules can only be changed through a worktree binding.");
+    }
     let digest = await submissionDigest(submission);
 
     // Dedupe by (user, clientId, seq) before anything that can reject the base: a retry of an
@@ -4670,14 +4964,22 @@ class OverseerImpl implements AgentHooks {
       // Prefetch the current content. (Pin validation reads git directly in the synchronous
       // tail: the gadgets' own history is always held locally, so those reads never await.)
       let content = await this.getCurrentChatContent(chatId, meta);
+      // The fold retries on its own when the chat moves, so its content can come from a
+      // generation `meta` predates; the pins and rebase below must describe the same one.
+      if (this.chatCodeBase(this.getChatMetaOrThrow(chatId)).generation !== codeBase.generation) {
+        if (attempt < 3) continue;
+        throw new Error("The chat is changing too quickly; please retry.");
+      }
 
       // Prefetch any worktree edit bases the change needs (worktree content is lazy; see
-      // seedWorktreeEditBases). Transforms only ever drop file changes, so prefetching for the
-      // submitted change covers the transformed one; the synchronous tail re-checks against
-      // fresh content and retries on a miss. A touched worktree the chat holds no pin for yet
-      // has exactly one possible base -- its accepted commit, which the tail requires the
-      // submission's declaration (or the bridge's boundary) to name -- so it is resolved here
-      // from the record.
+      // seedWorktreeEditBases), for the change rebased over the rows it hasn't seen as the tail
+      // will rebase it: that drops an edit to a file a newer row replaced -- by a gitlink, say,
+      // whose base reads as no text, even once a Keep has moved it into the accepted commit.
+      // Transforms only ever drop file changes, so rows landing meanwhile can only shrink the
+      // set; the synchronous tail re-checks against fresh content and retries on a miss. A
+      // touched worktree the chat holds no pin for yet has exactly one possible base -- its
+      // accepted commit, which the tail requires the submission's declaration (or the bridge's
+      // boundary) to name -- so it is resolved here from the record.
       let worktreeBases = this.worktreePinBases(meta);
       for (let id of changedGadgets(submission.change)) {
         let record = this.storage.gadgets.get(id);
@@ -4687,20 +4989,58 @@ class OverseerImpl implements AgentHooks {
       }
       let worktreeSeeds = new Map<string, string | null>();
       if (worktreeBases.size > 0) {
-        await this.#prefetchWorktreeSeeds(content, submission.change, worktreeBases,
+        let rebased = bridge === undefined ? submission.change : this.#rebaseChange(
+            chatId, bridge.generation, submission.revision, bridge.finalRevision,
+            submission.change);
+        rebased = this.#rebaseChange(chatId, codeBase.generation,
+            bridge === undefined ? submission.revision : 0, codeBase.revision, rebased);
+        await this.#prefetchWorktreeSeeds(content, rebased, worktreeBases,
                                           worktreeSeeds, this.#readNewEditBase);
         // Enforce the write side of the tree-entry modes on the submission's worktree `set`s
         // and `remove`s, the same check the agent's writeFile tool makes: a path the current
         // content doesn't hold still has its base entry live, and writing over -- or deleting --
         // a symlink, gitlink, or directory is rejected with the descriptive error. Edits need no
-        // separate check (their base seeding above throws it). Ingestion-only: recorded rows are
-        // never re-checked, so folds stay deterministic.
+        // separate check (their base seeding above throws it). Room in the content is left to
+        // the tail, which checks it against the batch's result. Ingestion-only: recorded rows
+        // are never re-checked, so folds stay deterministic.
+        //
+        // The exception is a base gitlink the chat deleted, whose path is free. The content
+        // holds nothing at a deleted path, so only the chat's change stream tells it from an
+        // untouched one, and it is read only for this: no other refused entry can be deleted.
+        // A Keep or revert landing during the prefetches starts a stream that `worktreeBases`
+        // no longer matches; the path is then let through, and the tail retries against the
+        // new stream.
+        let touched: Map<WorkpieceId, Set<string>> | "moved" | undefined;
+        let removedByChat = (id: WorkpieceId, path: string) => {
+          if (touched === undefined) {
+            if (this.chatCodeBase(this.getChatMetaOrThrow(chatId)).generation !==
+                codeBase.generation) {
+              touched = "moved";
+            } else {
+              // Nothing before the epoch survives its boundary, so the scan starts there, as
+              // buildChatContent's fold does.
+              let messages = [...this.storage.chats.list(
+                  {prefix: chatKeyPrefix(chatId), start: this.#epochStart(chatId)})];
+              touched = this.worktreeTouchedPaths(messages, chatChangeStatuses(messages),
+                  this.listLiveChatChanges(chatId, codeBase.generation));
+            }
+          }
+          return touched === "moved" || (touched.get(id)?.has(path) ?? false);
+        };
         for (let [key, entries] of Object.entries(submission.change)) {
-          let base = worktreeBases.get(Number(key));
+          let id = Number(key);
+          let base = worktreeBases.get(id);
           if (base === undefined) continue;
+          let files = content.get(id) ?? new Map<string, FileContent>();
           for (let [path, fileChange] of entries) {
-            if ("edit" in fileChange || content.get(Number(key))?.has(path)) continue;
-            await this.gitCache.assertWorktreePathWritable(base, path);
+            // An edit is checked after its transform, which drops it if a concurrent change
+            // replaced the file, say with a gitlink, and keeps the rest of the batch.
+            if ("edit" in fileChange) continue;
+            let held = files.get(path);
+            assertNotGitlink(path, held);
+            if (held !== undefined) continue;
+            await this.gitCache.assertWorktreePathWritable(
+                base, path, undefined, () => removedByChat(id, path));
           }
         }
       }
@@ -4797,12 +5137,8 @@ class OverseerImpl implements AgentHooks {
 
     if (bridge !== undefined) {
       // Transform over the closed generation's remaining rows to its tip...
-      let oldRows = this.listChatChangesSince(
-          chatId, bridge.generation, submission.revision, bridge.finalRevision);
-      if (oldRows === undefined) throw chatStreamGoneError();
-      for (let row of oldRows) {
-        transformed = transformCodeChange(row.change, transformed).b;
-      }
+      transformed = this.#rebaseChange(
+          chatId, bridge.generation, submission.revision, bridge.finalRevision, transformed);
       // ...then across the boundary. For every touched gadget the boundary map covers, the
       // cross-generation step is the identity map (the boundary commit's tree *is* the chat
       // content at the reset); a bridge-ineligible gadget, or one whose current-generation pin
@@ -4827,18 +5163,11 @@ class OverseerImpl implements AgentHooks {
         declarations.set(gadgetId, commitId);
       }
       // Land in the current generation: transform over all of its rows.
-      let newRows = this.listChatChangesSince(chatId, codeBase.generation, 0, codeBase.revision);
-      if (newRows === undefined) throw chatStreamGoneError();
-      for (let row of newRows) {
-        transformed = transformCodeChange(row.change, transformed).b;
-      }
+      transformed = this.#rebaseChange(chatId, codeBase.generation, 0, codeBase.revision,
+                                       transformed);
     } else {
-      let rows = this.listChatChangesSince(
-          chatId, codeBase.generation, submission.revision, codeBase.revision);
-      if (rows === undefined) throw chatStreamGoneError();
-      for (let row of rows) {
-        transformed = transformCodeChange(row.change, transformed).b;
-      }
+      transformed = this.#rebaseChange(chatId, codeBase.generation, submission.revision,
+                                       codeBase.revision, transformed);
     }
 
     // Establish pins: validate each declaration against the gadget's current head (tolerating
@@ -4924,6 +5253,24 @@ class OverseerImpl implements AgentHooks {
 
     // Content validation, against exactly what the change will apply to.
     validateCodeChangeContent(transformed, validationContent);
+    // What the prefetch's base checks saw may have moved meanwhile -- an agent step can have
+    // set a gitlink at a path -- so the same-path refusal runs again here, against the content
+    // before the batch. The batch's paths must then have room (see assertOverlayRoomAt) in its
+    // result, not the content before it: a rename into the path whose files the batch removes
+    // passes, two of its writes that overlap are refused, and a remove needs no room. The
+    // result's directories are listed once, so a large batch is checked in linear time.
+    let applied = applyCodeChange(validationContent, transformed);
+    for (let [key, entries] of Object.entries(transformed)) {
+      let id = Number(key);
+      if (!worktreeBases.has(id)) continue;
+      let before = validationContent.get(id);
+      let after = applied.get(id) ?? new Map<string, FileContent>();
+      let directories = overlayDirectories(after);
+      for (let [path] of entries) {
+        assertNotGitlink(path, before?.get(path));
+        if (after.has(path)) assertOverlayRoomAt(path, after, directories);
+      }
+    }
 
     // Materialize the pending window first when this row must not join it:
     //  - Attribution: the newest live rows belong to a different author who has gone idle, and
@@ -4948,9 +5295,7 @@ class OverseerImpl implements AgentHooks {
       codeBase = this.chatCodeBase(meta);
     }
 
-    let row = this.#appendChatChangeRow(
-        chatId, meta, author, transformed, newPins,
-        applyCodeChange(validationContent, transformed),
+    let row = this.#appendChatChangeRow(chatId, meta, author, transformed, newPins, applied,
         {clientId: submission.clientId, seq: submission.seq});
     return {generation: row.generation, revision: row.revision};
   }
@@ -5221,6 +5566,7 @@ class OverseerImpl implements AgentHooks {
     // One transaction, so that the chat exists only with its proposal: one message, which
     // declares the pin the chat is created with and records the proposal. No client holds
     // state for a chat that did not exist, so starting it re-rooted needs no generation bump.
+    // The chat is for the user to review the merge, so it is in Review.
     let chatId!: number;
     this.storage.transaction(() => {
       chatId = this.nextChatId();
@@ -5231,6 +5577,7 @@ class OverseerImpl implements AgentHooks {
         started: timestamp,
         lastActive: timestamp,
         chatToken: crypto.randomUUID(),
+        mode: "review",
         ...(pin !== undefined ? {codeBase: {pins: [pin], generation: 0, revision: 0}} : {}),
       });
       this.materializeChatChanges(chatId, undefined, {author, blueprintMerges: [merge]});
@@ -5342,16 +5689,27 @@ class OverseerImpl implements AgentHooks {
 
 
   // The body of Overseer.mergeChanges(), running under the chat's operation lock (callers
-  // hold withChatLock). `clientUserId` feeds analytics only.
-  async mergeChanges(chatId: number, userMeta: UserChatContext, clientUserId: string)
-                     : Promise<MergeChangesResult> {
-    let meta = this.assertChatNotActive(chatId);
+  // hold withChatLock). `clientUserId` feeds analytics only. The chat's pending actions apply
+  // first, once the code is known to merge (see acceptBranch).
+  //
+  // With `auto`, an automatic accept (see autoAcceptBranch): the actions are approved
+  // automatically, and it runs as the last phase of the chat's turn, which still counts as active.
+  async mergeChanges(chatId: number, userMeta: UserChatContext, clientUserId: string,
+                     through?: number, auto = false)
+      : Promise<MergeChangesResult> {
+    let assertNotActive = () =>
+        auto ? this.getChatMetaOrThrow(chatId) : this.assertChatNotActive(chatId);
+    let meta = assertNotActive();
+    // What is pending now, up to what the user was shown, is what they accept, whatever is
+    // submitted during the awaits below.
+    let taken = this.branchSnapshot(chatId, through);
+    let applyActions = () => this.acceptBranch(chatId, taken, userMeta.profile, auto);
 
     // Always merge *everything* the chat proposes: sweep live change rows into a "changes" message
     // first, then accept all proposed changes. Partial accepts are incoherent under the epoch
     // reset below -- an excluded remainder would be rooted in the discarded stream and
     // destroyed with it.
-    let result = this.materializeChatChanges(chatId, meta);
+    let result = this.materializeChatChanges(chatId, meta, {allowDuringTurn: auto});
     if (result) meta = result.meta;
 
     // Reap crash-orphaned provisional records first. (Reconciliation is best-effort, so an
@@ -5397,8 +5755,8 @@ class OverseerImpl implements AgentHooks {
     // it -- the auto-commit planning finds the worktree clean -- which is how one accept moves
     // such a chat into the current regime.)
     if (this.proposedChangeWorkpieceIds(chatId, meta).length === 0 && blueprintMerges.size === 0) {
-      // Nothing to merge, so this is a no-op.
-      return {outcome: "merged"};
+      // No code to merge, so this is a no-op, but for the actions.
+      return {outcome: await applyActions() ? "merged" : "failed"};
     }
 
     // A pending record (or edge) whose stamp the log already marks reverted is dead, not
@@ -5513,6 +5871,11 @@ class OverseerImpl implements AgentHooks {
                      release: parentRelease});
     }
 
+    // The chat is not stale, so the actions apply now, ahead of the code: they are the part that
+    // can fail for outside reasons. They stay applied whatever becomes of the code below, so a
+    // retry after a "stale" outcome merges only the code.
+    if (!await applyActions()) return {outcome: "failed"};
+
     // Write the commits (content-addressed object writes; harmless if the accept below turns out
     // stale after all).
     let identity = commitIdentityForAuthor(userMeta.profile);
@@ -5540,7 +5903,7 @@ class OverseerImpl implements AgentHooks {
       }
       let commitId: string;
       try {
-        // Ingestion refuses NUL (#validateByteChanges); a chat may hold rows from before it did.
+        // Ingestion refuses NUL (#validateNonTextChanges); a chat may hold rows from before it did.
         for (let [path, text] of files) assertNoNul(path, {set: text});
         commitId = await this.gitCache.writeFilesAsCommit(files, {
           parents,
@@ -5621,10 +5984,13 @@ class OverseerImpl implements AgentHooks {
         return {outcome: "stale"};
       }
     }
-    let freshMeta = this.assertChatNotActive(chatId);
+    let freshMeta = assertNotActive();
     if (this.nextChatSequencePeek(chatId) !== sequenceToken) {
       return {outcome: "stale"};
     }
+    // An automatic accept leaves the code to the user once the chat's mode has changed meanwhile
+    // to one that does not merge it, as it does the actions (see #autoItems).
+    if (auto && !this.#mergesCodeAutomatically(chatId, freshMeta)) return {outcome: "stale"};
 
     // Rows accepted during the awaits above are acknowledged content the flatten didn't cover:
     // submitCodeChange() runs outside the chat lock, appends no message (so the sequence token
@@ -6161,10 +6527,13 @@ class OverseerImpl implements AgentHooks {
   // instance, restarted on every proposedChangesChanged(). A chat that no longer exists (e.g. a
   // chatId sealed into a persistent stub, see OverseerRestoreParams.chatId) likewise resolves to
   // main.
+  //
+  // The chat context also selects the chat's branch, which the instance's reads see and its
+  // actions join, so the rule is wider (see branchGadgetIds).
   #resolveGadgetChatId(gadgetId: WorkpieceId, chatId: number | undefined): number | undefined {
     if (chatId === undefined) return undefined;
     let meta = this.storage.chatMeta.get(chatId);
-    if (!meta || !this.proposedChangeWorkpieceIds(chatId, meta).includes(gadgetId)) {
+    if (!meta || !this.branchGadgetIds(chatId, meta).includes(gadgetId)) {
       return undefined;
     }
     return chatId;
@@ -6196,7 +6565,7 @@ class OverseerImpl implements AgentHooks {
     let oldChat = this.#runningChatIds.get(gadgetId);
     let newChat = chatId ?? null;
     if (newChat !== oldChat) {
-      this.ctx.facets.abort(facetName, new Error(
+      this.ctx.facets.abort(facetName, gadgetRestartError(
           newChat === null
             ? "Gadget restarted to switch back to main version."
             : "Gadget restarted to test proposed changes."));
@@ -6522,10 +6891,10 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Marks a pending action as "being decided", so that only one approval or rejection of it can be
-  // in progress at a time. Throws "Action is not pending" if the action was already approved or
-  // rejected, or if another approval or rejection of it is still in progress. The mark is removed
-  // when the returned handle is disposed, so callers hold it with `using`.
+  // Marks pending actions as "being decided", so that only one approval or rejection of each can be
+  // in progress at a time. Throws "Action is not pending" if one was already approved or rejected,
+  // or if another approval or rejection of it is still in progress, and then marks none. The marks
+  // are removed when the returned handle is disposed, so callers hold it with `using`.
   //
   // Why this is needed: approving or rejecting an action first calls its gatekeeper, and only
   // records the action as approved or rejected after that call returns. While the call is being
@@ -6535,95 +6904,817 @@ class OverseerImpl implements AgentHooks {
   // the "is it pending?" check and reach the gatekeeper a second time.
   //
   // This method is synchronous, so no other request can run between the check and setting the
-  // mark. Callers must call it before they contact the gatekeeper. Since it checks the action's
-  // state itself, it can come earlier than that, as in applyPendingAction.
-  claimDecision(id: number): Disposable {
-    if (this.storage.actions.get(id)?.state !== "pending" || this.#deciding.has(id)) {
-      throw new Error(`Action is not pending: ${id}`);
+  // mark. Callers must call it before they contact the gatekeeper. Since it checks the actions'
+  // state itself, it can come earlier than that, as in applyActionList.
+  claimDecision(...ids: number[]): Disposable {
+    for (let id of ids) {
+      if (this.storage.actions.get(id)?.state !== "pending" || this.#deciding.has(id)) {
+        throw new Error(`Action is not pending: ${id}`);
+      }
     }
-    this.#deciding.add(id);
-    return {[Symbol.dispose]: () => { this.#deciding.delete(id); }};
+    for (let id of ids) this.#deciding.add(id);
+    return {[Symbol.dispose]: () => { for (let id of ids) this.#deciding.delete(id); }};
   }
 
-  // Apply a single pending action: invoke the gatekeeper, mark it approved, and persist (the put
-  // auto-notifies subscribeToActions). Shared by manual approval (`approveAction`) and the
-  // auto-approval drain (`drainAutoApprovals`). Refuses, as not pending, an action decided since
-  // the caller read it or whose decision is still in flight (see claimDecision).
+  // Whether the gatekeeper implements Gatekeeper.applyActions(), which is how it declares that it
+  // has adopted branches. A missing member should read as undefined, but Workers RPC refuses the
+  // read with the TypeError matched here; both mean no, and any other failure propagates. The
+  // first yes records where the connection's leftovers end (GatekeeperRecord.leftoversThrough).
+  // A session asks once, before recording its first submission (ApprovalQueueImpl), so that no
+  // action submitted after adopting is taken for a leftover; so does every apply.
+  // TODO: Remove with the last gatekeeper that does not implement applyActions().
+  async adoptsBranches(gatekeeperId: number, facet?: Fetcher<Gatekeeper<any>>): Promise<boolean> {
+    facet ??= await this.getGatekeeperFacet(gatekeeperId);
+    let method: unknown;
+    try {
+      method = await facet.applyActions;
+    } catch (error) {
+      if (isMissingMethod(error, "applyActions")) return false;
+      throw error;
+    }
+    if (method === undefined) return false;
+    (method as Partial<Disposable>)[Symbol.dispose]?.();  // a stub of the method
+    let record = this.storage.gatekeepers.get(gatekeeperId);
+    if (record && record.leftoversThrough === undefined) {
+      record.leftoversThrough = this.storage.nextActionId.get() - 1;
+      this.storage.gatekeepers.put(record);
+    }
+    return true;
+  }
+
+  // Before a session records a submission on the connection: its first looks for applyActions()
+  // there, while the connection has no leftovers mark (see adoptsBranches). Every submission
+  // meanwhile waits for that look, whichever session it comes from, so that submissions are still
+  // recorded in the order they arrive. Only the sessions that asked see the look fail.
+  async beforeSubmission(gatekeeperId: WorkpieceId, firstOfSession: boolean): Promise<void> {
+    let look = this.#adoptionLooks.get(gatekeeperId);
+    if (look === undefined && firstOfSession &&
+        this.storage.gatekeepers.get(gatekeeperId)?.leftoversThrough === undefined) {
+      look = this.adoptsBranches(gatekeeperId).then(() => undefined, (error: unknown) => ({error}));
+      this.#adoptionLooks.set(gatekeeperId, look);
+      void look.then(() => this.#adoptionLooks.delete(gatekeeperId));
+    }
+    if (look === undefined) return;
+    let failed = await look;
+    if (failed && firstOfSession) throw failed.error;
+  }
+
+  // Whether a session reading through `branch` on the connection sees the queued pushes of the
+  // pending action with kernel ID `actionId` (see GitCache): those of the actions in its view, and
+  // of leftovers, which every view sees. A gatekeeper that has not adopted branches shows every
+  // session every pending action, so its sessions see every queued push.
+  pushVisibleTo(gatekeeperId: number, branch: BranchId | null): (actionId: number) => boolean {
+    return actionId => {
+      let through = this.storage.gatekeepers.get(gatekeeperId)?.leftoversThrough;
+      let record = this.storage.actions.get(actionId);
+      if (through === undefined || record === undefined || actionId <= through) return true;
+      let recordBranch = actionBranch(record);
+      return recordBranch === null || recordBranch === branch;
+    };
+  }
+
+  // Approve a single pending action as `resolvedBy`: what Overseer.approveAction() does, after its
+  // checks. Any action but a creation is applied through applyActionList(), together with the
+  // actions it must follow for a gatekeeper that has adopted branches.
   //
-  // `resolvedBy`/`autoApproved` are required (not defaulted) so that no apply path can omit how the
-  // gate was cleared: this is the single chokepoint where an action transitions to "approved", so
-  // requiring them here guarantees the audit log always records the resolving user and whether it
-  // was applied automatically. For an auto-approval, `resolvedBy` is the user who enabled the rule.
-  // A creation also needs `creation`: the verifier of the account the approver chose to create it
-  // in, and what they chose in that account's creation configurator.
-  async applyPendingAction(record: ActionRecord & {type: "action"},
-                           resolvedBy: AiChatAuthorInfo, autoApproved: boolean,
-                           creation?: {creator: Fetcher<GatekeeperUserVerifier>,
-                                       configuration: string | null}): Promise<void> {
+  // Approving a creation saves its resource, which needs `creation`: the verifier of the account
+  // the approver chose to create it in, and what they chose in that account's creation
+  // configurator. Once it is created, what was accepted on it while it was unsaved applies, in
+  // staging's order, up to the first action nobody has accepted yet, each as approved by the user
+  // who accepted it (ActionRecord.accepted). The first that fails to apply stops it, with its
+  // error, and leaves an ordinary connection whose staging holds the rest behind it.
+  async applyPendingAction(record: ActionRecord & {type: "action"}, resolvedBy: AiChatAuthorInfo,
+                           creation?: CreationChoice): Promise<void> {
+    if (record.action !== "create") {
+      return this.applyActionList(record.gatekeeperId, adopted =>
+          this.#approvalList(record, adopted).map(record =>
+              ({record, resolvedBy, autoApproved: false})));
+    }
     using _decision = this.claimDecision(record.id);
     let id = record.gatekeeperId;
-    // A created resource exists only once its creation applies, and that stays pending until then.
-    if (record.action !== "create" && this.creationPending(id)) {
-      throw new Error("This resource doesn't exist yet. Approve its creation first.");
+    let gatekeeper = await this.getGatekeeperFacet(id);
+    if (!creation) throw new Error("Choose one of your accounts to create this resource in.");
+    // applyCreation is optional on Gatekeeper; GatekeeperVendor.createResource()'s gatekeepers
+    // implement it.
+    let created = await (gatekeeper as unknown as Fetcher<Gatekeeper<any> &
+        Required<Pick<Gatekeeper<any>, "applyCreation">>>)
+        .applyCreation(creation.creator, creation.configuration);
+    // A creation switches the gatekeeper to the real resource's class in the same durable step
+    // that records the approval. (Re-read: the connection may have been removed meanwhile, which
+    // leaves the card's URL as the only pointer to the created resource.)
+    let gatekeeperRecord = this.storage.gatekeepers.get(id);
+    if (gatekeeperRecord) {
+      gatekeeperRecord.class = created.class;
+      gatekeeperRecord.resourceUrl = created.resourceUrl;
+      if (gatekeeperRecord.creationSpec.type === "gatekeeper") {
+        gatekeeperRecord.creationSpec.resourceUrl = created.resourceUrl;
+      }
     }
-    let gatekeeper = await this.getGatekeeperFacet(record.gatekeeperId);
-    let created: {class: GatekeeperClass, resourceUrl: string} | undefined;
-    if (record.action === "create") {
-      if (!creation) throw new Error("Choose one of your accounts to create this resource in.");
-      // applyCreation is optional on Gatekeeper; GatekeeperVendor.createResource()'s gatekeepers
-      // implement it.
-      created = await (gatekeeper as unknown as Fetcher<Gatekeeper<any> &
-          Required<Pick<Gatekeeper<any>, "applyCreation">>>)
-          .applyCreation(creation.creator, creation.configuration);
-    } else {
-      // The apply-time cache stub is scoped to the gatekeeper AND to this action (approval can
-      // happen long after the session that queued it, so the queue-time stub is gone) -- the
-      // binding that makes buildPack() serve exactly this action's pending-push closure.
-      await gatekeeper.applyAction(record.action,
-          new GitCacheImpl(this.gitCache, record.gatekeeperId, record.id));
+    this.#recordApproval(record.id, resolvedBy, false, approved => {
+      approved.resourceUrl = created.resourceUrl;
+      if (gatekeeperRecord) this.storage.gatekeepers.put(gatekeeperRecord);
+    });
+    if (!gatekeeperRecord) return;
+    // Restart the facet on the new class before anything else reaches it.
+    this.ctx.facets.abort(`gatekeeper${id}`,
+        new Error("Connection restarted because its resource was created."));
+    // Minting skipped addGatekeeper's restart: collaborators had no real resource to be
+    // verified against until now (see createExternalResource). The connection is held back from
+    // them at once, but the restart follows the apply below, which it would cut short.
+    let restart = this.#hasCollaboratorSession();
+    if (restart) this.#gatekeepersPendingRestart.add(id);
+    try {
+      await this.applyActionList(id, adopted => {
+        let items: ApplyItem[] = [];
+        for (let record of this.#branchList(id, null, adopted)) {
+          if (!record.accepted || this.#deciding.has(record.id)) break;
+          items.push({record, resolvedBy: record.accepted.by,
+                      autoApproved: record.accepted.autoApproved});
+        }
+        return items;
+      });
+    } finally {
+      if (restart) this.scheduleAccessRestart("Gadget restarted because a resource was created.");
     }
+  }
+
+  // The IDs of the pending actions accepting chat `chatId` would apply (see acceptBranch): the
+  // chat's own, and what staging holds on each connection the chat has one on, less what is
+  // accepted already (#awaitsSave). With `chatId` null, those staging holds (see
+  // acceptStagedActions).
+  //
+  // Only those with IDs up to `through`, the highest the user was shown (see
+  // MergeChangesOptions.through): IDs only increase, so the rest were submitted after the user
+  // looked. Cutting every group at one ID keeps each a prefix, as Gatekeeper.applyActions() needs.
+  branchSnapshot(chatId: number | null, through = Infinity): Set<number> {
+    let branch = chatId === null ? null : `chat:${chatId}`;
+    let taken = new Set<number>();
+    for (let record of this.#pendingOnBranch(branch)) {
+      if (record.id > through || this.#awaitsSave(record)) continue;
+      taken.add(record.id);
+      for (let other of this.#branchList(record.gatekeeperId, branch, false)) {
+        if (other.id <= through && !this.#awaitsSave(other)) taken.add(other.id);
+      }
+    }
+    return taken;
+  }
+
+  // Whether `record` was accepted on a resource that is still unsaved (ActionRecord.accepted), and
+  // has moved to staging: staging holds it until the save, and no accept or discard of staging
+  // decides it again. One whose move is unfinished is still its branch's, for an accept to finish.
+  #awaitsSave(record: ActionRecord & {type: "action"}): boolean {
+    return record.accepted !== undefined && !record.moving &&
+        this.creationPending(record.gatekeeperId);
+  }
+
+  // Accepts chat `chatId`'s branch as `taken` (branchSnapshot)
+  // says it stood when the accept began: an action submitted since, by a turn that started
+  // meanwhile or by staging, is not one anybody accepted, and its ID puts it past the bounds of
+  // every list (see Gatekeeper.applyActions()). On each connection the chat has a pending action
+  // on, what staging holds there applies and then the chat's own actions (#branchList), one
+  // connection at a time, in the order of the chat's earliest action on each. Each action is
+  // approved as `resolvedBy`, automatically when `auto` says so (see #autoItems). Stops at the
+  // first action that fails to apply, which keeps the error (ActionRecord.applyError) and stays
+  // pending with everything after it, and returns false. An automatic accept also returns false
+  // once it has stopped before an action that may no longer be applied so: it has not accepted
+  // the branch.
+  //
+  // On a connection whose resource is unsaved, they are accepted instead of applied, the chat's
+  // creation of it first, and move to staging until it is saved (see applyActionList).
+  //
+  // Refused before anything applies while the chat's agent waits on a decision: approving the
+  // awaited action would resume its turn in the middle of the accept. Any failure other than an
+  // action's propagates.
+  //
+  // With `chatId` null, accepts what staging holds the same way (see acceptStagedActions).
+  async acceptBranch(chatId: number | null, taken: Set<number>, resolvedBy: AiChatAuthorInfo,
+                     auto = false): Promise<boolean> {
+    if (chatId !== null && this.#decisionWait(chatId)?.pending) {
+      throw new Error("The agent is waiting for a decision. Make it before accepting the chat's " +
+          "changes.");
+    }
+    let branch = chatId === null ? null : `chat:${chatId}`;
+    let actions = this.#pendingOnBranch(branch).filter(record => taken.has(record.id));
+    let list = (gatekeeperId: number, adopted: boolean) =>
+        this.#branchList(gatekeeperId, branch, adopted).filter(record =>
+            taken.has(record.id) && !this.#awaitsSave(record));
+    for (let gatekeeperId of new Set(actions.map(record => record.gatekeeperId))) {
+      let creation = actions.find(record =>
+          record.gatekeeperId === gatekeeperId && record.action === "create");
+      // A staged action applying at once is not claimed twice; one applied so is passed over.
+      await this.#autoApprovalDrainer.settled(gatekeeperId);
+      try {
+        await this.applyActionList(gatekeeperId, adopted => {
+          let items = auto ? this.#autoItems(list(gatekeeperId, adopted), resolvedBy) ?? []
+              : list(gatekeeperId, adopted).map(record =>
+                  ({record, resolvedBy, autoApproved: false}));
+          return creation ? [{record: creation, resolvedBy, autoApproved: auto}, ...items] : items;
+        }, true);
+      } catch (error) {
+        // An action that failed to apply records why (see applyActionList); then the accept
+        // failed. Anything else did not get as far as an action.
+        if (!list(gatekeeperId, false).some(record => record.applyError)) throw error;
+        return false;
+      }
+      // A staged action submitted meanwhile waited for this accept of staging (see #stagedRun).
+      if (chatId === null) this.ctx.waitUntil(this.drainAutoApprovals(gatekeeperId));
+      if (auto && list(gatekeeperId, false).length > 0) return false;
+    }
+    return true;
+  }
+
+  // Accepts chat `chatId`'s branch automatically, code included, as the last phase of a turn that
+  // finished normally (see mergeChanges), when it may be (#autoAcceptable). It is accepted on
+  // behalf of the user `initiatorUserId` names: whose message started the turn, or, for a turn an
+  // agent spawner started, the user whose model it runs. A failure leaves the actions pending,
+  // with the error on the one that failed, and a stale merge leaves the code, so that either way
+  // the chat stays forked for the user.
+  async autoAcceptBranch(chatId: number, initiatorUserId: string): Promise<void> {
+    // What staging applies at once in the meantime does not stand in the way.
+    for (let record of this.#pendingOnBranch(`chat:${chatId}`)) {
+      await this.#autoApprovalDrainer.settled(record.gatekeeperId);
+    }
+    if (!this.#autoAcceptable(chatId)) return;
+    try {
+      let userMeta = await this.#chatContextOf(initiatorUserId);
+      await this.withChatLock(chatId, async () => {
+        // Asked again, since the branch and the mode may have changed meanwhile, with no await
+        // before the accept takes its snapshot.
+        if (this.#autoAcceptable(chatId)) {
+          await this.mergeChanges(chatId, userMeta, initiatorUserId, undefined, true);
+        }
+      });
+    } catch (error) {
+      this.logger.error("auto-approval failed", {event: "auto.approval.failed", chatId, error});
+    }
+  }
+
+  // Whether the code and binding changes chat `chatId` proposes may be accepted automatically: in
+  // Auto (chatMode) any may, and in Review a worktree's alone, which is private to the chat.
+  #mergesCodeAutomatically(chatId: number, meta: AiChatMetadata): boolean {
+    let mode = this.chatMode(meta);
+    return mode === "auto" || (mode === "review" && this.proposedChangeWorkpieceIds(chatId, meta)
+        .every(id => this.storage.gadgets.get(id)?.type === "worktree"));
+  }
+
+  // Whether chat `chatId`'s branch may be accepted automatically (see autoAcceptBranch): its code
+  // may be (#mergesCodeAutomatically), its agent waits on no decision and had none denied, which
+  // cut its turn short, it has something to accept, and every pending action the accept would apply may be
+  // applied automatically (#autoApprovable), which none that staging holds may. A creation, which
+  // saving decides (see applyPendingAction), does not count, nor does what staging holds accepted
+  // until its resource is saved. Nor may the chat still propose a merge that left conflicts,
+  // resolved since or not: a user accepts those, whose client looks for what is left of them (see
+  // Overseer.mergeChanges()).
+  #autoAcceptable(chatId: number): boolean {
+    let meta = this.storage.chatMeta.get(chatId);
+    let wait = this.#decisionWait(chatId);
+    if (!meta || !this.#mergesCodeAutomatically(chatId, meta) || wait?.pending || wait?.denied) {
+      return false;
+    }
+    let branch = `chat:${chatId}`;
+    let pending = this.#pendingOnBranch(branch);
+    if (!(pending.length > 0 || this.proposedChangeWorkpieceIds(chatId, meta).length > 0) ||
+        ![...new Set(pending.map(record => record.gatekeeperId))].every(gatekeeperId =>
+            this.#branchList(gatekeeperId, branch, false).every(r =>
+                this.#autoApprovable(r) || this.#awaitsSave(r)))) {
+      return false;
+    }
+    let messages = [...this.storage.chats.list({prefix: chatKeyPrefix(chatId)})];
+    let statuses = chatChangeStatuses(messages);
+    return !messages.some(msg => msg.type === "changes" &&
+        statuses.get(msg.sequence) === undefined &&
+        [msg.mainlineMerge, ...msg.blueprintMerges ?? []].some(merge =>
+            (merge?.conflictPaths.length ?? 0) > 0));
+  }
+
+  // The chat context of the user `userId` names, on whose behalf an automatic approval is made
+  // (see autoAcceptBranch).
+  #chatContextOf(userId: string): Promise<UserChatContext> {
+    let user = this.wrapUserDo(this.users.get(this.users.idFromString(userId)));
+    return retryOnDoReset(() => user.getChatContext(null), this.logger);
+  }
+
+  // Applies `record` and the actions approving it applies (#approvalList) automatically, on behalf
+  // of the user `userId` names (see autoAcceptBranch), if every one of them may be (see
+  // #autoItems). A failure leaves them pending, with the error on the one that failed; if
+  // `record` is still pending then, and its step still runs, its turn waits for a user after all
+  // (see consumeCapturedActions). One connection's run one at a time (#autoApplying), so that a second awaited action submitted
+  // while the first applies does not find the first claimed and stay pending, with no turn
+  // waiting on it.
+  #autoApply(record: ActionRecord & {type: "action"}, userId: string): Promise<void> {
+    let gatekeeperId = record.gatekeeperId;
+    let run = (this.#autoApplying.get(gatekeeperId) ?? Promise.resolve()).then(async () => {
+      try {
+        let {profile} = await this.#chatContextOf(userId);
+        await this.applyActionList(gatekeeperId,
+            adopted => this.#autoItems(this.#approvalList(record, adopted), profile) ?? []);
+      } catch (error) {
+        this.logger.error("auto-approval failed", {
+          event: "auto.approval.failed", actionId: record.id, error,
+        });
+      }
+      let chatId = record.caller.from === "agent" ? record.caller.chatId : undefined;
+      let captured = chatId === undefined ? undefined : this.#capturedActions.get(chatId);
+      if (captured?.actions.includes(record.id)) captured.awaitDecision = true;
+    });
+    this.#autoApplying.set(gatekeeperId, run);
+    void run.then(() => {
+      if (this.#autoApplying.get(gatekeeperId) === run) this.#autoApplying.delete(gatekeeperId);
+    });
+    return run;
+  }
+
+  // Each connection's last automatic apply of an awaited action (see #autoApply), while one runs.
+  #autoApplying = new Map<number, Promise<void>>();
+
+  // `records` as an automatic approval applies them, each on behalf of `resolvedBy`, or of whoever
+  // enabled the rule it is applied under (#reviewRule): undefined unless every one may be applied
+  // so (#autoApprovable). That is asked again before each call to
+  // the gatekeeper (see ApplyItem), since the chat's mode may change while earlier ones apply.
+  #autoItems(records: (ActionRecord & {type: "action"})[], resolvedBy: AiChatAuthorInfo)
+      : ApplyItem[] | undefined {
+    if (!records.every(record => this.#autoApprovable(record))) return undefined;
+    return records.map(record => ({
+      record, resolvedBy: this.#reviewRule(record)?.enabledBy ?? resolvedBy, autoApproved: true,
+      eligible: () => this.#autoApprovable(record),
+    }));
+  }
+
+  // The rule `record` may be applied under: the one a user enabled for its kind of action on its
+  // connection (see setAutoApprovedActionKind), while its chat's mode is Review and the workspace
+  // holds no restricted data, which suspends rules.
+  #reviewRule(record: ActionRecord & {type: "action"}): AutoApproveTagRecord | undefined {
+    let chatId = record.caller.from !== "hook" ? record.caller.chatId : undefined;
+    let meta = chatId === undefined ? undefined : this.storage.chatMeta.get(chatId);
+    let tag = record.description.actionKind?.tag;
+    if (!meta || tag === undefined || this.chatMode(meta) !== "review" ||
+        this.storage.containsRestrictedData.get()) {
+      return undefined;
+    }
+    return this.storage.autoApproveTags.get(`${record.gatekeeperId}:${tag}`);
+  }
+
+  // Whether `record` may be applied without a person: a chat's action that its author judged
+  // auto-approvable (a stored description without the verdict counts as no), in a chat whose mode
+  // is Auto (chatMode), or is Review where a rule covers the action (#reviewRule). A staged action
+  // may not, a chat's that an accept moved there included:
+  // one still pending is one staging holds, or one applying at once that the caller did not wait
+  // for (see #stagedRun).
+  #autoApprovable(record: ActionRecord & {type: "action"}): boolean {
+    let chatId = record.caller.from !== "hook" ? record.caller.chatId : undefined;
+    let meta = chatId === undefined ? undefined : this.storage.chatMeta.get(chatId);
+    return meta !== undefined && actionBranch(record) !== null &&
+        record.description.autoApprovable === true &&
+        (this.chatMode(meta) === "auto" || this.#reviewRule(record) !== undefined);
+  }
+
+  // Rejects chat `chatId`'s pending actions whose `action` message is at or after `revertFrom`,
+  // newest first, as discarding its changes from there does; with `revertFrom` 0, all of them,
+  // including any with no message yet.
+  //
+  // With `chatId` null, rejects all that staging holds the same way (see discardStagedActions),
+  // each once no staged action applies at once on its connection, which would refuse the claim,
+  // but none accepted on a resource that is still unsaved (#awaitsSave).
+  async discardBranch(chatId: number | null, revertFrom: number, resolvedBy: AiChatAuthorInfo)
+      : Promise<void> {
+    let sequences = new Map<number, number>();
+    if (revertFrom > 0 && chatId !== null) {
+      for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
+        if (msg.type === "action" && !sequences.has(msg.actionId)) {
+          sequences.set(msg.actionId, msg.sequence);
+        }
+      }
+    }
+    let doomed = this.#pendingOnBranch(chatId === null ? null : `chat:${chatId}`).filter(record =>
+        (revertFrom === 0 || (sequences.get(record.id) ?? -1) >= revertFrom) &&
+        !this.#awaitsSave(record));
+    for (let record of doomed.toReversed()) {
+      if (chatId === null) await this.#autoApprovalDrainer.settled(record.gatekeeperId);
+      // One rejected along with a later one, or applied meanwhile, is passed over.
+      if (this.storage.actions.get(record.id)?.state !== "pending") continue;
+      await this.rejectPendingAction(record, resolvedBy);
+    }
+  }
+
+  // Rejects a pending action as `resolvedBy`: what Overseer.rejectAction() does, after its checks.
+  //
+  // Rejecting a creation rejects every action queued against the simulated resource, since none
+  // can apply now, and removes its connection, as disconnecting would (clearing queued pushes'
+  // marks). Their gatekeeper-side state goes with the facet's storage, so no rejectAction() is
+  // called. For any other action the gatekeeper's rejectAction() is, and the pending actions it
+  // reports it rejected along with this one are rejected too.
+  //
+  // Resolves to whether the gatekeeper reported that simulated work was built on the action (its
+  // `restart`).
+  async rejectPendingAction(action: ActionRecord & {type: "action"}, resolvedBy: AiChatAuthorInfo)
+      : Promise<boolean> {
+    if (action.action === "create") {
+      using _decision = this.claimDecision(action.id);
+      let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(action.gatekeeperId));
+      for (let record of queued) {
+        if (record.type === "action") this.recordRejection(record.id, resolvedBy);
+      }
+      this.removeGatekeeper(action.gatekeeperId);
+      return false;
+    }
+    let gatekeeper = await this.getGatekeeperFacet(action.gatekeeperId);
+    using _then = this.#thenApplyStaged(action.gatekeeperId, [action]);
+    using _decision = this.claimDecision(action.id);
+    let result = await gatekeeper.rejectAction(action.action);
+    this.recordRejection(action.id, resolvedBy);
+    // `restart` says simulated work was built on the action, in the gadgets whose view included
+    // it: those on its branch, or, for a staged action, which every view includes, every one.
+    if (result?.restart === true) {
+      // As it stands now, since an accept may have moved it meanwhile. One whose move to staging
+      // is unfinished may be staged at the gatekeeper already.
+      // So is every action of a gatekeeper that has not adopted branches, and one from before it
+      // did (see pushVisibleTo).
+      let current = this.storage.actions.get(action.id) ?? action;
+      let through = this.storage.gatekeepers.get(action.gatekeeperId)?.leftoversThrough;
+      let branch = (current.type === "action" && current.moving) || through === undefined ||
+          action.id <= through ? null : actionBranch(current);
+      for (let [gadgetId, chatId] of this.#runningChatIds) {
+        if (branch === null || (chatId !== null && branch === `chat:${chatId}`)) {
+          this.ctx.facets.abort(this.gadgetFacetName(gadgetId), new Error(
+              "Gadget restarted because a change it was built on was denied."));
+        }
+      }
+    }
+    // So are the pending actions the gatekeeper says it rejected along with this one, even one an
+    // apply has claimed: that apply only records what the gatekeeper then reports about it.
+    let rejected = result?.rejected;
+    if (Array.isArray(rejected)) {
+      // Materialized first: rejecting one changes the index.
+      let pending = Array.from(this.storage.actions.pendingByGatekeeper.get(action.gatekeeperId));
+      for (let other of pending) {
+        if (other.type === "action" && typeof other.action === "number" &&
+            rejected.includes(other.action)) {
+          this.recordRejection(other.id, resolvedBy);
+        }
+      }
+    }
+    return result?.restart === true;
+  }
+
+  // The pending actions approving `record` applies, in order: the record's branch up to it (see
+  // #branchList), as the gatekeeper simulated the record on top of the others. The record goes in
+  // as read, so the claim refuses it if it was decided since.
+  #approvalList(record: ActionRecord & {type: "action"}, adopted: boolean)
+      : (ActionRecord & {type: "action"})[] {
+    let list = this.#branchList(record.gatekeeperId, actionBranch(record), adopted, record.id);
+    return list.some(other => other.id === record.id) ? list : [...list, record];
+  }
+
+  // The pending actions on the connection that applying `branch` there takes, up to and including
+  // action `upTo` when given, in the order they apply. For a gatekeeper that has adopted branches,
+  // that is what staging holds there and the branch's own actions, leftovers first, then staged
+  // actions, then the branch's: Gatekeeper.applyActions() promises a list complete within its
+  // bounds, and the gatekeeper simulated the branch on top of staging. For one that has not, it is
+  // plain ID order, the order it simulated them in, and so only the staged actions before `upTo`.
+  // A creation is never among them (see applyPendingAction).
+  #branchList(gatekeeperId: number, branch: BranchId | null, adopted: boolean, upTo = Infinity)
+      : (ActionRecord & {type: "action"})[] {
+    let through = this.storage.gatekeepers.get(gatekeeperId)?.leftoversThrough ?? 0;
+    let group = (other: ActionRecord) =>
+        other.id <= through ? 0 : actionBranch(other) === null ? 1 : 2;
+    let list = [...this.storage.actions.pendingByGatekeeper.get(gatekeeperId)].filter(
+        (other): other is ActionRecord & {type: "action"} =>
+            other.type === "action" && other.action !== "create" &&
+            (actionBranch(other) === branch ? other.id <= upTo
+                : actionBranch(other) === null && (adopted || other.id < upTo)));
+    return adopted ? list.toSorted((a, b) => group(a) - group(b) || a.id - b.id) : list;
+  }
+
+  // The one routine that applies pending actions: on one connection, those `select` picks, in
+  // order, each as approved by its `resolvedBy`, automatically when its `autoApproved` says so
+  // (see ApplyItem). Shared by manual approval (applyPendingAction), accepting a branch
+  // (acceptBranch) and staged actions applying at once (drainAutoApprovals). `select` learns
+  // whether the gatekeeper has adopted branches (see adoptsBranches) and runs just before its
+  // actions are claimed (see claimDecision), so it picks from them as they are then. Stops at the
+  // first action that fails, recording the error on it (ActionRecord.applyError), and throws.
+  //
+  // A gatekeeper that has adopted branches is handed the actions as lists (#applyRun). Any other
+  // is handed them one at a time (Gatekeeper.applyAction()).
+  //
+  // Nothing applies on a connection whose resource is unsaved, since it exists only once its
+  // creation is approved, which saves it (see applyPendingAction). There, with `accepts`, as for
+  // an accept, the items are accepted instead (#acceptUnsaved); otherwise this refuses.
+  //
+  // This is the chokepoint where an action transitions to "approved", so requiring how the gate
+  // was cleared on each item guarantees the audit log always records the resolving user and
+  // whether it was applied automatically. For an automatic approval, `resolvedBy` is the user on
+  // whose behalf it was made (see autoAcceptBranch).
+  async applyActionList(gatekeeperId: number, select: (adopted: boolean) => ApplyItem[],
+                        accepts = false): Promise<void> {
+    let facet = await this.getGatekeeperFacet(gatekeeperId);
+    let adopted = await this.adoptsBranches(gatekeeperId, facet);
+    let gatekeeper = facet as unknown as ApplyingGatekeeperFacet;
+    await this.settleMoves(gatekeeperId, gatekeeper);
+    let items = select(adopted);
+    // A staged action submitted while this applies a chat's waits for it (see #stagedRun), and
+    // applies once its claims are released.
+    using _then = this.#thenApplyStaged(gatekeeperId, items.map(item => item.record));
+    using _decision = this.claimDecision(...items.map(item => item.record.id));
+    if (items.length === 0) return;
+    if (this.creationPending(gatekeeperId)) {
+      if (!accepts) throw new Error("This resource isn't saved yet. Save it to an account first.");
+      return await this.#acceptUnsaved(gatekeeper, gatekeeperId, adopted, items);
+    }
+    if (adopted) {
+      return await this.#applyRun(gatekeeper, gatekeeperId, this.#viewOf(gatekeeperId, items),
+                                  items);
+    }
+    for (let {record, resolvedBy, autoApproved, eligible} of items) {
+      if (eligible?.() === false) return;
+      try {
+        // The apply-time cache stub is scoped to the gatekeeper AND to this action (approval can
+        // happen long after the session that queued it, so the queue-time stub is gone) -- the
+        // binding that makes buildPack() serve exactly this action's pending-push closure.
+        await gatekeeper.applyAction(record.action as number,
+            new GitCacheImpl(this.gitCache, gatekeeperId, record.id));
+      } catch (error) {
+        this.#settlePending(record.id,
+            {message: this.#withEarlierBranchHint(record, stringifyError(error)), retryable: true});
+        throw error;
+      }
+      this.#recordApproval(record.id, resolvedBy, autoApproved);
+    }
+  }
+
+  // Accepts `items`, claimed, on a connection whose resource is unsaved: records on each who
+  // accepted it and whether automatically (ActionRecord.accepted), so that staging holds it until
+  // the save applies it. The items up to the first no longer eligible (see ApplyItem) are taken.
+  // A branch's actions move to staging, which a gatekeeper that has adopted branches is told
+  // first (see settleMoves); a throw there leaves them on their branch, to be told again.
+  async #acceptUnsaved(gatekeeper: ApplyingGatekeeperFacet, gatekeeperId: number,
+                       adopted: boolean, items: ApplyItem[]): Promise<void> {
+    let stop = items.findIndex(item => item.eligible?.() === false);
+    let taken = stop < 0 ? items : items.slice(0, stop);
+    let at = new Date();
+    let moved: ActionRecord[] = [];
+    this.storage.transaction(() => {
+      for (let {record: {id}, resolvedBy, autoApproved} of taken) {
+        let record = this.storage.actions.get(id);
+        // One accepted already is moved already: settleMoves() ran first.
+        if (record?.type !== "action" || record.state !== "pending" || record.accepted) continue;
+        if (adopted && actionBranch(record) !== null) record.moving = true;
+        record.accepted = {by: resolvedBy, at, autoApproved};
+        record.appliedAt = at;
+        this.storage.actions.put(record);
+        moved.push(record);
+      }
+    });
+    for (let record of moved) this.#branchChanged(record);
+    await this.settleMoves(gatekeeperId, gatekeeper);
+  }
+
+  // Finishes each move to staging recorded on the connection (ActionRecord.moving): tells the
+  // gatekeeper, through Gatekeeper.stageActions(), that the moving actions of each branch are
+  // staged, and once it returns, records them so. One without the method is told
+  // nothing, and is recorded so all the same (it must implement it to offer creation). Runs before anything else on the connection (a session starting, an
+  // apply, an accept), so that a move an earlier activation left unfinished, whether or not the
+  // gatekeeper had already staged them, is brought into agreement first: the call is idempotent.
+  // One runs at a time on a connection (#moves); a throw propagates and leaves the marks.
+  async settleMoves(gatekeeperId: number, gatekeeper?: ApplyingGatekeeperFacet): Promise<void> {
+    for (;;) {
+      let running = this.#moves.get(gatekeeperId);
+      if (running) {
+        await running;
+        continue;
+      }
+      let moving = [...this.storage.actions.pendingByGatekeeper.get(gatekeeperId)].filter(
+          (record): record is ActionRecord & {type: "action"} =>
+              record.type === "action" && record.moving === true);
+      if (moving.length === 0) return;
+      let run = (async () => {
+        gatekeeper ??=
+            await this.getGatekeeperFacet(gatekeeperId) as unknown as ApplyingGatekeeperFacet;
+        for (let branch of new Set(moving.map(record => actionBranch(record)))) {
+          let records = moving.filter(record => actionBranch(record) === branch);
+          let actions = records.flatMap(record =>
+              typeof record.action === "number" ? [record.action] : []);
+          try {
+            if (actions.length > 0) await gatekeeper.stageActions({branch}, actions);
+          } catch (error) {
+            if (!isMissingMethod(error, "stageActions")) throw error;
+          }
+          let at = new Date();
+          this.storage.transaction(() => {
+            for (let {id} of records) {
+              let record = this.storage.actions.get(id);
+              if (record?.type !== "action" || record.state !== "pending") continue;
+              delete record.moving;
+              record.appliedAt = at;
+              this.storage.actions.put(record);
+            }
+          });
+          for (let record of records) this.#branchChanged(record);
+        }
+      })();
+      this.#moves.set(gatekeeperId, run);
+      try {
+        return await run;
+      } finally {
+        this.#moves.delete(gatekeeperId);
+      }
+    }
+  }
+
+  // Each connection's move to staging while one runs (see settleMoves).
+  #moves = new Map<number, Promise<void>>();
+
+  // Shim 3 of plans/forking-reality.md: `message`, why `record` failed to apply, naming the chat
+  // that holds an earlier pending action on the connection, when one does. A gatekeeper that has not adopted branches simulated `record` on top of every
+  // earlier action, as it does a leftover, and one that enforces order refuses to apply it past
+  // another chat's; only that chat's accept or a denial gets it out of the way.
+  // TODO: Remove with the last gatekeeper that does not implement applyActions(), once no leftover
+  // is pending.
+  #withEarlierBranchHint(record: ActionRecord & {type: "action"}, message: string): string {
+    let through = this.storage.gatekeepers.get(record.gatekeeperId)?.leftoversThrough;
+    let branch = actionBranch(record);
+    let earlier = [...this.storage.actions.pendingByGatekeeper.get(record.gatekeeperId)].find(
+        other => other.type === "action" && other.id < record.id &&
+            (through === undefined || other.id <= through) &&
+            actionBranch(other) !== null && actionBranch(other) !== branch);
+    let chatId = earlier && earlier.caller.from !== "hook" ? earlier.caller.chatId : undefined;
+    if (chatId === undefined) return message;
+    let title = this.storage.chatMeta.get(chatId)?.title ?? `chat ${chatId}`;
+    return `${message} (The chat "${title}" has an earlier pending action on this connection. ` +
+        "Accept that chat's changes or deny the action, then try again.)";
+  }
+
+  // The view a list for a gatekeeper that has adopted branches is read through. Staged actions
+  // and leftovers, which every view sees, lead a list, and at most one branch's actions follow
+  // (see #branchList): that branch's view, or staging's when none do. (A leftover is applied by
+  // name, whatever the view.)
+  #viewOf(gatekeeperId: number, items: ApplyItem[]): BranchId | null {
+    let through = this.storage.gatekeepers.get(gatekeeperId)?.leftoversThrough ?? 0;
+    let last = items.findLast(item => item.record.id > through);
+    return last ? actionBranch(last.record) : null;
+  }
+
+  // Records that an apply naming these actions ended with no result, and with it whether anything
+  // applied. Each one still pending keeps its mark (ActionRecord.applying), for the next call to
+  // reconcile, and says so to a user who would deny it instead.
+  #recordLostApply(ids: number[], message: string): void {
+    let applyError = {message, retryable: true, outcomeUnknown: true as const};
+    this.storage.transaction(() => {
+      for (let id of ids) {
+        let record = this.storage.actions.get(id);
+        if (record?.type !== "action" || record.state !== "pending") continue;
+        record.applyError = applyError;
+        record.appliedAt = new Date();
+        this.storage.actions.put(record);
+      }
+    });
+  }
+
+  // Applies one view's list through Gatekeeper.applyActions(), calling again with what is left
+  // while a call applies something, and settles each action a call names from its result. Those
+  // reported applied are approved. The failed one keeps the error and stays pending, as does
+  // everything after the point the call reached: the failed action, else the last one applied,
+  // else, when the call applied nothing, the end of the list. The gatekeeper no longer holds one
+  // before that point that the call did not report. If an earlier call that named it left its
+  // mark (ActionRecord.applying), that call applied it and lost its result: approved. Otherwise
+  // the gatekeeper never kept it (see ApprovalQueue.submitAction()): rejected.
+  //
+  // Each call names what is still pending, up to the first action no longer eligible (see
+  // ApplyItem): the gatekeeper may have reported one rejected meanwhile (see rejectAction()).
+  async #applyRun(gatekeeper: ApplyingGatekeeperFacet, gatekeeperId: number,
+                  branch: BranchId | null, items: ApplyItem[]): Promise<void> {
+    for (;;) {
+      items = items.filter(({record: {id}}) => this.storage.actions.get(id)?.state === "pending");
+      let stop = items.findIndex(item => item.eligible?.() === false);
+      if (stop >= 0) items = items.slice(0, stop);
+      if (items.length === 0) return;
+      let resumed = new Set<number>();
+      this.storage.transaction(() => {
+        for (let {record: {id}} of items) {
+          let record = this.storage.actions.get(id);
+          if (record?.type !== "action") continue;
+          if (record.applying) {
+            resumed.add(id);
+          } else {
+            record.applying = true;
+            this.storage.actions.put(record);
+          }
+        }
+      });
+      // No creation is pending (see applyActionList), so each action is the gatekeeper's number.
+      let named = new Map(items.map(({record}, i) => [record.action as number, {i, id: record.id}]));
+      let result: ApplyActionsResult;
+      try {
+        result = await gatekeeper.applyActions({branch}, [...named.keys()],
+            new GitCacheImpl(this.gitCache, gatekeeperId,
+                new Map([...named].map(([action, {id}]) => [action, id])),
+                this.pushVisibleTo(gatekeeperId, branch)));
+      } catch (error) {
+        this.#recordLostApply(items.map(({record}) => record.id), stringifyError(error));
+        throw error;
+      }
+      let {applied, failed} = result;
+      let appliedAt = new Set(applied.flatMap(action => named.get(action)?.i ?? []));
+      let failedAt = failed && named.get(failed.action)?.i;
+      let reached = failedAt ?? (appliedAt.size > 0 ? Math.max(...appliedAt)
+                                                   : failed ? -1 : items.length - 1);
+      let rest: ApplyItem[] = [];
+      for (let [i, item] of items.entries()) {
+        let {record: {id}, resolvedBy, autoApproved} = item;
+        if (appliedAt.has(i)) {
+          this.#recordApproval(id, resolvedBy, autoApproved);
+        } else if (i === failedAt) {
+          this.#settlePending(id, {
+            message: this.#withEarlierBranchHint(item.record, String(failed!.message)),
+            retryable: failed!.retryable !== false,
+            ...(failed!.outcomeUnknown === true ? {outcomeUnknown: true} : {}),
+          });
+        } else if (i > reached) {
+          // Not reached, so this call applied nothing more. Only a mark this call set is its own
+          // to clear: an earlier call's says that call may have applied the action.
+          if (!resumed.has(id)) this.#settlePending(id);
+          rest.push(item);
+        } else if (resumed.has(id)) {
+          this.#recordApproval(id, resolvedBy, autoApproved);
+        } else {
+          this.recordRejection(id, resolvedBy, {
+            message: "Its connection no longer held this action when it was approved.",
+            retryable: false,
+          });
+        }
+      }
+      if (failed) throw new Error(String(failed.message));
+      if (appliedAt.size === 0) return;
+      items = rest;
+    }
+  }
+
+  // These three record what became of a pending action, and leave one decided meanwhile alone (see
+  // rejectAction()).
+  //
+  // Records a pending action as approved (applied), with how its gate was cleared. Converts its
+  // push marks in the same durable step (pushed objects are now proven on the remote), so a crash
+  // between the push and here strands nothing locally -- the remote side of that window is the
+  // gatekeeper's idempotency responsibility. `within` makes further changes in that step.
+  #recordApproval(id: number, resolvedBy: AiChatAuthorInfo, autoApproved: boolean,
+                  within?: (record: ActionRecord & {type: "action"}) => void): void {
+    let record = this.storage.actions.get(id);
+    if (record?.type !== "action" || record.state !== "pending") return;
     record.state = "approved";
     record.appliedAt = new Date();
     record.resolvedBy = resolvedBy;
     record.autoApproved = autoApproved;
-    // A creation switches the gatekeeper to the real resource's class in the same durable step
-    // that records the approval. (Re-read: the connection may have been removed meanwhile, which
-    // leaves the card's URL as the only pointer to the created resource.)
-    if (created) record.resourceUrl = created.resourceUrl;
-    let gatekeeperRecord = created && this.storage.gatekeepers.get(id);
-    if (created && gatekeeperRecord) {
-      gatekeeperRecord.class = created.class;
-      gatekeeperRecord.resourceUrl = created.resourceUrl;
-      if (gatekeeperRecord.creationSpec?.type === "gatekeeper") {
-        gatekeeperRecord.creationSpec.resourceUrl = created.resourceUrl;
-      }
-    }
-    // One durable step for the completion record and the mark conversion (pushed objects are
-    // now proven on the remote), so a crash between the push and here strands nothing locally
-    // -- the remote side of that window is the gatekeeper's applyAction idempotency
-    // responsibility.
+    delete record.applyError;
+    delete record.applying;
     this.storage.transaction(() => {
-      this.gitCache.convertPushMarksToOnRemote(record.id);
+      this.gitCache.convertPushMarksToOnRemote(id);
+      within?.(record);
       this.storage.actions.put(record);
-      if (gatekeeperRecord) this.storage.gatekeepers.put(gatekeeperRecord);
     });
+    this.#branchChanged(record);
     // No await between the decision write and the durable execution claim. This also covers
     // auto-approval, rather than relying on a client's continuation after this promise resolves.
     if (record.caller.from === "agent" && record.description.awaitDecision) {
-      this.resumeAgentAfterDecision(record.caller.chatId, record.id);
+      this.resumeAgentAfterDecision(record.caller.chatId, id);
     }
-    if (gatekeeperRecord) {
-      // Restart the facet on the new class before anything else reaches it.
-      this.ctx.facets.abort(`gatekeeper${id}`,
-          new Error("Connection restarted because its resource was created."));
-      // Minting skipped addGatekeeper's restart: collaborators had no real resource to be
-      // verified against until now (see createExternalResource).
-      if (this.#restartIfSessionsAffected("Gadget restarted because a resource was created.")) {
-        this.#gatekeepersPendingRestart.add(id);
-      }
-    }
-    // Also when a rule applies it: a user's "always approve" answers a pending request that way.
+    // Also when it applies automatically: that answers a pending request too.
     this.traceAgentActionApproval(record, "approved");
+  }
+
+  // Records a pending action as rejected by `resolvedBy` (by nobody when its connection is
+  // removed with no user's decision), with the error that showed it could not apply, if one did.
+  // Its pending-push marks are removed in the same durable step (nothing was transmitted, so
+  // nothing became proven). An agent's turn finds the rejection when it resumes.
+  recordRejection(id: number, resolvedBy: AiChatAuthorInfo | undefined,
+                  applyError?: ApplyError): void {
+    let record = this.storage.actions.get(id);
+    if (record?.type !== "action" || record.state !== "pending") return;
+    record.state = "rejected";
+    record.appliedAt = new Date();
+    if (resolvedBy) record.resolvedBy = resolvedBy;
+    if (applyError) record.applyError = applyError;
+    delete record.applying;
+    this.storage.transaction(() => {
+      this.gitCache.clearPushMarks(id);
+      this.storage.actions.put(record);
+    });
+    this.#branchChanged(record);
+    this.traceAgentActionApproval(record, "denied");
+    if (record.caller.from === "agent") {
+      this.resumeAgentAfterDecision(record.caller.chatId, id);
+    }
+  }
+
+  // Leaves a pending action pending after an apply, clearing its reconciliation mark
+  // (ActionRecord.applying), and records why it failed to apply, if it did.
+  #settlePending(id: number, applyError?: ApplyError): void {
+    let record = this.storage.actions.get(id);
+    if (record?.type !== "action" || record.state !== "pending") return;
+    delete record.applying;
+    if (applyError) {
+      record.applyError = applyError;
+      record.appliedAt = new Date();
+    }
+    this.storage.actions.put(record);
   }
 
   // Traces an approval step for an action an agent turn submitted.
@@ -6634,15 +7725,89 @@ class OverseerImpl implements AgentHooks {
         gatekeeperVendorId(this.storage.gatekeepers.get(record.gatekeeperId)), state);
   }
 
-  // Apply all currently-eligible pending actions of the given gatekeeper, in ascending id order.
-  // Stops at the first pending action that is NOT auto-eligible (i.e. a manual gate) or that throws
-  // while applying -- it is never skipped ahead of. This preserves in-order application and the
-  // invariant that nothing is silently applied past a human gate.
+  // Applies the connection's staged actions (see #stagedRun), in order, as the workspace owner,
+  // whose profile is fetched first. Stops at the first that fails to apply -- it is never skipped
+  // ahead of (see #applyStaged).
   //
   // Delegates to the single-flight drainer, which guards against concurrent drains for the same
   // gatekeeper double-applying an action (the DO's input gate is open across the apply await).
-  drainAutoApprovals(gatekeeperId: number): Promise<void> {
+  async drainAutoApprovals(gatekeeperId: number): Promise<void> {
+    if (!this.#owner) {
+      try {
+        this.#owner = await retryOnDoReset(() => this.ownerUserDo().whoami(), this.logger);
+      } catch (error) {
+        this.logger.error("auto-approval failed", {event: "auto.approval.failed", error});
+        return;
+      }
+    }
     return this.#autoApprovalDrainer.drain(gatekeeperId);
+  }
+
+  // The workspace owner's profile, which staged actions apply as (see drainAutoApprovals).
+  #owner?: AiChatAuthorInfo;
+
+  // What a drain applies on the connection (see drainAutoApprovals): every staged action pending
+  // there, in order, up to one a user is deciding, as the workspace owner. Staged actions apply as
+  // soon as they are submitted, whoever's code submitted them and whatever their autoApprovable
+  // verdict, because the user chose to run that code outside any chat. Staging holds them only
+  // while the workspace has read restricted data, where every action needs a user's review, until
+  // a user accepts them (acceptStagedActions), behind one that waits for a user's review
+  // (ActionRecord.heldForReview), until a user decides it, and
+  // behind one that failed to apply, which the next apply on the connection retries (see
+  // #applyStaged). One a user accepted on the connection's resource while it was unsaved applies
+  // as approved by them (ActionRecord.accepted).
+  //
+  // On a connection whose resource is unsaved, each is accepted instead, and staging holds it,
+  // with what was accepted already, until the save (see applyActionList).
+  //
+  // Nothing applies while a decision on a chat's action there is in flight: staging goes first
+  // when a list is taken, but an apply already under way is not overtaken (see
+  // Gatekeeper.applyActions()). The decision applies staging once it is done (#thenApplyStaged).
+  #stagedRun(gatekeeperId: number): ApplyItem[] {
+    let restricted = () => this.storage.containsRestrictedData.get() === true;
+    let items: ApplyItem[] = [];
+    if (restricted() || !this.#owner || [...this.storage.actions.pendingByGatekeeper
+        .get(gatekeeperId)].some(record => actionBranch(record) !== null &&
+            this.#deciding.has(record.id))) {
+      return items;
+    }
+    for (let record of this.#branchList(gatekeeperId, null, true)) {
+      if (this.#deciding.has(record.id) || record.heldForReview) break;
+      if (this.#awaitsSave(record)) continue;
+      items.push({
+        record, resolvedBy: record.accepted?.by ?? this.#owner,
+        autoApproved: record.accepted?.autoApproved ?? true, eligible: () => !restricted(),
+      });
+    }
+    return items;
+  }
+
+  // Once disposed, applies what staging holds on the connection (see #stagedRun) when `records`
+  // include a chat's action, whose decision held it up.
+  #thenApplyStaged(gatekeeperId: number, records: ActionRecord[]): Disposable {
+    let held = records.some(record => actionBranch(record) !== null);
+    return {[Symbol.dispose]: () => {
+      if (held) this.ctx.waitUntil(this.drainAutoApprovals(gatekeeperId));
+    }};
+  }
+
+  // Applies a run of staged actions (see #stagedRun) automatically. One that fails to apply stays
+  // pending with its error, except one its gatekeeper says can never apply: nobody watches this
+  // apply, and denying it is all anybody could do, so it is rejected, as the workspace owner,
+  // along with whatever the gatekeeper says could not apply without it, and the rest go on. Not
+  // one the provider may have applied anyway (`outcomeUnknown`): a person has to check, so it
+  // stays pending and holds what follows it until one decides it.
+  async #applyStaged(gatekeeperId: number, select: () => ApplyItem[]): Promise<void> {
+    for (;;) {
+      try {
+        return await this.applyActionList(gatekeeperId, select, true);
+      } catch (error) {
+        let doomed = this.#branchList(gatekeeperId, null, true).find(record =>
+            record.applyError?.retryable === false && !record.applyError.outcomeUnknown);
+        if (!doomed || !this.#owner) throw error;
+        await this.rejectPendingAction(doomed, this.#owner);
+      }
+    }
   }
 
   // Blocks other messages and agent turns for this chat until the returned object is disposed.
@@ -6760,11 +7925,12 @@ class OverseerImpl implements AgentHooks {
       throw error;
     }
 
-    // A new account-requiring connection is in every "build" collaborator's verification scope
-    // immediately -- a live build session can getGatekeeperById() and openSession() on it with no
-    // observer check -- so sever those sessions. It is in no gadget's scope until some gadget
-    // binds it, which restarts then. A vendorless spec (aiModel/agentSpawner) is in nobody's
-    // scope (#inScopeGatekeepers skips it), so it widens nothing at creation -- including an
+    // A new connection that verifies collaborators (account-requiring, or one whose verifier the
+    // Workshop mints) is in every "build" collaborator's verification scope immediately -- a live
+    // build session can getGatekeeperById() and openSession() on it with no observer check -- so
+    // sever those sessions. It is in no gadget's scope until some gadget binds it, which restarts
+    // then. A spec that verifies nobody (aiModel/agentSpawner) is in nobody's scope
+    // (#inScopeGatekeepers skips it), so it widens nothing at creation -- including an
     // agentSpawner's env targets: an unbound spawner is unreachable and its env names
     // pre-existing records, so those enter a gadget's scope only when it binds the spawner,
     // which the transitive bind/promotion/hook diffs pick up (#gadgetReach).
@@ -6774,7 +7940,7 @@ class OverseerImpl implements AgentHooks {
     // the reset's response-delivery delay, and nothing else stops them reaching the new id in that
     // window. Publish, restart-check, and mark share one synchronous block, so no request can
     // interleave between the record appearing and the block taking effect.
-    if (creationSpec && "vendorId" in creationSpec) {
+    if (observerVerifierSource(gatekeeperRecord)) {
       if (this.#restartIfSessionsAffected(
           "Gadget restarted because a new connection was added.", "build")) {
         this.#gatekeepersPendingRestart.add(id);
@@ -6789,21 +7955,32 @@ class OverseerImpl implements AgentHooks {
   // no gadget's or agent spawner's env retains a dangling entry. (This is distinct from merely
   // unbinding it from one gadget -- GadgetClient.unbind() -- which leaves the gatekeeper alive,
   // possibly orphaned.)
-  removeGatekeeper(id: number) {
+  //
+  // Every action still queued against the connection is rejected, since none can apply now:
+  // given `resolvedBy`, as that user's decision, and otherwise by nobody (as for ambient
+  // reconciliation). A removal by a user is refused before anything changes while a decision on
+  // one of them is in flight, which would otherwise record its own outcome after this one (see
+  // claimDecision).
+  removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo) {
+    let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(id));
+    if (resolvedBy && queued.some(action => this.#deciding.has(action.id))) {
+      throw new Error("A decision on one of this connection's requests is still in progress. " +
+          "Try again once it finishes.");
+    }
+
     // An agent spawner is proposed by the chats with edges pending on it.
     let affectedChats = this.#chatsProposing(id);
     for (let chatId of this.#deleteBindingEdges(edge => edge.target === id)) {
       affectedChats.add(chatId);
     }
 
-    // Pushes still queued against this gatekeeper can never apply once it is gone; clean up
-    // their pending-push marks like a rejection would. (The action records themselves remain,
-    // as the audit log; onRemote/pullableFrom metadata also remains -- a wrong entry only makes
-    // a future pull fail with its "reconnect" error.)
-    for (let action of Array.from(this.storage.actions.pendingByGatekeeper.get(id))) {
-      if (action.type === "action" && action.description.pushedCommits?.length) {
-        this.gitCache.clearPushMarks(action.id);
-      }
+    // A pending action left on a removed connection, which nothing could decide, would hold up
+    // its chat's accept for good. So it is rejected, which also clears the pending-push marks of
+    // a push still queued against this gatekeeper: it can never apply once it is gone. (The
+    // action records themselves remain, as the audit log; onRemote/pullableFrom metadata also
+    // remains -- a wrong entry only makes a future pull fail with its "reconnect" error.)
+    for (let action of queued) {
+      if (action.type === "action") this.recordRejection(action.id, resolvedBy);
     }
 
     // Hooks bound through this connection die with it, synchronously: deleting the record is the
@@ -6837,9 +8014,7 @@ class OverseerImpl implements AgentHooks {
   startGatekeeperSession(target: BindingLoopbackTarget, caller: GatekeeperCaller): Promise<any> {
     switch (target.type) {
       case "gadget": {
-        if (caller.from === "agent") {
-          this.#getOrCreateCapturedActions(caller.chatId).accessedGadget = true;
-        }
+        if (caller.from === "agent") this.#gadgetInvoked(caller.chatId, target.id);
         let chatId = "chatId" in caller ? caller.chatId : undefined;
         return this.getGadgetFacet(target.id, chatId);
       }
@@ -6883,7 +8058,7 @@ class OverseerImpl implements AgentHooks {
           // to the workshop agent.
           throw new Error("Gadget exports are only available to the agent's executeCode.");
         }
-        this.#getOrCreateCapturedActions(caller.chatId).accessedGadget = true;
+        this.#gadgetInvoked(caller.chatId, target.id);
         return Promise.resolve(new GadgetExportsImpl(this, target.id, caller.chatId));
 
       case "git":
@@ -7012,8 +8187,11 @@ class OverseerImpl implements AgentHooks {
       // One transaction: a failed audit write must not leave a policy flag latched without the
       // revocation below, nor an action ID spent.
       let actionId = this.storage.transaction(() => {
-        if (description.containsRestrictedData) {
+        if (description.containsRestrictedData && !this.storage.containsRestrictedData.get()) {
           this.storage.containsRestrictedData.put(true);
+          // A chat in Auto now reads as Review (see chatMode), which its metadata must say.
+          this.#rebroadcastChatMeta([...this.storage.chatMeta.list()].flatMap(meta =>
+              meta.mode === "auto" ? [meta.id] : []));
         }
         if (description.ownerInvitesOnly) {
           this.storage.ownerInvitesOnly.put(true);
@@ -7090,6 +8268,36 @@ class OverseerImpl implements AgentHooks {
       {type: "blob", referencedBy: entry.referencedBy})).payload;
   }
 
+  /**
+   * The bytes of a committed chat attachment as a stream, for an admin's content read
+   * (AdminWorkspaceView.readChatAttachment()): the record's own bytes, else its stored blob, else,
+   * for a record that holds only a commit and a path, the file there. Unlike
+   * getChatAttachmentData(), it never pulls through a connection, since an admin's read must not
+   * call out with the owner's credentials, and never holds the bytes whole. An object the
+   * workspace does not store throws.
+   */
+  openChatAttachment(chatId: number, id: string): ReadableStream<Uint8Array> {
+    let content = this.storage.chatAttachmentContent.get(validateChatAttachmentId(id));
+    if (!content || content.state.type !== "committed" || content.state.chatId !== chatId) {
+      throw new Error("Chat attachment not found.");
+    }
+    if (content.data !== undefined) return bytesStream(content.data);
+    if (content.state.oid !== undefined) {
+      return blobByteStream(this.gitCache.openBlobRef(content.state.oid, undefined));
+    }
+    if (content.state.workspaceCommitId === undefined ||
+        content.state.workspacePath === undefined) {
+      throw new Error("Chat attachment has no stored content.");
+    }
+    let entry = this.gitCache.localPathEntryAtCommit(
+        content.state.workspaceCommitId, content.state.workspacePath);
+    if (!entry || entry.kind === "dir" || entry.kind === "submodule" ||
+        !this.gitCache.hasLocalObject(entry.oid)) {
+      throw new Error("Chat attachment content is missing from Git.");
+    }
+    return blobByteStream(this.gitCache.openBlobRef(entry.oid, undefined));
+  }
+
   // Prepare a stored chat message for delivery to a client: strip private unread positions,
   // inline the bytes of images up to MAX_CLIENT_INLINE_IMAGE_BYTES, while `inlineBytes` (a
   // budget shared across a history page, and spent here) lasts (other attachments, and images
@@ -7097,15 +8305,24 @@ class OverseerImpl implements AgentHooks {
   // the retired Yjs payload from pre-conversion "changes" messages -- it is kept on disk as
   // rollback insurance (see overseer-git-migration.ts) but nothing can apply it, so it must not
   // ship as dead weight on the wire (it is not part of the message's API type).
-  hydrateChatMessageForClient(msg: StoredChatMessage, inlineBytes?: {left: number}): AiChatMessage {
+  //
+  // With `inlineBytes` false every attachment comes as its reference alone: neither an image's
+  // blob nor its stored bytes are read, and bytes a stored reference holds are left out.
+  hydrateChatMessageForClient(msg: StoredChatMessage, inlineBytes?: {left: number} | false)
+      : AiChatMessage {
     let {visibleThroughSequence: _, ...publicMessage} = msg;
     msg = publicMessage;
     if (msg.type === "changes" && "update" in msg) {
       let {update: _, ...rest} = msg;
       msg = rest;
     }
-    if (msg.type !== "message" || !msg.attachments?.length || inlineBytes?.left === 0) return msg;
+    if (msg.type !== "message" || !msg.attachments?.length) return msg;
+    if (inlineBytes !== false && inlineBytes?.left === 0) return msg;
     let attachments = msg.attachments.map((a) => {
+      if (inlineBytes === false) {
+        let {content: _content, ...ref} = a;
+        return ref;
+      }
       if (!isAllowedChatAttachmentImageMimeType(a.mimeType) || a.size > MAX_CLIENT_INLINE_IMAGE_BYTES ||
           a.size > (inlineBytes?.left ?? Infinity)) {
         return a;
@@ -7153,7 +8370,7 @@ class OverseerImpl implements AgentHooks {
   }
 
   async #prepareWorkspaceAttachmentFiles(
-      chatId: number, attachments: ChatAttachmentRef[] | undefined): Promise<Map<string, FileContent>> {
+      chatId: number, attachments: ChatAttachmentRef[] | undefined): Promise<Map<string, string | BytesRef>> {
     if (!attachments?.length) return new Map();
     let used = new Set<string>();
     // Names live in chat-scoped message metadata, not the workspace-wide payload collection.
@@ -7176,7 +8393,7 @@ class OverseerImpl implements AgentHooks {
       for (const path of content.get(worktree.id)?.keys() ?? []) used.add(path.split("/")[0]);
     }
 
-    let files = new Map<string, FileContent>();
+    let files = new Map<string, string | BytesRef>();
     for (let attachment of attachments) {
       if (attachment.oid !== undefined && attachment.size > MAX_BUFFERED_BLOB_SIZE) {
         // Named by its blob, unread. As a text OT it would be held whole wherever the chat's
@@ -7194,7 +8411,7 @@ class OverseerImpl implements AgentHooks {
       // exceed the OT record budget; use the same immutable byte ingress as binary files rather
       // than accepting it on the first message but rejecting it on later messages.
       const text = decodeChatAttachmentText(attachment.mimeType, data);
-      const value: FileContent = text !== undefined && (worktree === undefined ||
+      const value: string | BytesRef = text !== undefined && (worktree === undefined ||
           codeChangeSerializedSize({[worktree.id]: [[path, {set: text}]]}) <= MAX_CODE_CHANGE_SIZE) ? text
           : attachment.oid !== undefined ? {oid: attachment.oid, byteLength: data.byteLength}
           : this.gitCache.writeBlob(data);
@@ -7246,7 +8463,7 @@ class OverseerImpl implements AgentHooks {
       this.gitCache.writeBlob(await this.getChatAttachmentData(chatId, id)).oid;
     const projected = {...attachment, oid};
     const files = attachment.workspacePath === undefined
-      ? await this.#prepareWorkspaceAttachmentFiles(chatId, [projected]) : new Map<string, FileContent>();
+      ? await this.#prepareWorkspaceAttachmentFiles(chatId, [projected]) : new Map<string, string | BytesRef>();
     const worktree = this.#scratchWorktree(chatId);
     const prepared = await this.#prepareScratchWorktree(chatId, files, message.author);
     const changes = worktree && files.size
@@ -7330,7 +8547,7 @@ class OverseerImpl implements AgentHooks {
 
   // Validate the entire batch before any subscriber sees its message or first change row.
   #prepareWorkspaceAttachmentChanges(
-      chatId: number, worktree: WorktreeRecord, files: ReadonlyMap<string, FileContent>)
+      chatId: number, worktree: WorktreeRecord, files: ReadonlyMap<string, string | BytesRef>)
       : {change: CodeChange, content: CodeContent}[] {
     const current = this.storage.gadgets.get(worktree.id);
     if (current?.type !== "worktree" || current.chatId !== chatId || current.pinBase !== worktree.pinBase) {
@@ -7468,10 +8685,9 @@ class OverseerImpl implements AgentHooks {
   //     down -- and is ignored.
   //   - If that profileId is still authorized in the sharing graph *and* this gatekeeper is in
   //     their access's forward reach, we cannot guarantee they won't see the observation (v1 has
-  //     no per-thread hiding, and a legacy connection's observations are not attributed to a
-  //     gadget), so block it. Forward reach is fail-closed: "build" access and a connection
-  //     requiring no account always block; otherwise some gadget their access includes, opened or
-  //     not, must reach this gatekeeper (#gadgetReach).
+  //     no per-thread hiding), so block it. Forward reach is fail-closed: "build" access and a
+  //     connection requiring no account always block; otherwise some gadget their access
+  //     includes, opened or not, must reach this gatekeeper (#gadgetReach).
   //   - Otherwise, an authorized observer keeps their record but loses their registration on this
   //     gatekeeper only, and their choice for it is marked denied (#denyBackgroundReads): the
   //     observation records nothing for them to check, so background reads stay withheld until an
@@ -7485,8 +8701,7 @@ class OverseerImpl implements AgentHooks {
   // then all issued together and awaited at once.
   //
   // Unlike admission (#inScopeGatekeepers), historical producers alone do not block: their recorded
-  // requirements protect data a gadget's state retains, not a route for new observations. Uses
-  // gatekeeperVendorId because observerVendorId throws on a legacy record without creationSpec.
+  // requirements protect data a gadget's state retains, not a route for new observations.
   async #enforceExcludeObservers(gatekeeperId: number, observerIds: string[]): Promise<void> {
     let sharing = await this.getSharingManager();
     let vendorless = !gatekeeperVendorId(this.storage.gatekeepers.get(gatekeeperId));
@@ -7646,6 +8861,87 @@ class OverseerImpl implements AgentHooks {
     this.#associateAction(caller, actionId);
   }
 
+  /** The stored grants that are live (isAdminGrantLive()), the owner's one and the admins',
+   * newest first. Synchronous, and it writes nothing. contentGrant() takes its first, and an
+   * admin view's describe() lists the "admins" ones before the owner's. */
+  liveAdminGrants(): AdminAccessGrant[] {
+    let now = Date.now();
+    let owners = this.storage.ownerAdminGrant.get();
+    return [...owners ? [owners] : [], ...this.storage.adminGrants.list()]
+        .filter(grant => isAdminGrantLive(grant, now)).toSorted(newestAdminGrantFirst);
+  }
+
+  // The owner's account-wide grant as their account last gave it, with when the question was
+  // sent and the owner it was asked of (see contentGrant()). In memory only.
+  #accountGrant?: { at: number; ownerId: string; grant: AdminAccessGrant };
+
+  /**
+   * The grant an admin's content call runs under: the newest of liveAdminGrants(), else the
+   * owner's account-wide grant. A live answer from the owner's account is kept in memory, with
+   * the id of the owner it was asked of, for ADMIN_GRANT_ACCOUNT_CACHE_SECONDS from the moment
+   * the question was sent (the time is taken before the await, so the bound on a revocation does
+   * not grow by the round trip), and checked with isLiveAccountGrant() each time it is used. An
+   * answer that arrives after that time is neither used nor kept: it counts as no grant. It
+   * is dropped when `ownerId` is no longer the owner it was asked of, and by beginDeletion(): a
+   * workspace id can live again under another owner in the same instance. An answer that there
+   * is none is not kept, so a grant given a moment later is found by the next call. A question
+   * that fails (the account object threw or could not be reached) is logged, never kept, and
+   * counts as no grant: this never throws. The only caller is AdminWorkspaceViewImpl, for a call
+   * that would return content: no member-facing path, listing or metadata call reaches it. It
+   * writes nothing.
+   */
+  async contentGrant(): Promise<AdminAccessGrant | undefined> {
+    let [stored] = this.liveAdminGrants();
+    if (stored) return stored;
+
+    let ownerId = this.ownerId;
+    let at = Date.now();
+    let kept = this.#accountGrant;
+    if (kept && kept.ownerId === ownerId && isLiveAccountGrant(kept.grant, at) &&
+        at - kept.at < ADMIN_GRANT_ACCOUNT_CACHE_SECONDS * 1000) {
+      return kept.grant;
+    }
+    this.#accountGrant = undefined;
+    // A workspace with no owner has no account to ask.
+    if (!ownerId) return undefined;
+    try {
+      // A raw stub rather than ownerUserDo(), since an admin's read must never restart the
+      // workspace: a refused lookup falls back to no grant below.
+      let account = () => this.users.get(this.users.idFromString(ownerId));
+      let answer = await retryOnDoReset(() => account().liveAccountAdminGrant(), this.logger);
+      // The account's word is not taken for the grant's liveness, scope or source, nor an
+      // answer that took the whole time one may be kept.
+      if (!isLiveAccountGrant(answer) ||
+          Date.now() - at >= ADMIN_GRANT_ACCOUNT_CACHE_SECONDS * 1000) {
+        return undefined;
+      }
+      this.#accountGrant = {at, ownerId, grant: answer};
+      return answer;
+    } catch (err) {
+      this.logger.warn("failed to ask the owner's account for an account-wide admin grant", {
+        event: "admin.grant.account.failed", error: err,
+      });
+      return undefined;
+    }
+  }
+
+  /**
+   * Deletes the admins' stored grants that isAdminGrantPrunable(). Synchronous. The owner's
+   * grant is not among them (see Overseer.getAdminGrant()), so no member call reaches this.
+   *
+   * `retentionDays` is the audit log's retention as the caller last read it, which can trail a
+   * change an admin has just made. That is good enough here: nothing checks access against the
+   * stored record of an ended grant. Only an approval's grant prunes, so a workspace no approval
+   * gives a grant on again keeps its ended ones until it is deleted.
+   */
+  pruneAdminGrants(retentionDays: number): void {
+    for (let grant of this.storage.adminGrants.list()) {
+      if (isAdminGrantPrunable(grant, retentionDays)) this.storage.adminGrants.delete(grant.id);
+    }
+  }
+
+  // A throw means nothing was recorded (ApprovalQueue.submitAction(), rule 3): every refusal
+  // comes before the write, and nothing after it may throw.
   async submitAction(gatekeeperId: number, action: number | "create",
                      description: ActionDescription, caller: GatekeeperCaller)
       : Promise<void> {
@@ -7656,6 +8952,12 @@ class OverseerImpl implements AgentHooks {
       throw new Error(
           "This action was blocked because the connection it was submitted through has been " +
           "removed from this workspace.");
+    }
+    // Nor could one join the branch of a deleted chat, which nothing would accept or discard
+    // again (see deleteChat).
+    let chatId = caller.from !== "hook" ? caller.chatId : undefined;
+    if (chatId !== undefined && !this.storage.chatMeta.get(chatId)) {
+      throw new Error("This action was blocked because its chat has been deleted.");
     }
 
     // Restricted mode: the approver vouches for the text they read, and a push's commits cannot
@@ -7692,7 +8994,12 @@ class OverseerImpl implements AgentHooks {
       createdAt: new Date(),
       state: "pending",
       type: "action",
-      description
+      description,
+      // A mainline gadget's action would apply at once as the owner (see #stagedRun), which a
+      // "use" collaborator using the gadget is not, so it waits for a user who may apply it.
+      ...(caller.from === "gadget" && branchOf(caller) === null &&
+          this.#usedByCollaborator(caller.gadgetId ?? this.defaultGadgetId)
+          ? {heldForReview: true as const} : {}),
     };
 
     // The marking walk stamps the verified push closure "pending push" -- the read grant that
@@ -7704,25 +9011,48 @@ class OverseerImpl implements AgentHooks {
       }
       this.storage.actions.put(record);
     });
+    this.#branchChanged(record);
     this.#associateAction(caller, actionId);
 
-    // Same auto-approval gate the drainer uses, named because awaitDecision uses it too. The drain
-    // is deferred because applying calls back into the gatekeeper facet still awaiting submitAction.
-    let willAutoApprove = autoApprovalRule(this.storage, gatekeeperId, description) !== undefined;
-    if (!willAutoApprove) this.traceAgentActionApproval(record, "requested");
-
-    // Only agent turns suspend on awaitDecision, and only when a manual decision is pending: on this
-    // action, or on an earlier one the in-order drain stops at. Auto-approved actions keep the
-    // seamless behavior the user opted into.
-    if (caller.from === "agent" && description.awaitDecision && (!willAutoApprove ||
-        [...this.storage.actions.pendingByGatekeeper.get(gatekeeperId)].some(queued =>
-            queued.type === "action" &&
-            autoApprovalRule(this.storage, gatekeeperId, queued.description) === undefined))) {
-      this.#getOrCreateCapturedActions(caller.chatId).awaitDecision = true;
+    // A connection's action IDs must increase in submission order (see BranchView). Checked
+    // against this activation's submissions only, which is enough for a log.
+    if (typeof action === "number") {
+      let last = this.#lastSubmitted.get(gatekeeperId) ?? -Infinity;
+      if (action <= last) {
+        this.logger.warn("gatekeeper submitted an action ID out of order", {
+          event: "action.submit.out-of-order", gatekeeperId,
+        });
+      }
+      this.#lastSubmitted.set(gatekeeperId, Math.max(action, last));
     }
 
-    if (willAutoApprove) {
+    if (!this.#autoApprovable(record)) {
+      this.traceAgentActionApproval(record, "requested");
+    }
+
+    // A chat's action waits for its chat to be accepted (see acceptBranch), but an agent's turn
+    // cannot wait inside the branch for the real result of an awaited one. In a chat in Auto, or
+    // in Review under the user's rules, that applies at once, with the actions approving it applies before it, when every one of
+    // them may be applied automatically (#autoApprovable), on behalf of the turn's user (see
+    // autoAcceptBranch); otherwise the turn waits for a user. On a resource that is unsaved, it
+    // waits until the resource is saved, since nothing can apply to it before.
+    //
+    // A staged action, though, applies at once, unless staging holds (see #stagedRun). Both
+    // applies are deferred because applying calls back into the gatekeeper facet still awaiting
+    // submitAction.
+    if (branchOf(caller) === null) {
       this.ctx.waitUntil(this.drainAutoApprovals(gatekeeperId));
+    } else if (caller.from === "agent" && description.awaitDecision) {
+      // As far as the kernel has seen; the apply asks again (see adoptsBranches).
+      let adopted = gatekeeper.leftoversThrough !== undefined;
+      let turn = this.storage.activeAgents.get(caller.chatId);
+      if (turn && !this.creationPending(gatekeeperId) &&
+          this.#branchList(gatekeeperId, branchOf(caller), adopted, actionId)
+          .every(other => this.#autoApprovable(other))) {
+        this.ctx.waitUntil(this.#autoApply(record, turn.initiatorUserId));
+      } else {
+        this.#getOrCreateCapturedActions(caller.chatId).awaitDecision = true;
+      }
     }
   }
 
@@ -8205,7 +9535,7 @@ class OverseerImpl implements AgentHooks {
         .map(gadget => gadget.id);
     for (let id of ids) {
       this.ctx.facets.abort(this.gadgetFacetName(id),
-          new Error("Gadget restarted due to code update."));
+          gadgetRestartError("Gadget restarted due to code update."));
     }
     this.bumpLastActive();
     return codeVersion;
@@ -8301,7 +9631,8 @@ class OverseerImpl implements AgentHooks {
   // openGatekeeperSession (the chokepoint every gatekeeper session passes through), the
   // slash-command invoke in #prepareChatMessage, GadgetClientImpl.bindWithSuggestedName (the
   // latter two take a client-supplied gatekeeper id and reach the connection outside
-  // openGatekeeperSession), startHook (the inbound delivery route, whose arming enable may itself
+  // openGatekeeperSession), #stampFocus (which reads the connection's title for a
+  // client-supplied id), startHook (the inbound delivery route, whose arming enable may itself
   // be the widening that scheduled the restart), ObserverLedger.authorizeObservation, and
   // GatekeeperClientImpl.getUiBundle (which asks a client minted before the block for its code).
   assertGatekeeperUsable(id: number): void {
@@ -8320,16 +9651,21 @@ class OverseerImpl implements AgentHooks {
   // authorizes through that queue, so it outlives every such child the client may retain after
   // disposing the session and its parent capability. A gatekeeper that keeps the queue longer
   // only keeps the collaborator counted, which checks more reads, never fewer.
-  openGatekeeperSession<Session extends RpcCompatible<Session>>(
+  //
+  // The session's view is handed over with its queue, which answers getBranch() with the same.
+  // A move to staging left unfinished on the connection is finished first (see settleMoves), so
+  // that the view the session reads through agrees with the kernel's.
+  async openGatekeeperSession<Session extends RpcCompatible<Session>>(
       id: number, facet: Fetcher<Gatekeeper<Session>>, caller: GatekeeperCaller,
       executionId?: string, holder?: SessionHolder): Promise<RpcStub<Session>> {
     this.assertGatekeeperUsable(id);
+    await this.settleMoves(id, facet as unknown as ApplyingGatekeeperFacet);
     let leave = holder && this.joinSession(holder);
-    let queue = this.storage.gatekeepers.get(id)?.creationSpec?.type === "agentSpawner"
+    let queue = this.storage.gatekeepers.get(id)?.creationSpec.type === "agentSpawner"
         ? new AgentSpawnerQueueImpl(this, id, caller, undefined, executionId, leave)
         : new ApprovalQueueImpl(this, id, caller, undefined, executionId, leave);
     // @ts-expect-error TODO: Remove annotation when Cap'n Web fixes cyclic type issues
-    return facet.startSession(queue);
+    return facet.startSession(queue, {branch: branchOf(caller)});
   }
 
   // WorktreeSessionHost: ReplicableWorktree.getReplicator(). The stub is persistent, so a
@@ -8519,14 +9855,8 @@ class OverseerImpl implements AgentHooks {
     for (let [gadgetId, reach] of this.#gadgetReaches()) {
       let prior = before.get(gadgetId);
       let newGadgets = new Set([...reach.gadgetIds].filter(id => !prior?.gadgetIds.has(id)));
-      let newConnections = [...reach.gatekeeperIds].filter(id => {
-        if (prior?.gatekeeperIds.has(id)) return false;
-        let gk = this.storage.gatekeepers.get(id);
-        // A reachable legacy record (no creationSpec) counts even though it has no vendor to
-        // verify against: nobody CAN be verified against it, so it becoming reachable must
-        // restart and quarantine -- fresh gadget opens then fail closed via observerVendorId().
-        return gk && (!gk.creationSpec || gatekeeperVendorId(gk));
-      });
+      let newConnections = [...reach.gatekeeperIds].filter(id => !prior?.gatekeeperIds.has(id) &&
+          observerVerifierSource(this.storage.gatekeepers.get(id)));
       if (newGadgets.size === 0 && newConnections.length === 0) continue;
       gadgets.add(gadgetId);
       for (let id of newConnections) hold.add(id);
@@ -8715,28 +10045,34 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Checks a client-supplied focus (see ChatMessageOptions.focus) and stamps it with the gadget's
-  // current title. Like a capsule, it may name only a gadget of the workspace (not a worktree or
-  // a gatekeeper, nor a gadget still pending in another chat). capnweb-validate has checked its
-  // shape but not its lengths, and passes extra properties through, so the result is rebuilt
-  // from the declared fields.
+  // Checks a client-supplied focus (see ChatMessageOptions.focus) and stamps it with the current
+  // title of what it names. Like a capsule, it may name a gadget of the workspace or a connection,
+  // whose UI stands where a gadget's would (not a worktree, nor a gadget still pending in another
+  // chat). capnweb-validate has checked its shape but not its lengths, and passes extra properties
+  // through, so the result is rebuilt from the declared fields.
   #stampFocus(chatId: number, focus: MessageFocus | undefined)
       : StampedMessageFocus | undefined {
     if (!focus) return undefined;
     let {gadgetId, spot} = focus;
     let gadget = this.storage.gadgets.get(gadgetId);
-    if (!gadget || gadget.type === "worktree" ||
-        (gadget.pending && gadget.pending.chatId !== chatId)) {
-      throw new Error(`Chat message is focused on ${gadgetId}, which is not a gadget in this ` +
-          `workspace.`);
+    let connection = this.storage.gatekeepers.get(gadgetId);
+    // The id is client-supplied, and the title of a connection blocked pending a restart is not
+    // for a session the reset is about to sever.
+    if (connection) this.assertGatekeeperUsable(gadgetId);
+    let gadgetTitle = connection ? connection.resourceTitle || "(title unavailable)"
+        : gadget && gadget.type !== "worktree" &&
+          (!gadget.pending || gadget.pending.chatId === chatId) ? gadget.title : undefined;
+    if (gadgetTitle === undefined) {
+      throw new Error(`Chat message is focused on ${gadgetId}, which is not a gadget or a ` +
+          `connection in this workspace.`);
     }
-    if (!spot) return {gadgetId, gadgetTitle: gadget.title};
+    if (!spot) return {gadgetId, gadgetTitle};
     let {anchor, label, context} = spot;
     if (anchor.length > MAX_FOCUS_ANCHOR_LENGTH || label.length > MAX_FOCUS_LABEL_LENGTH ||
         (context?.length ?? 0) > MAX_FOCUS_CONTEXT_LENGTH) {
       throw new Error("Chat message's focus is longer than the GadgetFocus limits allow.");
     }
-    return {gadgetId, gadgetTitle: gadget.title,
+    return {gadgetId, gadgetTitle,
             spot: context === undefined ? {anchor, label} : {anchor, label, context}};
   }
 
@@ -8812,11 +10148,13 @@ class OverseerImpl implements AgentHooks {
     clientUser: DurableObjectStub<UserDurableObject>,
     userMeta: UserChatContext,
     initialMessage: string | SlashCommandRequest,
+    mode: ChatMode,
     {capsules, attachments, formats, focus}: ChatMessageOptions = {},
   ): Promise<number> {
     if (typeof initialMessage !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
     }
+    this.assertChatModePermitted(mode);
     let canonicalAttachments = this.canonicalizeChatAttachmentRefs(attachments);
     let prepared = await this.#prepareChatMessage(
         initialMessage, (canonicalAttachments?.length ?? 0) > 0);
@@ -8836,6 +10174,7 @@ class OverseerImpl implements AgentHooks {
         started: timestamp,
         lastActive: timestamp,
         chatToken: crypto.randomUUID(),
+        mode,
       };
       if (prepared.message !== undefined && userMeta.aiModel) {
         meta.activeAgent = userMeta.aiModel.profile;
@@ -9011,17 +10350,23 @@ class OverseerImpl implements AgentHooks {
   }
 
   // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
-  // so the log keeps the order the model saw.
-  takeSteers(chatId: number): Steer[] {
+  // so the log keeps the order the model saw. A steer focused on what the running turn holds no
+  // binding for (`holds`) is not read by it, nor is any after it: bindings are named as a turn
+  // starts (see prepareChatBindings), so they wait for this one to end, as steers it never read
+  // (see #finishAgentTurn).
+  takeSteers(chatId: number, holds: (id: WorkpieceId) => boolean): Steer[] {
     let meta = this.storage.chatMeta.get(chatId);
-    return meta?.queuedSteers ? this.#logQueuedSteers(meta, true) : [];
+    if (!meta?.queuedSteers) return [];
+    let waiting = meta.queuedSteers.findIndex(({focus}) => focus && !holds(focus.gadgetId));
+    return waiting === 0 ? [] : this.#logQueuedSteers(meta, true, waiting < 0 ? undefined : waiting);
   }
 
-  // Moves the chat's queued steers into its log as user messages, `steered` unless they prompt a
-  // turn, then writes `meta` without them. Subscribers thus get the messages before the metadata,
-  // as subscribeToChat's catch-up delivers them.
-  #logQueuedSteers(meta: StoredChatMetadata, steered: boolean): Steer[] {
-    let steers = (meta.queuedSteers ?? []).map(({text, author, focus}) => {
+  // Moves the chat's queued steers, or the first `count` of them, into its log as user messages,
+  // `steered` unless they prompt a turn, then writes `meta` without them. Subscribers thus get
+  // the messages before the metadata, as subscribeToChat's catch-up delivers them.
+  #logQueuedSteers(meta: StoredChatMetadata, steered: boolean, count?: number): Steer[] {
+    let queued = meta.queuedSteers ?? [];
+    let steers = queued.slice(0, count).map(({text, author, focus}) => {
       this.storage.chats.put({
         chatId: meta.id,
         sequence: this.nextChatSequence(meta.id),
@@ -9034,7 +10379,8 @@ class OverseerImpl implements AgentHooks {
       });
       return {text, focus};
     });
-    delete meta.queuedSteers;
+    if (steers.length < queued.length) meta.queuedSteers = queued.slice(steers.length);
+    else delete meta.queuedSteers;
     meta.lastActive = this.getChatTimestamp();
     this.storage.chatMeta.put(meta);
     return steers;
@@ -9481,6 +10827,12 @@ class OverseerImpl implements AgentHooks {
         // step's message is by construction lost, so nothing in the log backs it. Never throws,
         // so it can't mask an error propagating out of the turn.
         await this.reconcilePendingGadgets(chatId);
+        // A turn that finished normally ends by accepting its chat's branch when the chat is in
+        // Auto and all of it may be, before the chat goes idle, so that no turn or message can
+        // start meanwhile and waitForAgent() returns only once it is done.
+        if (owns() && finished && !failure && !liveChat.cancelController.signal.aborted) {
+          await this.autoAcceptBranch(chatId, initiatorUserId);
+        }
         if (owns()) {
           // Posted past the turn's last await, so a steer sent as the turn winds down still lands
           // before the error, which must stay last for Retry to show.
@@ -9492,6 +10844,9 @@ class OverseerImpl implements AgentHooks {
           // provisional streaming state when it observes that the agent is no longer running (i.e. when
           // chat metadata's activeAgent becomes unset, which happens just below).
 
+          // The gadgets the turn invoked leave the chat's branch, unless something else keeps them
+          // there (see branchGadgetIds); the metadata put below says so.
+          this.#invokedGadgets.delete(chatId);
           let meta = this.storage.chatMeta.get(chatId);
           if (meta) {
             delete meta.activeAgent;
@@ -9786,7 +11141,7 @@ class OverseerImpl implements AgentHooks {
     // Snapshot before iterating, since removeGatekeeper() mutates the collection.
     let existingGatekeepers = Array.from(this.storage.gatekeepers.list());
     for (let gk of existingGatekeepers) {
-      if (gk.creationSpec?.type !== "ambient") continue;
+      if (gk.creationSpec.type !== "ambient") continue;
       if (currentAccountId.get(gk.creationSpec.vendorId) === gk.creationSpec.accountId) {
         bound.add(gk.creationSpec.vendorId);
       } else {
@@ -9854,11 +11209,11 @@ class OverseerImpl implements AgentHooks {
 
   // Every binding name currently claimed in the given chat's scope: the seed layer (or, for a
   // chat that hasn't been seeded yet, the prospective seed it would take -- see
-  // prepareChatBindings) and the names recorded on log messages (pasted resources, live
-  // connection requests, created gadgets, the arguments of delivered agent calls). Every name is
-  // stamped on its message when it is claimed, so this is a plain scan. Callers that already
-  // hold the chat's messages may pass them to skip the listing. Always includes the automatic
-  // env.GIT's name, so no new chat binding takes (and shadows) it.
+  // prepareChatBindings) and the names recorded on log messages (pasted resources, what a message
+  // was focused on, live connection requests, created gadgets, the arguments of delivered agent
+  // calls). Every name is stamped on its message when it is claimed, so this is a plain scan.
+  // Callers that already hold the chat's messages may pass them to skip the listing. Always
+  // includes the automatic env.GIT's name, so no new chat binding takes (and shadows) it.
   chatScopeNames(chatId: number, chatMessages?: Iterable<AiChatMessage>): Set<string> {
     let context = this.getChatAgentContext(chatId);
     let taken: Set<string>;
@@ -9883,6 +11238,7 @@ class OverseerImpl implements AgentHooks {
         for (let capsule of msg.capsules ?? []) {
           if (capsule.bindingName !== undefined) taken.add(capsule.bindingName);
         }
+        if (msg.focus?.bindingName !== undefined) taken.add(msg.focus.bindingName);
         for (let call of msg.toolCalls ?? []) {
           if ((call.toolName === "createGadget" || call.toolName === "createWorktree" ||
                call.toolName === "createExternalResource") &&
@@ -9994,10 +11350,11 @@ class OverseerImpl implements AgentHooks {
   //     into the seed map, each named by its gatekeeper's suggested binding name. A regular chat
   //     then takes in each ambient resource the workspace gains later, on its next turn.
   //   - Persisted messages that introduced resources but carry no binding name yet -- pasted
-  //     resources, plus connection requests from before agents named their own -- are named
-  //     (via the quick model when configured, else the gatekeeper's suggested name) and stamped,
-  //     so history replay always sees named resources. Stamped = permanent; a crash before
-  //     stamping just means naming reruns next turn.
+  //     resources, what a message was focused on where the chat holds no binding for it, plus
+  //     connection requests from before agents named their own -- are named (via the quick model
+  //     when configured, else the gatekeeper's suggested name) and stamped, so history replay
+  //     always sees named resources. Stamped = permanent; a crash before stamping just means
+  //     naming reruns next turn.
   async prepareChatBindings(chatId: number, chatMessages: AiChatMessage[])
       : Promise<SeedBindingInfo[]> {
     let context = this.getChatAgentContext(chatId);
@@ -10008,7 +11365,7 @@ class OverseerImpl implements AgentHooks {
       // determinism. A since-disconnected one stays in the list but becomes inert; ones the
       // workspace gains later are appended below.
       context.alwaysAvailableCapsuleIds = [...this.storage.gatekeepers.list()]
-          .filter(gk => gk.creationSpec?.type === "ambient")
+          .filter(gk => gk.creationSpec.type === "ambient")
           .map(gk => gk.id)
           .toSorted((a, b) => a - b);
       dirty = true;
@@ -10117,6 +11474,13 @@ class OverseerImpl implements AgentHooks {
             anythingToName = true;
           }
         }
+        let {focus} = msg;
+        if (focus?.bindingName !== undefined) {
+          taken.add(focus.bindingName);
+          if (!nameByTarget.has(focus.gadgetId)) nameByTarget.set(focus.gadgetId, focus.bindingName);
+        } else if (focus && !nameByTarget.has(focus.gadgetId)) {
+          anythingToName = true;
+        }
         for (let call of msg.toolCalls ?? []) {
           if (call.toolName === "createGadget") {
             taken.add(call.input.bindingName);
@@ -10165,12 +11529,12 @@ class OverseerImpl implements AgentHooks {
     // A regular chat also takes in each ambient resource the workspace gained after the chat
     // started (e.g. the owner turned on Web Search), deduped against every name in its scope. The
     // system prompt keeps the list the chat started with; the agent learns of the new resource from
-    // a "catalogChange" message instead (see agent.ts). A spawned chat's env stays its spawner's
-    // (see #gadgetReach).
+    // a "catalogChange" message instead (see agent.ts). A spawned chat takes in none (see
+    // #gadgetReach).
     if (!context.spawnerConfig) {
       let known = new Set(ambientIds);
       let gained = [...this.storage.gatekeepers.list()]
-          .filter(gk => gk.creationSpec?.type === "ambient" && !known.has(gk.id))
+          .filter(gk => gk.creationSpec.type === "ambient" && !known.has(gk.id))
           .map(gk => gk.id)
           .toSorted((a, b) => a - b);
       for (let id of gained) {
@@ -10191,8 +11555,9 @@ class OverseerImpl implements AgentHooks {
       let quick = await this.#getNamingQuickModel();
 
       // Name one resource: reuse the target's existing name in scope when there is one, else ask
-      // the quick model, else fall back to the gatekeeper's suggested binding name (suffixed to
-      // uniqueness). Never fails -- worst case the generic fallback names it RESOURCE_<n>.
+      // the quick model, else fall back to the gadget's own binding name or the gatekeeper's
+      // suggested one (suffixed to uniqueness). Never fails -- worst case the generic fallback
+      // names it RESOURCE_<n>.
       let nameFor = async (target: WorkpieceId | undefined, subject: string)
           : Promise<string> => {
         if (target !== undefined) {
@@ -10201,7 +11566,8 @@ class OverseerImpl implements AgentHooks {
         }
         let name = quick ? await this.generateBindingName(subject, taken, quick) : undefined;
         if (name === undefined) {
-          let suggested: string | undefined;
+          let suggested =
+              target === undefined ? undefined : this.storage.gadgets.get(target)?.bindingName;
           if (target !== undefined && this.storage.gatekeepers.get(target)) {
             try {
               suggested =
@@ -10224,6 +11590,13 @@ class OverseerImpl implements AgentHooks {
             if (capsule.bindingName !== undefined) continue;
             capsule.bindingName =
                 await nameFor(capsule.gatekeeperId, capsule.description.title);
+            stamped = true;
+          }
+          // Designation is authorization: what the sender pointed at is bound like what they
+          // pasted, unless the chat holds it already.
+          let {focus} = msg;
+          if (focus && focus.bindingName === undefined && !nameByTarget.has(focus.gadgetId)) {
+            focus.bindingName = await nameFor(focus.gadgetId, focus.gadgetTitle);
             stamped = true;
           }
         } else if (msg.type === "connectionRequest" &&
@@ -10386,7 +11759,8 @@ class OverseerImpl implements AgentHooks {
       // Singleton gatekeepers (e.g. the Context Library) are auto-provided to every gadget, not
       // user-configured, so they're excluded from blueprints (re-added automatically on open). This
       // also covers an ambient capsule the agent promoted to a named binding via setGadgetBinding.
-      if (gk.creationSpec?.type === "ambient") continue;
+      // The admin connection is left out too: it is this deployment's, and its owner's to add.
+      if (gk.creationSpec.type === "ambient" || gk.creationSpec.type === "admin") continue;
 
       // Annotation is optional. When absent, the binding is included with an empty
       // description and no resource suggestion. Legacy records may carry an `included:
@@ -10396,12 +11770,6 @@ class OverseerImpl implements AgentHooks {
       if (annotation?.included === false) continue;
 
       let spec = gk.creationSpec;
-
-      if (!spec) {
-        throw new Error(
-          `Binding "${bindingName}" has no creation spec (created before blueprint support).`
-        );
-      }
 
       // This edge is exported, so it can serve as the blueprint binding for its target in spawner
       // env references. Registered here rather than in a pass over all edges, so that a dropped
@@ -10477,7 +11845,9 @@ class OverseerImpl implements AgentHooks {
               `Remove it from the spawner's configuration first.`);
         }
         let targetSpec = targetGk.creationSpec;
-        if (targetSpec?.type === "gatekeeper" || targetSpec?.type === "aiModel") {
+        // Left out as the gadget's own binding to it is (above): an installed spawner gets none.
+        if (targetSpec.type === "admin") continue;
+        if (targetSpec.type === "gatekeeper" || targetSpec.type === "aiModel") {
           // Synthesize a spawner-only binding, named after the spawner env name (suffixed if an
           // edge already claims it), described from the target's own creation spec.
           let synthName = envName;
@@ -10813,9 +12183,9 @@ class OverseerImpl implements AgentHooks {
   // Whether the gadget's bindings, as updateBlueprint() would collect them now, differ from the
   // ones the blueprint last published (`published.bindings`, or on a record without it,
   // `metadata.bindings`). Compared as canonical JSON, so the order bindings and
-  // their fields were written in does not count. Bindings that cannot be collected (a binding
-  // with no creation spec) could not be published either, so they count as none, and are only
-  // logged: this runs in the flush that pushes the code flag too.
+  // their fields were written in does not count. Bindings that cannot be collected (as a spawner
+  // binding blueprints cannot express) could not be published either, so they count as none,
+  // and are only logged: this runs in the flush that pushes the code flag too.
   #hasUnpublishedBindings(record: BlueprintGadgetRecord): boolean {
     let gadgetId = record.gadgetId ?? this.defaultGadgetId;
     if (gadgetId === undefined || this.storage.gadgets.get(gadgetId)?.type !== "gadget") return false;
@@ -11364,7 +12734,9 @@ class OverseerImpl implements AgentHooks {
   #publishAgentTurnNotification(chatId: number, initiator: AiChatAuthorInfo, initiatorUserId: string): void {
     let meta = this.storage.chatMeta.get(chatId);
     if (!meta) return;
-    let awaitingDecision = this.#decisionWait(chatId)?.pending ?? false;
+    // A turn that leaves its chat changes also needs a decision: accepting the chat.
+    let awaitingDecision = (this.#decisionWait(chatId)?.pending ?? false) ||
+        this.#hasChanges(chatId, meta);
     if (!awaitingDecision && initiator.type !== "user" && (meta.spawnerName === undefined ||
         this.storage.nextChatSequences.get(chatId)?.notificationParticipants === undefined)) return;
     // The outcome already exists in the timeline. Recovery reuses this position and event ID.
@@ -11549,11 +12921,20 @@ class OverseerImpl implements AgentHooks {
       return `"${vendorId}" is an agent spawner, which offers no resources: request one with ` +
           `requestConnection, passing vendorId="${vendorId}" and no resourceUrl.`;
     }
+    if (vendorId === AI_MODEL_CONNECTION_ID) {
+      return [`Kinds of AI model offered by "${vendorId}", from the user's own models:`,
+        ...(await this.#requestableModelKinds()).map(({kind, title, description}) =>
+            `* ${title} — resourceTypeId: ${kind}\n  ${description}`),
+        `To ask for one, call requestConnection with vendorId="${vendorId}", the resourceTypeId ` +
+            `of the kind the gadget's code calls, and no resourceUrl. The user picks the model.`,
+      ].join("\n");
+    }
     let vendors = await this.#listGatekeeperVendorsCached();
     let vendor = vendors.find(v => v.id === vendorId);
     if (!vendor) {
       return `Unknown vendor "${vendorId}". Available vendors: ` +
-          `${[...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID].join(", ")}.`;
+          `${[...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID]
+              .join(", ")}.`;
     }
     let lines = [`Resource types offered by "${vendorId}" (${vendor.description.displayName}):`];
     let existing = vendor.supportedResources.filter(resource => resource.connectable !== false);
@@ -11612,11 +12993,43 @@ class OverseerImpl implements AgentHooks {
           `your turn stays ended until the user messages you.` };
     }
 
+    if (input.vendorId === AI_MODEL_CONNECTION_ID) {
+      // A gadget's code calls one kind's binding, so the accept form offers only that kind.
+      let asked = AI_MODEL_KINDS.find(({kind}) => kind === (input.resourceTypeId ?? "language"));
+      if (input.resourceUrl !== undefined || !asked) {
+        return { requested: false, message:
+            `Cannot request an AI model with a resourceUrl, or with a resourceTypeId other than ` +
+            `${AI_MODEL_KINDS.map(({kind}) => `"${kind}"`).join(" or ")}.` };
+      }
+      // A card no one in the workspace could fill would end the turn for nothing.
+      if (!(await this.#requestableModelKinds()).includes(asked)) {
+        return { requested: false, message:
+            `This deployment offers no ${asked.title.toLowerCase()}s, so no one could accept ` +
+            `the request. Tell the user, and do without one if you can.` };
+      }
+      this.#captureDecisionRequest(chatId, {
+        type: "connectionRequest",
+        requestId: `${chatId}:${crypto.randomUUID()}`,
+        vendorId: input.vendorId,
+        vendorName: "AI model",
+        resourceTitle: asked.title,
+        resourceTypeId: asked.kind,
+        reason: input.reason,
+        state: "pending",
+        bindingName: input.bindingName,
+      });
+      return { requested: true, message:
+          `AI model request sent to the user, who picks the model. Awaiting their decision; your ` +
+          `turn will end now. If they accept, you'll be resumed with the model in your env; if ` +
+          `they deny, your turn stays ended until the user messages you.` };
+    }
+
     // Resolve the vendor's display name (and validate it exists).
     let vendors = await this.#listGatekeeperVendorsCached();
     let vendor = vendors.find(v => v.id === input.vendorId);
     if (!vendor) {
-      let available = [...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID].join(", ");
+      let available = [...vendors.map(v => v.id), AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID]
+          .join(", ");
       return { requested: false, message:
           `Cannot request a connection: unknown vendor "${input.vendorId}". ` +
           `Available vendors: ${available}.` };
@@ -11665,6 +13078,16 @@ class OverseerImpl implements AgentHooks {
         `Connection request sent to the user for "${vendor.description.displayName}". ` +
         `Awaiting their decision; your turn will end now. If they accept, you'll be resumed with ` +
         `access to the resource; if they deny, your turn stays ended until the user messages you.` };
+  }
+
+  // The kinds of AI model an AI_MODEL_CONNECTION_ID request could be accepted with: any, except on
+  // an AI Gateway deployment that lets no one use models of their own, where only the kinds the
+  // gateway offers. Where users may, any builder's saved model may be of any kind, which only the
+  // accept form, reading the accepting builder's models, can tell.
+  async #requestableModelKinds(): Promise<typeof AI_MODEL_KINDS> {
+    let models = await getGatewayModels(this.env);
+    return AI_MODEL_KINDS.filter(({kind}) =>
+        !models || models.userModels || models.list(kind).length > 0);
   }
 
   // Holds a connection or web fetch request until the agent loop records it with the step's
@@ -11980,7 +13403,8 @@ class OverseerImpl implements AgentHooks {
   // restricts spawned agents to describeBinding/executeCode), and connection requests are created
   // only by the former, so no accepted request can ever add a connection to a spawned chat beyond
   // the spawner's bindings. If spawned agents ever gain either tool, this closure must learn about
-  // it too.
+  // it too. What the chat's own user pastes into it or sends it a focus on is bound past that
+  // ceiling (see prepareChatBindings), and is not in this closure.
   #gadgetReach(gadgetId: WorkpieceId, hooks = this.#enabledHookConnections(),
                edges?: Map<WorkpieceId, ObserverReachEdge[]>): GadgetReach {
     let reach: GadgetReach = {gadgetIds: new Set(), gatekeeperIds: new Set()};
@@ -12050,12 +13474,7 @@ class OverseerImpl implements AgentHooks {
   //     through which a gadget it reaches recorded requirements, whose data that gadget's state
   //     may hold whether or not it still binds the connection.
   //
-  // The scope filter runs before observerVendorId(), which throws on a legacy record with no
-  // creationSpec: an unrelated legacy connection outside the caller's scope must not block their
-  // open, since nothing they can reach needs verification against it. An in-scope one still
-  // throws, fail-closed (and "build" scope is everything, so it always throws there).
-  //
-  // TODO(known-risk): a "use" collaborator is never verified against a legacy producer that never
+  // TODO(known-risk): a "use" collaborator is never verified against a producer that never
   //   reached their gadget, yet restricted data read from it can reach gadget state they see,
   //   because provenance is not tracked past the observation. Accepted for v1; see "Known security
   //   risk -- never-bound producers" in plans/restricted-data-sharing.md.
@@ -12070,7 +13489,7 @@ class OverseerImpl implements AgentHooks {
     let result: GatekeeperRecord[] = [];
     for (let gk of this.storage.gatekeepers.list()) {
       if (ids && !ids.has(gk.id)) continue;
-      if (!observerVendorId(gk)) continue;
+      if (!observerVerifierSource(gk)) continue;
       result.push(gk);
     }
     // A simulated resource has no account behind it to verify anyone against. Approving its
@@ -12111,7 +13530,7 @@ class OverseerImpl implements AgentHooks {
         step = {type: "gadget", id, title: this.storage.gadgets.get(id)?.title || fallback};
       } else {
         let spawner = this.storage.gatekeepers.get(id);
-        if (spawner?.creationSpec?.type === "agentSpawner") {
+        if (spawner?.creationSpec.type === "agentSpawner") {
           let title = spawner.resourceTitle || spawner.creationSpec.config.displayName;
           step = {type: "agentSpawner", id, title: title || fallback};
         }
@@ -12259,13 +13678,14 @@ class OverseerImpl implements AgentHooks {
   // access comes back unverified and truthy. #resumeAgent relies on this to hold a resumed turn's
   // initiator to build access. `configureCb` is forwarded to ensureObserver to prompt for
   // unconfigured account choices; without it, verification is non-interactive and an unconfigured
-  // binding denies access.
+  // binding denies access. `open` is the open this is for, if any (see SharingOpen).
   async authorizeCollaborator(
       profileId: string,
       clientUser: DurableObjectStub<UserDurableObject>,
       opts: {
         configureCb?: RpcStub<ObserverConfigCallback>;
         requireBuild?: boolean;
+        open?: SharingOpen;
       } = {}): Promise<CollaboratorAccess | null> {
     let sharing = await this.getSharingManager();
     let access = sharing.getEffectiveAccess(profileId);
@@ -12282,7 +13702,7 @@ class OverseerImpl implements AgentHooks {
     // observe the count dip to zero across the handoff.
     let leaveSession = this.joinSession({kind: "build", profileId});
     try {
-      await this.ensureObserver(profileId, clientUser, "workspace", opts.configureCb);
+      await this.ensureObserver(profileId, clientUser, "workspace", opts.configureCb, opts.open);
     } finally {
       leaveSession();
     }
@@ -12309,15 +13729,21 @@ class OverseerImpl implements AgentHooks {
   // gadget: the others they hold keep the access their own gets verified. `configureCb` is as for
   // authorizeCollaborator. The in-flight session lease and its handoff are too: it counts as a
   // session holding this gadget, so widening the gadget's scope mid-verification restarts it.
+  // `open` is the open this is for, if any (see SharingOpen).
   async authorizeGadget(
       profileId: string,
       clientUser: DurableObjectStub<UserDurableObject>,
       gadgetId: WorkpieceId,
-      configureCb?: RpcStub<ObserverConfigCallback>): Promise<boolean> {
-    if (await this.gadgetOpenMode(profileId, gadgetId) !== "live") return false;
+      configureCb?: RpcStub<ObserverConfigCallback>,
+      open?: SharingOpen): Promise<boolean> {
+    let mode = await this.gadgetOpenMode(profileId, gadgetId);
+    if (mode !== "live") {
+      open?.refuse(mode === "view" ? "view_only" : "no_gadget_access");
+      return false;
+    }
     let leaveSession = this.joinSession({kind: "use", profileId}, gadgetId);
     try {
-      await this.ensureObserver(profileId, clientUser, {gadgetId}, configureCb);
+      await this.ensureObserver(profileId, clientUser, {gadgetId}, configureCb, open);
     } finally {
       leaveSession();
     }
@@ -12345,16 +13771,20 @@ class OverseerImpl implements AgentHooks {
   // residual documented in docs/observers.md. The exception is an admission whose record was
   // deleted or replaced while it ran: it de-registers its id (see the catch).
   //
+  // `open`, given for an open, is told how verification goes (see SharingOpen).
+  //
   // See observers-implementation-plan.md §5 Step 3.
   async ensureObserver(
       profileId: string,
       clientUser: DurableObjectStub<UserDurableObject>,
       grant: CollaboratorGrant,
-      configureCb?: RpcStub<ObserverConfigCallback>): Promise<void> {
+      configureCb?: RpcStub<ObserverConfigCallback>,
+      open?: SharingOpen): Promise<void> {
     // 1. Select in-scope gatekeepers and the requirements recorded through them (see
     //    #observerScope). If none require an account, there is nothing to verify and no observer
     //    record is needed (built-in gatekeepers never name observers in excludeObservers).
     let scope = this.#observerScope(grant);
+    open?.scoped(scope);
     if (scope.gatekeepers.length === 0) return;
 
     // 2. Load the observer record, reserving it on a first admission (nothing awaits between the
@@ -12367,7 +13797,7 @@ class OverseerImpl implements AgentHooks {
       this.storage.observers.put(record);
     }
     let {observerId} = record;
-    let accountChoices: {[gatekeeperId: number]: number} = Object.fromEntries(
+    let accountChoices: {[gatekeeperId: number]: number | null} = Object.fromEntries(
         Object.entries(record.accountChoices).map(([id, choice]) => [id, choice.accountId]));
 
     // Failures from the previous pass, keyed by gatekeeper id: an already-configured binding whose
@@ -12409,11 +13839,16 @@ class OverseerImpl implements AgentHooks {
         //    bindings use the collaborator's matching provided account automatically; unlike an
         //    ordinary connection, there is no meaningful account choice when one already exists.
         //    On a re-prompt, leave a failed ambient binding uncovered so the client can explain the
-        //    failure rather than silently retrying the same account.
+        //    failure rather than silently retrying the same account. A connection whose verifier
+        //    the Workshop mints has no account to choose, so it is covered at once, with null.
         let uncovered = inScope.filter(gk => !(gk.id in accountChoices));
+        for (let gk of uncovered) {
+          if (observerVerifierSource(gk) === "kernel") accountChoices[gk.id] = null;
+        }
+        uncovered = uncovered.filter(gk => !(gk.id in accountChoices));
         let ambientNeeds = uncovered.flatMap(gk => {
           let spec = gk.creationSpec;
-          return spec?.type === "ambient" && !passFailures.has(gk.id)
+          return spec.type === "ambient" && !passFailures.has(gk.id)
               ? [{gatekeeperId: gk.id, vendorId: spec.vendorId}]
               : [];
         });
@@ -12486,24 +13921,36 @@ class OverseerImpl implements AgentHooks {
         //    once. `denials` holds the definitive ones: the account gone, or refused access by
         //    addObserver() or verifyObserverAccess(). An addObserver() throw is taken as a refusal,
         //    since gatekeepers don't tell one from an outage; the next admission clears the mark.
-        let failures = new Map<number, ObserverBindingFailure>();
+        //    A connection whose verifier the Workshop mints refuses for good: no account choice
+        //    can repair it, so its refusals are kept apart, by gatekeeper id. Each failure keeps
+        //    the step it failed at as its `cause`, for `open`.
+        let failures =
+            new Map<number, ObserverBindingFailure & {cause: VerificationFailureCause}>();
         let denials = new Set<number>();
+        let refused = new Map<number, {reason: string, cause: VerificationFailureCause}>();
 
         await Promise.all(inScope.map(async gk => {
           // Removed while this open awaited: step 6 re-runs the pass without it.
           if (!this.storage.gatekeepers.get(gk.id)) return;
           let accountId = accountChoices[gk.id];
-          let vendorId = observerVendorId(gk);
-          if (!vendorId) {
+          let source = observerVerifierSource(gk);
+          if (!source) {
             throw new Error("An observer account was requested for a non-gatekeeper binding.");
           }
+          let vendorId = source === "kernel" ? undefined : source.vendorId;
 
+          // getVerifier() throws for an account of another vendor, or if the user's DO fails.
+          let cause: VerificationFailureCause = "account_invalid";
           try {
-            let verifier = await clientUser.getVerifier(accountId, vendorId);
+            let verifier = source === "kernel"
+                ? await this.observerLedger.verifierFor(gk, clientUser, profileId, null)
+                : await clientUser.getVerifier(accountId!, source.vendorId);
             if (!verifier) {
+              cause = "account_gone";
               denials.add(gk.id);
               throw new Error("This account is no longer connected.");
             }
+            cause = "add_observer_threw";
             // Serialized per (observer, gatekeeper) so this registration can't land while an
             // exclusion teardown's removeObserver for the same pair is still in flight (which
             // would delete it moments later); see #withObserverGatekeeperLock.
@@ -12518,7 +13965,9 @@ class OverseerImpl implements AgentHooks {
             let done = checked.get(gk.id) ?? new Set<string>();
             let unchecked = (scope.requirements.get(gk.id) ?? []).filter(id => !done.has(id));
             if (unchecked.length > 0) {
+              cause = "requirements_check_failed";
               if (!await this.observerLedger.allowsAccess(verifier, observerId, gk, unchecked)) {
+                cause = "requirements_denied";
                 denials.add(gk.id);
                 throw new Error(
                     "Your account can't access some of the data read from this resource.");
@@ -12528,11 +13977,14 @@ class OverseerImpl implements AgentHooks {
             }
           } catch (err) {
             // Either a settled denial or an operational failure (expired credentials, upstream
-            // outage). Treat every failure as repairable and let the user try again.
-            failures.set(gk.id, {accountId, reason: stringifyError(err)});
+            // outage). Treat every failure of an account as repairable and let the user try again.
+            let reason = stringifyError(err);
+            if (source === "kernel") refused.set(gk.id, {reason, cause});
+            else failures.set(gk.id, {accountId: accountId!, reason, cause});
             this.logger.warn("observer verification failed", {
               event: "gatekeeper.observer.verify.failed",
-              gatekeeperId: gk.id, vendorId, accountId, observerId, error: err,
+              gatekeeperId: gk.id, vendorId, accountId: accountId ?? undefined, observerId,
+              error: err,
             });
           }
         }));
@@ -12554,25 +14006,46 @@ class OverseerImpl implements AgentHooks {
                 "Please try again.");
           }
           scope = current;
+          open?.scoped(scope);
           choicesSeen = readChoices(scope);
           continue;
         }
 
-        if (failures.size > 0) {
-          // A definitive denial of a choice admitted to background reads (one with a watermark)
-          // also ends them (see #denyBackgroundReads): later observations of what it was refused
-          // record nothing new to check. The choice is as this pass verified it (step 6), so a
-          // concurrent admission's newer verification stands; a background check's progress,
-          // which verified only what was recorded since, does not.
+        open?.verifiedPass(inScope, new Map([...failures, ...refused]));
+
+        // A definitive denial of a choice admitted to background reads (one with a watermark) also
+        // ends them (see #denyBackgroundReads): later observations of what it was refused record
+        // nothing new to check. The choice is as this pass verified it (step 6), so a concurrent
+        // admission's newer verification stands; a background check's progress, which verified
+        // only what was recorded since, does not.
+        let endBackgroundReads = () => {
           for (let id of denials) {
             let current = this.storage.observers.get(profileId);
             let choice = current?.accountChoices[id];
+            let accountId = refused.has(id) ? null : failures.get(id)?.accountId;
             if (current?.observerId === observerId && choice && !choice.denied &&
-                choice.verifiedThroughActionId !== undefined &&
-                choice.accountId === failures.get(id)!.accountId) {
+                choice.verifiedThroughActionId !== undefined && choice.accountId === accountId) {
               this.#denyBackgroundReads(current, id);
             }
           }
+        };
+
+        if (refused.size > 0) {
+          // Terminal at once, naming no account: there is none to choose again.
+          endBackgroundReads();
+          let lines = inScope.filter(gk => refused.has(gk.id)).map(gk =>
+              `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!.reason)}`);
+          if (failures.size > 0) {
+            lines.push(await this.#describeObserverFailures(clientUser, inScope, failures));
+          }
+          open?.refuse("verify_failed");
+          throw new Error(
+              "This workspace could not confirm that you are permitted to observe all of the data it " +
+              "has accessed:\n" + lines.join("\n"));
+        }
+
+        if (failures.size > 0) {
+          endBackgroundReads();
           // This pass's own denials undo nothing it checked.
           choicesSeen = readChoices(scope);
 
@@ -12587,12 +14060,15 @@ class OverseerImpl implements AgentHooks {
           // unless we have no way to prompt or have already spent the budget.
           if (configureCb && reprompts < MAX_CONFIG_REPROMPTS) {
             reprompts++;
-            passFailures = failures;
+            // The client is told what failed, not at which step (see `failures`).
+            passFailures = new Map([...failures].map(
+                ([id, {accountId, reason}]) => [id, {accountId, reason}]));
             continue;
           }
 
           // Terminal. Name each failed connection and account so the user knows what to fix, rather
           // than reporting an anonymous refusal.
+          open?.refuse("verify_failed");
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
               "has accessed:\n" +
@@ -12892,13 +14368,14 @@ type OverseerRestoreParams = {
   // gadget (or the default gadget was deleted), restoration fails with an explicit error.
   gadgetId?: WorkpieceId;
 
-  // Present when the stub was minted to run the gadget with this chat's proposed changes
-  // (getGadgetFacetFetcher only sets it once #resolveGadgetChatId has confirmed the chat really
-  // does propose changes to the gadget). Because the gadget's own ctx.restore() chains off the
-  // stub it was called through, a persistent stub minted by the proposed version carries this
-  // too, and so keeps restoring to that version for as long as the chat still proposes changes
-  // to the gadget -- the code that created the stub is the code that knows what to do with it.
-  // Once the chat is committed, discarded or deleted, the same params resolve to main.
+  // Present when the stub was minted to run the gadget on this chat's branch
+  // (getGadgetFacetFetcher only sets it once #resolveGadgetChatId has confirmed the gadget runs
+  // there). Because the gadget's own ctx.restore() chains off the stub it was called through, a
+  // persistent stub minted on the branch carries this too, and so restores to the branch
+  // whenever the gadget runs there -- the code that created the stub is the code that knows what
+  // to do with it. Otherwise, and once the chat is deleted, the same params resolve to main.
+  // TODO: Resolve to main for good once the changes the stub was minted under are accepted. A
+  //   chat that stays forked, or is changed again, takes a live hook's callback back with it.
   chatId?: number;
 
   // A hack: If present, and if the code injection table currently contains this ID, then
@@ -12979,218 +14456,229 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
 
   /**
    * `notifyClosed` should be invoked when the return `Overseer` stub is disposed, which is used
-   * by AuthenticatedApiImpl.#openWorkspaceInternal() to detect Durable Object disconnects.
+   * by AuthenticatedApiImpl.#openWorkspaceInternal() to detect Durable Object disconnects. An
+   * open by anyone but the owner is recorded as a `sharing/v1` `open`.
    */
   async open(userId: string, profileId: string,
              notifyClosed: NativeRpcStub<() => void>,
              shareKey?: string,
              configureObservers?: RpcStub<ObserverConfigCallback>): Promise<Overseer> {
-    if (this.impl.storage.deleting.get()) {
-      throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-    }
-    let firstOpen = !this.impl.ownerId;
-    if (firstOpen) {
-      // This Overseer hasn't been initialized yet.
-      await this.ctx.blockConcurrencyWhile(async () => {
-        // Verify that the owner believes it exists. The owner account must be initialized with
-        // any new gadgets first before the gadget is actually opened.
-        let owner = this.impl.users.get(this.impl.users.idFromString(userId));
-        let meta = await owner.getWorkspace(this.ctx.id.toString());
-        if (!meta) {
-          throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-        }
-        if (meta.owner) {
-          // The user's DO contains a record indicating that this gadget was shared to them by
-          // some other owner. This gadget may have existed in the past, and then was deleted,
-          // which does not proactively clean up share recipient's references. We need to treat
-          // this as missing otherwise we'll inadvertently create a new gadget with this ID
-          // belonging to a different user than the original.
-          throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
-        }
+    let open = new SharingOpen(
+        this.impl, userId, "workspace", {source: shareKey ? "share_key" : "direct"});
+    return await open.track(async () => {
+      if (this.impl.storage.deleting.get()) {
+        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+      }
+      let firstOpen = !this.impl.ownerId;
+      if (firstOpen) {
+        // This Overseer hasn't been initialized yet. A lookup miss is returned rather than thrown:
+        // a throw here breaks the input gate, which resets the object without settling this
+        // promise, so the open would go unrecorded and every concurrent request would fail too.
+        let found = await this.ctx.blockConcurrencyWhile(async () => {
+          // Verify that the owner believes it exists. The owner account must be initialized with
+          // any new gadgets first before the gadget is actually opened.
+          let owner = this.impl.users.get(this.impl.users.idFromString(userId));
+          let meta = await owner.getWorkspace(this.ctx.id.toString());
+          // A `meta.owner` means the user's DO contains a record indicating that this gadget was
+          // shared to them by some other owner. This gadget may have existed in the past, and then
+          // was deleted, which does not proactively clean up share recipient's references. We need
+          // to treat this as missing otherwise we'll inadvertently create a new gadget with this
+          // ID belonging to a different user than the original.
+          if (!meta || meta.owner) return false;
 
-        // Owner says we exist, so let's initialize ourselves.
-        this.impl.ownerId = userId;
+          // Owner says we exist, so let's initialize ourselves.
+          this.impl.ownerId = userId;
 
-        this.impl.storage.ownerId.put(userId);
+          this.impl.storage.ownerId.put(userId);
 
-        this.#initializeNewWorkspace();
-      });
-    }
-
-    let isOwner = (userId == this.impl.ownerId);
-
-    // Cache the owner's profileId in memory when the owner opens.
-    if (isOwner) {
-      this.impl.ownerProfileId = profileId;
-    }
-
-    // The directory's lazy backfill: a workspace older than the directory is listed once it is
-    // next opened. A no-op once the directory has acknowledged the title's revision.
-    this.impl.syncDirectory();
-
-    // Make singleton gatekeepers (e.g. the Context Library) available to the agent as unnamed
-    // capsules. Idempotent and best-effort, so a library hiccup never blocks opening the gadget.
-    // On the very first open we block so the agent's first turn sees the capsules; later opens let the
-    // reconcile run in the background to keep cross-DO latency off the hot path.
-    let ensureCapsules = this.impl.ensureAmbientCapsules().catch((err) => {
-      this.impl.logger.error("failed to ensure singleton gatekeeper capsules", {
-        event: "singleton.capsules.ensure.failed", error: err,
-      });
-    });
-    if (firstOpen) {
-      await ensureCapsules;
-    }
-
-    let owner = this.impl.users.get(this.impl.users.idFromString(this.impl.ownerId!));
-    let clientUser = isOwner
-        ? owner
-        : this.impl.users.get(this.impl.users.idFromString(userId));
-
-    // Send the owner every part of the listing, once: workspaces predating the listing never sent
-    // one.
-    if (isOwner) this.impl.seedOwnerListing();
-
-    // The caller's effective access. The owner always has "build".
-    let access: CollaboratorAccess = {role: "build"};
-
-    if (!isOwner) {
-      let sharing = await this.impl.getSharingManager();
-
-      // If a share key was provided, redeem it. The owner already has full access and should not
-      // appear in the collaborators table.
-      if (shareKey) {
-        await sharing.redeemShareKey({
-          rawKey: shareKey,
-          profileId,
-          fetchProfile: () => clientUser.whoami(),
+          this.#initializeNewWorkspace();
+          return true;
         });
+        if (!found) throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
       }
 
-      // Ambient reconciliation may attach Gatekeepers after open() starts. Finish it before taking
-      // the observer snapshot so every capability exposed to this collaborator has an observer.
-      await ensureCapsules;
+      let isOwner = (userId == this.impl.ownerId);
 
-      // Check authorization: compute the caller's effective access from the permission graph,
-      // then verify a "build" collaborator may observe everything this Gadget has read through its
-      // in-scope gatekeepers, configuring their connected accounts if needed. Observer
-      // verification runs only after valid access is confirmed, so it never reveals gatekeeper or
-      // resource metadata to an unauthorized user. A "use" collaborator is verified for each
-      // gadget they get instead (see UseOverseerInterface.getGadget).
-      //
-      // An unauthorized caller (no effective access -- never had any, or was removed) gets a
-      // distinct denial without workspace metadata. A removed collaborator who reconnects after
-      // their session is force-restarted lands here and sees the terminal access-denied page.
-      let effectiveAccess = await this.impl.authorizeCollaborator(
-          profileId, clientUser, {configureCb: configureObservers});
-      if (!effectiveAccess) {
-        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
+      // Cache the owner's profileId in memory when the owner opens.
+      if (isOwner) {
+        this.impl.ownerProfileId = profileId;
       }
-      access = effectiveAccess;
 
-      // Fire-and-forget a call to the collaborator's user DO so the gadget appears on
-      // (or is refreshed on) their home page.
-      let gadgetId = this.impl.ctx.id.toString();
-      void (async () => {
-        let lateRole: CollaboratorRole | null | undefined;
-        // Whether their chats' starting points were handed over: "build", and admitted.
-        let seeded = false;
-        try {
-          const ownerProfile = await owner.whoami();
-          // Access may have been revoked or changed (or the workspace deleted) during the await.
-          let sharing = await this.impl.getSharingManager();
-          let current = sharing.getEffectiveAccess(profileId);
-          if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
-          // Initial admission skips earlier alerts. Carry the timeline boundaries in this existing
-          // callback so the User DO can initialize under its thread mutex without another RPC.
-          // Enrollment is best-effort: events racing this first registration are not guaranteed;
-          // subsequent arrivals fan out normally once the User DO has recorded the listing. The
-          // starting points carry chat heads, so they are chat state: read with the readers that
-          // cover them, and sent only if mayReadChatState() admits the collaborator through them
-          // ("build" only prunes), never read again after it. Withheld (null), the listing is
-          // recorded without them, and a later open seeds them.
-          let notificationBaselines = current.role !== "build" ? null : [...this.impl.storage.chatMeta.list()]
-            .filter(meta => {
-              let participants = this.impl.storage.nextChatSequences.get(meta.id)?.notificationParticipants;
-              return participants === undefined || participants.includes(profileId);
-            })
-            .map(meta => ({
-            chatId: meta.id, notifiedThroughSequence: this.impl.nextChatSequencePeek(meta.id) - 1,
-            head: this.impl.chatHead(meta.id),
-            headUpdatedAt: this.impl.chatHeadUpdatedAt(meta),
-            hasParticipated: this.impl.chatParticipationDefault(meta.id),
-            readThroughVisibleSequence: this.impl.storage.nextChatSequences.get(meta.id)?.visibleThroughSequence ?? 0,
-          }));
-          if (notificationBaselines) {
-            try {
-              if (!await this.impl.mayReadChatState(userId, profileId, this.impl.chatStateReaders(sharing))) {
-                notificationBaselines = null;
-              }
-            } catch (error) {
-              notificationBaselines = null;
-              this.impl.logger.warn("withheld chat state from a shared gadget open", {
-                event: "shared.gadget.open.admission.failed", gadgetId, error,
-              });
-            }
-          }
-          // Checked again after that check's awaits, in the same synchronous step as the reads, so
-          // a later title never reaches a non-member, the role recorded is current, and their
-          // listing takes nothing read before this check.
-          current = sharing.getEffectiveAccess(profileId);
-          if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
-          // A chat deleted during the check is dropped, its starting point not read again: not
-          // listed yet, they ignored its deletion notice, so its head would come back.
-          let seed = current.role !== "build" ? null :
-              notificationBaselines?.filter(({chatId}) => this.impl.storage.chatMeta.get(chatId)) ?? null;
-          let recorded = current.role;
-          await clientUser.recordSharedWorkspaceOpen(gadgetId, this.impl.storage.title.get(), ownerProfile,
-              recorded, seed, this.impl.storage.listingRev.get());
-          seeded = seed !== null;
-          // A role change or removal landing during the record was queued before the listing
-          // existed, and their User DO ignored it; queue it again now that the listing does.
-          let role = sharing.getEffectiveAccess(profileId)?.role ?? null;
-          if (role !== recorded) lateRole = role;
-        } catch (err) {
-          this.impl.logger.warn("failed to record shared gadget open", {
-            event: "shared.gadget.open.record.failed", gadgetId, error: err,
+      // The directory's lazy backfill: a workspace older than the directory is listed once it is
+      // next opened. A no-op once the directory has acknowledged the title's revision.
+      this.impl.syncDirectory();
+
+      // Make singleton gatekeepers (e.g. the Context Library) available to the agent as unnamed
+      // capsules. Idempotent and best-effort, so a library hiccup never blocks opening the gadget.
+      // On the very first open we block so the agent's first turn sees the capsules; later opens let the
+      // reconcile run in the background to keep cross-DO latency off the hot path.
+      let ensureCapsules = this.impl.ensureAmbientCapsules().catch((err) => {
+        this.impl.logger.error("failed to ensure singleton gatekeeper capsules", {
+          event: "singleton.capsules.ensure.failed", error: err,
+        });
+      });
+      if (firstOpen) {
+        await ensureCapsules;
+      }
+
+      let owner = this.impl.users.get(this.impl.users.idFromString(this.impl.ownerId!));
+      let clientUser = isOwner
+          ? owner
+          : this.impl.users.get(this.impl.users.idFromString(userId));
+
+      // Send the owner every part of the listing, once: workspaces predating the listing never sent
+      // one.
+      if (isOwner) this.impl.seedOwnerListing();
+
+      // The caller's effective access. The owner always has "build".
+      let access: CollaboratorAccess = {role: "build"};
+
+      if (!isOwner) {
+        open.stage = "access";
+        let sharing = await this.impl.getSharingManager();
+
+        // If a share key was provided, redeem it. The owner already has full access and should not
+        // appear in the collaborators table.
+        let unredeemed: UnredeemedShareKey | undefined;
+        if (shareKey) {
+          open.stage = "redeem";
+          unredeemed = await sharing.redeemShareKey({
+            rawKey: shareKey,
+            profileId,
+            fetchProfile: () => clientUser.whoami(),
           });
-          return;
         }
-        // Catch up whatever happened while they were away, once listed (their User DO ignores a
-        // listing it doesn't have), their outputs as their access stands when sent, even if this
-        // session has ended by then; changes from here on reach them as they happen, their
-        // outputs while a session of theirs lasts (joinOutputsFanout).
-        this.impl.resyncListingTo(userId, profileId);
-        if (lateRole !== undefined) this.impl.queueCollaboratorRole(userId, profileId, lateRole);
-        // A chat that asked them for a decision without enrolling them is outside the starting
-        // points; its head may have changed while their chat state was withheld, so send it
-        // again, head only, as a change of what it waits on is (see deliverDirtyChats()).
-        else if (seeded) {
-          for (let counter of this.impl.storage.nextChatSequences.list()) {
-            if (counter.askedUsers?.includes(userId) && counter.notificationParticipants !== undefined &&
-                !counter.notificationParticipants.includes(profileId) &&
-                this.impl.storage.chatMeta.get(counter.chatId)) {
-              this.impl.queueChatRecipient(counter.chatId, userId, {headState: true});
+        open.stage = "access";
+
+        // Ambient reconciliation may attach Gatekeepers after open() starts. Finish it before taking
+        // the observer snapshot so every capability exposed to this collaborator has an observer.
+        await ensureCapsules;
+
+        // Check authorization: compute the caller's effective access from the permission graph,
+        // then verify a "build" collaborator may observe everything this Gadget has read through its
+        // in-scope gatekeepers, configuring their connected accounts if needed. Observer
+        // verification runs only after valid access is confirmed, so it never reveals gatekeeper or
+        // resource metadata to an unauthorized user. A "use" collaborator is verified for each
+        // gadget they get instead (see UseOverseerInterface.getGadget).
+        //
+        // An unauthorized caller (no effective access -- never had any, or was removed) gets a
+        // distinct denial without workspace metadata. A removed collaborator who reconnects after
+        // their session is force-restarted lands here and sees the terminal access-denied page.
+        let effectiveAccess = await this.impl.authorizeCollaborator(
+            profileId, clientUser, {configureCb: configureObservers, open});
+        if (!effectiveAccess) {
+          // A share key that granted nothing explains the denial better than its code does.
+          open.refuseAccess(unredeemed);
+          throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
+        }
+        access = effectiveAccess;
+        if (access.role === "use") open.grant = "shell";
+
+        // Fire-and-forget a call to the collaborator's user DO so the gadget appears on
+        // (or is refreshed on) their home page.
+        let gadgetId = this.impl.ctx.id.toString();
+        void (async () => {
+          let lateRole: CollaboratorRole | null | undefined;
+          // Whether their chats' starting points were handed over: "build", and admitted.
+          let seeded = false;
+          try {
+            const ownerProfile = await owner.whoami();
+            // Access may have been revoked or changed (or the workspace deleted) during the await.
+            let sharing = await this.impl.getSharingManager();
+            let current = sharing.getEffectiveAccess(profileId);
+            if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
+            // Initial admission skips earlier alerts. Carry the timeline boundaries in this existing
+            // callback so the User DO can initialize under its thread mutex without another RPC.
+            // Enrollment is best-effort: events racing this first registration are not guaranteed;
+            // subsequent arrivals fan out normally once the User DO has recorded the listing. The
+            // starting points carry chat heads, so they are chat state: read with the readers that
+            // cover them, and sent only if mayReadChatState() admits the collaborator through them
+            // ("build" only prunes), never read again after it. Withheld (null), the listing is
+            // recorded without them, and a later open seeds them.
+            let notificationBaselines = current.role !== "build" ? null : [...this.impl.storage.chatMeta.list()]
+              .filter(meta => {
+                let participants = this.impl.storage.nextChatSequences.get(meta.id)?.notificationParticipants;
+                return participants === undefined || participants.includes(profileId);
+              })
+              .map(meta => ({
+              chatId: meta.id, notifiedThroughSequence: this.impl.nextChatSequencePeek(meta.id) - 1,
+              head: this.impl.chatHead(meta.id),
+              headUpdatedAt: this.impl.chatHeadUpdatedAt(meta),
+              hasParticipated: this.impl.chatParticipationDefault(meta.id),
+              readThroughVisibleSequence: this.impl.storage.nextChatSequences.get(meta.id)?.visibleThroughSequence ?? 0,
+            }));
+            if (notificationBaselines) {
+              try {
+                if (!await this.impl.mayReadChatState(userId, profileId, this.impl.chatStateReaders(sharing))) {
+                  notificationBaselines = null;
+                }
+              } catch (error) {
+                notificationBaselines = null;
+                this.impl.logger.warn("withheld chat state from a shared gadget open", {
+                  event: "shared.gadget.open.admission.failed", gadgetId, error,
+                });
+              }
+            }
+            // Checked again after that check's awaits, in the same synchronous step as the reads, so
+            // a later title never reaches a non-member, the role recorded is current, and their
+            // listing takes nothing read before this check.
+            current = sharing.getEffectiveAccess(profileId);
+            if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
+            // A chat deleted during the check is dropped, its starting point not read again: not
+            // listed yet, they ignored its deletion notice, so its head would come back.
+            let seed = current.role !== "build" ? null :
+                notificationBaselines?.filter(({chatId}) => this.impl.storage.chatMeta.get(chatId)) ?? null;
+            let recorded = current.role;
+            await clientUser.recordSharedWorkspaceOpen(gadgetId, this.impl.storage.title.get(), ownerProfile,
+                recorded, seed, this.impl.storage.listingRev.get());
+            seeded = seed !== null;
+            // A role change or removal landing during the record was queued before the listing
+            // existed, and their User DO ignored it; queue it again now that the listing does.
+            let role = sharing.getEffectiveAccess(profileId)?.role ?? null;
+            if (role !== recorded) lateRole = role;
+          } catch (err) {
+            this.impl.logger.warn("failed to record shared gadget open", {
+              event: "shared.gadget.open.record.failed", gadgetId, error: err,
+            });
+            return;
+          }
+          // Catch up whatever happened while they were away, once listed (their User DO ignores a
+          // listing it doesn't have), their outputs as their access stands when sent, even if this
+          // session has ended by then; changes from here on reach them as they happen, their
+          // outputs while a session of theirs lasts (joinOutputsFanout).
+          this.impl.resyncListingTo(userId, profileId);
+          if (lateRole !== undefined) this.impl.queueCollaboratorRole(userId, profileId, lateRole);
+          // A chat that asked them for a decision without enrolling them is outside the starting
+          // points; its head may have changed while their chat state was withheld, so send it
+          // again, head only, as a change of what it waits on is (see deliverDirtyChats()).
+          else if (seeded) {
+            for (let counter of this.impl.storage.nextChatSequences.list()) {
+              if (counter.askedUsers?.includes(userId) && counter.notificationParticipants !== undefined &&
+                  !counter.notificationParticipants.includes(profileId) &&
+                  this.impl.storage.chatMeta.get(counter.chatId)) {
+                this.impl.queueChatRecipient(counter.chatId, userId, {headState: true});
+              }
             }
           }
-        }
-      })();
-    }
+        })();
+      }
 
-    this.impl.recordGadgetAnalytics({
-      event_name: "gadget_opened",
-      user_id: userId,
-      source: shareKey ? "share_key" : "direct",
+      this.impl.recordGadgetAnalytics({
+        event_name: "gadget_opened",
+        user_id: userId,
+        source: shareKey ? "share_key" : "direct",
+      });
+
+      if (access.role === "use") {
+        // "use" collaborators get a restricted capability exposing only the UIs of their gadgets.
+        return new UseOverseerInterface(
+            this.impl, profileId, userId, notifyClosed.dup(), access);
+      }
+
+      return new OverseerClientInterface(
+          this.impl, profileId, userId, isOwner, notifyClosed.dup(),
+          ensureCapsules);
     });
-
-    if (access.role === "use") {
-      // "use" collaborators get a restricted capability exposing only the UIs of their gadgets.
-      return new UseOverseerInterface(
-          this.impl, profileId, userId, notifyClosed.dup(), access);
-    }
-
-    return new OverseerClientInterface(
-        this.impl, profileId, userId, isOwner, notifyClosed.dup(),
-        ensureCapsules);
   }
 
   /**
@@ -13214,10 +14702,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * The open is the view's first call ("inspectWorkspace"): it passes the view's checks (a caller
    * no longer an admin is refused unrecorded), is recorded as refused and throws `accessOff` while
    * the deployment's level is "off", and is otherwise recorded in the deployment-wide log before
-   * the view is returned; a record that cannot be written refuses the open.
+   * the view is returned; a record that cannot be written refuses the open. A view is opened for
+   * content without a grant being looked for: each of its calls looks for one.
    */
-  async openForAdmin(adminId: string, reason: string, sessionId: string, terms: AdminViewTerms)
-      : Promise<AdminWorkspaceView> {
+  async openForAdmin(adminId: string, reason: string, sessionId: string,
+      terms: AdminWorkspaceViewTerms): Promise<AdminWorkspaceView> {
     if (!this.impl.ownerId) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
     }
@@ -13322,6 +14811,209 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
+   * Give the grant a claimed content access request asks for (AdminApiImpl.approveContentAccess()),
+   * recording the approval first. `call` carries the request and the admin who approved it, through
+   * which session, as an AdminGrantRecord keeps them. Reachable only over the Workshop's Durable
+   * Object binding.
+   *
+   * Refuses, writing and recording nothing:
+   *   - a workspace never initialised or since deleted (`workspaceNotFound`), before anything else
+   *     and again once the level, the owner and the approver have been read;
+   *   - a blank or over-long reason and a `via` that is not "api" or "cli" (TypeError);
+   *   - an approver or a requester who is no longer a deployment admin (`notAdmin`), and an approver
+   *     who is the requester (`secondAdminRequired`, see sameDeploymentAdmin()): AdminSettings
+   *     refused that already, and what was handed over is checked again;
+   *   - a request that already gave this workspace its grant (`requestNotPending`), and a level in
+   *     force below "content" (`contentOff`);
+   *   - a call whose `workspaceOwner` is not this workspace's owner (`workspaceChanged`): the
+   *     approver confirmed a grant on that owner's workspace, and a deleted workspace's id can be
+   *     initialised again for someone else. Not `workspaceNotFound`, on which the caller drops the
+   *     workspace from the directory: this workspace is alive.
+   *
+   * Then the AdminGrantRecord ("approveContentAccess", naming the grant) is appended to the
+   * deployment-wide log, and only then is the grant stored: source "admins", for
+   * ADMIN_GRANT_LIFETIME_SECONDS, ending, as ended by the approver, the live "admins" grant it
+   * replaces, which the record names (`replacedGrantId`). A grant whose record cannot be written
+   * is not given. Nothing is
+   * entered in the action log, and no event, notification or unread count is raised: a
+   * workspace's members are not told that admins read its content. Resolves the grant's id.
+   */
+  async grantAdminContent(call: AdminContentGrantCall): Promise<{grantId: string}> {
+    let impl = this.impl;
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    let reason = validateAdminAccessReason(call.reason);
+    if (call.via !== "api" && call.via !== "cli") {
+      throw new TypeError("An admin's via must be \"api\" or \"cli\".");
+    }
+    // Read from the OverseerImpl's environment, so that the checks hold for this workspace's
+    // isolate even if the Worker that approved ran an older config.
+    if (!isDeploymentAdmin(impl.env, call.admin) || !isDeploymentAdmin(impl.env, call.requestedBy)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+    if (sameDeploymentAdmin(call.admin, call.requestedBy)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.secondAdminRequired);
+    }
+    if (grantedByRequest(impl, call.requestId)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+    }
+
+    // Resolved before the record, so that nothing but its append is awaited between the record
+    // and the grant.
+    let policy = adminAccessPolicy(await readAdminConfig(impl.env), impl.env);
+    let ownerId = await impl.getOwnerProfileId();
+    let admin = await adminProfile(impl, call.admin);
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    if (policy.access !== "content") {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
+    }
+    if (call.workspaceOwner !== auditOwnerId(ownerId)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
+    }
+
+    // Drawn here so that the record names it: the calls made under the grant carry this id.
+    let grantId = crypto.randomUUID();
+    // The live admins' grant this one replaces, which the record names too.
+    let replaced = impl.liveAdminGrants().find(live => live.source === "admins");
+    let record: AdminGrantRecord = {
+      kind: "grant",
+      at: new Date(),
+      admin: call.admin,
+      sessionId: call.sessionId,
+      via: call.via,
+      workspaceId: impl.ctx.id.toString(),
+      workspaceOwner: ownerId,
+      workspaceTitle: cutAdminAuditText(impl.storage.title.get(), MAX_ADMIN_AUDIT_ARG_LENGTH),
+      reason,
+      method: "approveContentAccess",
+      requestId: call.requestId,
+      requestedBy: call.requestedBy,
+      grantId,
+      ...replaced && {replacedGrantId: replaced.id},
+    };
+    try {
+      // No retention, as for a view's call (see adminViewCall()).
+      await impl.adminAudits.getByName("").append(record);
+    } catch (err) {
+      // No grant was given.
+      impl.logger.warn("failed to append to the admin audit log", {
+        event: "admin.audit.append.failed", operation: "grantAdminContent", error: err,
+      });
+      throw err;
+    }
+
+    // Nothing is awaited from here on, so every check holds when the grant is put. The workspace
+    // may have been deleted, or the request's grant given by a retry, while the record was
+    // appended: the record stands for the attempt.
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    if (grantedByRequest(impl, call.requestId)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+    }
+    // One live admins' grant at a time: the approver ends the one the record names. A grant an
+    // approval that raced this one gave is not ended, since no record names its end.
+    let stillLive = replaced && impl.storage.adminGrants.get(replaced.id);
+    if (stillLive && isAdminGrantLive(stillLive)) {
+      impl.storage.adminGrants.put({...stillLive, revokedAt: new Date(), revokedBy: namedUser(admin)});
+    }
+    impl.pruneAdminGrants(policy.retentionDays);
+    impl.storage.adminGrants.put(newAdminGrant({
+      id: grantId, source: "admins", scope: "workspace", grantedBy: admin,
+      requestedBy: call.requestedBy, requestId: call.requestId, reason,
+    }));
+    impl.logger.info("admin grant given", {event: "admin.grant.given"});
+    return {grantId};
+  }
+
+  /**
+   * End a grant with source "admins" (AdminApiImpl.endWorkspaceGrant()), recording the ending (an
+   * AdminGrantRecord, "endWorkspaceGrant") first. `actor` carries the admin's canonical user id,
+   * session id and via, as an AdminGrantRecord keeps them. Reachable only over the Workshop's
+   * Durable Object binding.
+   *
+   * Refuses, writing and recording nothing: a workspace never initialised or since deleted
+   * (`workspaceNotFound`), a blank or over-long reason and a `via` that is not "api" or "cli"
+   * (TypeError), an actor who is not a deployment admin (`notAdmin`), and an id that names no
+   * live grant with source "admins" here (`notFound`): an owner's grant is the owner's to end.
+   * It asks for no level: ending a grant only takes access away.
+   *
+   * The record is appended before the grant is ended, so an ending whose record cannot be
+   * written does not happen. A grant another admin ended while the record was appended is
+   * refused `notFound`, and the record stands for the attempt. Like the approval that gave the
+   * grant, the ending shows the workspace's members nothing.
+   */
+  async endAdminGrant(actor: AdminGrantActor, grantId: string, reason: string): Promise<void> {
+    let impl = this.impl;
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    let endReason = validateAdminAccessReason(reason);
+    if (actor.via !== "api" && actor.via !== "cli") {
+      throw new TypeError("An admin's via must be \"api\" or \"cli\".");
+    }
+    if (!isDeploymentAdmin(impl.env, actor.admin)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+    let liveGrant = () => {
+      let stored = impl.storage.adminGrants.get(grantId);
+      if (stored?.source !== "admins" || !isAdminGrantLive(stored)) {
+        throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.notFound);
+      }
+      return stored;
+    };
+    // An approval's grant always carries its request, requester and reason.
+    let {requestId = "", requestedBy = "", reason: requestReason = ""} = liveGrant();
+
+    // Resolved before the record, so that nothing but its append is awaited between the record
+    // and the effect.
+    let ownerId = await impl.getOwnerProfileId();
+    let admin = await adminProfile(impl, actor.admin);
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+
+    let record: AdminGrantRecord = {
+      kind: "grant",
+      at: new Date(),
+      admin: actor.admin,
+      sessionId: actor.sessionId,
+      via: actor.via,
+      workspaceId: impl.ctx.id.toString(),
+      workspaceOwner: ownerId,
+      workspaceTitle: cutAdminAuditText(impl.storage.title.get(), MAX_ADMIN_AUDIT_ARG_LENGTH),
+      reason: requestReason,
+      method: "endWorkspaceGrant",
+      requestId,
+      requestedBy,
+      grantId,
+      endReason,
+    };
+    try {
+      // No retention, as for a view's call (see AdminWorkspaceViewImpl).
+      await impl.adminAudits.getByName("").append(record);
+    } catch (err) {
+      // Nothing has changed: the grant is still live.
+      impl.logger.warn("failed to append to the admin audit log", {
+        event: "admin.audit.append.failed", operation: "endAdminGrant", error: err,
+      });
+      throw err;
+    }
+
+    // Nothing is awaited from here on. The workspace may have been deleted, or the grant ended
+    // by another admin, while the record was appended.
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    impl.storage.adminGrants.put(
+        {...liveGrant(), revokedAt: new Date(), revokedBy: namedUser(admin)});
+    impl.logger.info("admin grant ended", {event: "admin.grant.ended"});
+  }
+
+  /**
    * Initialize this workspace's default gadget from the release of a blueprint that `metadata`
    * describes. Called by AuthenticatedApi.newWorkspaceFromBlueprint() after creating (and opening)
    * the DO, with the metadata it goes on to set up the gadget's bindings from: the blueprint may
@@ -13415,7 +15107,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async startHook(hookId: number): Promise<{
-    callback: NativeRpcStub<RpcTarget>, approvalQueue: ApprovalQueue
+    callback: NativeRpcStub<RpcTarget>, approvalQueue: ApprovalQueue, branch: BranchView
   }> {
     let record = requireLiveHook(this.impl, hookId);
 
@@ -13428,6 +15120,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         ambientGatekeeperMode(config, vendorId) === "disabled") {
       throw new Error("Gatekeeper is disabled.");
     }
+    // As for a session (see openGatekeeperSession).
+    await this.impl.settleMoves(record.gatekeeperId);
 
     // Re-read after the await: the KV read leaves the input gate open, so a disable/delete may
     // have landed while it was in flight, and issuing from the captured record would hand out a
@@ -13440,10 +15134,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     // Gatekeeper.bindHook (workshop-shared/gatekeeper.ts). The firing's observations are
     // attributed to the gadget the hook wakes.
     let gadgetId = record.gadgetId ?? this.impl.defaultGadgetId;
+    let caller: GatekeeperCaller = {from: "hook", ...(gadgetId !== undefined ? {gadgetId} : {})};
     return {
       callback: makeHookFiringCallback(this.impl, hookId),
-      approvalQueue: new ApprovalQueueImpl(this.impl, record.gatekeeperId,
-          {from: "hook", ...(gadgetId !== undefined ? {gadgetId} : {})}, hookId),
+      approvalQueue: new ApprovalQueueImpl(this.impl, record.gatekeeperId, caller, hookId),
+      branch: {branch: branchOf(caller)},
     };
   }
 
@@ -13569,8 +15264,9 @@ type GatekeeperHookLoopbackProps = {
 export class GatekeeperHookLoopback
     extends WorkerEntrypoint<Cloudflare.Env, GatekeeperHookLoopbackProps>
     implements HookInitiator<RpcTarget> {
-  startHook(): Promise<
-      {callback: NativeRpcStub<RpcTarget>, approvalQueue: NativeRpcStub<ApprovalQueue>}> {
+  startHook(): Promise<{
+      callback: NativeRpcStub<RpcTarget>, approvalQueue: NativeRpcStub<ApprovalQueue>,
+      branch: BranchView}> {
     let ns = this.ctx.exports.OverseerDurableObject;
     let overseer: DurableObjectStub<OverseerDurableObject> =
         ns.get(ns.idFromString(this.ctx.props.overseerId));
@@ -13771,6 +15467,45 @@ function joinSessionPresence(
   };
 }
 
+// A stored chat message as clients see it, an action message carrying its action's current log
+// entry (see OverseerImpl.hydrateChatMessageForClient() for `inlineBytes`).
+function chatMessageForClient(impl: OverseerImpl, msg: StoredChatMessage,
+    inlineBytes?: {left: number} | false): AiChatMessage {
+  if (msg.type === "action") {
+    let record = impl.storage.actions.get(msg.actionId);
+    if (record) {
+      msg.actionLog = actionRecordToLog(record);
+    }
+  }
+  return impl.hydrateChatMessageForClient(msg, inlineBytes);
+}
+
+// One page of a chat's history (see Overseer.getChatHistory()). Compaction boundaries delimit the
+// pages: the newest page is the tail replay still scans, and each earlier page is the span one
+// checkpoint summarized. A thread that was never compacted has a single page.
+function chatHistoryPage(impl: OverseerImpl, chatId: number, beforeSequence?: number,
+    inlineImages = true): AiChatHistoryPage {
+  let checkpoint = beforeSequence === undefined
+      ? impl.getActiveChatCompaction(chatId)
+      : impl.getChatCompactionBelow(chatId, beforeSequence);
+  let result = [...impl.storage.chats.list({
+    prefix: chatKeyPrefix(chatId),
+    start: checkpoint && chatKey(chatId, checkpoint.compactedTo),
+    end: beforeSequence === undefined ? undefined : chatKey(chatId, beforeSequence),
+  })];
+  // Newest first, so the images in view when the chat opens are the ones that come inline.
+  let inlineBytes = inlineImages && {left: MAX_CLIENT_INLINE_PAGE_BYTES};
+  return {
+    messages: result.toReversed().map((msg) => chatMessageForClient(impl, msg, inlineBytes))
+        .toReversed(),
+    compacted: checkpoint && {
+      to: checkpoint.compactedTo,
+      summary: checkpoint.summary,
+      proposedChange: checkpoint.proposedChange,
+    },
+  };
+}
+
 // Every hook the workspace's connections deliver (see Overseer.listHooks()), or those of `ids`
 // that exist.
 function boundHookInfos(impl: OverseerImpl, ids?: Iterable<number>): BoundHookInfo[] {
@@ -13920,6 +15655,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       title: this.impl.storage.title.get(),
       totalCost: this.impl.storage.totalCost.get(),
       containsRestrictedData: this.impl.storage.containsRestrictedData.get(),
+      stagedActions: this.impl.stagedActionCount(),
       ownerInvitesOnly: this.impl.storage.ownerInvitesOnly.get(),
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
@@ -13946,6 +15682,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       title: this.impl.storage.title.get(),
       totalCost: this.impl.storage.totalCost.get(),
       containsRestrictedData: this.impl.storage.containsRestrictedData.get(),
+      stagedActions: this.impl.stagedActionCount(),
       ownerInvitesOnly: this.impl.storage.ownerInvitesOnly.get(),
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
@@ -13977,6 +15714,23 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         callback(metadata).catch(unsubscribe);
       }
     };
+    // Recounted rather than counted from each change, since a save changes what counts (see
+    // stagedActionCount) without writing those actions. Subscribers are told before the write, so
+    // the count is taken once it is done.
+    let stagedActionsChanged = (record: ActionRecord) => {
+      if (record.type !== "action") return;
+      queueMicrotask(() => {
+        let count = this.impl.stagedActionCount();
+        if (count === metadata.stagedActions) return;
+        metadata.stagedActions = count;
+        callback(metadata).catch(unsubscribe);
+      });
+    };
+    let actionsSubscriber = {
+      add: stagedActionsChanged,
+      update: (_old: ActionRecord, record: ActionRecord) => stagedActionsChanged(record),
+      remove: stagedActionsChanged,
+    };
     let storageSubscriber = (value: number | undefined) => {
       metadata.storageBytes = value;
       callback(metadata).catch(unsubscribe);
@@ -13987,6 +15741,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       this.impl.storage.totalCost.unsubscribe(costSubscriber);
       this.impl.storage.containsRestrictedData.unsubscribe(restrictedDataSubscriber);
       this.impl.storage.ownerInvitesOnly.unsubscribe(ownerInvitesOnlySubscriber);
+      this.impl.storage.actions.unsubscribe(actionsSubscriber);
       this.impl.storageBytesSubscribers.delete(storageSubscriber);
       callback[Symbol.dispose]();
     };
@@ -13995,6 +15750,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.storage.totalCost.subscribe(costSubscriber);
     this.impl.storage.containsRestrictedData.subscribe(restrictedDataSubscriber);
     this.impl.storage.ownerInvitesOnly.subscribe(ownerInvitesOnlySubscriber);
+    this.impl.storage.actions.subscribe(actionsSubscriber);
     this.impl.storageBytesSubscribers.add(storageSubscriber);
 
     callback(metadata).catch(unsubscribe);
@@ -14167,6 +15923,61 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     });
   }
 
+  // --- The owner's grant for admin content reads ---
+  //
+  // One record (storage.ownerAdminGrant), the owner's alone, as the account-wide grant is in
+  // their account. None of the three methods reads or writes a grant a second admin's approval
+  // gave, changes the workspace's metadata, raises an event, adds to the action log or writes an
+  // admin audit record: an owner's grant is the owner's own record.
+
+  // Refuses anyone but the owner, then reads the deployment's policy.
+  async #ownerGrantPolicy(): Promise<AdminAccessPolicy> {
+    if (!this.isOwner) {
+      throw new Error("Only the workspace owner can give admins access to it.");
+    }
+    return adminAccessPolicy(await readAdminConfig(this.impl.env), this.impl.env);
+  }
+
+  // An ended grant kept for as long as the admin audit log keeps its records is deleted here.
+  async getAdminGrant(): Promise<AdminAccessGrant | null> {
+    let policy = await this.#ownerGrantPolicy();
+    if (!this.impl.ownerId) return null;
+    let grant = this.impl.storage.ownerAdminGrant.get();
+    if (!grant || !isAdminGrantPrunable(grant, policy.retentionDays)) return grant;
+    this.impl.storage.ownerAdminGrant.put(null);
+    return null;
+  }
+
+  // A live grant is renewed under its id; an ended one is replaced by a fresh grant.
+  async grantAdminAccess(): Promise<AdminAccessGrant> {
+    let policy = await this.#ownerGrantPolicy();
+    let owner = await this.#getClientProfile();
+    // Nothing is awaited from here on: the workspace is still its owner's when the grant is put.
+    if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
+    if (policy.access !== "content") {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
+    }
+    let stored = this.impl.storage.ownerAdminGrant.get();
+    let grant: AdminAccessGrant = stored && isAdminGrantLive(stored)
+        ? {...stored, expiresAt: new Date(Date.now() + ADMIN_GRANT_LIFETIME_SECONDS * 1000)}
+        : newAdminGrant({source: "owner", scope: "workspace", grantedBy: owner});
+    this.impl.storage.ownerAdminGrant.put(grant);
+    return grant;
+  }
+
+  // Reads no admin configuration: an owner's revoke depends on nothing that could fail it.
+  async revokeAdminAccess(): Promise<void> {
+    if (!this.isOwner) {
+      throw new Error("Only the workspace owner can give admins access to it.");
+    }
+    let owner = await this.#getClientProfile();
+    if (!this.impl.ownerId) return;
+    let grant = this.impl.storage.ownerAdminGrant.get();
+    if (!grant || !isAdminGrantLive(grant)) return;
+    this.impl.storage.ownerAdminGrant.put(
+        {...grant, revokedAt: new Date(), revokedBy: namedUser(owner)});
+  }
+
   async submitCodeChange(chatId: number, submission: CodeChangeSubmission)
       : Promise<{generation: number, revision: number}> {
     let author = await this.#getClientProfile();
@@ -14313,6 +16124,28 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return result;
   }
 
+  // The one place the admin connection is added. Its reads are made as the owner, so only an
+  // owner who is a deployment admin may add it; the facet checks again at every read. None is
+  // added while the deployment has it turned off (see adminConnectionEnabled()).
+  async newAdminGatekeeper(): Promise<GatekeeperClient<any>> {
+    if (!this.isOwner || !isDeploymentAdmin(this.impl.env, this.clientProfileId)) {
+      throw new Error("Only a workspace owner who is a deployment admin can add the admin " +
+          "connection.");
+    }
+    if (!adminConnectionEnabled(await readAdminConfig(this.impl.env))) {
+      throw new Error(ADMIN_CONNECTION_OFF);
+    }
+    let props: AdminGatekeeperProps = {
+      userId: this.clientProfileId, workspaceId: this.impl.ctx.id.toString(),
+    };
+    let result = await this.impl.addGatekeeper(
+        this.impl.ctx.exports.AdminGatekeeper({props}), {type: "admin"},
+        this.clientUserId, this.#mintedCapabilityHolder(), undefined,
+        await this.#getClientProfile());
+    await this.recordConnectionCreated(result, "admin");
+    return result;
+  }
+
   async listAgentSpawners(chatId?: number): Promise<AgentSpawnerInfo[]> {
     let storage = this.impl.storage;
     // The gadgets the chat sees: permanent ones, and its own provisional ones.
@@ -14320,7 +16153,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         record.type === "gadget" && (!record.pending || record.pending.chatId === chatId));
     return [...storage.gatekeepers.list()].flatMap(record => {
       let spec = record.creationSpec;
-      if (spec?.type !== "agentSpawner") return [];
+      if (spec.type !== "agentSpawner") return [];
       let bindings = gadgets.flatMap(gadget => this.impl.visibleBindings(gadget, chatId)
           .filter(([, edge]) => edge.target === record.id)
           .map(([name, edge]) => ({
@@ -14364,40 +16197,31 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let vendorId = gatekeeperVendorId(this.impl.storage.gatekeepers.get(action.gatekeeperId));
     let creator = action.action === "create" && creation && vendorId
         ? await this.#clientUser.getVerifier(creation.accountId, vendorId) : null;
-    await this.impl.applyPendingAction(action, profile, false,
+    await this.impl.applyPendingAction(action, profile,
         creator ? {creator, configuration: creation?.configuration ?? null} : undefined);
 
-    // Clearing this manual gate may unblock later auto-eligible pending actions on the same
-    // gatekeeper, so cascade a drain (in-order) once this one is applied.
-    this.impl.ctx.waitUntil(this.#drainAutoApprovalsAndResume(action.gatekeeperId));
+    // Clearing this gate may unblock staged actions held behind it on the same gatekeeper, so
+    // cascade a drain (in-order) once this one is applied.
+    this.impl.ctx.waitUntil(this.#drainAutoApprovalsAsClient(action.gatekeeperId));
   }
 
-  // A drain can decide an agent turn's last awaited action, which must resume that turn just as a
-  // manual approval does.
-  async #drainAutoApprovalsAndResume(gatekeeperId: WorkpieceId): Promise<void> {
-    // Snapshot every awaited action, even auto-eligible ones that didn't suspend their turn: a turn
-    // suspended on a manual action can also be waiting on them. Accepted cost: one applied here
-    // (e.g. a retried auto-apply failure) can resume a turn that never suspended.
-    let awaited = new Map<number, number>();  // action id -> chat id
+  // Applies what staging holds on the connection (drainAutoApprovals), first recording the calling
+  // user as the initiator of each stopped turn waiting on an awaited action there
+  // (rememberDecisionInitiator): an apply that follows may decide one, and must resume that turn
+  // just as a manual approval does.
+  async #drainAutoApprovalsAsClient(gatekeeperId: WorkpieceId): Promise<void> {
     let profile: AiChatAuthorInfo | undefined;
     // Legacy adoption scans chat history, so close the single KV cursor before adopting or awaiting.
     let pending = [...this.impl.storage.actions.pendingByGatekeeper.get(gatekeeperId)];
     for (let record of pending) {
       if (record.type === "action" && record.caller.from === "agent" &&
-          record.description.awaitDecision) {
-        awaited.set(record.id, record.caller.chatId);
-        if (!this.impl.storage.activeAgents.get(record.caller.chatId)) {
-          profile ??= await this.#getClientProfile();
-          this.impl.rememberDecisionInitiator(record.caller.chatId, this.#clientUser.id.toString(), profile);
-        }
+          record.description.awaitDecision &&
+          !this.impl.storage.activeAgents.get(record.caller.chatId)) {
+        profile ??= await this.#getClientProfile();
+        this.impl.rememberDecisionInitiator(record.caller.chatId, this.#clientUser.id.toString(), profile);
       }
     }
     await this.impl.drainAutoApprovals(gatekeeperId);
-    // The shared apply path claims new turns; this also covers legacy rows adopted above.
-    for (let [id, chatId] of awaited) {
-      if (this.impl.storage.actions.get(id)?.state !== "approved") continue;
-      this.impl.resumeAgentAfterDecision(chatId, id);
-    }
   }
 
   async listHooks(): Promise<BoundHookInfo[]> {
@@ -14470,63 +16294,44 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       throw new Error(`Can't reject an observation: ${id}`);
     }
 
-    if (action.action === "create") {
-      // Rejecting a creation removes its connection, as disconnecting would (clearing queued
-      // pushes' marks), and rejects every action queued against the simulated resource: none can
-      // apply now. Their gatekeeper-side state goes with the facet's storage, so no rejectAction()
-      // is called.
-      let profile = await this.#getClientProfile();
-      using _decision = this.impl.claimDecision(id);
-      let queued = Array.from(
-          this.impl.storage.actions.pendingByGatekeeper.get(action.gatekeeperId));
-      this.impl.removeGatekeeper(action.gatekeeperId);
-      for (let record of queued) {
-        if (record.type !== "action") continue;
-        record.state = "rejected";
-        record.appliedAt = new Date();
-        record.resolvedBy = profile;
-        this.impl.storage.actions.put(record);
-        this.impl.traceAgentActionApproval(record, "denied");
-        if (record.caller.from === "agent") {
-          this.impl.resumeAgentAfterDecision(record.caller.chatId, record.id);
-        }
-      }
-      return;
-    }
-
-    let gatekeeper = await this.impl.getGatekeeperFacet(action.gatekeeperId);
-
     // Resolve the rejecter's identity before notifying the gatekeeper, so a failed profile fetch
     // can't leave the action rejected with the gatekeeper but still "pending" in storage.
     let profile = await this.#getClientProfile();
+    let builtOn = await this.impl.rejectPendingAction(action, profile);
+    if (action.action === "create") return;
 
-    using _decision = this.impl.claimDecision(id);
-    await gatekeeper.rejectAction(action.action);
-
-    action.state = "rejected";
-    action.appliedAt = new Date();
-    action.resolvedBy = profile;
-    // A rejected push's pending-push marks are removed in the same durable step as the state
-    // change (nothing was transmitted, so nothing became proven). No-op for pushless actions.
-    this.impl.storage.transaction(() => {
-      this.impl.gitCache.clearPushMarks(action.id);
-      this.impl.storage.actions.put(action);
-    });
-    this.impl.traceAgentActionApproval(action, "denied");
-    if (action.caller.from === "agent") {
-      this.impl.resumeAgentAfterDecision(action.caller.chatId, action.id);
+    // When simulated work was built on the action, its chat's agent is told of the denial in its
+    // next turn, which replays the log.
+    let chatId = action.caller.from !== "hook" ? action.caller.chatId : undefined;
+    if (builtOn && chatId !== undefined) {
+      // As the rejection recorded it: an apply may have failed since `action` was read.
+      let rejected = this.impl.storage.actions.get(id);
+      let unknown = rejected?.type === "action" && rejected.applyError?.outcomeUnknown;
+      this.impl.addChatMessages(chatId, profile, [
+        {
+          type: "actionDenied", actionId: action.id, title: action.description.title,
+          ...(unknown ? {outcomeUnknown: true as const} : {}),
+        },
+      ]);
     }
 
     // Deny leaves the turn ended, like denyConnectionRequest. The rejected record also prevents a
-    // sibling approval from resuming this turn. Like an approval, though, clearing this manual gate
-    // may unblock later auto-eligible pending actions, whose turns do resume.
-    this.impl.ctx.waitUntil(this.#drainAutoApprovalsAndResume(action.gatekeeperId));
+    // sibling approval from resuming this turn. A denial applies nothing: the user may be midway
+    // through denying several.
   }
 
-  // Enable auto-approval of actions carrying `actionKind` on the given gatekeeper. Stores the
-  // opt-in rule (one of the two gates required to auto-apply -- the action's own `autoApprovable`
-  // verdict is the other) with the kind's display label, and immediately drains any pending
-  // actions that this newly unblocks. Auto-approval rules are workspace-wide per gatekeeper.
+  async acceptStagedActions(through?: number): Promise<{outcome: "applied" | "failed"}> {
+    let profile = await this.#getClientProfile();
+    let taken = this.impl.branchSnapshot(null, through);
+    return {outcome: await this.impl.acceptBranch(null, taken, profile) ? "applied" : "failed"};
+  }
+
+  async discardStagedActions(): Promise<void> {
+    await this.impl.discardBranch(null, 0, await this.#getClientProfile());
+  }
+
+  // Stores an auto-approval rule for `actionKind` on the given gatekeeper, with the kind's display
+  // label. It covers actions in chats in Review (see #reviewRule).
   async setAutoApprovedActionKind(gatekeeperId: WorkpieceId, actionKind: ActionKind)
       : Promise<void> {
     let gatekeeper = this.impl.storage.gatekeepers.get(gatekeeperId);
@@ -14540,17 +16345,14 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       actionKind,
       enabledBy: profile,
     });
-    // Apply the currently-visible pending action(s) with this tag right away.
-    this.impl.ctx.waitUntil(this.#drainAutoApprovalsAndResume(gatekeeperId));
   }
 
-  // Remove the auto-approval rule for `tag` on the given gatekeeper, so future matching actions
-  // require manual approval again.
+  // Remove the auto-approval rule for `tag` on the given gatekeeper.
   async removeAutoApprovedActionKind(gatekeeperId: WorkpieceId, tag: string): Promise<void> {
     this.impl.storage.autoApproveTags.delete(`${gatekeeperId}:${tag}`);
   }
 
-  // List the enabled auto-approval rules.
+  // List the stored auto-approval rules.
   async listAutoApprovedActionKinds()
       : Promise<Array<{ gatekeeperId: WorkpieceId; actionKind: ActionKind }>> {
     return [...this.impl.storage.autoApproveTags.list()].map(rule => ({
@@ -14585,7 +16387,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         // second step after the record is first persisted (see addGatekeeper). It can be absent if
         // that describe() failed, or for records predating the field, so fall back to a placeholder.
         resourceTitle: gk.resourceTitle || "(title unavailable)",
-        vendorId: gk.creationSpec?.type === "gatekeeper" ? gk.creationSpec.vendorId : undefined,
+        vendorId: gk.creationSpec.type === "gatekeeper" ? gk.creationSpec.vendorId : undefined,
         actionKind,
         alreadyEnabled:
             this.impl.storage.autoApproveTags.get(`${gk.id}:${actionKind.tag}`) !== undefined,
@@ -14856,44 +16658,16 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       return {
         // Never inline image bytes here: up to 200 messages of 4 MiB images each would exceed the
         // 32 MiB RPC limit. Clients fetch them with getChatAttachmentContent().
-        messages: result.map((msg) => this.#getChatMessageForClient(msg, {left: 0})),
+        messages: result.map((msg) => chatMessageForClient(this.impl, msg, {left: 0})),
         nextBeforeSequence: hasMore ? result[0].sequence : undefined,
       };
     }
-    let checkpoint = beforeSequence === undefined
-        ? this.impl.getActiveChatCompaction(chatId)
-        : this.impl.getChatCompactionBelow(chatId, beforeSequence);
-    let result = [...this.impl.storage.chats.list({
-      prefix: chatKeyPrefix(chatId),
-      start: checkpoint && chatKey(chatId, checkpoint.compactedTo),
-      end: beforeSequence === undefined ? undefined : chatKey(chatId, beforeSequence),
-    })];
-    // Newest first, so the images in view when the chat opens are the ones that come inline.
-    let inlineBytes = {left: MAX_CLIENT_INLINE_PAGE_BYTES};
-    return {
-      messages: result.toReversed().map((msg) => this.#getChatMessageForClient(msg, inlineBytes))
-          .toReversed(),
-      compacted: checkpoint && {
-        to: checkpoint.compactedTo,
-        summary: checkpoint.summary,
-        proposedChange: checkpoint.proposedChange,
-      },
-    };
+    return chatHistoryPage(this.impl, chatId, beforeSequence);
   }
 
   async getChatMessage(chatId: number, sequence: number): Promise<AiChatMessage | undefined> {
     let msg = this.impl.storage.chats.get(chatKey(chatId, sequence));
-    return msg && this.#getChatMessageForClient(msg);
-  }
-
-  #getChatMessageForClient(msg: StoredChatMessage, inlineBytes?: {left: number}): AiChatMessage {
-    if (msg.type === "action") {
-      let record = this.impl.storage.actions.get(msg.actionId);
-      if (record) {
-        msg.actionLog = actionRecordToLog(record);
-      }
-    }
-    return this.impl.hydrateChatMessageForClient(msg, inlineBytes);
+    return msg && chatMessageForClient(this.impl, msg);
   }
 
   async subscribeToChat(subscriber: RpcStub<AiChatSubscriber>, startAfter?: Date)
@@ -14926,7 +16700,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
     let self = this;
     function deliverMessage(record: AiChatMessage) {
-      subscriber.message(self.#getChatMessageForClient(record)).catch(unsubscribe);
+      subscriber.message(chatMessageForClient(self.impl, record)).catch(unsubscribe);
     }
 
     let msgSubscriber = {
@@ -15016,10 +16790,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async newChat(initialMessage: string | SlashCommandRequest, chosenModelId: string | null,
-                options?: ChatMessageOptions): Promise<number> {
+                mode: ChatMode, options?: ChatMessageOptions): Promise<number> {
     let userMeta = await retryOnDoReset(
         () => this.#clientUser.getChatContext(chosenModelId), this.impl.logger);
-    return this.impl.newChat(this.#clientUser, userMeta, initialMessage, options);
+    return this.impl.newChat(this.#clientUser, userMeta, initialMessage, mode, options);
   }
 
   async sendChatMessage(
@@ -15047,11 +16821,19 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.storage.chatMeta.put(meta);
   }
 
-  async mergeChanges(chatId: number): Promise<MergeChangesResult> {
+  async setChatMode(chatId: number, mode: ChatMode): Promise<void> {
+    this.impl.assertChatModePermitted(mode);
+    let meta = this.impl.getChatMetaOrThrow(chatId);
+    meta.mode = mode;
+    this.impl.storage.chatMeta.put(meta);
+  }
+
+  async mergeChanges(chatId: number, options?: MergeChangesOptions)
+      : Promise<MergeChangesResult> {
     let userMeta = await retryOnDoReset(
         () => this.#clientUser.getChatContext(null), this.impl.logger);
-    return await this.impl.withChatLock(chatId,
-        () => this.impl.mergeChanges(chatId, userMeta, this.#clientUser.id.toString()));
+    return await this.impl.withChatLock(chatId, () => this.impl.mergeChanges(
+        chatId, userMeta, this.#clientUser.id.toString(), options?.through));
   }
 
   async revertChanges(chatId: number, revertFrom: number): Promise<void> {
@@ -15060,15 +16842,29 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     }
 
     let author = await this.#getClientProfile();
-    await this.impl.withChatLock(chatId,
-        () => this.impl.revertChanges(chatId, revertFrom, author));
+    await this.impl.withChatLock(chatId, async () => {
+      await this.impl.revertChanges(chatId, revertFrom, author);
+      await this.impl.discardBranch(chatId, revertFrom, author);
+    });
   }
 
   async deleteChat(chatId: number): Promise<void> {
     let startedAt = Date.now();
+    // The chat's branch is discarded (below): nothing could accept a deleted chat's pending
+    // actions, or show them. Its agent stops first, so that its turn is over before the chat goes.
+    let discarding = await this.#getClientProfile();
+    this.impl.cancelAgent(chatId);
+    await this.impl.waitForAgentIdle(chatId);
+
+    // Before anything is deleted: a gatekeeper refusing a rejection fails the deletion with the
+    // chat as it was, for the user to retry.
+    await this.impl.discardBranch(chatId, 0, discarding);
+
     // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
-    // and provisional binding edges.
+    // and provisional binding edges. Its drafts of surviving gadgets stop too, so none keeps
+    // running the discarded code.
     await this.impl.removeChatWorkpieces(chatId);
+    this.impl.proposedChangesChanged(chatId);
     this.impl.storage.chatMeta.delete(chatId);
     this.impl.storage.chatContext.delete(chatId);
     for (let event of Array.from(this.impl.storage.chatNotifications.list({prefix: chatKeyPrefix(chatId)}))) {
@@ -15134,6 +16930,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // Clean up all in-memory live state for this chat.
     this.impl.destroyLiveChat(chatId);
 
+    // Again last, once no turn can start in the chat (see deliverAgentCallback), for any action
+    // one submitted since the discard above.
+    await this.impl.discardBranch(chatId, 0, discarding);
+
     this.impl.logger.info("deleted chat", {
       event: "chat.delete.completed", chatId, durationMs: Date.now() - startedAt,
     });
@@ -15195,7 +16995,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       // or web fetch it stopped to wait on. Not the other records logged under it: the `changes` a
       // step that replied and edited records after its reply, nor an agentNudge (as Stop logs one).
       if (msg.author.type === "agent" && WAIT_FOR_AGENT_RESULT_TYPES.has(msg.type)) {
-        return this.#getChatMessageForClient(msg);
+        return chatMessageForClient(this.impl, msg);
       }
     }
     return null;
@@ -15582,43 +17382,66 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
 
   // Verifies the collaborator for this one gadget (see OverseerImpl.authorizeGadget) before
   // handing it over. A gadget their access does not include is refused exactly like one that
-  // doesn't exist, so the refusal reveals nothing about the workspace.
+  // doesn't exist, so the refusal reveals nothing about the workspace. Each call is recorded as a
+  // `sharing/v1` `open` of the gadget.
   async getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>> {
     let clientUser = this.impl.users.get(this.impl.users.idFromString(this.clientUserId));
-    if (!await this.impl.authorizeGadget(
-        this.clientProfileId, clientUser, id, configureObservers)) {
-      throw new Error(`No such gadget: ${id}`);
-    }
-    // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
-    //     type system doesn't know this.
-    return new UseGadgetClientInterface(this.impl, id, this.clientUserId, this.clientProfileId);
+    let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
+    return await open.track(async (): Promise<RpcStub<GadgetClient>> => {
+      if (!await this.impl.authorizeGadget(
+          this.clientProfileId, clientUser, id, configureObservers, open)) {
+        throw new Error(`No such gadget: ${id}`);
+      }
+      // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
+      //     type system doesn't know this.
+      return new UseGadgetClientInterface(this.impl, id, this.clientUserId, this.clientProfileId);
+    });
   }
 
+  // Clients ask this before opening a gadget, and open nothing if it throws, so a refusal here is
+  // recorded as a refused `sharing/v1` `open` of the gadget. An answer is not: the open that
+  // follows it is recorded.
   async isViewOnly(id: WorkpieceId): Promise<boolean> {
     let mode = await this.impl.gadgetOpenMode(this.clientProfileId, id);
-    if (!mode) throw new Error(`No such gadget: ${id}`);
+    if (!mode) {
+      let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
+      await open.track(async () => {
+        open.refuse("no_gadget_access");
+        throw new Error(`No such gadget: ${id}`);
+      });
+    }
     return mode === "view";
   }
 
   // Unlike getGadget(), verifies nothing: a snapshot reaches none of what its gadget can (see
   // GadgetSnapshotClientImpl). Open only to a view grant alone: a live grant opens the live
   // gadget, through verification, and nothing else. Any other gadget is refused the same way, as
-  // is a refresh once the grant is no longer a view alone.
+  // is a refresh once the grant is no longer a view alone. Each call is recorded as a
+  // `sharing/v1` `open` of the snapshot.
   async getGadgetSnapshot(id: WorkpieceId): Promise<RpcStub<GadgetSnapshotClient>> {
-    await this.impl.requireSnapshotSharing();
-    let mayOpen = async () => await this.impl.gadgetOpenMode(this.clientProfileId, id) === "view";
-    if (!await mayOpen()) throw new Error(`No such gadget: ${id}`);
-    // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
-    //     type system doesn't know this.
-    return new GadgetSnapshotClientImpl(
-        this.impl, mayOpen, this.impl.createGadgetSnapshot(id));
+    let open = new SharingOpen(this.impl, this.clientUserId, "snapshot", {gadgetId: id});
+    return await open.track(async (): Promise<RpcStub<GadgetSnapshotClient>> => {
+      await this.impl.requireSnapshotSharing();
+      let mayOpen = async () => await this.impl.gadgetOpenMode(this.clientProfileId, id) === "view";
+      if (!await mayOpen()) {
+        open.refuse("no_gadget_access");
+        throw new Error(`No such gadget: ${id}`);
+      }
+      // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
+      //     type system doesn't know this.
+      return new GadgetSnapshotClientImpl(
+          this.impl, mayOpen, this.impl.createGadgetSnapshot(id));
+    });
   }
 
   // --- Denied methods (build-only) ---
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
   async deleteSelf(): Promise<void> { this.#deny(); }
+  async getAdminGrant(): Promise<AdminAccessGrant | null> { this.#deny(); }
+  async grantAdminAccess(): Promise<AdminAccessGrant> { this.#deny(); }
+  async revokeAdminAccess(): Promise<void> { this.#deny(); }
   async createGadget(_title: string): Promise<RpcStub<GadgetClient>> { this.#deny(); }
   async submitCodeChange(_chatId: number, _submission: CodeChangeSubmission)
       : Promise<{generation: number, revision: number}> {
@@ -15647,6 +17470,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async newAgentSpawnerGatekeeper(_config: AgentSpawnerConfig): Promise<GatekeeperClient<any>> {
     this.#deny();
   }
+  async newAdminGatekeeper(): Promise<GatekeeperClient<any>> {
+    this.#deny();
+  }
   async listAgentSpawners(_chatId?: number): Promise<AgentSpawnerInfo[]> { this.#deny(); }
   // Pending actions are queried eagerly for the badge; resolved history is demand-loaded. Return
   // an empty terminal page so this speculative read does not fail for "use" collaborators.
@@ -15656,6 +17482,8 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   }
   async approveAction(_id: number): Promise<void> { this.#deny(); }
   async rejectAction(_id: number): Promise<void> { this.#deny(); }
+  async acceptStagedActions(): Promise<{outcome: "applied" | "failed"}> { this.#deny(); }
+  async discardStagedActions(): Promise<void> { this.#deny(); }
   async listHooks(): Promise<BoundHookInfo[]> { this.#deny(); }
   async enableHook(_id: number): Promise<void> { this.#deny(); }
   async disableHook(_id: number): Promise<void> { this.#deny(); }
@@ -15701,7 +17529,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   }
   async viewChat(_chatId: number): Promise<RpcStub<{}>> { this.#deny(); }
   async newChat(_initialMessage: string | SlashCommandRequest, _modelId: string | null,
-                _options?: ChatMessageOptions): Promise<number> {
+                _mode: ChatMode, _options?: ChatMessageOptions): Promise<number> {
     this.#deny();
   }
   async sendChatMessage(_chatId: number, _message: string | SlashCommandRequest,
@@ -15718,7 +17546,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
     this.#deny();
   }
   async setChatTitle(_chatId: number, _title: string): Promise<void> { this.#deny(); }
-  async mergeChanges(_chatId: number): Promise<MergeChangesResult> {
+  async setChatMode(_chatId: number, _mode: ChatMode): Promise<void> { this.#deny(); }
+  async mergeChanges(_chatId: number, _options?: MergeChangesOptions)
+      : Promise<MergeChangesResult> {
     this.#deny();
   }
   async revertChanges(_chatId: number, _revertFrom: number): Promise<void> { this.#deny(); }
@@ -15779,23 +17609,24 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
 
 // A deployment admin's read-only view of the workspace (see AdminWorkspaceView in api.ts and
 // OverseerDurableObject.openForAdmin()). Deliberately not an Overseer: it holds no session, joins
-// no presence or fan-out, and never reads through a connection: its reads of trees, history and
-// a chat's pending paths never pull, and what a connection could tell it, it reads from the
-// workspace's own records instead. Beyond the workspace's storage it reads only the owner's
-// profile, from their account (describe() and listShareLinks()). Every method runs through
-// #call, which reads the call's answer and records the call in the deployment-wide log before
-// returning anything.
+// no presence or fan-out, and never reads through a connection: its reads of trees, files,
+// history, attachments and a chat's pending content never pull, and what a connection could
+// tell it, it reads from the workspace's own records instead. Beyond the workspace's storage it
+// asks only the owner's account: for their profile (describe() and listShareLinks()), and, when
+// a call that would return content finds no live grant stored here, for their account-wide
+// grant (OverseerImpl.contentGrant()). Every method runs through #call, which reads the call's
+// answer and records the call in the deployment-wide log before returning anything.
 @validateRpc()
 class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
   #impl: OverseerImpl;
   #adminId: string;
   #reason: string;
   #sessionId: string;
-  #terms: AdminViewTerms;
+  #terms: AdminWorkspaceViewTerms;
   #ownerId: string;
 
   constructor(impl: OverseerImpl, adminId: string, reason: string, sessionId: string,
-              terms: AdminViewTerms, ownerId: string) {
+              terms: AdminWorkspaceViewTerms, ownerId: string) {
     super();
     this.#impl = impl;
     this.#adminId = adminId;
@@ -15808,7 +17639,8 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
   // Mints a view, recording the open as its first call (see openForAdmin()). Static, so that
   // auditing stays off the view's RPC surface.
   static async open(impl: OverseerImpl, adminId: string, reason: string, sessionId: string,
-                    terms: AdminViewTerms, ownerId: string): Promise<AdminWorkspaceViewImpl> {
+                    terms: AdminWorkspaceViewTerms, ownerId: string)
+      : Promise<AdminWorkspaceViewImpl> {
     let view = new AdminWorkspaceViewImpl(impl, adminId, reason, sessionId, terms, ownerId);
     await view.#call(
         "inspectWorkspace", {expiresAt: terms.expiresAt.toISOString()}, () => undefined);
@@ -15826,28 +17658,70 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
 
   // Runs one call through adminViewCall(): checks the view, reads the deployment's setting and
   // checks again. While the setting is "off" the call is recorded and refused, having read
-  // nothing. Any other call reads its answer with `read` (never through a connection), is checked
-  // once more, and is recorded. Only then is it answered, so nothing it read leaves the server
-  // unrecorded, and a call whose record cannot be written fails and returns nothing. A read that
-  // fails is recorded as an attempt, and the call fails with the read's error. The host is built
-  // at each call, so its audit log and logger are the Overseer's at that call, and the environment
-  // is read at each use within it.
+  // nothing, and so is a call of a method that answers with content alone when it may return
+  // none (see below). Any other call reads its answer with `read` (never through a connection),
+  // is checked once more, and is recorded. Only then is it answered, so nothing it read leaves
+  // the server unrecorded, and a call whose record cannot be written fails and returns nothing. A
+  // read that fails is recorded as an attempt, and the call fails with the read's error. The host
+  // is built at each call, so its audit log and logger are the Overseer's at that call, and the
+  // environment is read at each use within it.
+  //
+  // `read` is told whether the call may return content: only under a grant (see below), and
+  // otherwise it withholds what the "metadata" level withholds. `holdsContent` says whether the
+  // answer of a call made under a grant held any, which is what its record says it exposed.
   async #call<T>(method: AdminWorkspaceMethod, args: Record<string, string | number | undefined>,
-      read: () => T | Promise<T>): Promise<T> {
+      read: (content: boolean) => T | Promise<T>,
+      holdsContent: (answer: T) => boolean = () => false): Promise<T> {
     let impl = this.#impl;
+    // What the record says of the call beyond its arguments, as the call learns it. The level
+    // stays "off" for a call refused for that, which is recorded without its read having run.
+    let access: AdminWorkspaceAccess = "off";
+    let exposed: AdminAccessExposure = "metadata";
+    let refused: AdminAccessRecord["refused"];
+    let grant: AdminAccessGrant | undefined;
     return adminViewCall({
       env: () => impl.env,
       audits: impl.adminAudits,
       logger: impl.logger,
       assertLive: () => this.#assertLive(),
-      recordOf: refused => this.#recordOf(method, args, refused),
-    }, read);
+      recordOf: off => this.#recordOf(method, args, access, exposed, grant?.id, off ?? refused),
+    }, async level => {
+      access = level;
+      // A grant is looked for only by a call that could return content under one: a method whose
+      // answer can hold content, on a view opened for content, while the level in force is
+      // "content". So a metadata view, a method that answers with metadata alone and the open
+      // itself never ask the owner's account for a grant. The lookup never throws: when that
+      // account cannot answer, the call is one with no grant.
+      let kind = ADMIN_METHOD_ANSWERS[method];
+      if (kind !== "metadata") {
+        let refusal = adminContentRefusal(this.#terms, {access: level});
+        if (refusal === undefined) {
+          grant = await impl.contentGrant();
+          // Checked again: the lookup may have awaited the owner's account.
+          this.#assertLive();
+          if (grant === undefined) refusal = ADMIN_ACCESS_ERROR_CODES.grantRequired;
+        }
+        // A method that answers with content alone has nothing to answer without a grant, so its
+        // call is recorded and refused, having read nothing: the refusal is thrown as the read's
+        // failure, which adminViewCall() records before the call fails with it. A mixed one goes
+        // on to answer as the "metadata" level does.
+        if (refusal !== undefined && kind === "content") {
+          refused = refusal;
+          throw createAdminAccessError(refusal);
+        }
+      }
+      let answer = await read(grant !== undefined);
+      if (grant !== undefined && holdsContent(answer)) exposed = "content";
+      return answer;
+    });
   }
 
-  // The record of one call, as the deployment-wide log keeps it, as refused when `refused` names
-  // why. Synchronous: adminViewCall() builds and sends a record with nothing awaited since its
+  // The record of one call, as the deployment-wide log keeps it: the level in force when it ran,
+  // what its answer exposed, the grant it ran under when it had one, and why it was refused when
+  // it was. Synchronous: adminViewCall() builds and sends a record with nothing awaited since its
   // last check.
   #recordOf(method: AdminWorkspaceMethod, args: Record<string, string | number | undefined>,
+      access: AdminWorkspaceAccess, exposed: AdminAccessExposure, grantId?: string,
       refused?: AdminAccessRecord["refused"]): AdminAccessRecord {
     let impl = this.#impl;
     return {
@@ -15862,9 +17736,12 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
       // deployment-wide row and so refuse every investigation of this workspace.
       workspaceTitle: cutAdminAuditText(impl.storage.title.get(), MAX_ADMIN_AUDIT_ARG_LENGTH),
       method,
-      args: redactAdminAuditArgs(args),
+      args: redactAdminAuditArgs(args, this.#terms.via),
       reason: this.#reason,
-      access: refused ? "off" : "metadata",
+      requested: this.#terms.access,
+      access,
+      exposed,
+      ...(grantId !== undefined ? {grantId} : {}),
       ...(refused ? {refused} : {}),
     };
   }
@@ -15887,24 +17764,25 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
     return commitId;
   }
 
-  // The chat's current content, its worktree bases read only from stored objects.
-  #pendingContent(chatId: number): Promise<CodeContent> {
+  // The chat's current content, or with `only` that one file (see buildChatContent), its
+  // worktree bases read only from stored objects.
+  #pendingContent(chatId: number, only?: ContentPath): Promise<CodeContent> {
     let impl = this.#impl;
     return impl.getCurrentChatContent(chatId, impl.getChatMetaOrThrow(chatId),
-        (commit, path) => impl.gitCache.readLocalFileAtCommitIfExists(commit, path));
+        (commit, path) => impl.gitCache.readLocalFileAtCommitIfExists(commit, path), only);
   }
 
-  // The owner's profile, from their account: the one thing a view reads beyond the workspace's
-  // storage (describe() and listShareLinks()).
+  // The owner's profile, from their account (describe() and listShareLinks()).
   #ownerProfile(): Promise<AiChatAuthorInfo> {
     return retryOnDoReset(() => this.#impl.ownerUserDo().whoami(), this.#impl.logger);
   }
 
   async describe(): Promise<AdminWorkspaceDescription> {
     let impl = this.#impl;
-    return this.#call("describe", {}, async () => {
+    return this.#call("describe", {}, async content => {
       let owner = await this.#ownerProfile();
       let collaborators = await (await impl.getSharingManager()).listCollaborators();
+      let live = impl.liveAdminGrants();
       return {
         id: impl.ctx.id.toString(),
         // Live data, not a record, so whole.
@@ -15915,25 +17793,42 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         defaultGadgetId: impl.defaultGadgetId,
         owner,
         workpieces: [...impl.storage.gadgets.list()]
-            .map(record => workpieceSummary(record, false)),
+            .map(record => workpieceSummary(record, content)),
         collaborators,
+        access: this.#terms.access,
+        // Who may read content is metadata, so every view lists the grants: the "admins" ones
+        // first, since only an admin can end one, and this is where an admin finds it.
+        grants: [
+          ...live.filter(grant => grant.source === "admins"),
+          ...live.filter(grant => grant.source === "owner"),
+        ],
         expiresAt: this.#terms.expiresAt,
       };
-    });
+    }, description => description.workpieces.some(workpieceHoldsContent));
   }
 
   async listChats(): Promise<AiChatMetadata[]> {
     return this.#call("listChats", {},
-        () => [...this.#impl.storage.chatMeta.list({reverse: true})]
+        content => [...this.#impl.storage.chatMeta.list({reverse: true})]
             .map(meta => this.#impl.chatMetaForClient(meta))
-            .map(withholdChatContent));
+            .map(meta => content ? meta : withholdChatContent(meta)),
+        chats => chats.some(chatHoldsContent));
+  }
+
+  // A member's page without its inlined images: an image's bytes are content this call would
+  // otherwise hold whole, and readChatAttachment() streams them.
+  async getChat(chatId: number, beforeSequence?: number): Promise<AiChatHistoryPage> {
+    return this.#call("getChat", {chatId, beforeSequence}, () => {
+      this.#impl.getChatMetaOrThrow(chatId);
+      return chatHistoryPage(this.#impl, chatId, beforeSequence, false);
+    }, chatPageHoldsContent);
   }
 
   // Each part of the answer names the fields its type declares, since the stored records hold
   // more: a turn's and a queued call's hold their initiator's user id, and a queued call's its
   // raw arguments. Each storage listing is read to its end before the next starts.
   async getChatState(chatId: number): Promise<AdminChatState> {
-    return this.#call("getChatState", {chatId}, () => {
+    return this.#call("getChatState", {chatId}, content => {
       let storage = this.#impl.storage;
       let meta = this.#impl.getChatMetaOrThrow(chatId);
       let turn = storage.activeAgents.get(chatId);
@@ -15943,11 +17838,12 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         callId: call.callId,
         methodName: call.methodName,
         initiatorModelId: call.initiatorModelId,
+        argsSummary: call.argsSummary,
       }));
       let pendingActionIds = [...storage.actions.byHistoryFilter.get("pending")]
           .filter(({caller}) => "chatId" in caller && caller.chatId === chatId)
           .map(action => action.id);
-      return {
+      let state: AdminChatState = {
         turn: turn && {
           modelId: turn.modelId,
           initiator: turn.initiator,
@@ -15959,7 +17855,8 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         queuedCalls,
         pendingActionIds,
       };
-    });
+      return content ? state : withholdChatStateContent(state);
+    }, chatStateHoldsContent);
   }
 
   // A message's ChatAttachmentRef is the one record of an attachment's metadata. Each entry names
@@ -15979,14 +17876,20 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
     });
   }
 
+  async readChatAttachment(chatId: number, id: string): Promise<ReadableStream<Uint8Array>> {
+    return this.#call("readChatAttachment", {chatId, id},
+        () => this.#impl.openChatAttachment(chatId, id), () => true);
+  }
+
   async listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter})
       : Promise<ActionHistoryPage> {
     validateBeforeId(options?.beforeId);
     return this.#call("listActions", {beforeId: options?.beforeId, filter: options?.filter},
-        () => {
+        content => {
           let page = actionHistoryPage(this.#impl.storage, options);
-          return {...page, entries: page.entries.map(withholdActionContent)};
-        });
+          return content ? page : {...page, entries: page.entries.map(withholdActionContent)};
+        },
+        page => page.entries.some(actionHoldsContent));
   }
 
   async listFiles(gadgetId: WorkpieceId): Promise<TreeNode[]> {
@@ -15994,19 +17897,32 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         () => this.#impl.gitCache.readLocalCommitTree(this.#committedHead(gadgetId)));
   }
 
+  async readFile(gadgetId: WorkpieceId, path: string): Promise<AdminFileContent> {
+    return this.#call("readFile", {gadgetId, path},
+        () => this.#impl.gitCache.readLocalFileAtCommit(this.#committedHead(gadgetId), path),
+        fileHoldsContent);
+  }
+
   // `limit`, the depth the validator answers with, bounds the walk: readCommitLog() stops only at
   // a depth it is handed. The record keeps `depth` as the caller gave it.
   async getCommitLog(fromCommit: string, depth?: number): Promise<CommitInfo[]> {
     let limit = adminCommitLogDepth(depth);
     return this.#call("getCommitLog", {fromCommit, depth},
-        () => this.#impl.gitCache
+        content => this.#impl.gitCache
             .readCommitLog(this.#storedCommit(fromCommit), {depth: limit, stopAtMissing: true})
-            .map(withholdCommitContent));
+            .map(commit => content ? commit : withholdCommitContent(commit)),
+        log => log.some(commitHoldsContent));
   }
 
   async listFilesAtCommit(commitId: string): Promise<TreeNode[]> {
     return this.#call("listFilesAtCommit", {commitId},
         () => this.#impl.gitCache.readLocalCommitTree(this.#storedCommit(commitId)));
+  }
+
+  async readFileAtCommit(commitId: string, path: string): Promise<AdminFileContent> {
+    return this.#call("readFileAtCommit", {commitId, path},
+        () => this.#impl.gitCache.readLocalFileAtCommit(this.#storedCommit(commitId), path),
+        fileHoldsContent);
   }
 
   async listChangedPaths(fromCommit: string, toCommit: string): Promise<string[]> {
@@ -16068,7 +17984,8 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
                   if (base !== undefined) removed.push(path);
                 } else if (base === undefined) {
                   added.push(path);
-                } else if (base.oid !== (typeof file === "string" ? blobOid(file) : file.oid)) {
+                } else if (base.oid !== (typeof file === "string" ? blobOid(file)
+                    : isGitlinkRef(file) ? file.commitId : file.oid)) {
                   modified.push(path);
                 }
               }
@@ -16089,8 +18006,43 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
     });
   }
 
+  async readPendingFile(chatId: number, gadgetId: WorkpieceId, path: string)
+      : Promise<AdminFileContent> {
+    return this.#call("readPendingFile", {chatId, gadgetId, path},
+        async (): Promise<AdminFileContent> => {
+          let impl = this.#impl;
+          let files = (await this.#pendingContent(chatId, {gadgetId, path})).get(gadgetId);
+          if (files === undefined || impl.storage.gadgets.get(gadgetId) === undefined) {
+            throw new Error(`Chat ${chatId} holds no changes to workpiece ${gadgetId}.`);
+          }
+          let file = files.get(path);
+          if (file === undefined) return {kind: "absent"};
+          // A pin's base file the chat leaves as it was is read as that commit's file is.
+          let baseCommit = pinnedBaseCommit(file);
+          if (baseCommit !== undefined) return impl.gitCache.readLocalFileAtCommit(baseCommit, path);
+          // A submodule the chat set reads as one in a commit does (see readLocalFileAtCommit).
+          if (isGitlinkRef(file)) {
+            let {commitId} = file;
+            return {kind: "unreadable", message: submoduleMessage(path, commitId), commitId};
+          }
+          if (typeof file !== "string") {
+            // Bytes are streamed from the stored blob, never read whole.
+            return {
+              kind: "stream", byteLength: file.byteLength,
+              content: blobByteStream(impl.gitCache.openBlobRef(file.oid, file.byteLength)),
+            };
+          }
+          // The size of the text's UTF-8 encoding decides how the file arrives; a stream encodes
+          // it a piece at a time, so its encoding is never held whole beside the text.
+          let byteLength = utf8ByteLength(file);
+          return byteLength > MAX_BUFFERED_BLOB_SIZE
+              ? {kind: "stream", byteLength, content: textByteStream(file)}
+              : {kind: "text", text: file};
+        }, fileHoldsContent);
+  }
+
   async listGatekeepers(): Promise<AdminGatekeeperInfo[]> {
-    return this.#call("listGatekeepers", {}, () => {
+    return this.#call("listGatekeepers", {}, content => {
       let storage = this.#impl.storage;
       let gadgets = [...storage.gadgets.list()].filter(record => record.type === "gadget");
       let hooks = boundHookInfos(this.#impl);
@@ -16099,23 +18051,27 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         resourceTitle: record.resourceTitle,
         resourceUrl: record.resourceUrl,
         vendorId: gatekeeperVendorId(record),
-        creationSpec: record.creationSpec && withholdCreationContent(record.creationSpec),
+        creationSpec: content ? record.creationSpec : withholdCreationContent(record.creationSpec),
         createdBy: record.createdBy,
         bindings: gadgets.flatMap(gadget => Object.entries(gadget.bindings)
             .filter(([, edge]) => edge.target === record.id)
             .map(([name, edge]) => ({
               gadgetId: gadget.id, name, ...(edge.pending ? {chatId: edge.pending.chatId} : {}),
             }))),
-        hooks: hooks.filter(hook => hook.gatekeeperId === record.id).map(withholdHookContent),
+        hooks: hooks.filter(hook => hook.gatekeeperId === record.id)
+            .map(hook => content ? hook : withholdHookContent(hook)),
       }));
-    });
+    }, gatekeepers => gatekeepers.some(gatekeeper =>
+        (gatekeeper.creationSpec !== undefined && creationHoldsContent(gatekeeper.creationSpec)) ||
+        gatekeeper.hooks.some(hookHoldsContent)));
   }
 
   // Each entry names the fields its type declares, since a stored record also holds the observer
   // id, the handle connections know the collaborator by. A profile the collaborator table lacks
   // is made of the id alone, as a share link's creator's is. Choices come in connection id
   // order, as an object lists integer keys, and one outlives its connection, which then gives it
-  // no vendor. The listing is read to its end before the connections are read.
+  // no vendor. A connection whose verifier the Workshop mints has no account chosen, so its null
+  // entry is left out. The listing is read to its end before the connections are read.
   async listObservers(): Promise<AdminObserver[]> {
     return this.#call("listObservers", {}, async () => {
       let storage = this.#impl.storage;
@@ -16123,11 +18079,12 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
       return [...storage.observers.list()].map((record): AdminObserver => ({
         profile: sharing.getCreatorProfile(record.profileId) ??
             {type: "user", id: record.profileId, name: record.profileId},
-        accountChoices: Object.entries(record.accountChoices).map(([id, {accountId}]) => ({
-          gatekeeperId: Number(id),
-          accountId,
-          vendorId: gatekeeperVendorId(storage.gatekeepers.get(Number(id))),
-        })),
+        accountChoices: Object.entries(record.accountChoices).flatMap(([id, {accountId}]) =>
+          accountId === null ? [] : [{
+            gatekeeperId: Number(id),
+            accountId,
+            vendorId: gatekeeperVendorId(storage.gatekeepers.get(Number(id))),
+          }]),
       }));
     });
   }
@@ -16146,8 +18103,8 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
         () => this.#impl.shareLinkInfos(() => this.#ownerProfile()));
   }
 
-  // The stored rules as they are, whether or not any can apply now (see AdminAutoApproval). What
-  // each connection could auto-approve is not read: that would ask every bound connection.
+  // The stored rules as they are (see AdminAutoApproval). What each
+  // connection could auto-approve is not read: that would ask every bound connection.
   async listAutoApprovals(): Promise<AdminAutoApproval[]> {
     return this.#call("listAutoApprovals", {},
         () => [...this.#impl.storage.autoApproveTags.list()].map(
@@ -16156,7 +18113,9 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
 
   async listBlueprints(): Promise<BlueprintGadgetSummary[]> {
     return this.#call("listBlueprints", {},
-        () => this.#impl.blueprintSummaries().map(withholdBlueprintContent));
+        content => this.#impl.blueprintSummaries()
+            .map(blueprint => content ? blueprint : withholdBlueprintContent(blueprint)),
+        blueprints => blueprints.some(blueprintHoldsContent));
   }
 
   async getDiagnostics(): Promise<AdminWorkspaceDiagnostics> {
@@ -16197,7 +18156,7 @@ async function runAdminWrite(impl: OverseerImpl, action: AdminWriteAction, args:
       // A stop drops the chat's queued steers, which the client that stops puts in its draft. No
       // client stops this turn, so they are logged first, as when a turn fails: they stay in the
       // chat as their senders' messages, and the agent reads them when it next runs.
-      impl.takeSteers(chatId);
+      impl.takeSteers(chatId, () => true);
       impl.cancelAgent(chatId);
       return;
 
@@ -16209,6 +18168,23 @@ async function runAdminWrite(impl: OverseerImpl, action: AdminWriteAction, args:
   }
   // Reached by no action: one without an operation above does not compile.
   action satisfies never;
+}
+
+// Whether the approved request `requestId` has given this workspace its grant: a request is
+// applied once, so a grant naming it means the request was handed over before.
+function grantedByRequest(impl: OverseerImpl, requestId: string): boolean {
+  for (let grant of impl.storage.adminGrants.list()) {
+    if (grant.requestId === requestId) return true;
+  }
+  return false;
+}
+
+// The profile of the admin `admin` (a canonical user id) as a workspace keeps it of an admin's
+// write or grant: their account's, or the id alone for an admin whose account has no profile.
+async function adminProfile(impl: OverseerImpl, admin: string): Promise<AiChatAuthorInfo> {
+  return await retryOnDoReset(
+      () => impl.users.getByName(admin).whoamiIfExists(), impl.logger) ??
+      {type: "user", id: admin, name: admin};
 }
 
 // Capability representing one gadget workpiece, handed to "build"-role sessions via
@@ -16681,7 +18657,8 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   // See GadgetClientImpl: `joinedAs` counts a collaborator's retained capability toward
   // #hasCollaboratorSession; omitted for the owner's and for internal construction. Sessions it
   // opens count too (see openGatekeeperSession). `actorUserId` (hex user DO ID of the client
-  // holding this capability) feeds analytics only.
+  // holding this capability) names who removes the connection, for analytics and as the
+  // rejecter of the actions still queued on it.
   #leaveSession?: () => void;
 
   constructor(private impl: OverseerImpl, private id: number,
@@ -16697,15 +18674,31 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   }
 
   async remove(): Promise<void> {
+    let resolvedBy = await retryOnDoReset(() => this.impl.wrapUserDo(
+        this.impl.users.get(this.impl.users.idFromString(this.actorUserId))).whoami(),
+        this.impl.logger);
     let record = this.impl.storage.gatekeepers.get(this.id);
-    this.impl.removeGatekeeper(this.id);
+    // Already removed, as by an earlier call: nothing is left to do or record.
+    if (!record) return;
+    // Admission checks the connection until it is removed, so a chat that read through it must
+    // go first. Nothing may yield from this check to the removal.
+    if (this.impl.observerLedger.chatsUsing(this.id).length > 0) {
+      throw new Error(
+          "The chats using this connection changed. Review the updated list and try again.");
+    }
+    this.impl.removeGatekeeper(this.id, resolvedBy);
     this.impl.recordGadgetAnalytics({
       event_name: "connection_removed",
       user_id: this.actorUserId,
       gatekeeper_id: this.id,
-      connection_type: connectionTypeFromCreationSpec(record?.creationSpec?.type),
-      vendor_id: record?.creationSpec?.type === "gatekeeper" ? record.creationSpec.vendorId : undefined,
+      connection_type: connectionTypeFromCreationSpec(record.creationSpec.type),
+      vendor_id: record.creationSpec.type === "gatekeeper" ? record.creationSpec.vendorId : undefined,
     });
+  }
+
+  async listChatsUsing(): Promise<Pick<AiChatMetadata, "id" | "title">[]> {
+    this.#getRecord();
+    return this.impl.observerLedger.chatsUsing(this.id);
   }
 
   async getId(): Promise<number> {
@@ -16756,19 +18749,19 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
 
   // The session stands where a gadget's server would, so it reads as a gadget whose ID is the
   // connection's own. Workpiece IDs come from one counter, so that names no real gadget, and its
-  // reads reach "build" collaborators only (see OverseerImpl.gadgetsReaching). A connection's
-  // pending actions are one queue, so the session is the same whichever chat it is opened for.
-  async connectToGadget(_chatId?: number): Promise<RpcStub<Session>> {
+  // reads reach "build" collaborators only (see OverseerImpl.gadgetsReaching). Opened for a
+  // forked chat, it is on the chat's branch, as every gadget opened for that chat is (see
+  // OverseerImpl.branchGadgetIds); otherwise it is outside any chat.
+  async connectToGadget(chatId?: number): Promise<RpcStub<Session>> {
+    let meta = chatId === undefined ? undefined : this.impl.storage.chatMeta.get(chatId);
+    let forked = meta !== undefined && this.impl.isForked(meta.id, meta);
     return this.impl.openGatekeeperSession(this.id, this.facet,
-        {from: "gadget", gadgetId: this.id}, undefined, this.joinedAs);
+        {from: "gadget", gadgetId: this.id, ...(forked ? {chatId} : {})}, undefined,
+        this.joinedAs);
   }
 
   async getCreationSpec(): Promise<GatekeeperCreationSpec> {
-    let record = this.#getRecord();
-    if (!record.creationSpec) {
-      throw new Error("This gatekeeper has no creation spec (created before blueprint support).");
-    }
-    return record.creationSpec;
+    return this.#getRecord().creationSpec;
   }
 }
 
@@ -16789,7 +18782,8 @@ class SlashCommandAuthorizerImpl extends NativeRpcTarget implements ObservationA
   }
 
   async getGitCache(): Promise<GitCache> {
-    return new GitCacheImpl(this.impl.gitCache, this.gatekeeperId);
+    return new GitCacheImpl(this.impl.gitCache, this.gatekeeperId, undefined,
+        this.impl.pushVisibleTo(this.gatekeeperId, branchOf(this.caller)));
   }
 
   async requireLive(): Promise<void> {
@@ -16804,6 +18798,10 @@ class SlashCommandAuthorizerImpl extends NativeRpcTarget implements ObservationA
 
   async getExecutionId(): Promise<string | undefined> {
     return undefined;
+  }
+
+  async getBranch(): Promise<BranchView> {
+    return {branch: branchOf(this.caller)};
   }
 
   [Symbol.dispose](): void {
@@ -16902,12 +18900,25 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
   }
 
   async getGitCache(): Promise<GitCache> {
-    return new GitCacheImpl(this.impl.gitCache, this.gatekeeperId);
+    return new GitCacheImpl(this.impl.gitCache, this.gatekeeperId, undefined,
+        this.impl.pushVisibleTo(this.gatekeeperId, branchOf(this.caller)));
   }
 
-  submitAction(action: number, description: ActionDescription): Promise<void> {
+  // Whether this session has looked for Gatekeeper.applyActions() yet (see adoptsBranches).
+  #adoptionChecked = false;
+
+  async submitAction(action: number, description: ActionDescription): Promise<void> {
+    await this.impl.beforeSubmission(this.gatekeeperId, !this.#adoptionChecked);
+    this.#adoptionChecked = true;
     if (this.hookId !== undefined) requireLiveHook(this.impl, this.hookId);
     return this.impl.submitAction(this.gatekeeperId, action, description, this.caller);
+  }
+
+  // Answers from the pending actions: the apply or rejection that decided any other named it to
+  // the gatekeeper.
+  async holdsAction(action: number): Promise<boolean> {
+    return [...this.impl.storage.actions.pendingByGatekeeper.get(this.gatekeeperId)]
+        .some(record => record.type === "action" && record.action === action);
   }
 
   bindHook<Hook extends RpcTarget>(
@@ -16934,6 +18945,11 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
 
   async getExecutionId(): Promise<string | undefined> {
     return this.executionId;
+  }
+
+  // The view startSession() or startHook() handed over with this queue.
+  async getBranch(): Promise<BranchView> {
+    return {branch: branchOf(this.caller)};
   }
 
   async getFetcher(): Promise<Fetcher> {
@@ -16977,8 +18993,7 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
 
 /**
  * The approval queue an agent spawner's sessions receive (see openGatekeeperSession), which also
- * starts agents as that spawner. A spawner from before creationSpec existed can't be told apart
- * from other gatekeepers, so it gets a plain queue and can't spawn.
+ * starts agents as that spawner.
  */
 interface AgentSpawnerQueue extends ApprovalQueue {
   /**
@@ -17096,7 +19111,7 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
   // The spawner's config and bindings, from its record.
   #spawner() {
     let record = this.impl.storage.gatekeepers.get(this.gatekeeperId);
-    if (record?.creationSpec?.type !== "agentSpawner") {
+    if (record?.creationSpec.type !== "agentSpawner") {
       throw new Error("This agent spawner has been deleted.");
     }
     return {config: record.creationSpec.config, bindings: record.bindings ?? {}};
@@ -17137,6 +19152,9 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
       chatToken: crypto.randomUUID(),
       spawnerName: config.displayName,
       spawnerId: this.gatekeeperId,
+      // Nobody attends a spawned agent's chat, so it applies by itself what the user's rules
+      // cover, and no more (see ChatMode).
+      mode: "review",
       ...(spawnedByGadgetId !== undefined ? {spawnedByGadgetId} : {}),
     };
     this.impl.storage.chatMeta.put(meta);
@@ -17144,6 +19162,12 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
     // Snapshot the spawner's accepted bindings as the chat's seed binding layer -- the spawned
     // agent sees only these, never the workspace default list. Entries whose targets no longer
     // exist are dropped.
+    //
+    // TODO: A spawn made by a gadget running on behalf of a chat with pending changes
+    // (`this.caller.chatId`) should see that chat's pending edges too, just as the gadget's own
+    // env does, rather than only the accepted ones. Then the agent that bound a resource into the
+    // spawner sees it take effect right away. Once fixed, drop the "spawned agents get it once the
+    // user accepts" note in #describeSpawnerBindings.
     let bindings: Record<string, WorkpieceId> = Object.create(null);
     for (let [name, {target}] of this.impl.visibleBindings({bindings: edges})) {
       if (this.impl.storage.gadgets.get(target)?.type === "gadget" ||

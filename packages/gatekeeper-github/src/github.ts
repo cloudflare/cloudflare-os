@@ -43,7 +43,13 @@ import {
   exchangeAuthCode,
   refreshGitHubGrant,
   revokeOAuthToken,
+  GitHubRequestSkippedError,
+  GitHubTransportError,
+  graphqlErrorStatus,
   isConnectionExpired,
+  isTransientRefreshFailure,
+  isGraphqlRateLimitError,
+  parseRetryAfterAt,
   withAccountApi,
   type GitHubOAuthGrant,
   type ConditionalRequestResult,
@@ -286,6 +292,13 @@ type StoredProvisionalResource = {
   kind: EntityKind;
   realId?: string;
 };
+
+/**
+ * GraphQL review-thread cooldowns, keyed by the credential connection GitHub limited (a reconnect
+ * may sign in as another GitHub user, whose quota is its own): when to retry (epoch ms), and how
+ * many limits in a row gave no deadline, which sets the backoff.
+ */
+type StoredGraphqlCooldowns = Record<string, { retryAt: number; strikes: number }>;
 
 type StoredActionState = "staged" | "pending" | "approved" | "rejected";
 
@@ -683,6 +696,17 @@ const VIEWER_CACHE_TTL_MS = 5 * 60 * 1000;
 const DISCUSSION_SYNC_OVERLAP_MS = 5 * 1000;
 const DISCUSSION_SYNC_BAIL_LIMIT = 500;
 const MAX_REPLY_TARGET_HOPS = 50;
+
+/**
+ * The pending review a `postReview` apply builds, kept under `reviewDraft:<approvalId>` until it
+ * is submitted or deleted. `submitting` is set just before the submit is sent.
+ */
+type ReviewDraft = { id: number; submitting?: true };
+
+/** The state GitHub gives a review submitted with each event. */
+const SUBMITTED_REVIEW_STATE = {
+  APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED",
+} as const;
 // Cap on the queued-but-not-yet-pushed commits walked when simulating a branch's history
 // (mirrors GitHub's own 250-commit cap on compare listings).
 const MAX_PENDING_CHAIN_COMMITS = 250;
@@ -1167,6 +1191,160 @@ function submittedDiffCommentFromResponse(comment: GitHubPullRequestReviewCommen
   };
 }
 
+/**
+ * One page of a pull request's review threads, carrying each thread's resolution/outdated state
+ * and its first comment's 64-bit database id (`fullDatabaseId`; `databaseId` overflows 32-bit Int
+ * on recent GitHub comments). Reads `repository(...) { databaseId }` for `GitHubApi.queryRepository`.
+ */
+const PULL_REVIEW_THREADS_QUERY = `
+query($owner: String!, $name: String!, $followRenames: Boolean!, $pull: Int!, $after: String) {
+  repository(owner: $owner, name: $name, followRenames: $followRenames) {
+    databaseId
+    pullRequest(number: $pull) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved
+          isOutdated
+          comments(first: 1) {
+            nodes {
+              fullDatabaseId
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+type GqlPullReviewThreadsData = {
+  repository: {
+    databaseId: number | null;
+    pullRequest: {
+      reviewThreads: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: Array<{
+          isResolved: boolean;
+          isOutdated: boolean;
+          comments: {
+            nodes: Array<{ fullDatabaseId: string | number | null } | null> | null;
+          };
+        } | null> | null;
+      } | null;
+    } | null;
+  } | null;
+};
+
+type PullThreadState = {
+  isResolved: boolean;
+  isOutdated: boolean;
+};
+
+type CachedPullThreadStates = {
+  states: Record<string, PullThreadState>;
+  /** Thread ids already checked during a complete scan that had no GraphQL match (e.g. deleted). */
+  unmatchedThreadIds: string[];
+};
+
+type InFlightPullThreadScan = {
+  generation: number;
+  /** The credential connection the scan runs as: its requests are never sent with another's token. */
+  connectionGeneration: string;
+  startedAt: number;
+  promise: Promise<{ states: Record<string, PullThreadState>; complete: boolean; unmatchedThreadIds: string[] }>;
+};
+
+/**
+ * Matches a REST-grouped diff thread to its GraphQL state by root thread id first, then by any
+ * surviving comment id (for threads whose original root comment was deleted).
+ */
+function findThreadState(
+  states: Record<string, PullThreadState>,
+  thread: GitHubDiffThread,
+): PullThreadState | undefined {
+  if (Object.hasOwn(states, thread.id)) return states[thread.id];
+  for (const comment of thread.comments) {
+    if (Object.hasOwn(states, comment.id)) return states[comment.id];
+  }
+  return undefined;
+}
+
+function isThreadSetCovered(
+  cached: CachedPullThreadStates,
+  threads: readonly GitHubDiffThread[],
+): boolean {
+  const unmatched = cached.unmatchedThreadIds.length > 0 ? new Set(cached.unmatchedThreadIds) : undefined;
+  return threads.every(thread => findThreadState(cached.states, thread) !== undefined || unmatched?.has(thread.id));
+}
+
+const GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY = "graphql:review-threads:retry-after";
+const GRAPHQL_RATE_LIMIT_DEFAULT_MS = 60_000;
+const GRAPHQL_RATE_LIMIT_BACKOFF_MAX_MS = 60 * 60_000;
+const GRAPHQL_RATE_LIMIT_MIN_MS = 1_000;
+const GRAPHQL_RATE_LIMIT_MAX_MS = 24 * 60 * 60_000;
+/** How long optional work waits to retry a token refresh that failed transiently. */
+const OPTIONAL_REFRESH_PAUSE_MS = 60_000;
+
+/**
+ * When to retry after the `strikes`th consecutive limit: GitHub's deadline when it gave one, else
+ * a minute doubling with each limit, capped at an hour, as GitHub asks of repeated secondary limits.
+ */
+function nextGraphqlRetryAt(retryAfterAt: number | undefined, strikes: number, now: number): number {
+  if (retryAfterAt === undefined || !Number.isFinite(retryAfterAt)) {
+    return now + Math.min(GRAPHQL_RATE_LIMIT_DEFAULT_MS * 2 ** (strikes - 1), GRAPHQL_RATE_LIMIT_BACKOFF_MAX_MS);
+  }
+  return Math.min(Math.max(retryAfterAt, now + GRAPHQL_RATE_LIMIT_MIN_MS), now + GRAPHQL_RATE_LIMIT_MAX_MS);
+}
+
+/**
+ * True for transient GraphQL availability failures (confirmed rate limits, timeouts, 5xx,
+ * transport/body-read errors from GitHub, GraphQL no-data errors other than NOT_FOUND/FORBIDDEN,
+ * or the account briefly out of reach). Auth, permission, and pinned-repo identity failures return
+ * false so callers still see them.
+ */
+function isGraphqlAvailabilityError(error: unknown): boolean {
+  if (isConnectionExpired(error)) return false;
+  if (error instanceof GitHubApiError) {
+    return error.rateLimit === "confirmed" || error.status === 408 || error.status >= 500;
+  }
+  return error instanceof GitHubTransportError || isTransientDurableObjectError(error);
+}
+
+/** Keeps raw upstream GitHub error text out of uncaught exceptions thrown to gadgets/reports. */
+function sanitizePullThreadError(error: unknown): unknown {
+  if (isConnectionExpired(error)) return error;
+  if (error instanceof GitHubApiError) {
+    if (error.outOfBoundRepository) {
+      return new Error("GitHub moved this resource out of the bound repository; it was not followed.");
+    }
+    if (error.status === 403) {
+      return new Error("GitHub denied access to this pull request's review threads.");
+    }
+    if (error.status === 404) {
+      return new Error("GitHub pull request or repository was not found.");
+    }
+    return new Error(`GitHub review threads request failed (HTTP ${error.httpStatus}).`);
+  }
+  return error;
+}
+
+function graphqlFailureLogFields(error: unknown): { status?: number; rateLimited?: boolean; errorName?: string } {
+  if (error instanceof GitHubApiError) {
+    return { status: error.httpStatus, rateLimited: error.rateLimit === "confirmed" };
+  }
+  const cause = error instanceof GitHubTransportError ? error.cause : error;
+  return { errorName: cause instanceof Error || cause instanceof DOMException ? cause.name : typeof cause };
+}
+
+/**
+ * Whether `error` is a Durable Object call failing for now, as workerd flags it: the connection
+ * was lost (`retryable`) or the target was shedding load (`overloaded`).
+ */
+function isTransientDurableObjectError(error: unknown): boolean {
+  const flags = error as { retryable?: unknown; overloaded?: unknown };
+  return error instanceof Error && (flags.retryable === true || flags.overloaded === true);
+}
+
 const PULL_REQUEST_ACTION_WORDS: Record<GitHubPullRequestEvent["action"], string> = {
   opened: "opened",
   closed: "closed",
@@ -1535,9 +1713,19 @@ export class UserAccount extends DurableObject<Env> {
       if (!CLIENT_ID || !CLIENT_SECRET) throw new Error("GitHub OAuth is not configured.");
       return await refreshGitHubGrant(CLIENT_ID, CLIENT_SECRET, CREDENTIALS_EXPIRED_MESSAGE)(grant);
     },
-    notify: () => notifyCredentialsExpiredOnce(this.ctx.storage.kv,
-      this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback"), VENDOR_ID),
+    notify: () => {
+      // A dead grant must reach optional callers too, not hide behind a pause.
+      this.#optionalRefreshPause = undefined;
+      return notifyCredentialsExpiredOnce(this.ctx.storage.kv,
+        this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback"), VENDOR_ID);
+    },
   };
+
+  /**
+   * Until when (epoch ms) optional requests for a connection skip the token refresh that last failed
+   * transiently for them. In memory: a restart costs at most one more attempt.
+   */
+  #optionalRefreshPause?: { connectionGeneration: string; until: number };
 
   // This account's answers about its own access to repositories, keyed by subresource. Partitioned
   // by the connection, which every connect and reconnect replaces, so an answer never outlives one
@@ -1661,13 +1849,37 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * @returns The current access token, refreshing an expiring grant shortly before it expires.
+   * @param connectionGeneration The connection an optional request acts for, when it must not act
+   * for another: the token is served only while that connection is still the account's.
+   * @returns The current access token, refreshing an expiring grant shortly before it expires, or
+   * null when `connectionGeneration` is no longer the current connection, or when it is given and
+   * the refresh failed transiently: optional work skips a brief token-endpoint outage rather than
+   * fail the read it decorates, and waits a minute (GitHub's secondary-limit default) before asking
+   * the endpoint again.
    * @throws `CredentialsExpiredError` when the account is disconnected or its grant is dead, after
    * notifying the Workshop of a death.
    */
-  async getAccessToken(): Promise<string> {
-    const { creds } = await this.#creds.snapshot(this.#recovery.refresh, this.#recovery);
-    return creds.accessToken;
+  async getAccessToken(connectionGeneration?: string): Promise<string | null> {
+    if (connectionGeneration !== undefined) {
+      // Checked first too, so a caller acting for a replaced connection never refreshes its successor.
+      if (this.#creds.connectionGeneration() !== connectionGeneration) return null;
+      const pause = this.#optionalRefreshPause;
+      if (pause?.connectionGeneration === connectionGeneration && Date.now() < pause.until) return null;
+    }
+    try {
+      const { creds, generation } = await this.#creds.snapshot(this.#recovery.refresh, this.#recovery);
+      this.#optionalRefreshPause = undefined;
+      return connectionGeneration === undefined || generation === connectionGeneration ? creds.accessToken : null;
+    } catch (error) {
+      if (connectionGeneration === undefined || !isTransientRefreshFailure(error)) throw error;
+      this.#optionalRefreshPause = { connectionGeneration, until: Date.now() + OPTIONAL_REFRESH_PAUSE_MS };
+      return null;
+    }
+  }
+
+  /** Stable identifier for the current OAuth connection; rotates on reconnect, not on token refresh. */
+  getConnectionGeneration(): string {
+    return this.#creds.connectionGeneration();
   }
 
   getScopes(): string[] {
@@ -1930,7 +2142,7 @@ type GitHubVerifierProps = {
  * says nothing about the account's access.
  */
 function deniesRepoAccess(error: unknown): boolean {
-  return error instanceof GitHubApiError && !error.rateLimited && (error.status === 404 || error.status === 403);
+  return error instanceof GitHubApiError && error.rateLimit === false && (error.status === 404 || error.status === 403);
 }
 
 /**
@@ -2081,6 +2293,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   }
 
   #repoPin?: Promise<PinnedRepo>;
+  #inFlightPullThreadScans = new Map<string, InFlightPullThreadScan>();
 
   /**
    * The bound repository with its GitHub id, which every request addresses it by and every read
@@ -2127,9 +2340,9 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
    * instead of failing. An apply's follow-up reads need this, since failing them after GitHub
    * accepted the mutation leaves the action pending, and retrying it repeats the mutation.
    */
-  async #readApi<T>(fn: (api: GitHubApi) => Promise<T>): Promise<T> {
+  async #readApi<T>(fn: (api: GitHubApi) => Promise<T>, options?: { connectionGeneration?: string }): Promise<T> {
     return await withAccountApi(this.#userAccount(), fn,
-      { replayable: true, repo: await this.#pinnedRepo() });
+      { replayable: true, repo: await this.#pinnedRepo(), connectionGeneration: options?.connectionGeneration });
   }
 
   /**
@@ -2150,10 +2363,14 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
    * them. Asked of GitHub each time, with the last answer's ETag, so an unchanged repository
    * answers 304, which costs no rate limit.
    */
-  async #currentRepoName(): Promise<{ owner: string; repo: string }> {
+  async #currentRepoName(
+    options?: { preserveErrorStatus?: true; connectionGeneration?: string },
+  ): Promise<{ owner: string; repo: string }> {
     const { id } = await this.#pinnedRepo();
     return await this.#loadCachedWithEtag(this.#cacheKey("repo-name", String(id)), 0, async etag => {
-      const result = await this.#withApi(api => api.getRepoByIdConditional(id, { ifNoneMatch: etag }));
+      const result = await this.#readApi(api =>
+        api.getRepoByIdConditional(id, { ifNoneMatch: etag, preserveErrorStatus: options?.preserveErrorStatus }),
+      { connectionGeneration: options?.connectionGeneration });
       return result.status === 304
         ? result
         : { ...result, data: { owner: result.data.owner.login, repo: result.data.name } };
@@ -2240,10 +2457,10 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
    * apply has moved the generation since: the read may have straddled it and seen the old state.
    * Best-effort: a value past Durable Object storage's 2 MB cap is left uncached, not an error.
    */
-  #storeCached<T>(key: string, value: T, generation: number, etag?: string): void {
+  #storeCached<T>(key: string, value: T, generation: number, etag?: string, fetchedAt = Date.now()): void {
     if (generation !== this.#cacheGeneration()) return;
     try {
-      this.ctx.storage.kv.put<Cached<T>>(key, { fetchedAt: Date.now(), value, etag, generation });
+      this.ctx.storage.kv.put<Cached<T>>(key, { fetchedAt, value, etag, generation });
     } catch (error) {
       logger.warn("failed to cache a GitHub read", { event: "cache.store.failed", error });
     }
@@ -3948,38 +4165,48 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
 
   async #getDiffThreads(logicalId: string, pageSize: number): Promise<Cursor<GitHubDiffThread>> {
     const realId = logicalId.startsWith("~") ? this.#resolveProvisionalId(logicalId) : logicalId;
-    let base: GitHubDiffThread[] = [];
-    if (realId) {
-      base = await this.#fetchRemoteDiffThreads(realId);
-    }
+    const base = realId ? await this.#fetchRemoteDiffThreads(realId) : [];
+    // Whether a pending action adds to the threads: an inline review, or a reply in one of them.
+    const renders = (action: GitHubAction) => action.type === "postReview"
+      ? (action.review.diffComments?.length ?? 0) > 0
+      : action.type === "replyToDiffComment" && base.some(thread =>
+        thread.id === action.commentId || thread.comments.some(comment => comment.id === action.commentId));
+    // Their REST reads run before the optional thread-state scan, whose GraphQL call can trip a
+    // secondary limit GitHub shares with them and so fail the read.
+    const overlay = this.#pendingActionsForEntity("pull", logicalId).some(renders)
+      ? { repo: await this.#getRepoMetadata(), viewer: await this.#getViewerActor() }
+      : undefined;
+    if (realId) await this.#applyPullThreadStates(realId, base);
 
     const threads = new Map<string, GitHubDiffThread>(base.map(thread => [thread.id, structuredClone(thread)]));
-    const viewer = await this.#getViewerActor();
-    for (const action of this.#pendingActionsForEntity("pull", logicalId)) {
-      if (action.type !== "postReview" && action.type !== "replyToDiffComment") continue;
-      const { owner, name: repo } = await this.#getRepoMetadata();
-      if (action.type === "postReview") {
-        for (const comment of action.review.diffComments ?? []) {
-          threads.set(comment.provisionalCommentId, {
-            id: comment.provisionalCommentId,
-            target: comment.target,
-            isOutdated: false,
-            comments: [{
+    if (overlay) {
+      // Rechecked after the scan, so a draft approved or discarded meanwhile doesn't render. One
+      // queued meanwhile waits for the next read rather than send REST reads after the scan.
+      const pending = this.#pendingActionsForEntity("pull", logicalId).filter(renders);
+      const { repo: { owner, name: repo }, viewer } = overlay;
+      for (const action of pending) {
+        if (action.type === "postReview") {
+          for (const comment of action.review.diffComments ?? []) {
+            threads.set(comment.provisionalCommentId, {
               id: comment.provisionalCommentId,
-              reviewId: action.provisionalReviewId,
-              author: viewer,
-              bodyMarkdown: this.#rewriteKnownReferences(comment.bodyMarkdown, false),
-              createdAt: new Date(action.submittedAt),
-              url: `${pullUrl(owner, repo, logicalId)}#discussion-${comment.provisionalCommentId}`,
-            }],
-          });
-        }
-      } else if (action.type === "replyToDiffComment") {
-        const thread = [...threads.values()].find(candidate =>
-          candidate.id === action.commentId || candidate.comments.some(comment => comment.id === action.commentId),
-        );
-        if (thread) {
-          thread.comments.push({
+              target: comment.target,
+              isOutdated: false,
+              isResolved: false,
+              comments: [{
+                id: comment.provisionalCommentId,
+                reviewId: action.provisionalReviewId,
+                author: viewer,
+                bodyMarkdown: this.#rewriteKnownReferences(comment.bodyMarkdown, false),
+                createdAt: new Date(action.submittedAt),
+                url: `${pullUrl(owner, repo, logicalId)}#discussion-${comment.provisionalCommentId}`,
+              }],
+            });
+          }
+        } else if (action.type === "replyToDiffComment") {
+          const thread = [...threads.values()].find(candidate =>
+            candidate.id === action.commentId || candidate.comments.some(comment => comment.id === action.commentId),
+          );
+          thread?.comments.push({
             id: action.provisionalCommentId,
             author: viewer,
             bodyMarkdown: this.#rewriteKnownReferences(action.bodyMarkdown, false),
@@ -4029,6 +4256,235 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     }
 
     return [...byThread.values()].toSorted((a, b) => a.comments[0].createdAt.getTime() - b.comments[0].createdAt.getTime());
+  }
+
+  /** Sets each thread's resolved and outdated state from GitHub's GraphQL API, where it can. */
+  async #applyPullThreadStates(realId: string, threads: GitHubDiffThread[]): Promise<void> {
+    if (threads.length === 0) return;
+    const threadStates = await this.#getPullThreadStates(realId, threads);
+    for (const thread of threads) {
+      const state = findThreadState(threadStates, thread);
+      if (state !== undefined) {
+        thread.isResolved = state.isResolved;
+        thread.isOutdated = state.isOutdated;
+      }
+    }
+  }
+
+  #isGraphqlCooledDown(connectionGeneration: string, now = Date.now()): boolean {
+    const cooldowns = this.ctx.storage.kv.get<StoredGraphqlCooldowns>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
+    return (cooldowns?.[connectionGeneration]?.retryAt ?? 0) > now;
+  }
+
+  #recordGraphqlRateLimit(retryAfterAt: number | undefined, connectionGeneration: string, now = Date.now()): void {
+    // A streak an hour past its deadline has ended; keep the rest to count consecutive limits.
+    const cooldowns: StoredGraphqlCooldowns = Object.fromEntries(
+      Object.entries(this.ctx.storage.kv.get<StoredGraphqlCooldowns>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY) ?? {})
+        .filter(([, cooldown]) => now - cooldown.retryAt < GRAPHQL_RATE_LIMIT_BACKOFF_MAX_MS));
+    const previous = cooldowns[connectionGeneration];
+    const deadline = Number.isFinite(retryAfterAt);
+    // A reply to a request already in flight when a cooldown began joins it: only a server deadline
+    // may extend it. A limit after it lapsed is a failed retry, which lengthens the backoff.
+    if (!deadline && previous !== undefined && previous.retryAt > now) return;
+    const strikes = deadline ? 0 : (previous?.strikes ?? 0) + 1;
+    const retryAt = Math.max(previous?.retryAt ?? 0, nextGraphqlRetryAt(retryAfterAt, strikes, now));
+    cooldowns[connectionGeneration] = { retryAt, strikes };
+    this.ctx.storage.kv.put(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY, cooldowns);
+  }
+
+  /** GitHub answered: a lapsed cooldown's streak is over. A live one stays, set by another scan. */
+  #endGraphqlStreak(connectionGeneration: string, now = Date.now()): void {
+    const cooldowns = this.ctx.storage.kv.get<StoredGraphqlCooldowns>(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY);
+    if (cooldowns?.[connectionGeneration] === undefined || cooldowns[connectionGeneration].retryAt > now) return;
+    delete cooldowns[connectionGeneration];
+    this.ctx.storage.kv.put(GRAPHQL_REVIEW_THREADS_RETRY_AFTER_KEY, cooldowns);
+  }
+
+  async #getPullThreadStates(
+    realId: string,
+    threads: readonly GitHubDiffThread[],
+  ): Promise<Record<string, PullThreadState>> {
+    const key = this.#cacheKey("pull-thread-states", realId);
+    const coveredStates = () => {
+      const cached = this.#loadCached<CachedPullThreadStates>(key, ENTITY_CACHE_TTL_MS);
+      return cached !== undefined && isThreadSetCovered(cached, threads) ? cached.states : undefined;
+    };
+    const warm = coveredStates();
+    if (warm !== undefined) return warm;
+    // A scan and its cooldown belong to one connection. Nothing awaits from here until the scan
+    // is published, so concurrent readers of one connection coalesce onto one scan.
+    let connectionGeneration: string;
+    try {
+      connectionGeneration = await this.#userAccount().getConnectionGeneration();
+    } catch (error) {
+      // Only the enrichment needs the account here: briefly out of reach, it leaves the REST threads.
+      if (!isTransientDurableObjectError(error)) throw error;
+      logger.warn("GitHub account unreachable for review thread states; falling back to REST thread data", {
+        event: "pulls.review_threads.account_unavailable",
+        error,
+      });
+      return {};
+    }
+    let lastJoined: InFlightPullThreadScan | undefined;
+    for (;;) {
+      const cached = coveredStates();
+      if (cached !== undefined) return cached;
+      const generation = this.#cacheGeneration();
+      const inFlight = this.#inFlightPullThreadScans.get(realId);
+      if (
+        inFlight !== undefined
+        && inFlight !== lastJoined
+        && inFlight.generation === generation
+        && inFlight.connectionGeneration === connectionGeneration
+        && Date.now() - inFlight.startedAt < ENTITY_CACHE_TTL_MS
+      ) {
+        lastJoined = inFlight;
+        const joined = await inFlight.promise;
+        if (!joined.complete || isThreadSetCovered(joined, threads)) {
+          return joined.states;
+        }
+        continue;
+      }
+      if (this.#isGraphqlCooledDown(connectionGeneration)) {
+        return {};
+      }
+      break;
+    }
+    const startGeneration = this.#cacheGeneration();
+    const startedAt = Date.now();
+    const promise = (async () => {
+      const { states, complete } = await this.#fetchPullThreadStates(realId, connectionGeneration);
+      const unmatchedThreadIds = complete
+        ? threads.filter(thread => findThreadState(states, thread) === undefined).map(thread => thread.id)
+        : [];
+      return { states, complete, unmatchedThreadIds };
+    })();
+    const entry: InFlightPullThreadScan = { generation: startGeneration, connectionGeneration, startedAt, promise };
+    this.#inFlightPullThreadScans.set(realId, entry);
+    try {
+      const result = await promise;
+      if (result.complete && this.#inFlightPullThreadScans.get(realId) === entry) {
+        this.#storeCached<CachedPullThreadStates>(
+          key, { states: result.states, unmatchedThreadIds: result.unmatchedThreadIds },
+          startGeneration, undefined, startedAt,
+        );
+      }
+      return result.states;
+    } finally {
+      if (this.#inFlightPullThreadScans.get(realId) === entry) {
+        this.#inFlightPullThreadScans.delete(realId);
+      }
+    }
+  }
+
+  /**
+   * Reads every review thread's state as `connectionGeneration`. A reconnect mid-scan ends it
+   * incomplete rather than sending its requests, cursor and quota with another connection's token.
+   */
+  async #fetchPullThreadStates(
+    realId: string,
+    connectionGeneration: string,
+  ): Promise<{ states: Record<string, PullThreadState>; complete: boolean }> {
+    const states: Record<string, PullThreadState> = {};
+    const seenCursors = new Set<string>();
+    let after: string | null = null;
+    let complete = true;
+    try {
+      // The REST repository-name lookup gates the scan too: while GitHub throttles it, the scan
+      // can't run, so its limit cools down the enrichment like a GraphQL one.
+      const { owner, repo } = await this.#currentRepoName({ preserveErrorStatus: true, connectionGeneration });
+      for (;;) {
+        if (this.#isGraphqlCooledDown(connectionGeneration)) {
+          return { states, complete: false };
+        }
+        const result = await this.#readApi(api =>
+          api.queryRepository<GqlPullReviewThreadsData>(owner, repo, PULL_REVIEW_THREADS_QUERY, {
+            pull: Number(realId),
+            after,
+          }, {
+            beforeFetch: () => !this.#isGraphqlCooledDown(connectionGeneration),
+          }), { connectionGeneration });
+        let rateLimitedPage = false;
+        if (result.errors.length > 0) {
+          const errorStatus = graphqlErrorStatus(result.errors);
+          if (errorStatus === 404) {
+            throw new Error("GitHub pull request or repository was not found.");
+          }
+          if (errorStatus !== 502) {
+            throw new Error("GitHub denied access to this pull request's review threads.");
+          }
+          complete = false;
+          if (isGraphqlRateLimitError(result.errors)) {
+            rateLimitedPage = true;
+            this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers), connectionGeneration);
+            logger.warn("GitHub review threads GraphQL lookup rate-limited; falling back to REST thread data", {
+              event: "pulls.review_threads.graphql.failed",
+              status: result.httpStatus ?? 200,
+              rateLimited: true,
+            });
+          } else {
+            logger.warn("GitHub answered a review threads query with partial data", {
+              event: "pulls.review_threads.graphql.partial",
+              graphqlErrorCount: result.errors.length,
+            });
+          }
+        }
+        if (!rateLimitedPage && result.headers?.get("x-ratelimit-remaining")?.trim() === "0") {
+          this.#recordGraphqlRateLimit(parseRetryAfterAt(result.headers), connectionGeneration);
+        }
+        const reviewThreads = result.data.repository?.pullRequest?.reviewThreads ?? null;
+        if (reviewThreads === null) {
+          return { states, complete: false };
+        }
+        if (reviewThreads.nodes === null) {
+          complete = false;
+        }
+        for (const node of reviewThreads.nodes ?? []) {
+          if (node === null) {
+            complete = false;
+            continue;
+          }
+          const commentNodes = node.comments?.nodes ?? null;
+          const commentId = commentNodes?.[0]?.fullDatabaseId;
+          if (commentId === null || commentId === undefined) {
+            // Only omit threads that actually have zero comments; a null/missing fullDatabaseId
+            // (e.g. partial GraphQL error on `comments` or `comments.nodes[0]`) is incomplete.
+            if (commentNodes === null || commentNodes.length > 0) {
+              complete = false;
+            }
+            continue;
+          }
+          states[String(commentId)] = { isResolved: node.isResolved, isOutdated: node.isOutdated };
+        }
+        if (rateLimitedPage) {
+          return { states, complete: false };
+        }
+        const { hasNextPage, endCursor } = reviewThreads.pageInfo;
+        if (!hasNextPage) {
+          // A scan that reached its last page ends the streak; one page answering doesn't.
+          this.#endGraphqlStreak(connectionGeneration);
+          return { states, complete };
+        }
+        if (endCursor === null || seenCursors.has(endCursor) || this.#isGraphqlCooledDown(connectionGeneration)) {
+          return { states, complete: false };
+        }
+        seenCursors.add(endCursor);
+        after = endCursor;
+      }
+    } catch (error) {
+      if (error instanceof GitHubRequestSkippedError) {
+        return { states, complete: false };
+      }
+      if (!isGraphqlAvailabilityError(error)) throw sanitizePullThreadError(error);
+      if (error instanceof GitHubApiError && (error.rateLimit === "confirmed" || error.quotaExhausted)) {
+        this.#recordGraphqlRateLimit(error.retryAfterAt, connectionGeneration);
+      }
+      logger.warn("GitHub review threads lookup unavailable; falling back to REST thread data", {
+        event: "pulls.review_threads.graphql.failed",
+        ...graphqlFailureLogFields(error),
+      });
+      return { states, complete: false };
+    }
   }
 
   async describe(): Promise<ResourceDescription> {
@@ -4489,26 +4945,88 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
       case "postReview": {
         const realId = action.pullId.startsWith("~") ? this.#resolveProvisionalId(action.pullId) : action.pullId;
         if (!realId) throw new Error(`Pull request ${action.pullId} has not been created on GitHub yet.`);
-        await this.#withApi(api => api.createPullRequestReview(action.owner, action.repo, Number(realId), {
-          commit_id: action.review.revision.headSha,
-          body: action.review.bodyMarkdown ? this.#rewriteKnownReferences(action.review.bodyMarkdown, true) : undefined,
-          event: action.review.decision === "approve"
-            ? "APPROVE"
-            : action.review.decision === "requestChanges"
-              ? "REQUEST_CHANGES"
-              : "COMMENT",
-          comments: action.review.diffComments?.map(comment => ({
-            path: comment.target.path,
-            body: this.#rewriteKnownReferences(comment.bodyMarkdown, true),
-            line: comment.target.subjectType === "file" ? undefined : comment.target.line,
-            side: comment.target.subjectType === "file" ? undefined : comment.target.side === "old" ? "LEFT" : "RIGHT",
-            start_line: comment.target.subjectType === "file" ? undefined : comment.target.startLine,
-            start_side: comment.target.subjectType === "file" || !comment.target.startSide
-              ? undefined
-              : comment.target.startSide === "old" ? "LEFT" : "RIGHT",
-            subject_type: comment.target.subjectType,
-          })),
+        const { review } = action;
+        const pullNumber = Number(realId);
+        const summary = review.bodyMarkdown ? this.#rewriteKnownReferences(review.bodyMarkdown, true) : undefined;
+        const event = review.decision === "approve"
+          ? "APPROVE"
+          : review.decision === "requestChanges" ? "REQUEST_CHANGES" : "COMMENT";
+        const comments = (review.diffComments ?? []).map(comment => ({
+          target: comment.target,
+          body: this.#rewriteKnownReferences(comment.bodyMarkdown, true),
         }));
+        const lineComments = comments.flatMap(({ target, body }) => target.subjectType === "file" ? [] : [{
+          path: target.path,
+          body,
+          line: target.line,
+          side: target.side === "old" ? "LEFT" as const : "RIGHT" as const,
+          start_line: target.startLine,
+          start_side: !target.startSide ? undefined : target.startSide === "old" ? "LEFT" as const : "RIGHT" as const,
+        }]);
+        const fileComments = comments.filter(({ target }) => target.subjectType === "file");
+        const { owner, repo } = action;
+        if (fileComments.length === 0) {
+          await this.#withApi(api => api.createPullRequestReview(owner, repo, pullNumber, {
+            commit_id: review.revision.headSha, body: summary, event, comments: lineComments,
+          }));
+          this.#markActionApproved(action);
+          this.#clearCaches();
+          return;
+        }
+        // GitHub's create-review takes no file-level comments, but GraphQL can add one to a
+        // pending review, so the review is built pending and then submitted. Each step is its own
+        // `#withApi`, so a 401 is judged against the token that request presented.
+        // The draft's id is kept until it is submitted or deleted: GitHub allows one pending
+        // review per reviewer, so a retry must clear a draft an earlier attempt left, and finds a
+        // submitted one already applied rather than posting it twice.
+        const draftKey = `reviewDraft:${action.approvalId}`;
+        const earlier = this.ctx.storage.kv.get<ReviewDraft>(draftKey);
+        if (earlier !== undefined) {
+          const found = await this.#withApi(api => api.getPullRequestReview(owner, repo, pullNumber, earlier.id))
+            .catch((error: unknown) => {
+              if (error instanceof GitHubApiError && error.status === 404) return undefined;
+              throw error;
+            });
+          if (found && found.state !== "PENDING") {
+            // Only this action's own submit, with its verdict, is this review applied: a person can
+            // submit or dismiss a draft on GitHub, with some of its comments still unadded. A
+            // dismissal can also follow this action's own submit, so what was published is unknown.
+            if (!earlier.submitting || found.state !== SUBMITTED_REVIEW_STATE[event]) {
+              throw new Error(
+                `The pending review this action started on pull request #${realId} was submitted or dismissed ` +
+                `on GitHub, so this action can't confirm what was published. Check the pull request, then discard this action.`);
+            }
+            this.ctx.storage.kv.delete(draftKey);
+            this.#markActionApproved(action);
+            this.#clearCaches();
+            return;
+          }
+          if (found) await this.#withApi(api => api.deletePendingPullRequestReview(owner, repo, pullNumber, earlier.id));
+          this.ctx.storage.kv.delete(draftKey);
+        }
+        const draft = await this.#withApi(api => api.createPullRequestReview(
+          owner, repo, pullNumber, { commit_id: review.revision.headSha, comments: lineComments }));
+        this.ctx.storage.kv.put(draftKey, { id: draft.id } satisfies ReviewDraft);
+        try {
+          for (const { target, body } of fileComments) {
+            await this.#withApi(api => api.addPendingReviewFileThread(draft.node_id, target.path, body));
+          }
+          this.ctx.storage.kv.put(draftKey, { id: draft.id, submitting: true } satisfies ReviewDraft);
+          await this.#withApi(api =>
+            api.submitPullRequestReview(owner, repo, pullNumber, draft.id, { event, body: summary }));
+        } catch (error) {
+          try {
+            await this.#withApi(api => api.deletePendingPullRequestReview(owner, repo, pullNumber, draft.id));
+            this.ctx.storage.kv.delete(draftKey);
+          } catch (deleteError) {
+            // Kept under `draftKey`, so the retry clears it.
+            logger.warn("failed to delete a pending GitHub review", {
+              event: "review.pending_delete.failed", error: deleteError,
+            });
+          }
+          throw error;
+        }
+        this.ctx.storage.kv.delete(draftKey);
         this.#markActionApproved(action);
         this.#clearCaches();
         return;
@@ -4714,6 +5232,27 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
     return comment.in_reply_to_id ?? comment.id;
   }
 
+  /**
+   * Deletes the pending review an earlier apply of `action` left on GitHub, if any. Once, and best
+   * effort: a discard must succeed whatever GitHub answers.
+   */
+  async #discardReviewDraft(action: PostReviewAction): Promise<void> {
+    const draftKey = `reviewDraft:${action.approvalId}`;
+    const draft = this.ctx.storage.kv.get<ReviewDraft>(draftKey);
+    if (draft === undefined) return;
+    this.ctx.storage.kv.delete(draftKey);
+    const realId = action.pullId.startsWith("~") ? this.#resolveProvisionalId(action.pullId) : action.pullId;
+    if (!realId) return;
+    try {
+      await this.#withApi(api =>
+        api.deletePendingPullRequestReview(action.owner, action.repo, Number(realId), draft.id));
+    } catch (error) {
+      logger.warn("failed to delete a discarded review's pending GitHub review", {
+        event: "review.pending_delete.failed", error,
+      });
+    }
+  }
+
   async rejectAction(actionId: number): Promise<void | { restart?: boolean }> {
     const record = this.#requireActionRecord(actionId);
     const action = record.action;
@@ -4746,6 +5285,8 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
 
     if (action.type === "postReview") {
       this.#rejectReplyDependencyChain((action.review.diffComments ?? []).map(comment => comment.provisionalCommentId));
+      // Last, after every storage change: the object can stop while GitHub answers.
+      await this.#discardReviewDraft(action);
     } else if (action.type === "replyToDiffComment") {
       this.#rejectReplyDependencyChain([action.provisionalCommentId]);
     }
@@ -5976,7 +6517,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
         try {
           return await this.#withApi(read);
         } catch (error) {
-          if (error instanceof GitHubApiError && [301, 403, 404].includes(error.status) && !error.rateLimited) return undefined;
+          if (error instanceof GitHubApiError && [301, 403, 404].includes(error.status) && error.rateLimit === false) return undefined;
           throw error;
         }
       };
@@ -6472,7 +7013,7 @@ export class GitHubGatekeeperImpl extends DurableObject<Env, GitHubGatekeeperImp
   async #isGatedBranch(branch: string): Promise<boolean | undefined> {
     const { owner, repo } = this.ctx.props;
     const unlessRefused = <T>(read: Promise<T>, refused: T): Promise<T> => read.catch(error => {
-      if (error instanceof GitHubApiError && error.status === 403 && !error.rateLimited) return refused;
+      if (error instanceof GitHubApiError && error.status === 403 && error.rateLimit === false) return refused;
       throw error;
     });
     try {
