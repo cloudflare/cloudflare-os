@@ -4962,6 +4962,12 @@ class OverseerImpl implements AgentHooks {
       // Prefetch the current content. (Pin validation reads git directly in the synchronous
       // tail: the gadgets' own history is always held locally, so those reads never await.)
       let content = await this.getCurrentChatContent(chatId, meta);
+      // The fold retries on its own when the chat moves, so its content can come from a
+      // generation `meta` predates; the pins and rebase below must describe the same one.
+      if (this.chatCodeBase(this.getChatMetaOrThrow(chatId)).generation !== codeBase.generation) {
+        if (attempt < 3) continue;
+        throw new Error("The chat is changing too quickly; please retry.");
+      }
 
       // Prefetch any worktree edit bases the change needs (worktree content is lazy; see
       // seedWorktreeEditBases), for the change rebased over the rows it hasn't seen as the tail

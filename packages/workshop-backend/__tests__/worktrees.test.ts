@@ -480,6 +480,27 @@ describe("worktrees in the chat change stream", () => {
     expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("now a file\n");
   }));
 
+  it("carries an edit of a file at a deleted gitlink across a Keep that lands in its fold",
+      () => withImpl(async impl => {
+    let id = await deletedGitlink(impl);
+    await submit(impl, 1, "cli-2", { [id]: [["vendored", { set: "t\n" }]] });
+    let before = codeBaseOf(impl, 1);
+    let fold = impl.getCurrentChatContent.bind(impl);
+    let spy = vi.spyOn(impl, "getCurrentChatContent").mockImplementationOnce(async (...args) => {
+      expect(await impl.mergeChanges(1, USER_META, "client-user")).toEqual({ outcome: "merged" });
+      return fold(...args);
+    });
+    try {
+      await impl.submitCodeChange(1, {
+        generation: before.generation, revision: before.revision, clientId: "cli-3", seq: 1,
+        change: editChange(id, "vendored", "t\n", "t!\n"),
+      }, USER, "user-do");
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await workpieceContent(impl, 1, id))["vendored"]).toBe("t!\n");
+  }));
+
   it("refuses a client change over or beneath a gitlink an agent step set while it prefetched",
       () => withImpl(async impl => {
     addChat(impl, 1);
