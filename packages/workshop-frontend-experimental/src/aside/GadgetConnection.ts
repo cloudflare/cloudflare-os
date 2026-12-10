@@ -46,7 +46,7 @@ export type GadgetSnapshot = {
   ui: GadgetUi
   /** Who else has the gadget's workspace open, each once. */
   people: AiChatAuthorInfo[]
-  /** The gadget's title as it is now, once the workspace has said. */
+  /** The gadget's title as it is now, once the workspace has said, and until it says the gadget is gone from it. */
   title?: string
   /** The commit its code was last kept in (its head), once the workspace has said: none before it has any. */
   commitId?: string
@@ -201,12 +201,13 @@ class ChangeListener extends RpcTarget implements AiChatSubscriber {
   deleted() {}
 }
 
-/** What the server calls as the workspace's workpieces change: here, the gadget's head moving, and its title. */
+/** What the server calls as the workspace's workpieces change: here, the gadget's head moving, its title, and its going. */
 class HeadListener extends RpcTarget implements WorkpiecesSubscriber {
   constructor(
     private readonly gadgetId: number,
     private readonly changed: () => void,
     private readonly summarized: (summary: { title: string; commitId?: string; upstream?: GadgetUpstream; pendingChatId?: number }) => void,
+    private readonly gone: () => void,
   ) {
     super()
   }
@@ -221,7 +222,12 @@ class HeadListener extends RpcTarget implements WorkpiecesSubscriber {
     this.#head = { commitId: summary.commitId }
   }
 
-  removed() {}
+  removed(id: number) {
+    if (id !== this.gadgetId) return
+    this.#head = undefined
+    this.gone()
+  }
+
   ready() {}
 }
 
@@ -378,6 +384,10 @@ export class GadgetConnection {
         const was = this.#snapshot
         const moved = upstream?.blueprintId !== was.upstream?.blueprintId || upstream?.commitId !== was.upstream?.commitId
         if (run === this.#run && (title !== was.title || commitId !== was.commitId || moved || pendingChatId !== was.pendingChatId)) this.#publish({ title, commitId, upstream, pendingChatId })
+      }, () => {
+        // Deleted, as by someone else there: no longer one of the workspace's gadgets, which is
+        // what its title says it is, to whoever would name it in a message.
+        if (run === this.#run && (this.#snapshot.title !== undefined || this.#snapshot.pendingChatId !== undefined)) this.#publish({ title: undefined, pendingChatId: undefined })
       })),
       ...(chatId === undefined ? [] : [overseer.subscribeToChat(new ChangeListener(chatId, this.workpieceId, changed))]),
       overseer.subscribeToPresence(

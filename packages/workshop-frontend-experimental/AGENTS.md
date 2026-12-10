@@ -2044,8 +2044,10 @@ coming back from the address being set any other way (a link, a sent message's f
 which is when the page is sent there (`sendTo`). The old app's addresses carry it both ways
 (`legacyTarget`, `classicRoute`). And for the composer (`aside/PaneFocus.ts`, the app's one
 `paneFocus`, as there is one pane): the gadget shown, once its workspace has said it is one
-(`GadgetSnapshot.title`), with the spot its page last reported or the one a sent message's focus
-sent it to, as an offer the next message may take (the composer's part is under Page headers).
+(`GadgetSnapshot.title`) and until it says the gadget is gone, as when someone else deletes it,
+since a message that names what the workspace does not have is refused whole, with the spot its
+page last reported or the one a sent message's focus sent it to, as an offer the next message may
+take (the composer's part is under Page headers).
 Putting the pane away withdraws it, but on a narrow screen. The address names no spot on a page
 come to with nothing said, such as another chat with the same gadget beside it, so where each
 gadget was left is also kept for the visit (`leftAt`): its page starts there, and says so, which

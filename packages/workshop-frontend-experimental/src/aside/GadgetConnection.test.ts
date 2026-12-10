@@ -515,6 +515,22 @@ describe('GadgetConnection', () => {
       expect(onReset).not.toHaveBeenCalled()
     })
 
+    it('no longer says the gadget is one of its workspace’s once it is deleted there', async () => {
+      const { connection, workpieces } = setUp()
+      connection.start()
+      await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+      workpieces().entry({ ...head('a'), chatId: 3 } as WorkpieceSummary)
+      expect(connection.getSnapshot()).toMatchObject({ title: 'Review', pendingChatId: 3 })
+      // Another's going is not this one's.
+      workpieces().removed(7)
+      expect(connection.getSnapshot().title).toBe('Review')
+      // Its own: with no title, nothing offers it to a message, which would be refused for naming it.
+      workpieces().removed(41)
+      expect(connection.getSnapshot().title).toBeUndefined()
+      expect(connection.getSnapshot().pendingChatId).toBeUndefined()
+      connection.stop()
+    })
+
     it('says which chat a gadget is still to be kept in', async () => {
       const { connection, workpieces } = setUp()
       connection.start()

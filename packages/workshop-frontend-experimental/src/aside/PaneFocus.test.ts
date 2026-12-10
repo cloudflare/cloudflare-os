@@ -41,6 +41,15 @@ describe('PaneFocus', () => {
     expect(pane.getSnapshot()?.focus).toEqual({ gadgetId: 7, gadgetTitle: 'Budget', spot: B7 })
   })
 
+  it('withdraws the offer once the workspace no longer has the gadget, as when someone else deletes it', () => {
+    const pane = shown()
+    pane.report(B7)
+    expect(pane.getSnapshot()?.focus).toEqual({ gadgetId: 7, gadgetTitle: 'Budget', spot: B7 })
+    // Still what the pane shows, by its address, but no longer one of the workspace's: it has no title to go by.
+    pane.show({ ...BUDGET, title: undefined })
+    expect(pane.getSnapshot()).toBeUndefined()
+  })
+
   it('still offers what the pane showed, with the spot last reported, once it is put away on a narrow screen', () => {
     const pane = shown()
     pane.report(B7)
