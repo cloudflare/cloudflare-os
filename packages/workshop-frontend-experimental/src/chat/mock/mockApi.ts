@@ -39,6 +39,8 @@ export const createMockApi = (scenario: Scenario): { session: ApiSession; public
     markWorkspaceRead: () => overseer.markWorkspaceRead(),
     getUnreadThreads: async () => overseer.unreadThreads(MOCK_WORKSPACE_ID),
     listModels: async () => [AGENT],
+    // Not one of the deployment's admins: nothing of the deployment's is offered.
+    amIAdmin: async () => false,
     getPreferredModel: async () => null,
     // Until it has deleted itself or been removed from the list.
     subscribeToWorkspaces: async (subscriber: WorkspacesSubscriber) => {

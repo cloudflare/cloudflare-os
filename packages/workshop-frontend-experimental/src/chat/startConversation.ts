@@ -8,7 +8,7 @@ import { missingCommand, slashRequestFor } from './slashCommands'
 import { assertAttachable, uploadAttachments } from './uploadAttachments'
 
 /** The part of a workspace's Overseer that starting a conversation uses. */
-export type NewConversationOverseer = Pick<Overseer, 'newChat' | 'getMetadata' | 'uploadBlob' | 'listSlashCommands' | 'newGatekeeper' | 'newAiModelGatekeeper' | 'newAgentSpawnerGatekeeper'> & Disposable
+export type NewConversationOverseer = Pick<Overseer, 'newChat' | 'getMetadata' | 'uploadBlob' | 'listSlashCommands' | 'newGatekeeper' | 'newAiModelGatekeeper' | 'newAgentSpawnerGatekeeper' | 'newAdminGatekeeper'> & Disposable
 
 /** A connection the draft was given, in whichever workspace was chosen when it was added. */
 export type DraftConnection = Pick<AddedConnection, 'gatekeeperId' | 'workspaceId' | 'source' | 'description' | 'vendorId'>
@@ -21,7 +21,10 @@ const madeAgain = async (overseer: NewConversationOverseer, source: ConnectionSo
     ? overseer.newAgentSpawnerGatekeeper({ displayName: source.agent.name, modelId: source.agent.modelId, env: {} })
     : 'modelId' in source
       ? overseer.newAiModelGatekeeper(source.modelId)
-      : overseer.newGatekeeper(source.accountId, source.resourceUrl)) as RpcPromise<GatekeeperClient<never>>
+      : 'admin' in source
+        // Refused unless this workspace is the user's own too.
+        ? overseer.newAdminGatekeeper()
+        : overseer.newGatekeeper(source.accountId, source.resourceUrl)) as RpcPromise<GatekeeperClient<never>>
   try {
     return await gatekeeper.getId()
   } finally {

@@ -40,7 +40,7 @@ export const AGENT_CHOICE: ConnectionChoice = {
   connected: true,
 }
 
-/** The deployment's admin connection, which a workspace may have. */
+/** The deployment's admin connection, offered with them to a deployment admin in a workspace of their own. */
 export const ADMIN_KEY = ADMIN_CONNECTION_ID
 /** How the admin connection is drawn: a shield, as what guards the deployment. */
 export const ADMIN_SERVICE = { name: 'Deployment admin', glyph: <SecurityCheckIcon aria-hidden="true" /> }
@@ -53,7 +53,7 @@ export const ADMIN_CHOICE: ConnectionChoice = {
   connected: true,
 }
 
-/** Something a chat can be given as a connection: a kind of a service's resource, a model or an agent. */
+/** Something a chat can be given as a connection: a kind of a service's resource, a model, an agent or the admin connection. */
 export type AddableConnection = ServiceChoice | ConnectionChoice
 
 /**
@@ -100,10 +100,11 @@ export const AGENT_ADDABLE = alone(AGENT_CHOICE, 'For a gadget to call on')
 
 /**
  * The services something can be connected of, the likeliest first: those the user has an account
- * on, the ones most people use first, then a model and an agent, which need none, then those
- * still to be signed in to, in the same order. Each once, with all of its kinds.
+ * on, the ones most people use first, then a model and an agent, which need none, and the admin
+ * connection where it is offered (`admin`), then those still to be signed in to, in the same
+ * order. Each once, with all of its kinds.
  */
-export const addableServices = (connections: readonly Connection[]): AddableService[] => {
+export const addableServices = (connections: readonly Connection[], { admin = false }: { admin?: boolean } = {}): AddableService[] => {
   // In the order each service offers its kinds, rather than by their names.
   const offered = new Map(connections.map((each) => [each.vendorId, each.resources]))
   const place = ({ vendorId, urlPattern }: ServiceChoice) => offered.get(vendorId)?.findIndex((resource) => resource.urlPattern === urlPattern) ?? 0
@@ -114,5 +115,11 @@ export const addableServices = (connections: readonly Connection[]): AddableServ
     else services.set(choice.vendorId, { key: choice.vendorId, vendorId: choice.vendorId, name: choice.service.name, service: choice.service, connected: choice.connected, kinds: [choice] })
   }
   const ranked = [...services.values()].toSorted(byServiceRelevance).map(({ vendorId: _, name: __, ...service }): AddableService => service)
-  return [...ranked.filter(({ connected }) => connected), alone(MODEL_CHOICE, 'For a gadget to use'), alone(AGENT_CHOICE, 'For a gadget to call on'), ...ranked.filter(({ connected }) => !connected)]
+  return [
+    ...ranked.filter(({ connected }) => connected),
+    alone(MODEL_CHOICE, 'For a gadget to use'),
+    AGENT_ADDABLE,
+    ...(admin ? [alone(ADMIN_CHOICE, 'Reads this deployment’s admin settings')] : []),
+    ...ranked.filter(({ connected }) => !connected),
+  ]
 }

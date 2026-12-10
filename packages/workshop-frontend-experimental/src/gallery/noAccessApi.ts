@@ -284,6 +284,8 @@ export const createNoAccessApi = (which: NoAccessCase, { template = true }: { te
     listLibraryBlueprints: async () => [],
     listOwnBlueprints: async () => [],
     listAddableGatekeepers: async () => [],
+    // Not one of the deployment's admins: nothing of the deployment's is offered.
+    amIAdmin: async () => false,
     subscribeConnectedAccounts: (subscriber: ConnectedAccountsSubscriber) => {
       subscribers.add(subscriber)
       for (const account of accounts.values()) tell(subscriber, account)

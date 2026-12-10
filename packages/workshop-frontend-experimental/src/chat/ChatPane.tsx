@@ -222,7 +222,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const [startsWith, setStartsWith] = useState<StartFormat>()
   const [offersWanted, setOffersWanted] = useState(false)
   const wantOffers = useHandler(() => setOffersWanted(true))
-  const offers = useComposerOffers({ wanted: offersWanted, builds, onConnect: setAdding, onStartWith: setStartsWith, onDraft: (text) => composer.current?.appendToDraft(text) })
+  const offers = useComposerOffers({ wanted: offersWanted, builds, workspaceId, onConnect: setAdding, onStartWith: setStartsWith, onDraft: (text) => composer.current?.appendToDraft(text) })
   const addActions = useMemo(() => ({ offers }), [offers])
   const startsWithFormat = useMemo(() => ({ value: startsWith, onChange: setStartsWith }), [startsWith])
   const draftLinks = links?.draft

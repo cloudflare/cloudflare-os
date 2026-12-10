@@ -23,7 +23,8 @@ const fakeOverseer = (workspaceId = 'ws-1', chatId = 0) => {
   // With what it was given, which is none of this workspace's: only what it is made with is said.
   const newAgentSpawnerGatekeeper = (({ displayName, modelId, env }: { displayName: string; modelId: string | null; env: Record<string, number> }) =>
     connection(`agent ${displayName} ${modelId}${Object.keys(env).length > 0 ? ` with ${Object.keys(env).join(' ')}` : ''}`)) as unknown as Overseer['newAgentSpawnerGatekeeper']
-  const overseer: NewConversationOverseer = { newChat, getMetadata, uploadBlob, listSlashCommands, newGatekeeper, newAiModelGatekeeper, newAgentSpawnerGatekeeper, [Symbol.dispose]: dispose }
+  const newAdminGatekeeper = (() => connection('admin')) as unknown as Overseer['newAdminGatekeeper']
+  const overseer: NewConversationOverseer = { newChat, getMetadata, uploadBlob, listSlashCommands, newGatekeeper, newAiModelGatekeeper, newAgentSpawnerGatekeeper, newAdminGatekeeper, [Symbol.dispose]: dispose }
   return { overseer, newChat, getMetadata, uploadBlob, dispose, made }
 }
 
@@ -105,14 +106,15 @@ describe('startConversation', () => {
       { gatekeeperId: 3, workspaceId: 'provisional', source: { accountId: 8, resourceUrl: 'https://example.com/repo' }, description: description('Repo'), vendorId: 'github' },
       { gatekeeperId: 4, workspaceId: 'provisional', source: { modelId: 'sonnet' }, description: description('Sonnet'), vendorId: 'ai-model' },
       { gatekeeperId: 5, workspaceId: 'provisional', source: { agent: { name: 'Helper', modelId: 'haiku' } }, description: description('Helper'), vendorId: 'agent-spawner' },
+      { gatekeeperId: 6, workspaceId: 'provisional', source: { admin: true as const }, description: description('Admin'), vendorId: 'deployment-admin' },
     ]
 
     await startConversation(() => fake.overseer, 'Compare', [], 'model-1', undefined, undefined, connections)
 
     // The agent with access to nothing: what it was given was the other workspace's.
-    expect(fake.made).toEqual(['8 https://example.com/repo', 'sonnet', 'agent Helper haiku'])
+    expect(fake.made).toEqual(['8 https://example.com/repo', 'sonnet', 'agent Helper haiku', 'admin'])
     const [text, , , options] = fake.newChat.mock.calls[0]
-    expect(text).toBe('Compare [0] [1] [2] [3]')
-    expect(options?.capsules?.map(({ gatekeeperId, description: { title } }) => [title, gatekeeperId])).toEqual([['Kept', 3], ['Repo', 50], ['Sonnet', 51], ['Helper', 52]])
+    expect(text).toBe('Compare [0] [1] [2] [3] [4]')
+    expect(options?.capsules?.map(({ gatekeeperId, description: { title } }) => [title, gatekeeperId])).toEqual([['Kept', 3], ['Repo', 50], ['Sonnet', 51], ['Helper', 52], ['Admin', 53]])
   })
 })

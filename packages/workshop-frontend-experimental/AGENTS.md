@@ -905,6 +905,16 @@ time it opens) takes every service's resource and the admin connection from
 what the deployment provides to every chat, and models, which nothing lists: a model's connection
 is made anew for whatever is given it.
 
+Besides the services' kinds, a model and an agent (see Agents), `AddConnection` offers the
+deployment's built-in admin connection (`AdminConnectionDialog`, `newAdminGatekeeper()`), which
+says before it is added that only deployment admins can open the workspace while it has it. It
+is offered as the old app offered it (`useOffersAdminConnection`, over `mayOfferAdminConnection`,
+plain and tested): to a deployment admin (`amIAdmin()`), in a workspace of their own (the
+workspace list's `owner`), while the deployment has it on (`ServerConfig.adminConnectionEnabled`,
+read again each time it is wanted); the + menu lists it among the services too
+(`addableServices`' `admin`), and the server checks again. A gadget whose workspace has one
+already is offered that one, not another.
+
 `Banner` is the app's own, drawn from Kumo's colours: a rounded surface in the colour of what went
 wrong, with its icon and its action on the title's line, the action a button of the app's shape
 a shade deeper than the banner. A surface in a dialog, the banner or a list, is a step less round than

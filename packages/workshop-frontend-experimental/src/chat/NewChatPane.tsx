@@ -139,7 +139,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   const [chosen, setChosen] = useState<StartFormat>()
   const startsWith = chosen ?? format
   const [offersWanted, setOffersWanted] = useState(false)
-  const offers = useComposerOffers({ wanted: offersWanted, builds: startIn !== undefined || ensureWorkspace !== undefined, onConnect: connect, onStartWith: setChosen, onDraft: (text) => composer.current?.appendToDraft(text) })
+  const offers = useComposerOffers({ wanted: offersWanted, builds: startIn !== undefined || ensureWorkspace !== undefined, workspaceId: startIn, newWorkspace: ensureWorkspace !== undefined, onConnect: connect, onStartWith: setChosen, onDraft: (text) => composer.current?.appendToDraft(text) })
   const addActions = { offers }
   // The draft says when it no longer starts with it, its pill deleted, or does again.
   const composerFormat = {

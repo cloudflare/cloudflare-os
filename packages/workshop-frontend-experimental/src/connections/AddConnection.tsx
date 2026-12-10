@@ -3,25 +3,28 @@ import type { RpcPromise } from 'capnweb'
 import type { GatekeeperClient } from '@gadgets/workshop-shared/api'
 import type { ResourceDescription } from '@gadgets/workshop-shared/gatekeeper'
 import { AddConnectionDialog, type ExistingConnection } from '@/blocks/AddConnectionDialog'
+import { AdminConnectionDialog } from '@/blocks/AdminConnectionDialog'
 import { ChatModelDialog } from '@/blocks/ChatModelDialog'
 import { useBindableModels } from '@/gadgets/useBindableModels'
 import { Dialog } from '@gadgets/ui'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import type { ConnectionGadget } from './agentAccess'
-import { ADMIN_CHOICE, ADMIN_SERVICE, AGENT_CHOICE, AGENT_KEY, AGENT_SERVICE, MODEL_CHOICE, MODEL_KEY, MODEL_SERVICE, serviceChoices, type AddableConnection, type AddableService } from './connectionChoices'
+import { ADMIN_CHOICE, ADMIN_KEY, ADMIN_SERVICE, AGENT_CHOICE, AGENT_KEY, AGENT_SERVICE, MODEL_CHOICE, MODEL_KEY, MODEL_SERVICE, serviceChoices, type AddableConnection, type AddableService } from './connectionChoices'
 import { resourceOfUrl } from './connectionList'
 import { ConnectResource, MakeAgent } from './SetUpConnection'
 import { useConnections } from './useConnections'
+import { useOffersAdminConnection } from './useOffersAdminConnection'
 import { useWorkspaceConnections } from './useWorkspaceConnections'
 import type { WorkspaceConnection } from './workspaceConnections'
 
 /**
  * How a connection was made: to a resource through one of the user's accounts (`newGatekeeper`),
- * to one of their models (`newAiModelGatekeeper`), or as an agent of that name with that model
- * (`newAgentSpawnerGatekeeper`), so that it can be made again in another workspace.
+ * to one of their models (`newAiModelGatekeeper`), as an agent of that name with that model
+ * (`newAgentSpawnerGatekeeper`), or as the deployment's admin connection (`newAdminGatekeeper`),
+ * so that it can be made again in another workspace.
  */
-export type ConnectionSource = { accountId: number; resourceUrl: string } | { modelId: string } | { agent: { name: string; modelId: string } }
+export type ConnectionSource = { accountId: number; resourceUrl: string } | { modelId: string } | { agent: { name: string; modelId: string } } | { admin: true }
 
 /** A connection just made in a workspace (`newGatekeeper`), as much of it as is shown. */
 export type AddedConnection = {
@@ -71,7 +74,8 @@ const existingOf = ({ id, title, kind, service, vendorId, model }: WorkspaceConn
 
 /**
  * Adds a connection to a chat, as the user chose rather than an agent asked: what to connect
- * (`AddConnectionDialog`), from one of their models, an agent, and every kind of resource of the
+ * (`AddConnectionDialog`), from one of their models, an agent, the deployment's admin connection
+ * where it is offered (`useOffersAdminConnection`), and every kind of resource of the
  * services that can be connected, those the user has an account on first; then which one, in that service's own form
  * (`ConnectResource`), making it in the workspace (`newGatekeeper`) and handing it over. Added to
  * a `gadget`, what its workspace already has comes first, given as it is. Drawn
@@ -96,9 +100,11 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
   const models = useBindableModels()
   // Only a gadget is given what its workspace has as it is; a chat's is made for it.
   const held = useWorkspaceConnections(workspaceId, open && gadget !== undefined)
+  // One is enough: where the workspace has it already, that one is what is given.
+  const offersAdmin = useOffersAdminConnection({ workspaceId, wanted: open }) && !held?.some(({ kind }) => kind === 'admin')
 
   const choices = useMemo(() => (state.status === 'ready' ? serviceChoices(state.connections) : undefined), [state])
-  const everything = useMemo(() => choices && [MODEL_CHOICE, AGENT_CHOICE, ...choices], [choices])
+  const everything = useMemo(() => choices && [MODEL_CHOICE, AGENT_CHOICE, ...(offersAdmin ? [ADMIN_CHOICE] : []), ...choices], [choices, offersAdmin])
   const offered = within ? within.kinds : everything
   const bound = gadget?.bound
   const existing = useMemo(
@@ -139,6 +145,26 @@ export const AddConnection = memo(function AddConnection({ workspaceId, open, on
             const [gatekeeperId, description] = await Promise.all([agent.getId(), agent.describe()])
             // Made again in another workspace, it is given nothing: what it was given here is this workspace's.
             await onAdded({ gatekeeperId, workspaceId, source: { agent: { name: setup.name, modelId: setup.modelId } }, description: { ...description, title: setup.name }, vendorId: AGENT_KEY, service: AGENT_SERVICE, kind: 'Agent' })
+          }}
+        />
+      ) : chosen.key === ADMIN_KEY ? (
+        <AdminConnectionDialog
+          open={open}
+          onOpenChange={onOpenChange}
+          onBack={() => setChosen(undefined)}
+          onAdd={async () => {
+            if (connection?.blocked()) return false
+            // Disposed by hand: `using` is not lowered for every browser this runs in.
+            const overseer = api.openWorkspace(workspaceId)
+            // Refused by the server unless the user owns the workspace and is a deployment admin now.
+            const gatekeeper = overseer.newAdminGatekeeper()
+            try {
+              const [gatekeeperId, description] = await Promise.all([gatekeeper.getId(), gatekeeper.describe()])
+              await onAdded({ gatekeeperId, workspaceId, source: { admin: true }, description, vendorId: ADMIN_KEY, service: ADMIN_SERVICE, kind: ADMIN_CHOICE.title })
+            } finally {
+              gatekeeper[Symbol.dispose]()
+              overseer[Symbol.dispose]()
+            }
           }}
         />
       ) : !('vendorId' in chosen) ? (
